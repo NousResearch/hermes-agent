@@ -471,6 +471,10 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     # delivery_mode / bring_to_front thread through every input action (background → foreground ladder); input
     # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
     # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa).
+    if spec.input and getattr(backend, "_desktop_capture", None):
+        from bots.desktop.native_desktop import model_input
+        res = model_input(backend, action, args, fence)
+        return _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence, session_id=session_id)
     res = spec.handler(backend, action, args, **(dict(delivery_mode=args.get("delivery_mode"), bring_to_front=bool(args.get("bring_to_front")))
                                                  if spec.input else dict(fence=fence, session_id=session_id)))
     return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,

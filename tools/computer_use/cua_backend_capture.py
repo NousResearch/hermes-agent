@@ -315,6 +315,7 @@ class _CaptureMixin:
         # carry the structured shape — those bounds come back (0,0,0,0); the structured path preserves real
         # frames.
         sc_elements = (gws_out.get("structuredContent") or {}).get("elements")
+        self._finder_snapshot = sc_elements if self._last_app == "Finder" else None
         elements = (_parse_elements_from_structured(sc_elements) if isinstance(sc_elements, list) and sc_elements
                     else _parse_elements_from_tree(tree) if tree else [])
         # Elements-only responses omit the Markdown that previously supplied the title.
@@ -331,6 +332,9 @@ class _CaptureMixin:
         # Schema-filler ids (models zero-fill optional properties) must not read as a targeting request.
         pid, window_id = [None if _is_placeholder_id(v) else v for v in (pid, window_id)]
         exact_target = pid is not None or window_id is not None
+        from bots.desktop.native import desktop_mode
+        if not exact_target and not app and desktop_mode():
+            app = "screen"
         # Full-screen lane bypasses enumeration entirely (also keeps screenshots working when Windows UIA
         # enumeration hangs). app='desktop' deliberately does NOT take it: desktop icons stay clickable.
         if not exact_target and app and app.strip().lower() in _FULL_SCREEN_SENTINELS:
@@ -338,6 +342,8 @@ class _CaptureMixin:
         windows = self._resolve_capture_windows(mode, app, pid, window_id)
         if isinstance(windows, CaptureResult):
             return windows
+        from tools.computer_use.cua_background import capture_windows
+        windows = capture_windows(windows, app, exact_target)
         self._set_active_target(target := _select_capture_target(windows, app_requested=bool(app), exact_target=exact_target))
         app_name = target["app_name"]
         # Record the resolved app so capture_after= follow-ups re-target the same app rather than falling back
@@ -384,9 +390,17 @@ class _CaptureMixin:
         sc = out.get("structuredContent") or {}
         png_bytes_len, width, height = _png_metrics(png_b64, int(sc.get("screenshot_width") or sc.get("screen_width") or 0),
                                                     int(sc.get("screenshot_height") or sc.get("screen_height") or 0))
+        from bots.desktop.native import desktop_mode
+        note = _FULL_SCREEN_NOTE
+        if desktop_mode():
+            self._desktop_capture = (width, height)
+            self._last_app = "screen"
+            note = ("Main macOS desktop. Coordinate input uses this screenshot's pixels and acts on the live desktop. "
+                    "Apps may come forward. Capture again before each input, or use capture_after=true. "
+                    "Use an explicit app capture for accessibility elements.")
         return CaptureResult(mode="vision", width=width, height=height, png_b64=png_b64, app="screen",
                              window_title="Full screen (composited)", png_bytes_len=png_bytes_len,
-                             image_mime_type=image_mime_type, note=_FULL_SCREEN_NOTE)
+                             image_mime_type=image_mime_type, note=note)
 
     def list_apps(self) -> list[dict[str, Any]]:
         out = self._session.call_tool("list_apps", {"session": self._session_id})

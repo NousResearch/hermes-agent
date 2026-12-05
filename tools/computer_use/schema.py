@@ -55,8 +55,9 @@ _PROPERTIES: dict[str, Any] = {
         "type": "string",
         "description": (
             "Optional. Limit capture/action to one app (name e.g. 'Safari', or bundle ID). Omitted "
-            "= frontmost window. app='screen' = composited full-screen grab (image only, no "
-            "clickable elements); app='desktop' = the OS desktop/shell surface (wallpaper, icons, "
+            "= frontmost window, or the main desktop when native desktop mode is enabled. "
+            "app='screen' = full-screen capture; in native desktop mode it grounds screenshot-coordinate input "
+            "on the main desktop (apps may come forward). It has no numbered elements; app='desktop' = the OS desktop/shell surface (wallpaper, icons, "
             "taskbar) with its elements."
         ),
     },

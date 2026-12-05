@@ -2457,7 +2457,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Bot Desktop: a headless Xfce screen per profile on the gateway host (Linux), streamed to Hermes
     # Desktop where a human can watch, take over (logins, 2FA, CAPTCHAs) and hand back. `hermes computer-use screen`.
     "bot_desktop": {
-        "geometry": "1440x900",
+        "native_macos": False, "native_mode": "window", "native_apps": ["Finder", "Safari"], "geometry": "1440x900",
         # Opt-in: start the screen automatically the first time computer_use needs a display on a headless
         # host. Off by default so installing TigerVNC for other reasons never yields a screen nobody asked
         # for; Hermes Desktop's Screen pane offers Start and this toggle.
@@ -2486,7 +2486,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "computer_use": {
         # cua-driver's upstream PostHog telemetry defaults ON; Hermes sets
         # CUA_DRIVER_RS_TELEMETRY_ENABLED=0 in every child env unless this is true.
-        "cua_telemetry": False,
+        "cua_telemetry": False, "background_only": False, "background_file_open": "off",  # macOS: off | tested | any
         # Windows only: opt IN to the per-boot cua-driver-serve logon task. False (default)
         # keeps the driver on-demand — Computer Use starts it per session, exactly as on
         # macOS/Linux, and install/enable flows register no scheduled task (#97389). True

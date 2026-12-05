@@ -1,9 +1,18 @@
 ---
+
 title: Bot Screen
 sidebar_position: 17
 ---
 
 # Bot Screen
+
+### Main macOS desktop
+
+Main-desktop mode also serves standard RFB 3.3/3.7/3.8 through the existing authenticated display WebSocket. Clients without native-screen support automatically receive RFB, with a 1600×900 canvas and aspect-preserving desktop scaling; no separate VNC port or client update is required. Tight JPEG and Zlib are supported, with raw-pixel fallback. Native-aware clients retain the native stream. Screen discovery and thumbnails use the existing APIs. Takeover, hand-back, profile scope and sign-out still apply. RFB supports clicks, double-clicks, scrolling, common keyboard shortcuts and standard Latin-1 clipboard paste; Unicode keysyms support typed Unicode. Desktop drag, modified clicks and remote resizing are not advertised. Unsupported input rings the standard RFB bell and is not replayed.
+
+For an agent-owned Mac, set `bot_desktop.native_macos: true`, `bot_desktop.native_mode: desktop` and `computer_use.background_only: false` on that profile. The Screen pane shows the main logged-in desktop, Dock, menus and apps; input can bring apps forward. This is the physical login session, not a separate macOS VM or account. Viewing the screen on that same desktop can show the viewer recursively. Take over pauses bot computer use; Hand back restores it.
+
+`computer_use.capture` without an app, or with `app="screen"`, captures the whole desktop in this mode. Use screenshot coordinates, then capture again or request `capture_after=true` after input. Explicit app captures retain window/element targeting. Desktop-mode drag and modified pointer clicks are not yet supported; use an explicit app capture for those operations. The default `native_mode: window` retains background-window viewing. Linux screens retain their RFB transport.
 
 On a headless Linux gateway host (a server, a cloud VM, Hermes Cloud) each bot
 gets its **own desktop**: an Xfce screen the bot's `computer_use` and headed
@@ -417,3 +426,31 @@ sudo mkdir -p /tmp/.X11-unix && sudo chmod 1777 /tmp/.X11-unix  # no-tmp: ok —
 ```
 
 The mount comes back on the next WSL restart; repeat the two commands then.
+
+
+## Native macOS window screen
+
+For a local macOS profile, the opt-in native viewer follows the exact Finder or Safari window selected by `computer_use`. It uses the existing Cua Driver and the authenticated Screen connection, with window frames instead of RFB. Linux/SSH screens retain their existing transport.
+
+```yaml
+bot_desktop:
+  native_macos: true
+  native_apps: [Finder, Safari]
+```
+
+Start with `hermes computer-use screen start`, then **Bots → Open Screen** in the updated Desktop app. CuaDriver needs Accessibility and Screen Recording permission; `hermes computer-use doctor` reports its signed identity and grants. No macOS permission is granted by this setting.
+
+**This is your logged-in Mac's apps.** It does not create another user, desktop, browser account or VM. One profile may own the native screen at a time. Take over to select a window or use mouse/keyboard; human input uses background delivery and never brings the selected app forward. Hand back restores the bot's existing computer-use approval policy. Shared-account terminal scripts remain outside the cooperative tool lease.
+
+The viewer requests up to 10 frames per second, bounded by capture latency, with slower refresh while hidden. Preview captures use a minimal accessibility walk (or display-only capture when the driver supports it); input gets a fresh full capture. JPEG frames and unchanged-frame replies reduce bandwidth. It coalesces typed text, maps ordinary pointer input to screenshot pixels and rejects stale targets, frames and lease epochs. This is not a 30/60 fps video stream. Closed, minimized or off-Space windows require selecting an available window; there is no fallback to another app. A dropped viewer connection keeps the human lease; a clean close hands it back. Stop the screen with `hermes computer-use screen stop`; Finder and Safari remain open.
+
+Set `computer_use.background_only: true` on a macOS profile to prevent the bot from escalating to foreground input or explicitly raising windows. The policy is profile-scoped and defaults off for existing profiles. Native viewer input always uses background delivery. Safari Cmd+L enters exact address-field editing with a targeted background click without sending a focus-changing shortcut; typing uses fresh accessibility field tokens and Return uses AXConfirm. Preview capture is serialized with the field read/write so it cannot invalidate that token. Finder folder double-click and Cmd+Up / Cmd+Down / Cmd+O use exact accessibility controls and verify the resulting folder. Cmd+[ / Cmd+] use the in-window Back/Forward controls. The path bar must be visible; ambiguous or stale items are refused. Ordinary folders are supported. File opening is opt-in as described below; aliases, executables and application/document packages remain refused. A driver error after a successful folder change is reconciled by read-back, never by repeating the open. Actions unavailable in the background fail visibly; they are never retried in the foreground. These are cooperative computer-use rules, not a sandbox around arbitrary terminal scripts.
+
+
+### Background document opening on macOS
+
+With `computer_use.background_only: true`, set `computer_use.background_file_open` to `tested` for default handlers TextEdit/Preview, or `any` for any default application on a best-effort basis. The default is `off`. Finder double-click and Cmd+O/Cmd+Down resolve one grounded regular document, pin its default handler, and send one macOS background-open request. No alternate app is silently substituted. Opening into the current foreground application is refused to avoid disrupting work already in that app.
+
+A newly observed or changed, uniquely matching document window becomes the bot screen's target. Its app is available to this profile's native screen until the screen stops. A similarly named existing document is refused before opening rather than selecting the wrong window. A matching title is not content verification: the agent must capture the receiving window before acting. Missing windows, dialogs, unsupported backgrounds and uncertain outcomes are reported without automatic retries or foreground fallback. Finder must show its path bar and the complete filename; ambiguous or missing file paths fail visibly.
+
+`any` is a best-effort request, not a guarantee: apps can activate themselves or show dialogs despite the OS request. Detection of a foreground receiving app reports an uncertain result and does not attempt to restore focus. TextEdit text files and Preview PNG/PDF files were tested behind the work window; other apps, document types, password dialogs and delayed activation require separate verification. This uses the existing same-user session and does not isolate app data.

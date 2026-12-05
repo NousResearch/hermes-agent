@@ -97,7 +97,14 @@ async def display_ws(ws: WebSocket) -> None:
     if _signed_out(ws, info):
         await ws.close(code=_CLOSE_BAD_TICKET, reason="Signed out")
         return
-    await _bridge(ws, info)
+    if info.get("transport") == "native-window-v1":
+        from hermes_cli.web_routers.display_native import bridge_native
+        await bridge_native(ws, info)
+    elif info.get("transport") == "native-rfb-v1":
+        from hermes_cli.web_routers.display_native_rfb import bridge_native_rfb
+        await bridge_native_rfb(ws, info)
+    else:
+        await _bridge(ws, info)
 
 
 def _signed_out(ws: WebSocket, info: dict) -> bool:

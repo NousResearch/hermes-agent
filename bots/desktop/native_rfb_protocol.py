@@ -1,0 +1,97 @@
+"""Bounded RFB 3.x wire shapes and encoders (RFC 6143, Tight JPEG extension)."""
+from __future__ import annotations
+
+import io
+import struct
+import zlib
+from dataclasses import dataclass
+
+VERSION = b'RFB 003.008\n'
+GEOMETRY = (1600, 900)
+MAX_BUFFER = 1024 * 1024
+MAX_CLIPBOARD = 16384
+
+
+@dataclass(frozen=True)
+class PixelFormat:
+    bpp: int = 32
+    depth: int = 24
+    big: int = 0
+    true: int = 1
+    red: int = 255
+    green: int = 255
+    blue: int = 255
+    rs: int = 16
+    gs: int = 8
+    bs: int = 0
+
+    def wire(self):
+        return struct.pack('>4B3H3B3x', self.bpp, self.depth, self.big, self.true,
+                           self.red, self.green, self.blue, self.rs, self.gs, self.bs)
+
+    @classmethod
+    def parse(cls, data):
+        value = cls(*struct.unpack('>4B3H3B3x', data))
+        if value.bpp not in (8, 16, 32) or not 0 < value.depth <= value.bpp or value.big not in (0, 1) or value.true != 1:
+            raise ValueError('RFB requires a true-colour 8/16/32-bit pixel format')
+        mask = 0
+        for maximum, shift in ((value.red, value.rs), (value.green, value.gs), (value.blue, value.bs)):
+            if maximum <= 0 or maximum & (maximum + 1) or maximum.bit_length() + shift > value.bpp:
+                raise ValueError('Invalid RFB colour range')
+            bits = maximum << shift
+            if mask & bits:
+                raise ValueError('Overlapping RFB colour channels')
+            mask |= bits
+        return value
+
+    def pixels(self, bitmap):
+        if self.bpp == 32 and (self.red, self.green, self.blue, self.rs, self.gs, self.bs) == (255, 255, 255, 16, 8, 0):
+            return bitmap.tobytes('raw', 'XRGB' if self.big else 'BGRX')
+        size, order = self.bpp // 8, 'big' if self.big else 'little'
+        return b''.join(((r * self.red // 255 << self.rs) | (g * self.green // 255 << self.gs) |
+                         (b * self.blue // 255 << self.bs)).to_bytes(size, order)
+                        for r, g, b in bitmap.getdata())
+
+
+def server_init():
+    name = b'Hermes - macOS main desktop'
+    return struct.pack('>HH', *GEOMETRY) + PixelFormat().wire() + struct.pack('>I', len(name)) + name
+
+
+def compact_length(length):
+    if not 0 <= length < 4194304:
+        raise ValueError('Tight image too large')
+    data = bytearray([length & 127])
+    if length > 127:
+        data[0] |= 128
+        data.append((length >> 7) & 127)
+    if length > 16383:
+        data[1] |= 128
+        data.append(length >> 14)
+    return bytes(data)
+
+
+class Encoder:
+    def __init__(self):
+        self.format = PixelFormat()
+        self.encodings = set()
+        self.zlib = zlib.compressobj(level=3)
+
+    def update(self, image, region):
+        x, y, width, height = region
+        width, height = min(width, image.width - x), min(height, image.height - y)
+        if x >= image.width or y >= image.height or width <= 0 or height <= 0:
+            return b'\x00\x00\x00\x00'
+        bitmap = image.crop((x, y, x + width, y + height)).convert('RGB')
+        if 7 in self.encodings and self.format.depth == 24 and (self.format.red, self.format.green, self.format.blue) == (255, 255, 255):
+            buf = io.BytesIO()
+            bitmap.save(buf, format='JPEG', quality=85)
+            jpeg = buf.getvalue()
+            encoding, payload = 7, b'\x90' + compact_length(len(jpeg)) + jpeg
+        else:
+            payload = self.format.pixels(bitmap)
+            encoding = 0
+            if 6 in self.encodings:
+                compressed = self.zlib.compress(payload) + self.zlib.flush(zlib.Z_SYNC_FLUSH)
+                encoding, payload = 6, struct.pack('>I', len(compressed)) + compressed
+        return b'\x00\x00\x00\x01' + struct.pack('>4Hi', x, y, width, height, encoding) + payload

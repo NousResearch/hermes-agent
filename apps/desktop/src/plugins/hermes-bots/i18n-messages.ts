@@ -9,6 +9,7 @@ import type { RosterChromeMessages } from './roster-chrome-locales'
 import { type TeammateWaitMessages } from './teammate-wait-locales'
 
 export type BotsMessages = {
+  nativeScreen: { [K in keyof import('./screen-native-locales').NativeScreenMessages]: string }
   canonical: { [K in keyof CanonicalGroupMessages]: string }
   /** Group chats seating bots from more than one connected machine. */
   crossGateway: { [K in keyof CrossGatewayGroupMessages]: CrossGatewayGroupMessages[K] }

@@ -137,6 +137,8 @@ class DesktopStatus:
     placement: str = "gateway"  # "gateway" | "terminal:<backend>" — where Xvnc runs
     image_switch: Optional[dict[str, object]] = None  # pending default-image switch the pane can approve
 
+    transport: str = "rfb"
+
     def as_dict(self) -> dict[str, object]:
         return dict(self.__dict__)
 
@@ -624,6 +626,9 @@ def status(profile: Optional[str] = None) -> DesktopStatus:
         # A screen already running inside a sandbox is reported (and stoppable) even after the placement
         # setting moved: the recorded owner wins over the current policy until it is stopped.
         return _sandbox_status(profile, where)
+    from bots.desktop import native
+    if native.enabled():
+        return native.status(profile or _profile_name())
     missing: list[str] = missing_binaries() if is_supported_host() else list(REQUIRED_BINARIES)
     pid = _launcher_pid()
     env = published_env()
@@ -729,6 +734,10 @@ def start(*, wait_seconds: float = 15.0) -> DesktopStatus:
         raise RuntimeError(where.reason)
     if where.where == placement.TERMINAL:
         return _start_in_sandbox(wait_seconds)
+    from bots.desktop import native
+    if native.enabled():
+        native.start()
+        return native.status(_profile_name())
     if not is_supported_host():
         raise RuntimeError("Bot Desktop runs on Linux gateway hosts only")
     missing = missing_binaries()
@@ -906,6 +915,9 @@ def stop(still_due: Optional[Callable[[], bool]] = None) -> bool:
         for name in ("env", "activity"):
             (state_dir() / name).unlink(missing_ok=True)
         return stopped
+    from bots.desktop import native
+    if (state_dir() / "native-running").exists():
+        return native.stop()
     if not is_supported_host():
         return False
     sd = state_dir()

@@ -42,11 +42,13 @@ import { GROUP_SURFACE_FR } from './group-surface-fr'
 import { GROUP_SURFACE_RU } from './group-surface-ru'
 import { bind, type Bound } from './i18n-bind'
 import { type BotsMessages } from './i18n-messages'
+import { NATIVE_SCREEN_LOCALES } from './screen-native-locales'
 import { ROSTER_CHROME } from './roster-chrome-locales'
 import { getPluginCtx } from './shared'
 import { TEAMMATE_WAIT_LOCALES } from './teammate-wait-locales'
 
 const en: BotsMessages = {
+  nativeScreen: NATIVE_SCREEN_LOCALES['en'],
   canonical: CANONICAL_GROUP_LOCALES.en,
   crossGateway: CROSS_GATEWAY_GROUP_LOCALES.en,
   waiting: TEAMMATE_WAIT_LOCALES.en,
@@ -405,7 +407,8 @@ const en: BotsMessages = {
     otherControls: 'Another viewer is in control',
     agentControls: 'Bot is in control',
     controlTaken: 'Another viewer took control. Watching only.',
-    needsHttps: 'Bot screens need a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to view this one.'
+    needsHttps:
+      'Bot screens need a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to view this one.'
   },
   cron: {
     untitled: 'Untitled job',
@@ -474,6 +477,7 @@ const en: BotsMessages = {
 }
 
 const ja: BotsMessages = {
+  nativeScreen: NATIVE_SCREEN_LOCALES['ja'],
   canonical: CANONICAL_GROUP_LOCALES.ja,
   crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ja,
   waiting: TEAMMATE_WAIT_LOCALES.ja,
@@ -708,8 +712,10 @@ const ja: BotsMessages = {
     compressing: (member: string) => `${member} のグループチャット履歴を圧縮中…`,
     compressDone: (member: string, compressed: number, detail: string) =>
       `${member} のグループチャットセッション ${compressed} 件を圧縮しました${detail ? ` — ${detail}` : ''}`,
-    compressNothing: (member: string) => `${member} に圧縮する履歴はありません — グループチャットセッションがまだありません`,
-    compressFailed: (member: string, error: string) => `${member} のグループチャット履歴を圧縮できませんでした: ${error}`,
+    compressNothing: (member: string) =>
+      `${member} に圧縮する履歴はありません — グループチャットセッションがまだありません`,
+    compressFailed: (member: string, error: string) =>
+      `${member} のグループチャット履歴を圧縮できませんでした: ${error}`,
     searchToAdd: '追加するボットを検索',
     searchToAddPlaceholder: '追加するボットを検索…',
     removeFromSelection: '選択から外す',
@@ -836,7 +842,8 @@ const ja: BotsMessages = {
     otherControls: '別のビューアが操作中',
     agentControls: 'ボットが操作中',
     controlTaken: '別のビューアが操作を引き継ぎました。閲覧のみ。',
-    needsHttps: 'ボットの画面には安全な接続が必要です。表示するには、Webapp を HTTPS か 127.0.0.1 への SSH トンネル経由で開いてください。'
+    needsHttps:
+      'ボットの画面には安全な接続が必要です。表示するには、Webapp を HTTPS か 127.0.0.1 への SSH トンネル経由で開いてください。'
   },
   cron: {
     untitled: '無題のジョブ',
@@ -905,6 +912,7 @@ const ja: BotsMessages = {
 }
 
 const zh: BotsMessages = {
+  nativeScreen: NATIVE_SCREEN_LOCALES['zh'],
   canonical: CANONICAL_GROUP_LOCALES.zh,
   crossGateway: CROSS_GATEWAY_GROUP_LOCALES.zh,
   waiting: TEAMMATE_WAIT_LOCALES.zh,
@@ -1319,6 +1327,7 @@ const zh: BotsMessages = {
 }
 
 const zhHant: BotsMessages = {
+  nativeScreen: NATIVE_SCREEN_LOCALES['zh-hant'],
   canonical: CANONICAL_GROUP_LOCALES['zh-hant'],
   crossGateway: CROSS_GATEWAY_GROUP_LOCALES['zh-hant'],
   waiting: TEAMMATE_WAIT_LOCALES['zh-hant'],
@@ -1738,11 +1747,36 @@ export const BOTS_LOCALES: PluginLocaleBundles = {
   ja,
   zh,
   'zh-hant': zhHant,
-  ar: { canonical: CANONICAL_GROUP_LOCALES.ar, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ar, ...GROUP_SURFACE_AR },
-  ru: { canonical: CANONICAL_GROUP_LOCALES.ru, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ru, ...GROUP_SURFACE_RU },
-  fr: { canonical: CANONICAL_GROUP_LOCALES.fr, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.fr, ...GROUP_SURFACE_FR },
-  de: { canonical: CANONICAL_GROUP_LOCALES.de, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.de, ...GROUP_SURFACE_DE },
-  es: { canonical: CANONICAL_GROUP_LOCALES.es, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.es, ...GROUP_SURFACE_ES }
+  ar: {
+    nativeScreen: NATIVE_SCREEN_LOCALES.ar,
+    canonical: CANONICAL_GROUP_LOCALES.ar,
+    crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ar,
+    ...GROUP_SURFACE_AR
+  },
+  ru: {
+    nativeScreen: NATIVE_SCREEN_LOCALES.ru,
+    canonical: CANONICAL_GROUP_LOCALES.ru,
+    crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ru,
+    ...GROUP_SURFACE_RU
+  },
+  fr: {
+    nativeScreen: NATIVE_SCREEN_LOCALES.fr,
+    canonical: CANONICAL_GROUP_LOCALES.fr,
+    crossGateway: CROSS_GATEWAY_GROUP_LOCALES.fr,
+    ...GROUP_SURFACE_FR
+  },
+  de: {
+    nativeScreen: NATIVE_SCREEN_LOCALES.de,
+    canonical: CANONICAL_GROUP_LOCALES.de,
+    crossGateway: CROSS_GATEWAY_GROUP_LOCALES.de,
+    ...GROUP_SURFACE_DE
+  },
+  es: {
+    nativeScreen: NATIVE_SCREEN_LOCALES.es,
+    canonical: CANONICAL_GROUP_LOCALES.es,
+    crossGateway: CROSS_GATEWAY_GROUP_LOCALES.es,
+    ...GROUP_SURFACE_ES
+  }
 }
 
 export type BotsText = Bound<BotsMessages>

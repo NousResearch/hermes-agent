@@ -32,7 +32,7 @@ def _display_snapshot() -> dict:
     from hermes_constants import hermes_home_key
     from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     st = _bd_runtime.status()
-    return {**st.as_dict(), "lease": _bd_lease.public_view(_bd_lease.get()), "profile_key": hermes_home_key()}
+    return {**st.as_dict(), "transport_negotiation": True, "lease": _bd_lease.public_view(_bd_lease.get()), "profile_key": hermes_home_key()}
 
 
 def _install_lease_listener() -> None:
@@ -158,17 +158,28 @@ def _(rid, params: dict) -> dict:
     from bots.desktop import runtime as _bd_runtime
     try:
         # The bridge dials either the host RFB socket or the sandbox relay; neither exists before start.
-        if _bd_runtime.rfb_socket_path() is None and not _bd_runtime.sandbox_screen_running():
+        from bots.desktop import native
+        native_running = native.running()
+        native_protocol = native.TRANSPORT if native.TRANSPORT in (params.get("supported_transports") or []) else "native-rfb-v1"
+        if native_running and not native.desktop_mode() and native_protocol != native.TRANSPORT:
+            return _err(rid, _DISPLAY_ERR,
+                        "This Hermes client cannot display the native Mac screen. Reload the updated webapp, "
+                        "or install the updated Hermes Desktop app on this device, then reconnect.",
+                        data={"code": "unsupported_display_transport", "required_transport": native.TRANSPORT})
+        if not native_running and _bd_runtime.rfb_socket_path() is None and not _bd_runtime.sandbox_screen_running():
             return _err(rid, _DISPLAY_ERR, "this profile's Bot Desktop is not running; call display.start first")
         viewer_id = _mint_viewer_id(str(params.get("viewer_id") or "").strip())
         extra = {"hermes_home": str(get_hermes_home()), "viewer_id": viewer_id}
+        if native_running:
+            extra["transport"] = native_protocol
         # A viewer a browser tab opens watches and can drive this screen: it signs out with that tab,
         # so the ticket carries the credential digest the tab's socket was admitted with.
         if (admitted := admission_of(getattr(current_transport(), "ws", None))) is not None:
             extra["admitted_with"] = admitted
         ticket = mint_ticket(user_id=f"display:{viewer_id}", provider="bot-desktop", extra=extra)
         return _ok(rid, {"ticket": ticket, "path": "/api/display/ws", "viewer_id": viewer_id,
-                         **_display_snapshot()})
+                         **_display_snapshot(),
+                         **({"transport": native.TRANSPORT if native_protocol == native.TRANSPORT else "rfb"} if native_running else {})})
     except Exception as e:
         return _err(rid, _DISPLAY_ERR, str(e))
 

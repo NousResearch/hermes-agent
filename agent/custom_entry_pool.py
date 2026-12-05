@@ -179,7 +179,95 @@ def custom_entry_for_endpoint(
     if (named := named_custom_entry(provider_name, config)) is not None:
         entry_url = cp._norm_url(named[1].get("base_url"))
         return None if entry_url and entry_url != url else named
-    return next(((n, e) for n, e in cp._iter_custom_providers(config) if url and cp._norm_url(e.get("base_url")) == url), None)
+    return bare_custom_owner(url, config)
+
+
+def bare_custom_owner(base_url: Optional[str], config: Optional[dict] = None) -> Optional[tuple[str, dict[str, Any]]]:
+    """``(normalized_name, entry)`` that owns ``base_url`` for a bare ``custom`` route, which names no
+    entry. When the ``provider: custom`` model block on this URL declares its own key, the owner is
+    the first same-URL entry holding that key, else the first that declares none (it may share the
+    model's, #100413), else no entry: a same-URL entry with another key is another account, so it
+    neither receives the model's key nor lends its own. Otherwise the first entry on the URL.
+    Seeding, resolution, the pool gates, restore and delegation all take the owner from here."""
+    from agent import credential_pool as cp
+    url = cp._norm_url(base_url)
+    if config is None:
+        config = cp._load_config_safe() or {}
+    same_url = [(n, e) for n, e in cp._iter_custom_providers(config) if url and cp._norm_url(e.get("base_url")) == url]
+    model_key = _model_block_credential(config, url)
+    if not same_url or model_key is None:
+        return same_url[0] if same_url else None
+    return next((m for m in same_url if _entry_holds_credential(m[1], *model_key)), None) or next(
+        (m for m in same_url if not entry_declares_credential(m[1])), None)
+
+
+def _model_block_credential(config: dict, url: str) -> Optional[tuple[str, str]]:
+    """``(api_key, key_env)`` a ``provider: custom`` model block on ``url`` declares, else None."""
+    from agent.credential_pool import _norm_url
+    model = config.get("model") if isinstance(config, dict) else None
+    if not isinstance(model, dict) or str(model.get("provider") or "").strip().lower() != "custom":
+        return None
+    if not url or _norm_url(model.get("base_url")) != url:
+        return None
+    literal, env = _literal_key(model, ("api_key", "api")), _key_env_name(model)
+    return (literal, env) if literal or env else None
+
+
+def _literal_key(block: dict[str, Any], fields: tuple[str, ...] = ("api_key",)) -> str:
+    """A block's inline key; an unexpanded ``${VAR}`` is none."""
+    return next((v.strip() for v in (block.get(f) for f in fields)
+                 if isinstance(v, str) and v.strip() and "${" not in v), "")
+
+
+def _key_env_name(block: dict[str, Any]) -> str:
+    return next((v.strip() for v in (block.get("key_env"), block.get("api_key_env")) if isinstance(v, str) and v.strip()), "")
+
+
+def _entry_holds_credential(entry: dict[str, Any], literal: str, key_env: str) -> bool:
+    """Whether ``entry``'s credential is the model block's, each taken the way the runtime takes it
+    (inline key first, then ``key_env``): equal keys, or, when neither has an inline key, the same
+    ``key_env`` (``hermes model`` writes ``model.api_key: ${VAR}`` beside ``key_env: VAR``). A
+    ``key_cmd`` mints its own token, so it is another account's."""
+    from agent.credential_pool import get_env_prefer_dotenv
+    if str(entry.get("key_cmd") or "").strip():
+        return False
+    # The entry's raw ``api_key`` is what its ``config:<name>`` pool row carries, unresolved or not.
+    entry_literal, entry_env = str(entry.get("api_key") or "").strip(), _key_env_name(entry)
+    if not literal and not entry_literal and key_env and entry_env == key_env:
+        return True
+    key = literal or (get_env_prefer_dotenv(key_env).strip() if key_env else "")
+    own = entry_literal or (get_env_prefer_dotenv(entry_env).strip() if entry_env else "")
+    return bool(key) and own == key
+
+
+def pool_matches_runtime(pool: Any, provider: Optional[str], requested_provider: Optional[str],
+                         base_url: Optional[str]) -> bool:
+    """``credential_pool_matches_provider`` for a live runtime: a named entry's runtime carries
+    ``provider: custom`` and its entry in ``requested_provider``, whose own pool is not the bare
+    route's owner when entries share the URL."""
+    from agent.credential_pool import credential_pool_matches_provider
+    requested = requested_provider.strip().lower() if isinstance(requested_provider, str) else ""
+    return credential_pool_matches_provider(pool, provider, base_url=base_url) or bool(
+        requested and requested != str(provider or "").strip().lower()
+        and credential_pool_matches_provider(pool, requested, base_url=base_url))
+
+
+def snapshot_pool_matches(pool: Any, snapshot: Optional[dict[str, Any]]) -> bool:
+    """:func:`pool_matches_runtime` for a ``_primary_runtime`` being restored: when the snapshot
+    recorded the entry that owned it, only that entry's pool matches, so a live config edit can't
+    make a fallback's same-URL pool pass for the primary's."""
+    from agent.credential_pool import _pool_keys_for_custom_entry
+    snap = snapshot or {}
+    owner, pool_key = snap.get(SNAPSHOT_OWNER_KEY), getattr(pool, "provider", None)
+    if isinstance(owner, dict) and owner.get("name") and isinstance(pool_key, str):
+        # The recorded owner's pool, and only while that entry still serves the snapshot's address:
+        # a moved entry's pool would swap the primary onto its new host.
+        # Identified by its durable ``providers.<key>`` when it has one, so a display-name edit keeps it.
+        from agent.credential_pool import CUSTOM_POOL_PREFIX, credential_pool_matches_provider
+        identity = f"{CUSTOM_POOL_PREFIX}{str(owner.get('provider_key') or '').strip() or owner['name']}"
+        return pool_key.strip().lower() in _pool_keys_for_custom_entry(owner["name"], owner) and (
+            credential_pool_matches_provider(pool, identity, base_url=snap.get("base_url")))
+    return pool_matches_runtime(pool, snap.get("provider"), snap.get("requested_provider"), str(snap.get("base_url") or ""))
 
 
 def named_custom_entry(provider_name: Optional[str], config: Optional[dict] = None) -> Optional[tuple[str, dict[str, Any]]]:

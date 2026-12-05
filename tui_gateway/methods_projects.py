@@ -402,7 +402,7 @@ def _coalesced_tree_build(key: tuple, build):
     """Run ``build()`` for ``key`` (profile + every arg that shapes the reply), sharing it with
     identical requests that arrive before it starts reading. A request arriving mid-build never
     gets that build (it may predate a write the caller saw): it queues ONE follow-up build that
-    every later arrival shares. ``_TREE_BUILD_SLOTS`` caps builds across keys, since parallel
+    every arrival shares until that follow-up starts reading. ``_TREE_BUILD_SLOTS`` caps builds across keys, since parallel
     builds contend for the GIL and finish later than running them in turn."""
     with _TREE_BUILD_LOCK:
         slot = _TREE_BUILDS.setdefault(key, {"queued": None, "running": None})

@@ -203,7 +203,7 @@ class _Transport:
 def test_tree_requests_and_other_long_requests_never_wait_on_each_others_workers(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
-    release = threading.Event()
+    free_shared, free_tree = threading.Event(), threading.Event()
     def answer(rid, params):
         return {"jsonrpc": "2.0", "id": rid, "result": {}}
 
@@ -215,15 +215,14 @@ def test_tree_requests_and_other_long_requests_never_wait_on_each_others_workers
         monkeypatch.setattr(server, "_tree_pool", tree)
 
         # Every shared worker busy: a tree request still answers.
-        shared.submit(release.wait, 10)
+        shared.submit(free_shared.wait, 10)
         transport = _Transport()
         assert server.dispatch({"id": "t1", "method": "projects.tree", "params": {}}, transport) is None
         wait_until(lambda: [f["id"] for f in transport.frames] == ["t1"])
-        release.set()
+        free_shared.set()
 
         # Every tree worker busy: other long requests still answer.
-        release.clear()
-        tree.submit(release.wait, 10)
+        tree.submit(free_tree.wait, 10)
         assert server.dispatch({"id": "l1", "method": "test.long", "params": {}}, transport) is None
         wait_until(lambda: [f["id"] for f in transport.frames] == ["t1", "l1"])
-        release.set()
+        free_tree.set()

@@ -50,7 +50,7 @@ import {
   stampMessagingRowsWithListServer
 } from '@/store/session'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
-import { reconcileMessagingRefresh } from '@/store/session-messaging-pages'
+import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -145,23 +145,24 @@ function dropRemovalRaced(sessions: SessionInfo[], snapshot: SessionTombstoneGen
 /** Publish a messaging refresh page and report whether it hit the cap. A
  *  capped page keeps the rows "Load more" paged in past it (see
  *  {@link reconcileMessagingRefresh}); `fetched` is the raw page before the
- *  messaging-source filter, the length the cap applies to. */
+ *  messaging-source filter and any carried-forward rows: the cap applies to
+ *  its length and the window's edge is read from it. */
 function publishMessagingRefresh(
   rows: SessionInfo[],
   fetched: readonly SessionInfo[] | undefined,
   profileScope: string,
   sessionProfile: string
 ): boolean {
-  const capped = (fetched?.length ?? 0) >= MESSAGING_SECTION_LIMIT
+  const windowEdge = messagingWindowEdge(fetched, MESSAGING_SECTION_LIMIT)
   const scopeProfile = botModeFetchScope(profileScope)?.displayProfile ?? sessionProfile
 
   setMessagingSessions(prev => {
-    const next = reconcileMessagingRefresh(prev, rows, capped, scopeProfile)
+    const next = reconcileMessagingRefresh(prev, rows, windowEdge, scopeProfile)
 
     return sameCronSignature(prev, next) ? prev : next
   })
 
-  return capped
+  return windowEdge !== null
 }
 
 // Rows a session refresh must preserve even if the aggregator omits them:

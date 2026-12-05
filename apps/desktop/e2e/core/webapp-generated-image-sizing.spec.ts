@@ -332,9 +332,11 @@ async function assertDesktopFitAndLightbox(page: Page, geometry: ViewportGeometr
   const square = geometry.items.find(item => item.label === 'gen-square')!
   const landscape = geometry.items.find(item => item.label === 'gen-landscape')!
 
-  // Preserves #74564 landscape preview width (40rem = 640px at 16px root font-size).
+  // Preserves #74564 landscape preview size (40rem = 640x360 at 16px root font-size).
   expect(landscape.width, '1280x800 16:9 landscape spans full 40rem preview width').toBeGreaterThanOrEqual(638)
   expect(landscape.width).toBeLessThanOrEqual(642)
+  expect(landscape.height, '1280x800 16:9 landscape preserves 360px height').toBeGreaterThanOrEqual(358)
+  expect(landscape.height).toBeLessThanOrEqual(362)
 
   // Clicking opens ImageLightbox meaningfully larger than the inline preview.
   await page.locator('[data-slot="aui_generated-image"] button').first().click()

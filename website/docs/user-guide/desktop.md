@@ -69,8 +69,8 @@ an agent when there is more than one; Start blank uses the current gateway's def
 The sidebar replaces the Bots tab and gateway/profile selectors with gateway-grouped agents.
 Each agent includes its canonical **Bot Chat**. Changing the layout does not migrate, relabel or
 delete profiles, conversations or pins. For recovery, turn off **Settings → Appearance →
-Advanced → Redesigned interface** (in classic: **Appearance → Window layout → Redesigned
-interface**) to return to the classic shell; turn it on to restore the redesigned workspace.
+Redesigned interface** to return to the classic shell; turn it on to restore the redesigned
+workspace.
 If the redesigned shell fails before Settings loads, use **Switch back to classic** on the crash
 screen, **Start in classic** on the boot-failure screen, open the Webapp with `?shell=classic` (the
 native app has no URL bar), or as a last resort set `"hermes.desktop.agentShell.v1": "false"` in

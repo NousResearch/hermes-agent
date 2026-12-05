@@ -10,7 +10,7 @@ description: "把你的 Hermes profile 变成一支具名的 Bot 团队——每
 Bot 模式**内置于 [Hermes 桌面应用](./desktop.md)**和 **[Webapp](./desktop.md#use-the-desktop-workspace-from-a-browser)**中，**默认开启**——无需安装：
 
 - **新版界面（桌面应用与 Webapp 默认）：**Bot 以按机器/gateway 分组的卡片形式出现在左侧 **Chats** 边栏的 **Agents（智能体）**分区中（创建群聊后，上方还会出现独立的 **Group chats（群聊）**分区）；左侧导航栏中的 **Agents** 入口可打开完整的智能体目录与设置页，周期性任务则在左侧导航栏的 **Routines（例行任务）**视图中管理（当前对话右侧的 **Overview** 面板也提供快速开关）。
-- **经典界面**（在 Settings → Appearance → Advanced 中关闭 **Redesigned interface**，或在 Webapp 中附加 `?shell=classic`）：Bot 模式在左侧边栏中以 **Bots** 标签页的形式紧挨着 **Sessions** 出现；当 **Bots** 标签页处于激活状态时，**Routines** 面板会停靠在对话旁边。
+- **经典界面**（在 Settings → Appearance 中关闭 **Redesigned interface**，或在 Webapp 中附加 `?shell=classic`）：Bot 模式在左侧边栏中以 **Bots** 标签页的形式紧挨着 **Sessions** 出现；当 **Bots** 标签页处于激活状态时，**Routines** 面板会停靠在对话旁边。
 
 在 Webapp 中，Agents、Bot Chat、群聊、`@提及` 和 Routines 的使用方式与原生桌面应用一致。跨网络查看**智能体屏幕（Agent Screen）**需要 HTTPS（或通往 `127.0.0.1` 的 SSH 隧道）；跨机器中继私信需要桌面窗口或 Webapp 标签页保持连接（如需始终在线的无界面跨机器通信，请使用下方的 `hermes peer`）。
 

@@ -115,7 +115,7 @@ class TestRestorePrimaryRuntime:
         from agent.route_verdicts import ROUTE_REJECTION_FIELDS
 
         agent = _make_agent(fallback_model={"provider": "openrouter", "model": "anthropic/claude-sonnet-4"})
-        primary = dict(zip(ROUTE_REJECTION_FIELDS, (True, False, True, False)))
+        primary = {name: i % 2 == 0 for i, name in enumerate(ROUTE_REJECTION_FIELDS)}
         for name, value in primary.items():
             setattr(agent, name, value)
 

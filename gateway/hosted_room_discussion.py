@@ -1024,7 +1024,9 @@ def _tools_record(result: Any, *, task: DiscussionTaskPlan, room: DiscussionRoom
     digest = task.identity.task_id.removeprefix("dtask:")
     return EventPlan(
         event_id=f"dtools:{digest}", kind=TOOLS_EVENT_KIND, actor={"kind": "gateway", "id": room.gateway_id},
-        payload={**_turn_coordinates(task), "message_event_id": message_event_id, "tools": tools,
+        # Only what a reader needs: the record shares the host's event budget with replies, and without a
+        # task_id it never reads as its turn's terminal event (``hosted_room_lead.first_round_members``).
+        payload={"member_id": task.member.member_id, "message_event_id": message_event_id, "tools": tools,
                  **({"omitted": omitted} if type(omitted) is int and omitted > 0 else {})},
         authority_gateway_id=room.gateway_id, authority_epoch=room.authority_epoch)
 

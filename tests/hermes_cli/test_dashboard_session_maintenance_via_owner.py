@@ -101,6 +101,24 @@ async def test_bulk_delete_under_a_gateway_is_run_by_the_owner(owned):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('gateway', [True, False], ids=['owner', 'offline'])
+async def test_a_bulk_delete_skips_a_chat_with_queued_work_and_deletes_the_rest(home, gateway):
+    from persistence.sqlite.authority._admission_store import admit_session_input
+    admit_session_input(raw_holder(home.handle), epoch=home.authority.epoch, principal_id='human',
+                        session_id='old', request_id='queued', payload={'text': 'x'})
+    owner = ProfileOwnership()
+    if gateway:
+        owner.reserve([home.path])
+    try:
+        result = await routes.bulk_delete_sessions_endpoint(BulkDeleteSessions(ids=['picked', 'old'], profile=None))
+    finally:
+        if gateway:
+            owner.release(home.path)
+    assert result == {'ok': True, 'deleted': 1, 'skipped_active': ['old']} and bool(home.calls) is gateway
+    assert session_row(home.handle, 'picked') is None and session_row(home.handle, 'old') is not None
+
+
+@pytest.mark.asyncio
 async def test_delete_empty_under_a_gateway_is_run_by_the_owner(owned):
     assert await routes.delete_empty_sessions_endpoint(profile=None) == {'ok': True, 'deleted': 1}
     assert session_row(owned.handle, 'empty') is None and session_row(owned.handle, 'kept') is not None

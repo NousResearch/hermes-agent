@@ -60,7 +60,8 @@ def _runner(monkeypatch, *, viewers=None):
     admitted = []
 
     async def admit(_runner, _adapter, source, text, producer, **_kw):
-        admitted.append((source.platform, source.chat_id, producer, text.splitlines()[0]))
+        admitted.append((getattr(source.platform, "value", source.platform), source.chat_id, producer,
+                         text.splitlines()[0]))
         return True
 
     monkeypatch.setattr(session_automation, "admit_route_wake", admit)
@@ -106,3 +107,44 @@ def test_the_gateway_leaves_a_cli_loop_to_its_live_cli_and_to_an_ended_chat(home
     goals._get_session_db().sessions.end(SessionId(SID), "cli_close")
     assert _scan(runner).ticks_fired == 0  # the user quit that CLI: no wakeup into a closed chat
     assert admitted == []
+
+
+def test_a_scoped_chat_gets_the_wake_under_its_own_routing_key(home, monkeypatch, tmp_path):
+    """A Slack chat's routing key carries its workspace (``scope_id``); a wake keyed without it names another chat.
+    The real store's entry is the one the CLI resumed: its restored origin and key are what the tick runs under."""
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore, build_session_key
+
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    slack = SessionSource(platform=Platform.SLACK, chat_id="C123", chat_type="group", user_id="U1",
+                          scope_id="T-workspace")
+    entry = store.get_or_create_session(slack)
+    assert "T-workspace" in entry.session_key  # the key really is scoped
+    goals._get_session_db().sessions.create(NewSession(session_id=SessionId(entry.session_id), source="slack"))
+    from gateway.session_viewer_automation import invoke
+    from hermes_cli.loops import LoopManager
+
+    assert "error" not in invoke(None, "loop", entry.session_id, "set", ["check the tracker"],
+                                 {"interval_seconds": 2700})
+    mgr = LoopManager(entry.session_id)
+    mgr.state.next_due_at = time.time() - 60
+    mgr._save()
+
+    runner, _admitted = _runner(monkeypatch)
+    runner.session_store = store
+    runner.config = GatewayConfig()
+    runner._session_key_for_source = lambda source: GatewayRunner._session_key_for_source(runner, source)
+    runner._build_process_event_source = lambda evt: GatewayRunner._build_process_event_source(runner, evt)
+    runner._get_cached_session_source = lambda _key: None
+    keys = []
+
+    async def admit(_runner, _adapter, source, text, producer, **_kw):
+        keys.append((getattr(source, "scope_id", None), runner._session_key_for_source(source)))
+        return True
+
+    from gateway import session_automation
+    monkeypatch.setattr(session_automation, "admit_route_wake", admit)
+    asyncio.run(runner._loop_wakeup_fire_one(entry.session_id, LoopManager(entry.session_id).state, time.time(),
+                                             set()))
+    assert keys == [("T-workspace", entry.session_key)]
+    assert build_session_key(slack) == entry.session_key

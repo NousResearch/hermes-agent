@@ -546,8 +546,11 @@ class GatewayGoalsMixin:
             source = self._build_process_event_source({"session_key": session_key, **fields}) or source
         return source, session_key
 
-    def _orphaned_loop_route(self, sid: str) -> dict:
-        """The route of the open chat that owns ``sid``'s route-less loop, or ``{}`` while it is not the gateway's.
+    def _orphaned_loop_source(self, sid: str, profile: Optional[str]) -> tuple[Any, Optional[str]]:
+        """``(source, session_key)`` of the open chat that owns ``sid``'s route-less loop, ``(None, None)`` while
+        it is not the gateway's. The routing entry's own restored origin and key are returned as they are, never
+        rebuilt from route fields: a key carries more than a route does (Slack's ``scope_id``, a Discord
+        auto-thread's prospective thread, a profile namespace), and a rebuilt one names a different chat.
 
         The classic CLI saves its ``/loop`` without a route (``GatewayLoopManager.set``) and fires it from its own
         idle hook. Once that CLI is gone (a closed terminal, a reboot) nothing fired it again: every other viewer
@@ -563,13 +566,15 @@ class GatewayGoalsMixin:
         store = getattr(self, "session_store", None)
         entry = store.lookup_by_session_id(sid) if store is not None else None
         if entry is None or entry.suspended:
-            return {}
+            return None, None
         if (source := self._restored_source(entry)) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            return {}
+            return None, None
         row = (db := _get_session_db()) and db.sessions.get(SessionId(sid))
         if row is None or row.ended_at is not None or viewer_driven(active_authority(self), source.chat_id):
-            return {}
-        return {k: v for k, v in source.to_dict().items() if isinstance(v, str) and v}
+            return None, None
+        if profile and not getattr(source, "profile", None):
+            source.profile = profile  # the injected turn's runtime scope, as ``_loop_route_source`` pins it
+        return source, entry.session_key
 
     def _loop_tick_event(self, source: Any, wakeup: str, claim: Optional[str], quiet_sid: Optional[str]) -> Any:
         """The adapter-path tick turn: internal, carrying its claim token, and heartbeat-quiet when asked."""
@@ -590,15 +595,14 @@ class GatewayGoalsMixin:
         if not state.awaiting_response and now < state.next_due_at:
             return
         route = state.route or {}
-        if not (route.get("platform") and route.get("chat_id")):
-            route = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                self._orphaned_loop_route, sid)
-        if not (route.get("platform") and route.get("chat_id")):
-            return  # a viewer still drives it (the classic CLI's idle hook), or no open chat owns it
-        source, session_key = self._loop_route_source(route, route.get("profile") or profile)
+        if route.get("platform") and route.get("chat_id"):
+            source, session_key = self._loop_route_source(route, route.get("profile") or profile)
+        else:  # route-less: the classic CLI's, ours only once no viewer drives it and its chat is open
+            source, session_key = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                self._orphaned_loop_source, sid, profile)
         if source is None:
             return
-        platform_name = route["platform"]
+        platform_name = getattr(source.platform, "value", source.platform)
         if state.awaiting_response:
             # A claimed tick: its turn is queued or running. Once the chat is idle, a claim whose turn
             # left the queue without running is released (a turn running now completes it itself).

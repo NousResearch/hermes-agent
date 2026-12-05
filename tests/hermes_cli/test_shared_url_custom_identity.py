@@ -1,0 +1,38 @@
+"""Two ``providers:`` entries on one relay URL, each with its own key and model (#143568).
+
+A bare ``custom`` session row keeps only the URL and the model. Every resume heal (TUI resume,
+workdir restore, CLI /model, gateway session config) recovers its identity through
+``canonical_custom_identity``, which must name the entry serving that model, not the first entry on
+the URL: resuming onto the first one bills its key for a model it never declared.
+"""
+
+import json
+
+from hermes_cli.runtime_provider import canonical_custom_identity, resolve_runtime_provider
+
+RELAY = "https://relay.example.test/v1"
+CONFIG = {
+    "model": {"provider": "custom:77-api", "default": "glm-5.3"},
+    "providers": {
+        "77-api": {"api": RELAY, "key_env": "HERMES_TEST_RELAY_GLM_KEY", "discover_models": False,
+                   "models": {"glm-5.3": {}}},
+        "77-api-deepseek": {"api": RELAY, "key_env": "HERMES_TEST_RELAY_DS_KEY", "discover_models": False,
+                            "models": {"DeepSeek-V4.1-Flash": {}}},
+    },
+}
+
+
+def test_bare_custom_row_on_a_shared_url_resumes_on_the_entry_serving_its_model(monkeypatch):
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(json.dumps(CONFIG))
+    monkeypatch.setenv("HERMES_TEST_RELAY_GLM_KEY", "glm-key")
+    monkeypatch.setenv("HERMES_TEST_RELAY_DS_KEY", "ds-key")
+
+    for model, entry, key in (("DeepSeek-V4.1-Flash", "custom:77-api-deepseek", "ds-key"),
+                              ("glm-5.3", "custom:77-api", "glm-key")):
+        healed = canonical_custom_identity(base_url=RELAY, model=model)
+        assert healed == entry
+        assert resolve_runtime_provider(requested=healed, target_model=model)["api_key"] == key
+    # A model no entry declares still lands on the URL's first entry, as before.
+    assert canonical_custom_identity(base_url=RELAY, model="unlisted") == "custom:77-api"

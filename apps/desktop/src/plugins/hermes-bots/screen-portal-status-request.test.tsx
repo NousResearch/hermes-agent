@@ -429,6 +429,27 @@ describe('status probe retries', () => {
     view.unmount()
   })
 
+  it('backs off and caps retries when newer requests keep dropping the probe replies', async () => {
+    vi.useFakeTimers()
+    // A pane refresh overtakes every probe and never saves a status.
+    vi.mocked(host.requestProfile).mockImplementation(async () => {
+      beginScreenStatusRequest(remoteBot)
+
+      return running
+    })
+
+    const view = renderHook(() => useScreenPortalState(remoteBot))
+    await flush()
+    await advance(120_000)
+    const callsAtCap = vi.mocked(host.requestProfile).mock.calls.length
+    expect(callsAtCap).toBeGreaterThan(1)
+    expect(callsAtCap).toBeLessThanOrEqual(7)
+
+    await advance(600_000)
+    expect(host.requestProfile).toHaveBeenCalledTimes(callsAtCap)
+    view.unmount()
+  })
+
   it('asks again when a newer status request overtakes a -32601 probe and writes nothing', async () => {
     vi.useFakeTimers()
     let rejectProbe: (error: Error) => void = () => undefined

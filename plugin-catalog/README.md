@@ -237,9 +237,9 @@ the plugin integrates into Hermes, and that company is well known or reputable.
 `verified`; a contributor PR that sets either is changed to `community` in
 review. The required `Plugin catalog trusted-tier approval` check
 (`.github/workflows/plugin-catalog-trusted-tier.yml`) blocks any PR that adds an
-entry at `official` or `verified`, or moves an entry onto one of them, until
-@teknium1 or @unsupportedpastels approves it; pin bumps of an entry already at
-that tier are not gated.
+entry at `official` or `verified`, moves an entry onto one of them, or newly sets
+`default: true`, until @teknium1 or @unsupportedpastels approves it; pin bumps of
+an entry already at its tier are not gated.
 
 `default: true` ships an entry to every Hermes home at its pinned commit and
 enables it automatically:

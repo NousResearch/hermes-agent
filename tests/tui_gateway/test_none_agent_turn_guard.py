@@ -129,12 +129,29 @@ def test_build_finishing_after_close_records_reason_and_closes_orphan(monkeypatc
 
 def test_build_failing_with_nous_auth_error_surfaces_oauth_auth_on_turn(monkeypatch, tmp_path):
     """When standalone tui_gateway fails agent init because Nous is signed out, both the init error
-    and a subsequent turn refusal carry the OAuth auth surface instead of generic agent_init_failed."""
+    (validated through the real _emit / ErrorPayload wire contract) and a subsequent turn refusal
+    carry the OAuth auth surface instead of generic agent_init_failed."""
     from hermes_cli.auth import AuthError
     from tui_gateway import entry
 
-    emitted = _turn_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(server.threading, "Thread", _InlineThread)
+    monkeypatch.setattr(server, "_wire_callbacks", lambda sid: None)
+    monkeypatch.setattr(server, "_sync_agent_model_with_config", lambda sid, session: None)
+    monkeypatch.setattr(server, "_session_cwd", lambda session: str(tmp_path))
+    monkeypatch.setattr(server, "_register_session_cwd", lambda session: None)
+    monkeypatch.setattr(server, "_tts_stream_begin", lambda: None)
+    monkeypatch.setattr(server, "_sync_session_key_after_compress", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_get_usage", lambda agent: {})
     monkeypatch.setattr(entry, "ensure_mcp_discovery_started", lambda: None)
+    emitted: list[tuple] = []
+
+    def _capture_frame(frame: dict) -> bool:
+        if frame.get("method") == "event":
+            params = frame.get("params") or {}
+            emitted.append((params.get("type"), params.get("session_id"), params.get("payload")))
+        return True
+
+    monkeypatch.setattr(server, "write_json", _capture_frame)
 
     def _raise_nous_signed_out(_sid, _key, **_kwargs):
         raise AuthError("Hermes is not logged into Nous Portal.", provider="nous",

@@ -480,3 +480,65 @@ def test_compacted_lineage_and_plugin_media_assistant_reference_stay_correct(pre
     assert expanded.json()["message"]["content"] == ancestor_term
     assert "content_truncated" not in expanded.json()["message"]
 
+
+
+@pytest.mark.parametrize("gap", ["another_chat", "same_turn"])
+def test_full_only_tool_results_are_found_by_their_turn_not_row_id_distance(preview_client, gap):
+    """Row ids are global to the profile store, so other chats' rows (or a long turn) can sit between a
+    result and the row that makes it full-only. An agent-delivery result whose call was issued earlier
+    in its turn, and a plugin result whose MEDIA: reply comes later in its turn, stay whole on both
+    backends; a MEDIA: reply in a later turn does not count."""
+    from persistence.sqlite.conversation._store.tool_preview import apply_tool_preview_python
+
+    db, client, _ = preview_client
+    seed_session(db, "busy-other", "desktop")
+    pad = "W" * 5000
+    delivery = json.dumps({"output": f"Reply body {pad}\nsession_id: s-2", "exit_code": 0})
+    plugin_json = json.dumps({"path": "/tmp/synth.wav", "waveform": [1] * 2000})
+    late_plugin = json.dumps({"path": "/tmp/late.wav", "waveform": [2] * 2000})
+
+    def gap_rows(count):
+        if gap == "another_chat":
+            _append_batch(db, "busy-other", [{"role": "user", "content": f"other {i}"} for i in range(count)])
+            return []
+        return [{"role": "tool", "content": "{}", "tool_call_id": f"c-f{i}", "tool_name": "todo"} for i in range(count)]
+
+    def call(cid, name, arguments):
+        return {"id": cid, "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
+
+    _append_batch(db, "preview-sess", [
+        {"role": "user", "content": "ask scribe, then render"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            call("c-deliver", "terminal", {"command": 'hermes -p scribe chat -q "Message from robot: hi"'}),
+            call("c-plug", "mcp__meshy__generate", {"prompt": "cube"}),
+        ]},
+    ])
+    _append_batch(db, "preview-sess", [
+        *gap_rows(70),
+        {"role": "tool", "content": delivery, "tool_call_id": "c-deliver", "tool_name": "terminal"},
+        {"role": "tool", "content": plugin_json, "tool_call_id": "c-plug", "tool_name": "mcp__meshy__generate"},
+    ])
+    _append_batch(db, "preview-sess", [
+        *gap_rows(20),
+        {"role": "assistant", "content": "Rendered your audio:\nMEDIA:/tmp/synth.wav"},
+        {"role": "user", "content": "render another"},
+        {"role": "assistant", "content": "", "tool_calls": [call("c-late", "mcp__meshy__generate", {"prompt": "ball"})]},
+        {"role": "tool", "content": late_plugin, "tool_call_id": "c-late", "tool_name": "mcp__meshy__generate"},
+        {"role": "user", "content": "and attach it"},
+        {"role": "assistant", "content": "MEDIA:/tmp/late.wav"},
+    ])
+
+    resp = client.get("/api/sessions/preview-sess/messages?limit=500&order=latest&tool_preview_chars=2048")
+    assert resp.status_code == 200
+    sqlite_rows = {m["tool_call_id"]: m for m in resp.json()["messages"] if m["role"] == "tool"}
+    reference_rows = {
+        m["tool_call_id"]: m
+        for m in apply_tool_preview_python(transcript_rows(db, "preview-sess"), limit=2048)
+        if m["role"] == "tool"
+    }
+
+    for backend, by_call in (("sqlite", sqlite_rows), ("reference", reference_rows)):
+        assert by_call["c-deliver"]["content"] == delivery, backend
+        assert by_call["c-plug"]["content"] == plugin_json, backend
+        assert "content_truncated" not in by_call["c-deliver"] and "content_truncated" not in by_call["c-plug"], backend
+        assert by_call["c-late"]["content_truncated"] is True, backend

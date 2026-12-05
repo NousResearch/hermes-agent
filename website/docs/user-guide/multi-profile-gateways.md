@@ -898,9 +898,10 @@ broadening it to every sender on the platform.
 
 Sender routing selects a profile; it is not deny-by-default authorization. A sender that
 matches no route falls through to the default/active profile, exactly like an unrouted
-channel. To give one person a privileged profile and everyone else a restricted one, declare
-the privileged sender route first, add a platform-wide catch-all route to the restricted
-profile after it, and keep the platform's own ingress allowlist in place.
+channel, unless the platform is listed in `gateway.require_profile_route` (below). To give
+one person a privileged profile and everyone else a restricted one, declare the privileged
+sender route first, add a platform-wide catch-all route to the restricted profile after it,
+and keep the platform's own ingress allowlist in place.
 
 A route applies only to messages received by the **default profile's bot**
 unless it names another bot with `bot_profile: <profile>`. Telegram DMs use the
@@ -942,6 +943,33 @@ multiplexing off the routes are ignored. If an explicit route matches but its
 target profile is not installed (or was deleted), the gateway rejects that ingress and logs the route and target. It does not run
 the default profile. Traffic that matches no route keeps the historical
 default-profile behavior.
+
+To make a route a requirement for a platform, list the platform in
+`gateway.require_profile_route` (in the same config.yaml as `profile_routes`):
+
+```yaml
+gateway:
+  multiplex_profiles: true
+  require_profile_route: [discord]
+  profile_routes:
+    - {name: owner, platform: discord, user_id: "<your user id>", profile: default}
+    - {name: everyone-else, platform: discord, profile: restricted}
+```
+
+A message of a listed platform that reaches the default profile's bot and matches
+no route is then refused (dropped, with a warning in the gateway log) instead of
+running in the default profile. So is every such message while the gateway runs
+without multiplexing, the owner's included, and any message whose route cannot be
+resolved because of an error. A deleted, misspelled (`platform: Discord`) or
+skipped catch-all route then refuses messages instead of serving them in the
+privileged profile. Messages to a secondary profile's own bot keep running in
+that profile. Platform names are case-insensitive; a value that cannot be read as
+platform names is read as every platform, and a name that is not a known platform
+protects nothing (both are logged). The setting is read when the gateway starts. If
+the gateway cannot process config.yaml then and falls back to `.env` and
+`gateway.json`, it still reads this setting from the file, or from the file's last
+good copy when the YAML does not parse. It applies to new messages: it does not refuse
+a turn admitted before it took effect, or one resumed after a restart.
 
 Cron jobs owned by a routed profile deliver through the shared bot too, but
 only to targets an enabled route with a `chat_id`/`thread_id` maps to that

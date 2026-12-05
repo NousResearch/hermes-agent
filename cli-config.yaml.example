@@ -1443,6 +1443,11 @@ gateway:
   # its stack; "raise" fails the call (CI / development). Off by default.
   # sessiondb_loop_guard: off
 
+  # Platforms whose messages to the default profile's bot must match one of
+  # gateway.profile_routes: no match, no multiplexing or a routing error refuses
+  # the message instead of running it in the default profile. Off by default.
+  # require_profile_route: [discord]
+
 # =============================================================================
 # Toolsets
 # =============================================================================

@@ -2125,10 +2125,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # hand (it is not an opt-out from the one-gateway-per-host model, which has none). Only the
         # AUTOMATIC path reads this: `hermes gateway migrate --multiplex` is explicit and proceeds.
         "auto_multiplex_migration": True,
-        # Route inbound chats of the default profile's bots to another profile
-        # (gateway/profile_routing.py): [{profile, platform, chat_id|user_id|guild_id|...}].
-        # Most-specific match wins; only read by the multiplexing default gateway.
+        # Route inbound chats of the default profile's bots to another profile (gateway/profile_routing.py):
+        # [{profile, platform, chat_id|user_id|guild_id|...}]; most-specific match wins; multiplexing only.
         "profile_routes": [],
+        "require_profile_route": [],  # platforms (["discord"]) whose unrouted messages are refused
         # Scale-to-zero idle TIMEOUT only. When an instance is opted in via the NAS "Labs" toggle
         # (HERMES_SCALE_TO_ZERO env stamp) AND messaging is relay-only/absent AND a wakeUrl is
         # registered, the relay transport goes dormant so the platform (e.g. Fly autostop) can

@@ -9,13 +9,17 @@ A route applies only to messages received by the bot of its ``bot_profile`` (def
 default profile's shared bot). Telegram DM ``chat_id == user_id`` for EVERY bot, so without
 this a ``chat_id`` route meant for the shared bot would re-home the same user's DM with a
 dedicated secondary bot into another profile (#104933).
+
+``gateway.require_profile_route`` lists platforms whose messages to the default profile's bot
+must match a route: no match, no multiplexing or an error resolving the route refuses the
+message instead of running it in that bot's profile.
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +53,8 @@ def _whatsapp_user_chat_ids_match(platform: str, left: Optional[str], right: Opt
 
 
 class ProfileRouteRejected(RuntimeError):
-    """An explicit route matched a profile this gateway does not serve (``profile``, when known)."""
+    """An explicit route matched a profile this gateway does not serve (``profile``, when known), or
+    a platform that requires a route had none (``unrouted``) or failed to resolve one (``error``)."""
 
     @property
     def profile(self):
@@ -190,3 +195,82 @@ def match_profile_route(
                          user_id=user_id):
             return route
     return None
+
+
+def served_route_profile(name: str, profile: str, served: Callable[[], set]) -> str:
+    """*profile*, selected by route *name*, when this gateway serves it; else ``ProfileRouteRejected``
+    (logged). An explicit route never runs its message in another profile, so an unreadable served
+    set (*served* raises) refuses too."""
+    try:
+        names = served()
+    except Exception as exc:
+        logger.warning(
+            "Rejecting profile route %r because the served-profile set could not be resolved",
+            name, exc_info=True)
+        raise ProfileRouteRejected(name) from exc
+    if profile not in names:
+        logger.warning("Rejecting profile route %r: target profile %r is not served", name, profile)
+        raise ProfileRouteRejected(name, profile)
+    return profile
+
+
+# ``gateway.require_profile_route`` value Hermes cannot read as platform names: every platform.
+EVERY_PLATFORM = "*"
+
+
+def parse_required_route_platforms(raw: Any) -> frozenset:
+    """``gateway.require_profile_route``: a list of platform names (case-insensitive; a string of
+    names separated by commas or spaces, or the JSON-array string ``hermes config set`` stores, also
+    reads; :func:`agent.skill_utils.parse_platform_names`). Unset, ``false``, an empty text or list
+    name none; any other value (another type, ``0`` or a mapping included, an array string that does
+    not parse) reads restrictively, as every platform. An unknown name is kept and warned about."""
+    from agent.skill_utils import parse_platform_names
+    items = parse_platform_names(raw)
+    if items is None:
+        logger.warning(
+            "gateway.require_profile_route %r is not a list of platform names; "
+            "every platform now requires a profile route", raw)
+        return frozenset({EVERY_PLATFORM})
+    from gateway.config import Platform, platform_value
+    names = frozenset(platform_value(name) for name in items) - {""}
+    for name in sorted(names - {EVERY_PLATFORM}):
+        try:
+            Platform(name)
+        except ValueError:
+            logger.warning("gateway.require_profile_route lists %r, which is not a known platform", name)
+    return names
+
+
+def route_required(config: Any, source: Any, adapter_profile: Optional[str]) -> bool:
+    """True when *source* must match a profile route: its platform is in
+    ``gateway.require_profile_route`` and the default profile's bot received it. A secondary
+    profile's own bot serves its own profile; routes only re-home the default bot's messages."""
+    required = getattr(config, "require_profile_route", None)
+    if not isinstance(required, frozenset) or not required:
+        return False
+    platform = getattr(source, "platform", None)
+    platform = str(getattr(platform, "value", platform))
+    if platform not in required and EVERY_PLATFORM not in required:
+        return False
+    return not (isinstance(adapter_profile, str) and _bot_profile_key(adapter_profile) is not None)
+
+
+def _where(source: Any) -> tuple:
+    return getattr(getattr(source, "platform", None), "value", "?"), getattr(source, "chat_id", "?")
+
+
+def unrouted(config: Any, source: Any, adapter_profile: Optional[str], why: str) -> None:
+    """``None`` (the receiving bot's own profile) for a message no route selects, unless
+    :func:`route_required`: then ``ProfileRouteRejected("unrouted")``, logged with *why*."""
+    if route_required(config, source, adapter_profile):
+        logger.warning("Refusing %s/%s: gateway.require_profile_route lists the platform and %s",
+                       *_where(source), why)
+        raise ProfileRouteRejected("unrouted")
+
+
+def refuse_unresolved(config: Any, source: Any, adapter_profile: Optional[str], exc: Exception) -> None:
+    """Resolving *source*'s profile raised *exc*: when :func:`route_required`, refuse
+    (``ProfileRouteRejected("error")``) instead of letting the caller fall back to the bot's profile."""
+    if route_required(config, source, adapter_profile):
+        logger.warning("Refusing %s/%s: resolving its profile route failed", *_where(source), exc_info=exc)
+        raise ProfileRouteRejected("error") from exc

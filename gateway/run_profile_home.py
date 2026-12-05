@@ -18,7 +18,7 @@ def resolve_profile_home_for_source(runner, source) -> Path:
     Under multiplexing an explicitly named profile that is missing, not served (parked) or
     unresolvable raises ``ProfileRouteRejected``: the launch home is another profile, with its own
     config, memory and secrets (#154610). Only the no-profile case and single-profile gateways
-    keep the launch-home fallback."""
+    keep the launch-home fallback, except on a platform in ``gateway.require_profile_route``."""
     from gateway.profile_routing import ProfileRouteRejected
     from gateway.session_identity import identity_of
     from hermes_cli.profiles import (

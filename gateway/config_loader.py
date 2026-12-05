@@ -100,6 +100,7 @@ _TOPLEVEL_BRIDGE: tuple = (
     ("multiplex_profiles", "multiplex_profiles", "gwdata", None, None),
     *_presence("room_link_url"),
     ("profile_routes", "profile_routes", "none", lambda v: isinstance(v, list), None),
+    ("require_profile_route", "require_profile_route", "none", None, None),
     *_presence("max_concurrent_sessions"),
     ("systemd_watchdog_seconds", "systemd_watchdog_seconds", "nested", None, None),
     ("streaming", "streaming", "dict", None, None),
@@ -544,6 +545,22 @@ def with_yaml_fallback(home: Path, read: Callable[[], T], fallback: Callable[[],
             Path(home) / "config.yaml", e,
         )
         return fallback()
+
+
+def with_required_routes(home: Path, gw_data: dict) -> dict:
+    """*gw_data* plus ``gateway.require_profile_route`` from a config.yaml the loader could not process:
+    the file itself when it still parses, else its last good copy (``load_user_config_effective``). The
+    gateway.json fallback drops the whole YAML layer, and with it the routes, but must not drop the
+    refusal of unrouted messages. A file with no readable copy at all leaves *gw_data* as it is."""
+    try:
+        from hermes_cli.config_effective import load_user_config_effective
+        raw = load_user_config_effective(Path(home) / "config.yaml")
+    except Exception:
+        logger.warning("Could not re-read %s: a gateway.require_profile_route it sets is not applied until "
+                       "it can be read", Path(home) / "config.yaml", exc_info=True)
+        return gw_data
+    found, value = _bridge_lookup(raw, raw.get("gateway"), gw_data, "require_profile_route", "none")
+    return {**gw_data, "require_profile_route": value} if found else gw_data
 
 
 def load_yaml_layer(home: Path, gw_data: dict) -> None:

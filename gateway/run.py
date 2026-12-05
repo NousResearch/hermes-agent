@@ -3926,49 +3926,46 @@ class GatewayRunner(
         stamps it). Gated on ``multiplex_profiles``, since the scoped run only activates under
         multiplexing; otherwise keys would be profile-namespaced while the agent ran in ``agent:main``.
         ``adapter_profile`` is the profile owning the receiving bot; only routes declaring it as
-        ``bot_profile`` apply (#104933)."""
+        ``bot_profile`` apply (#104933). On a platform in ``gateway.require_profile_route`` the default
+        bot refuses (``ProfileRouteRejected``) what would run unrouted, failures included."""
+        from gateway.profile_routing import (
+            ProfileRouteRejected, match_profile_route, refuse_unresolved, served_route_profile, unrouted)
         config = getattr(self, "config", None)
-        if not getattr(config, "multiplex_profiles", False):
-            return None
-        routes = getattr(config, "profile_routes", None)
-        if not routes:
-            return None
-        if adapter_profile is None:
-            # Sources built outside ``build_source`` may still carry the receiving adapter as provenance.
-            owner = self._transport_owner(source) if callable(getattr(source, "_transport_adapter_ref", None)) else None
-            if isinstance(owner, tuple):
-                adapter_profile = owner[1]
-        from gateway.profile_routing import ProfileRouteRejected, match_profile_route
         try:
-            matched = match_profile_route(
-                routes, platform=source.platform.value, guild_id=getattr(source, "guild_id", None),
-                chat_id=source.chat_id, thread_id=getattr(source, "thread_id", None),
-                parent_chat_id=getattr(source, "parent_chat_id", None),
-                adapter_profile=adapter_profile, user_id=getattr(source, "user_id", None))
-        except Exception as exc:
-            logger.warning(
-                "Rejecting %s/%s: profile route matching failed",
-                source.platform, source.chat_id, exc_info=True)
-            raise ProfileRouteRejected("matcher") from exc
-        if matched:
+            if not getattr(config, "multiplex_profiles", False):
+                return unrouted(config, source, adapter_profile, "gateway.multiplex_profiles is off")
+            routes = getattr(config, "profile_routes", None)
+            if not routes:
+                return unrouted(config, source, adapter_profile, "no profile_routes are configured")
+            if adapter_profile is None:
+                # Sources built outside ``build_source`` may still carry the receiving adapter as provenance.
+                owner = self._transport_owner(source) if callable(getattr(source, "_transport_adapter_ref", None)) else None
+                if isinstance(owner, tuple):
+                    adapter_profile = owner[1]
             try:
-                served = {name for name, _home in _multiplex_profile_homes(config)}
+                matched = match_profile_route(
+                    routes, platform=source.platform.value, guild_id=getattr(source, "guild_id", None),
+                    chat_id=source.chat_id, thread_id=getattr(source, "thread_id", None),
+                    parent_chat_id=getattr(source, "parent_chat_id", None),
+                    adapter_profile=adapter_profile, user_id=getattr(source, "user_id", None))
             except Exception as exc:
                 logger.warning(
-                    "Rejecting profile route %r because the served-profile set could not be resolved",
-                    matched.name, exc_info=True)
-                raise ProfileRouteRejected(matched.name) from exc
-            if matched.profile not in served:
-                logger.warning(
-                    "Rejecting profile route %r: target profile %r is not served",
-                    matched.name, matched.profile)
-                raise ProfileRouteRejected(matched.name, matched.profile)
-            return matched.profile
-        logger.debug(
-            "No profile route matched: platform=%s chat_id=%s thread_id=%s parent_chat_id=%s",
-            source.platform.value, source.chat_id,
-            getattr(source, "thread_id", None), getattr(source, "parent_chat_id", None))
-        return None
+                    "Rejecting %s/%s: profile route matching failed",
+                    source.platform, source.chat_id, exc_info=True)
+                raise ProfileRouteRejected("matcher") from exc
+            if matched:
+                return served_route_profile(
+                    matched.name, matched.profile, lambda: {name for name, _home in _multiplex_profile_homes(config)})
+            logger.debug(
+                "No profile route matched: platform=%s chat_id=%s thread_id=%s parent_chat_id=%s",
+                source.platform.value, source.chat_id,
+                getattr(source, "thread_id", None), getattr(source, "parent_chat_id", None))
+            return unrouted(config, source, adapter_profile, "no profile route matched")
+        except ProfileRouteRejected:
+            raise
+        except Exception as exc:
+            refuse_unresolved(config, source, adapter_profile, exc)
+            raise
 
     def _resolve_profile_home_for_source(self, source: SessionSource) -> Path:
         """Profile HERMES_HOME serving *source*; see ``gateway.run_profile_home``."""

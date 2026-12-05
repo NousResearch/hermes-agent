@@ -313,6 +313,26 @@ def parse_config_string_list(value) -> list[str]:
     return [str(item) for item in value] if isinstance(value, (list, tuple, set, frozenset)) else []
 
 
+def parse_platform_names(value) -> Optional[frozenset[str]]:
+    """A config value naming platforms, stripped and lower-cased (``*`` stays as written): a list, a
+    string of names separated by commas or spaces, or the JSON-array string ``hermes config set``
+    stores. Unset, ``false``, an empty text and an empty list name none. ``None`` for a value that
+    cannot be read as names (any other type, ``0`` and an empty mapping included, or an array string
+    that does not parse); callers read it as every platform."""
+    if value is None or value is False or isinstance(value, (str, list, tuple, set, frozenset)) and not value:
+        return frozenset()
+    if isinstance(value, str):
+        text = value.strip()
+        items = parse_config_string_list(text) if text.startswith("[") else re.split(r"[\s,]+", text)
+        if text.startswith("[") and items == [text]:
+            return None
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        items = parse_config_string_list(value)
+    else:
+        return None
+    return frozenset(item.strip().lower() for item in items) - {""}
+
+
 def _normalize_string_set(values) -> set[str]:
     return {name.strip() for name in parse_config_string_list(values) if name.strip()}
 

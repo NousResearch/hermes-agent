@@ -268,7 +268,7 @@ async def test_handoff_suspended_after_its_switch_does_not_undo_a_newer_resume(t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("resume_lands", ["during the summary", "during the route save"])
+@pytest.mark.parametrize("resume_lands", ["during the summary", "right after the route adopted the child"])
 async def test_compaction_finishing_after_a_resume_keeps_the_resumed_session(tmp_path, resume_lands):
     """A rotating /compress (or cache-edge compaction) of the old session commits after a /resume moved
     the topic: its child must neither take the route nor the topic binding, or the next message's
@@ -278,19 +278,42 @@ async def test_compaction_finishing_after_a_resume_keeps_the_resumed_session(tmp
     key = build_session_key(_make_source(thread_id=THREAD))
     compacting = _entry(key, "parent")  # the entry the compaction resolved before its summary ran
     store = runner._async_session_store
+    routes = {key: "parent"}
 
     async def resume():
         await runner._handle_resume_command(_make_event("/resume Newer Work", thread_id=THREAD))
-        store._entries = {key: _entry(key, "newer")}  # the route /resume left
+        routes[key] = "newer"
 
-    store._entries = {key: compacting}
-    store._save = AsyncMock(side_effect=resume if resume_lands == "during the route save" else None)
+    async def adopt(k, parent, child):  # the store's lock-held compare-and-swap
+        if routes.get(k) != parent:
+            return False
+        routes[k] = child
+        if resume_lands != "during the summary":
+            await resume()
+        return True
+
     if resume_lands == "during the summary":
         await resume()
+    store.adopt_compression_child = adopt
     store.persist_rotated_compression_child = AsyncMock(return_value=True)
     store.update_session = AsyncMock()
 
     await runner._persist_manual_compression(SimpleNamespace(session_id="parent-child"), compacting,
                                              _make_source(thread_id=THREAD), [])
+
+    assert runner.session_store.peek_session_id(key) == _bound_session(db) == "newer"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_rotation_finishing_after_a_resume_does_not_rebind_the_topic(tmp_path):
+    """The mid-turn rotation (and every other compaction commit) writes the binding through the same
+    seam: a /resume that took the topic first keeps it."""
+    db, runner = _bound_topic(tmp_path, "newer", "parent-child")
+    db.sessions.set_title("newer", "Newer Work")
+    key = build_session_key(_make_source(thread_id=THREAD))
+    await runner._handle_resume_command(_make_event("/resume Newer Work", thread_id=THREAD))
+
+    runner._sync_telegram_topic_binding(_make_source(thread_id=THREAD), _entry(key, "parent-child"),
+                                        reason="agent-run-compression")
 
     assert runner.session_store.peek_session_id(key) == _bound_session(db) == "newer"

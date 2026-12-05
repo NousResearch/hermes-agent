@@ -1,0 +1,54 @@
+"""GET /api/sessions/{session_id} returns projected list facets (unread, last_active, preview).
+
+Regression for PR #164611 review finding: single-row delta refreshes read
+``GET /api/sessions/{session_id}`` and need ``unread``, ``last_active``, and ``preview``
+matching the list projection so new replies flip a read chat back to unread.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+
+from hermes_cli.web_routers import sessions as sessions_router
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession, SessionId
+from persistence_assembly import open_persistence, profile_scope
+
+
+def test_get_session_detail_returns_unread_last_active_and_preview(tmp_path: Path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    store = open_persistence(profile_scope(home=home))
+    try:
+        sid = store.sessions.create(NewSession(session_id=SessionId("chat-unread-1"), source="desktop", model="test-model"))
+        store.sessions.set_title(sid, "Previously Read Chat")
+        t1 = time.time() - 60.0
+        store.messages.append(sid, NewMessage(role="user", content="First question here", timestamp=t1))
+        store.messages.append(sid, NewMessage(role="assistant", content="First answer", timestamp=t1 + 1.0))
+        # Mark read after the first exchange.
+        store.sessions.set_read(sid, True)
+    finally:
+        store.close()
+
+    detail_read = asyncio.run(sessions_router.get_session_detail("chat-unread-1"))
+    assert detail_read["unread"] is False
+    assert detail_read["preview"] == "First question here"
+    assert isinstance(detail_read["last_active"], float) and detail_read["last_active"] > 0
+
+    # A new reply lands after the last_read_at watermark from another process/turn.
+    store = open_persistence(profile_scope(home=home))
+    try:
+        t2 = time.time() + 10.0
+        store.messages.append(SessionId("chat-unread-1"), NewMessage(role="assistant", content="Fresh reply", timestamp=t2))
+    finally:
+        store.close()
+
+    detail_unread = asyncio.run(sessions_router.get_session_detail("chat-unread-1"))
+    assert detail_unread["unread"] is True
+    assert detail_unread["last_active"] >= t2 - 0.01
+    assert detail_unread["preview"] == "First question here"

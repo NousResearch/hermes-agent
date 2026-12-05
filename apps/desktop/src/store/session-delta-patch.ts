@@ -101,12 +101,44 @@ function findExistingRow(
   return undefined
 }
 
+function derivePatchedUnread(
+  fetched: SessionInfo & { last_read_at?: null | number },
+  existing: SessionInfo | undefined,
+  fallbackLastActive: number
+): boolean | undefined {
+  if (fetched.unread !== undefined) {
+    return Boolean(fetched.unread)
+  }
+
+  if (fetched.last_read_at === null) {
+    return false
+  }
+
+  if (typeof fetched.last_read_at === 'number') {
+    if (fallbackLastActive > fetched.last_read_at) {
+      return true
+    }
+
+    if (existing && (fetched.message_count ?? 0) > (existing.message_count ?? 0)) {
+      return true
+    }
+
+    return false
+  }
+
+  return existing?.unread
+}
+
 function normalizePatchedRow(
   fetched: SessionInfo,
   existing: SessionInfo | undefined,
   owner: { connectionId: null | string; profile: string }
 ): SessionInfo {
-  const raw = fetched as SessionInfo & { hidden?: boolean | number; last_activity_at?: number }
+  const raw = fetched as SessionInfo & {
+    hidden?: boolean | number
+    last_activity_at?: number
+    last_read_at?: null | number
+  }
   const profile = normalizeChangeProfile(fetched.profile || owner.profile)
   const fallbackLastActive = Math.max(
     Number(existing?.last_active || 0),
@@ -120,6 +152,7 @@ function normalizePatchedRow(
     fetched.is_active !== undefined
       ? Boolean(fetched.is_active)
       : fetched.ended_at == null && nowSec - fallbackLastActive < 300
+  const unread = derivePatchedUnread(raw, existing, fallbackLastActive)
 
   return {
     ...(existing ?? {}),
@@ -130,8 +163,9 @@ function normalizePatchedRow(
     is_default_profile: profile === 'default',
     last_active: fallbackLastActive,
     pinned: Boolean(fetched.pinned),
-    preview: fetched.preview ?? existing?.preview ?? null,
+    preview: fetched.preview || existing?.preview || null,
     profile,
+    ...(unread !== undefined ? { unread } : {}),
     ...(existing?._lineage_root_id && !fetched._lineage_root_id
       ? { _lineage_root_id: existing._lineage_root_id }
       : {}),

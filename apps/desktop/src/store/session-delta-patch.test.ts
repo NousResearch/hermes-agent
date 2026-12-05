@@ -259,4 +259,39 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     )
     expect(compResult.fallbackToFullRefresh).toBe(true)
   })
+
+  it('flips a previously read chat to unread on new replies from both new and legacy detail payloads', async () => {
+    const s1 = makeSession({ id: 's-read-1', last_active: 1000, message_count: 2, unread: false })
+    const s2 = makeSession({ id: 's-read-2', last_active: 1000, message_count: 2, unread: false })
+    setSessions([s1, s2])
+
+    // New backend returns explicit unread: true on GET /api/sessions/{id}.
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({ id: 's-read-1', last_active: 1200, message_count: 3, unread: true })
+    )
+    // Legacy backend omits `unread`, returning raw `last_read_at` and bumped `message_count`.
+    getSessionMock.mockResolvedValueOnce({
+      ...makeSession({ id: 's-read-2', last_active: 1000, message_count: 3 }),
+      last_read_at: 1050,
+      unread: undefined
+    })
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-read-1', 's-read-2']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect($sessions.get().find(r => r.id === 's-read-1')?.unread).toBe(true)
+    expect($sessions.get().find(r => r.id === 's-read-2')?.unread).toBe(true)
+  })
 })

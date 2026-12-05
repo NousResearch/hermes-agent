@@ -129,8 +129,11 @@ _GUARDS = {
     "backend-imports": ["scripts/ci/check_backend_imports.py"],
 }
 # Guards that judge a diff, not a tree: they get the same base/head as the ratchet
-# (the blob-size step of repo-guards.yml).
-_DIFF_GUARDS = {"blob-size": ["scripts/ci/check_blob_size.py"]}
+# (the blob-size step of repo-guards.yml and the blocking ty new-error gate of lint.yml).
+_DIFF_GUARDS = {
+    "blob-size": ["scripts/ci/check_blob_size.py"],
+    "ty": ["scripts/ci/lint_baseline.py", "ty-gate"],
+}
 _CHECKS = (*_GUARDS, *_DIFF_GUARDS, "ruff", "health")
 
 

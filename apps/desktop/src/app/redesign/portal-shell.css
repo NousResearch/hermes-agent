@@ -1048,6 +1048,39 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header] [data-zone-tabstrip] [role='tab'] {
   block-size: 2rem;
 }
+
+/* The pill is 2rem tall in a 3rem band, and the band around it moves the window: a press a few
+   pixels above or below the label dragged the window instead of opening the tab (the classic strip
+   had full-height tabs). An invisible target spans the band's height and half of each gap between
+   tabs; the pill drawn stays the same. It overshoots on purpose: the tab list stretches to the band
+   and its overflow clip trims the target to it. The target carries its own no-drag, because the
+   window's drag rects come from each box's own app-region, which a pseudo-element does not inherit.
+   The tab becomes a stacking context so the target sits under its own label and close button (which
+   stay clickable) yet above the tab list behind it. */
+:root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header] [data-zone-tabstrip] [role='tablist'] {
+  align-self: stretch;
+}
+
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] {
+  z-index: 0;
+}
+
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: -1rem;
+  /* Half the strip's 0.25rem gap on each side. */
+  inset-inline: -0.125rem;
+  -webkit-app-region: no-drag;
+}
+
+/* The last tab ends flush with its box: past it, the target would widen the tab list's scroll width
+   and read as overflow when every tab fits. With a "+" after it, the "+" is the last child instead. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab']:last-child::after {
+  inset-inline-end: 0;
+}
+
 /* 1x16 vertical divider only between two adjacent inactive tabs (Figma 2366:20737). */
 :root[data-shell='portal']
   [data-zone-tabstrip]

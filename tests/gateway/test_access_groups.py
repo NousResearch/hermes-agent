@@ -214,6 +214,44 @@ def test_a_change_applies_to_the_next_message_without_a_restart(home):
     assert _profile(runner, STRANGER) == "members"
 
 
+@pytest.mark.parametrize("case", ["unchanged", "rewritten-in-the-same-tick", "unreadable-while-young"])
+def test_a_file_that_settles_is_built_again_only_when_its_bytes_changed(home, monkeypatch, case):
+    """The loader signs a file changed in the last two seconds with a digest of its bytes and drops it
+    once the file settles. The table built meanwhile is kept for the same bytes (no second build on the
+    message path per change), and built again when a same-size rewrite in the same clock tick (a coarse
+    filesystem clock) changed them, or when the file could not be read then (a retry, not kept)."""
+    import sys
+    import time
+    import utils
+    import utils.files
+    from hermes_cli import config_effective
+    real, tick, racy = utils.file_signature, time.time_ns(), {"now": True}
+    frozen = lambda st: (tick, *real(st)[1:3], tick)  # one frozen mtime/ctime tick
+    for module in [utils, *(m for m in list(sys.modules.values()) if getattr(m, "file_signature", None) is real)]:
+        monkeypatch.setattr(module, "file_signature", frozen)
+    monkeypatch.setattr(utils.files, "mtime_is_racy", lambda _mtime_ns: racy["now"])
+    _write(home, [OPERATORS])
+    runner = _runner()
+    assert _profile(runner, OWNER) == "default"
+    if case != "unchanged":  # same size, same inode, same tick: only the digest tells the bytes apart
+        _write(home, [{**OPERATORS, "users": [STRANGER]}])
+    if case == "unreadable-while-young":
+        def unreadable(*_args, **_kwargs):
+            raise PermissionError("config.yaml")
+        with monkeypatch.context() as patched:
+            patched.setattr(config_effective, "load_user_config_effective", unreadable)
+            assert _profile(runner, OWNER) == "refused" and "cannot be read" in access_groups.table_error(runner)
+    builds = []
+    monkeypatch.setattr(access_groups, "_build", lambda *a, _real=access_groups._build, **kw: builds.append(1)
+                        or _real(*a, **kw))
+
+    racy["now"] = False
+    changed = case != "unchanged"
+    assert _profile(runner, OWNER) == ("refused" if changed else "default")
+    assert _profile(runner, STRANGER) == ("default" if changed else "refused")
+    assert len(builds) == (1 if changed else 0)  # base: built again once the file settled
+
+
 @pytest.mark.asyncio
 async def test_a_file_that_stops_parsing_keeps_its_servers_refused(home):
     _write(home, [OPERATORS])

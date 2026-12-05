@@ -16,7 +16,8 @@ governed resolves to :data:`NOT_GOVERNED` without consulting the runner, and the
 governed source on any error.
 
 The table of governed servers is built once per change of the configuration file (its loader
-signature) and of the registered field schemas, and only read per message. A file that stops
+signature) and of the registered field schemas, and only read per message; ``/policy`` builds the
+table of the file it wrote off the event loop (:func:`rebuilt_after`). A file that stops
 parsing keeps every server it governed governed and refused until it parses again.
 """
 
@@ -30,6 +31,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -170,6 +172,10 @@ _BUILD_LOCK = threading.Lock()
 SIGNATURE_INTERVAL_S = 1.0
 _CHECKED_AT: dict[str, float] = {}
 _PATHS: dict[tuple, tuple[float, Path]] = {}
+# path -> until when readers keep its previous table while its writer replaces the file and builds the
+# new table off the event loop (:func:`rebuilt_after`).
+_PREBUILDING: dict[str, float] = {}
+_WRITE_GRACE_S = 60.0  # while the write runs: the file changes only at its atomic replace
 _monotonic = time.monotonic
 
 
@@ -196,6 +202,8 @@ def _table_at(path: Path) -> _Table:
     now = _monotonic()
     if current is not _NO_TABLE and now - _CHECKED_AT.get(key, now - SIGNATURE_INTERVAL_S) < SIGNATURE_INTERVAL_S:
         return current
+    if current is not _NO_TABLE and now < _PREBUILDING.get(key, now):
+        return current  # its writer builds the new table off the loop: neither its lock nor the file here
     _CHECKED_AT[key] = now
     try:
         with config_module._CONFIG_LOCK:
@@ -211,10 +219,68 @@ def _table_at(path: Path) -> _Table:
         current = _TABLES.get(key, _NO_TABLE)
         if current.signature != signature:
             # A file that disappears (a rename-then-write editor, a mount) stops parsing too.
-            _TABLES[key] = _unreadable(current, signature, path, FileNotFoundError(path.name)) \
-                if user_sig is None and current.from_file and current.servers else \
-                _build(path, user_sig, signature, current)
+            if user_sig is None and current.from_file and current.servers:
+                _TABLES[key] = _unreadable(current, signature, path, FileNotFoundError(path.name))
+            elif _settled(current, signature, user_sig, path):
+                _TABLES[key] = replace(current, signature=signature)
+            else:
+                _TABLES[key] = _build(path, user_sig, signature, current)
         return _TABLES[key]
+
+
+@contextmanager
+def rebuilt_after(path: Path):
+    """Around a write of *path* off the event loop (``/policy``): from just before the write until
+    the table of the new file is installed, readers keep the previous table (during the write, which
+    replaces the file atomically at its end; after it, for at most :data:`SIGNATURE_INTERVAL_S`, the
+    delay an edit always had), and neither read the file nor wait for the build's lock. After the write the table is built on the calling thread and installed
+    under the signature readers compute, so no message builds it on the loop. A failed write or
+    build installs nothing, nor does a build a reader got ahead of: readers build then."""
+    from hermes_cli import access_fields, config as config_module
+    key = str(path)
+    _PREBUILDING[key] = _monotonic() + _WRITE_GRACE_S
+    try:
+        yield
+        _PREBUILDING[key] = _monotonic() + SIGNATURE_INTERVAL_S
+        try:
+            with config_module._CONFIG_LOCK:
+                user_sig, file_sig = config_module._load_config_cache_sig(path)
+            signature, previous = (file_sig, access_fields.generation()), _TABLES.get(key, _NO_TABLE)
+            if user_sig is not None and previous.signature != signature:
+                table = _build(path, user_sig, signature, previous)
+                with _BUILD_LOCK:
+                    if _TABLES.get(key, _NO_TABLE) is previous:
+                        _TABLES[key] = table
+        except Exception:  # the readers build it, as without this
+            logger.debug("Access groups: building the table of %s after a write failed", path, exc_info=True)
+    finally:
+        _PREBUILDING.pop(key, None)
+
+
+def _settled(previous: _Table, signature: Any, user_sig: Any, path: Path) -> bool:
+    """Whether *signature* is *previous*'s own, once the file settled: the loader signs a file
+    changed in the last two seconds with a digest of its bytes and drops the digest later
+    (``utils.racy_content_digest``). Bytes with that digest now are the bytes *previous* was built
+    from: the table is kept, for one read of the file instead of a parse. The file backend only; a
+    table of a read that failed is built again (a retry), not kept."""
+    from agent.safe_worker_policy import worker_config_snapshot
+    from hermes_cli.config_backend import FileBackend, get_config_backend
+    from utils import file_cache_version
+    old = previous.signature
+    try:
+        if not (previous.error is None and isinstance(old, tuple) and isinstance(old[0], tuple) and isinstance(signature[0], tuple)
+                and isinstance(user_sig, tuple) and user_sig and old[1] == signature[1]
+                and len(old[0]) == len(signature[0])):
+            return False
+        digest = len(user_sig) - 1  # the user file's signature ends in that digest
+        moved = [index for index, (was, now) in enumerate(zip(old[0], signature[0])) if was != now]
+        if moved != [digest] or signature[0][digest] != "" or not old[0][digest] \
+                or worker_config_snapshot() is not None or type(get_config_backend()) is not FileBackend:
+            return False
+        return file_cache_version(path, always_digest=True) == (*user_sig[:-1], old[0][digest])
+    except Exception:  # whatever stops the look, the table is built
+        logger.debug("Access groups: comparing the bytes of %s failed, building its table", path, exc_info=True)
+        return False
 
 
 def _build(path: Path, user_sig: Any, signature: Any, previous: _Table) -> _Table:

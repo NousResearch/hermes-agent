@@ -1347,7 +1347,11 @@ without a readable `config.yaml` (then nothing is governed; see below).
   the skills' environment passthrough for every session of the gateway process.
 - **`/policy` and other writers.** `/policy` writes take one lock and re-check the
   file before they replace it; a change another program writes to `config.yaml`
-  at that moment can be lost.
+  at that moment can be lost. `/policy` builds the table of the file it wrote
+  off the event loop; after a change another program writes, the next message
+  from a server builds it on the event loop (about half a second at a thousand
+  governed servers). A server admin's changes are paced by their cost
+  ([`/policy`](../reference/slash-commands.md#policy-access-groups)).
 
 When a `config.yaml` stops parsing, each setting falls back differently. The
 "last good copy" is the last copy this process parsed, else the newest good

@@ -12,7 +12,9 @@ from a direct message or the CLI every command names its ``server=``.
 Every change is one write of the file :func:`gateway.access_groups.policy_config_path` names: the entry
 is validated (``parse_server``) and, without ``force=true``, the profile of every restricted group it
 touches must pass the baseline check, or nothing is written. Writers of ``/policy`` take one lock, the
-write keeps the file's comments and replaces it atomically, and it never runs on the event loop.
+write keeps the file's comments and replaces it atomically, and it never runs on the event loop, nor
+does building the gateway's table of the file it wrote. A server admin's changes are paced by what
+they cost (:data:`PACE`).
 """
 
 from __future__ import annotations
@@ -20,9 +22,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import math
 import shlex
 import threading
-from contextlib import contextmanager
+import time
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -229,7 +233,40 @@ def _run(caller: Caller, args: str) -> str:
         return _check_report(caller.platform, cmd.server, entry, cmd.words[0], _bot_profile(caller))
     if cmd.sub in ("enable", "disable") and not caller.owner:
         return NOT_YOURS
-    return _change(caller, path, cmd, cmd.server)
+    if caller.owner or caller.runner is None:
+        return _change(caller, path, cmd, cmd.server)
+    server = cmd.server
+    return _paced(caller, lambda: _change(caller, path, cmd, server))
+
+
+# A server admin's changes are paced by what they cost: each one parses and rewrites the whole file,
+# and the gateway's readers parse it again. The next one may start only PACE times the processor time
+# the last one took (the baseline check included) after it ended: about half a minute at a thousand
+# governed servers. Bot owners and the CLI are not paced.
+PACE = 10.0
+_PACED: dict[tuple[str, str], float] = {}  # (platform, user id) -> earliest start of the next change
+_PACED_LOCK = threading.Lock()
+_monotonic = time.monotonic
+
+
+def _paced(caller: Caller, change) -> str:
+    key, now = (caller.platform, caller.user_id or ""), _monotonic()
+    with _PACED_LOCK:
+        if (ready := _PACED.get(key, now)) > now:
+            return ("Your last change is still being written; try again when it is done." if ready == math.inf
+                    else f"Wait {math.ceil(ready - now)} s before your next change: changes are paced by "
+                         "how long the last one took.")
+        if len(_PACED) > 1024:
+            for stale in [k for k, at in _PACED.items() if at <= now]:
+                del _PACED[stale]
+        _PACED[key] = math.inf
+    took = time.thread_time()
+    try:
+        return change()
+    finally:
+        took = time.thread_time() - took
+        with _PACED_LOCK:
+            _PACED[key] = _monotonic() + PACE * took
 
 
 def _is_admin(caller: Caller, server: str, entry: Any) -> bool:
@@ -307,8 +344,9 @@ def _change(caller: Caller, path: Path, cmd: _Command, server: str) -> str:
                 unchanged = config_version(path) == version
             except FileNotFoundError:
                 unchanged = version is None
-            if unchanged:
-                atomic_config_replace(path, raw)
+            if unchanged:  # in the gateway, the next message reads the table built here
+                with access_groups.rebuilt_after(path) if caller.runner is not None else nullcontext():
+                    atomic_config_replace(path, raw)
                 break
         else:
             return "config.yaml kept changing while /policy wrote it; nothing was written, try again."

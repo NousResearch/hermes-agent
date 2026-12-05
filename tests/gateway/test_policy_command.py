@@ -7,6 +7,7 @@ baseline check (``gateway.access_check``) is tested on its own; tests that need 
 pass it patch it.
 """
 
+import asyncio
 import hashlib
 import io
 import threading
@@ -47,6 +48,8 @@ def home(tmp_path, monkeypatch):
     discover_plugins()  # Discord's registry entry declares the access-group seam
     served = [(name, hermes_home if name == "default" else hermes_home / "profiles" / name)
               for name in ("default", "members")]
+    from gateway import slash_commands_policy
+    monkeypatch.setattr(slash_commands_policy, "PACE", 0.0, raising=False)  # pacing has its own test
     with patch("hermes_cli.profiles.profiles_to_serve", return_value=served):
         yield hermes_home
 
@@ -370,6 +373,111 @@ async def test_the_gateway_loop_stays_free_while_policy_reads_and_writes(home, c
     _write(home)
     reply = await _say(_runner(), ADMIN, f"/policy group helpers roles={ROLE} profile=members")
     assert reply.startswith("Done") and len(threads) >= 4 and loop_thread not in threads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moment", ["right-after-the-write", "while-it-builds", "after-the-interval"])
+async def test_the_table_a_change_wrote_is_built_off_the_loop(home, check_passes, monkeypatch, moment):
+    """``/policy`` builds the table of the file it wrote on its own thread and installs it: no message
+    builds it on the event loop. A message arriving from the write until then reads the previous
+    table, without reading the file or waiting for the lock the build's parse holds, for at most the
+    interval the file is checked in (an edit always reached messages that late)."""
+    import hermes_cli.config as config_module
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(access_groups, "SIGNATURE_INTERVAL_S", 1.0)
+    monkeypatch.setattr(access_groups, "_monotonic", lambda: clock["now"])
+    _write(home)
+    runner, member = _runner(), _source(MEMBER, roles={GUILD})
+    assert access_groups.source_resolution(runner, member).profile == "members"
+    loop, built, reached, read, waited = threading.get_ident(), [], threading.Event(), threading.Event(), []
+
+    def hold():  # the command's thread stops until the member's message was read
+        reached.set()
+        waited.append(read.wait(5))
+
+    def recorded(*args, _real=access_groups._build, **kwargs):
+        built.append(threading.get_ident())
+        if threading.get_ident() == loop or moment == "right-after-the-write":
+            return _real(*args, **kwargs)
+        if moment == "while-it-builds":
+            with config_module._CONFIG_LOCK:  # as the build's parse holds it
+                hold()
+        else:
+            hold()
+        return _real(*args, **kwargs)
+
+    def written(*args, _real=config_module.atomic_config_replace, **kwargs):
+        result = _real(*args, **kwargs)
+        if moment == "right-after-the-write":
+            hold()
+        return result
+
+    monkeypatch.setattr(access_groups, "_build", recorded)
+    monkeypatch.setattr(config_module, "atomic_config_replace", written)
+    clock["now"] += 5  # the file is due for its next check
+
+    async def member_writes():
+        await asyncio.to_thread(reached.wait, 5)
+        access_groups._CHECKED_AT.clear()  # due for a check (the command's own gate just read the file)
+        clock["now"] += 2 if moment == "after-the-interval" else 0
+        try:
+            return access_groups.source_resolution(runner, member)
+        finally:
+            read.set()
+
+    reply, during = await asyncio.gather(_say(runner, ADMIN, "/policy pause"), member_writes())
+    assert reply.startswith("Done") and waited == [True]  # the message was read while the command held
+    if moment == "after-the-interval":  # the reader no longer waits for it: it reads the file itself
+        assert (during.refusal, built.count(loop)) == (access_groups.PAUSED, 1)
+    else:
+        assert (during.profile, built.count(loop)) == ("members", 0)  # base: built on the loop, paused
+    assert access_groups.source_resolution(runner, member).refusal == access_groups.PAUSED
+    assert built.count(loop) == (1 if moment == "after-the-interval" else 0)
+
+
+@pytest.mark.asyncio
+async def test_a_server_admins_changes_are_paced_by_what_the_last_one_cost(home, check_passes, monkeypatch):
+    """A change parses and rewrites the whole file, and the gateway's readers parse it again: a server
+    admin's next change waits ``PACE`` times the processor time the last one took. Bot owners are not
+    paced."""
+    from gateway import slash_commands_policy
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(slash_commands_policy, "PACE", 10.0, raising=False)
+    monkeypatch.setattr(slash_commands_policy, "_PACED", {}, raising=False)
+    monkeypatch.setattr(slash_commands_policy, "_monotonic", lambda: clock["now"], raising=False)
+    _write(home)
+    runner = _runner()
+    assert (await _say(runner, ADMIN, "/policy pause")).startswith("Done")
+    before = _digest(home)
+
+    reply = await _say(runner, ADMIN, "/policy resume")
+    assert reply.startswith("Wait ") and _digest(home) == before  # base: Done
+    assert (await _say(runner, OWNER, f"/policy group helpers roles={ROLE} profile=members server={GUILD}",
+                       scope_id=None)).startswith("Done")
+    clock["now"] += 3600
+    assert (await _say(runner, ADMIN, "/policy resume")).startswith("Done")
+    assert _entry(home)["paused"] is False
+
+    import hermes_cli.config as config_module
+    writing, release = threading.Event(), threading.Event()
+
+    def held(*args, _real=config_module.atomic_config_replace, **kwargs):
+        writing.set()
+        release.wait(5)
+        return _real(*args, **kwargs)
+
+    monkeypatch.setattr(config_module, "atomic_config_replace", held)
+    clock["now"] += 3600
+
+    async def second():  # sent while the first change is still being written
+        await asyncio.to_thread(writing.wait, 5)
+        try:
+            return await _say(runner, ADMIN, "/policy group helpers remove")
+        finally:
+            release.set()
+
+    first, during = await asyncio.gather(_say(runner, ADMIN, "/policy pause"), second())
+    assert first.startswith("Done") and during.startswith("Your last change is still being written")
 
 
 @pytest.mark.asyncio

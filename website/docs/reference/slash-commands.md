@@ -339,7 +339,12 @@ gateway restart; typed as text it works at once.
   restricted group's profile must pass the baseline check, or nothing is written; a bot owner may add
   `force=true` to write anyway (the group stays refused while its profile fails). A wrong field type,
   an unreadable `config.yaml` or a package-managed install also write nothing. Each change is logged
-  at info level.
+  at info level. The gateway builds the new access-group table on the command's own thread before it
+  answers, so no message waits for that build.
+- A server admin's changes are paced by what they cost: each one parses and rewrites the whole
+  `config.yaml`, so the next one may start only ten times the processor time the last one took
+  (the baseline check included) after it: about half a minute at a thousand governed servers. Until
+  then `/policy` answers how long to wait and writes nothing. Bot owners and the CLI are not paced.
 
 ## Notes
 

@@ -289,7 +289,9 @@ authorization model, but the rules below apply uniformly.
      profiles a restricted group of their server already runs in (one a
      bot owner gave a trusted role there included), and
      set every plugin field there except `env_name` fields, so a plugin
-     field that selects data must be checked by its plugin. Bot owners
+     field that selects data must be checked by its plugin. Their changes
+     are paced by what each one costs (it rewrites and re-reads the
+     whole `config.yaml`). Bot owners
      (`allow_admin_from` of the bot's profile) can change any governed
      server's groups from chat; a taken-over owner account can change
      admission and routing there.

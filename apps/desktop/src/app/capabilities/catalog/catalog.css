@@ -117,3 +117,10 @@
 :root[data-shell='portal'] [data-catalog-card]::after {
   content: none;
 }
+
+/* portal-controls' page-scale button radius (3px) out-specifies the disc's rounded-full; the
+   catalog's artwork close is a true circle in the redesign too. */
+:root[data-shell='portal']
+  [data-catalog-detail-close][data-size][data-variant]:not([data-variant='grip']) {
+  border-radius: var(--portal-radius-round);
+}

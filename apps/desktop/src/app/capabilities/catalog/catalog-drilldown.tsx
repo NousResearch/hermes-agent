@@ -1,35 +1,68 @@
 import { PLUGIN_CATEGORIES } from '@hermes/shared'
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
-import { Button } from '@/components/ui/button'
-import { Codicon } from '@/components/ui/codicon'
+import { PageBreadcrumb } from '@/app/redesign/page-breadcrumb'
 import { useI18n } from '@/i18n'
 
-import { type CatalogKind, catalogLabel } from './catalog-data'
-import type { CatalogFacets } from './catalog-query'
+import { type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
+import type { CatalogFacets, CatalogSort } from './catalog-query'
+
+const MARKET_TITLE = 'Hermes Market'
 
 export interface CatalogDrilldown {
   category: string
+  /** The shelves' own feed: frozen while drilled so the discovery's memoized grouping is never
+   *  rebuilt against the narrowed category rows (and its paging survives Back). */
+  previousEntries: CatalogEntry[]
   /** The facets Back puts back: the same chips and rank the shelf was reached under. */
   previousFacets: CatalogFacets
+  previousQuery: string
+  previousSort: CatalogSort
+  /** The content key the shelves were on; Back settles on it before restoring the offset. */
+  returnKey: string
   /** The page's scroll offset at the click; restored once the shelves are mounted again. */
   scrollTop: number
 }
 
 interface UseCatalogDrilldownOptions {
   facets: CatalogFacets
+  entries: CatalogEntry[]
+  query: string
+  sort: CatalogSort
+  /** The applied content key (facets + query + sort), used to know when Back has settled. */
+  currentKey: string
   /** The redesigned catalog only: Classic keeps its plain category filter. */
   enabled: boolean
   /** The page's scroller (the redesign scrolls the page; Classic scrolls the tab). */
   scroller: () => HTMLElement | null
   onChoose: (category: string) => void
-  onRestore: (facets: CatalogFacets) => void
+  onRestoreFacets: (facets: CatalogFacets) => void
+  onRestoreQuery: (query: string) => void
+  onRestoreSort: (sort: CatalogSort) => void
+  /** The page header hides while a category page is open; the shell owns that frame. */
+  onActiveChange?: (active: boolean) => void
 }
 
-/** A shelf's "See all" opens one category as its own page. Back returns the exact facets and
- *  scroll offset the caller had, instead of dropping them at a filtered top. */
-export function useCatalogDrilldown({ facets, enabled, scroller, onChoose, onRestore }: UseCatalogDrilldownOptions) {
+/** A shelf's "See all" opens one category as its own page. Back returns the exact facets, query,
+ *  rank and scroll offset the caller had instead of dropping them at a filtered top. */
+export function useCatalogDrilldown({
+  facets,
+  entries,
+  query,
+  sort,
+  currentKey,
+  enabled,
+  scroller,
+  onChoose,
+  onRestoreFacets,
+  onRestoreQuery,
+  onRestoreSort,
+  onActiveChange
+}: UseCatalogDrilldownOptions) {
   const [open, setOpen] = useState<CatalogDrilldown | null>(null)
+  // Back keeps the closed record until the restored content key is rendered, so the shelves stay
+  // mounted (same key, same entries) through the deferred query/sort settling.
+  const [closed, setClosed] = useState<CatalogDrilldown | null>(null)
   const pendingScroll = useRef<number | null>(null)
   // A chip change that leaves the drilled category no longer describes this page, so the trail is
   // derived from the facets rather than cleared in an effect (no one-frame stale Back).
@@ -44,22 +77,29 @@ export function useCatalogDrilldown({ facets, enabled, scroller, onChoose, onRes
         return
       }
 
+      setClosed(null)
+      pendingScroll.current = null
       // Chaining from the open category keeps the caller's original shelf and offset; entering
       // from the shelves again starts a fresh Back target.
-      setOpen({
+      setOpen(active ? { ...active, category } : {
         category,
-        previousFacets: active?.previousFacets ?? facets,
-        scrollTop: active?.scrollTop ?? scroller()?.scrollTop ?? 0
+        previousEntries: entries,
+        previousFacets: facets,
+        previousQuery: query,
+        previousSort: sort,
+        returnKey: currentKey,
+        scrollTop: scroller()?.scrollTop ?? 0
       })
       onChoose(category)
-      // The new page opens at its head, so its Back is on screen; Back restores the captured offset.
+      onActiveChange?.(true)
+      // The new page opens at its head, so its breadcrumb is on screen; Back restores the offset.
       const node = scroller()
 
       if (node) {
         node.scrollTop = 0
       }
     },
-    [active, enabled, facets, onChoose, scroller]
+    [currentKey, enabled, entries, facets, onActiveChange, onChoose, query, scroller, sort, active]
   )
 
   const back = useCallback(() => {
@@ -67,39 +107,53 @@ export function useCatalogDrilldown({ facets, enabled, scroller, onChoose, onRes
       return
     }
 
-    pendingScroll.current = active.scrollTop
-    onRestore(active.previousFacets)
     setOpen(null)
-  }, [active, onRestore])
+    setClosed(active)
+    pendingScroll.current = active.scrollTop
+    onRestoreFacets(active.previousFacets)
+    onRestoreQuery(active.previousQuery)
+    onRestoreSort(active.previousSort)
+    onActiveChange?.(false)
+  }, [active, onActiveChange, onRestoreFacets, onRestoreQuery, onRestoreSort])
 
-  // Back restores the offset only after the shelves (and their paging) are back in the DOM.
+  /** Leaving the category page through Filters is not a Back: drop the record entirely so a
+   *  later chip that happens to select the same category never resurrects a ghost trail. */
+  const reset = useCallback(() => {
+    setOpen(null)
+    setClosed(null)
+    pendingScroll.current = null
+    onActiveChange?.(false)
+  }, [onActiveChange])
+
+  // Back restores the offset only after the restored facets/query/sort are the rendered ones.
   useLayoutEffect(() => {
-    const top = pendingScroll.current
+    const record = closed
 
-    if (top === null) {
+    if (!record || record.returnKey !== currentKey) {
       return
     }
 
     pendingScroll.current = null
     const node = scroller()
 
-    if (!node) {
-      return
+    if (node) {
+      node.scrollTop = record.scrollTop
+
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          node.scrollTop = record.scrollTop
+        })
+      }
     }
 
-    node.scrollTop = top
+    setClosed(null)
+  }, [closed, currentKey, scroller])
 
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => {
-        node.scrollTop = top
-      })
-    }
-  }, [active, scroller])
-
-  return { active, back, drill }
+  return { active, back, closed, drill, reset }
 }
 
-/** The drilled category's own head: the way back, then the category and what it holds. */
+/** The drilled category's own page head (HADESK-387): Hermes Market › <Category>, H1 at 48, and
+ *  the category's description over the row count. */
 export function CatalogDrilldownHead({
   active,
   count,
@@ -122,17 +176,22 @@ export function CatalogDrilldownHead({
 
   return (
     <header className="catalog-drilldown-head">
-      <Button onClick={onBack} size="sm" variant="text">
-        <Codicon name="arrow-left" />
-        {t.catalog.back}
-      </Button>
-      <div>
-        <h2>{label}</h2>
-        <p>
-          {blurb ? `${blurb} · ` : null}
-          {t.catalog.results(count)}
-        </p>
-      </div>
+      <PageBreadcrumb
+        items={[{ label: MARKET_TITLE, onClick: onBack }, { label }]}
+        label={MARKET_TITLE}
+      />
+      <h1 className="catalog-drilldown-title">{label}</h1>
+      <p className="catalog-drilldown-subtitle">
+        {blurb ? (
+          <>
+            {blurb}
+            <span aria-hidden className="catalog-drilldown-subtitle-divider">
+              {' · '}
+            </span>
+          </>
+        ) : null}
+        {t.catalog.results(count)}
+      </p>
     </header>
   )
 }

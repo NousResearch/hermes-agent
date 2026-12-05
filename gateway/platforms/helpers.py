@@ -800,6 +800,114 @@ def compile_mention_patterns(raw, *, log_prefix: str, platform_label: str | None
 # now a plugin) and plugin adapters such as Weixin (``greedy_pack_blocks``).
 
 
+_FENCE_LINE_RE = re.compile(r' {0,3}(`{3,}|~{3,})([^\r\n]*)')
+_FENCE_QUOTE_RE = re.compile(r' {0,3}> ?')
+_FENCE_LIST_RE = re.compile(r' {0,3}(?:[-+*]|(?P<number>[0-9]{1,9})[.)])(?P<padding> +|$)')
+_FENCE_THEMATIC_BREAK_RE = re.compile(r' {0,3}(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})')
+_FENCE_ATX_HEADING_RE = re.compile(r' {0,3}#{1,6}(?: .*|$)')
+_FENCE_SETEXT_RE = re.compile(r' {0,3}(?:=+|-+) *')
+
+
+def _continue_fence_containers(line: str, containers: list[int | None]) -> tuple[int, int]:
+    pos = 0
+    for depth, indent in enumerate(containers):
+        if indent is None:
+            quote = _FENCE_QUOTE_RE.match(line, pos)
+            if quote is None:
+                return pos, depth
+            pos = quote.end()
+        elif line.startswith(' ' * indent, pos):
+            pos += indent
+        elif not line[pos:].strip(' '):
+            pos = len(line)
+        else:
+            return pos, depth
+    return pos, len(containers)
+
+
+def _open_fence_containers(
+    line: str, pos: int, containers: list[int | None], interrupts_paragraph: bool,
+) -> int:
+    while True:
+        quote = _FENCE_QUOTE_RE.match(line, pos)
+        if quote is not None:
+            containers.append(None)
+            pos = quote.end()
+            interrupts_paragraph = False
+            continue
+        item = _FENCE_LIST_RE.match(line, pos)
+        if item is None or _FENCE_THEMATIC_BREAK_RE.fullmatch(line, pos):
+            return pos
+        number = item['number']
+        empty = item.end() == len(line)
+        if interrupts_paragraph and (empty or (number is not None and int(number) != 1)):
+            return pos
+        padding = len(item['padding'])
+        # Empty items and items starting with indented code use one column of padding.
+        if padding > 4 or empty:
+            padding = 1
+        indent = item.start('padding') - pos + padding
+        containers.append(indent)
+        pos += indent
+        interrupts_paragraph = False
+
+
+def fenced_code_spans(content: str) -> list[tuple[int, int]]:
+    """Return source spans of explicitly closed Markdown fences, including in lists and quotes."""
+    if '```' not in content and '~~~' not in content:
+        return []
+
+    spans = []
+    opening = None
+    containers: list[int | None] = []  # List content indent, or None for a quote marker.
+    paragraph = False
+    offset = 0
+    for raw_line in content.split('\n'):
+        start = offset
+        offset += len(raw_line) + 1
+        line = raw_line.removesuffix('\r').expandtabs(4)
+        pos, depth = _continue_fence_containers(line, containers)
+        same_containers = depth == len(containers)
+        if not same_containers:
+            opening = None
+
+        if opening is None:
+            continued = containers if same_containers else containers[:depth]
+            # Failing an item prefix lets a sibling open at the parent level.
+            pos = _open_fence_containers(line, pos, continued, paragraph and same_containers)
+            fence = _FENCE_LINE_RE.fullmatch(line, pos)
+            if fence and (fence[1][0] == '~' or '`' not in fence[2]):
+                opening = (start, fence[1])
+                containers = continued
+                paragraph = False
+                continue
+
+            body = line[pos:]
+            continues_paragraph = paragraph and len(continued) == depth
+            paragraph = bool(body.strip(' ')) and (
+                continues_paragraph or not body.startswith('    ')
+            ) and not (
+                _FENCE_ATX_HEADING_RE.fullmatch(body)
+                or _FENCE_THEMATIC_BREAK_RE.fullmatch(body)
+                or (continues_paragraph and same_containers and _FENCE_SETEXT_RE.fullmatch(body))
+            )
+            # A lazy paragraph continuation can omit its container prefixes.
+            if not (continues_paragraph and paragraph):
+                containers = continued
+            continue
+
+        fence = _FENCE_LINE_RE.fullmatch(line, pos)
+        if fence is None:
+            continue
+        marker, info = fence.groups()
+        opening_start, opening_marker = opening
+        if (marker[0] == opening_marker[0] and len(marker) >= len(opening_marker)
+                and not info.strip(' ')):
+            spans.append((opening_start, start + len(raw_line)))
+            opening = None
+    return spans
+
+
 def text_has_unclosed_fence(text: str) -> bool:
     """Return True when *text* ends inside an unclosed ``` code fence."""
     return sum(line.startswith('```') for line in text.split('\n')) % 2 == 1

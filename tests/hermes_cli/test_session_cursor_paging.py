@@ -249,6 +249,13 @@ def test_invalid_or_cross_session_before_cursor_returns_400(cursor_client):
     valid_cursor = p1["pagination"]["next_cursor"]
     assert valid_cursor
 
+    import base64
+    import json
+
+    forged_null_tag = base64.urlsafe_b64encode(
+        json.dumps(["m1", 5, 5, "display", None], separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    assert client.get(f"/api/sessions/cursor-sess/messages?limit=5&order=latest&include_compacted=true&before_cursor={forged_null_tag}").status_code == 400
     assert client.get("/api/sessions/cursor-sess/messages?limit=5&order=latest&before_cursor=not-a-cursor").status_code == 400
     assert client.get(f"/api/sessions/other-sess/messages?limit=5&order=latest&include_compacted=true&before_cursor={valid_cursor}").status_code == 400
     assert client.get(f"/api/sessions/cursor-sess/messages?limit=5&order=latest&include_compacted=false&before_cursor={valid_cursor}").status_code == 400

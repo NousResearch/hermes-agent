@@ -470,6 +470,36 @@ def _split_reviewed(findings: list[Finding], reviewed: Iterable[ReviewedScanFind
     return counted, hits
 
 
+def _reviewed_at_head(plugin_dir: Path, reviewed: Iterable[ReviewedScanFinding]) -> tuple:
+    """The *reviewed* items whose file in *plugin_dir* hashes to the blob its git HEAD records.
+
+    A review covers the bytes a maintainer read at the pin. An update or forced reinstall carries
+    the installed copy's untracked files over the fresh checkout, and any tree can be edited after
+    checkout, so the caller's "HEAD is the pin" check alone does not say the file IS the pinned one.
+    A file that is not that blob keeps every finding. Not a checkout (or no git) → none apply."""
+    reviewed = tuple(reviewed)
+    files = sorted({r.file for r in reviewed if (plugin_dir / r.file).is_file()
+                    and not (plugin_dir / r.file).is_symlink()})
+    if not files:
+        return ()
+    git = ["git", "-c", "core.fsmonitor=false", "-C", str(plugin_dir)]
+    try:
+        listed = subprocess.run([*git, "ls-tree", "-z", "HEAD", "--", *files], capture_output=True, check=True,
+                                timeout=60, stdin=subprocess.DEVNULL).stdout
+        hashed = subprocess.run([*git, "hash-object", "--", *files], capture_output=True, check=True,
+                                timeout=60, stdin=subprocess.DEVNULL).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    pinned = {}
+    for row in filter(None, listed.split(b"\0")):
+        meta, _, path = row.partition(b"\t")
+        mode, kind, blob = meta.split()
+        if kind == b"blob" and mode in (b"100644", b"100755"):
+            pinned[os.fsdecode(path)] = blob
+    matching = {f for f, blob in zip(files, hashed) if pinned.get(f) == blob}
+    return tuple(r for r in reviewed if r.file in matching)
+
+
 def reviewed_finding_lines(result: ScanResult) -> list[str]:
     """One line per finding the verdict left out because catalog maintainers reviewed it at this pin."""
     return [f"{hit['pattern_id']} ({hit['file']}:{hit['line']}, {hit['severity']}): "
@@ -482,7 +512,9 @@ def scan_plugin(plugin_dir: Path, source: str = "", reviewed: Iterable[ReviewedS
 
     *reviewed* is the catalog entry's ``reviewed_scan_findings``, passed ONLY for a tree checked out
     at that entry's pin: matching findings move out of ``findings`` (and so out of the verdict) into
-    ``scan_provenance["reviewed_findings"]``, where every surface reports them."""
+    ``scan_provenance["reviewed_findings"]``, where every surface reports them. A reviewed item applies
+    only while its file hashes to the checkout's HEAD blob (:func:`_reviewed_at_head`)."""
+    reviewed = _reviewed_at_head(plugin_dir, reviewed)
     scanned: list[Finding] = []
     if plugin_dir.is_dir():
         scanned.extend(_check_plugin_structure(plugin_dir))

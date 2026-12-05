@@ -95,7 +95,7 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
   const claim = useStore($realProfilePromptClaim)
   const connection = useStore($connection)
   const { data: config, writeScope } = useHermesConfigRecord()
-  const { realBrowserProfile } = useHostSupport()
+  const hostSupport = useHostSupport()
   const setConfig = hermesConfigCacheWriter()
   const [busy, setBusy] = useState(false)
 
@@ -150,7 +150,8 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
     dismissed,
     enabled,
     muted,
-    realProfileSupported: realBrowserProfile,
+    // Not before the machine answers: the prompt would open, then close under the user.
+    realProfileSupported: hostSupport.realBrowserProfile && !hostSupport.pending,
     tabId
   })
 

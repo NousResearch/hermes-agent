@@ -58,4 +58,19 @@ describe('useHostSupport', () => {
     await waitFor(() => expect(result.current.realBrowserProfile).toBe(true))
     client.clear()
   })
+
+  it('says it is pending until the first status read settles, answered or failed', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children)
+    const answer = Promise.withResolvers<StatusResponse>()
+    vi.mocked(getStatus).mockReturnValueOnce(answer.promise)
+
+    const { result } = renderHook(() => useHostSupport(), { wrapper })
+    expect(result.current).toMatchObject({ configFile: true, pending: true })
+
+    answer.reject(new Error('older backend'))
+    // A failed read keeps every control, as an older backend that never answers the field does.
+    await waitFor(() => expect(result.current).toMatchObject({ configFile: true, pending: false }))
+    client.clear()
+  })
 })

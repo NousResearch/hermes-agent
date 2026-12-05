@@ -6,8 +6,9 @@ import re
 
 MD_IMAGE_TAG_PATTERN = r'!\[([^\]]*)\]\((https?://[^\s\)]+)\)'
 HTML_IMAGE_TAG_PATTERN = r'<img\s+src=["\']?(https?://[^\s"\'<>]+)["\']?\s*/?>\s*(?:</img>)?'
-# A bare image URL, optionally led by the picture emoji.
-STANDALONE_IMAGE_PATTERN = r'(?:🖼️\s*|(?<=\s)|^)(https?://[^\s<>]+\.(?:png|jpg|jpeg|webp|gif)(?:\?[^\s<>]*)?)'
+# An image URL led by the picture emoji. A plain URL in prose stays text: the queued-delivery path
+# (and anyone quoting a link) relies on a bare link not being turned into an attachment.
+STANDALONE_IMAGE_PATTERN = r'(?:🖼️\s*)(https?://[^\s<>]+\.(?:png|jpg|jpeg|webp|gif)(?:\?[^\s<>]*)?)'
 
 
 def standalone_image_urls(content: str, existing: list[tuple[str, str]]) -> list[str]:

@@ -20,6 +20,11 @@ from typing import Optional
 # Raw-bytes INGEST budget: deliberately the 50MB download cap, NOT the 20MB provider
 # payload cap — that one is enforced post-resize at the call sites.
 _MAX_INGEST_BYTES = 50 * 1024 * 1024
+# Host files are read under this cap DURING the read (images are downscaled later, so the budget is
+# larger than the 50 MiB video/container cap). Never pass cap+1 to read(): BufferedReader.read(n)
+# allocates n bytes up front.
+_MAX_HOST_READ_BYTES = 250 * 1024 * 1024
+_HOST_READ_CHUNK = 1024 * 1024
 
 
 class ImageResolutionError(Exception):
@@ -80,23 +85,54 @@ async def resolve_image_source(
             host_target = _permitted_host_read_target(alt, ctx)
     if host_target is not None and not host_target.is_file():
         cand_name = host_target.name
-        for alt in [
-            Path.home() / ".hermes" / "profiles" / "friend" / "cache" / "images" / "generated" / cand_name,
-            Path.home() / ".hermes" / "profiles" / "friend" / "cache" / "images" / cand_name,
-            Path.home() / ".hermes" / "cache" / "images" / "generated" / cand_name,
-            Path.home() / ".hermes" / "cache" / "images" / cand_name,
-        ]:
+        for alt in _cached_image_candidates(cand_name):
             if alt.is_file():
                 host_target = alt
                 break
     if host_target is not None and host_target.is_file():
         _guard_credential_read(host_target, s)
-        data = await asyncio.to_thread(host_target.read_bytes)
+        data = await asyncio.to_thread(_read_host_bounded, host_target, s)
         return _finalize(data, "", "file", s, permitted)
     if _is_local_terminal_backend():
         # Any path was host-readable, so a miss means the file doesn't exist.
         raise SourceNotFound(f"media file not found: '{p}'", src=s, origin="file")
     return await _resolve_container_fallback(p, ctx, s, permitted)
+
+
+def _cached_image_candidates(name: str) -> list[Path]:
+    """Where a bare generated-image name may live: this profile's cache, then the shared `friend`
+    profile's. Rooted at the active Hermes home (never the real ~/.hermes), so isolated homes stay isolated."""
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+    bases = [get_hermes_home(), get_default_hermes_root() / "profiles" / "friend"]
+    out: list[Path] = []
+    for base in bases:
+        out.append(base / "cache" / "images" / "generated" / name)
+        out.append(base / "cache" / "images" / name)
+    return out
+
+
+def _read_host_bounded(target: Path, src: str) -> bytes:
+    """Read a host file without exceeding _MAX_HOST_READ_BYTES: refuse on stat before opening, and
+    still cap the read when stat under-reports (procfs-style files). Small files are read with a
+    request sized to the file, not to the cap."""
+    cap = _MAX_HOST_READ_BYTES
+    size = max(int(target.stat().st_size or 0), 0)
+    if size > cap:
+        raise SourceTooLarge("media exceeds size limit", src=src, origin="file")
+    chunks: list[bytes] = []
+    total = 0
+    want = min(size + 1, cap + 1)
+    with target.open("rb") as fh:
+        while True:
+            chunk = fh.read(want)
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > cap:
+                raise SourceTooLarge("media exceeds size limit", src=src, origin="file")
+            if len(chunk) < want:
+                break
+            want = min(_HOST_READ_CHUNK, cap + 1 - total)
+    return b"".join(chunks)
 
 
 def _guard_credential_read(host_target: Path, src: str) -> None:

@@ -43,6 +43,8 @@ interface AgentSettingsEditorProps extends SettingsPageProps {
   onProfileRenamed: (name: string) => Promise<void>
   /** Counts from data the agent page already holds; absent ones stay blank. */
   counts?: AgentCapabilityCounts
+  /** False for a page the new header already names: no vertical settings list and no second H2. */
+  chrome?: boolean
 }
 
 /** Mounted only by the redesign's owner gate. All embedded controls share that immutable owner. */
@@ -73,6 +75,7 @@ export function useOpenAgentSettingsSection() {
 }
 
 function AgentSettingsEditorContent({
+  chrome = true,
   owner,
   counts,
   onClose,
@@ -123,17 +126,21 @@ function AgentSettingsEditorContent({
   const { capability, config: configSection } = section ? AGENT_SETTINGS_PAGES[section] : {}
 
   return (
-    <div className="agent-settings-editor">
-      <AgentSettingsNavigation
-        ariaLabel={t.commandCenter.settings}
-        counts={counts?.nav}
-        labels={labels}
-        onOpen={open}
-        section={section}
-      />
-      <AgentSettingsSectionPicker counts={counts?.nav} labels={labels} onOpen={open} section={section} />
+    <div className="agent-settings-editor" data-chrome={chrome ? undefined : 'page'}>
+      {chrome && (
+        <>
+          <AgentSettingsNavigation
+            ariaLabel={t.commandCenter.settings}
+            counts={counts?.nav}
+            labels={labels}
+            onOpen={open}
+            section={section}
+          />
+          <AgentSettingsSectionPicker counts={counts?.nav} labels={labels} onOpen={open} section={section} />
+        </>
+      )}
       <section aria-label={t.commandCenter.settings} className="agent-settings-body" ref={bodyRef}>
-        <AgentSettingsHeading counts={counts} labels={labels} section={section} />
+        {chrome && <AgentSettingsHeading counts={counts} labels={labels} section={section} />}
         {section === 'general' && <AgentGeneralSettings onProfileRenamed={onProfileRenamed} owner={owner} />}
         {section === 'instructions' && <AgentInstructionsSettings owner={owner} />}
         {configSection && (

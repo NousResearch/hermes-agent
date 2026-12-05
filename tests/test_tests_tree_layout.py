@@ -33,8 +33,9 @@ TESTS_ROOT = REPO_ROOT / "tests"
 # "neutral": the backend-neutral helper modules (session_rules and the modules
 # beside it that import no application package).
 # "persistence_sqlite": the SQLite backend, persistence/sqlite/.
+# "helpers": shared cross-package test helpers (no source-tree home), e.g. the routing seeds.
 _NON_MIRROR_DIRS = {
-    "compat", "installation", "_fixtures", "contracts", "neutral", "persistence_sqlite",
+    "compat", "installation", "_fixtures", "contracts", "neutral", "persistence_sqlite", "helpers",
     "ci", "conformance", "dashboard", "desktop", "docker", "e2e", "evals",
     "fakes", "fixtures", "install", "integration", "manual",
     "monitoring", "perf_guards", "scripts", "secret_sources",

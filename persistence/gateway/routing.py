@@ -10,9 +10,9 @@ Times are epoch-second floats.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, NamedTuple, Optional, Protocol, runtime_checkable
 
 from ..core.artifacts import SessionArtifacts
 from ..core.errors import Conflict
@@ -65,10 +65,83 @@ def route_namespace(session_key: Optional[str]) -> str:
     return parts[1] if len(parts) > 2 and parts[0] == "agent" and parts[1] else "main"
 
 
+def probe_verdict(verdict: Iterable[str] | tuple[Iterable[str], Iterable[str]] | None,
+                  ) -> tuple[set[str], set[str]]:
+    """A liveness probe's answer as ``(live session ids, unresolved namespaces)``, string-normalised:
+    the pair the GC verb documents, a bare live-id iterable read as a pair with nothing unresolved,
+    ``None`` as both empty. Every caller of the GC verb routes the probe through this, so no seam
+    can disagree about what an unreadable sibling store keeps."""
+    if verdict is None:
+        return set(), set()
+    live_value, unresolved_value = verdict if isinstance(verdict, tuple) else (verdict, ())
+    return ({str(value) for value in live_value},
+            {str(namespace) for namespace in unresolved_value})
+
+
 def normalize_topic_profile_name(profile_name: Optional[str] = None) -> str:
     """The stripped profile name of a topic row; empty or missing reads ``default``."""
     name = str(profile_name or "").strip()
     return name if name else "default"
+
+
+class CandidateRow(NamedTuple):
+    """One orphan-GC candidate parsed at the boundary that reads it. ``updated_at`` is the row's
+    write stamp (``REAL NOT NULL`` in schema — the type forbids the missing stamp the old
+    dict-splice guarded against); ``sid`` is text because the candidate SQL proves it first."""
+
+    scope: str
+    key: str
+    updated_at: float
+    entry_json: str
+    sid: str
+
+
+class GcDecision(NamedTuple):
+    """:func:`classify_orphan_candidates`' answer: the doomed rows in scan order plus the three
+    keep counters."""
+
+    doomed: tuple[CandidateRow, ...]
+    kept_live: int
+    kept_recent: int
+    kept_namespace: int
+
+
+def check_gc_bounds(horizon_s, batch_rows):
+    """The GC verb's one bounds parse, called at the top of every implementation — the seam
+    raises, not the branch bodies. A negative horizon builds a future cutoff and would GC every
+    young unmarked candidate, including one whose session row is still to be written."""
+    if horizon_s < 0:
+        raise ValueError(
+            f"horizon_s must be >= 0, got {horizon_s!r}: a negative horizon builds a future "
+            "cutoff and GCs every young unmarked candidate, including one whose session row is "
+            "still to be written by the same sequence.")
+    if batch_rows < 1:
+        raise ValueError(f"batch_rows must be >= 1, got {batch_rows!r}")
+
+
+def classify_orphan_candidates(rows: Sequence[CandidateRow], fenced: Sequence[bool],
+                               live: Collection[str], skip: Collection[str],
+                               cutoff: float) -> GcDecision:
+    """The orphan GC's whole keep/drop rule — one owner, every caller of the verb reads it here.
+
+    Precedence, in this order and no other: an id the liveness probe answers live is kept, then
+    a row whose routing-key namespace is in *skip* is kept (kept-live and kept-namespace outrank
+    the fence drop), then a row under a route fence or retirement marker — *fenced[i]* — is dropped
+    at any age (the marker proves the session is gone and an id is never reused, so the age gate
+    cannot protect it), and only an unmarked row is protected by youth: ``updated_at`` at or past
+    *cutoff* keeps, before it drops."""
+    doomed: list[CandidateRow] = []
+    kept_live = kept_recent = kept_namespace = 0
+    for row, retired in zip(rows, fenced):
+        if row.sid in live:
+            kept_live += 1
+        elif route_namespace(row.key) in skip:
+            kept_namespace += 1
+        elif retired or row.updated_at < cutoff:
+            doomed.append(row)
+        else:
+            kept_recent += 1
+    return GcDecision(tuple(doomed), kept_live, kept_recent, kept_namespace)
 
 
 class TopicAlreadyLinked(Conflict, ValueError):
@@ -140,6 +213,27 @@ class NeverActivePrune:
     sessions_skipped: int
     deleted_ids: tuple[SessionId, ...]
     removed_ids: tuple[SessionId, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RoutingOrphanGc:
+    """Outcome of ``gc_orphan_routing_entries``. ``scanned`` counts candidate rows read (routing
+    rows whose entry names a session id this store has no row for); ``deleted`` rows dropped in
+    ``chunks`` write transactions; ``kept_live``/``kept_recent``/``kept_namespace`` are the three
+    keep reasons (an id the caller's liveness probe named, a row younger than the horizon with no
+    fence, and a namespace the caller asked to leave alone); ``slowest_chunk_s`` is the wall time
+    of the single slowest delete transaction (bounded by ``batch_rows``); ``deleted_routes`` are
+    the dropped ``(routing_scope, session_key)`` pairs so the caller can evict its own index and
+    mirror."""
+
+    scanned: int
+    deleted: int
+    kept_live: int
+    kept_recent: int
+    kept_namespace: int
+    chunks: int
+    slowest_chunk_s: float
+    deleted_routes: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True, slots=True)

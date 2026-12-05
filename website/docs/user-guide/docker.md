@@ -136,12 +136,14 @@ When the dashboard's session relay is enabled (`dashboard.sessions: gateway`), a
 
 Once the gateway starts, it activates any scheduled cron jobs and messaging platform tokens present in the mounted `config.yaml` and `.env`. Do not leave a bot or messaging token on a dashboard-only container's volume if another host is already polling that same token.
 
-`dashboard.sessions` defaults to `legacy` when unset unless changed; to guarantee a dashboard-only container never auto-starts the gateway, set `legacy` explicitly in `/opt/data/config.yaml`:
+`dashboard.sessions` defaults to `legacy` when unset unless changed; set `legacy` explicitly in `/opt/data/config.yaml` to prevent the dashboard relay from auto-starting the gateway:
 
 ```yaml
 dashboard:
   sessions: legacy
 ```
+
+On a reused `/opt/data` volume where a gateway was previously started (persisted as `running` in `gateway_state.json`), container boot still starts that gateway unless you also clear the saved run intent (for example, by running `hermes gateway stop` for the affected profile(s) on that volume).
 :::
 
 | Environment variable | Description | Default |

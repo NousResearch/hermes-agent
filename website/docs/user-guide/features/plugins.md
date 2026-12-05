@@ -345,6 +345,120 @@ intentionally **no plugin approval policy, auto-allow callback, or required
 may use the plugin capability-consent model, but transport selection does not
 grant it.
 
+#### Bundled generic transport: `external-http` (external approval service)
+
+The bundled `external-approval` plugin registers one generic transport,
+`external-http`, for operators whose approval authority is a separate HTTP
+service (a policy service, a ticketing system, a review queue). It contains no
+policy of its own: it carries the request to the service and brings the
+decision back.
+
+```yaml
+plugins:
+  enabled: [external-approval]
+  entries:
+    external-approval:
+      settings:
+        endpoint: "https://approvals.example.invalid"  # https; http only on loopback
+        token_env: EXTERNAL_APPROVAL_TOKEN              # secret holding the bearer token (explicit; no default)
+
+security:
+  approval:
+    transport: external-http
+    transport_fallback: deny            # default
+```
+
+Authentication is never implicit. With `token_env` set, that bearer token is
+required: if the secret cannot be read in the execution context — for example
+where no profile secret scope is bound, as can happen on worker threads of a
+multiplexed gateway — the transport fails explicitly instead of silently
+calling the service unauthenticated. Where the scope is bound on the
+presenting thread (a standalone CLI or gateway process) the token resolves
+with this plugin alone; the multiplexed-gateway case additionally needs
+the host to run presentation under the caller's context (a companion core
+change, proposed separately). Where no credential can be bound, use
+the explicit tokenless configuration instead: omit `token_env`, set
+`allow_unauthenticated: true` in the plugin settings, and use a loopback
+endpoint (the transport enforces both). Loopback is reachability, not caller
+authentication: any process on the host can reach a loopback service, so a
+tokenless service must decide for itself who may ask and who may answer.
+
+The protocol is deliberately small. Hermes POSTs the request to
+`{endpoint}/v1/approval-requests`:
+
+```json
+{
+  "schema_version": 1,
+  "request_id": "<host uuid>", "request_digest": "<sha256 hex>",
+  "command": "<redacted display text>", "description": "<why this was flagged>",
+  "pattern_key": "delete in root path", "pattern_keys": ["delete in root path"],
+  "surface": "cli",
+  "allowed_choices": ["once", "session", "always", "deny"],
+  "timeout_seconds": 300
+}
+```
+
+The service stores it as pending (reply `202` — the body may be empty or a
+bound `pending` payload — or `200` with an immediate decision) and answers
+polls of
+`GET {endpoint}/v1/approval-requests/{request_id}` with `{"request_id",
+"request_digest", "status": "pending" | "decided" | "expired", "choice",
+"decided_by"}`. The (status, body) pairing is enforced: a decided body on
+a `202`, or a pending or empty body on a `200`, fails the transport. The
+pending state lives in the service, so a decision may arrive minutes
+later — the transport long-polls until just short of the request
+deadline, and the host rejects a decision that completes after its
+deadline; neither statement means the host kills the transport's worker
+thread at the deadline. Every response body, including a `pending` one,
+must echo the
+request's `request_id` and `request_digest` exactly, and a decision is
+accepted only when `choice` is one of the request's `allowed_choices`. Any
+mismatch, malformed body, HTTP error, expiry or deadline overrun fails the
+transport, which denies under the default fallback; a service failure is
+never reported as a human "deny". The configured origin is the only trusted
+one: the client refuses redirects, never routes a loopback endpoint through
+an environment proxy, and caps response bodies. `decided_by` is the
+authority's self-declared identity string — not an authenticated one; the
+plugin records it in its log with control characters stripped and the length
+capped. A minimal example service ships in the plugin's README.
+
+What leaves the machine is exactly the request JSON above — the redacted
+command/description display text, the pattern keys, the surface, the allowed
+choices and the timeout — sent to the endpoint the operator configured, and
+nowhere else. Retention of, and access to, what the service receives is
+the service operator's responsibility: the plugin cannot govern how long
+the service keeps a request or a decision, nor who it shows them to. The
+plugin keeps no copy of its own; what the
+host retains is what it retains for any approval on any surface — the
+observer-hook records described below and its ordinary approval and
+session logging, which already contain the command.
+
+Two companion host settings tune the transport path — a transport-only
+deadline (`security.approval.transport_timeout`) and a jurisdiction list
+(`security.approval.transport_patterns`) that routes chosen pattern classes
+to the selected transport instead of letting a smart-mode guardian finally
+approve them. Both are opt-in core behaviour (unset = stock behaviour) and
+are documented with the approval configuration in the security guide; they
+are proposed separately from this plugin, which works with any selected
+transport and does not depend on them. Coverage also lives in host config,
+not in the plugin, because transports do not participate in detection or
+authorization policy.
+
+Scope: the transport path covers the command and `execute_code` approval
+gates. A pending request is not durable — it dies with the process, and the
+command is denied. Paths that never reach the gate are not covered:
+one-shot runs (`hermes -z`), `--yolo`, and `approvals.mode: off` bypass
+approvals entirely, with or without a transport selected. Transport
+presentation runs on a bounded host worker pool (8 workers); a long
+approval deadline holds one worker for its duration.
+
+Observer plugins can tell the transport path from a local one:
+`post_approval_response` fires with `surface="transport:<name>"` alongside
+the request id and the digest. A companion core change additionally
+attributes the decider on that path (`decided_by="transport:<name>"`, with a
+separate `transport_failure` marker instead when the transport fails); see
+the security guide.
+
 ### Migration for existing users
 
 When you upgrade to a version of Hermes that has opt-in plugins (config schema v21+), any user plugins already installed under `~/.hermes/plugins/` that weren't already in `plugins.disabled` are **automatically grandfathered** into `plugins.enabled`. Your existing setup keeps working. Bundled standalone plugins are NOT grandfathered — even existing users have to opt in explicitly. (Bundled platform/backend plugins never needed grandfathering because they were never gated.)

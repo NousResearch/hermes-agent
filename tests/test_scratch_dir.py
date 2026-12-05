@@ -48,17 +48,16 @@ def test_boot_hook_and_prompt_hand_the_prune_to_one_child(scratch_prune_spawns, 
 
 
 def test_the_process_gate_keeps_its_chance_when_the_hour_is_not_up(scratch_prune_spawns, tmp_path, monkeypatch):
-    """A process that starts inside the hour the last pass stamped keeps its one chance.
+    """A process that first asks inside the hour the last pass stamped keeps its chance.
 
-    The gate is a per-process door: once stamped, ``get_scratch_dir`` never prunes again in that
-    process. Stamping it before the hour check spent that chance on a call that pruned nothing,
-    so a gateway restarted minutes after a prune never pruned for the rest of its life (5 days and
-    18 MB of leftovers in the observation that prompted this test). Here the first call must leave
-    the door open, and the call after the hour must walk through it.
+    Spending the once-per-process gate before the hour check meant a gateway restarted minutes
+    after a prune never pruned for the rest of its life (5 days and 18 MB of leftovers in the
+    observation that prompted this test). The first call must leave the door open, and the call
+    after the hour must walk through it.
     """
     import hermes_constants as constants
 
-    monkeypatch.setattr(constants, "_scratch_pruned_once", False)
+    monkeypatch.setattr(constants, "_scratch_pruned_roots", set(), raising=False)
     home = tmp_path / "home"
     scratch = get_scratch_dir(home, prune=False)
     stamp = scratch / ".last_prune"
@@ -73,52 +72,6 @@ def test_the_process_gate_keeps_its_chance_when_the_hour_is_not_up(scratch_prune
     os.utime(stamp, (elapsed, elapsed))
     get_scratch_dir(home)  # the hour is up: the chance is still there
     assert scratch_prune_spawns == [scratch]
-
-
-def test_the_process_gate_still_holds_after_a_real_pass(scratch_prune_spawns, tmp_path, monkeypatch):
-    """The per-process door still closes on a pass that ran: a fan-out of children stays cheap.
-
-    Fixing the stamp order must not turn the gate into a per-call prune — that is the cost the
-    gate exists to avoid.
-    """
-    import hermes_constants as constants
-
-    monkeypatch.setattr(constants, "_scratch_pruned_once", False)
-    home = tmp_path / "home"
-    scratch = get_scratch_dir(home, prune=False)
-
-    get_scratch_dir(home)  # no stamp at all: due, and the door closes
-    assert scratch_prune_spawns == [scratch]
-
-    elapsed = time.time() - 2 * 3600  # the hour is up again, but this process already had its turn
-    os.utime(scratch / ".last_prune", (elapsed, elapsed))
-    get_scratch_dir(home)
-    assert scratch_prune_spawns == [scratch]
-
-
-def test_a_long_lived_caller_re_asks_the_hour_not_the_process(scratch_prune_spawns, tmp_path, monkeypatch):
-    """``prune_scratch_dir_if_due`` prunes on the stamped hour even after the gate has closed.
-
-    That is the gateway's shape: one process, days of uptime, its single per-process chance spent
-    long ago. The housekeeping chore re-asks this on every tick, so the hour — not the process age
-    — is the floor.
-    """
-    import hermes_constants as constants
-    from hermes_constants import prune_scratch_dir_if_due
-
-    monkeypatch.setattr(constants, "_scratch_pruned_once", True)  # gate long closed, as in a gateway
-    scratch = get_scratch_dir(tmp_path / "home", prune=False)
-
-    prune_scratch_dir_if_due(scratch)  # no stamp: due
-    assert scratch_prune_spawns == [scratch]
-
-    prune_scratch_dir_if_due(scratch)  # stamped a moment ago: not due
-    assert scratch_prune_spawns == [scratch]
-
-    elapsed = time.time() - 2 * 3600
-    os.utime(scratch / ".last_prune", (elapsed, elapsed))
-    prune_scratch_dir_if_due(scratch)  # the hour is up again: due again
-    assert scratch_prune_spawns == [scratch, scratch]
 
 
 def _idle_entry(scratch: Path, name: str) -> Path:
@@ -211,31 +164,25 @@ def test_scratch_env_follows_home_and_respects_user_tmpdir(tmp_path):
 
 
 def test_boot_hook_still_prunes_when_a_user_tmpdir_wins(scratch_prune_spawns, tmp_path, monkeypatch):
-    """A boot env that already carries a temp value must still reach the prune.
+    """A boot env that already carries a temp value still gets its scratch root pruned.
 
-    git-bash exports ``TMPDIR=TMP=TEMP=/tmp``, so ``apply_scratch_tmp_env`` returns False
-    before ``get_scratch_dir(prune=True)`` is ever reached. Gating the prune on that
-    decision leaves the 24h cleanup dead on such a host: nothing else on the boot path
-    asks for the scratch dir with ``prune=True`` (issue #158752).
+    macOS exports ``TMPDIR=/var/folders/...`` to every process and git-bash exports
+    ``TMPDIR=TMP=TEMP=/tmp``, so the boot hook leaves the temp vars alone. Stopping there left
+    the 24h cleanup without a trigger on such a host: nothing else on the boot path asks for
+    the scratch dir.
     """
     import hermes_constants as hc
 
-    monkeypatch.setattr(hc, "_scratch_pruned_once", False)
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(hc, "_scratch_pruned_roots", set(), raising=False)
+    home, user_tmp = tmp_path / "home", str(tmp_path / "user-tmp")
+    monkeypatch.setenv("HERMES_HOME", str(home))
     for key in ("TMPDIR", "TMP", "TEMP"):
-        monkeypatch.setenv(key, "/tmp")
+        monkeypatch.setenv(key, user_tmp)
     monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
 
-    scratch = tmp_path / "cache" / "scratch"
-    scratch.mkdir(parents=True, exist_ok=True)
-    (scratch / hc._SCRATCH_PRUNE_STAMP).unlink(missing_ok=True)
-
-    # The user-set triple still wins for TMPDIR itself, which is the documented contract.
     assert hc.export_scratch_tmp_env() is False
-    assert os.environ["TMPDIR"] == "/tmp"
-
-    # Pruning the scratch dir does not depend on that decision.
-    assert scratch_prune_spawns == [scratch], "boot hook never reached the prune"
+    assert os.environ["TMPDIR"] == user_tmp  # the user's value still wins for the temp vars
+    assert scratch_prune_spawns == [home / "cache" / "scratch"]
 
 
 def test_bootstrap_import_exports_scratch_to_process_and_children(tmp_path):

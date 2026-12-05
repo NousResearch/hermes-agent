@@ -751,7 +751,11 @@ class TestRootLevelProviderOverride:
     def test_nested_dict_default_extra_keys_warn_on_whole_file_save(
         self, tmp_path, caplog, monkeypatch, model_key
     ):
-        """#153296: disclose discarded paths, not secret values or new runtime settings."""
+        """#153296: lift an unknown nested key; warn for paths that are still discarded.
+
+        A key already set on ``model`` (here ``base_url``) is left as-is. Nested
+        ``name`` is not lifted. Warning text names paths, not values.
+        """
         import os
         from unittest.mock import patch
 
@@ -769,8 +773,8 @@ class TestRootLevelProviderOverride:
             save_config(load_config())
         model = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))["model"]
         assert model["default"] == "x/y" and model["provider"] == "openrouter"
-        assert "newer_field" not in model
-        assert caplog.text.count(f"unsupported model.{model_key}.newer_field") == 1
+        assert model["newer_field"] == "keepme"
+        assert caplog.text.count(f"unsupported model.{model_key}.newer_field") == 0
         assert caplog.text.count(f"unsupported model.{model_key}.base_url") == 1
         assert caplog.text.count(f"unsupported model.{model_key}.name") == 1
         assert "discarded-name-value" not in caplog.text
@@ -779,7 +783,8 @@ class TestRootLevelProviderOverride:
         assert "https://outer.example/v1" not in caplog.text
         assert model["base_url"] == "https://outer.example/v1"
 
-    def test_nested_extras_do_not_change_endpoint_precedence(self):
+    def test_nested_extras_do_not_override_resolved_endpoint(self):
+        """api_base still wins over a nested base_url; an unset nested key is lifted."""
         from hermes_cli.config import _normalize_root_model_keys
 
         result = _normalize_root_model_keys({"model": {
@@ -789,7 +794,7 @@ class TestRootLevelProviderOverride:
         }})["model"]
         assert result["default"] == "chosen"
         assert result["base_url"] == "https://outer.invalid"
-        assert "api_mode" not in result
+        assert result["api_mode"] == "other-protocol"
 
     def test_flat_string_default_untouched(self):
         """Plain string defaults keep existing behavior exactly."""

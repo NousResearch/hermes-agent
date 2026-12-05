@@ -1,7 +1,7 @@
 name: writing-studio
 title: Writing Studio
 repo: https://github.com/rishiruben/hermes-writing-studio
-sha: ee1543976b59b951301daa87c6c6ff0ce9c02f0f
+sha: a2f07dc3c1d8dd3bd0304372091a25019f3cd6ea
 description: >-
   Long-form editorial writing canvas for Hermes Desktop with live agent collaboration, voice
   dictation, and three-tier AIP/0.1 provenance tracking (human-typed/dictated, human ideas

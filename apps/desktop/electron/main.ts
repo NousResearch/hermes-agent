@@ -15193,9 +15193,8 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
     aggregate: globalRemoteSessions.fetchOptions()
   })) as any
 
-  // The gateway the primary aggregate read. A URL/cloud registry primary is served by the primary
-  // backend (reuseMatchingPrimaryRemoteBackend), never as a pooled registry source, so its rows
-  // come from this read and it is answered here unless the read failed.
+  // The gateway the primary aggregate read. A URL/cloud registry primary is served by the primary backend
+  // (reuseMatchingPrimaryRemoteBackend), never as a pooled registry source: answered here unless the read failed.
   const primaryOwner = pinned ? await tagPrimaryAggregateRows(base, globalRemoteSessions.aggregateBackend, pinned) : null
 
   // Over-fetch each remote from offset 0 (limit+offset rows) so the merged window
@@ -15373,7 +15372,7 @@ async function handleHermesApiRequest(request) {
           kind: () => registryConnectionKind(registryConnectionId)
         }
       : undefined,
-    async () => withUncoveredConnections(request, await forwardHermesApiRequest(request, registryConnectionId), readDesktopConnectionsRegistry().connections, registryConnectionId)
+    async () => withUncoveredConnections(request, await forwardHermesApiRequest(request, registryConnectionId), isAllProfilesSessionListRequest(request?.method, request?.path) ? readDesktopConnectionsRegistry().connections : undefined, registryConnectionId)
   )
 }
 

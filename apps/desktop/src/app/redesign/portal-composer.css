@@ -13,16 +13,24 @@
   --composer-fill: var(--portal-composer-fill);
 }
 
-/* The chat scroller already ends `dock - surface` above the stage floor
+/* The chat scroller ends `dock - surface` above the stage floor
    (--thread-viewport-height), and the dock's measured surface overlaps that
    last `surface` run. The clearance spacer only has to clear the surface; a
    full-dock clearance here counts the dock's strips/status rows a second time
    and strands exactly that much dead space above the compact 54px card
    (HADESK-378 live report: ~160px between the last reply and the composer).
-   HUD keeps its own 0.25rem (styles.css [data-hud-shell] [data-chat-surface]);
+   The viewport height is restated here because `:root` substitutes its vars
+   once against the ROOT fallbacks (~18px), not this surface's measurements;
+   without it the scroller ran to the floor and the status stack (Subagents,
+   Background, queue) covered the last turn (HADESK-426).
+   HUD keeps its own 0.25rem and 100% (styles.css [data-hud-shell]);
    Classic never matches this rule. */
 :root[data-shell='portal'] [data-chat-surface]:not([data-hud-shell] *) {
   --thread-last-message-clearance: calc(var(--composer-surface-measured-height) + 2rem);
+  --thread-viewport-height: max(
+    0rem,
+    calc(100% - var(--composer-measured-height) + var(--composer-surface-measured-height))
+  );
 }
 
 /* The jump-to-bottom pill mounts in `composer-bounds`, a sibling of the dock

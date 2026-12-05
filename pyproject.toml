@@ -298,7 +298,7 @@ slack = ["slack-bolt==1.30.0", "slack-sdk==3.45.0", "aiohttp==3.14.5"]
 # "matrix-e2ee") from ensure_matrix_deps), and neither extra reaches the
 # win/darwin bundle lanes (`uv sync --all-extras`).
 matrix = [
-  "mautrix==0.21.1; sys_platform == 'linux'",
+  "mautrix==0.21.2; sys_platform == 'linux'",
   "aiosqlite==0.22.1; sys_platform == 'linux'",
   "asyncpg==0.32.0; sys_platform == 'linux'",
   "aiohttp-socks==0.12.0; sys_platform == 'linux'",
@@ -313,7 +313,7 @@ matrix = [
 # named so an update keeps it in a venv that holds it (pm.extras._covered_extras
 # reads `mautrix[encryption]` as plain `mautrix`, already covered by [matrix]).
 matrix-e2ee = [
-  "mautrix[encryption]==0.21.1; sys_platform == 'linux'",
+  "mautrix[encryption]==0.21.2; sys_platform == 'linux'",
   "python-olm==3.2.16; sys_platform == 'linux'",
 ]
 

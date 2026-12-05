@@ -12,6 +12,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from agent.compaction_events import publish_micro
+from agent.context_compressor_prompt_rules import configured_summary_instructions
 from agent.context_compressor_telemetry import _safe_int
 from agent.conversation_compression_scaffolding import is_user_role_scaffolding
 from session_rules.turns import _content_text_for_contains, record_absorbed_message
@@ -107,14 +108,16 @@ class MicroCompactionMixin:
         language_rule = _cc()._SECTION_INSTRUCTIONS[bool(language_reference)]["language"] + (
             f"The user's latest message, for its language only:\n{language_reference}\n\n" if language_reference
             else "\n\n")
-        user_prompt = (
-            "You are a summarization agent creating a compact record of an "
-            "ongoing conversation.  You are given a running summary and the "
-            "next exchange from the conversation.  Merge the exchange's key "
+        merge_rules = configured_summary_instructions(getattr(self, "summary_instructions", "")) or (
+            "Merge the exchange's key "
             "decisions, requirements, file paths, and open questions into the "
             "summary.  Preserve the summary's structure.  Drop resolved details "
             "that are no longer relevant.  Add new decisions, file paths, and "
-            "open questions.\n\n"
+            "open questions.")
+        user_prompt = (
+            "You are a summarization agent creating a compact record of an "
+            "ongoing conversation.  You are given a running summary and the "
+            "next exchange from the conversation.  " + merge_rules + "\n\n"
             + language_rule +
             "NEVER include API keys, tokens, passwords, secrets, credentials, "
             "or connection strings in the summary \u2014 replace any that appear "

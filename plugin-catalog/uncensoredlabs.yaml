@@ -5,7 +5,7 @@ sha: 2fab59c79b3f425933e5c3f6a35e15bb72430021
 description: >-
   UncensoredLabs OpenAI-compatible API for standard and abliterated frontier open-weight models
   (DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Kimi K3.1 Pro, and GLM-5.3) with 1M context windows
-  and /model discovery populated from GET https://uncensoredlabs.dev/v1/models. Disclosure:
+  and /model discovery populated from GET https://uncensoredlabs.dev/v1/models. Disclosure —
   registers one model provider profile at import and nothing else (no tools, hooks, middleware,
   shell commands, background processes, or self-updating code). Prompts, conversation history,
   tool definitions, tool results, attached images, and UNCENSOREDLABS_API_KEY are sent through
@@ -25,3 +25,4 @@ capabilities:
   provides_middleware: []
   requires_env:
     - UNCENSOREDLABS_API_KEY
+requires_hermes: ">=0.23.0"

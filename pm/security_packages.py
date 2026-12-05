@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from pm import paths
-from pm.filesystem import native
+from pm.filesystem import copy_file, native
 from pm.lock import Lockfile
 from pm.package import InstallError, _absent_reason
 from pm.packages import BinaryPackage, _RUST_TRIPLE, stage_python_vcruntime
@@ -75,7 +75,7 @@ class _SignedBinary(BinaryPackage):
         if archive.name.endswith((".txt", ".sig", ".pem", ".asc")):
             directory = staged / ".provenance"
             directory.mkdir(parents=True)
-            shutil.copyfile(archive, directory / archive.name)
+            copy_file(archive, directory / archive.name)
         else:
             super().unpack(archive, staged, target)
             flatten_single_dir(staged)

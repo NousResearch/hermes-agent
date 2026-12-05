@@ -30,10 +30,10 @@ from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, PROFILE_ID_RE, clear_named_profile_deleted, mark_named_profile_deleted,
     named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted, named_profile_is_live,
 )
-from hermes_cli.config_backend import (
-    config_cache_version, config_cache_version_or_none, config_exists, require_file_tooling)
+from hermes_cli.config_backend import config_cache_version, config_cache_version_or_none, config_exists, require_file_tooling
 from hermes_cli.profiles_cache import _PROFILE_FILE_CACHE, _cached_profile_read, json_safe_dumps
 from hermes_cli._startup_fast import project_root_str
+from pm.filesystem import copy_file2
 
 logger = logging.getLogger(__name__)
 
@@ -1146,7 +1146,7 @@ def _clone_file(source_dir: Path, profile_dir: Path, relpath: str) -> None:
         return
     dst = profile_dir / relpath
     dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
+    copy_file2(src, dst)
     if relpath == ".env":
         with contextlib.suppress(OSError):
             os.chmod(str(dst), 0o600)
@@ -1169,7 +1169,7 @@ def _materialize_symlinked_files(source_dir: Path, profile_dir: Path) -> list[st
         target = Path(os.path.realpath(source_dir / name))
         path.unlink()
         if target.is_file():
-            shutil.copy2(target, path)
+            copy_file2(target, path)
         done.append(name)
     return done
 

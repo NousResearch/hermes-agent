@@ -28,7 +28,8 @@ export const ruBoot = {
       desktopBootFailed: 'Не удалось запустить приложение',
       gatewayConnectionLost: 'Соединение с шлюзом потеряно',
       gatewaySignInRequired: 'Требуется вход в шлюз',
-      ipcBridgeUnavailable: 'IPC-мост приложения недоступен.'
+      ipcBridgeUnavailable: 'IPC-мост приложения недоступен.',
+      reconnectSwitchInFlight: 'Переключение соединения уже выполняется. Повторите попытку после завершения.'
     },
     failure: {
       title: 'Hermes не удалось запустить',

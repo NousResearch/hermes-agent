@@ -30,7 +30,8 @@ export const jaBoot = {
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
       gatewaySignInRequired: 'ゲートウェイへのサインインが必要です',
-      ipcBridgeUnavailable: 'デスクトップ IPC ブリッジが利用できません。'
+      ipcBridgeUnavailable: 'デスクトップ IPC ブリッジが利用できません。',
+      reconnectSwitchInFlight: '接続の切り替えが進行中です。完了してからもう一度お試しください。'
     },
     failure: {
       title: 'Hermes を起動できませんでした',

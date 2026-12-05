@@ -37,7 +37,8 @@ export const frBoot = {
       gatewaySignInRequiredDetail:
         'Reconnectez-vous pour rétablir la connexion. Vos conversations et paramètres sont en sécurité.',
       signInAgain: 'Se reconnecter',
-      ipcBridgeUnavailable: 'Le pont IPC du desktop est indisponible.'
+      ipcBridgeUnavailable: 'Le pont IPC du desktop est indisponible.',
+      reconnectSwitchInFlight: 'Un changement de connexion est déjà en cours. Réessayez une fois terminé.'
     },
     causes: {
       exitedEarly: "Le service en arrière-plan de Hermes s'est arrêté juste après son démarrage.",

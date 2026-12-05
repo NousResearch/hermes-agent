@@ -73,7 +73,7 @@ import {
   REAP_PROBE_TIMEOUT_MS
 } from './backend-claim'
 import { createBackendConnectionState } from './backend-connection-state'
-import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
+import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetPrimaryStaleDescriptor, forgetStaleConnectionDescriptor, forgetStaleDescriptor } from './backend-descriptor-cache'
 import { BackendDialClaims } from './backend-dial-claim'
 import { buildDesktopBackendEnv, POSIX_SANE_PATH_ENTRIES, profileBackendParentEnv } from './backend-env'
 import { isReauthRequiredError, waitForHermesReady } from './backend-health'
@@ -358,6 +358,7 @@ import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
+import { registerBackendLivenessIpc } from './local-backend-liveness'
 import { localProfileIsLive } from './local-profile-liveness'
 import { resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
 import { resolveDesktopClientVersion } from './local-runtime-version'
@@ -7427,7 +7428,7 @@ async function freshGatewayWsUrl(profile, webContentsId) {
   const connection = await ensureBackend(profile)
 
   if (connection.gatewayEndpoint) {
-    return localGatewayDial({ ensure: () => ensureBackend(profile), forget: () => forgetLocalGatewayDescriptor(profile), launchHome: HERMES_HOME,
+    return localGatewayDial({ ensure: () => ensureBackend(profile), forget: failed => forgetLocalGatewayDescriptor(profile, undefined, failed), launchHome: HERMES_HOME,
       prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, webContentsId), profile: String(profile ?? '') })
   }
 
@@ -9871,28 +9872,13 @@ function profileRouteOptions(
   })
 }
 
-// Resolve a backend connection for the given profile, per the routing table in
-// resolveProfileBackendRoute(). An empty / unknown profile resolves to the
-// primary, so legacy callers are unchanged.
-// Drop the cached descriptor for a canonical local gateway whose owner is gone
-// so the next ensureBackend() re-runs `gateway ensure` (attach or start) instead
-// of minting tickets against a dead control socket. Nothing is killed: the
-// descriptor never owned the runtime.
-async function forgetLocalGatewayDescriptor(profile, request?: { method?: string; path?: string }) {
+// Drop the cached canonical local-gateway descriptor when its owner is gone (matched by identity so
+// concurrent stale calls retire it once and never evict a newer in-flight startHermes — #164424).
+async function forgetLocalGatewayDescriptor(profile, request?: { method?: string; path?: string }, failed?: unknown) {
   const key = profile && String(profile).trim() ? String(profile).trim() : primaryProfileKey()
-  // Resolve the route the failed call used (B2-15): an unscopable mutation's stale entry is pooled.
-  invalidateLocalGatewayRoute({
-    clearPool: poolKey => {
-      if (backendPool.delete(poolKey)) {
-        rememberLog(`[gateway] forgot stale canonical endpoint for profile "${poolKey}"; re-ensuring`)
-      }
-    },
-    clearPrimary: () => {
-      const attempt = backendConnectionState.startAttempt()
-      attempt.promise = backendConnectionState.getPromise()
-      backendConnectionState.clearPromiseForAttempt(attempt)
-      rememberLog(`[gateway] forgot stale canonical endpoint for primary "${key}"; re-ensuring`)
-    },
+  await invalidateLocalGatewayRoute({
+    clearPool: async poolKey => { if (await forgetStaleDescriptor(backendPool, poolKey, failed)) { rememberLog(`[gateway] forgot stale canonical endpoint for profile "${poolKey}"; re-ensuring`) } },
+    clearPrimary: async () => { if (await forgetPrimaryStaleDescriptor(backendConnectionState, failed)) { rememberLog(`[gateway] forgot stale canonical endpoint for primary "${key}"; re-ensuring`) } },
     key,
     request,
     routeOptions: profileRouteOptions
@@ -9911,12 +9897,7 @@ async function forgetRemoteGatewayDescriptor(connectionId, profile, failed?: unk
     return
   }
 
-  const primary = backendConnectionState.getPromise()
-
-  if (primary && failed !== undefined && sameGatewayDescriptor(await primary.catch(() => null), failed) && backendConnectionState.getPromise() === primary) {
-    const attempt = backendConnectionState.startAttempt()
-    attempt.promise = primary
-    backendConnectionState.clearPromiseForAttempt(attempt)
+  if (failed !== undefined && (await forgetPrimaryStaleDescriptor(backendConnectionState, failed))) {
     rememberLog('[gateway] forgot stale remote gateway descriptor of the primary; re-attaching')
   }
 }
@@ -9940,10 +9921,10 @@ async function forgetRegistryLocalGatewayDescriptor(connectionId, profile, faile
   })
 
   if (localRoute.delegate) {
-    return forgetLocalGatewayDescriptor(profile)
+    return forgetLocalGatewayDescriptor(profile, undefined, failed)
   }
 
-  if (backendPool.delete(localRoute.poolKey)) {
+  if (await forgetStaleDescriptor(backendPool, localRoute.poolKey, failed)) {
     rememberLog(`[gateway] forgot stale canonical endpoint for connection "${String(connectionId || '').trim() || 'primary'}" profile "${profileKey}"; re-ensuring`)
   }
 }
@@ -13525,6 +13506,12 @@ ipcMain.handle('hermes:connection:revalidate', async () => {
   })
 })
 
+registerBackendLivenessIpc(ipcMain, {
+  activeRoute: id => windowConnectionRoutes.get(id), hermesHome: HERMES_HOME, isValidProfile: name => PROFILE_NAME_RE.test(name), primaryProfile: primaryProfileKey,
+  ownedProcessFor: key => resolveProfileBackendRoute(key, profileRouteOptions(key)).backend === 'primary' ? backendConnectionState.getProcess() : (backendPool.get(key)?.process ?? null),
+  remoteTargetFor: (key, scoped) => { const o = profileRouteOptions(key); return o.profileRemoteOverride || (!scoped && (o.globalRemote || (resolveProfileBackendRoute(key, o).backend === 'primary' && primaryBackendIsRemote()))) }
+})
+
 // Pooled remote descriptors get the same treatment as the primary: they have no
 // child process to signal their host's death, so nothing else can retire a dead
 // one.
@@ -14416,7 +14403,8 @@ ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
   })
 })
 
-const pluginWsUrl = createPluginWsUrlHandler({ ensureBackend, ensureRegistryBackend, forgetLocalGatewayDescriptor,
+const pluginWsUrl = createPluginWsUrlHandler({ ensureBackend, ensureRegistryBackend,
+  forgetLocalGatewayDescriptor: (profile, failed) => forgetLocalGatewayDescriptor(profile, undefined, failed),
   forgetRegistryLocalGatewayDescriptor, launchHome: HERMES_HOME, prepare: localGatewayDials.preparePlugin })
 
 ipcMain.handle('hermes:plugin:ws-url', (event, payload) => pluginWsUrl(payload ?? {}, event.sender.id))
@@ -15440,7 +15428,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
       body: request?.body,
       ensure: (targetProfile, ensureOpts) => ensureBackend(targetProfile, ensureOpts),
       fetch: (current, reqPath, fetchOpts) => fetchJsonForBackend(current, reqPath, fetchOpts),
-      forget: (targetProfile, routeReq) => forgetLocalGatewayDescriptor(targetProfile, routeReq),
+      forget: (targetProfile, routeReq, failed) => forgetLocalGatewayDescriptor(targetProfile, routeReq, failed),
       method: request?.method,
       passive: request?.passive,
       rawPath: request?.path,

@@ -66,7 +66,7 @@ import {
   setPrimaryGatewayConnection
 } from '@/store/gateway'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { type GatewayReconnectOptions, reconnectGateway, registerGatewayReconnect } from '@/store/gateway-reconnect'
+import { reconnectGateway, registerGatewayReconnect } from '@/store/gateway-reconnect'
 import {
   $gatewaySwitching,
   beginGatewaySwitch,
@@ -119,6 +119,7 @@ import { warnIfTerminalBackendUnavailable } from '@/store/terminal-backend-warni
 import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
 
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
+import { createActiveReconnectTracker, executeGatewayReconnect } from './gateway-manual-reconnect'
 import { notifyPrimaryReauth } from './primary-reauth-notice'
 import { useConnectionsRegistry } from './use-connections-registry'
 import { useDefaultProfilePreference } from './use-default-profile-preference'
@@ -203,7 +204,9 @@ async function openWebappTabProfile(desktop: Window['hermesDesktop'], primary: s
   const routes = await desktop.getProfileRoutes?.([profile]).catch(() => null)
 
   if (routes && !routes.some(route => normalizeProfileKey(route.profile) === normalizeProfileKey(profile))) {
-    console.warn(`[gateway] this gateway has no profile "${profile}" or does not serve it; this tab stays on "${primary}"`)
+    console.warn(
+      `[gateway] this gateway has no profile "${profile}" or does not serve it; this tab stays on "${primary}"`
+    )
     await desktop.profile?.remember?.(primary)
 
     return
@@ -563,6 +566,8 @@ export function useGatewayBoot({
       probe: () => probeGatewayLiveness(gateway)
     })
 
+    const activeReconnect = createActiveReconnectTracker()
+
     const attemptReconnect = async (
       manual?: { profile: string; activationEpoch: number },
       source: ReconnectAttemptSource = 'backoff'
@@ -572,6 +577,8 @@ export function useGatewayBoot({
       if (!attempt) {
         return
       }
+
+      const releaseReconnect = activeReconnect.begin(attempt.id)
 
       try {
         // Drop a stale REMOTE backend cache before re-dialing. After sleep/wake a
@@ -690,6 +697,7 @@ export function useGatewayBoot({
           notifyPrimaryReauth(primaryReauthError, () => primaryReauthError ?? '')
         }
       } finally {
+        releaseReconnect()
         const retryAction = wakeRecovery.finishReconnectAttempt(attempt)
 
         if (retryAction !== 'none') {
@@ -708,7 +716,10 @@ export function useGatewayBoot({
               durationMs: 0,
               action: {
                 label: translateNow('boot.errors.reconnectNow'),
-                onClick: () => void reconnectGateway().catch(() => undefined)
+                onClick: () =>
+                  void reconnectGateway().catch(err =>
+                    notifyError(err, translateNow('shell.gatewayMenu.reconnectGateway'))
+                  )
               },
               secondaryAction: RECOVERY_ACTIONS.openGateways()
             })
@@ -1391,87 +1402,38 @@ export function useGatewayBoot({
     const offPowerResume = desktop.onPowerResume?.(() => void forceReconnectNow('power-resume'))
     const offConnectionApplied = desktop.onConnectionApplied?.(detail => void softSwitch(detail))
 
-    const offGatewayReconnect = registerGatewayReconnect(async (options?: GatewayReconnectOptions) => {
-      if (cancelled || !bootCompleted || $gatewaySwitching.get()) {
-        return
-      }
-
-      // Explicit recovery targets the route the user is viewing, not every
-      // warm profile. A responsive ping does not prove delivery is unstuck.
-      if (!isActivePrimary()) {
-        activeGateway()?.close()
-
-        if (!(await ensureActiveGatewayOpen({ explicit: true }))) {
-          throw new Error('Hermes gateway is not connected')
-        }
-
-        return
-      }
-
-      // Only MANUAL recovery may retry a credential that requires sign-in;
-      // it keeps the unconditional re-dial as the escape hatch for a socket
-      // the probe path cannot certify.
-      if (options?.source !== 'restart-followthrough') {
-        primaryReauthError = null
-        reauthNotified = false
-        ownCloseReason = 'manual'
-        gateway.close()
-        clearReconnectTimer()
-        resetReconnectBackoff()
-
-        if (wakeRecovery.isReconnecting()) {
-          wakeRecovery.noteWakeWhileReconnecting('manual')
-
-          return
-        }
-
-        await attemptReconnect(
-          {
-            profile: normalizeProfileKey($activeGatewayProfile.get()),
-            activationEpoch: gatewayActivationEpoch()
-          },
-          'manual'
-        )
-
-        return
-      }
-
-      if (gatewayOpen()) {
-        const outcome = await wakeRecovery.probeLiveness()
-
-        if (outcome.status !== 'dead') {
-          return
-        }
-
-        if (wakeRecovery.consumeForceClose(outcome.token)) {
-          ownCloseReason = 'manual'
-          gateway.close()
-        } else if (!wakeRecovery.isRouteCurrent(outcome.token) || gatewayOpen()) {
-          return
-        }
-      }
-
-      if (cancelled || $gatewaySwitching.get()) {
-        return
-      }
-
-      clearReconnectTimer()
-      resetReconnectBackoff()
-
-      if (wakeRecovery.isReconnecting()) {
-        wakeRecovery.noteWakeWhileReconnecting('manual')
-
-        return
-      }
-
-      await attemptReconnect(
+    const offGatewayReconnect = registerGatewayReconnect(options =>
+      executeGatewayReconnect(
         {
-          profile: normalizeProfileKey($activeGatewayProfile.get()),
-          activationEpoch: gatewayActivationEpoch()
+          activeProfile: () => normalizeProfileKey($activeGatewayProfile.get()),
+          attemptPrimaryManualReconnect: profile =>
+            attemptReconnect({ activationEpoch: gatewayActivationEpoch(), profile }, 'manual'),
+          clearBootRetryTimer,
+          clearReconnectTimer,
+          closeActiveSecondary: () => activeGateway()?.close(),
+          closePrimaryManual: () => {
+            ownCloseReason = 'manual'
+            gateway.close()
+          },
+          ensureActiveSecondaryOpen: () => ensureActiveGatewayOpen({ explicit: true }),
+          gatewayOpen,
+          isBootCompleted: () => bootCompleted,
+          isBootFailed: () => bootFailed,
+          isCancelled: () => cancelled,
+          isPrimaryActive: isActivePrimary,
+          isSwitching: () => $gatewaySwitching.get(),
+          resetBootstrap: desktop.resetBootstrap,
+          resetPrimaryReauth: () => {
+            primaryReauthError = null
+            reauthNotified = false
+          },
+          resetReconnectBackoff,
+          waitForActiveReconnect: () => activeReconnect.wait(),
+          wakeRecovery
         },
-        'manual'
+        options
       )
-    })
+    )
 
     // Registry lifecycle: a removed connection's secondaries must close NOW
     // (remote/cloud have no local process whose death would drop the socket —

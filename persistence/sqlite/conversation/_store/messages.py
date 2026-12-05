@@ -20,7 +20,9 @@ from persistence.sqlite._schema_ddl import (
 )
 from persistence.sqlite.conversation._store.sql_common import _COMPRESSION_LOCK_ROW_SQL, _ENDED_ROW_SQL, _in_one_read, _placeholders
 from functools import partial
-from persistence.sqlite.conversation._store.compaction_display import later_tool_copy_ids, not_a_later_tool_copy_sql
+from persistence.sqlite.conversation._store.compaction_display import (
+    display_copy_order_sql, later_tool_copy_ids, not_a_later_tool_copy_sql,
+)
 from persistence.sqlite.conversation._store.replayed_user import (
     _canonical_replayed_user_content, _exact_replayed_user_clone_key, _find_duplicate_replayed_user_message,
 )
@@ -1213,7 +1215,7 @@ def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> Non
     and ``GROUP BY display_order`` then projects it twice (#122167). Folding by the same
     recomputed key :meth:`_dedupe_display_generations` uses keeps every display projection
     on one definition of a logical message; the live copy wins its group via the read
-    path's ``ORDER BY candidate.active DESC, candidate.id DESC``. Writes only on drift.
+    path's :func:`display_copy_order_sql`. Writes only on drift.
 
     A removed steer row gets its identity again too (its slot is never read): one stored before the
     steer sidecar was keyed holds the prompt's identity, which the removed-row reads compare by."""
@@ -1334,7 +1336,7 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
                    WHERE candidate.session_id = ?
                      AND candidate.display_order = page.display_order
                      AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql("candidate")}
-                   ORDER BY candidate.active DESC, candidate.id DESC LIMIT 1
+                   ORDER BY {display_copy_order_sql("candidate")} LIMIT 1
                )
                ORDER BY page.display_order ASC""",
         (session_id, -1 if limit is None else limit, offset, *preview_params, session_id),

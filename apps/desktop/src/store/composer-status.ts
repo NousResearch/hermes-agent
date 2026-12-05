@@ -346,7 +346,7 @@ const goalToItem = (goal: { detail?: string; status: GoalStatus; title: string }
 // levels: an unchanged session keeps its previous array (and item objects),
 // and a fully-unchanged map keeps its previous reference so `computed` skips
 // the notify entirely ("preserve reference identity on no-ops").
-const sameStatusItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
+export const sameStatusItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
   a.id === b.id &&
   a.type === b.type &&
   a.state === b.state &&
@@ -360,7 +360,7 @@ const sameStatusItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
   a.sessionId === b.sessionId &&
   a.placeholder === b.placeholder
 
-const stabilizeItems = (prev: ComposerStatusItem[] | undefined, next: ComposerStatusItem[]): ComposerStatusItem[] => {
+export const stabilizeItems = (prev: ComposerStatusItem[] | undefined, next: ComposerStatusItem[]): ComposerStatusItem[] => {
   if (!prev) {
     return next
   }

@@ -91,80 +91,71 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
   const hasLive = live.length > 0
   const count = hasLive ? live.length : seedCount
 
-  // Seeds are display-only stand-ins; only the live slice needs its timer.
-  useViewedInterval(() => setNowMs(Date.now()), 1000, hasLive)
+  // Seeds can carry real roster start times, so both live and seeded rows need
+  // the timer tick; a synthetic seed without a start time renders no timer.
+  useViewedInterval(() => setNowMs(Date.now()), 1000, hasLive || seeds.length > 0)
 
   if (count === 0) {
     return null
   }
 
-  const row = (item: SubagentProgress) => (
+  const presentRow = (model: {
+    expanded?: boolean
+    goal: string
+    id: string
+    line: string
+    onActivate?: () => void
+    seconds?: number
+    status: 'queued' | 'running'
+  }) => (
     <StatusRow
-      expanded={selected === item.id}
-      key={item.id}
+      expanded={model.expanded}
+      key={model.id}
       leading={
         <GlyphSpinner
-          ariaLabel={item.status === 'queued' ? t.agents.queued : t.agents.running}
+          ariaLabel={model.status === 'queued' ? t.agents.queued : t.agents.running}
           className="text-(--ui-purple)"
           spinner="braille"
         />
       }
-      onActivate={() => setSelected(selected === item.id ? null : item.id)}
+      onActivate={model.onActivate}
       trailing={
-        <ActivityTimerText
-          className="shrink-0 text-[0.65rem]"
-          seconds={Math.max(0, Math.floor((nowMs - item.startedAt) / 1000))}
-        />
+        model.seconds === undefined ? undefined : (
+          <ActivityTimerText className="shrink-0 text-[0.65rem]" seconds={model.seconds} />
+        )
       }
       trailingVisible
     >
       <span className="min-w-0 flex-1">
-        <OverflowTip label={item.goal}>
-          <span className="block truncate text-xs text-(--ui-text-primary)">{item.goal}</span>
+        <OverflowTip label={model.goal}>
+          <span className="block truncate text-xs text-(--ui-text-primary)">{model.goal}</span>
         </OverflowTip>
-        <span className="block truncate text-[0.68rem] text-(--ui-text-tertiary)">
-          {item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity)}
-        </span>
+        <span className="block truncate text-[0.68rem] text-(--ui-text-tertiary)">{model.line}</span>
       </span>
     </StatusRow>
   )
 
+  const row = (item: SubagentProgress) =>
+    presentRow({
+      expanded: selected === item.id,
+      goal: item.goal,
+      id: item.id,
+      line: item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity),
+      onActivate: () => setSelected(selected === item.id ? null : item.id),
+      seconds: Math.max(0, Math.floor((nowMs - item.startedAt) / 1000)),
+      status: item.status === 'queued' ? 'queued' : 'running'
+    })
+
   // No onActivate: a seed has no live control surface or transcript to open,
   // and opening one would query a runtime id this stack does not own yet.
-  const seedRow = (seed: SeedRowModel) => {
-    const label = seed.goal || t.statusStack.subagent
-
-    return (
-      <StatusRow
-        key={seed.id}
-        leading={
-          <GlyphSpinner
-            ariaLabel={seed.status === 'queued' ? t.agents.queued : t.agents.running}
-            className="text-(--ui-purple)"
-            spinner="braille"
-          />
-        }
-        trailing={
-          seed.startedAt > 0 ? (
-            <ActivityTimerText
-              className="shrink-0 text-[0.65rem]"
-              seconds={Math.max(0, Math.floor((nowMs - seed.startedAt) / 1000))}
-            />
-          ) : undefined
-        }
-        trailingVisible
-      >
-        <span className="min-w-0 flex-1">
-          <OverflowTip label={label}>
-            <span className="block truncate text-xs text-(--ui-text-primary)">{label}</span>
-          </OverflowTip>
-          <span className="block truncate text-[0.68rem] text-(--ui-text-tertiary)">
-            {seed.status === 'queued' ? t.agents.queued : t.agents.waitingActivity}
-          </span>
-        </span>
-      </StatusRow>
-    )
-  }
+  const seedRow = (seed: SeedRowModel) =>
+    presentRow({
+      goal: seed.goal || t.statusStack.subagent,
+      id: seed.id,
+      line: seed.status === 'queued' ? t.agents.queued : t.agents.waitingActivity,
+      seconds: seed.startedAt > 0 ? Math.max(0, Math.floor((nowMs - seed.startedAt) / 1000)) : undefined,
+      status: seed.status
+    })
 
   const detail = live.find(item => item.id === selected)
 

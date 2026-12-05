@@ -8,9 +8,10 @@ import { $backgroundStatusBySession, $statusItemsBySession } from '@/store/compo
 import { $durableStatusItemsByStoredSession } from '@/store/composer-status-durable'
 import { resetDurableStatusCache } from '@/store/composer-status-durable'
 import { $liveWorkRoster, setLiveWorkRosterRoutes, setLiveWorkRosterSource } from '@/store/live-work-roster'
-import { setSelectedStoredSessionId } from '@/store/session'
+import { setSelectedStoredSessionId, setSessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
+import { $todosBySession } from '@/store/todos'
 
 import { ComposerStatusStack } from './index'
 
@@ -52,6 +53,8 @@ beforeEach(() => {
   $backgroundStatusBySession.set({})
   $sessionStates.set({})
   $subagentsBySession.set({})
+  $todosBySession.set({})
+  setSessions([])
   $liveWorkRoster.set({})
   setLiveWorkRosterRoutes({})
   setSelectedStoredSessionId(null)
@@ -64,6 +67,8 @@ afterEach(() => {
   $backgroundStatusBySession.set({})
   $sessionStates.set({})
   $subagentsBySession.set({})
+  $todosBySession.set({})
+  setSessions([])
   $liveWorkRoster.set({})
   setLiveWorkRosterRoutes({})
   setSelectedStoredSessionId(null)
@@ -173,5 +178,43 @@ describe('ComposerStatusStack durable projection', () => {
     fireEvent.click(liveHeader)
     expect(screen.getByText('Live task')).toBeTruthy()
     expect(screen.queryByText('Roster task one')).toBeNull()
+  })
+
+  it('keeps the runtime authoritative when compression rotates the stored id', () => {
+    const routeId = 'stored-A'
+    const nextId = 'stored-A-next'
+    const lineageRow = (id: string) =>
+      ({ _lineage_ids: [routeId, nextId], _lineage_root_id: routeId, id }) as never
+
+    setSelectedStoredSessionId(routeId)
+    setSessions([lineageRow(routeId), lineageRow(nextId)])
+    $sessionStates.set({ 'rt-next': boundState(nextId) })
+    $todosBySession.set({
+      'rt-next': [{ content: 'Rotated todo', id: 'todo-1', status: 'in_progress' }]
+    })
+    $backgroundStatusBySession.set({ 'rt-next': [running('p-rot', 'rotated process')] })
+
+    const view = render(
+      <MemoryRouter initialEntries={[`/${routeId}`]}>
+        <ComposerStatusStack queue={null} sessionId="rt-next" />
+      </MemoryRouter>
+    )
+
+    expect(screen.getByText('Rotated todo')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /1 Background/ }))
+    expect(screen.getByText('rotated process')).toBeTruthy()
+    // Same lineage owns the runtime: Stop and terminal-open stay live.
+    expect(view.container.querySelector('[data-slot="status-dismiss"]')).not.toBeNull()
+    fireEvent.click(screen.getByText('rotated process'))
+    expect(openAgentTerminal).toHaveBeenCalledWith('p-rot', 'rotated process')
+
+    // An unrelated runtime on the same route stays rejected.
+    $sessionStates.set({ 'rt-b': boundState('stored-B') })
+    view.rerender(
+      <MemoryRouter initialEntries={[`/${routeId}`]}>
+        <ComposerStatusStack queue={null} sessionId="rt-b" />
+      </MemoryRouter>
+    )
+    expect(view.container.querySelector('[data-slot="status-dismiss"]')).toBeNull()
   })
 })

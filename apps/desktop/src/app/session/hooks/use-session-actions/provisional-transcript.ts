@@ -15,22 +15,6 @@ export function transcriptRestScope(
   return connectionId ? { connectionId, profile: profile || 'default' } : profile || undefined
 }
 
-/** True when two REST transcript scopes name the same backend entry (both
- *  normalize to `{connectionId, profile}`; `default` is the empty profile). */
-export function sameTranscriptScope(a: TranscriptTailScope | undefined, b: TranscriptTailScope | undefined): boolean {
-  const normalize = (scope: TranscriptTailScope | undefined) =>
-    typeof scope === 'string'
-      ? { connectionId: '', profile: scope.trim() || 'default' }
-      : scope
-        ? {
-            connectionId: String(scope.connectionId ?? '').trim(),
-            profile: String(scope.profile ?? '').trim() || 'default'
-          }
-        : null
-
-  return JSON.stringify(normalize(a)) === JSON.stringify(normalize(b))
-}
-
 /** Display-only cache paint: never becomes runtime or persisted-display authority. */
 export function provisionalTranscriptPaint(storedSessionId: string, isCurrent: () => boolean) {
   let messages: ChatMessage[] | null = null

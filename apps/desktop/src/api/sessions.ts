@@ -852,13 +852,13 @@ export function getLatestSessionMessages(
           cached.handoff = false
         }
 
-        return cached.promise.then(page => recordResolvedPage(page))
+        return cached.promise
       }
 
       if (handoff === 'consume' && cached.handoff) {
         latestMessagesPrefetch.delete(prefetchKey)
 
-        return cached.promise.then(page => recordResolvedPage(page))
+        return cached.promise
       }
     }
   }

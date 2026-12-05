@@ -15,7 +15,6 @@ import { saveTranscriptTail } from './transcript-tail-cache'
  */
 export function flushSettledTranscriptTail(
   retained: ClientSessionState,
-  runtimeId: string,
   owner: SessionOwnerScope,
   needsInput: boolean
 ): void {
@@ -44,7 +43,7 @@ export function flushSettledTranscriptTail(
       ? ownerScope
       : { profile: normalizeProfileKey(ownerScope) || 'default' }
 
-  if (typeof scope === 'object' && !scope.connectionId && !scope.profile) {
+  if (!scope.connectionId && !scope.profile) {
     return
   }
 

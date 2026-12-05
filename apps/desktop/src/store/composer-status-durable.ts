@@ -4,7 +4,7 @@ import {
   $backgroundStatusBySession,
   backgroundSnapshotWrittenAt,
   type ComposerStatusItem,
-  type StatusItemType
+  stabilizeItems
 } from './composer-status'
 import {
   $backgroundSettledAtByRuntime,
@@ -38,10 +38,6 @@ type LineageRows = Parameters<typeof lineageAliases>[1]
 /** Tests/teardown: drop every held row and settled stamp. */
 export function resetDurableStatusCache(): void {
   clearDurableStatusState()
-}
-
-function mergedRowsEqual(a: readonly ComposerStatusItem[], b: readonly ComposerStatusItem[]): boolean {
-  return a.length === b.length && a.every((item, index) => item === b[index])
 }
 
 function claimRows(
@@ -296,9 +292,6 @@ export interface MergeStatusItemsOptions {
   runtimeReconciled?: boolean
   /** The live runtime slice belongs to the routed stored conversation. */
   storedBound?: boolean
-  /** Item types the runtime slice is authoritative for; defaults to every
-   *  type present in `runtimeItems`. */
-  runtimeTypes?: readonly StatusItemType[]
 }
 
 /**
@@ -329,11 +322,12 @@ export function mergeStatusItems(
     byId.set(item.id, item)
   }
 
-  const authoritative = new Set(options.runtimeTypes ?? runtime.map(item => item.type))
   const settled = Boolean(options.storedBound && options.runtimeReconciled)
   const merged = [...byId.values()].filter(
-    item => !(item.placeholder && (settled || authoritative.has(item.type)))
+    item => !(item.placeholder && (settled || runtime.some(row => row.type === item.type)))
   )
 
-  return mergedRowsEqual(merged, runtime) ? (runtime as ComposerStatusItem[]) : merged
+  return stabilizeItems(runtime as ComposerStatusItem[], merged) === runtime
+    ? (runtime as ComposerStatusItem[])
+    : merged
 }

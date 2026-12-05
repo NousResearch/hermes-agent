@@ -1,27 +1,25 @@
 import { getLatestSessionMessages, type ProfileScope } from '@/hermes'
-import type { TranscriptTailScope } from '@/store/transcript-tail-cache'
+import { sameTranscriptScope, type TranscriptTailScope } from '@/store/transcript-tail-cache'
 import type { SessionMessagesResponse } from '@/types/hermes'
-
-import { sameTranscriptScope } from './provisional-transcript'
 
 export interface HoistedTranscriptPrefetch {
   promise: Promise<SessionMessagesResponse | null>
   scope: TranscriptTailScope | undefined
 }
 
-/**
- * Dispatch the cold REST read before the owner lookup / gateway swap
- * (HADESK-427), so the click-time `GET /messages` overlaps profile resolution
- * instead of being sent after it. The ambient/listed scope is a best-effort
- * probe; `reuseHoistedTranscriptPrefetch` only reuses it when the RESOLVED
- * scope matches exactly, so a cross-profile session still reads its backend.
- */
 export interface HoistedPrefetchGate {
   authoritativeSnapshot?: boolean
   watchWindow: boolean
   warmAtEntry: boolean
 }
 
+/**
+ * Dispatch the cold REST read before the owner lookup / gateway swap
+ * (HADESK-427), so the click-time `GET /messages` overlaps profile resolution
+ * instead of being sent after it. The ambient/listed scope is a best-effort
+ * probe; `reuseHoistedTranscriptPrefetch` only reuses it when the RESOLVED scope matches
+ * exactly, so a cross-profile session still reads its backend.
+ */
 export function startHoistedTranscriptPrefetch(
   storedSessionId: string,
   scope: TranscriptTailScope | undefined,

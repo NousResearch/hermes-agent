@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 
 import { isNewChatRoute, routeSessionId } from '@/app/routes'
-import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
+import { useSessionSlice, useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import {
   $backgroundSettledAtByRuntime,
   $statusItemsBySession,
@@ -9,6 +9,7 @@ import {
   type StatusGroup
 } from '@/store/composer-status'
 import { $durableStatusItemsByStoredSession, mergeStatusItems } from '@/store/composer-status-durable'
+import { $sessions, lineageAliases } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 
 export interface DurableStatusTarget {
@@ -61,15 +62,26 @@ export function useDurableStatusItems(
   const runtimeSettled = useStoreSelector($backgroundSettledAtByRuntime, map =>
     Boolean(sessionId && map[sessionId] !== undefined)
   )
-  const ownsRuntime =
-    runtimeBelongsToRoute && (boundStoredId === null || boundStoredId === durableId)
+  // Compression rotation moves the runtime's storedSessionId to `A-next`
+  // while the route can still name `A` (another tile may own focus). Same
+  // lineage is the same conversation: keeping the runtime authoritative here
+  // preserves todos/goal/subagents and the Stop/terminal actions. An
+  // unrelated stored id still fails.
+  const sameStoredConversation = useStoresSelector([$sessions], () =>
+    Boolean(
+      durableId &&
+      boundStoredId &&
+      (boundStoredId === durableId || lineageAliases(durableId, $sessions.get()).includes(boundStoredId))
+    )
+  )
+  const ownsRuntime = runtimeBelongsToRoute && (boundStoredId === null || sameStoredConversation)
   const items = useMemo(
     () =>
       mergeStatusItems(ownsRuntime ? runtimeItems : [], durableItems, {
         runtimeReconciled: ownsRuntime && runtimeSettled,
-        storedBound: Boolean(durableId && boundStoredId === durableId)
+        storedBound: Boolean(durableId && sameStoredConversation)
       }),
-    [boundStoredId, durableId, durableItems, ownsRuntime, runtimeItems, runtimeSettled]
+    [durableId, durableItems, ownsRuntime, runtimeItems, runtimeSettled, sameStoredConversation]
   )
 
   return {

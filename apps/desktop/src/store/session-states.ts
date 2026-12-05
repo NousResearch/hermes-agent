@@ -975,10 +975,8 @@ export function releaseSessionTranscript(runtimeId: string, state?: ClientSessio
   if (!retained) {
     return
   }
-  flushSettledTranscriptTail(retained, runtimeId, runtimeSessionOwner(runtimeId), sessionNeedsInput(retained, runtimeId))
-  const lightweight = Array.isArray(retained.messages) && retained.messages.length === 0 ? retained : { ...retained, messages: [] }
-
-  $sessionStates.set({ ...current, [runtimeId]: lightweight })
+  flushSettledTranscriptTail(retained, runtimeSessionOwner(runtimeId), sessionNeedsInput(retained, runtimeId))
+  $sessionStates.set({ ...current, [runtimeId]: Array.isArray(retained.messages) && retained.messages.length === 0 ? retained : { ...retained, messages: [] } })
 }
 
 export function dropSessionState(runtimeId: string) {
@@ -1014,7 +1012,9 @@ export function clearAllSessionStates() {
   for (const armed of sessionWatchdogTimers.values()) {
     clearTimeout(armed.timer)
   }
+
   sessionWatchdogTimers.clear()
+
   for (const armed of sessionEventSilenceTimers.values()) {
     clearTimeout(armed.timer)
   }

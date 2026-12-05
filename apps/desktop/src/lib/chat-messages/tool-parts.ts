@@ -972,6 +972,75 @@ export function sealOpenToolParts(messages: ChatMessage[]): ChatMessage[] {
   return changed ? next : messages
 }
 
+const unresolvedToolCallIds = (message: ChatMessage): string[] =>
+  message.parts.flatMap(part =>
+    part.type === 'tool-call' && part.result === undefined && part.completedAt === undefined && part.toolCallId
+      ? [part.toolCallId]
+      : []
+  )
+
+/**
+ * Running-turn counterpart of `sealOpenToolParts`. Stored rows carry no
+ * liveness, so a transcript rebuilt from them mid-turn puts the call still
+ * executing (its row is stored, its result is not) on a settled row, and a
+ * settled row draws an unanswered call as "Result unavailable" for as long as
+ * the tool runs. The rebuilt row of a call the local turn was waiting on
+ * (`previous`, the transcript before the rebuild) takes that row's liveness
+ * back. Newest row first: call ids repeat across turns.
+ */
+export function keepWaitingToolCallsRunning(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  const waiting = new Map<string, ChatMessage>()
+
+  for (const message of previous) {
+    if (message.pending) {
+      unresolvedToolCallIds(message).forEach(id => waiting.set(id, message))
+    }
+  }
+
+  let next = messages
+
+  for (let index = messages.length - 1; index >= 0 && waiting.size > 0; index -= 1) {
+    const message = messages[index]
+    const ids = message.role === 'assistant' ? unresolvedToolCallIds(message).filter(id => waiting.has(id)) : []
+
+    if (!ids.length) {
+      continue
+    }
+
+    const local = waiting.get(ids[0])!
+    ids.forEach(id => waiting.delete(id))
+
+    if (!message.pending) {
+      next = next === messages ? [...messages] : next
+      // A bubble a steer sealed is `interim` too: that is what un-pends it at the turn's completion.
+      next[index] = { ...message, pending: true, ...(local.interim ? { interim: true } : {}) }
+    }
+  }
+
+  return next
+}
+
+/**
+ * The same rebuild with no local turn to consult (a reload, a second window,
+ * a chat opened while it runs elsewhere): on a session its owner reports
+ * running, a transcript that ENDS on an unanswered call is waiting on it. A
+ * dangling call from an earlier, crashed turn has rows after it and stays
+ * history.
+ */
+export function rearmRunningToolTail(messages: ChatMessage[]): ChatMessage[] {
+  const index = messages.findLastIndex(message => !message.hidden)
+  const tail = messages[index]
+
+  if (tail?.role !== 'assistant' || tail.pending || !hasUnresolvedToolCall(tail)) {
+    return messages
+  }
+
+  const next = [...messages]
+  next[index] = { ...tail, pending: true }
+
+  return next
+}
+
 // ── Stored-tool conversion (hydration path) ────────────────────────────────
 
 export function textFromUnknown(value: unknown, depth = 0): string {

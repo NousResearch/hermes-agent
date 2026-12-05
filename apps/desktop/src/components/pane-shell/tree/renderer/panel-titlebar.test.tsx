@@ -54,7 +54,7 @@ describe('usePanelTitlebar', () => {
     document.body.append(element)
     const ref = { current: element }
 
-    renderHook(() => usePanelTitlebar(ref, true, false))
+    renderHook(() => usePanelTitlebar(ref, true, false, 0))
     expect(element.style.getPropertyValue('--panel-titlebar-left')).toBe('172px')
     // Right reservation is the cluster's left edge to the panel's right edge —
     // no extra pad. A +24 here was a dead (no app-region) gutter against Settings
@@ -77,7 +77,7 @@ describe('usePanelTitlebar', () => {
     document.body.append(element)
     const ref = { current: element }
 
-    renderHook(() => usePanelTitlebar(ref, true, false))
+    renderHook(() => usePanelTitlebar(ref, true, false, 0))
     // A stale-geometry read must not be re-committed by an unrelated update
     // (e.g. a status heartbeat): only chrome-moving fields trigger a measure.
     clusterLeft = 14

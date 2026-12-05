@@ -1518,7 +1518,8 @@ button,
 }
 
 [data-slot='aui_user-message-root'] [data-slot='aui_user-touch-edit'],
-[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'] {
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'],
+[data-slot='aui_user-message-root'] [data-slot='aui_user-touch-pin'] {
   -webkit-user-select: none;
   user-select: none;
   min-width: 44px;
@@ -1949,6 +1950,11 @@ body.guest-pointer-lock :is(webview, iframe) {
 [data-slot='aui_user-message-root'] {
   --sticky-human-offset: calc(var(--sticky-human-top) + 1px);
   top: var(--sticky-human-offset);
+}
+
+/* Unpinned (store/prompt-pin.ts) the prompt is a relative box in flow, which `top` would still shift. */
+[data-slot='aui_user-message-root'][data-prompt-unpinned] {
+  top: auto;
 }
 
 /* useStickyPromptClip writes this value on each frame during a scroll. It is

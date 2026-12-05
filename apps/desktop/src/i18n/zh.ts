@@ -4578,6 +4578,8 @@ export const zhOverrides = {
       contentRefusedNotice: '该消息被模型的安全过滤器拒绝 — 请换一个问题重试。',
       editMessage: '编辑消息',
       expandMessage: '展开消息',
+      pinPrompts: '固定提示',
+      unpinPrompts: '取消固定提示',
       scrollToBottom: '滚动到底部',
       stop: '停止',
       restorePrevious: '恢复上一个检查点',

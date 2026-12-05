@@ -5256,6 +5256,8 @@ export const esOverrides = {
       contentRefusedNotice: 'El filtro de seguridad del modelo rechazó este mensaje: prueba con otra consulta.',
       editMessage: 'Editar mensaje',
       expandMessage: 'Expandir mensaje',
+      pinPrompts: 'Fijar mensajes',
+      unpinPrompts: 'Desfijar mensajes',
       scrollToBottom: 'Desplazarse hacia abajo',
       stop: 'Detener',
       restorePrevious: 'Restaurar checkpoint anterior',

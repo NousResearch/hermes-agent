@@ -490,7 +490,10 @@ below its bubble so clipped reply lines never touch it, and reply lines dissolve
 lines beneath it: a still strip at the prompt's edge repaints the stage and fades out downwards
 (`aui_sticky-prompt-edge`). Never soften that edge with a mask on the turns that scroll: it changes
 every frame and redraws each covered reply whole. Below 640px a pinned prompt clamps to one line that
-fades along its end. Retain the current branded
+fades along its end, and carries a pin button (`store/prompt-pin.ts`) that unpins every prompt for
+this app or browser: unpinned prompts stay in flow, whole and unclipped, and scroll away with their
+turn. The button also shows at any width while prompts are unpinned, so the way back stays on screen;
+at 640px and wider a pinned prompt shows no pin. Retain the current branded
 body font, timestamp preference, and working message actions; enabled timestamps
 use caption ink and sit above the bubble. Collapsed tool runs, including
 single-tool runs, use the dashed [2,4] summary frame with a status dot. The stage is a

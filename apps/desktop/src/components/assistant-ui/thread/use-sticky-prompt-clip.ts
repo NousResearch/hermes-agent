@@ -2,6 +2,7 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef } from 'react'
 
 import { COMPOSER_HEIGHT_VAR } from '@/app/chat/surface-vars'
 import { browserUiScale } from '@/lib/browser-zoom'
+import { usePromptPinActive } from '@/store/prompt-pin'
 
 const GROUP = '[data-slot="aui_message-group"]'
 const PROMPT = '[data-slot="aui_user-message-root"]'
@@ -135,27 +136,30 @@ interface StickyPromptClipOptions {
   rows: ReactNode
 }
 
-/** Clip covered content instead of painting a solid rectangle over the glass. */
+/** Clip covered content instead of painting a solid rectangle over the glass. Unpinned prompts
+ *  (store/prompt-pin.ts) sit in flow and cover nothing, so then the clip stands down and drops the
+ *  clips and edge it wrote. */
 export function useStickyPromptClip({ contentRef, edgeRef, scrollRef, paneVisible, rows }: StickyPromptClipOptions) {
   const controller = useRef<ReturnType<typeof observeStickyPromptClip> | null>(null)
+  const active = usePromptPinActive() && paneVisible
 
   useLayoutEffect(() => {
     const viewport = scrollRef.current
     const content = contentRef.current
     const previous = controller.current
 
-    if (!paneVisible || previous?.viewport !== viewport || previous?.content !== content) {
+    if (!active || previous?.viewport !== viewport || previous?.content !== content) {
       previous?.dispose()
       controller.current = null
     }
 
-    if (paneVisible && viewport && content) {
+    if (active && viewport && content) {
       controller.current ??= observeStickyPromptClip(viewport, content, edgeRef?.current ?? null)
       // Reconcile before paint without tearing down surviving clips when a
       // stream appends a message or the history window changes its rows.
       controller.current.reconcile()
     }
-  }, [contentRef, edgeRef, scrollRef, paneVisible, rows])
+  }, [contentRef, edgeRef, scrollRef, active, rows])
 
   useLayoutEffect(
     () => () => {

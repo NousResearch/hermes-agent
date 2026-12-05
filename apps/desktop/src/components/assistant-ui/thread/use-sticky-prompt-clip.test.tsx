@@ -1,12 +1,17 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { $promptPinned } from '@/store/prompt-pin'
+import { $shellChoice } from '@/store/shell-variant'
+
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 
 const rect = (top: number, height: number) => ({ top, bottom: top + height, height }) as DOMRect
 
 afterEach(() => {
   cleanup()
+  $promptPinned.set(true)
+  $shellChoice.set(null)
   window.document.documentElement.style.removeProperty('--browser-ui-scale')
   Reflect.deleteProperty(window, 'hermesDesktop')
   vi.restoreAllMocks()
@@ -233,6 +238,66 @@ it('publishes the edge of a prompt at rest, and withdraws it while the prompt is
   unmount()
   expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
   expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('')
+})
+
+it('stands down while prompts are unpinned and drops the clips and edge it wrote', () => {
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  const edge = window.document.createElement('div')
+  viewport.append(content)
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(100, 500))
+
+  const group = window.document.createElement('div')
+  group.dataset.slot = 'aui_message-group'
+  const prompt = window.document.createElement('div')
+  prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.top = '48px'
+  const reply = window.document.createElement('div')
+  group.append(prompt, reply)
+  content.append(group)
+  vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(0, 900))
+  vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(148, 44))
+  vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(60, 900))
+
+  const Observer = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  vi.stubGlobal('IntersectionObserver', Observer)
+  vi.stubGlobal('ResizeObserver', Observer)
+  vi.stubGlobal('requestAnimationFrame', () => 1)
+  vi.stubGlobal('cancelAnimationFrame', () => {})
+
+  $shellChoice.set(true)
+  renderHook(() =>
+    useStickyPromptClip({
+      contentRef: { current: content },
+      edgeRef: { current: edge },
+      paneVisible: true,
+      rows: 'rows',
+      scrollRef: { current: viewport }
+    })
+  )
+
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+  expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(true)
+
+  act(() => {
+    $promptPinned.set(false)
+  })
+
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(false)
+  expect(reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('')
+  expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
+
+  act(() => {
+    $promptPinned.set(true)
+  })
+
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(true)
+  expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(true)
 })
 
 it('writes unitless CSS-px numbers under browser UI scale and re-measures when UI scale changes', () => {

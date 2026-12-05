@@ -102,7 +102,6 @@ export const zhHantRedesign: RedesignOverlay = {
     },
     nav: {
       gateway: '機器',
-      archivedChats: '已封存對話',
       sessions: '對話'
     },
     plugins: {
@@ -675,7 +674,8 @@ export const zhHantRedesign: RedesignOverlay = {
     attachUrlDesc: '智慧體將擷取該頁面並作為此回合的脈絡。',
     queueDroppedBody: '該背景佇列項目因其對話多次嘗試後仍無法恢復而遭捨棄。佇列中的其他內容不受影響。',
     dropSession: '拖曳以連結此對話',
-    browseAllSessions: '瀏覽所有對話…'
+    browseAllSessions: '瀏覽所有對話…',
+    sessionControls: '對話控制'
   },
   statusStack: {
     agents: '智慧體',

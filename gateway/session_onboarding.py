@@ -115,12 +115,16 @@ def _choose_run(authority, request):
     plan = {'stored': stored, 'open_ids': open_ids, 'claimed': None, 'facts': None, 'opening': None,
             'replaced': [sid for sid in open_ids if sid != stored]}
     if stored is not None:
-        facts = Facts.from_stored(load(db, stored, persistence=persistence)['facts'])
-        row = persistence.sessions.get(stored)
-        if not (row.message_count if row is not None else 0):
-            plan['opening'] = opening_prompt(facts)
-        plan['facts'] = facts
-        return plan
+        stored_record = load(db, stored, persistence=persistence)
+        if stored_record is not None:
+            facts = Facts.from_stored(stored_record['facts'])
+            row = persistence.sessions.get(stored)
+            if not (row.message_count if row is not None else 0):
+                plan['opening'] = opening_prompt(facts)
+            plan['facts'] = facts
+            return plan
+        plan['stored'] = None
+        plan['replaced'] = list(open_ids)
     plan['facts'] = read_facts(facts_source=request.facts_source.value, locale=request.locale)
     if not request.rerun:
         try:
@@ -285,7 +289,10 @@ def _opening_for(authority, stored):
     row = persistence.sessions.get(stored)
     if row is not None and row.message_count:
         return None
-    return opening_prompt(Facts.from_stored(load(persistence, stored, persistence=persistence)['facts']))
+    stored_record = load(persistence, stored, persistence=persistence)
+    if stored_record is None:
+        return None
+    return opening_prompt(Facts.from_stored(stored_record['facts']))
 
 
 def _run_id(authority, stored):

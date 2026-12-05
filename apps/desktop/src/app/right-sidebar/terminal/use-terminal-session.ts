@@ -29,7 +29,7 @@ import {
 } from './selection'
 import { createSnapshotPersister } from './snapshot-persister'
 import { bindTerminalDrop } from './terminal-drop'
-import { prepareTerminalFontFamily } from './terminal-font'
+import { prepareTerminalFontFamily, scaledTerminalFontSize } from './terminal-font'
 import { bindTerminalActivity, bindTerminalClipboard } from './terminal-input-bindings'
 import { createSessionAttemptController } from './terminal-session-attempt'
 import type { TerminalStatus } from './terminal-session-attempt'
@@ -224,7 +224,7 @@ export function useTerminalSession({
       ...PTY_TERMINAL_LINE_OPTIONS,
       cursorBlink: true,
       fontFamily: latestFontFamilyRef.current,
-      fontSize: 11,
+      fontSize: scaledTerminalFontSize(),
       // VS Code's terminal renders 'normal'/'bold' (400/700); we were using Medium
       // (500) as the base, which reads a touch heavy at this size.
       fontWeight: 'normal',
@@ -423,6 +423,7 @@ export function useTerminalSession({
         return
       }
 
+      term.options.fontSize = scaledTerminalFontSize()
       term.open(host)
       mountedRef.current = true
       mounted = true

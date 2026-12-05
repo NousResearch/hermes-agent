@@ -488,7 +488,7 @@ export const frRedesign: RedesignOverlay = {
   commandCenter: {
     sectionEntries: {
       system: {
-        detail: 'État de la machine, journaux, redémarrage/mise à jour'
+        detail: 'État de la machine, journaux et diagnostics'
       },
       sessions: {
         title: 'Panneau des discussions',
@@ -775,7 +775,8 @@ export const frRedesign: RedesignOverlay = {
     ],
     queueDroppedBody:
       'Cette entrée d’arrière-plan a été abandonnée car sa discussion n’a pas pu être reprise après plusieurs tentatives. Le reste de la file d’attente est inchangé.',
-    browseAllSessions: 'Parcourir toutes les discussions…'
+    browseAllSessions: 'Parcourir toutes les discussions…',
+    sessionControls: 'Commandes de discussion'
   },
   statusStack: {
     coding: {

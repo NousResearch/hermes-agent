@@ -247,6 +247,24 @@ curl -s http://VM_IP:9119/api/status | jq '.auth_required, .auth_providers'
 
 If `/api/status` shows the gate is on with the `"basic"` provider and Desktop *still* fails to connect after signing in, the issue is past basic setup — grab a fresh `desktop.log` (Settings → Gateways → Open logs) plus the dashboard's logs from the same retry window and look for the `/api/ws` close code (4403 = chat WS rejected by the request guard, e.g. Host/peer mismatch; 4401 = the WS ticket didn't authenticate).
 
+#### Letting the gateway run dashboard chats (`dashboard.sessions`)
+
+By default (`dashboard.sessions: legacy`, or unset) a standalone `hermes serve` / `hermes dashboard` runs each `/api/ws` chat turn in its own process, beside the gateway that owns the same profile. Set it in `config.yaml` to hand those turns to the gateway instead:
+
+```yaml
+dashboard:
+  sessions: gateway   # legacy (default) | gateway; read once when serve starts
+```
+
+With `gateway`, each `/api/ws` socket is piped to that profile's gateway, which admits and runs every turn, so a turn keeps going when serve restarts or stops. Serve starts the gateway when it starts and whenever a chat connects and none runs, and keeps it up while serve runs. A gateway you stop yourself stays stopped until a chat connects again; one serve started exits on its own once idle after serve stops. Hosted Bot rooms ride the same piped socket, so serve does not run its own hosted-room service beside the gateway.
+
+- **Cron Run now:** the dashboard's Run now is handed to the gateway too, which runs the job with its live messaging connections. When no gateway answers, it returns `503` naming the relay's reason (the one `session_relay` shows on `GET /api/status`) and runs nothing.
+- **`?profile=`:** a client's `/api/ws?profile=<name>` is honored, so its new chats land in that profile. With `legacy` the in-process path ignores it and they land in serve's own profile, so a client that already sends it will see its new chats move once you switch.
+- **Unreachable gateway:** the socket closes with code `4513` and a named reason, also shown as `session_relay` on `GET /api/status`. `4514` means the gateway's socket ended without a close frame.
+- **Hosts where serve may not start a gateway** (an elevated Windows service session, a NixOS / Home Manager install whose gateway is its own unit): while no gateway runs, chats stay in serve's process as with `legacy`, and `session_relay.state` reads `local`.
+- **Older clients:** the old request shapes (a prompt with no submission id, `session.activate`, lazy resumes, old `session.create` options) are rewritten for the gateway, and approval and clarify prompts reach a client that sent one of those old shapes as the request cards it expects. A Desktop app older than v0.23.0 that only watches a session someone else started may not see those prompts; update it.
+- The local backend an older Desktop shell starts for itself always keeps the in-process path.
+
 ### Config
 
 A form-based editor for `config.yaml`. All 150+ configuration fields are auto-discovered from `DEFAULT_CONFIG` and organized into tabbed categories:
@@ -673,13 +691,18 @@ backend:
   itself: `HOME`, `PATH`, `HERMES_HOME`, ...), and a private copy of its unit file is kept in
   `backend_migration/`. Bot tokens and pairings live in the home, so no messaging platform signs in again. A
   rollback or `--restore` removes the drop-in and puts the unit back, enabled and running as it was.
-- **A gateway of this home running outside its service** (one a dashboard chat window started, which ends
-  itself when idle, or one started by hand) is stopped right after the old backend, and the gateway service
-  takes over its chats and bots. Like a running turn, this needs consent: without `--force-interrupt` it
-  blocks (exit 3), and one that starts after the check holds the old backend's stop (exit 4, nothing stopped).
+- **A gateway of this home running outside its service** is stopped right after the old backend, and the
+  gateway service takes over its chats and bots. One that was started to end itself when idle (the gateway a
+  dashboard or `hermes serve` starts for its own chats, or a chat window's) and has nothing running (no chat,
+  cron job or background work; the gateway is asked, not its state file) needs no consent: stopping it
+  interrupts nobody, and an open chat window reconnects to the gateway service. One with a chat or other work
+  running, one whose activity cannot be read, and one started by hand need consent like a running turn:
+  without `--force-interrupt` it blocks (exit 3), and one that starts, or work that starts on an idle one,
+  after the check holds the old backend's stop (exit 4, nothing stopped). Work that starts while the old
+  backend is being stopped keeps its gateway: the move is rolled back.
 
 The dashboard's **Move** button is not held by what consent clears (running turns, unreadable turn
-activity, a gateway outside its service): its confirmation lists what is stopped, and confirming sends the
+activity, a gateway outside its service that is not idle): its confirmation lists what is stopped, and confirming sends the
 move with `--force-interrupt`. Every other blocker still holds the button.
 
 Options: `--address HOST:PORT` (pick one backend when several serve this home), `--keep-webapp-address`

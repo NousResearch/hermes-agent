@@ -766,7 +766,7 @@ def _cron_schedule(
     expr: str, display: str, missing_croniter: str, invalid_label: str
 ) -> dict[str, Any]:
     """Validate a cron expression with croniter and build the stored schedule dict."""
-    if not _ensure_croniter():
+    if not _ensure_croniter() or croniter is None:
         raise ValueError(f"{missing_croniter} Install with: pip install croniter")
     try:
         croniter(expr)
@@ -1035,7 +1035,7 @@ def _schedule_cadence_seconds(schedule: dict[str, Any]) -> Optional[float]:
             return float(minutes) * 60.0 if minutes else None
         except (TypeError, ValueError):
             return None
-    if kind != "cron" or not _ensure_croniter():
+    if kind != "cron" or not _ensure_croniter() or croniter is None:
         return None
     expr = schedule.get("expr")
     if not expr:
@@ -1232,6 +1232,8 @@ def compute_next_run(
         # boundaries (morning-routine 09:00 America/Toronto).
         # Fall back to the base's own zone only when nothing is configured.
         zone = job_zone or get_timezone() or base_time.tzinfo
+        if croniter is None:
+            return None
         base_wall = base_time.astimezone(zone).replace(tzinfo=None)
         it = croniter(expr, base_wall)
         # Strictly-after guard for the DST fall-back hour (qwen-code#11723 class):
@@ -2350,7 +2352,7 @@ def note_fire_forward_failure(job_id: str, detail: str) -> bool:
     clears it."""
     def apply(jobs, _i, job):
         job["last_fire_error"] = {
-            "at": _hermes_now().isoformat(), "detail": jobs_error_text.sanitize_persisted_error(str(detail or ""))[:500]}
+            "at": _hermes_now().isoformat(), "detail": (jobs_error_text.sanitize_persisted_error(str(detail or "")) or "")[:500]}
         save_jobs(jobs)
         return True
 

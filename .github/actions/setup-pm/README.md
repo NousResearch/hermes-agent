@@ -84,6 +84,19 @@ bundle ship gate enforces) and keeps downloaded wheels the lock still needs —
 `uv cache prune --ci` would discard them, leaving a snapshot that warms almost
 nothing.
 
+`python-cache-contents: built` (default `lock`) is the opposite trade, for hosts where
+unpacking the cache costs more than downloading it: the teardown prune runs `uv cache
+prune --ci` before the lock-exact pass, so the cache keeps only wheels built from source
+and uv fetches every published wheel again. `built` always prunes before saving,
+whatever `prune-python-cache` says. Built caches live under their own key
+(`setup-pm-uv-v3-production-built-…`), so a `lock` consumer never restores one. The
+Windows ARM64 OS tests use it: the full cache took ~45 s to restore there, the
+published wheels ~5 s to fetch. On Windows ARM64 an exact hit, or in a restore-only
+run (`save-python-cache: 'false'`, the pull-request default) any restore including a
+prefix match, first tries the test-environment install without native build tools and
+falls back to them when an sdist still needs compiling. A saving run's `actions/cache`
+reports exact hits only, so there a prefix restore goes straight to the native tools.
+
 Outputs include `python-version`, `uv-version`, `node-version`, `npm-version`, `pnpm-version`,
 `python-path`, `venv`, `target`, and the three `*-cache-hit` flags.
 Use the version outputs in installed-tree cache keys instead of repeating pins.

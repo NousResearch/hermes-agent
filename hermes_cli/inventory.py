@@ -24,7 +24,7 @@ class ConfigContext:
     current_base_url: str
     user_providers: dict
     custom_providers: list
-    excluded_providers: list = None
+    excluded_providers: Optional[list] = None
 
     def with_overrides(
         self, *, current_provider: Optional[str] = None, current_model: Optional[str] = None,
@@ -921,7 +921,7 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
             # it would lock the only row a free-tier install can select.
             continue
         try:
-            pricing_kwargs = {"cached_only": True} if cached_only else {}
+            pricing_kwargs: dict[str, Any] = {"cached_only": True} if cached_only else {}
             if slug.startswith("custom:"):
                 pricing_kwargs["base_url"] = str(row.get("api_url") or "")
             raw_pricing = get_pricing_for_provider(slug, **pricing_kwargs) or {}

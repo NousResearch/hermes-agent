@@ -3,6 +3,7 @@ import './connections.css'
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 
+import { useSheetExitPayload } from '@/components/ui/sheet'
 import type { ProfileScope } from '@/hermes'
 import { $interfaceMode } from '@/store/interface-mode'
 
@@ -112,6 +113,10 @@ export function ConnectionsView({
   )
   const inSubview = activeCategory !== null || toolsCard !== null
   const wantsDisconnect = openCard !== null && disconnectKey !== null && disconnectKey === cardKey(openCard)
+  const sheetOpen = toolsCard === null && openCard !== null
+  const { payload: activeSheet, release: releaseSheet } = useSheetExitPayload(
+    sheetOpen ? { card: openCard, wantsDisconnect } : null
+  )
 
   useEffect(() => {
     onSubviewChange?.(inSubview)
@@ -124,7 +129,8 @@ export function ConnectionsView({
     setToolsCardKey(null)
     setDisconnectKey(null)
     setDisconnectOriginToolsKey(null)
-  }, [profile])
+    releaseSheet()
+  }, [profile, releaseSheet])
 
   useEffect(() => {
     if (openCard === null && disconnectKey !== null) {
@@ -202,6 +208,11 @@ export function ConnectionsView({
           key={cardKey(toolsCard)}
           onBack={() => setToolsCardKey(null)}
           onDisconnect={() => disconnectFromTools(toolsCard)}
+          onOpenApp={() => {
+            // The app's sheet owns the screen again: drop the tools page before it opens.
+            setToolsCardKey(null)
+            openSheet(toolsCard)
+          }}
           onOpenPlugins={onOpenPlugins}
           onReconnect={() => onReconnect(toolsCard)}
           onRemoveLocalServer={() => onRemoveLocalServer(toolsCard)}
@@ -241,31 +252,33 @@ export function ConnectionsView({
         />
       )}
 
-      {toolsCard === null && openCard !== null ? (
+      {activeSheet !== null ? (
         <ConnectionSheet
           agentControls={agentControls}
-          card={openCard}
+          card={activeSheet.card}
           controller={controller}
           hosted={hosted}
-          initialDisconnect={wantsDisconnect}
-          key={cardKey(openCard)}
+          initialDisconnect={activeSheet.wantsDisconnect}
+          key={cardKey(activeSheet.card)}
           onClose={closeSheet}
-          onConnect={alias => onConnect(openCard, alias)}
-          onDisconnectApp={() => onDisconnectApp(openCard)}
+          onConnect={alias => onConnect(activeSheet.card, alias)}
+          onDisconnectApp={() => onDisconnectApp(activeSheet.card)}
           onDisconnectDismiss={dismissDisconnect}
+          onExitComplete={releaseSheet}
           onGiveUp={onGiveUp}
           onOpenPlugins={onOpenPlugins}
           onOpenToolsPage={openToolsPage}
-          onReconnect={account => onReconnect(openCard, account)}
-          onRemoveAccount={account => onRemoveAccount(openCard, account)}
-          onRemoveLocalServer={() => onRemoveLocalServer(openCard)}
+          onReconnect={account => onReconnect(activeSheet.card, account)}
+          onRemoveAccount={account => onRemoveAccount(activeSheet.card, account)}
+          onRemoveLocalServer={() => onRemoveLocalServer(activeSheet.card)}
           onRenameAccount={onRenameAccount}
           onRenameOpened={onRenameOpened}
           onStopWaiting={onStopWaiting}
-          onToggleForMe={onToggleForMe === undefined ? undefined : next => onToggleForMe(openCard, next)}
+          onToggleForMe={onToggleForMe === undefined ? undefined : next => onToggleForMe(activeSheet.card, next)}
+          open={sheetOpen}
           pendingRename={pendingRename}
           profile={profile}
-          togglePending={togglePendingKey === openCard.slug}
+          togglePending={togglePendingKey === activeSheet.card.slug}
         />
       ) : null}
     </>

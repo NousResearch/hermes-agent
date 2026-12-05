@@ -459,6 +459,8 @@ def prompt_cache_bytes(live: HardwareBudget | None, model_bytes: int, residents:
 def usable_beside_prompt_cache(live: HardwareBudget, residents: int = 1) -> int:
     """Device memory a model may plan with on Windows unified memory and still leave each of the
     ``residents`` models the smallest useful prompt cache: the inverse of ``prompt_cache_bytes``."""
+    if live.commit_room_bytes is None:
+        return live.usable_vram_bytes
     share = live.commit_room_bytes // max(1, residents) - _PROMPT_CACHE_MIN
     return min(live.usable_vram_bytes, max(0, int(share * (1 - _UMA_HEADROOM_FRACTION))))
 

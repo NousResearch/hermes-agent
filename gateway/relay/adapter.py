@@ -1709,7 +1709,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             chat_id, media_kind="image", source=image_url, source_is_path=False,
             caption=caption, reply_to=reply_to, metadata=metadata,
         )
-        return result if result is not None else await super().send_image(
+        return result if isinstance(result, SendResult) else await super().send_image(
             chat_id, image_url, caption=caption, reply_to=reply_to, metadata=metadata
         )
 

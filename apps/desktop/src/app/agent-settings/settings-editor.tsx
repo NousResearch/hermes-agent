@@ -19,12 +19,12 @@ import { PluginSettingsPane, usePluginSettingsRoute } from '../settings/plugin-s
 import { SettingsBreadcrumbContext } from '../settings/primitives'
 import { SettingsOwnerContext } from '../settings/profile-scope'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from '../settings/providers-settings'
-import { SettingsDisclosure } from '../settings/settings-card'
+import { SettingsDisclosure, SettingsOverview } from '../settings/settings-card'
 import type { SettingsPageProps } from '../settings/types'
 import { VaultSettings } from '../settings/vault-settings'
 
-import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner, AgentSettingsOwner } from './data'
+import { agentSettingsLabels, type AgentSettingsLabels } from './labels'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import type { AgentCapabilityCounts } from './settings-counts'
 import { AgentGeneralSettings, AgentInstructionsSettings } from './settings-general'
@@ -45,11 +45,6 @@ interface AgentSettingsEditorProps extends SettingsPageProps {
   counts?: AgentCapabilityCounts
 }
 
-export type AgentSettingsLabels = Record<
-  AgentSettingsSection | 'agent' | 'behavior' | 'capabilities' | 'access' | 'runtime',
-  string
->
-
 /** Mounted only by the redesign's owner gate. All embedded controls share that immutable owner. */
 export function AgentSettingsEditor(props: AgentSettingsEditorProps) {
   return (
@@ -63,34 +58,9 @@ export function AgentSettingsEditor(props: AgentSettingsEditorProps) {
 
 /** The section and group names the agent settings menu and page headings share. */
 export function useAgentSettingsLabels(): AgentSettingsLabels {
-  const { t } = useI18n()
-  const c = useAgentSettingsEditorCopy()
-  const a = useAgentSettingsCopy()
+  const { locale, t } = useI18n()
 
-  return {
-    agent: t.sidebar.filter.profile,
-    behavior: a.behavior,
-    capabilities: a.capabilities,
-    access: c.access,
-    runtime: c.runtime,
-    general: c.general,
-    instructions: a.instructions,
-    model: a.model,
-    chat: t.settings.sections.chat,
-    memory: t.settings.sections.memory,
-    voice: a.voice,
-    tools: a.tools,
-    skills: a.skills,
-    plugins: t.skills.tabPlugins,
-    messaging: t.sidebar.nav.messaging,
-    schedules: t.cron.title,
-    safety: c.safety,
-    browser: c.browser,
-    providers: c.providers,
-    workspace: t.settings.sections.workspace,
-    limits: c.limits,
-    'tools-advanced': a.tools
-  }
+  return agentSettingsLabels(t, locale)
 }
 
 /** Open a settings section in place (the URL is the selection, so deep links and Back work). */
@@ -363,6 +333,7 @@ function AgentProviderSettings({
 
   const providers = (view: ProviderView) => (
     <ProvidersSettings
+      embedded
       onClose={onClose}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
@@ -376,7 +347,7 @@ function AgentProviderSettings({
   }
 
   return (
-    <>
+    <SettingsOverview>
       {PROVIDER_SECTIONS.map(view => (
         <section className="agent-settings-group" id={`agent-providers-${view}`} key={view}>
           <h3>{titles[view]}</h3>
@@ -393,7 +364,7 @@ function AgentProviderSettings({
       {requested === 'local' && (
         <Button onClick={() => onViewChange('local')}>{t.settings.nav.providerLocalModels}</Button>
       )}
-    </>
+    </SettingsOverview>
   )
 }
 

@@ -124,6 +124,10 @@ export type DesktopFeatureArea =
   | 'terminal_pane'
   | 'voice_conversation'
   | 'voice_dictation'
+  | 'voice_read_aloud_on'
+  | 'voice_read_aloud_played'
+  | 'voice_wake_word_fired'
+  | 'voice_wake_word_on'
   | 'webhooks'
 
 /** First path segment of a full-page route (APP_ROUTES) → area. Chat paths carry session ids and map to nothing. */
@@ -290,11 +294,16 @@ export type DesktopOnboardingEvent = 'abandoned' | 'completed' | 'reached'
  *  KEYBIND_ACTIONS id (lib/keybinds/actions.ts). */
 export const DESKTOP_BUTTON_ACTIONS = {
   composerAttach: 'composer.attach',
+  composerVoiceOptions: 'composer.voice_options',
   messageCopy: 'message.copy',
   messageRetry: 'message.retry',
   sidebarEnableSettings: 'sidebar.simplified.enable_settings',
   sidebarDisable: 'sidebar.simplified.disable',
-  viewPlans: 'view_plans'
+  viewPlans: 'view_plans',
+  voiceReadAloudOff: 'voice.read_aloud.off',
+  voiceReadAloudOn: 'voice.read_aloud.on',
+  voiceWakeWordOff: 'voice.wake_word.off',
+  voiceWakeWordOn: 'voice.wake_word.on'
 } as const
 
 export type DesktopActionVia = 'click' | 'menu' | 'palette' | 'shortcut' | 'state'
@@ -342,6 +351,8 @@ export type DesktopFeatureToggle =
   | 'tips'
   | 'tours'
   | 'vibe_hearts'
+  | 'read_aloud'
+  | 'wake_word'
 
 export type DesktopUndoTarget = 'closed_tab' | 'restored_draft'
 

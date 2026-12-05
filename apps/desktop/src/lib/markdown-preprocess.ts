@@ -2,7 +2,7 @@ import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
-import { mediaKind, mediaMarkdownHref } from '@/lib/media'
+import { mediaDisplayLabel, mediaKind, mediaMarkdownHref } from '@/lib/media'
 import { previewMarkdownHref } from '@/lib/preview-targets'
 import { stripPreviewTargets } from '@/lib/preview-targets'
 import { linkifySessionRefs } from '@/lib/session-refs'
@@ -220,6 +220,19 @@ const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 // (#102782) — `routeFileLinksToPreview` strips the surrounding `<>`.
 const FILE_LINK_RE =
   /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
+
+// Image markdown whose source is a path on the agent's machine in a shape
+// Streamdown's URL hardening blocks (`file:` URLs, `~/`, Windows drive and
+// UNC paths; a drive letter parses as a URL scheme): `![chart](D:\out\a.png)`
+// rendered "Image blocked". These ride the `#media:` door instead, which
+// resolves the path at view time like any delivered file. A POSIX `/…` source
+// already passes hardening and stays on the inline image path.
+const LOCAL_IMAGE_SOURCE = String.raw`(?:file:|~\/|[a-z]:[\\/]|\\\\)`
+
+const LOCAL_IMAGE_MARKDOWN_RE = new RegExp(
+  String.raw`!\[([^\]\n]*(?:\\.[^\]\n]*)*)\]\(\s*(<${LOCAL_IMAGE_SOURCE}[^>\n]+>|${LOCAL_IMAGE_SOURCE}[^\s)\n]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)`,
+  'gi'
+)
 
 // Transcript directives (`::name{...}`) carry DATA in their attributes: a task
 // brief, a signed URL with `_`/`~`/`&` in its query. Every prose rewrite here
@@ -520,6 +533,15 @@ function routeFileLinksToPreview(text: string): string {
   })
 }
 
+function rewriteLocalImageMarkdown(text: string): string {
+  return text.replace(LOCAL_IMAGE_MARKDOWN_RE, (_, alt: string, destination: string) => {
+    const path = destination.startsWith('<') && destination.endsWith('>') ? destination.slice(1, -1) : destination
+    const label = alt || mediaDisplayLabel(path)
+
+    return `[${label}](${mediaMarkdownHref(path)})`
+  })
+}
+
 // Mirror of the bundled grounded-citations skill's `_split_draft()`: find the
 // LAST `Sources` header, then collect entry ids only from the section that
 // header opens (fenced code excluded). A marker survives only when this
@@ -581,7 +603,7 @@ function rewriteProseSegment(segment: string, sourceListIds: Set<string>): strin
       autoLinkRawUrls(
         routeFileLinksToPreview(
           escapeUnknownHtmlLikeTags(
-            segment
+            rewriteLocalImageMarkdown(segment)
               .replace(/`{3,}/g, '')
               .replace(CITATION_TRANSPORT_MARKER_RE, '')
               .replace(CITATION_MARKER_RE, marker => {

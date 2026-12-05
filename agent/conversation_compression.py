@@ -1545,19 +1545,19 @@ def _adopt_live_compression_child(
             return None
     tip = resolver(session_db, parent_session_id)
     if not tip or str(tip) == str(parent_session_id):
-        return None
+        logger.warning("compression adoption failed: no live tip for parent %s (tip=%s)", parent_session_id, tip); return None
     child_session_id = str(tip)
     child = row_getter(session_db, child_session_id)
     if not isinstance(child, dict) or child.get("ended_at") is not None:
-        return None
+        logger.warning("compression adoption failed: child %s missing or ended (%s)", child_session_id, child); return None
     recovered = loader(session_db, child_session_id)
     if not (isinstance(recovered, list) and recovered):
-        return None
+        logger.warning("compression adoption failed: child %s transcript empty (%s)", child_session_id, type(recovered).__name__); return None
     # Revalidate after loading: the tip may have rotated or a competing
     # continuation may have appeared between the two DB reads.
     confirmed = resolver(session_db, parent_session_id)
     if not confirmed or str(confirmed) != child_session_id:
-        return None
+        logger.warning("compression adoption failed: tip moved %s -> %s", child_session_id, confirmed); return None
     agent.session_id = child_session_id
     _rebind_session_context(child_session_id)
     _hand_off_metrics_segment(parent_session_id, child_session_id)

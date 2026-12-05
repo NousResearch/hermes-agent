@@ -83,6 +83,7 @@ def test_real_cli_miss_hit_and_staging_use_the_same_archived_bytes(tmp_path, ups
     assert r2_server.store[object_key(digest)][0] == body
     puts = [r for r in r2_server.requests if r[0] == "PUT"]
     assert len(puts) == 1 and puts[0][2]["If-None-Match"] == "*"
+    assert puts[0][2]["Cache-Control"] == "public, max-age=31536000, immutable"
     assert r2_server.requests[-1][0] == "GET"
     assert not (repo / ".archive-inputs").exists()
     (root / "lib.deb").unlink()

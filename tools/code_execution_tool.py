@@ -178,6 +178,19 @@ _FAILURE_HINT_RULES = (
     (r"TypeError: string indices must be integers|AttributeError: 'str' object has no attribute 'get'",
      lambda m, _: "Tool functions in the sandbox return DICTS (already parsed) — "
                   "do not json.loads() them or index them like strings. Example: read_file(path)['content']."),
+    # A whole test suite inside one cell always outlives the cell deadline, kills the
+    # kernel and discards its persistent state — measured in production (#2319): the
+    # same `pytest tests/ -v` call timed out at 120s and was retried three times in
+    # one turn. The pytest rule must stay ahead of the generic TimeoutExpired one.
+    (r"TimeoutExpired:[^\n]*pytest[^\n]*\btests/",
+     lambda m, _: "A whole test suite never fits a cell's deadline. Scope it "
+                  "(`pytest -x -q tests/tools/test_one_file.py`) or run the fast lane "
+                  "in terminal() (`scripts/test-fast.sh`); a timed-out cell loses the "
+                  "kernel's persistent state."),
+    (r"TimeoutExpired: Command '\[[^\]]*\]' timed out after (\d+) seconds",
+     lambda m, _: f"The cell's work did not finish in {m.group(1)}s. Split it into "
+                  "smaller steps (one file or one loop per cell) or ask for a larger "
+                  "timeout; a timed-out cell discards the kernel's state."),
 )
 
 
@@ -902,6 +915,9 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
         f"{tool_lines}\n\n"
         "Limits: 5-minute timeout, max 50 tool calls per call. Stdout over "
         "50KB shows head/tail inline; the FULL text is auto-saved to a file whose path rides in the result.\n\n"
+        "A cell that times out loses the kernel's state: never run a whole test "
+        "suite in one cell — scope it (`pytest -x -q tests/tools/test_one.py`) or "
+        "run the fast lane (`scripts/test-fast.sh`) in terminal().\n\n"
         f"{cwd_note}\n\n"
         "Helpers require imports: `from hermes_tools import json_parse, shell_quote, retry`. "
         "json_parse(text) — tolerant "

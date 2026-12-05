@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useEffect, useMemo } from 'react'
 
 import { COMPOSER_AREAS } from '@/app/chat/composer/contrib'
+import { requestComposerInsert } from '@/app/chat/composer/focus'
 import { terminalMenuHandleFor } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openStarMapNodeMenuFor } from '@/app/starmap/context-menu-handle'
 import { DROPDOWN_KIT } from '@/components/ui/actions-menu'
@@ -479,12 +480,30 @@ function domSections(
       />
     ])
   } else if (target.selectionText) {
+    // A quoted block, so the answer can point at the exact lines: markdown
+    // blockquote, one `> ` per line, blank line before it.
+    const selected = target.selectionText.trim()
+
     sections.push([
       <Item
         icon="copy"
         key="selection-copy"
         label={t.common.copy}
         onSelect={() => void writeClipboardText(target.selectionText)}
+      />,
+      <Item
+        icon="comment"
+        key="selection-add-to-chat"
+        label={copy.selection.addToChat}
+        onSelect={() =>
+          requestComposerInsert(
+            selected
+              .split('\n')
+              .map(line => `> ${line}`)
+              .join('\n'),
+            { mode: 'block', target: 'active' }
+          )
+        }
       />
     ])
   }

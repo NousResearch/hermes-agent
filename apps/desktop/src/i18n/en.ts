@@ -549,7 +549,7 @@ export const en: Translations = {
     exitHud: 'Exit HUD mode',
     resetHudLayout: 'Reset HUD size and position',
     layoutEditor: 'Layout editor',
-    layoutEditorTitle: mod => `Layout editor — ${mod}-click resets the layout`
+    layoutEditorTitle: mod => `Layout editor — ${mod}-click resets the layout`,
   },
 
   keybinds: {
@@ -4629,6 +4629,9 @@ export const en: Translations = {
     page: {
       copyPageUrl: 'Copy page URL',
       inspectElement: 'Inspect element'
+    },
+    selection: {
+      addToChat: 'Add to chat'
     }
   },
 

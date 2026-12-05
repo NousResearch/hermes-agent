@@ -4454,6 +4454,9 @@ export const zhOverrides = {
     page: {
       copyPageUrl: '复制页面 URL',
       inspectElement: '检查元素'
+    },
+    selection: {
+      addToChat: '添加到输入框'
     }
   },
 

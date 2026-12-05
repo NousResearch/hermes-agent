@@ -472,7 +472,7 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
 
   useResizeObserver(measureClamp, clampInnerRef)
 
-  // Compact (< 640px) clamps to 2 lines vs desktop's 4 lines; drop the cached
+  // Compact (< 640px) clamps to 1 line vs desktop's 4 lines; drop the cached
   // max-height on width-class transitions so 3–4 line prompts update their
   // fade and touch expand toggle across 639 <-> 640 resizes.
   useEffect(

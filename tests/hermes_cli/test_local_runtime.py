@@ -1036,3 +1036,29 @@ def test_boot_prices_the_engine_it_serves(tmp_path, monkeypatch):
     assert priced == [(vulkan, "b1")]
     assert capped == ["b1"]  # the residency cap prices the draft only where this engine loads it
     assert bootstrap.serving_engine() is None  # a failed boot serves nothing
+
+
+@pytest.mark.platforms("windows")
+def test_llama_server_arg_paths_use_the_ascii_alias_when_one_mirrors_home(tmp_path, monkeypatch):
+    """llama.cpp reads argv through the ANSI code page, so a home under a non-ASCII
+    user name never resolves a preset/models path it was handed verbatim. When an
+    ASCII alias mirrors that home the child must get the alias spelling; anything
+    outside the home, or an alias that does not exist, keeps the real path."""
+    from pathlib import Path
+
+    from hermes_cli.local_runtime.supervisor import _native_arg_path
+
+    home = tmp_path / ".hermes"
+    alias = tmp_path / "hermes-home"
+    models = home / "models"
+    models.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_ASCII_ALIAS", str(alias))
+
+    # No alias yet: the real path is the only thing that can work.
+    assert _native_arg_path(models) == str(models)
+
+    (alias / "models").mkdir(parents=True)
+    assert _native_arg_path(models) == str(alias / "models")
+    assert _native_arg_path(Path("C:/Windows")) == "C:\\Windows"  # outside home, untouched
+

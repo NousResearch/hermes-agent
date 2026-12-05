@@ -1,14 +1,11 @@
-import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
 import type { ComponentType } from 'react'
 
-import { getTerminalBackends, type ProfileScope, profileScopeKey } from '@/hermes'
+import { getTerminalBackends, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { realProfileUnavailableText } from '@/lib/real-profile-unavailable'
-import { $activeConnectionId } from '@/store/connections'
 import type { TerminalBackendInfo } from '@/types/hermes'
 
-import { useHostSupport } from '../hooks/use-host-support'
+import { useHostScopedQuery, useHostSupport } from '../hooks/use-host-support'
 
 import { ConfigField, type ConfigFieldProps } from './config-field'
 
@@ -45,13 +42,7 @@ function RealProfileField({ profile, ...props }: HostGatedFieldProps) {
 /** `terminal.backend`: the same probes as the Capabilities backend picker, so a backend that cannot
  *  run on that machine (Docker inside a container with no engine) is dimmed, with its reason. */
 function TerminalBackendField({ profile, ...props }: HostGatedFieldProps) {
-  const connectionId = useStore($activeConnectionId)
-
-  const { data } = useQuery({
-    queryKey: ['terminal-backends', connectionId ?? '', profileScopeKey(profile)],
-    queryFn: () => getTerminalBackends(profile),
-    staleTime: 30_000
-  })
+  const { data } = useHostScopedQuery('terminal-backends', profile, getTerminalBackends, { staleTime: 30_000 })
 
   const current = String(props.value ?? '')
   const backends = data?.backends ?? []

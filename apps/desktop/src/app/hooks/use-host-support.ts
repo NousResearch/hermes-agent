@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { getStatus, type ProfileScope, profileScopeKey } from '@/hermes'
 import { $activeConnectionId } from '@/store/connections'
@@ -27,12 +27,50 @@ export function hostSupportFromStatus(status: null | Partial<StatusResponse> | u
   }
 }
 
-export function useHostSupport(profile?: ProfileScope): HostSupport {
-  const connectionId = useStore($activeConnectionId)
+function pinnedConnectionId(profile: ProfileScope | undefined): string | undefined {
+  return (profile && typeof profile === 'object' && profile.connectionId?.trim()) || undefined
+}
 
-  const { data } = useQuery({
-    queryKey: ['host-support', connectionId ?? '', profileScopeKey(profile)],
-    queryFn: () => getStatus(profile),
+/** A query about the machine one gateway runs on: its cache slot names that gateway (an explicit pin,
+ *  else the active one), and its fetch can never store another gateway's answer there.
+ *
+ *  `$activeConnectionId.listen` invalidates these queries in the same turn it publishes a new id,
+ *  after the request scope already moved, so the observer of the slot being left refetches once
+ *  more. Unguarded, that ambient fetch would write the new gateway's answer into the old slot. The
+ *  leaving refetch keeps what the slot holds, or, with nothing cached, asks the gateway it names. */
+export function useHostScopedQuery<T>(
+  root: string,
+  profile: ProfileScope | undefined,
+  fetch: (scope?: ProfileScope) => Promise<T>,
+  options: { refetchOnWindowFocus?: 'always' | boolean; staleTime: number }
+) {
+  const activeId = useStore($activeConnectionId)
+  const queryClient = useQueryClient()
+  const pinned = pinnedConnectionId(profile)
+  const connectionId = pinned ?? activeId
+  const queryKey = [root, connectionId ?? '', profileScopeKey(profile)]
+
+  return useQuery({
+    ...options,
+    queryKey,
+    queryFn: () => {
+      if (pinned || !connectionId || $activeConnectionId.get() === connectionId) {
+        return fetch(profile)
+      }
+
+      const cached = queryClient.getQueryData<T>(queryKey)
+
+      if (cached !== undefined) {
+        return cached
+      }
+
+      return fetch(profile && typeof profile === 'object' ? { ...profile, connectionId } : { connectionId, profile })
+    }
+  })
+}
+
+export function useHostSupport(profile?: ProfileScope): HostSupport {
+  const { data } = useHostScopedQuery('host-support', profile, getStatus, {
     // The fix for a disabled control happens outside Hermes (open the browser once, install one),
     // so coming back to the window always asks again, fresh or not; the app default never does.
     refetchOnWindowFocus: 'always',

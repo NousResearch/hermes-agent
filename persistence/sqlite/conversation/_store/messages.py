@@ -2,8 +2,10 @@
 
 
 from __future__ import annotations
+from contextlib import closing
 import hashlib
 import json
+import sqlite3
 import time
 from typing import Any, Optional
 from session_rules.turns import (
@@ -488,42 +490,33 @@ def take_unseen_reactions(holder: StoreHolder, session_id: str, *, author: str =
     if not session_id:
         return []
     lineage = tuple(_resume_lineage_ids(holder, session_id))
-    visible = f"session_id IN ({_placeholders(lineage)}){_DISPLAY_ACTIVE_CLAUSE}"
-    reaction_sql = f"FROM messages WHERE {visible} AND " + _sql_json_extract(
-        "display_metadata", "$." + REACTIONS_METADATA_KEY) + " IS NOT NULL ORDER BY id"
+    reaction_sql = (f"FROM messages WHERE session_id IN ({_placeholders(lineage)}){_DISPLAY_ACTIVE_CLAUSE} "
+                    f"AND {_sql_json_extract('display_metadata', '$.' + REACTIONS_METADATA_KEY)} IS NOT NULL ORDER BY id")
 
     def unseen(meta):
         return [r for r in _reaction_list(holder, meta) if r.get("author") == author and not r.get("seen")]
 
-    # Scan outside the writer. A pinned transcript can miss new reactions; without a fresh pooled
-    # reader, use the existing bounded claim instead of assuming there is nothing to deliver.
-    row_ids = None
-    if holder._pinned_read_conn() is None:
-        with holder._read_ctx(pooled_only=True) as reader:
-            if reader is not None:
-                rows = reader.execute(f"SELECT id, display_metadata {reaction_sql}", lineage).fetchall()
-                row_ids = [row["id"] for row in rows if unseen(_decode_display_metadata(row["display_metadata"]))]
-    if row_ids == []:
-        return []
+    def may_have_pending(reader):
+        try:
+            with closing(reader.execute(f"SELECT id, display_metadata {reaction_sql}", lineage)) as rows:
+                return any(unseen(_decode_display_metadata(row["display_metadata"])) for row in rows)
+        except sqlite3.DatabaseError:
+            holder._can_finish_empty_claim()  # Prefer a known replacement to misleading SQLite errors.
+            raise
 
-    def relevant_rows(conn):
-        columns = "id, role, content, display_metadata"
-        if row_ids is None:
-            yield from conn.execute(f"SELECT {columns} {reaction_sql}", lineage).fetchall()
-            return
-        # The read only provides ids. Revalidate visibility and eligibility in the transaction.
-        for row_id in row_ids:
-            row = conn.execute(f"SELECT {columns} FROM messages WHERE id = ? AND {visible}",
-                               (row_id, *lineage)).fetchone()
-            if row is not None:
-                yield row
+    # A fresh negative is conclusive at the read. A hit, pinned snapshot or missing reader needs the atomic scan.
+    if holder._pinned_read_conn() is None and holder._can_finish_empty_claim():
+        with holder._read_ctx(pooled_only=True) as reader:
+            if reader is not None and not holder._read_retrying_ioerr(may_have_pending, borrowed_reader=reader):
+                if holder._can_finish_empty_claim():
+                    return []
 
     def _do(conn):
         pending = []
-        for row in relevant_rows(conn):
+        # The writer decides the whole batch, not just ids seen before admission.
+        for row in conn.execute(f"SELECT id, role, content, display_metadata {reaction_sql}", lineage).fetchall():
             meta = _decode_display_metadata(row["display_metadata"])
-            reactions = unseen(meta)
-            if not reactions:
+            if not (reactions := unseen(meta)):
                 continue
             content = _decode_content(row["content"])
             for reaction in reactions:

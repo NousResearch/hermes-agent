@@ -208,12 +208,22 @@ function sendWithTimeout(chatId, payload, options = {}, timeoutMs = SEND_TIMEOUT
   );
 }
 
-function formatOutgoingMessage(message) {
+function formatOutgoingMessage(message, chatId) {
   // In bot mode, messages come from a different number so the prefix is
   // redundant — the sender identity is already clear.  Only prepend in
   // self-chat mode where bot and user share the same number.
   if (WHATSAPP_MODE !== 'self-chat') return message;
-  return REPLY_PREFIX ? `${REPLY_PREFIX}${message}` : message;
+  if (!REPLY_PREFIX) return message;
+  // The header is literal message text, so it must never reach another
+  // contact: they would see "Hermes Agent" at the top of the message, which
+  // reads like a sender label but is part of the body. Only the owner's own
+  // self-chat (PN or LID) gets it.
+  const userOf = (jid) => String(jid || '').split('@')[0].split(':')[0];
+  const target = userOf(chatId);
+  const me = userOf(sock?.user?.id);
+  const meLid = userOf(sock?.user?.lid);
+  if (!target || (target !== me && target !== meLid)) return message;
+  return `${REPLY_PREFIX}${message}`;
 }
 
 function splitLongMessage(message, maxLength = MAX_MESSAGE_LENGTH) {
@@ -1012,7 +1022,7 @@ app.post('/send', async (req, res) => {
   }
 
   try {
-    const chunks = splitLongMessage(formatOutgoingMessage(message));
+    const chunks = splitLongMessage(formatOutgoingMessage(message, chatId));
     const messageIds = [];
     for (let i = 0; i < chunks.length; i += 1) {
       const { content: payload, options } = buildTextSendPayload(chunks[i], {
@@ -1053,7 +1063,7 @@ app.post('/edit', async (req, res) => {
 
   try {
     const key = { id: messageId, fromMe: true, remoteJid: chatId };
-    const chunks = splitLongMessage(formatOutgoingMessage(message));
+    const chunks = splitLongMessage(formatOutgoingMessage(message, chatId));
     const messageIds = [];
 
     await sendWithTimeout(chatId, { text: chunks[0], edit: key });

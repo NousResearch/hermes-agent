@@ -161,7 +161,7 @@ def default_terminal_scope() -> dict[str, str]:
     from hermes_cli import managed_scope
 
     scope = _code_default_terminal_scope()
-    managed_terminal = managed_scope.apply_managed_overlay({}).get("terminal")
+    managed_terminal = managed_scope.managed_section("terminal")
     if isinstance(managed_terminal, dict):
         _apply_terminal_mapping(scope, managed_terminal)
         if managed_terminal.get("docker_image") is not None:
@@ -236,7 +236,7 @@ def build_profile_terminal_scope(
     if isinstance(raw_terminal, dict):
         _apply_terminal_mapping(scope, raw_terminal)
         image_pinned = image_pinned or "docker_image" in raw_terminal
-    managed_terminal = managed_scope.apply_managed_overlay({}).get("terminal")
+    managed_terminal = managed_scope.managed_section("terminal")
     if isinstance(managed_terminal, dict):
         # Managed scope applies last, merged per key into the profile's mapping as load_config() merges
         # them, so a managed docker_env entry keeps the profile's other entries. A null value pins nothing.

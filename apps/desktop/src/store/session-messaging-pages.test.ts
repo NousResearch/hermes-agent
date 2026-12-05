@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { SessionInfo } from '@/types/hermes'
 
-import { reconcileMessagingRefresh } from './session-messaging-pages'
+import { messagingWindowEdge, reconcileMessagingRefresh } from './session-messaging-pages'
 
 const row = (id: string, source: string, over: Partial<SessionInfo> = {}): SessionInfo =>
   ({
@@ -39,7 +39,7 @@ describe('reconcileMessagingRefresh', () => {
       ...Array.from({ length: 96 }, (_, i) => row(`t-${i}`, 'telegram', { last_active: 97 }))
     ]
 
-    const result = reconcileMessagingRefresh([gone, ...paged, otherProfile], seed, true, 'default')
+    const result = reconcileMessagingRefresh([gone, ...paged, otherProfile], seed, messagingWindowEdge(seed, 100), 'default')
     const feishu = result.filter(s => s.source === 'feishu').map(s => s.id)
 
     expect(feishu).toEqual(paged.map(s => s.id))
@@ -47,6 +47,34 @@ describe('reconcileMessagingRefresh', () => {
     expect(result.filter(s => s.source === 'telegram')).toHaveLength(96)
 
     // A seed under the cap is the whole list.
-    expect(reconcileMessagingRefresh(paged, seed.slice(0, 2), false, 'default').map(s => s.id)).toEqual(['f-0', 'f-1'])
+    expect(messagingWindowEdge(seed.slice(0, 2), 100)).toBeNull()
+    expect(reconcileMessagingRefresh(paged, seed.slice(0, 2), null, 'default').map(s => s.id)).toEqual(['f-0', 'f-1'])
+  })
+  it('reads the window edge from the raw page, so appended older rows do not hide paged chats', () => {
+    const paged = Array.from({ length: 13 }, (_, i) => row(`f-${i}`, 'feishu', { last_active: 100 - i }))
+    const gone = row('f-gone', 'feishu', { last_active: 99 })
+    const window = [...paged.slice(0, 4), ...Array.from({ length: 96 }, (_, i) => row(`t-${i}`, 'telegram', { last_active: 97 }))]
+    // The backend appends a pinned chat the window missed; a failed profile's cached row is carried in too.
+    const pinned = row('t-pinned', 'telegram', { last_active: 1, pinned: true })
+    const carried = row('t-carried', 'telegram', { last_active: 2 })
+    const raw = [...window, pinned]
+
+    const edge = messagingWindowEdge(raw, 100)
+    expect(edge).toBe(97)
+
+    const result = reconcileMessagingRefresh([gone, ...paged], [...raw, carried], edge, 'default')
+
+    expect(result.filter(s => s.source === 'feishu').map(s => s.id)).toEqual(paged.map(s => s.id))
+  })
+
+  it('matches rows by profile-qualified id, so a shared id in another profile is not a duplicate', () => {
+    const seed = Array.from({ length: 100 }, (_, i) => row(`t-${i}`, 'telegram', { last_active: 500 - i }))
+    const sameIdHere = row('shared', 'telegram', { last_active: 450, _lineage_root_id: 'root' })
+    const pagedThere = row('shared', 'telegram', { last_active: 5, profile: 'work', _lineage_root_id: 'root' })
+    const incoming = [...seed.slice(0, 99), sameIdHere]
+
+    const result = reconcileMessagingRefresh([...incoming, pagedThere], incoming, messagingWindowEdge(incoming, 100), 'all')
+
+    expect(result.filter(s => s.id === 'shared').map(s => s.profile)).toEqual(['default', 'work'])
   })
 })

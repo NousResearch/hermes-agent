@@ -1,43 +1,51 @@
 name: Plugin catalog trusted tier
 
 # Merge gate: a PR that adds a plugin-catalog entry at `tier: official` or `tier: verified`, or
-# moves an entry onto one of those tiers, needs an approval from teknium1 or unsupportedpastels
-# (scripts/ci/catalog_trusted_tier_approval.py). The job's check is a required status check in
-# the protect-main ruleset, so it runs on EVERY PR (no path filter) and passes at once when no
-# entry changes tier; a path-filtered required check would leave every other PR waiting forever.
+# moves an entry onto one of those tiers, needs an approval from teknium1 or unsupportedpastels.
+# scripts/ci/catalog_trusted_tier_approval.py decides and posts the commit status
+# "Plugin catalog trusted-tier approval" on the PR head; the protect-main ruleset requires it, so
+# it is posted on EVERY PR (success at once when no entry changes tier).
 #
-# pull_request_review re-runs it when a review lands or is dismissed; the newest run's result is
-# the one the ruleset reads. Pushes after an approval dismiss it (dismiss_stale_reviews_on_push),
-# so a pushed head needs a fresh approval.
+# Both triggers run this file and the script from the default branch, never from the PR, and the
+# script reads the PR only through the API: a PR cannot rewrite the gate that judges it.
+#   pull_request_target  - every push to a PR
+#   workflow_run         - a review was submitted, edited or dismissed (the relay workflow runs on
+#                          pull_request_review, which only exists as a PR-ref event, and carries
+#                          no logic of its own)
+#
+# Pushes after an approval dismiss it (dismiss_stale_reviews_on_push), so a new head needs a
+# fresh approval.
 
 on:
-  pull_request:
-  pull_request_review:
-    types: [submitted, edited, dismissed]
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+  workflow_run:
+    workflows: [Plugin catalog review relay]
+    types: [completed]
 
 permissions:
   contents: read
   pull-requests: read
+  statuses: write
 
+# The newest run for a head reads the newest reviews; an older one must not post after it.
 concurrency:
-  group: catalog-trusted-tier-${{ github.event.pull_request.number }}
+  group: catalog-trusted-tier-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 
 jobs:
-  approval:
-    name: Plugin catalog trusted-tier approval
+  decide:
+    name: Decide trusted-tier approval
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
-      # The merge commit and its base; blobless sparse, since only catalog entries are read.
+      # The default branch, never the PR head: only the gate's own script is needed.
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
-          fetch-depth: 2
-          filter: blob:none
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
           sparse-checkout: |
             .github/actions/retry
-            plugin-catalog
             scripts/ci/catalog_trusted_tier_approval.py
           sparse-checkout-cone-mode: false
 
@@ -50,9 +58,20 @@ jobs:
         with:
           command: pip install ruamel.yaml==0.18.17
 
-      - name: Require a maintainer approval for official/verified tier entries
+      - name: Post the verdict for a pushed head
+        if: github.event_name == 'pull_request_target'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          GIT_TERMINAL_PROMPT: "0"
-        run: python3 -I scripts/ci/catalog_trusted_tier_approval.py
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 -I scripts/ci/catalog_trusted_tier_approval.py --pr "$PR_NUMBER"
+
+      - name: Post the verdict after a review
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # PR-controlled strings: passed as env, never spliced into the script.
+          HEAD_REF: ${{ github.event.workflow_run.head_repository.owner.login }}:${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 -I scripts/ci/catalog_trusted_tier_approval.py --head "$HEAD_REF" --sha "$HEAD_SHA"

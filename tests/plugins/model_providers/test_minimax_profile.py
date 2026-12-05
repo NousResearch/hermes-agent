@@ -147,6 +147,29 @@ class TestMinimaxM3OpenAIReasoningWireShape:
         }
 
 
+class TestMinimaxModelsUrl:
+    """MiniMax profiles point ``models_url`` at the real catalog endpoint.
+
+    The inference base ``https://api.minimax.io/anthropic`` has no ``/models``
+    route (404, measured), so the default ``{base_url}/models`` fallback makes
+    every live catalog probe fail and the picker silently serves the stale
+    curated floor (5 ids while the API lists 9, incl. MiniMax-M3.1-Flash and
+    the highspeed variants). The working endpoint is ``/anthropic/v1/models``
+    (200 with Bearer auth, measured 2026-11-16).
+    """
+
+    @pytest.mark.parametrize("provider_id", ["minimax", "minimax-oauth"])
+    def test_models_url_points_at_the_live_catalog(self, provider_id):
+        import providers
+
+        profile = providers.get_provider_profile(provider_id)
+        assert profile is not None
+        assert profile.models_url == "https://api.minimax.io/anthropic/v1/models", (
+            f"{provider_id}: models_url empty or wrong — the live probe falls back to "
+            "{base_url}/models (404) and the picker shows the stale curated floor"
+        )
+
+
 class TestMinimaxOauthAliases:
     """Every ``--provider`` alias the user guide (website/docs/guides/minimax-oauth.md)
     promises for ``minimax-oauth`` must resolve through the plugin registry, not only the

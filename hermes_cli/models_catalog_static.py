@@ -685,6 +685,12 @@ _BORROWED_MODEL_PROVIDERS: frozenset[str] = frozenset()
 _LIVE_FIRST_PICKER_PROVIDERS: frozenset[str] = frozenset({"opencode-zen", "opencode-go", "meta-ai"})
 
 
+# Providers whose live /models list IS the account's whole catalog: a curated id the live list omits
+# is retired for this account (opencode-go answers 400/403/410 for such ids), so the picker must not
+# merge the curated floor back under it. Zen keeps the documented merge.
+_LIVE_CATALOG_IS_WHOLE: frozenset[str] = frozenset({"opencode-go"})
+
+
 # Models supporting OpenAI Priority Processing (service_tier="priority"; see
 # openai.com/api-priority-processing). Pattern-based: any OpenAI flagship (gpt-*, o1*, o3*, o4*).
 # Non-OpenAI endpoints (OpenRouter/opencode-zen and other proxies) strip service_tier, so false

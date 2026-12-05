@@ -258,6 +258,40 @@ def test_up_to_date_rest_check_exposes_root_track_across_channels_for_named_prof
     assert body["ahead_of_release"] is False
 
 
+def test_default_stable_pin_without_proof_is_not_reported_ahead(checkout_env, monkeypatch, tmp_path):
+    """Forward-only keeps HEAD when it cannot prove HEAD contains the release; that pin is not proof."""
+    from hermes_cli import source_check
+
+    env = checkout_env
+    shallow = tmp_path / "shallow-checkout"
+    subprocess.check_call(["git", "clone", "--quiet", "--depth", "1", "--branch", "main",
+                           env.repo.as_uri(), str(shallow)])
+    env.git("remote", "set-url", "origin", _OFFICIAL_URL, cwd=shallow)
+    client = _rest_client(shallow, env.root, env.worker, monkeypatch)
+
+    # The release commit is outside this clone and the fixture's GitHub answers 404 for compare.
+    body = client.get("/api/hermes/update/check?profile=worker&force=true").json()
+    assert (body["behind"], body["update_available"], body["channel"], body["source_version"]) == (
+        0, False, "stable", "0.23.6")
+    assert body["ahead_of_release"] is None
+
+    # What the previous checker cached for this same HEAD called the pin ahead; a plain check
+    # (the 24 h cache path About uses) must not serve it.
+    from hermes_cli.update_channel import install_id
+
+    (cache_file,) = env.root.rglob(f"source-checks/{install_id(shallow)}.json")
+    cached = json.loads(cache_file.read_text(encoding="utf-8"))
+    cached["identity"]["channelProtocol"] = 3
+    cached["status"]["aheadOfRelease"] = True
+    cache_file.write_text(json.dumps(cached), encoding="utf-8")
+    assert client.get("/api/hermes/update/check?profile=worker").json()["ahead_of_release"] is None
+
+    monkeypatch.setattr(source_check, "_github_compare", lambda *a, **k: {"status": "ahead"})
+    body = client.get("/api/hermes/update/check?profile=worker&force=true").json()
+    assert (body["behind"], body["update_available"]) == (0, False)
+    assert body["ahead_of_release"] is True
+
+
 def test_held_and_behind_rest_checks_include_track_metadata(checkout_env, monkeypatch):
     env = checkout_env
     client = _rest_client(env.repo, env.root, env.worker, monkeypatch)

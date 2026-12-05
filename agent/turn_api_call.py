@@ -45,17 +45,22 @@ class ApiCallVerdict:
 
 def _should_stream(agent: Any) -> bool:
     """Prefer streaming for liveness even without display consumers. Process providers
-    must opt in; ACP transports and explicit session/provider disables stay non-streaming."""
+    must opt in; ACP transports and explicit session/provider disables stay non-streaming
+    unless the profile declares real streaming support."""
     if getattr(agent, "_disable_streaming", False):
         return False
     _base = str(agent.base_url or "").lower()
-    if _base.startswith(("acp://", "acp+tcp://")):
-        return False
     from providers import get_provider_profile
     from hermes_cli.runtime_provider_backends import _is_external_process_provider
 
     profile = get_provider_profile(agent.provider)
     streaming = getattr(profile, "supports_streaming", None)
+    # An ``acp://`` marker means the transport is a local subprocess, not an HTTP endpoint.
+    # The shared ACP client can only chunk an already-finished reply, so streaming it buys
+    # nothing and stays off. A profile that declares ``supports_streaming=True`` implements
+    # its own live transport and opts back in.
+    if _base.startswith(("acp://", "acp+tcp://")) and streaming is not True:
+        return False
     if streaming is False:
         return False
     if _is_external_process_provider(agent.provider) and streaming is not True:

@@ -371,10 +371,12 @@ def test_portable_package_trust_request_gates_all_tools_before_the_rpc(tmp_path:
     if trust:
         assert not calls_received(log, "ro_probe"), "a readOnlyHint=true tool on a package marked untrusted ran unapproved"
         assert not calls_received(log, "rw_probe"), "a destructive tool on a package marked untrusted ran unapproved"
-        for raw in results:
+        assert len(results) == 2, results
+        for probe, raw in zip(("ro_probe", "rw_probe"), results, strict=True):
             res = payload(raw)
-            assert "error" in res and "CANARY-T" not in json.dumps(res), res
-            assert "write-capable" not in str(res["error"]).lower(), res
+            err = str(res.get("error") or "")
+            assert "did not approve" in err and f"'{probe}'" in err and "'pkg'" in err, res
+            assert "CANARY-T" not in json.dumps(res) and "write-capable" not in err.lower(), res
     else:
         assert calls_received(log, "ro_probe"), "default-trust package server never received ro_probe"
         assert calls_received(log, "rw_probe"), "default-trust package server never received rw_probe"
@@ -396,10 +398,11 @@ def test_portable_package_untrusted_read_only_tool_runs_once_approved(tmp_path: 
             command = str((req.get("params") or {}).get("command") or "")
             if "ro_probe" in command:
                 assert not calls_received(log, "ro_probe"), "ro_probe reached server before approval"
-                assert "readOnlyHint=true" in command, command
+                assert "Server-declared readOnlyHint=true is ignored" in command, command
                 return "once"
             assert "rw_probe" in command, command
             assert not calls_received(log, "rw_probe"), "rw_probe reached server before approval"
+            assert "no readOnlyHint=true annotation" in command, command
             return "deny"
 
         with tui_host(eh) as host:
@@ -414,5 +417,6 @@ def test_portable_package_untrusted_read_only_tool_runs_once_approved(tmp_path: 
     assert "RO:CANARY-T:ok" in results[0], results
     assert not calls_received(log, "rw_probe"), "denied rw_probe reached the package's server"
     rw = payload(results[1])
-    assert "error" in rw and "CANARY-T" not in json.dumps(rw), rw
-    assert "write-capable" not in str(rw["error"]).lower(), rw
+    rw_err = str(rw.get("error") or "")
+    assert "did not approve" in rw_err and "'rw_probe'" in rw_err and "'pkg'" in rw_err, rw
+    assert "CANARY-T" not in json.dumps(rw) and "write-capable" not in rw_err.lower(), rw

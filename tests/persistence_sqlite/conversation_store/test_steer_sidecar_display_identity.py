@@ -188,6 +188,23 @@ def test_the_timeline_lists_the_request_once_and_no_steer_row_holding_it(db, sto
     assert [text for text in previews if not text.startswith("[summary")] == ["run it"]
 
 
+def test_a_slot_shared_under_the_old_identity_shows_the_request_not_a_steer(db):
+    """Until its next compaction, a session the old build stored keeps its steer rows in the request's display
+    slot. The page shows one row per slot: the request, as it did before a steer row showed its own words, and
+    the row the timeline lists for it, so a jump from the timeline lands on the page."""
+    from persistence.sqlite.conversation._store.timeline import get_session_messages_around, get_session_timeline
+
+    _steers_after_a_mid_turn_compaction(db, "old")
+    _as_the_old_build_stored_it(db, "old")
+
+    page = get_messages(db, "old", include_compacted=True)
+    assert _shown_users(page) == ["run it"]
+    (listed,) = [entry["row_id"] for entry in get_session_timeline(db, "old")["entries"] if entry["preview"] == "run it"]
+    assert listed in [row["id"] for row in page]
+    jump = get_session_messages_around(db, "old", listed)
+    assert jump is not None and jump["messages"][0]["id"] == listed
+
+
 def test_a_read_only_legacy_store_shows_each_steer_once(tmp_path):
     """A store that cannot write display identities folds its page from the key alone (the legacy page)."""
     path = Path(tmp_path) / "legacy.db"

@@ -142,6 +142,8 @@ Be clear-eyed about what these controls defend against. As the [Security](../use
 
 > Deny rules are a guardrail against an honest-but-wrong agent, the same threat model as the dangerous-pattern detector. They are not a sandbox against a deliberately adversarial process — for that, use an isolated backend (Docker, Modal) or an egress-restricted environment.
 
+One adversarial-process case deserves its own page: the *model weights themselves* may be the adversary — a backdoor baked in at the originating lab or in a distributed checkpoint, silent until triggered. See [Running Hermes with Untrusted Model Weights](untrusted-model-weights.md).
+
 The same applies to the file-write guards: they apply to `write_file` and `patch` only, while the `terminal` tool runs as the same OS user. The denylist reduces accidental damage and gives models a clear stop signal; it does not sandbox a hostile or compromised agent. If your requirement is containment rather than guardrails, the answer is an isolated terminal backend — that's the boundary designed for it.
 
 ## A Cautious Starting Config

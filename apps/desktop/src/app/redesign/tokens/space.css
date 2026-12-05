@@ -232,7 +232,12 @@
 }
 
 /* Reading width (Settings › Appearance, store/portal-reading-width.ts): comfortable stays 960px,
-   wide opens to 1200px, and full uses the entire chat stage width. */
+   narrow sets a book-length line at 704px, wide opens to 1200px, and full uses the entire chat stage
+   width. */
+:root[data-shell='portal'][data-portal-reading-width='narrow'] {
+  --portal-column-conversation: 44rem;
+}
+
 :root[data-shell='portal'][data-portal-reading-width='wide'] {
   --portal-column-conversation: 75rem;
 }

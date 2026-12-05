@@ -715,7 +715,7 @@ function SpacingRow() {
   )
 }
 
-/** Chat reading width (store/portal-reading-width.ts): comfortable 960px, wide 1200px, or full stage. */
+/** Chat reading width (store/portal-reading-width.ts): narrow 704px, comfortable 960px, wide 1200px, or full stage. */
 function ReadingWidthRow() {
   const { locale } = useI18n()
   const [title, description] = appearanceAdvancedCopy(locale).readingWidth

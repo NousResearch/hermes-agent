@@ -705,7 +705,21 @@ describe('secondary-connection push retention', () => {
     expect(host.retainProfile).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps one retention retry pending when a store write re-attempts the lease meanwhile', async () => {
+  it('retains a screen already cached as running when its first subscriber mounts', async () => {
+    const release = vi.fn()
+    vi.mocked(host.retainProfile).mockResolvedValue(release)
+    vi.mocked(host.requestProfile).mockResolvedValue(running)
+    setScreenStatus(remoteBot, running)
+
+    const view = renderHook(() => useScreenPortalState(remoteBot))
+    await flush()
+    expect(host.retainProfile).toHaveBeenCalledTimes(1)
+    expect(host.requestProfile).not.toHaveBeenCalled()
+    view.unmount()
+    expect(release).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a refused lease to its own retry while the screen keeps running', async () => {
     vi.useFakeTimers()
     vi.mocked(host.retainProfile).mockRejectedValue(new Error('route unreachable'))
     vi.mocked(host.requestProfile).mockResolvedValue(running)
@@ -714,7 +728,8 @@ describe('secondary-connection push retention', () => {
     await flush()
     expect(host.retainProfile).toHaveBeenCalledTimes(1)
 
-    await advance(500)
+    act(() => setScreenStatus(otherRemoteBot, stopped))
+    act(() => setScreenStatus(remoteBot, { ...running, pid: 43 }))
     act(() =>
       emitGatewayEvent({
         type: 'display.lease',
@@ -726,6 +741,25 @@ describe('secondary-connection push retention', () => {
         }
       })
     )
+    await flush()
+    expect(host.retainProfile).toHaveBeenCalledTimes(1)
+
+    await advance(1_000)
+    expect(host.retainProfile).toHaveBeenCalledTimes(2)
+    view.unmount()
+  })
+
+  it('keeps one retention retry pending when gateway.ready re-attempts the lease meanwhile', async () => {
+    vi.useFakeTimers()
+    vi.mocked(host.retainProfile).mockRejectedValue(new Error('route unreachable'))
+    vi.mocked(host.requestProfile).mockResolvedValue(running)
+
+    const view = renderHook(() => useScreenPortalState(remoteBot))
+    await flush()
+    expect(host.retainProfile).toHaveBeenCalledTimes(1)
+
+    await advance(500)
+    act(() => emitGatewayEvent({ type: 'gateway.ready', connectionId: 'host-b', profile: 'ops', payload: {} }))
     await flush()
     expect(host.retainProfile).toHaveBeenCalledTimes(2)
 

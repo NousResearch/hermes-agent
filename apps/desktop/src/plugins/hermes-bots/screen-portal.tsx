@@ -320,6 +320,8 @@ function syncWatchFromStore(watch: ScreenPortalWatch): void {
     return
   }
 
+  const wasRunning = Boolean(watch.lastStatus?.running)
+
   if (status !== watch.lastStatus) {
     watch.lastStatus = status
 
@@ -329,10 +331,14 @@ function syncWatchFromStore(watch: ScreenPortalWatch): void {
     }
   }
 
-  if (status?.running) {
-    ensureWatchRetention(watch)
-  } else {
+  // Only entering the running state dials a lease. A refused one is left to its own retry and to
+  // gateway.ready, which both catch up on status: a later snapshot of a screen that kept running,
+  // another bot's write or a lease event is no reason to dial again, and a dial from here would skip
+  // that catch-up.
+  if (!status?.running) {
     releaseWatchRetention(watch)
+  } else if (!wasRunning) {
+    ensureWatchRetention(watch)
   }
 
   if (!status && !watch.inFlight && watch.retryTimer === null && watch.retryIndex === 0) {
@@ -400,14 +406,13 @@ function handleWatchGatewayReady(watch: ScreenPortalWatch, event: RpcEvent): voi
 }
 
 function createScreenPortalWatch(bot: RosterRow): ScreenPortalWatch {
-  const initialStatus = screenStateFor($screenState.get(), bot)?.status ?? null
-
+  // The first sync sees a cached running status as entering running, so that screen gets its lease.
   const watch: ScreenPortalWatch = {
     bot,
     disposed: false,
     inFlight: false,
     lastReadyWakeAt: Number.NEGATIVE_INFINITY,
-    lastStatus: initialStatus,
+    lastStatus: null,
     offEvents: [],
     offState: () => undefined,
     readyWhileRetaining: false,

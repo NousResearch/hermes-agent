@@ -1971,6 +1971,12 @@ display:
   #   false: Full ASCII banner with tool/skill summary (default)
   compact: false
 
+  # Foreground colour for the user's own echoed message in the chat scrollback.
+  #   Default: "#4EEBD4" (bright mint-teal) — makes your prompts stand out from
+  #   assistant replies and tool output when scrolling back through a long session.
+  #   Set to "" or "#FFFFFF" to restore the old plain-bold (no colour) rendering.
+  # ui_user_echo: "#4EEBD4"
+
   # Tool progress display level (CLI, gateway, and the TUI/Desktop tool feed)
   #   off:     Silent — no tool activity shown, just the final response
   #   new:     Show a tool indicator only when the tool changes (skip repeats)

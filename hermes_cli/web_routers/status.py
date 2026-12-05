@@ -18,7 +18,8 @@ from fastapi import APIRouter
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_gateway import _display_system_platform
 from starlette.concurrency import run_in_threadpool
-from fastapi import HTTPException, Request
+from fastapi import Header, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from gateway.status import (
     derive_gateway_busy, derive_gateway_drainable, normalize_updated_at, parse_active_agents,
     profile_platforms_from_multiplexer, resolve_gateway_liveness,
@@ -28,15 +29,17 @@ from gateway.status_served import local_liveness_pid
 from hermes_cli import __release_date__
 from hermes_cli.browser_connect import real_profile_blocker
 from hermes_cli.config import get_config_path, get_env_path
+from hermes_cli import cloud_agents
+from hermes_cli.cloud_agents import CloudAgentsError
 from hermes_cli.config_backend import supports_file_tooling
 from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
 from hermes_cli.version_info import get_version_info
 from hermes_constants import get_process_hermes_home, profile_name_for_home
-from hermes_cli.web_models import CuratorPause, LearningNodeRef, LearningNodeEdit, DebugShareRequest
+from hermes_cli.web_models import CloudAgentCreate, CuratorPause, LearningNodeRef, LearningNodeEdit, DebugShareRequest
 from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile, scoped_to_thread
 from hermes_cli.web_routers.status_public import redact_status_for_unverified
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
@@ -938,15 +941,57 @@ async def get_portal_status(profile: Optional[str] = None):
     return await config_scoped_to_thread(profile, _get_portal_status_sync)
 
 
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
+async def _cloud(profile: Optional[str], fn: Callable[[], Any],
+                 headers: Optional[dict[str, str]] = None) -> Any:
+    """``fn`` under the request's profile scope; a portal refusal becomes ``{detail: {code, message, ...}}``."""
+    try:
+        return await config_scoped_to_thread(profile, fn)
+    except CloudAgentsError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail(), headers=headers) from None
+
+
 @router.get("/api/cloud/agents")
 async def list_cloud_agents(org: Optional[str] = None, profile: Optional[str] = None):
     """The signed-in Nous account's Hermes Cloud agents, for a client with no portal session of its
-    own (the Webapp's browser tab): ``hermes_cli.cloud_agents``."""
-    from hermes_cli.cloud_agents import CloudAgentsError, discover
-    try:
-        return await config_scoped_to_thread(profile, lambda: discover(org))
-    except CloudAgentsError as exc:
-        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "message": str(exc)}) from None
+    own (the Webapp's browser tab, Desktop's provider account): ``hermes_cli.cloud_agents``."""
+    return await _cloud(profile, lambda: cloud_agents.discover(org))
+
+
+@router.get("/api/cloud/agents/eligibility")
+async def cloud_agent_eligibility(profile: Optional[str] = None):
+    return await _cloud(profile, cloud_agents.eligibility)
+
+
+@router.post("/api/cloud/agents", status_code=202)
+async def create_cloud_agent(body: CloudAgentCreate, profile: Optional[str] = None,
+                             idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key")):
+    """Create a machine; the caller's Idempotency-Key is the only client header sent on."""
+    def create():
+        return cloud_agents.create_agent(cloud_agents.CreateRequest(
+            name=body.name, size=body.size, model=body.model,
+            idempotency_key=cloud_agents.checked_idempotency_key(idempotency_key)))
+    return await _cloud(profile, create)
+
+
+@router.get("/api/cloud/agents/{agent_id}")
+async def get_cloud_agent(agent_id: str, profile: Optional[str] = None):
+    return await _cloud(profile, lambda: cloud_agents.get_agent(agent_id))
+
+
+@router.post("/api/cloud/agents/{agent_id}/start")
+async def start_cloud_agent(agent_id: str, profile: Optional[str] = None):
+    status, body = await _cloud(profile, lambda: cloud_agents.start_agent(agent_id))
+    return JSONResponse(body, status_code=status)
+
+
+@router.post("/api/cloud/agents/{agent_id}/token")
+async def mint_cloud_agent_token(agent_id: str, response: Response, profile: Optional[str] = None):
+    """An agent-audience token minted from this install's portal sign-in; never cached."""
+    response.headers.update(_NO_STORE)
+    return await _cloud(profile, lambda: cloud_agents.mint_agent_token(agent_id), headers=_NO_STORE)
 
 
 def _feature_state(feat) -> str:

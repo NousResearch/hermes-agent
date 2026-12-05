@@ -1032,6 +1032,10 @@ same auth gate as the rest of `/api/`.
 | `GET /api/hermes/update/check` | Report update availability (commits behind, install method) without applying. For git installs that are behind, also returns a `commits` list (`sha`, `summary`, `author`, `at`) of what's changed. `?force=1` busts the 24h cache (the check goes through the GitHub API, never `git fetch`) |
 | `GET /api/curator` · `PUT .../paused` · `POST .../run` | Skill-curator status + pause/resume + run |
 | `GET /api/portal` | Nous Portal auth + Tool Gateway routing (read-only) |
+| `GET /api/cloud/agents` | Hermes Cloud machines of the install's Nous Portal sign-in: `{agents, org, account}`, or `{needsOrgSelection, orgs}` (pick with `?org=`). Not signed in → `409 portal_signin_required` |
+| `GET /api/cloud/agents/eligibility` · `GET /api/cloud/agents/{id}` | Whether this account can create a machine (sizes, models, prices) · one machine with `lastError` / `statusChangedAt` |
+| `POST /api/cloud/agents` · `POST /api/cloud/agents/{id}/start` | Create a machine (body `{name, size?, model?}`, `Idempotency-Key` header required; answers `202 {agent, location}`) · start one. Portal refusals keep their status and code (`402` carries `minBalanceUsd`) |
+| `POST /api/cloud/agents/{id}/token` | Mint a machine-audience token from the install's sign-in (RFC 8693 exchange; `Cache-Control: no-store`). A portal that does not allow it → `409 exchange_unsupported` |
 | `POST /api/ops/prompt-size` · `/dump` · `/config-migrate` | Diagnostics (backgrounded) |
 | `POST /api/ops/debug-share` | Upload the allowlisted debug summary (no log lines or message text) to a public paste and return the URL (synchronous). Body: `{consent: true, redact?, lines?}`; without `"consent": true` it returns `400` and uploads nothing |
 | `PUT /api/webhooks/{name}/enabled` | Enable / disable a webhook route |

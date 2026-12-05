@@ -610,3 +610,11 @@ class _PluginVisibilityBody(BaseModel):
 class _PluginAutoUpdateBody(BaseModel):
     enabled: bool
 
+
+
+class CloudAgentCreate(BaseModel):
+    """``POST /api/cloud/agents``: only what the portal's create takes, nothing to forward blindly."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    name: str = Field(min_length=1, max_length=64)
+    size: Optional[str] = Field(None, min_length=1, max_length=64)
+    model: Optional[str] = Field(None, min_length=1, max_length=256)

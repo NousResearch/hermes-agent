@@ -312,35 +312,6 @@ function ScopedSkillsTab({
           </>
         }
         agentLayout={agentLayout}
-        detailPane={
-          skillEditor ? (
-            <DetailPane
-              actions={
-                <Button disabled={skillSaving} onClick={() => void saveSkillEdit()} size="xs">
-                  {skillSaving ? t.common.saving : t.common.save}
-                </Button>
-              }
-              id="skill-editor"
-              onClose={closeSkillEditor}
-              title={
-                <span className="text-[0.68rem] font-normal text-muted-foreground/60">
-                  {skillEditor.name}/SKILL.md
-                </span>
-              }
-            >
-              <CodeEditor
-                apiRef={editorApi}
-                disabled={skillSaving}
-                filePath="SKILL.md"
-                initialValue={skillDraft}
-                key={skillEditor.name}
-                onCancel={closeSkillEditor}
-                onChange={setSkillDraft}
-                onSave={() => void saveSkillEdit()}
-              />
-            </DetailPane>
-          ) : null
-        }
         installedPending={installedPending || Boolean(installedError)}
         notice={notice}
         onDetailEscape={() => {
@@ -356,6 +327,35 @@ function ScopedSkillsTab({
         onQueryChange={onQueryChange}
         profile={profile}
         query={query}
+        renderDetailPane={skill =>
+          skillEditor?.name === skill.name ? (
+            <DetailPane
+              actions={
+                <Button disabled={skillSaving} onClick={() => void saveSkillEdit()} size="xs">
+                  {skillSaving ? t.common.saving : t.common.save}
+                </Button>
+              }
+              id="skill-editor"
+              onClose={closeSkillEditor}
+              title={
+                <span className="text-[0.68rem] font-normal text-muted-foreground/60">
+                  {skill.name}/SKILL.md
+                </span>
+              }
+            >
+              <CodeEditor
+                apiRef={editorApi}
+                disabled={skillSaving}
+                filePath="SKILL.md"
+                initialValue={skillDraft}
+                key={skill.name}
+                onCancel={closeSkillEditor}
+                onChange={setSkillDraft}
+                onSave={() => void saveSkillEdit()}
+              />
+            </DetailPane>
+          ) : null
+        }
         renderInstalledAction={(skill, surface = 'item') => {
           // Inside the detail view the interactive Lock/Locked toggle lives in SkillDetail;
           // never place an inert padlock glyph in the dialog title row beside Close.

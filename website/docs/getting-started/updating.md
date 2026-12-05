@@ -472,6 +472,23 @@ without applying code, installing dependencies, or restarting gateways. The
 comparison can fetch Git metadata; it is not a promise of zero filesystem writes.
 Package-owned installs report their external update method.
 
+### Install exactly the reviewed commit: `--expect-sha`
+
+The target can move between a `--check` and the update that follows it. To
+bind the update to the commit you reviewed, pass its full SHA:
+
+```bash
+hermes update --expect-sha <40-character SHA>
+```
+
+After fetching (and after any channel hold), the updater compares the
+resolved target with the expected SHA before the first write. On a match the
+update proceeds and the existing pre-merge and post-pull guards hold that same
+commit. On a mismatch it prints both commits, applies nothing, records the
+`head_moved` stop class in the update receipt and exits 1. ZIP installs and a fork's
+`main` that syncs with upstream are refused, because neither can promise the
+exact commit.
+
 ### Fleet preview: `hermes update --plan`
 
 Before updating a machine that runs several profiles or services, run `hermes update --plan`. It prints the install kind, running Hermes services across profiles, their supervisors and running code versions, and the restart mechanism for each service. Manually launched `hermes serve` / `hermes dashboard` backends appear with their recorded bind endpoint, but restart is deferred to their owner; the updater does not stop or relaunch them. Image- or package-managed installs report the external update command instead. The plan is read-only and safe on a live fleet.

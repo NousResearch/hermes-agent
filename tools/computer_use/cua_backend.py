@@ -395,7 +395,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         payload.setdefault("session", self._session_id)
         return self._session.call_tool(name, payload, timeout=timeout)
 
-    def verify_state(self, expect: List[Dict[str, Any]], *, pid: Optional[int] = None, window_id: Optional[int] = None) -> ActionResult:
+    def verify_state(self, expect: list[dict[str, Any]], *, pid: Optional[int] = None, window_id: Optional[int] = None) -> ActionResult:
         """Evaluate nonempty predicates against an explicit pair or the captured window."""
         if not valid_verification_expect(expect):
             return ActionResult(ok=False, action="verify_state", message="verify_state requires 1–8 valid element/window `expect` predicates.")
@@ -408,7 +408,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
                     or (window_id is not None and window_id != target["window_id"])):
                 return ActionResult(ok=False, action="verify_state", message="Partial target differs from capture; provide both pid and window_id or capture again.")
             pid, window_id = target["pid"], target["window_id"]
-        args: Dict[str, Any] = {"expect": expect, "pid": pid, "window_id": window_id}
+        args: dict[str, Any] = {"expect": expect, "pid": pid, "window_id": window_id}
         return self._action("verify_state", args)
 
     def _action(self, name: str, args: dict[str, Any], *, inject_session: bool = True) -> ActionResult:

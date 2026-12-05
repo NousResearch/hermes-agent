@@ -13,7 +13,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from agent.provider_base import ProviderBase
 
 
-
 @dataclass
 class UIElement:
     """One interactable element on the current screen."""
@@ -142,7 +141,7 @@ class ComputerUseBackend(ABC):
     @abstractmethod
     def set_value(self, value: str, element: Optional[int] = None) -> ActionResult: ...  # e.g. AXPopUpButton selection
 
-    def verify_state(self, expect: List[Dict[str, Any]], *, pid: Optional[int] = None, window_id: Optional[int] = None) -> ActionResult:
+    def verify_state(self, expect: list[dict[str, Any]], *, pid: Optional[int] = None, window_id: Optional[int] = None) -> ActionResult:
         """Deterministic driver-side predicate evaluation. Optional: backends that predate
         verification stay instantiable and refuse fail-closed (``unsupported_action``) —
         a backend that cannot verify is never evidence of success."""

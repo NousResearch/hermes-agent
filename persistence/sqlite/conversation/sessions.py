@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Generator, Mapping, Optional, Sequence
 
 from persistence import AuthorityRefusal, RetiredSessionError, SessionId
-from persistence.authority.vocabulary import OwnerRule
+from persistence.authority.vocabulary import GC_BATCH_ROWS, OwnerRule
 from persistence.core.conventions import UNTRUSTED_INSTANT, stored_instant
 from persistence.conversation.sessions import (
     END_REASON_SESSION_RESET, ArchiveChange, CanonicalTitleLocked, CronRunEntry, CronRunIdentity, DeclaredScopeIdentity, DeleteManyOutcome,
@@ -717,6 +717,23 @@ class SQLiteSessionRepository:
         with refusals(holder, session_id):
             row = holder._read_one("SELECT profile_name FROM sessions WHERE id = ?", (session_id,))
         return row is not None and row["profile_name"] in (None, owner)
+
+    def existing_session_ids(self, session_ids) -> set[str]:
+        """Which of *session_ids* this store holds a session row for (reads only, chunked ``IN``).
+        SQLite housekeeping verb beside the GC it serves, not a ``SessionRepository`` family verb.
+        The gateway's routing orphan GC probes sibling profile stores with it: an id absent here
+        may be a live row in the owning profile's own ``state.db``."""
+        ids = sorted({str(sid) for sid in session_ids if sid})
+        found: set[str] = set()
+        if not ids:
+            return found
+        holder = self._store.holder()
+        for start in range(0, len(ids), GC_BATCH_ROWS):  # under the SQLite IN parameter cap
+            chunk = ids[start:start + GC_BATCH_ROWS]
+            with refusals(holder):
+                found |= {str(row[0]) for row in holder._read_all(
+                    f"SELECT id FROM sessions WHERE id IN ({', '.join('?' * len(chunk))})", chunk)}
+        return found
 
     def store_owner(self) -> Optional[str]:
         # The copy reads only the holder's db_path, so the bound path answers without opening the store.

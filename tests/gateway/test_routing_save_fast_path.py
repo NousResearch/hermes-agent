@@ -14,6 +14,7 @@ import threading
 
 from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionSource, SessionStore
+from tests.helpers.routing import TracingHolder
 
 
 def _source(user_id: str = "user-1") -> SessionSource:
@@ -153,7 +154,58 @@ class TestRestartRebindWithoutMirror:
         store.close_all_db_handles()
 
 
+def _raise_writer_mutex_timeout(*args, **kwargs):
+    raise TimeoutError("WriterMutexTimeout: gateway_routing write patience (20.0s) exhausted")
+
+
 class TestFallbacks:
+    def test_failed_upsert_fallback_never_clears_the_table(self, tmp_path, monkeypatch):
+        """The convoy fix as seen by the store: a failed fast-path save re-persists through the
+        store's DIFF rewrite — no ``DELETE FROM gateway_routing WHERE scope = ?`` statement
+        ever leaves the process, and only the changed row churns."""
+        store = _make_store(tmp_path, monkeypatch)
+        entry = store.get_or_create_session(_source())
+        db = store._routing_persistence
+        monkeypatch.setattr(db.routing, "upsert_routing_entry", _raise_writer_mutex_timeout)
+        with TracingHolder(db) as trace:
+            store.update_session(entry.session_key, last_prompt_tokens=4321)
+        clears = [sql for sql, _n in trace.statements
+                  if sql.upper().startswith("DELETE") and "session_key" not in sql]
+        assert clears == []
+        assert _routing_row(store, entry.session_key)["last_prompt_tokens"] == 4321
+        store.close_all_db_handles()
+
+    def test_fallback_is_rate_limited_and_catches_up_on_the_next_success(
+        self, tmp_path, monkeypatch
+    ):
+        """Contention must not queue snapshot rewrites one per turn. The second fallback inside
+        the window defers (memory ahead of the DB, index marked dirty); the first successful
+        fast-path save replays the deferred snapshot."""
+        from gateway import session_persistence
+        monkeypatch.setattr(session_persistence, "_ROUTING_FALLBACK_MIN_INTERVAL_S", 600.0)
+        store = _make_store(tmp_path, monkeypatch)
+        first = store.get_or_create_session(_source())
+        # A distinct LOCAL chat: the local routing key is derived from chat_id, not user_id.
+        second = store.get_or_create_session(SessionSource(
+            platform=Platform.LOCAL, chat_id="cli-2", chat_name="CLI 2", chat_type="dm",
+            user_id="user-2"))
+        db = store._routing_persistence
+        real = db.routing.upsert_routing_entry
+        monkeypatch.setattr(db.routing, "upsert_routing_entry", _raise_writer_mutex_timeout)
+
+        store.update_session(first.session_key, last_prompt_tokens=1)  # fallback #1 persisted
+        assert _routing_row(store, first.session_key)["last_prompt_tokens"] == 1
+        store.update_session(first.session_key, last_prompt_tokens=2)  # fallback #2 deferred
+        assert _routing_row(store, first.session_key)["last_prompt_tokens"] == 1
+        assert store._routing_fallback_dirty is True
+
+        monkeypatch.setattr(db.routing, "upsert_routing_entry", real)
+        store.update_session(second.session_key, last_prompt_tokens=3)  # success + catch-up
+        assert _routing_row(store, first.session_key)["last_prompt_tokens"] == 2
+        assert _routing_row(store, second.session_key)["last_prompt_tokens"] == 3
+        assert store._routing_fallback_dirty is False
+        store.close_all_db_handles()
+
     def test_no_db_falls_back_to_full_rewrite(self, tmp_path, monkeypatch):
         """DB-less installs keep sessions.json durable every turn."""
         store = _make_store(tmp_path, monkeypatch)

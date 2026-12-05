@@ -169,6 +169,48 @@ def _reclaim_expired(conn, prefix, cutoff):
                  (prefix + '*', cutoff))
 
 
+# Routing rows naming a text session id this store has no session row for: the orphan GC's
+# candidate set. An entry whose JSON is malformed, whose session_id is null, absent or non-text
+# names nothing the GC can prove dead, so it never becomes a candidate — those rows belong to
+# the sweeps and rewrites that already own them. ``updated_at`` rides along: the GC age-gates
+# unmarked candidates on it (fence markers read the same-store ``state_meta``). ``:routing_scope``
+# binds the one scope a caller may evict on; NULL keeps the whole shared index, the housekeeping
+# arm for callers that answer for every scope.
+ORPHAN_ROUTE_CANDIDATES_SQL = """
+    SELECT g.scope AS scope, g.session_key AS session_key, g.updated_at AS updated_at,
+           g.entry_json AS entry_json,
+           CASE WHEN json_valid(g.entry_json) THEN json_extract(g.entry_json, '$.session_id') END AS sid
+      FROM gateway_routing g
+     WHERE typeof(sid) = 'text'
+       AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = sid)
+       AND (:routing_scope IS NULL OR g.scope = :routing_scope)
+     ORDER BY g.updated_at
+"""
+
+
+def fence_doomed_routes(conn, *, batch) -> list[tuple[str, str]]:
+    """One orphan-GC chunk's write: mark every doomed pair (the retire path's expiring fence, so a
+    prune reclaims it and ``ROUTE_RETIRED_SQL`` stops fencing at the horizon), then drop its row
+    only while the row still carries the scanned session id: a key repointed between the GC's scan
+    and this write keeps its fresh route, and the marker the failed compare leaves behind names the
+    OLD id, so it fences a resurrection of the scanned route without touching the new one.
+    Marking inside the delete's own transaction is the point: an interrupted pass leaves no
+    deleted-but-unmarked row, so a later rewrite or legacy import refuses the route on the marker
+    rather than on this pass's ordering. *batch* is ``(scope, key, namespace, session_id)``;
+    returns the ``(scope, key)`` pairs whose delete actually affected a row."""
+    _reclaim_expired(conn, ROUTE_FENCE_PREFIX, time.time() - RETRY_HORIZON_S)
+    affected: list[tuple[str, str]] = []
+    for scope, key, namespace, sid in batch:
+        _mark_retired(conn, route_fence_key(namespace, sid), expires=True)
+        cur = conn.execute(
+            'DELETE FROM gateway_routing WHERE scope=? AND session_key=? '
+            "AND CASE WHEN json_valid(entry_json) THEN json_extract(entry_json, '$.session_id') "
+            'END = ?', (scope, key, sid))
+        if cur.rowcount > 0:
+            affected.append((scope, key))
+    return affected
+
+
 # ── peers and orphans ─────────────────────────────────────────────────────────
 
 # Recursive CTE naming a session plus its compression ancestors (rows a

@@ -29,6 +29,13 @@ from gateway.session_stall import (
 logger = logging.getLogger("gateway.run")
 
 _SESSION_STORE_PRUNE_INTERVAL = 3600.0  # once per hour
+# Routing orphan GC cadence: prune paths fence-and-sweep the routes of sessions they delete, but
+# rows reaped without a marker (older releases, escaped fixtures) leave their routes forever —
+# the 2026-11-28 production audit found a dead majority of one store's routing table (shape claim;
+# the figures and their re-run ride the PR's wave-3 receipt, not this comment). Hourly is far too
+# eager for a whole-table candidate scan; six hours caps an orphan's life at six hourly-prune
+# windows' worth of unmarked deletes.
+_ROUTING_ORPHAN_GC_INTERVAL = 6 * 3600.0
 # Summaries running at once: each is a full-context LLM call, so a burst of due chats must not fan
 # out unbounded, but one slow summary must not hold every other chat past its window either.
 _CACHE_EXPIRY_CONCURRENCY = 3
@@ -101,6 +108,26 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
             except Exception as e:
                 logger.debug("SessionStore prune failed: %s", e)
             self._last_session_store_prune_ts = time.time()
+        # GC routing rows that no longer route anything: rows whose session died without the
+        # delete's fence (prunes on an older release, reaped fixtures) survive every other sweep
+        # and re-persist through every snapshot rewrite forever. The pass itself probes sibling
+        # profile stores before declaring a route dead and chunks its deletes well below the
+        # writer-mutex patience (see SessionStore.gc_orphan_routes).
+        # The 0.0 default fires the GC on the first housekeeping tick: a restart is the operator's
+        # recovery pass for a store whose orphans grew unbounded (tests may omit the attribute).
+        # The lease stamps on a pass that RETURNED: a raise retries at the next housekeeping tick
+        # instead of burning six hours on a pass that deleted nothing, and it logs WARNING — a
+        # DEBUG swallow here once hid a GC that crashed on every single run.
+        gc_ts = getattr(self, "_last_routing_orphan_gc_ts", 0.0)
+        if time.time() - gc_ts > _ROUTING_ORPHAN_GC_INTERVAL:
+            try:
+                n = await asyncio.to_thread(self.session_store.gc_orphan_routes)
+            except Exception as e:
+                logger.warning("Routing orphan GC failed: %s", e, exc_info=True)
+            else:
+                self._last_routing_orphan_gc_ts = time.time()
+                if n:
+                    logger.info("Routing orphan GC: dropped %d dead routing rows", n)
         await self._warn_expiring_nous_grants()
 
     async def _warn_expiring_nous_grants(self) -> None:

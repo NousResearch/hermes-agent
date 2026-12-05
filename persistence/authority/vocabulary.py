@@ -13,6 +13,7 @@ __all__ = [
     "ADMITTED_REQUEST_CONFLICT",
     "CRON_PRINCIPAL_ID",
     "CRON_REQUEST_PREFIX",
+    "GC_BATCH_ROWS",
     "LEGACY_CREATION_SOURCES",
     "LEGACY_LOCAL_SOURCES",
     "NOT_CLIENT_LABELS",
@@ -57,6 +58,11 @@ class OwnerRule:
 
 #: Exact-retry horizon: a retry within it gets the byte-exact settled reply; sweep tombstones age out after it.
 RETRY_HORIZON_S = 7 * 86400
+
+#: The routing orphan GC's one chunking decision, both arms (the verb's ``batch_rows`` default,
+#: the wrapper default and the sibling probe's ``IN`` chunk): under the SQLite parameter cap (999);
+#: at the incident's shape a chunk commits in 0.10s median / 0.93s max against 20.0s write patience.
+GC_BATCH_ROWS = 500
 
 
 def admission_fingerprint(*, canonical_target: str, payload: Any) -> str:

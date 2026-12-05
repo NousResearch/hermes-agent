@@ -8,9 +8,12 @@ import contextlib
 import functools
 import logging
 import json
+import re
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
+from persistence.authority.vocabulary import GC_BATCH_ROWS, RETRY_HORIZON_S
 from utils import atomic_json_write
 
 if TYPE_CHECKING:
@@ -22,6 +25,33 @@ logger = logging.getLogger("gateway.session")
 # "Nothing pinned" sentinel: lets the resolvers tell "resolve from the active scope" from a deliberate
 # ``store._db = x`` (a store handle the readers use as is, or None for the JSONL fallback).
 _DB_UNPINNED = object()
+
+# Floor between snapshot rewrites driven by failed fast-path saves. The rewrite is a diff (changed
+# rows only, per-key deletes — no full-table DELETE), but it is still one serialized writer-mutex
+# transaction: under contention a per-turn fallback convoy on it is exactly what starved
+# ``session.create`` outright for an hour on the 2026-11-28 production store — multi-second holds,
+# the slowest past the holder's write patience. This note is the convoy's provenance anchor: the
+# measured figures and the command that re-derives them ride the PR's wave-3 receipt, not the
+# tree. A second fallback inside the window marks the index dirty instead; the next successful
+# fast-path save replays it. Tests monkeypatch this constant.
+_ROUTING_FALLBACK_MIN_INTERVAL_S = 30.0
+
+# Same shape as the profile-dir gate in the conversation store's profile-name check: only profile
+# dirs that name a profile are probed for route liveness.
+_PROFILE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+
+
+def _profile_namespace_slot(profile_dir_name: str) -> str:
+    """The routing-key ``<ns>`` slot a profile folder's routes live under — the vocabulary the
+    orphan GC's keep arm matches. The translation is the retire path's own expression (the
+    ``_session_key_namespace`` prefix, everything after ``agent:``): the default folder names
+    ``main`` and a folder literally named ``main`` the marked ``main~``, so the directory name
+    is not the namespace, and adding it to a skip list silently protects nothing.
+    Function-local import: ``gateway/session.py`` imports this module at module top."""
+    from gateway.session import _session_key_namespace
+
+    return _session_key_namespace(profile_dir_name).split(":", 1)[1]
+
 
 # Self-documenting sentinel written first into sessions.json; "_" keys are skipped on load.
 _SESSIONS_JSON_README = (
@@ -164,6 +194,85 @@ class SessionPersistenceMixin:
                     kept[key] = entry
             if len(kept) < len(data):
                 atomic_json_write(sessions_file, kept, mode=0o600)
+
+    def gc_orphan_routes(self, *, horizon_s: float = RETRY_HORIZON_S,
+                         batch_rows: int = GC_BATCH_ROWS) -> int:
+        """Drop ``gateway_routing`` rows that route nothing (the orphan GC pass).
+
+        ``SQLiteRoutingRepository.gc_orphan_routing_entries`` owns the keep/drop rule and the durable
+        per-chunk marking; this wrapper decides only what that store cannot see. The routing index
+        is shared by every profile this gateway serves while each profile keeps its own session
+        rows, so a pass decides only THIS store's routing scope, and a row is dead only once every
+        sibling profile store under the launch root also lacks its session. A sibling store that
+        cannot be opened or read contributes its namespace to the skip list instead of a verdict —
+        an unresolvable sibling never marks another profile's routes dead — and an unlistable
+        profile tree skips the pass: a GC that could not look deletes nothing, and the next
+        interval retries. *horizon_s* defaults to ``RETRY_HORIZON_S``, the routing family's one
+        expiry horizon. Returns the rows deleted."""
+        store = self._routing_persistence
+        if store is None:
+            return 0
+        from hermes_constants import get_default_hermes_root
+        profiles_root = Path(get_default_hermes_root()) / "profiles"
+        try:
+            siblings = sorted(home for home in profiles_root.iterdir()
+                              if home.is_dir() and _PROFILE_NAME_RE.fullmatch(home.name))
+        except FileNotFoundError:  # no profile tree at all: this store alone answers for every route
+            siblings = []
+        except OSError as exc:
+            # The keep verdict needs the whole tree; proceeding with an unseen half of it dooms
+            # every cross-profile live route the blip hid. Skipping the pass costs one interval.
+            logger.debug("routing orphan GC: profile tree unreadable, skipping pass: %s", exc)
+            return 0
+
+        def probe(candidate_ids):
+            # The pair the Protocol documents: ids live in sibling stores, and the namespace
+            # slots of the stores this pass could not read — translated at the add site, in
+            # the vocabulary the keep arm matches (the directory name is not the slot).
+            live: set = set()
+            unresolved: set = set()
+            for home in siblings:
+                try:
+                    handle = self._open_persistence_for_active_scope(home=home)
+                except Exception as exc:  # health: allow BLE001 -- unreadable sibling keeps its namespace
+                    logger.debug("routing orphan GC: cannot open profile store %s: %s", home, exc)
+                    unresolved.add(_profile_namespace_slot(home.name))
+                    continue
+                if handle is None:
+                    unresolved.add(_profile_namespace_slot(home.name))
+                    continue
+                try:
+                    live |= handle.sessions.existing_session_ids(candidate_ids)
+                except Exception as exc:  # health: allow BLE001 -- unreadable sibling keeps its namespace
+                    logger.debug("routing orphan GC: liveness probe failed for %s: %s", home, exc)
+                    unresolved.add(_profile_namespace_slot(home.name))
+            return live, unresolved
+
+        outcome = store.routing.gc_orphan_routing_entries(
+            horizon_s=horizon_s, live_session_ids=probe,
+            batch_rows=batch_rows, routing_scope=self._routing_scope())
+        if outcome.scanned:
+            # One outcome INFO per pass that looked at anything, with the receipt counters:
+            # "scanned N, dropped 0" and "raised" must never read the same, and a pass over an
+            # empty scan says nothing at all.
+            logger.info(
+                "gateway.session: routing orphan GC dropped %d dead route(s) of %d candidates "
+                "(kept: %d live elsewhere, %d young, %d unresolved-namespace; %d delete chunk(s), "
+                "slowest %.3fs)", outcome.deleted, outcome.scanned, outcome.kept_live,
+                outcome.kept_recent, outcome.kept_namespace, outcome.chunks, outcome.slowest_chunk_s)
+        if not outcome.deleted:
+            return 0
+        with self._lock:
+            # Eviction follows the scanned identity, not the bare key: a fast-path upsert between
+            # the chunk delete and this pop re-mints a LIVE route under the key, and only the
+            # durable row's absence proves the pass's own delete still stands. (The store read
+            # under ``_lock`` is the load path's own order — _ensure_loaded_locked.)
+            left = store.routing.load_routing_entries(routing_scope=self._routing_scope())
+            for _scope, key in outcome.deleted_routes:
+                if key not in left:
+                    self._entries.pop(key, None)
+        self.strip_retired_mirror_routes()
+        return outcome.deleted
 
     def _open_persistence_for_active_scope(self, home: Optional[Path] = None):
         """Storage interface handle for the active profile scope's store. ``home`` pins the profile;
@@ -797,7 +906,9 @@ class SessionPersistenceMixin:
         ``_save_lock`` the upsert is skipped if a full snapshot or a newer fast save of this key
         already persisted (the reverse case lives in ``_persist_routing_data``). No DB or a failed
         upsert falls back to the full rewrite. ``entry_data`` persists a candidate BEFORE it is
-        published to the live entry (failure-atomic transitions); the fallback carries it too."""
+        published to the live entry (failure-atomic transitions); the fallback carries it too. The
+        fallback drives the full snapshot through the store's diff rewrite, rate-limited — see
+        ``_routing_fallback_save``."""
         guard = contextlib.nullcontext() if lock_held else self._lock
         with guard:
             entry = self._entries.get(session_key)
@@ -809,6 +920,7 @@ class SessionPersistenceMixin:
         store = self._routing_persistence
         if store is not None:
             try:
+                deferred = False
                 with self._lazy("_save_lock", threading.Lock):
                     if getattr(self, "_persisted_routing_generation", 0) >= revision:
                         return
@@ -818,16 +930,77 @@ class SessionPersistenceMixin:
                         return
                     store.routing.upsert_routing_entry(session_key, entry_json, routing_scope=self._routing_scope())
                     fast_persisted[session_key] = (revision, entry_json)
+                    deferred = bool(getattr(self, "_routing_fallback_dirty", False))
+                if deferred:
+                    # This success proves the writer lane is open again: replay the snapshot write a
+                    # rate-limited fallback deferred (outside _save_lock — it takes its own).
+                    self._routing_fallback_catchup()
                 return
             except Exception as exc:
                 logger.warning(
                     "gateway.session: single-entry routing save failed for %r (%s); falling back "
-                    "to full index rewrite", session_key, exc)
+                    "to the snapshot index rewrite", session_key, exc)
+        self._routing_fallback_save(session_key, entry_data, revision, db_available=store is not None,
+                                    lock=guard)
+
+    def _routing_fallback_save(self, session_key, entry_data, revision, *, db_available=True,
+                               lock=None):
+        """The ``_save_entry`` fallback: persist the full snapshot through the store's DIFF
+        rewrite (changed rows upserted, gone keys deleted per ``(scope, session_key)`` — never a
+        full-table DELETE). The snapshot is what stays correct under a structural transition the
+        fast path cannot express; the rate limit is what keeps a CONTENDED fallback from becoming
+        the convoy itself (see ``_ROUTING_FALLBACK_MIN_INTERVAL_S``): a fallback landing inside the
+        window marks the index dirty and returns, and the next successful fast-path save replays
+        it via ``_routing_fallback_catchup``. A snapshot generation that already covers this
+        revision makes the whole fallback redundant. Without a DB handle there is no writer mutex
+        to protect and the JSONL mirror is the only durable store: nothing is rate-limited there,
+        and a failed snapshot still raises as before (crash-consistency of the mirror)."""
+        null_ctx = contextlib.nullcontext() if lock is None else lock
         if entry_data is not None:
-            # Full-snapshot fallback carrying the candidate transition.
-            with guard:
+            # Full-snapshot fallback carrying the candidate transition. The snapshot covers held
+            # (unparsed) rows too, not just live entries: a fallback rewrite that persisted only
+            # the live index would DELETE the route of a platform whose plugin has not registered
+            # yet, and the held copy would resurrect it on the next save.
+            with null_ctx:
                 fallback_data = self._routing_data_locked()
             fallback_data[session_key] = dict(entry_data)
-            self._persist_routing_data(fallback_data, revision)
+            fallback_revision = revision
         else:
+            with null_ctx:
+                fallback_data, fallback_revision = self._snapshot_routing_locked()
+        # The gate and the write cannot share ``_save_lock``: ``_persist_routing_data`` takes it
+        # itself, so the rate-limit claim happens in a short critical section and the snapshot
+        # write runs after release. A fallback that lost the claim race persists a snapshot its
+        # own generation guard already covers -- redundant, never wrong.
+        if db_available:
+            with self._lazy("_save_lock", threading.Lock):
+                if getattr(self, "_persisted_routing_generation", 0) >= fallback_revision:
+                    return
+                last = getattr(self, "_routing_fallback_last_ts", None)
+                if last is not None and time.monotonic() - last < _ROUTING_FALLBACK_MIN_INTERVAL_S:
+                    self._routing_fallback_dirty = True
+                    logger.warning(
+                        "gateway.session: routing snapshot rewrite for %r deferred (another fallback "
+                        "completed %.1fs ago); the next successful fast-path save will catch up",
+                        session_key, time.monotonic() - last)
+                    return
+                self._routing_fallback_last_ts = time.monotonic()
+                self._routing_fallback_dirty = True  # until the write lands
+        try:
+            self._persist_routing_data(fallback_data, fallback_revision)
+        except Exception:
+            if db_available:  # the claim already marked dirty: the next fast-path success retries
+                logger.warning("gateway.session: routing snapshot fallback failed; index stays dirty",
+                               exc_info=True)
+            raise
+        self._routing_fallback_dirty = False
+
+    def _routing_fallback_catchup(self) -> None:
+        """Replay the snapshot rewrite a rate-limited fallback deferred. Best-effort: a failure
+        re-marks the index dirty for the next save, it never surfaces to the turn."""
+        self._routing_fallback_dirty = False
+        try:
             self._save_entries()
+        except Exception as exc:
+            self._routing_fallback_dirty = True
+            logger.warning("gateway.session: deferred routing snapshot catch-up failed: %s", exc)

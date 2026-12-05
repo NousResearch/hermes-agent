@@ -9,16 +9,20 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from typing import Any, Optional
 
 from persistence.sqlite._state.errors import StateDbReplacedError
 from persistence import JsonValue, SessionId, SessionRowMissing
 from persistence.core.artifacts import SessionArtifacts
 from persistence.gateway.routing import (
-    ORPHAN_ADOPTION_MAX_GAP_S, NeverActivePrune, NeverActiveSession, OrphanReport, RecoveredPeerSession,
-    TopicAlreadyLinked, TopicBinding, normalize_topic_profile_name,
+    ORPHAN_ADOPTION_MAX_GAP_S, CandidateRow, NeverActivePrune, NeverActiveSession,
+    OrphanReport, RecoveredPeerSession, RoutingOrphanGc, TopicAlreadyLinked, TopicBinding,
+    check_gc_bounds, classify_orphan_candidates, normalize_topic_profile_name, probe_verdict,
+    route_namespace,
 )
+from persistence.authority.vocabulary import GC_BATCH_ROWS
 
 from .._backend import SQLiteStore, register_repository, translated
 from ..conversation._store.core import _session_row_dict
@@ -28,9 +32,10 @@ from ..conversation.sessions import session_record
 from ._local_lineage import hand_off_conversations, moved_receipts
 from ._routes import (
     _COMPRESSION_LINEAGE_CTE, _ORPHAN_CONTIGUITY_DONORS_SQL, _ORPHAN_LINEAGE_DONOR_SQL, _ORPHANS_SQL,
-    _PEER_BY_KEY_SQL, _PEER_BY_TUPLE_SQL, ROUTE_RETIRED_MANY_SQL, ROUTE_RETIRED_SQL, ROUTE_SAVE_DELETE_SQL,
-    ROUTE_SAVE_UPSERT_SQL, apply_telegram_topic_migration, fence_shared_routes, route_retired_many_params,
-    route_retired_params, route_save_batches,
+    _PEER_BY_KEY_SQL, _PEER_BY_TUPLE_SQL, ORPHAN_ROUTE_CANDIDATES_SQL, ROUTE_RETIRED_MANY_SQL,
+    ROUTE_RETIRED_SQL, ROUTE_SAVE_DELETE_SQL, ROUTE_SAVE_UPSERT_SQL, apply_telegram_topic_migration,
+    fence_doomed_routes, fence_shared_routes, route_retired_many_params, route_retired_params,
+    route_save_batches,
 )
 
 __all__ = ["SQLiteRoutingRepository"]
@@ -302,6 +307,97 @@ class SQLiteRoutingRepository:
     def sweep_routing_entries_for_sessions(self, session_ids: Iterable[str]) -> int:
         with translated():
             return self._delete_routing_entries_for_sessions({str(sid) for sid in session_ids})
+
+    def gc_orphan_routing_entries(self, *, horizon_s: float,
+                                  live_session_ids: Optional[
+                                      Callable[[frozenset[str]],
+                                               Iterable[str] | tuple[Iterable[str], Iterable[str]]]] = None,
+                                  skip_namespaces: Iterable[str] = (),
+                                  batch_rows: int = GC_BATCH_ROWS,
+                                  routing_scope: Optional[str] = None) -> RoutingOrphanGc:
+        """Drop routing rows that can no longer route (the orphan GC pass; SQLite housekeeping,
+        not a ``RoutingRepository`` family verb — the in-memory contract reference models no
+        ``updated_at`` stamp to age-gate on). A candidate is a routing row whose entry names a
+        text session id this store has no session row for; candidates still under a route fence
+        or retirement marker drop at any age (the marker proves the session is gone and an id is
+        never reused); an unmarked candidate is kept while young (``updated_at`` within
+        *horizon_s*, which covers a session row created after the route by the same writer's
+        sequence), while its key's namespace is in *skip_namespaces* or in the unresolved half of
+        the probe's answer, and while the probe *live_session_ids* names its id. Callable-only,
+        called once with the scan's candidate id set, answering for stores this repository cannot
+        see (sibling profiles' ``state.db`` files on the shared volume): a ``(live_ids,
+        unresolved_namespaces)`` pair, or a bare live-id iterable declaring nothing unresolved. A
+        namespace the probe could not resolve keeps routes exactly like a caller-declared one — a
+        sibling the pass could not read keeps its routes — and *skip_namespaces* stays pure input:
+        no read ordering on a shared mutable is part of the contract. ``None`` (the default)
+        declares no other store holds any of these ids. Each delete transaction writes that marker
+        for the pairs it drops (the retire path's expiring fence, aging out at the horizon), so a
+        dropped route
+        stays dropped however the pass was interrupted: later saves refuse it on the durable
+        marker, not on the caller's ordering. A scan with no candidates short-circuits: the probe
+        is never called, so the healthy store never pays for the sibling sweep. Rows naming no
+        session id (malformed or session-id-less entries) are never GC'd; sweeps and rewrites own
+        them. Candidates read in one transaction — every scope when *routing_scope* is None, one
+        scope's rows when the caller binds the scope its own eviction can act on, so no pass ever
+        decides a foreign scope's route out of that scope's owner's hands; each chunk then marks
+        its doomed pairs and deletes the rows whose scanned session id still names them, in the
+        same write, so a pass interrupted between chunks leaves nothing deleted-but-unmarked, a
+        key re-routed mid-window keeps its fresh route, and every write transaction stays far
+        below the store's write patience. ``deleted`` and ``deleted_routes`` report the rows the
+        deletes affected, not the rows the scan doomed. ``horizon_s < 0`` or ``batch_rows < 1``
+        raises ``ValueError`` at :func:`check_gc_bounds`. Returns the counts, the delete-transaction
+        count, the slowest chunk's wall time and the dropped ``(routing_scope, session_key)``
+        pairs."""
+        check_gc_bounds(horizon_s, batch_rows)
+        now = time.time()
+        with translated():
+            holder = self._store.holder()
+            with holder._read_ctx() as conn:
+                candidates = [CandidateRow(row["scope"], row["session_key"], row["updated_at"],
+                                           row["entry_json"], row["sid"])
+                              for row in conn.execute(
+                        ORPHAN_ROUTE_CANDIDATES_SQL, {"routing_scope": routing_scope})]
+                if not candidates:
+                    # The healthy store's common case: short-circuit inside the same read
+                    # transaction — an empty scan has no liveness to answer, so the sibling
+                    # sweep the production probe runs never fires.
+                    return RoutingOrphanGc(scanned=0, deleted=0, kept_live=0, kept_recent=0,
+                                           kept_namespace=0, chunks=0, slowest_chunk_s=0.0,
+                                           deleted_routes=())
+                # One read statement per candidate inside the SAME read transaction: the exact
+                # predicate every routing save applies, so GC and save can never disagree.
+                fenced = [bool(conn.execute("SELECT " + ROUTE_RETIRED_SQL,
+                                            route_retired_params(row.key, row.entry_json,
+                                                                 now)).fetchone()[0])
+                          for row in candidates]
+        # One probe call answers for every store this repository cannot see: its unresolved
+        # namespaces join the caller's skip set here, at the keep arm, so an unreadable sibling
+        # keeps its routes without the caller pre-enumerating failures — and without any read
+        # ordering on a shared mutable carrying the fail-safe.
+        live, unresolved = probe_verdict(
+            live_session_ids(frozenset(row.sid for row in candidates))
+            if live_session_ids is not None else None)
+        decision = classify_orphan_candidates(
+            candidates, fenced, live,
+            {str(namespace) for namespace in skip_namespaces} | unresolved,
+            now - float(horizon_s))
+        doomed = [(row.scope, row.key, route_namespace(row.key), row.sid)
+                  for row in decision.doomed]
+        slowest = 0.0
+        chunks = 0
+        deleted_routes: list[tuple[str, str]] = []
+        for start in range(0, len(doomed), batch_rows):
+            batch = doomed[start:start + batch_rows]
+            started = time.monotonic()
+            with translated():
+                deleted_routes.extend(
+                    self._store.holder()._execute_write(partial(fence_doomed_routes, batch=batch)))
+            slowest = max(slowest, time.monotonic() - started)
+            chunks += 1
+        return RoutingOrphanGc(scanned=len(candidates), deleted=len(deleted_routes),
+                               kept_live=decision.kept_live, kept_recent=decision.kept_recent,
+                               kept_namespace=decision.kept_namespace, chunks=chunks,
+                               slowest_chunk_s=slowest, deleted_routes=tuple(deleted_routes))
 
     def prepare_topic_storage(self) -> None:
         with translated():

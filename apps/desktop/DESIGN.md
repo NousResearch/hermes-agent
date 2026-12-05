@@ -1125,10 +1125,12 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 |---|---|---|---|
 | `--portal-layer-dock` | `5` | ″ | The docked composer's own top layer (its spectrum edge over the card). |
 | `--portal-layer-stage-overlay` | `20` | ″ | What floats over the transcript inside the stage (the conversation header row). |
-| `--portal-layer-sheet-scrim` | `44` | ″ | Sheets below wide (the chat sidebar, a page panel) and their scrim: over the stage and the band, under menus and popovers (z-50), so a row's menu opens over its sheet. The rail joins a compact sheet from outside the page layer (route pages are z-50), so it alone sits just over it. |
+| `--portal-layer-sheet-scrim` | `44` | ″ | Sheets below wide (the chat sidebar, a page panel) and their scrim: over the stage and the band, under menus and popovers (z-50), so a row's menu opens over its sheet. The rail joins a compact sheet from outside the page layer, so it alone sits just over route pages and z-50 surfaces. |
 | `--portal-layer-sheet` | `45` | ″ |  |
 | `--portal-layer-sheet-rail` | `51` | ″ |  |
-| `--portal-layer-status-bar` | `50` | ″ | The status bar stands in the canvas on route pages too (z-50, mounted before it), and under the menus and popovers opened after it. |
+| `--portal-layer-page` | `46` | ″ | Full-page route overlays (Settings, Agents, Routines, …): over the layout frame and root sheet scrim, under the global nav resize handle and z-50 sheets, menus, popovers and status bar. |
+| `--portal-layer-nav-resize` | `47` | ″ | Global nav trailing-edge resize handle: straddles the rail seam over full-page route overlays while staying under z-50 modal sheets, menus, popovers and dialogs. |
+| `--portal-layer-status-bar` | `50` | ″ | The status bar stands in the canvas on route pages too, and under the menus and popovers opened after it. |
 | `--portal-layer-spotlight` | `52` | ″ | A splash row's spotlight on the nav (app/discovery/nav-spotlight.tsx): over the rail, the chat sidebar and their sheets, which it points into; it is never hit. |
 | `--portal-layer-popover` | `55` | ″ | Hover/focus popovers floating beside the sidebar: above sheets and the rail. |
 

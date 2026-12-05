@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import threading
+from pathlib import Path
 from urllib.parse import unquote_plus
 
 # Shared with agent/file_safety's read-block list so the two defenses can't
@@ -38,6 +39,16 @@ from agent.redact_pattern_shape import _pattern_structure
 from agent.redact_secret_sources import redact_secret_source_values
 from agent.redact_spaced_cfg import redact_spaced_cfg_assignments
 from agent.redact_zhipu import _ZHIPU_API_KEY_RE
+
+# INTENT 2026-12-01 — sentinel-tolerant sibling of the stock zhipu pattern.
+#   Our vault-value pass replaces a stored credential with `«redacted:NAME»`, so an id.secret key
+#   whose ID happened to be stored arrives here as `«redacted:…».<secret>` and the stock pattern
+#   (fixed 32-hex ID) no longer sees it. Without this, the secret half stays RAW, or worse gets a
+#   6/4 debug mask that PUBLISHES its last four characters. Same tail rules as stock: at least 16
+#   alphanumerics, not glued to an identifier.
+_ZHIPU_SENTINEL_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(«redacted[^»\n]{0,200}»\.[A-Za-z0-9]{16,})(?![A-Za-z0-9_.-])"
+)
 from agent.redact_vault_values import (  # re-exported: callers import these from agent.redact
     clear_vault_redaction_values,
     redact_registered_vault_values,
@@ -74,6 +85,18 @@ _SENSITIVE_QUERY_PARAMS = frozenset({
 # ~/.hermes/.env. An opt-out warning is logged at gateway and CLI startup so operators see the downgrade —
 # see `_log_redaction_status()` in gateway/run.py and cli.py.
 _REDACT_ENABLED = os.getenv("HERMES_REDACT_SECRETS", "true").lower() in {"1", "true", "yes", "on"}
+
+_REDACT_VAULT_VALUES = os.getenv("HERMES_REDACT_VAULT_SECRETS", "true").lower() in {"1", "true", "yes", "on"}
+_SECRET_VALUE_MIN_LEN = 8
+_SECRET_VALUE_MAX_LEN = 200
+_SECRET_FILES_ENV = "HERMES_SECRET_VALUE_FILES"
+_SECRET_VALUE_KEY_RE = re.compile(
+    r"(?:password|passwd|pass|secret|token|api[_.\-]?key|apikey|credential|client[_.\-]?(?:id|secret)"
+    r"|private[_.\-]?key|access[_.\-]?key|auth[_.\-]?key|bearer|_pw$)",
+    re.IGNORECASE,
+)
+_SECRET_ENTRY_CACHE: dict = {"signature": None, "entries": (), "prescreen": None}
+_SECRET_CACHE_LOCK = threading.Lock()
 
 # Routed multiplex profiles: the import-time snapshot above is the LAUNCH profile's policy. A profile
 # served under a HERMES_HOME override follows its own ``security.redact_secrets`` (its ``.env`` value
@@ -146,6 +169,10 @@ _PREFIX_PATTERNS = [
     # rejects a prefix preceded by a word char, and here the ``sk-`` sits inside
     # ``ctx7sk-`` - so a bare Context7 key passed through unmasked (#142576).
     r"ctx7sk-[A-Za-z0-9_-]{10,}",
+    r"PVEAPIToken=[A-Za-z0-9@!._-]+=[A-Za-z0-9._-]{8,}",  # Proxmox API token (id=secret)
+    r"user_[A-Za-z0-9_-]{16,}",         # CommandCode-style opaque user ids: vendor-prefix-free,
+                                        # so the sole reason the 2026-09-13 rotation key leaked
+                                        # into a session transcript was its missing shape.
     r"ghp_[A-Za-z0-9]{10,}",            # GitHub PAT (classic)
     r"github_pat_[A-Za-z0-9_]{10,}",    # GitHub PAT (fine-grained)
     r"gho_[A-Za-z0-9]{10,}",            # GitHub OAuth access token
@@ -911,6 +938,9 @@ def _is_glued_identifier(m: "re.Match[str]", token: str | None = None) -> bool:
 _DISPLAY_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\x80-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064]")
 
 
+_ALWAYS_SENTINEL_PREFIXES = ("PVEAPIToken=",)
+
+
 def mask_secret(value: str, *, head: int = 4, tail: int = 4, floor: int = 12,
                 placeholder: str = "***", empty: str = "") -> str:
     """Mask a secret for display (``hermes config`` / ``status`` / ``dump``):
@@ -1456,6 +1486,142 @@ def _redact_phone(m):
     return phone[:keep] + "****" + phone[-keep:]
 
 
+def _secret_value_files() -> list:
+    """Files holding ``NAME=value`` secrets: the Vaultwarden overlay, and ``.env`` by default."""
+    override = os.getenv(_SECRET_FILES_ENV, "")
+    if override:
+        return [Path(p) for p in override.split(os.pathsep) if p]
+    home = os.getenv("HERMES_HOME") or os.path.join(os.path.expanduser("~"), ".hermes")
+    return [Path(home) / "state" / "vault_secrets.env", Path(home) / ".env"]
+
+
+def _parse_secret_values(text: str) -> tuple:
+    """``(value, NAME)`` pairs for credential-named keys, longest value first (substring safety)."""
+    found: dict = {}
+    for line in text.splitlines():
+        match = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$", line)
+        if not match:
+            continue
+        name, raw = match.group(1), match.group(2).strip()
+        if not _SECRET_VALUE_KEY_RE.search(name):
+            continue
+        value = raw.strip().strip("'\"")
+        if not (_SECRET_VALUE_MIN_LEN <= len(value) <= _SECRET_VALUE_MAX_LEN):
+            continue
+        if value.startswith("«redacted") or value == "***":
+            continue
+        found.setdefault(value, name)
+    return tuple(sorted(found.items(), key=lambda item: len(item[0]), reverse=True))
+
+
+def _secret_entries() -> tuple:
+    """Cached ``(value, name)`` pairs, reloaded whenever a source file changes (rotation-aware)."""
+    if not _REDACT_VAULT_VALUES:
+        return ()
+    files = _secret_value_files()
+    signature = []
+    for path in files:
+        try:
+            stat = path.stat()
+        except OSError:
+            signature.append((str(path), None, None))
+            continue
+        signature.append((str(path), stat.st_mtime_ns, stat.st_size))
+    signature = tuple(signature)
+
+    with _SECRET_CACHE_LOCK:
+        if _SECRET_ENTRY_CACHE["signature"] == signature:
+            return _SECRET_ENTRY_CACHE["entries"]
+        collected: list = []
+        for path in files:
+            try:
+                collected.extend(_parse_secret_values(path.read_text(encoding="utf-8", errors="replace")))
+            except OSError:
+                continue
+        seen: set = set()
+        entries = []
+        for value, name in sorted(collected, key=lambda item: len(item[0]), reverse=True):
+            if value in seen:
+                continue
+            seen.add(value)
+            entries.append((value, name))
+        entries = tuple(entries)
+        heads = sorted({re.escape(value[:3]) for value, _ in entries if len(value) >= 3})
+        _SECRET_ENTRY_CACHE.update({
+            "signature": signature,
+            "entries": entries,
+            "prescreen": re.compile("|".join(heads)) if heads else None,
+        })
+        return entries
+
+
+def redact_known_secret_values(text: str) -> str:
+    """Mask every stored secret VALUE present in ``text``, in any position and any mode.
+
+    The sentinel carries the variable NAME rather than a slice of the value: names are not
+    secret, and knowing *which* credential appeared is what makes a log line debuggable.
+    """
+    if not text:
+        return text
+    entries = _secret_entries()
+    if not entries:
+        return text
+    with _SECRET_CACHE_LOCK:
+        prescreen = _SECRET_ENTRY_CACHE["prescreen"]
+    if prescreen is not None and not prescreen.search(text):
+        return text
+    for value, name in entries:
+        if value in text:
+            text = text.replace(value, f"«redacted:{name}»")
+    return text
+
+
+def _reset_secret_value_cache() -> None:
+    """Drop the cached secret values (tests/teardown, or after a deliberate vault change)."""
+    with _SECRET_CACHE_LOCK:
+        _SECRET_ENTRY_CACHE.update({"signature": None, "entries": (), "prescreen": None})
+
+
+_VALUE_MASK_RE = re.compile(r"«redacted[^»\n]{0,200}»")
+
+
+def _mask_tokens_across_masked_values(text: str, mask_fn) -> str:
+    """Run the prefix pass again over a copy whose value sentinels stand in for the value.
+
+    The store-value pass runs FIRST by design — it is what gives a stored credential its
+    NAME sentinel — but its output (``«redacted:NAME»``) carries non-token characters, so a
+    pattern that has to match ACROSS the masked region stops matching: ``PVEAPIToken=<id>=<secret>``
+    whose ID is stored while the secret half is rotated/foreign kept that secret raw in every
+    mode (2026-09-28). Each sentinel stands in for itself as a same-LENGTH run of token
+    characters, so match offsets map 1:1 onto the original; a span is masked only when every
+    sentinel inside it is WHOLE and its remaining characters hold no whitespace, so a match can
+    never cross into unrelated prose. The zhipu ``<hex-id>.<secret>`` form needs its own
+    pattern tolerance instead: a fixed-width ID cannot be bridged by a stand-in of a different
+    length.
+    """
+    if "«redacted" not in text:
+        return text
+    spans = [(m.start(), m.end()) for m in _VALUE_MASK_RE.finditer(text)]
+    if not spans:
+        return text
+    probe = _VALUE_MASK_RE.sub(lambda m: "0" * (m.end() - m.start()), text)
+    out, matches = list(text), []
+    for m in _PREFIX_RE.finditer(probe):
+        start, end = m.start(1), m.end(1)
+        inside = [(s, e) for s, e in spans if s < end and e > start]
+        if not inside:
+            continue  # nothing masked inside this match: the plain pass already covers it
+        if any(s < start or e > end for s, e in inside):
+            continue  # a sentinel straddles the edge — never mask part of one
+        real = _VALUE_MASK_RE.sub("", text[start:end])
+        if not real or len(real) > 512 or any(char.isspace() for char in real):
+            continue
+        matches.append((start, end, mask_fn(real)))
+    for start, end, replacement in reversed(matches):
+        out[start:end] = list(replacement)
+    return "".join(out)
+
+
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
                           file_read: bool = False, secret_file: bool = False,
                           redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
@@ -1503,6 +1669,17 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
         return text
     # Vault secrets are a hard model-egress boundary: scrubbed regardless of the redact_secrets preference.
     text = redact_secret_source_values(redact_registered_vault_values(text))
+    # INTENT 2026-12-01 — RESTORED AFTER THE v0.23.5 REFACTOR (silent security regression).
+    #   The value pass above writes NAME/«redacted» sentinels, which breaks any pattern that must
+    #   match ACROSS the masked region: `PVEAPIToken=<stored-id>=<rotated-secret>` kept the secret
+    #   half RAW in every mode (2026-09-28). `_mask_tokens_across_masked_values` bridges that by
+    #   re-running the prefix pass over a same-length stand-in copy, so offsets map 1:1 onto the
+    #   original. The helper survived the update but its CALL SITE did not — it was left defined and
+    #   never invoked, so the gap silently reopened. Proven before/after with the PVE shape.
+    text = _mask_tokens_across_masked_values(
+        text,
+        (lambda tok: _mask_token_nonreusable(tok)) if file_read else _mask_token,
+    )
     if not (force or _redact_enabled()):
         return text
     return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
@@ -1525,7 +1702,10 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     text = _redact_private_key_blocks(text)
     # Control/zero-width chars can split a token body so _PREFIX_RE alone misses it.
     if _has_known_prefix_substring(text):
-        _prefix_sub = _mask_token_nonreusable if file_read else _mask_token
+        def _prefix_sub(token: str) -> str:
+            if file_read or token.startswith(_ALWAYS_SENTINEL_PREFIXES):
+                return _mask_token_nonreusable(token)
+            return _mask_token(token)
         # Control/zero-width chars (\\n, \\r, ESC, U+200B, …) split a token body so _PREFIX_RE cannot match
         # across them — a secret smuggled as ``sk-abc\\x1bdef…`` leaks verbatim (issue #77484). Mask such
         # runs by first matching on a control-stripped copy, then re-masking the corresponding span in the
@@ -1535,6 +1715,13 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
 
     if "." in text:
         _mask = _mask_token_nonreusable if file_read else _mask_token
+        # INTENT 2026-12-01 — restored after the v0.23.5 refactor dropped it.
+        #   `_ZHIPU_API_KEY_RE` now lives in the stock module agent/redact_zhipu.py and only admits the
+        #   plain 32-hex form. Its ID half can ALSO arrive already value-masked here, and in that case a
+        #   6/4 debug mask would PUBLISH the last four characters of an UNSTORED secret. So this call
+        #   site runs its own sentinel-tolerant variant first, then the stock pattern for the rest.
+        text = _ZHIPU_SENTINEL_RE.sub(
+            lambda m: _mask_token_nonreusable(m.group(0)), text)
         text = _ZHIPU_API_KEY_RE.sub(lambda m: _mask(m.group(1)), text)
         text = _redact_discord_tokens(text, _mask)
 
@@ -1730,6 +1917,23 @@ def _command_reads_secret_file(command: str | None) -> bool:
     return False
 
 
+_ENV_DUMP_LINE_RE = re.compile(
+    rf"^[ \t]*(?:export[ \t]+)?[A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}}\s*="
+)
+_ENV_DUMP_MIN_LINES = 2
+
+
+def _looks_like_env_dump(output: str) -> bool:
+    """True if ``output`` holds >= ``_ENV_DUMP_MIN_LINES`` secret-named ``KEY=`` lines."""
+    seen = 0
+    for line in output.splitlines():
+        if _ENV_DUMP_LINE_RE.match(line):
+            seen += 1
+            if seen >= _ENV_DUMP_MIN_LINES:
+                return True
+    return False
+
+
 def is_env_dump_command(command: str | None) -> bool:
     """True if any pipeline/sequence segment starts with an _ENV_DUMP_COMMANDS
     token. Conservative: unrecognized → False (callers fall back to code_file=True)."""
@@ -1776,6 +1980,27 @@ def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool
     if "earer" in text.lower():  # IGNORECASE regex; the gate must fold case too (#108807)
         text = _BEARER_RESIDUE_RE.sub("Bearer [redacted]", text)
     return text
+
+
+def redact_content_output(text: str, *, force: bool = False, file_read: bool = False,
+                          secret_file: bool = False) -> str:
+    """Redaction for content-shaped output: code-execution stdout and file content.
+
+    These surfaces default to ``code_file=True`` because their output is usually source or
+    config, where the ENV/JSON passes would mangle legitimate text (``MAX_TOKENS=100``,
+    ``"apiKey": "test"`` fixtures, f-string DSN templates). That default is a false negative
+    the moment the text IS an env dump — ``execute_code`` printing ``grep .env`` output is
+    exactly how prefix-free credentials reached a session transcript. Content decides here
+    too, via the same gate the terminal path uses. ``file_read=True`` keeps the
+    non-reusable sentinel so a masked value can never be written back as a dead credential
+    (issue #35519). ``secret_file`` (caller-classified source, e.g. read_file paths) is
+    forwarded to redact_sensitive_text, which treats it as authoritative.
+    """
+    if not text:
+        return text
+    return redact_sensitive_text(text, force=force, code_file=True, file_read=file_read,
+                                 secret_file=secret_file,
+                                 env_dump=_looks_like_env_dump(text))
 
 
 def redact_terminal_output(output: str, command: str | None = None, *, force: bool = False) -> str:

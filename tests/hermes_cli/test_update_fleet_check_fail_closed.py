@@ -317,3 +317,23 @@ def test_an_idle_on_demand_gateway_that_is_gone_is_not_a_failed_restart(monkeypa
         assert "DOWN (gateway was running before the update; pid 49659 is gone" in out
         assert "Gateway restart still owed" in out
         assert restart.incomplete is True and steps == ["gateway_restart"] and cleared == []
+
+
+@pytest.mark.parametrize("exists, started, now, settled", [
+    (False, 1000, None, True),   # no such pid any more
+    (True, 1000, 9000, True),    # the pid was reused by another process
+    (True, 1000, 1000, False),   # the same process is still running
+    (True, None, 9000, False),   # its start time was not readable when the update took stock
+    (True, 1000, None, False),   # the current start time is not readable
+], ids=["gone", "pid-reused", "still-running", "start-unknown-then", "start-unknown-now"])
+def test_a_reused_pid_does_not_keep_an_idle_on_demand_gateway_unaccounted(monkeypatch, exists, started, now, settled):
+    """The gateway is the process the update noted (pid and start time), not whatever holds that pid later."""
+    from hermes_cli import update_cmd_fleet_verify as fleet_verify
+
+    monkeypatch.setattr("gateway.status._pid_exists", lambda pid: exists)
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: now)
+    restart = types.SimpleNamespace(idle_on_demand_pids={49659}, idle_on_demand_started={49659: started})
+    runtimes = [RuntimeRecord(kind="gateway", profile="default", pid=49659, supervisor="manual")]
+    outcomes = [{"outcome": "unaccounted"}]
+    fleet_verify._settle_idle_on_demand_gone(restart, runtimes, outcomes)
+    assert outcomes[0]["outcome"] == ("stopped" if settled else "unaccounted")

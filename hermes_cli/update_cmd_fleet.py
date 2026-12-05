@@ -1554,6 +1554,8 @@ class _GatewayRestartOutcome:
     #: stock (:func:`_idle_on_demand_gateways`). Such a gateway ends by itself when idle and whoever needs it
     #: starts it again, so one that is gone afterwards is not down, not expected back and owes no restart.
     idle_on_demand_pids: set = field(default_factory=set)
+    #: ``{pid: start time}`` of those gateways, read at the same moment: with the pid, which process each was.
+    idle_on_demand_started: dict = field(default_factory=dict)
 
     def fleet_probe_signals(self) -> tuple:
         """``(pre_restart_pids, killed_pids)`` with the unmapped stops and the idle on-demand gateways
@@ -1595,6 +1597,12 @@ def _idle_on_demand_gateways(pids) -> set:
                     and not record.get("active_work")):
                 idle.add(pid)
     return idle
+
+
+def _process_start_times(pids) -> dict:
+    """``{pid: start time}`` for *pids*; None where it cannot be read."""
+    from gateway.status import get_process_start_time
+    return {pid: get_process_start_time(pid) for pid in pids or ()}
 
 
 def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None:
@@ -1848,6 +1856,7 @@ def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
         except Exception:
             out.pre_restart_gateway_pids = None
         out.idle_on_demand_pids = _idle_on_demand_gateways(out.pre_restart_gateway_pids)
+        out.idle_on_demand_started = _process_start_times(out.idle_on_demand_pids)
 
         _restart_systemd_gateway_units(
             out.restarted_services, out.failed_or_stale_units, restarted_scoped_units, _drain_budget,

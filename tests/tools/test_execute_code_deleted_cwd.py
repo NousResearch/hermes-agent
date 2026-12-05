@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shlex
 import shutil
 
@@ -11,6 +12,11 @@ from model_tools import handle_function_call
 from tests.tools._child_env_fixtures import child_env  # the fixture, taken by name below
 
 _PRINT_CWD = {"code": "import os; print(os.getcwd())"}
+
+
+def _directory_the_notice_names(notice):
+    """Where the notice says the script ran (compared as a file: macOS spells its temp dir two ways)."""
+    return re.search(r"this script ran in (.+) instead,", notice).group(1)
 
 
 def _execute_code(task_id):
@@ -31,7 +37,8 @@ def test_execute_code_still_runs_and_says_where_after_the_launch_directory_is_de
     result, ran_in = _execute_code("launch-gone")
 
     assert os.path.isdir(ran_in)
-    assert "launch-dir-gone" in result["cwd_fallback"] and ran_in in result["cwd_fallback"]
+    assert "launch-dir-gone" in result["cwd_fallback"]
+    assert os.path.samefile(_directory_the_notice_names(result["cwd_fallback"]), ran_in)
 
 
 @pytest.mark.platforms("posix")
@@ -51,5 +58,5 @@ def test_execute_code_names_both_directories_when_the_session_directory_is_gone(
 
     dead, dead_cwd = _execute_code("session-gone")
     assert os.path.samefile(dead_cwd, tmp_path)  # the next rung, as before: TERMINAL_CWD
-    assert "session-dir-gone" in dead["cwd_fallback"] and dead_cwd in dead["cwd_fallback"]
-    assert "this script ran in" in dead["cwd_fallback"]
+    assert "session-dir-gone" in dead["cwd_fallback"]
+    assert os.path.samefile(_directory_the_notice_names(dead["cwd_fallback"]), dead_cwd)

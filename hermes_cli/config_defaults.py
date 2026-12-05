@@ -1865,12 +1865,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # on a 1 GiB VM. On hosts where total memory can't be read (macOS/Windows), unset falls back to no
         # cap. Set an explicit value to override the derived default in either direction.
         "max_in_progress": None,
-        # Per-profile cap: positive int = no single profile runs more than N workers even if the
-        # global caps allow; blocked tasks defer to the next tick. None = no per-profile cap. Useful
-        # when fan-out would saturate one profile's model/API quota/browser pool.
-        # Unset (None) means "no per-profile cap" — backward-compatible with existing installs. Useful for
-        # fan-out workflows that would otherwise saturate one profile's local model / API quota / browser
-        # pool while leaving other profiles idle. See #21582.
+        # Per-profile cap (#21582), counted across EVERY board on the host so it bounds a profile's
+        # total concurrent runs (quota / cost); capped tasks defer to the next tick. A positive int
+        # (same cap for every profile) or {profile_name: int} with an optional "*" entry for unnamed
+        # profiles, e.g. {"coder": 2, "*": 3}; without "*" unnamed profiles are uncapped. Bad map
+        # entries are ignored with a warning; a value with no usable cap warns (the gateway keeps its
+        # current caps). None = no per-profile cap.
         "max_in_progress_per_profile": None,
         # Per-home claim allowlist for boards shared across Hermes homes (#110995): profile names
         # this home's dispatcher may claim (list or comma-separated string). None = any existing

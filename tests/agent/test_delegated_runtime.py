@@ -889,18 +889,29 @@ class TestDelegatedInterruptHooks:
 
 
 class TestPluginContextRegistration:
-    def _make_ctx(self, tmp_path, *, name: str, source: str, granted: list[str] | None = None):
+    def _make_ctx(
+        self,
+        tmp_path,
+        *,
+        name: str,
+        source: str,
+        granted: list[str] | None = None,
+        home_dir: Path | None = None,
+        scope_key: str | None = None,
+    ):
         from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+        from hermes_constants import hermes_home_key
 
-        home = tmp_path / "hermes_home"
-        home.mkdir(exist_ok=True)
+        home = home_dir if home_dir is not None else (tmp_path / "hermes_home")
+        home.mkdir(parents=True, exist_ok=True)
         cfg: dict = {}
         if granted is not None:
             cfg = {"plugins": {"entries": {name: {"granted_capabilities": granted}}}}
         import hermes_yaml as yaml
         (home / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
 
-        manager = PluginManager(scope_key=str(home))
+        resolved_scope = hermes_home_key(scope_key) if scope_key is not None else hermes_home_key(home)
+        manager = PluginManager(scope_key=resolved_scope)
         manifest = PluginManifest(
             name=name,
             version="1.0.0",
@@ -920,6 +931,7 @@ class TestPluginContextRegistration:
         spec = DelegatedRuntimeSpec(api_mode="plugin_bundled_rt", run_turn=_dummy_turn)
         handle = ctx.register_delegated_runtime(spec)
         try:
+            assert handle is not None
             assert handle.active is True
             assert get_delegated_runtime("plugin_bundled_rt") is spec
             assert is_delegated_runtime("plugin_bundled_rt") is True
@@ -948,6 +960,7 @@ class TestPluginContextRegistration:
         assert ctx_allowed.has_capability("delegated_runtime") is True
         handle = ctx_allowed.register_delegated_runtime(spec)
         try:
+            assert handle is not None
             assert get_delegated_runtime("plugin_user_rt") is spec
             manager.unload("user-rt-allowed")
             assert handle.active is False
@@ -969,6 +982,323 @@ class TestPluginContextRegistration:
         core_override = DelegatedRuntimeSpec(api_mode="chat_completions", run_turn=_dummy_turn)
         with pytest.raises(ValueError, match="Core API mode"):
             ctx.register_delegated_runtime(core_override)
+
+    @pytest.mark.parametrize(
+        ("plugin_name", "source", "granted"),
+        [
+            ("profile-bundled-rt", "bundled", None),
+            ("profile-user-granted-rt", "user", ["delegated_runtime"]),
+            ("profile-user-ungranted-rt", "user", []),
+        ],
+    )
+    def test_non_launch_profile_manager_cannot_register_or_disturb_delegated_runtime(
+        self, tmp_path, monkeypatch, caplog, plugin_name, source, granted
+    ):
+        launch_home = tmp_path / "hermes_home"
+        profile_home = launch_home / "profiles" / "bot"
+        monkeypatch.setenv("HERMES_HOME", str(launch_home))
+
+        launch_manager, launch_ctx = self._make_ctx(
+            tmp_path, name="launch-rt", source="bundled", home_dir=launch_home
+        )
+        launch_spec = DelegatedRuntimeSpec(api_mode="launch_owned_rt", run_turn=_dummy_turn)
+        launch_handle = launch_ctx.register_delegated_runtime(launch_spec)
+        assert launch_handle is not None
+
+        profile_manager, profile_ctx = self._make_ctx(
+            tmp_path, name=plugin_name, source=source, granted=granted, home_dir=profile_home
+        )
+        new_mode = f"profile_only_{plugin_name.replace('-', '_')}"
+        new_spec = DelegatedRuntimeSpec(api_mode=new_mode, run_turn=_dummy_turn)
+        colliding_spec = DelegatedRuntimeSpec(api_mode="launch_owned_rt", run_turn=_dummy_turn)
+
+        try:
+            # Type validation still runs before launch-scope deferral.
+            with pytest.raises(TypeError, match="DelegatedRuntimeSpec"):
+                profile_ctx.register_delegated_runtime("not-a-spec")
+
+            with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+                reg_new = profile_ctx.register_delegated_runtime(new_spec)
+                reg_colliding = profile_ctx.register_delegated_runtime(colliding_spec)
+
+            assert reg_new is None
+            assert reg_colliding is None
+            assert get_delegated_runtime(new_mode) is None
+            assert get_delegated_runtime("launch_owned_rt") is launch_spec
+            assert plugin_name not in profile_manager._ownership_ledger
+            assert profile_manager._ownership_ledger == {}
+            assert any(
+                plugin_name in rec.getMessage()
+                and new_mode in rec.getMessage()
+                and "owned by launch scope" in rec.getMessage()
+                for rec in caplog.records
+            )
+            assert any(
+                plugin_name in rec.getMessage()
+                and "launch_owned_rt" in rec.getMessage()
+                and "owned by launch scope" in rec.getMessage()
+                for rec in caplog.records
+            )
+
+            # Unloading the profile manager must leave the launch-scope runtime intact.
+            profile_manager.unload()
+            assert get_delegated_runtime("launch_owned_rt") is launch_spec
+            assert launch_handle.active is True
+        finally:
+            launch_manager.unload("launch-rt")
+            unregister_delegated_runtime("launch_owned_rt", expected=launch_spec)
+            unregister_delegated_runtime(new_mode, expected=new_spec)
+
+    def test_profile_directory_as_process_launch_home_can_register_delegated_runtime(
+        self, tmp_path, monkeypatch
+    ):
+        from hermes_constants import get_routing_process_hermes_home, hermes_home_key
+
+        launch_home = tmp_path / "profiles" / "bot"
+        monkeypatch.setenv("HERMES_HOME", str(launch_home))
+
+        manager, ctx = self._make_ctx(
+            tmp_path,
+            name="profile-launch-rt",
+            source="user",
+            granted=["delegated_runtime"],
+            home_dir=launch_home,
+        )
+        spec = DelegatedRuntimeSpec(api_mode="profile_launch_owned_rt", run_turn=_dummy_turn)
+        handle = ctx.register_delegated_runtime(spec)
+        try:
+            assert manager.scope_key == hermes_home_key(get_routing_process_hermes_home())
+            assert handle is not None
+            assert handle.active is True
+            assert get_delegated_runtime("profile_launch_owned_rt") is spec
+
+            manager.unload("profile-launch-rt")
+            assert handle.active is False
+            assert get_delegated_runtime("profile_launch_owned_rt") is None
+        finally:
+            unregister_delegated_runtime("profile_launch_owned_rt", expected=spec)
+
+    def test_pinned_launch_identity_guards_profile_when_env_mirrored(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        from hermes_constants import pin_process_hermes_home
+
+        launch_home = tmp_path / "hermes_home"
+        profile_home = launch_home / "profiles" / "bot"
+        monkeypatch.setenv("HERMES_HOME", str(launch_home))
+
+        launch_manager, launch_ctx = self._make_ctx(
+            tmp_path, name="launch-pinned-rt", source="bundled", home_dir=launch_home
+        )
+        existing_spec = DelegatedRuntimeSpec(api_mode="pinned_launch_existing_rt", run_turn=_dummy_turn)
+        second_spec = DelegatedRuntimeSpec(api_mode="pinned_launch_second_rt", run_turn=_dummy_turn)
+        profile_new_spec = DelegatedRuntimeSpec(api_mode="pinned_profile_blocked_rt", run_turn=_dummy_turn)
+        profile_collide_spec = DelegatedRuntimeSpec(api_mode="pinned_launch_existing_rt", run_turn=_dummy_turn)
+
+        existing_handle = launch_ctx.register_delegated_runtime(existing_spec)
+        assert existing_handle is not None
+
+        profile_manager, profile_ctx = self._make_ctx(
+            tmp_path,
+            name="profile-mirrored-rt",
+            source="user",
+            granted=["delegated_runtime"],
+            home_dir=profile_home,
+        )
+
+        pin_process_hermes_home(launch_home)
+        try:
+            # Mirror HERMES_HOME to the served profile (as an embedding host does).
+            monkeypatch.setenv("HERMES_HOME", str(profile_home))
+
+            with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+                reg_new = profile_ctx.register_delegated_runtime(profile_new_spec)
+                reg_collide = profile_ctx.register_delegated_runtime(profile_collide_spec)
+
+            assert reg_new is None
+            assert reg_collide is None
+            assert get_delegated_runtime("pinned_profile_blocked_rt") is None
+            assert get_delegated_runtime("pinned_launch_existing_rt") is existing_spec
+            assert profile_manager._ownership_ledger == {}
+            assert any(
+                "profile-mirrored-rt" in rec.getMessage()
+                and "pinned_profile_blocked_rt" in rec.getMessage()
+                and "owned by launch scope" in rec.getMessage()
+                for rec in caplog.records
+            )
+
+            # Launch manager still succeeds even while HERMES_HOME is mirrored to profile_home.
+            second_handle = launch_ctx.register_delegated_runtime(second_spec)
+            assert second_handle is not None
+            assert second_handle.active is True
+            assert get_delegated_runtime("pinned_launch_second_rt") is second_spec
+
+            launch_manager.unload("launch-pinned-rt")
+            assert existing_handle.active is False
+            assert second_handle.active is False
+            assert get_delegated_runtime("pinned_launch_existing_rt") is None
+            assert get_delegated_runtime("pinned_launch_second_rt") is None
+        finally:
+            pin_process_hermes_home(None)
+            launch_manager.unload("launch-pinned-rt")
+            unregister_delegated_runtime("pinned_launch_existing_rt", expected=existing_spec)
+            unregister_delegated_runtime("pinned_launch_second_rt", expected=second_spec)
+            unregister_delegated_runtime("pinned_profile_blocked_rt", expected=profile_new_spec)
+
+    def test_hermes_home_override_respects_launch_scope_and_own_home_consent(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        import hermes_yaml as yaml
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        launch_home = tmp_path / "hermes_home"
+        profile_home = launch_home / "profiles" / "bot"
+        monkeypatch.setenv("HERMES_HOME", str(launch_home))
+
+        profile_manager, profile_ctx = self._make_ctx(
+            tmp_path,
+            name="override-profile-rt",
+            source="user",
+            granted=["delegated_runtime"],
+            home_dir=profile_home,
+        )
+        launch_manager, launch_allowed_ctx = self._make_ctx(
+            tmp_path,
+            name="launch-user-allowed",
+            source="user",
+            granted=["delegated_runtime"],
+            home_dir=launch_home,
+        )
+        _, launch_denied_ctx = self._make_ctx(
+            tmp_path,
+            name="launch-user-denied",
+            source="user",
+            granted=[],
+            home_dir=launch_home,
+        )
+        # Re-write both config files so each home's grants are opposite for the two launch plugins.
+        (launch_home / "config.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "plugins": {
+                        "entries": {
+                            "launch-user-allowed": {"granted_capabilities": ["delegated_runtime"]},
+                            "launch-user-denied": {"granted_capabilities": []},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        (profile_home / "config.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "plugins": {
+                        "entries": {
+                            "override-profile-rt": {"granted_capabilities": ["delegated_runtime"]},
+                            "launch-user-allowed": {"granted_capabilities": []},
+                            "launch-user-denied": {"granted_capabilities": ["delegated_runtime"]},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        profile_spec = DelegatedRuntimeSpec(api_mode="override_profile_rt", run_turn=_dummy_turn)
+        launch_allowed_spec = DelegatedRuntimeSpec(api_mode="override_launch_allowed_rt", run_turn=_dummy_turn)
+        launch_denied_spec = DelegatedRuntimeSpec(api_mode="override_launch_denied_rt", run_turn=_dummy_turn)
+
+        token = set_hermes_home_override(profile_home)
+        try:
+            # Non-launch profile manager returns None even when it matches the ambient override.
+            with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+                assert profile_ctx.register_delegated_runtime(profile_spec) is None
+            assert get_delegated_runtime("override_profile_rt") is None
+            assert profile_manager._ownership_ledger == {}
+
+            # Launch manager verifies consent against launch_home (not the ambient profile_home).
+            handle = launch_allowed_ctx.register_delegated_runtime(launch_allowed_spec)
+            assert handle is not None
+            assert handle.active is True
+            assert get_delegated_runtime("override_launch_allowed_rt") is launch_allowed_spec
+
+            with pytest.raises(PermissionError, match="delegated_runtime"):
+                launch_denied_ctx.register_delegated_runtime(launch_denied_spec)
+            assert get_delegated_runtime("override_launch_denied_rt") is None
+
+            launch_manager.unload("launch-user-allowed")
+            assert handle.active is False
+            assert get_delegated_runtime("override_launch_allowed_rt") is None
+        finally:
+            reset_hermes_home_override(token)
+            launch_manager.unload("launch-user-allowed")
+            unregister_delegated_runtime("override_profile_rt", expected=profile_spec)
+            unregister_delegated_runtime("override_launch_allowed_rt", expected=launch_allowed_spec)
+            unregister_delegated_runtime("override_launch_denied_rt", expected=launch_denied_spec)
+
+    def test_wrong_type_from_ungranted_launch_user_plugin_raises_type_error(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes_home"))
+        _, ctx_denied = self._make_ctx(tmp_path, name="user-rt-ungranted", source="user", granted=[])
+
+        with pytest.raises(TypeError, match="DelegatedRuntimeSpec"):
+            ctx_denied.register_delegated_runtime("not-a-spec")
+
+    def test_non_launch_profile_builtin_and_core_api_modes_return_none(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        launch_home = tmp_path / "hermes_home"
+        profile_home = launch_home / "profiles" / "bot"
+        monkeypatch.setenv("HERMES_HOME", str(launch_home))
+
+        profile_manager, profile_ctx = self._make_ctx(
+            tmp_path, name="profile-reserved-mode-rt", source="bundled", home_dir=profile_home
+        )
+        original_codex = get_delegated_runtime("codex_app_server")
+        assert original_codex is not None
+
+        builtin_spec = DelegatedRuntimeSpec(api_mode="codex_app_server", run_turn=_dummy_turn)
+        core_spec = DelegatedRuntimeSpec(api_mode="chat_completions", run_turn=_dummy_turn)
+
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            assert profile_ctx.register_delegated_runtime(builtin_spec) is None
+            assert profile_ctx.register_delegated_runtime(core_spec) is None
+
+        assert get_delegated_runtime("codex_app_server") is original_codex
+        assert get_delegated_runtime("chat_completions") is None
+        assert profile_manager._ownership_ledger == {}
+
+    def test_symlinked_launch_home_path_equivalence(self, tmp_path, monkeypatch):
+        from hermes_constants import hermes_home_key
+
+        real_home = tmp_path / "real_hermes_home"
+        real_home.mkdir()
+        symlink_home = tmp_path / "symlink_hermes_home"
+        symlink_home.symlink_to(real_home, target_is_directory=True)
+        monkeypatch.setenv("HERMES_HOME", str(symlink_home))
+
+        manager, ctx = self._make_ctx(
+            tmp_path,
+            name="symlink-launch-rt",
+            source="user",
+            granted=["delegated_runtime"],
+            home_dir=real_home,
+        )
+        spec = DelegatedRuntimeSpec(api_mode="symlink_launch_owned_rt", run_turn=_dummy_turn)
+        handle = ctx.register_delegated_runtime(spec)
+        try:
+            assert manager.scope_key == hermes_home_key(symlink_home)
+            assert handle is not None
+            assert handle.active is True
+            assert get_delegated_runtime("symlink_launch_owned_rt") is spec
+
+            manager.unload("symlink-launch-rt")
+            assert handle.active is False
+            assert get_delegated_runtime("symlink_launch_owned_rt") is None
+        finally:
+            unregister_delegated_runtime("symlink_launch_owned_rt", expected=spec)
 
     def test_published_plugin_api_entries_resolve(self):
         root = Path(__file__).resolve().parents[2]

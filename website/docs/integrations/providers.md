@@ -27,6 +27,7 @@ You need at least one way to connect to an LLM. Use `hermes model` to switch pro
 | **Kimi / Moonshot (China)** | `KIMI_CN_API_KEY` in `~/.hermes/.env` (provider: `kimi-coding-cn`; aliases: `kimi-cn`, `moonshot-cn`) |
 | **Arcee AI** | `ARCEEAI_API_KEY` in `~/.hermes/.env` (provider: `arcee`; aliases: `arcee-ai`, `arceeai`) |
 | **GMI Cloud** | `GMI_API_KEY` in `~/.hermes/.env` (provider: `gmi`; aliases: `gmi-cloud`, `gmicloud`) |
+| **SubQ** | `SUBQ_API_KEY` in `~/.hermes/.env` (provider: `subq`; alias: `subquadratic`; Savant is early access) |
 | **Nebius Token Factory** | `NEBIUS_API_KEY` in `~/.hermes/.env` (provider: `nebius-token-factory`; aliases: `nebius`, `nebius-tf`, `tokenfactory`) |
 | **Actual Computer** | `ACTUAL_API_KEY` in `~/.hermes/.env` for the hosted relay; set `model.base_url` in `config.yaml` for a local daemon (no key needed on loopback). Provider: `actual`; aliases: `actual-computer`, `actualcomputer`, `aci`. |
 | **MiniMax** | `MINIMAX_API_KEY` in `~/.hermes/.env` (provider: `minimax`) |
@@ -622,6 +623,27 @@ model:
 ```
 
 The base URL can be overridden with `GMI_BASE_URL` (default: `https://api.gmi-serving.com/v1`).
+
+### SubQ
+
+SubQ's [Savant](https://docs.subq.ai/using-the-api/models) chat model is available as a first-class provider. Savant is early access: workspaces must be enabled by SubQ or requests return `403 model_not_allowed`.
+
+```bash
+# Requires SUBQ_API_KEY in ~/.hermes/.env
+hermes chat --provider subq --model subq-savant-1.4
+```
+
+Or set it permanently:
+
+```yaml
+model:
+  provider: subq
+  default: subq-savant-1.4
+```
+
+The base URL can be overridden with `SUBQ_BASE_URL` (default: `https://api.subq.ai/v1`).
+
+Hermes handles Savant's request constraints automatically: reasoning is always on at `high` by default (accepted levels are `low`, `high`, `max`), and `temperature` is omitted because Savant only accepts `1`. SubQ Snap (`subq-snap-*`) is a Decisions API model (`POST /v1/systemone`), not a chat model, so it is intentionally absent from the model picker.
 
 ### Actual Computer
 

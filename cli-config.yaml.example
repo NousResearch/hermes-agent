@@ -653,6 +653,12 @@ browser:
 # opt-in for interactive CLI/TUI/Desktop/ACP sessions, but default on for unattended
 # gateway/cron sessions where nobody is present to interrupt a model that
 # ignores loop warnings.
+#
+# identical_args: the same tool call with identical arguments, consecutively, with
+# nothing else in between, counted even when its output changes every time (a
+# command printing random or timestamped data never forms the result-keyed streak).
+# warn_after steers the model; hard_stop_after ends the turn on every surface (a
+# one-shot `hermes -z` run counts as attended yet may be unwatched). 0 disables a step.
 tool_loop_guardrails:
   warnings_enabled: true
   hard_stop_enabled: false
@@ -661,10 +667,12 @@ tool_loop_guardrails:
     exact_failure: 2
     same_tool_failure: 3
     idempotent_no_progress: 2
+    identical_args: 8
   hard_stop_after:
     exact_failure: 5
     same_tool_failure: 8
     idempotent_no_progress: 5
+    identical_args: 16
 
 # =============================================================================
 # Context Compression (Auto-shrinks long conversations)

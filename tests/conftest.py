@@ -209,6 +209,12 @@ from tests._fixtures.child_lazy_install_fence import install as _install_child_l
 
 _install_child_lazy_install_fence()
 
+# Storage I/O under an in-memory-only lock (the session stream lock, the routing index lock) fails the
+# test that does it, unless its critical section is known debt (persistence/core/io_guard_allowlist.txt).
+from persistence.core.io_guard import set_mode as _set_io_guard_mode
+
+_set_io_guard_mode("raise")
+
 #: HERMES_HOME as it stood when conftest was imported - i.e. before any test
 #: module could import code that configures logging. Recorded so the guard in
 #: tests/test_log_isolation.py can assert the sandbox existed AT THAT MOMENT.

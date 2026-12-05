@@ -202,4 +202,86 @@ describe('ProjectOverviewRow', () => {
 
     expect(onNewSession).toHaveBeenCalledWith('/work/app')
   })
+
+  it('refreshes inline "Show all" lanes when the project node updates so newer sessions do not vanish past the preview cap', async () => {
+    workspaceOpen.value = true
+    const initial = Array.from({ length: 5 }, (_, index) => session(`s${5 - index}`, 500 - index))
+    const initialProject = { ...project, sessionCount: 5 } as SidebarProjectTree
+    projectsStore.fetchProjectSessions.mockResolvedValueOnce({
+      ...initialProject,
+      repos: [{ groups: [{ sessions: initial }] }]
+    } as unknown as SidebarProjectTree)
+
+    const renderRows = (items: SessionInfo[]) => <div data-testid="rows">{items.map(item => item.id).join(',')}</div>
+
+    const { rerender } = render(
+      <ProjectOverviewRow previewSessions={initial.slice(0, 3)} project={initialProject} renderRows={renderRows} />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 5 sessions' }))
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('s5,s4,s3,s2,s1'))
+    expect(projectsStore.fetchProjectSessions).toHaveBeenCalledTimes(1)
+
+    // No-op rerender with the same project reference must not refetch.
+    rerender(
+      <ProjectOverviewRow previewSessions={initial.slice(0, 3)} project={initialProject} renderRows={renderRows} />
+    )
+    expect(projectsStore.fetchProjectSessions).toHaveBeenCalledTimes(1)
+
+    // Four newer sessions arrive (s6..s9), pushing s6 past the 3-row preview cap.
+    const updated = Array.from({ length: 9 }, (_, index) => session(`s${9 - index}`, 900 - index))
+    const updatedProject = { ...project, sessionCount: 9 } as SidebarProjectTree
+    projectsStore.fetchProjectSessions.mockResolvedValueOnce({
+      ...updatedProject,
+      repos: [{ groups: [{ sessions: updated }] }]
+    } as unknown as SidebarProjectTree)
+
+    rerender(
+      <ProjectOverviewRow previewSessions={updated.slice(0, 3)} project={updatedProject} renderRows={renderRows} />
+    )
+
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('s9,s8,s7,s6,s5,s4,s3,s2,s1'))
+    expect(projectsStore.fetchProjectSessions).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps expanded rows rendered and does not navigate if a background refresh fails', async () => {
+    workspaceOpen.value = true
+    const initial = Array.from({ length: 5 }, (_, index) => session(`s${5 - index}`, 500 - index))
+    const initialProject = { ...project, sessionCount: 5 } as SidebarProjectTree
+    const onEnter = vi.fn()
+    projectsStore.fetchProjectSessions.mockResolvedValueOnce({
+      ...initialProject,
+      repos: [{ groups: [{ sessions: initial }] }]
+    } as unknown as SidebarProjectTree)
+
+    const renderRows = (items: SessionInfo[]) => <div data-testid="rows">{items.map(item => item.id).join(',')}</div>
+
+    const { rerender } = render(
+      <ProjectOverviewRow
+        onEnter={onEnter}
+        previewSessions={initial.slice(0, 3)}
+        project={initialProject}
+        renderRows={renderRows}
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 5 sessions' }))
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toBe('s5,s4,s3,s2,s1'))
+
+    const updatedProject = { ...project, sessionCount: 6 } as SidebarProjectTree
+    projectsStore.fetchProjectSessions.mockRejectedValueOnce(new Error('transient timeout'))
+
+    rerender(
+      <ProjectOverviewRow
+        onEnter={onEnter}
+        previewSessions={initial.slice(0, 3)}
+        project={updatedProject}
+        renderRows={renderRows}
+      />
+    )
+
+    await waitFor(() => expect(projectsStore.fetchProjectSessions).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('rows').textContent).toBe('s5,s4,s3,s2,s1')
+    expect(onEnter).not.toHaveBeenCalled()
+  })
 })

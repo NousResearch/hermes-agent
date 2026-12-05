@@ -118,15 +118,17 @@ def test_only_trust_grants_are_gated(monkeypatch):
 
 
 def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch):
-    def review(user, state):
-        return {"user": user, "state": state}
+    def review(user, state, commit="h"):
+        return {"user": user, "state": state, "commit_id": commit}
 
-    assert gate.approved_by([review(OTHER, "APPROVED"), review(None, "APPROVED")]) == []
+    assert gate.approved_by([review(OTHER, "APPROVED"), review(None, "APPROVED")], "h") == []
     # A later comment leaves the approval standing; a later dismissal or change request voids it.
-    assert gate.approved_by([review(TEKNIUM, "APPROVED"), review(TEKNIUM, "COMMENTED")]) == ["teknium1"]
+    assert gate.approved_by([review(TEKNIUM, "APPROVED"), review(TEKNIUM, "COMMENTED")], "h") == ["teknium1"]
     assert gate.approved_by([review(TEKNIUM, "APPROVED"), review(TEKNIUM, "DISMISSED"),
-                             review(MARK, "APPROVED"), review(MARK, "CHANGES_REQUESTED")]) == []
-    assert gate.approved_by([review(MARK, "CHANGES_REQUESTED"), review(MARK, "APPROVED")]) == [
+                             review(MARK, "APPROVED"), review(MARK, "CHANGES_REQUESTED")], "h") == []
+    # An approval of an earlier head does not carry to a force-pushed one.
+    assert gate.approved_by([review(TEKNIUM, "APPROVED", commit="old")], "h") == []
+    assert gate.approved_by([review(MARK, "CHANGES_REQUESTED"), review(MARK, "APPROVED")], "h") == [
         "unsupportedpastels"]
 
     # Two PRs from one fork branch share head h: one into main, one into a side branch that

@@ -142,14 +142,17 @@ def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
     return gated
 
 
-def approved_by(reviews: list[dict]) -> list[str]:
-    """Logins in ``APPROVERS`` whose latest decisive review (API order is oldest first) approves."""
-    verdict: dict[int, str] = {}
+def approved_by(reviews: list[dict], sha: str) -> list[str]:
+    """Logins in ``APPROVERS`` whose latest decisive review (API order is oldest first) approves
+    commit ``sha`` itself: an approval of an earlier head never vouches for a new one, whatever
+    the repository's dismiss-stale-reviews setting is."""
+    verdict: dict[int, dict] = {}
     for review in reviews:
         user_id = (review.get("user") or {}).get("id")
         if user_id in APPROVERS and review.get("state") in _DECISIVE:
-            verdict[user_id] = review["state"]
-    return [APPROVERS[user_id] for user_id, state in verdict.items() if state == "APPROVED"]
+            verdict[user_id] = review
+    return [APPROVERS[user_id] for user_id, review in verdict.items()
+            if review["state"] == "APPROVED" and review.get("commit_id") == sha]
 
 
 def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
@@ -170,7 +173,8 @@ def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
     if not gated:
         return "success", "No catalog entry moves onto a trusted tier or default: true"
     approvers = sorted({name for pr in prs for name in
-                        approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"))})
+                        approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"),
+                                    pr["head"]["sha"])})
     if approvers:
         return "success", f"Trusted tier approved by {', '.join(approvers)}"
     names = " or ".join(APPROVERS.values())

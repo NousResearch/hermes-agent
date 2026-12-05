@@ -430,8 +430,8 @@ def _session_list_by_title(rid, persistence, title_lookup: str) -> dict:
         return _ok(rid, {"sessions": []})
     tip = row["id"]
     with contextlib.suppress(Exception):
-        # Real compression continuation only: the resolver's unmarked-child fallback could redirect Bot Chat.
-        tip = persistence.lineage.tip(row["id"]) or row["id"]
+        from .methods_profiles import _canonical_target_id
+        tip = _canonical_target_id(persistence, row["id"])
     tip_row = (_row_of(persistence.sessions.get(tip)) or row) if tip != row["id"] else row
     return _ok(rid, {"sessions": [_session_row_summary(row, tip_row=tip_row, resolved_id=tip,
                                                        persistence=persistence)]})
@@ -728,10 +728,9 @@ def _resume_follow_tip(ctx: _Resume) -> None:
     tip = ctx.target
     with contextlib.suppress(Exception):
         from bots.roster_probe import BOT_CHAT_TITLE
-        if (ctx.found.get("title") or "").strip() == BOT_CHAT_TITLE:
-            tip = ctx.persistence.lineage.tip(ctx.target) or ctx.target
-        else:
-            tip = ctx.persistence.lineage.resolve_resume_target(ctx.target)
+        from .methods_profiles import _resume_target_id
+        tip = _resume_target_id(ctx.persistence, ctx.target,
+                                bot_chat=(ctx.found.get("title") or "").strip() == BOT_CHAT_TITLE)
     if tip and tip != ctx.target:
         ctx.target = tip
         ctx.found = _row_of(ctx.persistence.sessions.get(tip)) or ctx.found

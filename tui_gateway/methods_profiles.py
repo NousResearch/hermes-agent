@@ -104,6 +104,44 @@ def _latest_message_preview(persistence, session_id):
     return text[:80] + "..." if len(text) > 80 else text
 
 
+def _local_receipt_target(persistence, session_id):
+    """Current physical segment named by *session_id*'s local creation receipt when that row exists,
+    else *session_id* itself."""
+    from collections.abc import Mapping
+    if persistence is None:
+        return session_id
+    with contextlib.suppress(Exception):
+        current_segments = getattr(persistence.lineage, "current_segments", None)
+        found = current_segments([session_id]) if callable(current_segments) else None
+        target = found.get(session_id) if isinstance(found, Mapping) else None
+        if isinstance(target, str) and target and target != session_id and persistence.sessions.get(target) is not None:
+            return target
+    return session_id
+
+
+def _canonical_target_id(persistence, session_id):
+    """Current physical target of *session_id*: a local creation receipt's current segment, then its compression tip."""
+    start = _local_receipt_target(persistence, session_id)
+    if persistence is None:
+        return start
+    with contextlib.suppress(Exception):
+        return persistence.lineage.tip(start) or start
+    return start
+
+
+def _resume_target_id(persistence, session_id, *, bot_chat: bool):
+    """Current physical target for a resume: local receipt first, then compression tip (Bot Chat)
+    or resume target (all other chats)."""
+    if bot_chat:
+        return _canonical_target_id(persistence, session_id)
+    start = _local_receipt_target(persistence, session_id)
+    if persistence is None:
+        return start
+    with contextlib.suppress(Exception):
+        return persistence.lineage.resolve_resume_target(start) or start
+    return start
+
+
 def _resurrect_recoverable_canonical(persistence, profile_path, session_id):
     """Un-archive an accidentally archived canonical row (judged read-only, written via a
     short-lived writable handle); False otherwise.
@@ -114,7 +152,7 @@ def _resurrect_recoverable_canonical(persistence, profile_path, session_id):
         row = persistence.sessions.get(session_id)
         if not row or not row.archived:
             return False
-        tip_id = _try(lambda: persistence.lineage.tip(session_id), None) or session_id
+        tip_id = _canonical_target_id(persistence, session_id)
         tip = (_try(lambda: persistence.sessions.get(tip_id), None) or row) if tip_id != session_id else row
         from persistence.conversation.sessions import RECOVERABLE_END_REASONS
         from persistence_assembly import open_persistence, profile_scope
@@ -171,7 +209,7 @@ def _canonical_session_row(persistence, profile_path):
         # real predicate through unarchive_recoverable_session on a short-lived writable handle.
         if row.archived and not _resurrect_recoverable_canonical(persistence, profile_path, session_id):
             return None
-        tip = _try(lambda: persistence.lineage.tip(session_id), None) or session_id
+        tip = _canonical_target_id(persistence, session_id)
         tip_row = persistence.sessions.get(tip) or row
         started = row.started_at or 0
         return {

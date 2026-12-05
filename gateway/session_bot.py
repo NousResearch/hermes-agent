@@ -869,7 +869,9 @@ async def _deliver(connection, params):
             holder = authority_persistence(authority).sessions.get_by_title('Bot Chat')
             ref, live, entry = await _target(authority, actor)
             pinned = params.get('session_id', entry.session_id)
-            if pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned):
+            same_local_owner = live.source.platform == Platform.LOCAL and pinned == ref.session_id
+            if (pinned != entry.session_id and not same_local_owner
+                    and not _moved_aside_by_this_door(authority, holder, pinned)):
                 raise AuthorityRefusal('admission_conflict')
             return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
                                 notification_category=category)
@@ -926,7 +928,10 @@ def _not_sent_record(authority, actor, home, key, message, author, category):
     if admitted or row is None:
         raise AuthorityRefusal('unknown_execution')
     from gateway.session_automation import automation_notification_metadata
-    record = dict(delivery_id=key, profile_home=str(home), session_id=store.lineage.tip(row.session_id),
+    current = store.lineage.current_segments([row.session_id]).get(row.session_id, row.session_id)
+    if current != row.session_id and store.sessions.get(current) is None:
+        current = row.session_id
+    record = dict(delivery_id=key, profile_home=str(home), session_id=store.lineage.tip(current) or current,
                   principal_id=actor.subject, message=message, status='failed', refused=True, reply='',
                   error='Settled as not sent after a session-writer refusal', reason=HELD_NOT_SENT)
     record.update(automation_notification_metadata({'notification_category': category}))

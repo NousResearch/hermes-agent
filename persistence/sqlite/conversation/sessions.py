@@ -35,7 +35,7 @@ from ._store import stored_reads
 from ._store.compression import _compression_tip_on, reopen_if_explicitly_closed
 from ._store.core import is_kanban_owned_session, retag_kanban_worker_sessions
 from ._store.gateway import list_gateway_sessions
-from ._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
+from ._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr, local_policy_target_on
 from ._store.local_migration import LEGACY_PREFIX
 from ._store.model_config import recent_model_config_key_ids, session_ids_with_model_config_key, update_conversation_model_config_value
 from ._store.portability import (
@@ -283,7 +283,7 @@ def _read_bot_sessions(holder, subject, operator, rule):
     # mid-poll) refuses rather than reopening a writer into a home that is being deleted.
     with holder._read_ctx(reopen=False) as conn:
         def summary(root):
-            tip = _compression_tip_on(holder, conn, root['id'])
+            tip = _compression_tip_on(holder, conn, local_policy_target_on(conn, root['id']))
             target = conn.execute('SELECT * FROM sessions WHERE id=?', (tip,)).fetchone() or root
             message = conn.execute(
                 "SELECT content FROM messages WHERE session_id=? AND active=1 "

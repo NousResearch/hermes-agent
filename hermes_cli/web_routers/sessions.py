@@ -12,6 +12,7 @@ import json
 import re
 import sqlite3
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Callable, List, Optional
 
@@ -813,6 +814,21 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     return project_history_commentary(projected_messages, home=home)
 
 
+def _resolve_transcript_session_id(store, session_id: str) -> str:
+    """Resolve *session_id* to its live physical transcript: follow a local
+    creation receipt's current segment first (so a logical owner id like a
+    reset Bot Chat reads its post-/new segment instead of the dead pre-reset
+    row), then its compression/resume target."""
+    current_segments = getattr(store.lineage, "current_segments", None)
+    if callable(current_segments):
+        found = current_segments([session_id])
+        if isinstance(found, Mapping):
+            target = found.get(session_id)
+            if isinstance(target, str) and target and target != session_id and store.sessions.get(target) is not None:
+                session_id = target
+    return store.lineage.resolve_resume_target(session_id)
+
+
 @manage_router.get("/api/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
@@ -826,7 +842,7 @@ async def get_session_messages(
         sid = _resolve_session_id(store, session_id)
         if not sid:
             return None
-        sid = store.lineage.resolve_resume_target(sid)
+        sid = _resolve_transcript_session_id(store, sid)
         # Always page (an omitted limit used to load whole transcripts). Explicit
         # pagination anchors at the start; the default view is the latest page.
         default_page = limit is None
@@ -872,7 +888,7 @@ def _timeline_session_id(store, session_id: str, owner: str) -> str:
 
     if not owned(session_id):
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
-    sid = store.lineage.resolve_resume_target(session_id)
+    sid = _resolve_transcript_session_id(store, session_id)
     if not owned(sid):
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
     return sid
@@ -945,7 +961,7 @@ async def get_session_message(
         sid = _resolve_session_id(store, session_id)
         if not sid:
             return None
-        sid = store.lineage.resolve_resume_target(sid)
+        sid = _resolve_transcript_session_id(store, sid)
         row = store.messages.read_display_message(sid, message_id, include_lineage=True)
         if row is None:
             return None

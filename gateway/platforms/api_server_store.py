@@ -1,7 +1,9 @@
 """Runtime-bound API storage selection; borrowed stores are never adapter-owned. Without a runtime the adapter caches
 one storage interface handle per profile home and closes it. An authority's handle for the API and webhook doors:
 :func:`authority_store`."""
+from collections.abc import Mapping
 import contextlib
+import inspect
 
 
 def selected_session_db(adapter, home):
@@ -77,6 +79,24 @@ def close_cached_stores(adapter) -> None:
                 handle.close()
 
 
+async def _resolve_transcript_session_id(store, session_id: str) -> str:
+    """Follow a local creation receipt's current segment before resolving the compression/resume target."""
+    current_segments = getattr(store.aio.lineage, "current_segments", None)
+    if callable(current_segments):
+        found = current_segments([session_id])
+        if inspect.isawaitable(found):
+            found = await found
+        if isinstance(found, Mapping):
+            target = found.get(session_id)
+            if isinstance(target, str) and target and target != session_id:
+                row = store.aio.sessions.get(target)
+                if inspect.isawaitable(row):
+                    row = await row
+                if row is not None:
+                    session_id = target
+    return await store.aio.lineage.resolve_resume_target(session_id)
+
+
 async def read_session_messages_response(adapter, request, *, coerce_bool, error_response, json_response):
     """Handle ``GET /api/sessions/{session_id}/messages`` including opt-in ``tool_preview_chars``."""
     from persistence.conversation.messages import TranscriptRead, TranscriptView
@@ -86,7 +106,7 @@ async def read_session_messages_response(adapter, request, *, coerce_bool, error
     if err:
         return err
     store = adapter._store_beside(await adapter._ensure_store_async())
-    resolved_id = await store.aio.lineage.resolve_resume_target(session_id)
+    resolved_id = await _resolve_transcript_session_id(store, session_id)
     raw_limit, raw_offset = request.query.get("limit"), request.query.get("offset", "0")
     order = request.query.get("order")
     if order not in (None, "oldest", "latest"):
@@ -136,7 +156,7 @@ async def read_session_single_message_response(adapter, request, *, error_respon
     if err:
         return err
     store = adapter._store_beside(await adapter._ensure_store_async())
-    resolved_id = await store.aio.lineage.resolve_resume_target(session_id)
+    resolved_id = await _resolve_transcript_session_id(store, session_id)
     row = await store.aio.messages.read_display_message(resolved_id, message_id, include_lineage=True)
     if row is None:
         return error_response("Message not found", 404, code="message_not_found")

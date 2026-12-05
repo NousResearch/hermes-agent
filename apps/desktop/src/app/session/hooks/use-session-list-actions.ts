@@ -331,14 +331,15 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
     const requestId = refreshMessagingSessionsRequestRef.current + 1
     refreshMessagingSessionsRequestRef.current = requestId
 
-    // Fence out already-in-flight single-row delta GETs for the refreshed scope
-    // so an older delta cannot overwrite the fresher list response when it lands.
+    // Fence out already-in-flight single-row delta writes into the messaging slice
+    // only so a messaging-only refresh never drops concurrent desktop/project renames.
     const invalidateDeltaScope = () => {
       const conn = getApiRequestConnection()
       invalidateSessionDeltaWrites(
         sessionProfile === 'all' || sessionProfile === ALL_PROFILES
-          ? [{ connectionId: conn, kind: 'connection' }]
-          : [{ connectionId: conn, kind: 'owner', profile: sessionProfile }]
+          ? [{ kind: 'all' }]
+          : [{ connectionId: conn, kind: 'owner', profile: sessionProfile }],
+        ['messaging']
       )
     }
 
@@ -522,15 +523,17 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       const requestId = refreshSessionsRequestRef.current + 1
       refreshSessionsRequestRef.current = requestId
 
-      // Fence out already-in-flight single-row delta GETs for the refreshed scope
-      // at the shared entry point so direct callers (e.g. turn complete) also block
-      // stale delta responses without invalidating unrelated secondary connections.
+      // Fence out already-in-flight single-row delta writes into the refreshed list
+      // slices (`sessions` + `messaging`) at the shared entry point so direct callers
+      // (e.g. turn complete) block stale overwrites across every gateway unified into
+      // an all-profiles page without discarding project-cache patches the list omits.
       const invalidateDeltaScope = () => {
         const conn = getApiRequestConnection()
         invalidateSessionDeltaWrites(
           sessionProfile === 'all' || sessionProfile === ALL_PROFILES
-            ? [{ connectionId: conn, kind: 'connection' }]
-            : [{ connectionId: conn, kind: 'owner', profile: sessionProfile }]
+            ? [{ kind: 'all' }]
+            : [{ connectionId: conn, kind: 'owner', profile: sessionProfile }],
+          ['sessions', 'messaging']
         )
       }
 

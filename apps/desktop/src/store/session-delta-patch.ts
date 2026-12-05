@@ -37,14 +37,28 @@ import { $archivedSessions } from '@/store/sidebar-archive'
 const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent', 'tool'])
 const MAX_DELTA_FENCE_KEYS = 2048
 const deltaWriteEpochBySession = new Map<string, number>()
-const connectionFullRefreshEpoch = new Map<string, number>()
-const ownerFullRefreshEpoch = new Map<string, number>()
-let globalFullRefreshEpoch = 0
 
 export type DeltaWriteInvalidationScope =
   | { connectionId: null | string; kind: 'connection' }
   | { connectionId: null | string; kind: 'owner'; profile: string }
   | { kind: 'all' }
+
+export type DeltaWriteTarget = 'messaging' | 'sessions'
+
+interface TargetRefreshFence {
+  byConn: Map<string, number>
+  byOwner: Map<string, number>
+  global: number
+}
+
+function createTargetRefreshFence(): TargetRefreshFence {
+  return { byConn: new Map(), byOwner: new Map(), global: 0 }
+}
+
+const sliceFences: Record<DeltaWriteTarget, TargetRefreshFence> = {
+  messaging: createTargetRefreshFence(),
+  sessions: createTargetRefreshFence()
+}
 
 function deltaFenceKey(owner: { connectionId: null | string; profile: string }, sessionId: string): string {
   return `${changeNoticeOwnerKey(owner.connectionId, owner.profile)}\u0000${sessionId}`
@@ -54,30 +68,40 @@ function normalizedConnEpochKey(connectionId: null | string | undefined): string
   return normalizeChangeConnectionId(connectionId) ?? ''
 }
 
-/** Fence out already-in-flight single-row delta GETs covered by a full session list
- *  refresh so a slower pre-refresh GET cannot reinsert a deleted row or overwrite fresh
- *  rows, while leaving unrelated connections/profiles untouched. */
-export function invalidateSessionDeltaWrites(scopes?: readonly DeltaWriteInvalidationScope[]): void {
+function bumpTargetFence(fence: TargetRefreshFence, scopes?: readonly DeltaWriteInvalidationScope[]): void {
   if (!scopes || scopes.length === 0) {
-    globalFullRefreshEpoch += 1
+    fence.global += 1
 
     return
   }
 
   for (const scope of scopes) {
     if (scope.kind === 'all') {
-      globalFullRefreshEpoch += 1
+      fence.global += 1
       continue
     }
 
     if (scope.kind === 'connection') {
       const connKey = normalizedConnEpochKey(scope.connectionId)
-      connectionFullRefreshEpoch.set(connKey, (connectionFullRefreshEpoch.get(connKey) ?? 0) + 1)
+      fence.byConn.set(connKey, (fence.byConn.get(connKey) ?? 0) + 1)
       continue
     }
 
     const ownerKey = changeNoticeOwnerKey(scope.connectionId, scope.profile)
-    ownerFullRefreshEpoch.set(ownerKey, (ownerFullRefreshEpoch.get(ownerKey) ?? 0) + 1)
+    fence.byOwner.set(ownerKey, (fence.byOwner.get(ownerKey) ?? 0) + 1)
+  }
+}
+
+/** Fence out already-in-flight single-row delta writes into the specified sidebar list
+ *  slice(s) (`sessions`, `messaging`) for the refreshed owners/connections so a slower
+ *  pre-refresh GET cannot overwrite fresher list rows, while keeping project-cache
+ *  patches and unrelated slices/connections intact. */
+export function invalidateSessionDeltaWrites(
+  scopes?: readonly DeltaWriteInvalidationScope[],
+  targets: readonly DeltaWriteTarget[] = ['sessions', 'messaging']
+): void {
+  for (const target of targets) {
+    bumpTargetFence(sliceFences[target], scopes)
   }
 }
 
@@ -98,29 +122,66 @@ function advanceDeltaWriteFence(owner: { connectionId: null | string; profile: s
   return next
 }
 
+interface TargetFenceSnapshot {
+  connEpoch: number
+  globalEpoch: number
+  ownerEpoch: number
+}
+
 interface DeltaWriteStamp {
   bootGeneration: number
-  connRefreshEpoch: number
-  globalRefreshEpoch: number
-  ownerRefreshEpoch: number
+  messaging: TargetFenceSnapshot
+  sessions: TargetFenceSnapshot
   writeEpoch: number
 }
 
-function isDeltaWriteCurrent(
+function captureTargetFence(
+  fence: TargetRefreshFence,
+  owner: { connectionId: null | string; profile: string }
+): TargetFenceSnapshot {
+  return {
+    connEpoch: fence.byConn.get(normalizedConnEpochKey(owner.connectionId)) ?? 0,
+    globalEpoch: fence.global,
+    ownerEpoch: fence.byOwner.get(changeNoticeOwnerKey(owner.connectionId, owner.profile)) ?? 0
+  }
+}
+
+function isTargetFenceCurrent(
+  fence: TargetRefreshFence,
+  owner: { connectionId: null | string; profile: string },
+  snap: TargetFenceSnapshot
+): boolean {
+  return (
+    fence.global === snap.globalEpoch &&
+    (fence.byConn.get(normalizedConnEpochKey(owner.connectionId)) ?? 0) === snap.connEpoch &&
+    (fence.byOwner.get(changeNoticeOwnerKey(owner.connectionId, owner.profile)) ?? 0) === snap.ownerEpoch
+  )
+}
+
+function isCoreDeltaWriteCurrent(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
   stamp: DeltaWriteStamp
 ): boolean {
-  const connKey = normalizedConnEpochKey(owner.connectionId)
-  const ownerKey = changeNoticeOwnerKey(owner.connectionId, owner.profile)
-
   return (
     $gatewayBootGeneration.get() === stamp.bootGeneration &&
-    globalFullRefreshEpoch === stamp.globalRefreshEpoch &&
-    (connectionFullRefreshEpoch.get(connKey) ?? 0) === stamp.connRefreshEpoch &&
-    (ownerFullRefreshEpoch.get(ownerKey) ?? 0) === stamp.ownerRefreshEpoch &&
     deltaWriteEpochBySession.get(deltaFenceKey(owner, sessionId)) === stamp.writeEpoch
   )
+}
+
+interface AllowedDeltaTargets {
+  messaging: boolean
+  sessions: boolean
+}
+
+function allowedTargetsFor(
+  owner: { connectionId: null | string; profile: string },
+  stamp: DeltaWriteStamp
+): AllowedDeltaTargets {
+  return {
+    messaging: isTargetFenceCurrent(sliceFences.messaging, owner, stamp.messaging),
+    sessions: isTargetFenceCurrent(sliceFences.sessions, owner, stamp.sessions)
+  }
 }
 
 function rowMatchesOwner(
@@ -349,15 +410,22 @@ function removeProjectTreeSessionRow(
 function removeSessionEverywhere(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
-  includeArchived = false
+  includeArchived = false,
+  allow: AllowedDeltaTargets = { messaging: true, sessions: true }
 ): boolean {
-  removeFromSlice(setSessions, owner, sessionId)
-  removeFromSlice(setMessagingSessions, owner, sessionId)
-  removeFromSlice(setCronSessions, owner, sessionId)
+  if (allow.sessions) {
+    removeFromSlice(setSessions, owner, sessionId)
+    removeFromSlice(setCronSessions, owner, sessionId)
+  }
+
+  if (allow.messaging) {
+    removeFromSlice(setMessagingSessions, owner, sessionId)
+  }
+
   removePortalProjectSessionRow(owner, sessionId)
   removeProjectTreeSessionRow(owner, sessionId)
 
-  return includeArchived ? removeFromArchivedSlice(owner, sessionId) : false
+  return includeArchived && allow.sessions ? removeFromArchivedSlice(owner, sessionId) : false
 }
 
 function recencyOf(row: SessionInfo): number {
@@ -543,13 +611,14 @@ function routePatchedSessionRow(
   owner: { connectionId: null | string; profile: string },
   row: SessionInfo,
   existing: SessionInfo | undefined,
-  hidden: boolean
+  hidden: boolean,
+  allow: AllowedDeltaTargets
 ): SessionDeltaPatchResult {
-  const wasArchived = !row.archived && removeFromArchivedSlice(owner, row.id)
-  const touchedArchived = Boolean(row.archived || wasArchived)
+  const wasArchived = !row.archived && allow.sessions && removeFromArchivedSlice(owner, row.id)
+  const touchedArchived = Boolean((row.archived && allow.sessions) || wasArchived)
 
   if (shouldRemoveFromSidebar(row, hidden)) {
-    removeSessionEverywhere(owner, row.id, !row.archived)
+    removeSessionEverywhere(owner, row.id, !row.archived, allow)
 
     return { fallbackToFullRefresh: false, touchedArchived }
   }
@@ -560,17 +629,28 @@ function routePatchedSessionRow(
     return { fallbackToFullRefresh: false, touchedArchived }
   }
 
-  // A brand-new untitled chat needs its first-message preview from the list endpoint.
+  // A brand-new untitled chat needs its first-message preview from the list endpoint,
+  // unless a fresher list refresh has already fenced this slice.
   if (!existing && !row.title?.trim() && !row.preview?.trim()) {
-    return { fallbackToFullRefresh: true, touchedArchived }
+    return { fallbackToFullRefresh: allow.sessions, touchedArchived }
   }
 
   if (source === 'cron') {
-    upsertInSlice(setCronSessions, owner, row)
+    if (allow.sessions) {
+      upsertInSlice(setCronSessions, owner, row)
+    }
   } else if (isMessagingSource(source)) {
-    upsertInSlice(setMessagingSessions, owner, row)
+    if (allow.messaging) {
+      upsertInSlice(setMessagingSessions, owner, row)
+    }
   } else {
-    upsertInSlice(setSessions, owner, row)
+    if (allow.sessions) {
+      upsertInSlice(setSessions, owner, row)
+    }
+
+    // List refreshes (`refreshSessions` / `refreshMessagingSessions`) do not update
+    // `$portalProjectSessions` or `$projectTree`, so keep applying project-row patches
+    // whenever the core session/boot/tombstone fence still holds.
     patchPortalProjectSessionRow(owner, row)
     patchProjectTreeSessionRow(owner, row)
   }
@@ -585,9 +665,8 @@ async function applySingleSessionDelta(
 ): Promise<SessionDeltaPatchResult> {
   const stamp: DeltaWriteStamp = {
     bootGeneration: $gatewayBootGeneration.get(),
-    connRefreshEpoch: connectionFullRefreshEpoch.get(normalizedConnEpochKey(owner.connectionId)) ?? 0,
-    globalRefreshEpoch: globalFullRefreshEpoch,
-    ownerRefreshEpoch: ownerFullRefreshEpoch.get(changeNoticeOwnerKey(owner.connectionId, owner.profile)) ?? 0,
+    messaging: captureTargetFence(sliceFences.messaging, owner),
+    sessions: captureTargetFence(sliceFences.sessions, owner),
     writeEpoch: advanceDeltaWriteFence(owner, sessionId)
   }
   const tombstoneSnapshot = captureSessionTombstoneGenerations()
@@ -598,31 +677,36 @@ async function applySingleSessionDelta(
   try {
     fetched = await getSession(sessionId, fetchScopeFor(owner, activeConnectionId))
   } catch (err) {
-    if (!isDeltaWriteCurrent(owner, sessionId, stamp)) {
+    if (!isCoreDeltaWriteCurrent(owner, sessionId, stamp)) {
       return { fallbackToFullRefresh: false, touchedArchived: false }
     }
 
+    const allow = allowedTargetsFor(owner, stamp)
+
     if (isNotFoundError(err)) {
-      const removedArchived = removeSessionEverywhere(owner, sessionId, true)
+      const removedArchived = removeSessionEverywhere(owner, sessionId, true, allow)
 
       return { fallbackToFullRefresh: false, touchedArchived: removedArchived }
     }
 
-    return { fallbackToFullRefresh: true, touchedArchived: false }
+    return { fallbackToFullRefresh: allow.sessions || allow.messaging, touchedArchived: false }
   }
 
-  if (!isDeltaWriteCurrent(owner, sessionId, stamp)) {
+  if (!isCoreDeltaWriteCurrent(owner, sessionId, stamp)) {
     return { fallbackToFullRefresh: false, touchedArchived: false }
   }
 
   if (!fetched || typeof fetched !== 'object') {
-    return { fallbackToFullRefresh: true, touchedArchived: false }
+    const allow = allowedTargetsFor(owner, stamp)
+
+    return { fallbackToFullRefresh: allow.sessions || allow.messaging, touchedArchived: false }
   }
 
   const raw = fetched as SessionInfo & { end_reason?: null | string; hidden?: boolean | number }
+  const allow = allowedTargetsFor(owner, stamp)
 
   if (raw.end_reason === 'compression' || (fetched.parent_session_id && !existing)) {
-    return { fallbackToFullRefresh: true, touchedArchived: false }
+    return { fallbackToFullRefresh: allow.sessions || allow.messaging, touchedArchived: false }
   }
 
   const normalized = normalizePatchedRow(fetched, existing, owner, activeConnectionId)
@@ -633,7 +717,7 @@ async function applySingleSessionDelta(
 
   const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)
 
-  return routePatchedSessionRow(owner, row, existing, Boolean(raw.hidden))
+  return routePatchedSessionRow(owner, row, existing, Boolean(raw.hidden), allow)
 }
 
 /** Apply targeted in-order S5 `sessions.changed` deltas by fetching only the named chat rows
@@ -705,17 +789,19 @@ export function matchingBatchEntries(
     return { entries: [], fullRefresh: true, treeChanged: true }
   }
 
+  let fullRefresh = false
+  let treeChanged = false
+
   for (const conn of connections) {
     if (batch.unscopedConnections.has(conn)) {
-      return { entries: [], fullRefresh: true, treeChanged: true }
+      fullRefresh = true
+      treeChanged = true
     }
   }
 
   const allProfiles = profileScope === 'all' || profileScope === ALL_PROFILES
   const targetProfile = normalizeChangeProfile(profileScope)
   const entries: MergedOwnerSessionsDelta[] = []
-  let fullRefresh = false
-  let treeChanged = false
 
   for (const entry of batch.byOwner.values()) {
     if (!connections.has(normalizeChangeConnectionId(entry.connectionId))) {

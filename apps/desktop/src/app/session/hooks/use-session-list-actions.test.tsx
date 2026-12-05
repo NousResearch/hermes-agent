@@ -15,6 +15,7 @@ import {
   recoverActiveSourceAfterFailedGatewaySwitch,
   registerGatewaySwitchLifecycle
 } from '@/store/gateway-switch'
+import { $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
 import { ALL_PROFILES } from '@/store/profile'
 import {
   $cronSessions,
@@ -1561,5 +1562,150 @@ describe('live rows stay on the backend that runs them', () => {
     await pendingDelta
 
     expect($sessions.get().find(s => s.id === 's-direct')?.title).toBe('Fresh turn-complete title')
+  })
+
+  it('fences unified all-profiles refreshSessions across spliced secondary rows without discarding project-cache updates', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    const primaryRow = row('s-pri-proj', { profile: 'default', project_id: 'p-pri', title: 'Primary old' })
+    const secondaryRow = row('s-sec-1', { connection_id: 'homelab', profile: 'default', title: 'Secondary old' })
+    const priCacheKey = portalProjectCacheKey({ connectionId: null, profile: 'default' }, 'p-pri')
+    setSessions([primaryRow, secondaryRow])
+    $portalProjectSessions.set({
+      [priCacheKey]: {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: ['s-pri-proj'],
+        sessions: [primaryRow]
+      }
+    })
+
+    const staleSecondaryDelta = deferred<SessionInfo>()
+    const primaryProjectDelta = deferred<SessionInfo>()
+    getSession.mockReset()
+    getSession.mockImplementation((id: string) =>
+      id === 's-sec-1' ? staleSecondaryDelta.promise : primaryProjectDelta.promise
+    )
+
+    // 1. Both a secondary delta GET and a primary project rename GET start before refreshSessions.
+    const pendingSec = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'homelab',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-sec-1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pendingPri = applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-pri-proj']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // 2. Unified ALL_PROFILES refreshSessions publishes a fresher secondary title (and primary list row),
+    //    but does NOT update $portalProjectSessions.
+    listSidebarSessions.mockResolvedValueOnce(
+      sidebar({
+        sessions: [
+          row('s-pri-proj', { last_active: 2500, profile: 'default', project_id: 'p-pri', title: 'Primary from list' }),
+          row('s-sec-1', {
+            connection_id: 'homelab',
+            last_active: 2500,
+            profile: 'default',
+            title: 'Secondary fresh from unified refresh'
+          })
+        ]
+      })
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    // 3. Stale secondary GET resolves last -> must NOT overwrite the fresher unified $sessions title.
+    staleSecondaryDelta.resolve(
+      row('s-sec-1', { connection_id: 'homelab', last_active: 1500, profile: 'default', title: 'Secondary stale GET' })
+    )
+    await pendingSec
+    expect($sessions.get().find(s => s.id === 's-sec-1')?.title).toBe('Secondary fresh from unified refresh')
+
+    // 4. Primary project rename GET resolves -> $sessions keeps unified refresh row,
+    //    while $portalProjectSessions (untouched by refreshSessions) STILL receives the rename!
+    primaryProjectDelta.resolve(
+      row('s-pri-proj', { last_active: 2600, profile: 'default', project_id: 'p-pri', title: 'Primary renamed' })
+    )
+    await pendingPri
+    expect($sessions.get().find(s => s.id === 's-pri-proj')?.title).toBe('Primary from list')
+    expect($portalProjectSessions.get()?.[priCacheKey]?.sessions?.[0]?.title).toBe('Primary renamed')
+  })
+
+  it('limits refreshMessagingSessions fencing to the messaging slice so in-flight desktop renames still land', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    setSessions([row('s-desk-1', { source: 'desktop', title: 'Desktop old' })])
+    setMessagingSessions([row('s-msg-1', { source: 'telegram', title: 'Telegram old' })])
+
+    const desktopDelta = deferred<SessionInfo>()
+    const msgDelta = deferred<SessionInfo>()
+    getSession.mockReset()
+    getSession.mockImplementation((id: string) => (id === 's-desk-1' ? desktopDelta.promise : msgDelta.promise))
+
+    const pendingDesk = applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-desk-1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pendingMsg = applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-msg-1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // Messaging-only refresh updates $messagingSessions with a fresher Telegram title.
+    listAllProfileSessions.mockResolvedValueOnce({
+      sessions: [row('s-msg-1', { last_active: 2500, source: 'telegram', title: 'Telegram fresh' })]
+    })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    await act(async () => {
+      await result.current.refreshMessagingSessions()
+    })
+
+    // Older Telegram GET is fenced out of $messagingSessions, while the desktop rename STILL lands in $sessions.
+    msgDelta.resolve(row('s-msg-1', { last_active: 1500, source: 'telegram', title: 'Telegram stale' }))
+    desktopDelta.resolve(row('s-desk-1', { last_active: 2600, source: 'desktop', title: 'Desktop renamed' }))
+    await Promise.all([pendingMsg, pendingDesk])
+
+    expect($messagingSessions.get().find(s => s.id === 's-msg-1')?.title).toBe('Telegram fresh')
+    expect($sessions.get().find(s => s.id === 's-desk-1')?.title).toBe('Desktop renamed')
   })
 })

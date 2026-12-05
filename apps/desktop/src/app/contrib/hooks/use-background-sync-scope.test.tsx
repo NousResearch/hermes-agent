@@ -1039,4 +1039,86 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
 
     unmount()
   })
+
+  it('retains a scoped delta on another connection when coalesced with a legacy empty notice in the same throttle window', async () => {
+    $shellChoice.set(true)
+    setSessions([
+      makeSession({ id: 's-local-1', last_active: 1000, profile: 'default', title: 'Local v0' }),
+      makeSession({ id: 's-local-2', last_active: 1000, profile: 'default', title: 'Local 2 old' }),
+      makeSession({ connection_id: 'homelab', id: 's-home-1', last_active: 1000, profile: 'default', title: 'Home 1' })
+    ])
+
+    mockState.getSession
+      .mockResolvedValueOnce(makeSession({ id: 's-local-1', last_active: 1500, profile: 'default', title: 'Local v1' }))
+      .mockResolvedValueOnce(
+        makeSession({ id: 's-local-2', last_active: 2500, profile: 'default', title: 'Local 2 renamed' })
+      )
+
+    const refreshSessions = vi.fn()
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: 'rt-1',
+        activeStoredSessionId: 's-local-1',
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript: noop,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions: noop,
+        refreshSessions,
+        requestGateway: vi.fn().mockResolvedValue({ sessions: [] }),
+        updateSessionState: vi.fn()
+      })
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    refreshSessions.mockClear()
+
+    // 1. Arm the 10s throttle window with an immediate scoped notice.
+    await act(async () => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'coal-arm-1',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s-local-1'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-local' }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // 2. Inside the same throttle window: remote 'homelab' sends a legacy empty {} notice,
+    //    AND local sends a scoped rename for s-local-2.
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+      notifySessionsChanged({}, { connectionId: 'homelab' })
+      notifySessionsChanged(
+        {
+          broadcast_id: 'coal-local-2',
+          changes: [{ profile: 'default', seq: 2, session_ids: ['s-local-2'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-local' }
+      )
+    })
+
+    // 3. Throttle flushes: full refresh runs for unscoped 'homelab', AND local's scoped delta STILL patches s-local-2!
+    await act(async () => {
+      vi.advanceTimersByTime(10_000)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(refreshSessions).toHaveBeenCalledTimes(1)
+    expect($sessions.get().find(r => r.id === 's-local-2')?.title).toBe('Local 2 renamed')
+
+    unmount()
+  })
 })

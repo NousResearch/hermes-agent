@@ -155,6 +155,11 @@
   }
 }
 
+/* Full-page route overlays sit beneath the nav resize handle and z-50 sheets, menus and popovers. */
+:root[data-shell='portal'] [data-overlay-surface][data-page-surface]:not([data-in-tile]) {
+  z-index: var(--portal-layer-page);
+}
+
 /* A workspace page's own shell repaints the page background; on the frame the panel's veiled art
    is that background. */
 :root[data-shell='portal'] [data-tree-group][data-zone-page] :is([data-page-surface], .page-search-body) {
@@ -503,15 +508,22 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   opacity: var(--nav-unread-opacity);
 }
 
-/* Right-edge resize & collapse handle (HADESK-265 §4). */
+/* Right-edge resize & collapse handle (HADESK-265 §4, HADESK-422). */
 :root[data-shell='portal'] .portal-nav-resize-handle {
   position: absolute;
   inset-block: 0;
   inset-inline-end: -0.1875rem;
-  z-index: var(--portal-layer-stage-overlay);
+  z-index: var(--portal-layer-nav-resize);
   width: 0.375rem;
   cursor: col-resize;
   -webkit-app-region: no-drag;
+}
+
+/* Yield to open narrow/medium sheet scrims (including narrow overlays inside layout-cover's
+   isolated stacking context) so the resize handle never pokes through a sheet or backdrop. */
+:root[data-shell='portal'][data-portal-sheet] .portal-nav-resize-handle {
+  z-index: auto;
+  pointer-events: none;
 }
 
 :root[data-shell='portal'] .portal-nav-resize-handle::after {
@@ -574,12 +586,24 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   pointer-events: none;
 }
 
-/* Short viewports set overflow-y: auto on .portal-rail, which would clip an absolute pill past its edge. */
+/* Short viewports set overflow-y: auto on .portal-rail, which would clip absolute rail overlays past its edge. */
 @media (max-height: 30rem) {
+  :root[data-shell='portal'] .portal-nav-resize-handle {
+    position: fixed;
+    inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) - 0.1875rem);
+    inset-inline-end: auto;
+  }
+
   :root[data-shell='portal'] .portal-nav-drag-pill {
     position: fixed;
     inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) + var(--portal-space-tight));
   }
+}
+
+:root[data-shell='portal'][data-viewport-short] .portal-nav-resize-handle {
+  position: fixed;
+  inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) - 0.1875rem);
+  inset-inline-end: auto;
 }
 
 :root[data-shell='portal'][data-viewport-short] .portal-nav-drag-pill {
@@ -1684,6 +1708,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   }
 
   :root[data-shell='portal'] :is([data-slot='global-nav'], [data-slot='developer-rail']) {
+    display: none;
+  }
+
+  /* Compact rail is a fixed-width slide-over drawer; hide the non-interactive resize strip. */
+  :root[data-shell='portal'] .portal-nav-resize-handle {
     display: none;
   }
 

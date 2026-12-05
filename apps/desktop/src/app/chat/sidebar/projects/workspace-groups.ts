@@ -1284,36 +1284,64 @@ function mergeProjectRepos(
 ): SidebarWorkspaceTree[] {
   const byId = new Map<string, SidebarWorkspaceTree>()
   const order: string[] = []
+  const claimedIds = new Set<string>()
 
   for (const repo of primaryRepos) {
-    byId.set(repo.id, {
-      ...repo,
-      groups: repo.groups.map(group => ({ ...group, sessions: [...group.sessions] }))
+    const groups = repo.groups.map(group => {
+      const unique: SessionInfo[] = []
+
+      for (const session of group.sessions) {
+        if (!session.id || !claimedIds.has(session.id)) {
+          if (session.id) {
+            claimedIds.add(session.id)
+          }
+
+          unique.push(session)
+        }
+      }
+
+      return { ...group, sessions: unique }
     })
+
+    byId.set(repo.id, { ...repo, groups })
     order.push(repo.id)
   }
 
   for (const repo of secondaryRepos) {
+    const filteredGroups = repo.groups.map(group => {
+      const sessions: SessionInfo[] = []
+
+      for (const session of group.sessions) {
+        if (!session.id || !claimedIds.has(session.id)) {
+          if (session.id) {
+            claimedIds.add(session.id)
+          }
+
+          sessions.push(session)
+        }
+      }
+
+      return { ...group, sessions }
+    })
+
     const existing = byId.get(repo.id)
 
     if (!existing) {
-      byId.set(repo.id, {
-        ...repo,
-        groups: repo.groups.map(group => ({ ...group, sessions: [...group.sessions] }))
-      })
+      byId.set(repo.id, { ...repo, groups: filteredGroups })
       order.push(repo.id)
       continue
     }
 
     const groupMap = new Map(existing.groups.map(group => [group.id, group]))
 
-    for (const group of repo.groups) {
+    for (const group of filteredGroups) {
       const target = groupMap.get(group.id)
 
       if (!target) {
-        const clone = { ...group, sessions: [...group.sessions] }
-        existing.groups.push(clone)
-        groupMap.set(group.id, clone)
+        if (group.sessions.length > 0) {
+          existing.groups.push(group)
+          groupMap.set(group.id, group)
+        }
       } else {
         target.sessions = mergeSessionListsUnique(target.sessions, group.sessions)
         if (target.sessionCount === undefined && group.sessionCount !== undefined) {

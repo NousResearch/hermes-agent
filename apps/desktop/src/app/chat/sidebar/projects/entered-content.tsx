@@ -59,6 +59,7 @@ export function EnteredProjectContent({
   paging?: { hasMore: boolean; loadingMore: boolean; loadOlder: () => void }
 }) {
   const { t } = useI18n()
+  const knownSnapshotIds = useMemo(() => new Set(project.sessionIds ?? []), [project.sessionIds])
   const hasMore = Boolean(paging?.hasMore)
   const loadingMore = Boolean(paging?.loadingMore)
   const onLoadOlder = paging?.loadOlder
@@ -89,7 +90,9 @@ export function EnteredProjectContent({
       {project.repos.map(repo => (
         <RepoFlatSection
           discoveredWorktrees={repo.path ? repoWorktrees?.[repo.path] : undefined}
+          hasMore={hasMore || Boolean(project.hasMore)}
           key={repo.id}
+          knownSnapshotIds={knownSnapshotIds}
           liveSessions={liveSessions}
           onNewSession={owned.onNewSession}
           onNewSessionSplit={owned.onNewSessionSplit}
@@ -151,6 +154,8 @@ function RepoFlatSection({
   onNewSession,
   onNewSessionSplit,
   discoveredWorktrees,
+  hasMore,
+  knownSnapshotIds,
   liveSessions,
   owner,
   removedSessionIds
@@ -161,6 +166,8 @@ function RepoFlatSection({
   onNewSession?: (path: null | string) => void
   onNewSessionSplit?: NewSessionSplitHandler
   discoveredWorktrees?: HermesGitWorktree[]
+  hasMore?: boolean
+  knownSnapshotIds?: ReadonlySet<string>
   liveSessions?: SessionInfo[]
   /** Another gateway's project: its worktrees are removed and switched on that gateway. */
   owner?: AgentProfileRoute
@@ -185,10 +192,13 @@ function RepoFlatSection({
       return mergedGroups
     }
 
-    const { groups } = overlayRepoLanes({ ...repo, groups: mergedGroups }, liveSessions ?? [], removedSessionIds)
+    const { groups } = overlayRepoLanes({ ...repo, groups: mergedGroups }, liveSessions ?? [], removedSessionIds, {
+      hasMore,
+      knownSnapshotIds
+    })
 
     return mergeRepoWorktreeGroups({ id: repo.id, path: repo.path, groups }, discoveredWorktrees)
-  }, [repo, mergedGroups, discoveredWorktrees, liveSessions, removedSessionIds])
+  }, [repo, mergedGroups, discoveredWorktrees, hasMore, knownSnapshotIds, liveSessions, removedSessionIds])
 
   const discoveredWorktreePaths = useMemo(
     () =>

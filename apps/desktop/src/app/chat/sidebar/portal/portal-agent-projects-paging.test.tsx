@@ -17,6 +17,8 @@ vi.mock('@/store/gateway', async importOriginal => {
 })
 
 import { PortalAgentProjects } from '@/app/chat/sidebar/portal/portal-agent-projects'
+import { EnteredProjectContent } from '@/app/chat/sidebar/projects/entered-content'
+import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import {
   $portalAgentProjects,
   $portalProjectExpanded,
@@ -108,5 +110,51 @@ describe('PortalAgentProjects S4 Load older flow', () => {
     expect(loadOlder).toBeTruthy()
     fireEvent.click(loadOlder)
     expect(onLoadOlder).toHaveBeenCalledWith('p_big')
+  })
+
+  it('EnteredProjectContent preserves the 25-row page boundary even when liveSessions holds 50 rows', () => {
+    const page1 = makeRows(80, 25)
+    const flat50 = makeRows(80, 50)
+    const tree: SidebarProjectTree = {
+      hasMore: true,
+      id: 'p_big',
+      isAuto: false,
+      label: 'Big Project',
+      nextCursor: 'cur-1',
+      path: '/repo',
+      repos: [
+        {
+          groups: [{ id: '/repo::branch::main', isMain: true, label: 'main', path: '/repo', sessions: page1 }],
+          id: '/repo',
+          label: 'repo',
+          path: '/repo',
+          sessionCount: 80
+        }
+      ],
+      sessionCount: 80,
+      sessionIds: page1.map(r => r.id)
+    }
+
+    render(
+      <EnteredProjectContent
+        liveSessions={flat50}
+        paging={{ hasMore: true, loadOlder: vi.fn(), loadingMore: false }}
+        project={tree}
+        renderRows={rows => (
+          <ul>
+            {rows.map(r => (
+              <li key={r.id}>{r.title}</li>
+            ))}
+          </ul>
+        )}
+      />
+    )
+
+    expect(screen.getByText('Chat #80')).toBeTruthy()
+    // 5 initial visible rows + 20 remaining = 25 (NOT 45 remaining / 50 rows from liveSessions).
+    const showMore = screen.getByRole('button', { name: /show 20 more in main/i })
+    fireEvent.click(showMore)
+    expect(screen.getByText('Chat #56')).toBeTruthy()
+    expect(screen.queryByText('Chat #55')).toBeNull()
   })
 })

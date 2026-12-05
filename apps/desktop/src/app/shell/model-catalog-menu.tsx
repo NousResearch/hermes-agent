@@ -46,7 +46,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
-import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
+import { displayModelName, modelDisplayParts, modelSourceLabel } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { foldIncludes, normalize } from '@/lib/text'
@@ -1050,6 +1050,48 @@ function rowSpeedSetting(
   return labels.fast
 }
 
+const ambiguousNamespaces = new WeakMap<ModelOptionProvider, ReadonlyMap<string, string>>()
+
+/** Namespace labels for the rows of one provider that would otherwise read
+ *  alike: two ids that differ only in the path before the model
+ *  (`team-a/deepseek-v4-pro`, `team-b/deepseek-v4-pro`) prettify to the same
+ *  name, so each shows its namespace. A name that is unique in its provider
+ *  stays bare — an aggregator's `vendor/model` ids don't grow a vendor label. */
+function namespaceLabels(provider: ModelOptionProvider): ReadonlyMap<string, string> {
+  const cached = ambiguousNamespaces.get(provider)
+
+  if (cached) {
+    return cached
+  }
+
+  const byName = new Map<string, string[]>()
+
+  for (const family of collapseModelFamilies(provider.models ?? [])) {
+    const { name, tag } = modelDisplayParts(family.id)
+    const key = `${name}\u0000${tag}`
+
+    byName.set(key, [...(byName.get(key) ?? []), family.id])
+  }
+
+  const labels = new Map<string, string>()
+
+  for (const ids of byName.values()) {
+    if (ids.length > 1) {
+      for (const id of ids) {
+        const label = modelSourceLabel(id)
+
+        if (label) {
+          labels.set(id, label)
+        }
+      }
+    }
+  }
+
+  ambiguousNamespaces.set(provider, labels)
+
+  return labels
+}
+
 /** One model family row: the favorite star, the trigger that commits the
  *  model, plus the hover-revealed options submenu. Shared by the Favorites
  *  section and the provider groups, so the two can never paint a model
@@ -1086,6 +1128,7 @@ function ModelFamilyRow({
 
   const isCurrent = activeId !== null
   const { name, tag } = modelDisplayParts(family.id)
+  const namespace = namespaceLabels(provider).get(family.id)
   const decoration = useModelMenuRowDecoration({ label: name, model: family.id, provider: provider.slug })
   const caps = provider.capabilities?.[family.id]
   const limit = familyLimit(provider, family, isCurrent)
@@ -1221,6 +1264,15 @@ function ModelFamilyRow({
           <span className="min-w-0 truncate">
             <HighlightMatches foldSeparators query={search} text={name} />
           </span>
+          {namespace ? (
+            <span
+              className="max-w-40 min-w-0 truncate text-[0.625rem] text-(--ui-text-tertiary)"
+              data-model-menu-row-namespace=""
+              title={namespace}
+            >
+              {namespace}
+            </span>
+          ) : null}
           {tag ? <ModelChip>{tag}</ModelChip> : null}
           {decoration.badge ? (
             <Badge className="shrink-0 uppercase tracking-wide" data-model-menu-row-badge="" size="xs" variant="muted">

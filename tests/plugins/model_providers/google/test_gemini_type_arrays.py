@@ -53,3 +53,35 @@ def test_native_type_array_enums_remain_wire_strings(types, enum):
     tools = [{"type": "function", "function": {"name": "probe", "parameters": params}}]
     node = _translate_tools_to_gemini(tools)[0]["functionDeclarations"][0]["parameters"]["properties"]["value"]
     assert node["enum"] == [str(v).lower() if isinstance(v, bool) else str(v) for v in enum]
+
+
+def _array_nodes(node):
+    if isinstance(node, dict):
+        if node.get("type") == "array":
+            yield node
+        for value in node.values():
+            yield from _array_nodes(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _array_nodes(item)
+
+
+@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+@pytest.mark.parametrize("types", ["array", ["array", "null"]])
+def test_array_with_items_only_in_union_branches_ships_items_on_every_array(union, types):
+    """Live Gemini 400 ``items: missing field`` (port of Kilo-Org/kilocode#16540): the parent is spread into each branch."""
+    value = {"type": types, "description": "ids", union: [{"items": {"type": "string"}}, {"items": {"type": "integer"}, "maxItems": 3}]}
+    tools = [{"type": "function", "function": {"name": "probe", "parameters": {"type": "object", "properties": {"v": value}}}}]
+    out = _translate_tools_to_gemini(tools)[0]["functionDeclarations"][0]["parameters"]["properties"]["v"]
+    assert [b["items"]["type"] for b in out["anyOf"]] == ["string", "integer"]
+    assert out["description"] == "ids" and "type" not in out
+    assert all("items" in node for node in _array_nodes(out))
+
+
+def test_other_oneof_unions_keep_their_previous_wire_shape():
+    """A oneOf that is not an items-less array's item union is still dropped, as on main: its
+    branches can hold a bare array, which Gemini rejects (Greptile on #162136)."""
+    value = {"description": "path or paths", "oneOf": [{"type": "string"}, {"type": "array"}]}
+    tools = [{"type": "function", "function": {"name": "probe", "parameters": {"type": "object", "properties": {"v": value}}}}]
+    out = _translate_tools_to_gemini(tools)[0]["functionDeclarations"][0]["parameters"]["properties"]["v"]
+    assert out == {"description": "path or paths"}

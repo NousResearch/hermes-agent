@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 
 import type { DesktopVersionInfo, RuntimeSource } from '@/global'
 import { useI18n } from '@/i18n'
@@ -55,6 +55,30 @@ function SideVersionRow({ label, value }: { label: string; value?: string }) {
   )
 }
 
+/** The participant versions. The redesign's Version card already names each one, so it hides these. */
+function VersionRows({ show, version }: { show: boolean; version: DesktopVersionInfo }): ReactElement | null {
+  const { t } = useI18n()
+  const u = t.updates
+
+  if (!show) {
+    return null
+  }
+
+  return (
+    <>
+      <div className="flex justify-between gap-4">
+        <dt className="text-muted-foreground">{u.versionDetailsVersion}</dt>
+        <dd>
+          {version.appVersion ? `v${shortVersion(version.appVersion)}` : u.versionUnavailable}
+          {version.dirty && <span className="text-warning"> (!)</span>}
+        </dd>
+      </div>
+      <SideVersionRow label={u.versionDetailsClient} value={version.clientVersion} />
+      <SideVersionRow label={u.versionDetailsBackend} value={version.backendVersion} />
+    </>
+  )
+}
+
 /**
  * Shared build-provenance display. Reads from `$desktopVersion`
  * (populated from the build stamp / `hermes:version` IPC), so every
@@ -62,7 +86,16 @@ function SideVersionRow({ label, value }: { label: string; value?: string }) {
  * same version, branch, commit, distribution, runtime, and install id
  * from one source of truth.
  */
-export function VersionDetails({ version, channelAction }: { version: DesktopVersionInfo; channelAction?: ReactNode }) {
+export function VersionDetails({
+  channelAction,
+  showVersions = true,
+  version
+}: {
+  version: DesktopVersionInfo
+  channelAction?: ReactNode
+  /** False when the caller already names each participant (the redesign's Version card). */
+  showVersions?: boolean
+}): ReactElement {
   const { t } = useI18n()
   const u = t.updates
 
@@ -94,15 +127,7 @@ export function VersionDetails({ version, channelAction }: { version: DesktopVer
 
   return (
     <dl className="grid gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-3 text-sm">
-      <div className="flex justify-between gap-4">
-        <dt className="text-muted-foreground">{u.versionDetailsVersion}</dt>
-        <dd>
-          {version.appVersion ? `v${shortVersion(version.appVersion)}` : u.versionUnavailable}
-          {version.dirty && <span className="text-warning"> (!)</span>}
-        </dd>
-      </div>
-      <SideVersionRow label={u.versionDetailsClient} value={version.clientVersion} />
-      <SideVersionRow label={u.versionDetailsBackend} value={version.backendVersion} />
+      <VersionRows show={showVersions} version={version} />
       {version.commit && (
         <div className="flex justify-between gap-4">
           <dt className="text-muted-foreground">{u.versionDetailsCommit}</dt>

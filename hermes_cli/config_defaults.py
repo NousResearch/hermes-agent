@@ -769,6 +769,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "extra_body": {},
             "reasoning_effort": "",
             "language": "",
+            # Word bounds for the generated title, in words. min_words/max_words set the range the prompt
+            # asks the model for; answer_guard_max_words is the separate ceiling past which a reply is
+            # rejected as "answered instead of titling". Each clamps to [1, 12]; max_words is raised to
+            # min_words when lower. Defaults keep the historical 3-to-7 prompt and 12-word guard, so
+            # existing installs are unaffected. Set min_words/max_words lower for terse one-to-three-word
+            # titles; lower answer_guard_max_words in step if you also want longer model titles refused.
+            "min_words": 3,
+            "max_words": 7,
+            "answer_guard_max_words": 12,
+            # Optional full system-prompt override. Leave empty for the built-in prompt; custom text may
+            # use __WORD_COUNT_RULE__ and __LANGUAGE_RULE__ placeholders for generated instructions.
+            "prompt_template": "",
         },
         "memory_query_rewrite": _aux(8, reasoning_effort=False),
         "tts_audio_tags": _aux(30),

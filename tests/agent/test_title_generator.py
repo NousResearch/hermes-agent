@@ -18,11 +18,125 @@ from agent.title_generator import (
     wait_for_title_upgrades,
     _title_language,
 )
+from agent import title_generator as tg
 from persistence.conversation.sessions import MAX_TITLE_LENGTH, TitleSource
 from tests.fakes.fake_llm_provider import Error, Raw, Text
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
+
+
+class TestTitleWordBounds:
+    """``auxiliary.title_generation.min_words``/``max_words`` drive the prompt's requested range and
+    ``answer_guard_max_words`` the answer-shaped guard, so an install can ask for terse titles without
+    widening what the guard excludes."""
+
+    def test_defaults_preserve_historical_bounds(self):
+        """No config: the prompt asks 3-7 and the guard keeps the historical 12-word ceiling."""
+        with patch.object(tg, "_title_config", return_value={}):
+            assert tg._title_word_bounds() == (3, 7)
+            assert tg._max_title_words() == 12
+            assert tg._word_count_rule() == (
+                "- 3 to 7 words, sentence case (capitalize only the first word and proper nouns)."
+            )
+
+    def test_bounds_read_from_config(self):
+        cfg = {"min_words": 1, "max_words": 4, "answer_guard_max_words": 4}
+        with patch.object(tg, "_title_config", return_value=cfg):
+            assert tg._title_word_bounds() == (1, 4)
+            assert tg._max_title_words() == 4
+            assert tg._word_count_rule() == (
+                "- 1 to 4 words, sentence case (capitalize only the first word and proper nouns)."
+            )
+
+    def test_equal_bounds_read_naturally(self):
+        with patch.object(tg, "_title_config", return_value={"min_words": 2, "max_words": 2}):
+            assert tg._word_count_rule() == "- Use exactly 2 words."
+        with patch.object(tg, "_title_config", return_value={"min_words": 1, "max_words": 1}):
+            assert tg._word_count_rule() == "- Use about 1 word."
+
+    def test_broken_and_out_of_range_values_clamp(self):
+        cases = [
+            ({"min_words": 0, "max_words": 99}, (1, 12)),      # clamped to the hard floors/ceilings
+            ({"min_words": 8, "max_words": 2}, (8, 8)),        # max raised to min
+            ({"min_words": "x", "max_words": None}, (3, 7)),   # unparseable -> defaults
+        ]
+        for cfg, expected in cases:
+            with patch.object(tg, "_title_config", return_value=cfg):
+                assert tg._title_word_bounds() == expected, cfg
+        for bad in (0, 99, "x", None):
+            with patch.object(tg, "_title_config", return_value={"answer_guard_max_words": bad}):
+                assert tg._max_title_words() == (1 if bad == 0 else 12), bad
+
+    def test_prompt_range_and_guard_are_independent(self):
+        """Asking for terse titles does not widen the answer-shaped guard."""
+        with patch.object(tg, "_title_config", return_value={"min_words": 1, "max_words": 2}):
+            assert tg._word_count_rule() == "- 1 to 2 words, sentence case (capitalize only the first word and proper nouns)."
+            assert tg._max_title_words() == 12  # guard untouched by the prompt bounds
+
+    def test_guard_rejects_past_configured_max(self):
+        """A 5-word title survives the default guard but is rejected at answer_guard_max_words=4."""
+        with patch.object(tg, "_title_config", return_value={}):
+            assert tg._is_answer_shaped("Fix the login button now") is False  # 5 words, guard 12
+        with patch.object(tg, "_title_config", return_value={"answer_guard_max_words": 4}):
+            assert tg._is_answer_shaped("Fix the login button now") is True   # 5 words > 4
+
+    def test_generate_title_rejects_title_past_configured_guard(self):
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = "Fix the login button now"  # 5 words
+        with patch.object(tg, "_title_config", return_value={"answer_guard_max_words": 4}), \
+             patch("agent.title_generator.call_llm", return_value=mock_response):
+            assert generate_title("question", "answer") is None
+
+    def test_custom_prompt_template_overrides_builtin_and_renders_placeholders(self):
+        captured = {}
+
+        def fake_call_llm(**kwargs):
+            captured["prompt"] = kwargs["messages"][0]["content"]
+            resp = MagicMock()
+            resp.choices = [MagicMock()]
+            resp.choices[0].message.content = '{"title": "Login bug"}'
+            resp.choices[0].finish_reason = "stop"
+            return resp
+
+        cfg = {
+            "min_words": 1,
+            "max_words": 3,
+            "prompt_template": "Custom title rule: __WORD_COUNT_RULE__ / __LANGUAGE_RULE__",
+        }
+        with patch.object(tg, "_title_config", return_value=cfg), \
+             patch("agent.title_generator.call_llm", side_effect=fake_call_llm):
+            generate_title("question")
+        assert captured["prompt"].startswith("Custom title rule:")
+        assert "- 1 to 3 words" in captured["prompt"]
+        assert "3 to 7" not in captured["prompt"]
+
+    def test_generate_title_accepts_title_within_configured_bounds(self):
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = "Title resolver bug"
+        with patch.object(tg, "_title_config", return_value={"min_words": 1, "max_words": 4}), \
+             patch("agent.title_generator.call_llm", return_value=mock_response):
+            assert generate_title("question", "answer") == "Title resolver bug"
+
+    def test_prompt_carries_configured_range(self):
+        """generate_title renders the configured bounds into the system prompt it sends."""
+        captured = {}
+
+        def fake_call_llm(**kwargs):
+            captured["prompt"] = kwargs["messages"][0]["content"]
+            resp = MagicMock()
+            resp.choices = [MagicMock()]
+            resp.choices[0].message.content = '{"title": "Login bug"}'
+            resp.choices[0].finish_reason = "stop"
+            return resp
+
+        with patch.object(tg, "_title_config", return_value={"min_words": 1, "max_words": 4}), \
+             patch("agent.title_generator.call_llm", side_effect=fake_call_llm):
+            generate_title("question")
+        assert "- 1 to 4 words" in captured["prompt"]
+        assert "3 to 7" not in captured["prompt"]
 
 
 class TestGenerateTitle:

@@ -55,11 +55,15 @@ _CONTEXT_FOOTER_RE = re.compile(r"\n+--- (?:Context Warnings|Attached Context) -
 # Cap on the instant derived title; a raw fragment reads worse the longer it runs.
 MAX_DERIVED_TITLE_CHARS = 48
 # Answer-shaped guard: a tiny model sometimes answers instead of titling; longer is rejected, not truncated.
-# Upper bound on accepted title word count. Titling is a 3-7 word task; a small tiny-model sometimes ignores
-# the task and answers the user's message instead — that answer must never become the session title (see the
-# answer-shaped output guard in generate_title; port of can1357/oh-my-pi#7306). 12 leaves headroom for
-# legitimate wordy titles while excluding full-sentence answers.
-_MAX_TITLE_WORDS = 12
+# Upper bound on accepted title word count. Titling is a short word-bounded task; a small tiny-model sometimes
+# ignores the task and answers the user's message instead — that answer must never become the session title (see
+# the answer-shaped output guard in generate_title; port of can1357/oh-my-pi#7306). The bound is configurable via
+# ``auxiliary.title_generation.answer_guard_max_words`` (default 12 leaves headroom for legitimate wordy titles
+# while excluding full-sentence answers). The prompt's requested word range is configured separately through
+# ``min_words``/``max_words``, so an install can ask for terse titles without widening what the guard excludes.
+_DEFAULT_MIN_TITLE_WORDS = 3
+_DEFAULT_MAX_TITLE_WORDS = 7
+_DEFAULT_ANSWER_GUARD_MAX_WORDS = 12
 # Answer-shaped guard, CJK half: Han, kana and Hangul have no inter-word spaces, so the word count above
 # cannot see a full reply in those scripts (a 76-character Chinese answer counts as three "words"). Length
 # alone does not separate them: a plain Japanese title such as "クラウドストレージの同期エラーを解決する方法"
@@ -122,7 +126,7 @@ _TITLE_PROMPT_TEMPLATE = (
     "You name chat sessions. Given the user's opening message, write a title "
     "that lets them find this conversation again in a list.\n\n"
     "Rules:\n"
-    "- 3 to 7 words, sentence case (capitalize only the first word and proper nouns).\n"
+    "__WORD_COUNT_RULE__\n"
     "- Name what the user wants DONE, not that they asked a question.\n"
     "- Keep technical terms, filenames, numbers, and error codes exact.\n"
     "- Drop filler words: the, this, my, a, an.\n"
@@ -181,6 +185,60 @@ def _title_language() -> str:
         return str(_title_config().get("language", "")).strip()
     except Exception:
         return ""
+
+
+# Hard clamps: min >= 1 (a title is at least one word); every bound <= 12 (past that the answer-shaped
+# guard stops excluding full-sentence answers); min <= max. A broken config value degrades to the default
+# rather than disabling the guard or asking the model for zero words.
+_TITLE_WORDS_FLOOR, _TITLE_WORDS_CEILING = 1, 12
+
+
+def _title_word_bounds() -> tuple[int, int]:
+    """``(min_words, max_words)`` the prompt requests for the title.
+
+    Read from ``auxiliary.title_generation.min_words``/``max_words``; defaults keep the historical
+    3-to-7 instruction so existing installs are unaffected.
+    """
+    cfg = {}
+    try:
+        cfg = _title_config()
+    except Exception:
+        logger.debug("Failed to read title_generation word bounds", exc_info=True)
+
+    def _int(key: str, default: int) -> int:
+        try:
+            return int(cfg.get(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    min_words = max(_TITLE_WORDS_FLOOR, min(_TITLE_WORDS_CEILING, _int("min_words", _DEFAULT_MIN_TITLE_WORDS)))
+    max_words = max(_TITLE_WORDS_FLOOR, min(_TITLE_WORDS_CEILING, _int("max_words", _DEFAULT_MAX_TITLE_WORDS)))
+    return min_words, max(min_words, max_words)
+
+
+def _max_title_words() -> int:
+    """Upper bound the answer-shaped guard rejects past (``answer_guard_max_words``, default 12)."""
+    try:
+        raw = _title_config().get("answer_guard_max_words", _DEFAULT_ANSWER_GUARD_MAX_WORDS)
+        guard = int(raw)
+    except (Exception, TypeError, ValueError):
+        logger.debug("Failed to read title_generation.answer_guard_max_words", exc_info=True)
+        guard = _DEFAULT_ANSWER_GUARD_MAX_WORDS
+    return max(_TITLE_WORDS_FLOOR, min(_TITLE_WORDS_CEILING, guard))
+
+
+def _word_count_rule() -> str:
+    """The prompt's word-count instruction, rendered from the configured bounds.
+
+    A collapsed range reads naturally ("about 1 word" / "exactly 2 words") instead of the
+    nonsensical "1 to 1 words".
+    """
+    min_words, max_words = _title_word_bounds()
+    if min_words == max_words:
+        if min_words == 1:
+            return "- Use about 1 word."
+        return f"- Use exactly {min_words} words."
+    return f"- {min_words} to {max_words} words, sentence case (capitalize only the first word and proper nouns)."
 
 
 def _auto_title_enabled() -> bool:
@@ -599,7 +657,7 @@ def _is_answer_shaped(title: str) -> bool:
     the NFC text, where fullwidth punctuation still counts as CJK text.
     """
     text = unicodedata.normalize("NFKC", title)
-    if len(text.split()) > _MAX_TITLE_WORDS:
+    if len(text.split()) > _max_title_words():
         return True
     cjk = _cjk_char_count(title)
     return cjk > _MAX_UNPUNCTUATED_TITLE_CJK_CHARS or (
@@ -639,8 +697,15 @@ def generate_title(
     ):
         return None
     language = _title_language()
-    # str.replace, not str.format: the prompt embeds literal JSON braces.
-    prompt = _TITLE_PROMPT_TEMPLATE.replace(
+    cfg = _title_config()
+    # Optional full prompt override. It may include __WORD_COUNT_RULE__ and __LANGUAGE_RULE__
+    # placeholders; omitting either is allowed when the caller wants to own that instruction too.
+    prompt_template = str(cfg.get("prompt_template", "") or "").strip() or _TITLE_PROMPT_TEMPLATE
+    # str.replace, not str.format: the prompt embeds literal JSON braces. The word-count rule is
+    # rendered from the configured bounds so the default instruction tracks the guard settings.
+    prompt = prompt_template.replace(
+        "__WORD_COUNT_RULE__", _word_count_rule(),
+    ).replace(
         "__LANGUAGE_RULE__", _LANGUAGE_RULE_PINNED.format(language=language) if language else _LANGUAGE_RULE_MATCH_USER,
     )
     try:

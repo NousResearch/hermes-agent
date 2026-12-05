@@ -122,6 +122,21 @@ def _owner_process_gone(receipt) -> bool:
     return birth is not None and current != birth
 
 
+def owner_gone(conn, task_id) -> bool:
+    """True when the owner that admitted the task's CURRENT run is gone (``_owner_process_gone``).
+
+    The owner is normally the long-lived gateway, and every managed worker is its child: one
+    owner stop or restart ends all of its bound runs at once, with the same error. Read before
+    the crash sweep closes the run (the receipt is looked up through ``current_run_id``).
+
+    It names the process that ADMITTED the run, which is gone at sweep time; a run re-sent to the
+    next owner after its admitting owner died keeps the first receipt, so it reads as owner-gone
+    too. That only costs such a run the systemic fast-trip: it still charges its breaker.
+    """
+    receipt = _owner_receipt(conn, task_id)
+    return bool(receipt) and _owner_process_gone(receipt)
+
+
 def _run_worker_pids(conn, task_row, task_id):
     """Every worker pid recorded for the task's current run, with its spawn fingerprint."""
     recorded = [(task_row['worker_pid'], task_row['worker_started_at'])]
@@ -221,8 +236,12 @@ def apply_attempt_note(conn, task_id, pid, dead) -> None:
     A bound interpreter whose ``worker_result`` says exit 0 after its managed execution was
     lost reads as a protocol violation. The owner's ``worker_lost`` evidence outranks it: the
     turn never finished, so it books as a crash and charges the breaker, and the
-    protocol-violation streak (which reads the persisted payload) does not count it.
+    protocol-violation streak (which reads the persisted payload) does not count it. A run whose
+    owner is gone is marked ``owner_gone`` (also in the payload, for the board): it still charges
+    the breaker, but ``_account_crashes`` keeps it out of the systemic same-error trip.
     """
+    if owner_gone(conn, task_id):
+        dead.owner_gone = dead.event_payload["owner_gone"] = True
     lost = _latest_run_event(conn, task_id, "worker_lost")
     note = owner_attempt_note(conn, task_id, lost)
     if not note:

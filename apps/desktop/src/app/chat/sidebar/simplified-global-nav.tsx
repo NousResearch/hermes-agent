@@ -592,8 +592,8 @@ function useGlobalNavResize() {
 
     const pointerId = event.pointerId
     const nav = navRef.current
-    const scale = browserUiScale(nav)
     const navRect = nav?.getBoundingClientRect()
+    const scale = browserUiScale(nav, navRect)
     const navTop = navRect?.top ?? 0
     const navHeight = navRect && navRect.height > 0 ? navRect.height / scale : 0
     const isRtl = getComputedStyle(document.documentElement).direction === 'rtl'

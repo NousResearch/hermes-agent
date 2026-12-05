@@ -3145,7 +3145,7 @@ export interface ApprovalReceivedParams {
 export interface ApprovalReceivedResult {
   acknowledged: boolean
 }
-/** ``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all`` resolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is why the user denied an ``access`` or ``network`` card; command approvals ignore it. */
+/** ``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all`` resolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is a deny's free text, relayed to the agent like /deny <reason>: why the user denied an ``access`` or ``network`` card, or the CLI panel's deny-with-reason on a command. */
 export interface ApprovalRespondParams {
   session_id: string
   profile?: string | null
@@ -5606,6 +5606,7 @@ export interface CanonicalApprovalParams {
   execution_generation: number
   prompt_id: string
   choice: string
+  reason?: string | null
 }
 export interface CanonicalSteerQueuedParams {
   profile?: string | null

@@ -365,9 +365,21 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             f"{context_length / 1_000_000:.1f}M" if context_length >= 1_000_000
             else f"{context_length // 1_000}K" if context_length >= 1_000 else str(context_length)
         )
+        # Named custom endpoints resolve to the bare adapter id "custom" at runtime (the entry
+        # name is dropped, see runtime_provider_custom.py). Reverse-look the endpoint back to
+        # its durable ``custom:<name>`` identity so the banner tells multi-endpoint users which
+        # saved provider actually serves this session. No match keeps the plain "custom".
+        provider_display = resolved.provider or "openrouter"
+        if provider_display == "custom" and resolved.base_url:
+            try:
+                from hermes_cli.runtime_provider_custom import find_custom_provider_identity
+                provider_display = find_custom_provider_identity(resolved.base_url) or provider_display
+            except Exception:
+                logger.debug("Gateway session banner could not map base_url back to a named "
+                             "custom provider; showing the bare adapter id", exc_info=True)
         lines = [
             t("gateway.session.info_model", model=resolved.model),
-            t("gateway.session.info_provider", provider=resolved.provider or "openrouter"),
+            t("gateway.session.info_provider", provider=provider_display),
             t("gateway.session.info_context", tokens=ctx_display, source=ctx_source),
         ]
         if (resolved.provider or "") == "moa":

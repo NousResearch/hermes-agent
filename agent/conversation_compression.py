@@ -1620,11 +1620,7 @@ def recover_rotated_compression_session(agent: Any) -> Optional[list[dict[str, A
             else:
                 holder = holder_getter(session_id) if callable(holder_getter) else None
             if not holder and attempt == 20:
-                # No lease holder and twenty failed adoptions: the parent is
-                # genuinely orphaned (no live continuation), so reopen it.
-                # Reopening on the first holderless failure instead races the
-                # child handoff becoming visible and strands the turn on the
-                # pre-compression transcript.
+                # Holderless after every retry: genuinely orphaned, reopen it.
                 _reopen_orphaned_parent(session_db, session_id, store)
                 return None
             if attempt == 20:

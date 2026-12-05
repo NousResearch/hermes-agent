@@ -209,6 +209,16 @@ export function PageHeaderSentinel({ className, ...props }: ComponentProps<'div'
   )
 }
 
+/** Whether an observer entry has the sentinel above the stick line, not merely outside the root: in a
+ *  pane too short to show the sentinel at rest it sits below the root, and flagging that would pin
+ *  the bar (and its opaque fill over the header) before anything has scrolled. `rootBounds` is null
+ *  only for cross-origin roots; the root's own box minus the inset is the same line. */
+function scrolledPast(entry: IntersectionObserverEntry, root: HTMLElement, inset: number): boolean {
+  const line = entry.rootBounds?.top ?? root.getBoundingClientRect().top + inset
+
+  return !entry.isIntersecting && entry.boundingClientRect.top < line
+}
+
 /** Whether the page header sentinel has scrolled past the line the sticky bar sticks at. A browser
  *  without IntersectionObserver keeps the bar name hidden (the H1 is still the page's name). Both
  *  nodes are callback-ref state, so the observer is installed as soon as the scroller and sentinel
@@ -240,7 +250,7 @@ export function usePageStickyTitle(root: HTMLElement | null, sentinel: HTMLEleme
 
       inset = next
       observer?.disconnect()
-      observer = new IntersectionObserver(entries => setCollapsed(entries.some(entry => !entry.isIntersecting)), {
+      observer = new IntersectionObserver(entries => setCollapsed(scrolledPast(entries.at(-1)!, root, next)), {
         root,
         rootMargin: `${-next}px 0px 0px 0px`
       })

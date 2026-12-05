@@ -108,6 +108,9 @@ def test_setup_enabling_e2ee_prepares_the_e2ee_extra(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(pm, "sync_venv", lambda extras, **kwargs: calls.append((extras, kwargs)))
     monkeypatch.setattr(pm_extras, "missing", lambda extra: ())
+    # Where python-olm installs. Without this the wizard asks pm's gate, and on macOS it
+    # (correctly) never offers E2EE, so the answer above is never consumed.
+    monkeypatch.setattr(matrix_adapter, "_e2ee_installable", lambda: True)
     matrix_adapter.interactive_setup()
     assert calls == [(["matrix", "matrix-e2ee"], {"explicit": True})]
 

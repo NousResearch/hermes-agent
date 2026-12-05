@@ -247,26 +247,35 @@ E2EE 需要带有加密扩展的 `mautrix` 库（即 `[matrix-e2ee]` extra）以
 
 ```bash
 # 安装 E2EE 依赖闭包（mautrix[encryption] → python-olm；仅限 Linux）
-python -c "import pm; pm.sync_venv(['matrix-e2ee'], explicit=True)"
-
-# 或通过 hermes extras 安装
-cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['matrix-e2ee'], explicit=True)"
+hermes pm install --extra matrix-e2ee
 ```
 
 单独的 `[matrix]` extra 只是普通客户端——它不会解析 `python-olm`，因此关闭 E2EE 的部署
-不会安装任何加密依赖，也不需要 C++ 工具链。
+不会安装任何加密依赖，也不需要 C++ 工具链，这正是可以在 macOS 上原生运行的部分。
 
-你还需要在系统上安装 `libolm`：
+`python-olm` 没有适用于 Hermes 所用 Python 的 wheel，因此会从源码构建，编译它自带的
+`libolm`（不会使用系统中的 `libolm`）。构建需要 GCC 和 CMake（或 GNU make），并且只在
+**Linux** 上成功：在 Windows 和 macOS 上自带的 `libolm` 无法编译，因此 `[matrix-e2ee]`
+仅限 Linux。macOS 上的加密房间需要代理模式（见下文）。
+
+构建所需的前置依赖如下：
 
 ```bash
 # Debian/Ubuntu
-sudo apt install libolm-dev
-
-# macOS
-brew install libolm
+sudo apt install build-essential cmake
 
 # Fedora
-sudo dnf install libolm-devel
+sudo dnf install gcc gcc-c++ make cmake
+```
+
+Hermes 的 Python 记录的编译器是 Clang。未安装 Clang 时，Hermes 会改用 GCC 构建；但只要装有 Clang，
+就仍会使用它，而当前的 Clang 无法编译 `libolm`，因此请让构建使用 GCC。如果使用 CMake 4 或更新版本，
+还需要接受该项目较旧的 CMake 最低版本：
+
+```bash
+export CC=gcc CXX=g++
+export CMAKE_POLICY_VERSION_MINIMUM=3.5   # 仅 CMake 4 及更新版本需要
+hermes pm install --extra matrix-e2ee
 ```
 
 ### 启用 E2EE
@@ -333,7 +342,7 @@ Hermes 在启动时会检测到此情况并拒绝启用 E2EE，日志显示：`d
 :::
 
 :::info
-如果无法安装 `mautrix[encryption]`（`[matrix-e2ee]` extra）或缺少 `libolm`：`optional` 模式会回退到普通（未加密）客户端，并在日志中记录警告；`required` 模式（包括 `MATRIX_ENCRYPTION=true`）会报错并拒绝启动 Matrix 适配器。默认的 `MATRIX_E2EE_MODE=off` 下不会安装任何相关依赖，也不会记录警告。
+如果缺少 E2EE 依赖（在 macOS 上总是如此），`MATRIX_E2EE_MODE=optional` 会回退到普通（未加密）客户端，并在日志中记录警告。`required` 模式（`MATRIX_ENCRYPTION=true` 也会选择该模式）则会拒绝连接；如需以未加密方式运行 Matrix，请设置 `MATRIX_E2EE_MODE=off` 或 `optional`。
 :::
 
 ## 主房间
@@ -439,10 +448,10 @@ cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['matrix'], expl
 
 ### 加密错误/"无法解密事件"
 
-**原因**：缺少加密密钥、未安装 `libolm`，或机器人设备未被信任。
+**原因**：缺少加密密钥、未安装 `python-olm`，或机器人设备未被信任。
 
 **解决方法**：
-1. 确认系统上已安装 `libolm`（参见上方 E2EE 章节）。
+1. 确认已安装 E2EE 依赖（仅限 Linux；参见上文的“前提条件”）。
 2. 确保 `.env` 中设置了 `MATRIX_ENCRYPTION=true`。
 3. 在你的 Matrix 客户端（Element）中，进入机器人的个人资料 → 会话 → 验证/信任机器人的设备。
 4. 如果机器人刚加入加密房间，它只能解密*加入后*发送的消息。更早的消息无法访问。
@@ -515,7 +524,7 @@ cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['matrix'], expl
 
 ## 代理模式（macOS 上的 E2EE）
 
-Matrix E2EE 需要 `libolm`，而该库无法在 macOS ARM64（Apple Silicon）上编译。`hermes-agent[matrix]` extra 仅限 Linux。如果你在 macOS 上，代理模式允许你在 Linux 虚拟机的 Docker 容器中运行 E2EE，而实际的 agent 在 macOS 上原生运行，可完整访问你的本地文件、记忆和技能。
+Matrix E2EE 需要 `python-olm`，它只能在 Linux 上安装（`matrix-e2ee` extra）。明文 Matrix 可以在 macOS 上原生运行，但不能在原生 Windows 上运行。如需在 macOS 上使用加密房间，或在 Windows 上使用 Matrix，代理模式允许你在 Linux 虚拟机的 Docker 容器中运行 Matrix 适配器和 E2EE，而实际的 agent 在主机上原生运行，可完整访问你的本地文件、记忆和技能。
 
 ### 工作原理
 
@@ -547,6 +556,12 @@ API_SERVER_ENABLED=true
 API_SERVER_KEY=your-secret-key-here
 API_SERVER_HOST=0.0.0.0
 ```
+
+:::warning[不要在主机上运行 Matrix]
+从 Mac 的 `~/.hermes/.env` 中删除 `MATRIX_ACCESS_TOKEN` 和 `MATRIX_PASSWORD`。主机本身可以运行
+明文 Matrix，残留的凭据会让它在容器之外再连接一个未加密的客户端：导致重复回复；如果共用同一个
+令牌，主机还可能取走容器所需的房间密钥。请为容器使用单独的访问令牌。
+:::
 
 - `API_SERVER_HOST=0.0.0.0` 绑定到所有接口，使 Docker 容器可以访问。
 - `API_SERVER_KEY` 是非回环绑定的必填项。请选择一个强随机字符串。

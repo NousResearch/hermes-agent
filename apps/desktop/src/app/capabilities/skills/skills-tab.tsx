@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { ArchiveSkillConfirmDialog } from '@/app/learning/archive-skill-confirm-dialog'
 import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
@@ -329,31 +329,16 @@ function ScopedSkillsTab({
         query={query}
         renderDetailPane={skill =>
           skillEditor?.name === skill.name ? (
-            <DetailPane
-              actions={
-                <Button disabled={skillSaving} onClick={() => void saveSkillEdit()} size="xs">
-                  {skillSaving ? t.common.saving : t.common.save}
-                </Button>
-              }
-              id="skill-editor"
-              onClose={closeSkillEditor}
-              title={
-                <span className="text-[0.68rem] font-normal text-muted-foreground/60">
-                  {skill.name}/SKILL.md
-                </span>
-              }
-            >
-              <CodeEditor
-                apiRef={editorApi}
-                disabled={skillSaving}
-                filePath="SKILL.md"
-                initialValue={skillDraft}
-                key={skill.name}
-                onCancel={closeSkillEditor}
-                onChange={setSkillDraft}
-                onSave={() => void saveSkillEdit()}
-              />
-            </DetailPane>
+            <SkillEditor
+              apiRef={editorApi}
+              draft={skillDraft}
+              mode="pane"
+              name={skill.name}
+              onCancel={closeSkillEditor}
+              onChange={setSkillDraft}
+              onSave={() => void saveSkillEdit()}
+              saving={skillSaving}
+            />
           ) : null
         }
         renderInstalledAction={(skill, surface = 'item') => {
@@ -395,37 +380,17 @@ function ScopedSkillsTab({
 
           const inlineEditor =
             inDialog && editing ? (
-              <section
-                aria-label={`${skill.name}/SKILL.md`}
-                className="grid gap-2"
-                data-slot="skill-editor"
-                ref={editorContainer}
-              >
-                <div className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs text-(--ui-text-tertiary)">
-                    {skill.name}/SKILL.md
-                  </span>
-                  <Button disabled={skillSaving} onClick={closeSkillEditor} size="xs" variant="ghost">
-                    {t.common.cancel}
-                  </Button>
-                  <Button disabled={skillSaving} onClick={() => void saveSkillEdit()} size="xs">
-                    {skillSaving ? t.common.saving : t.common.save}
-                  </Button>
-                </div>
-                <div className="h-[min(20rem,40vh)] min-h-48">
-                  <CodeEditor
-                    apiRef={editorApi}
-                    disabled={skillSaving}
-                    filePath="SKILL.md"
-                    framed
-                    initialValue={skillDraft}
-                    key={skill.name}
-                    onCancel={closeSkillEditor}
-                    onChange={setSkillDraft}
-                    onSave={() => void saveSkillEdit()}
-                  />
-                </div>
-              </section>
+              <SkillEditor
+                apiRef={editorApi}
+                containerRef={editorContainer}
+                draft={skillDraft}
+                mode="inline"
+                name={skill.name}
+                onCancel={closeSkillEditor}
+                onChange={setSkillDraft}
+                onSave={() => void saveSkillEdit()}
+                saving={skillSaving}
+              />
             ) : null
 
           return (
@@ -500,5 +465,76 @@ function ScopedSkillsTab({
         />
       )}
     </>
+  )
+}
+
+interface SkillEditorProps {
+  apiRef: RefObject<CodeEditorApi | null>
+  containerRef?: RefObject<HTMLElement | null>
+  draft: string
+  mode: 'inline' | 'pane'
+  name: string
+  onCancel: () => void
+  onChange: (value: string) => void
+  onSave: () => void
+  saving: boolean
+}
+
+function SkillEditor({
+  apiRef,
+  containerRef,
+  draft,
+  mode,
+  name,
+  onCancel,
+  onChange,
+  onSave,
+  saving
+}: SkillEditorProps) {
+  const { t } = useI18n()
+  const title = `${name}/SKILL.md`
+  const saveButton = (
+    <Button disabled={saving} onClick={onSave} size="xs">
+      {saving ? t.common.saving : t.common.save}
+    </Button>
+  )
+  const editor = (
+    <CodeEditor
+      apiRef={apiRef}
+      disabled={saving}
+      filePath="SKILL.md"
+      framed={mode === 'inline'}
+      initialValue={draft}
+      key={name}
+      onCancel={onCancel}
+      onChange={onChange}
+      onSave={onSave}
+    />
+  )
+
+  if (mode === 'pane') {
+    return (
+      <DetailPane
+        actions={saveButton}
+        id="skill-editor"
+        onClose={onCancel}
+        title={<span className="text-[0.68rem] font-normal text-muted-foreground/60">{title}</span>}
+      >
+        {editor}
+      </DetailPane>
+    )
+  }
+
+  return (
+    <section aria-label={title} className="grid gap-2" data-slot="skill-editor" ref={containerRef}>
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-(--ui-text-tertiary)">{title}</span>
+        <Button disabled={saving} onClick={onCancel} size="xs" variant="ghost">
+          {t.common.cancel}
+        </Button>
+        {saveButton}
+      </div>
+      <div className="h-[min(20rem,40vh)] min-h-48">{editor}</div>
+    </section>
   )
 }

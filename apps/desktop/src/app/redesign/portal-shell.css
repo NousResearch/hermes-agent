@@ -1172,7 +1172,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     --global-nav-width: max(var(--portal-rail-reserve), var(--window-native-start, 0px));
   }
 
-  :root[data-shell='portal'] .portal-simple-panel-toggle-wrap {
+  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-simple-panel-toggle-wrap {
     padding-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
   }
 }

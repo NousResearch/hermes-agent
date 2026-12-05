@@ -503,6 +503,7 @@ const sidebars: SidebarsConfig = {
                     'user-guide/skills/optional/mlops/mlops-nemo-curator',
                     'user-guide/skills/optional/mlops/mlops-obliteratus',
                     'user-guide/skills/optional/mlops/mlops-peft',
+                    'user-guide/skills/optional/mlops/mlops-pixeltable',
                     'user-guide/skills/optional/mlops/mlops-pytorch-fsdp',
                     'user-guide/skills/optional/mlops/mlops-pytorch-lightning',
                     'user-guide/skills/optional/mlops/mlops-saelens',

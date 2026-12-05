@@ -7,6 +7,8 @@ from gateway.session_authorities import all_authorities
 
 logger = logging.getLogger(__name__)
 
+WORK_COUNT_PUBLISH_S = 0.25
+
 
 def executing_sessions(authority):
     for sid, live in getattr(authority, 'sessions', {}).items():
@@ -106,14 +108,43 @@ def interrupt_side_agents(runner, reason):
     return count
 
 
+def publish_work_count(authority):
+    """Re-publish the runner's in-flight count at once, for owner work that just started: a
+    dashboard or lifecycle guard reading ``gateway_state.json`` must not see it idle."""
+    persist = getattr(getattr(authority, 'runner', None), '_persist_active_agents', None)
+    if persist is not None:
+        persist()
+
+
 def persist_work_count(authority, _task=None):
     """Re-publish the runner's in-flight count when owner work it counts (a drain, a tracked
     mutation, a mailbox operation) ends: the agent-slot release that last wrote
     ``gateway_state.json`` ran while that work was still live, so without this write the
-    persisted count never returns to zero."""
-    persist = getattr(getattr(authority, 'runner', None), '_persist_active_agents', None)
-    if persist is not None:
+    persisted count never returns to zero. Each publish recounts every mounted session and
+    rewrites the file, and a boot's backlog of closes ends work several times per close
+    (#160731): on the owner loop, an end within ``WORK_COUNT_PUBLISH_S`` of the publish this
+    function made waits for one publish at the end of that window, so after an end the published
+    count trails the live one by at most that long."""
+    runner = getattr(authority, 'runner', None)
+    persist = getattr(runner, '_persist_active_agents', None)
+    if runner is None or persist is None:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
         persist()
+        return
+    if getattr(runner, '_work_count_window', None) is loop:
+        runner._work_count_changed = True
+        return
+    persist()
+
+    def close_window():
+        runner._work_count_window = None
+        if runner.__dict__.pop('_work_count_changed', False):
+            persist_work_count(authority)
+    runner._work_count_window = loop
+    loop.call_later(WORK_COUNT_PUBLISH_S, close_window)
 
 
 def mutation_tasks(authority):

@@ -855,4 +855,74 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
 
     unmount()
   })
+
+  it('discards an in-flight scoped tile transcript read if the tile closes before it resolves', async () => {
+    $sessionTiles.set([{ runtimeId: 'rt-tile-close', storedSessionId: 's-tile-close' }])
+
+    let resolveTile!: (payload: { messages: Array<{ content: string; role: string; timestamp: number }> }) => void
+    mockState.getLatestSessionMessages.mockReset()
+    mockState.getLatestSessionMessages.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveTile = resolve
+        })
+    )
+    mockState.getSession.mockResolvedValueOnce(
+      makeSession({ id: 's-tile-close', last_active: 2000, message_count: 3, title: 'Closing Tile' })
+    )
+
+    const updateSessionState = vi.fn()
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: 'rt-main',
+        activeStoredSessionId: 's-def-1',
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript: noop,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions: noop,
+        refreshSessions: noop,
+        requestGateway: vi.fn().mockResolvedValue({ sessions: [] }),
+        updateSessionState
+      })
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    updateSessionState.mockClear()
+
+    await act(async () => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'tile-close-1',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s-tile-close'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Close the tile while its scoped transcript fetch is still in flight.
+    $sessionTiles.set([])
+
+    await act(async () => {
+      resolveTile({
+        messages: [{ content: 'Late reply after close', role: 'assistant', timestamp: 2500 }]
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(updateSessionState).not.toHaveBeenCalled()
+
+    unmount()
+  })
 })

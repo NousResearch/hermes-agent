@@ -333,6 +333,20 @@ function beginTileTranscriptRequest(
   return () => tileRequestSequencesRef.current.get(signatureKey) !== requestId
 }
 
+function isTileStillPresent(
+  storedSessionId: string,
+  runtimeSessionId: string,
+  tilesOverride: TileTranscriptTarget[] | undefined,
+  preserveOtherSignatures: boolean
+): boolean {
+  // Scoped production passes (`preserveOtherSignatures: true`) pass a filtered
+  // subset of tiles to request, so liveness MUST check the live `$sessionTiles`
+  // store; only direct unit tests with a synthetic `tilesOverride` check the override.
+  const source = tilesOverride && !preserveOtherSignatures ? tilesOverride : $sessionTiles.get()
+
+  return source.some(t => t.storedSessionId === storedSessionId && t.runtimeId === runtimeSessionId)
+}
+
 export async function reconcileTileTranscripts({
   preserveOtherSignatures = false,
   requestSequenceRef,
@@ -379,12 +393,8 @@ export async function reconcileTileTranscripts({
       continue
     }
 
-    // With a tiles override (test path), the live $sessionTiles check can't
-    // see the synthetic tile — treat override tiles as present.
     const tileStillPresent = () =>
-      tilesOverride
-        ? tilesOverride.some(t => t.storedSessionId === storedSessionId && t.runtimeId === runtimeSessionId)
-        : $sessionTiles.get().some(t => t.storedSessionId === storedSessionId && t.runtimeId === runtimeSessionId)
+      isTileStillPresent(storedSessionId, runtimeSessionId, tilesOverride, preserveOtherSignatures)
 
     // Bot tiles are pinned to an exact owner (connection + target profile);
     // read from that backend, not whichever profile is foreground. Tiles

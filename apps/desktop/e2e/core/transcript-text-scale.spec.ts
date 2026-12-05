@@ -12,6 +12,9 @@ let page: Page
 // Each line's size at the Default preset (110%, the redesign's Figma sizes), found by its words.
 const LINES = {
   diffCounts: { at: 10, scope: "[data-slot='aui_thread-content']", text: '+1' },
+  diffLine: { at: 11.2, scope: '[data-file-edit]', text: 'bar' },
+  toolCommand: { at: 11.2, scope: "[data-slot='aui_thread-content']", text: '$ tail build.log' },
+  exitBadge: { at: 9.6, scope: "[data-slot='aui_thread-content']", text: 'exit 1' },
   usageGauge: { at: 10.4, scope: "[data-slot='aui_system-message-root']", text: /Today {2}\[\|\|/ },
   roomAuthor: { at: 12, scope: "[data-room-message='user']", text: 'Teknium' },
   roomNotice: { at: 12, scope: '[data-room-notice]', text: 'scout failed' },
@@ -57,6 +60,8 @@ test.beforeAll(async () => {
   browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
   page = await browser.newPage({ viewport: { width: 1280, height: 1200 }, reducedMotion: 'reduce' })
   await page.goto(`${server.resolvedUrls!.local[0]}${ROUTE.slice(1)}`)
+  // A terminal row opens on demand; its command and exit badge paint only then.
+  await page.locator("[data-slot='aui_thread-content'] button[aria-expanded='false']", { hasText: 'tail build.log' }).click()
 
   for (const line of Object.keys(LINES) as Line[]) {
     await expect(locate(line)).toBeAttached()
@@ -99,5 +104,11 @@ test.describe('the redesigned transcript at every chat text size', () => {
 
   test("a file edit's +/- counts grow with the chat text", async () => {
     await expectScales('diffCounts')
+  })
+
+  test("a tool's diff, command and exit badge grow with the chat text", async () => {
+    await expectScales('diffLine')
+    await expectScales('toolCommand')
+    await expectScales('exitBadge')
   })
 })

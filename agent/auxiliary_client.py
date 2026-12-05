@@ -629,8 +629,8 @@ def _is_codex_gpt54_or_gpt55(model: Optional[str], provider: Optional[str] = Non
     bare = _codex_route_bare_model(model, provider)
     if bare is None:
         return False
-    from agent.model_metadata import is_codex_context_variant
-    if is_codex_context_variant(bare):
+    from agent.model_metadata import CODEX_CONTEXT_VARIANT_SUFFIX
+    if bare.endswith(CODEX_CONTEXT_VARIANT_SUFFIX):  # an opted-in large window keeps the global threshold
         return False
     if "astra" in bare:
         return "900k" not in bare

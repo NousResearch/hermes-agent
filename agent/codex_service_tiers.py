@@ -102,25 +102,6 @@ def _account_catalog_token(access_token: Any) -> str | None:
     return token if isinstance(token, str) and token else None
 
 
-def warm_cold_catalog() -> bool:
-    """In a process that has tried no Codex catalog read yet, read this profile's own (stored login, at the
-    endpoint it is bound to) through the cached probe. True when one was read. Lets a catalog-only ``-900k`` alias that
-    reaches the wire before any context resolution (an auxiliary model, say) still be recognised."""
-    from agent import model_metadata as metadata
-    from agent.codex_headers import CODEX_AUX_BASE_URL
-    from hermes_cli.auth_codex import resolve_codex_runtime_credentials
-    from hermes_cli.auth_constants import AuthError
-    if metadata._codex_oauth_context_cache:  # a read was already attempted (a miss is negative-cached)
-        return False
-    try:
-        creds = resolve_codex_runtime_credentials(read_only=True)
-    except AuthError:  # no Codex login on this profile
-        return False
-    # The credential's own route, never a fixed host: a gateway's key is asked at that gateway only.
-    token, base = creds.get("api_key"), str(creds.get("base_url") or "").strip() or CODEX_AUX_BASE_URL
-    return isinstance(token, str) and bool(token) and bool(metadata._fetch_codex_oauth_context_lengths_with_source(token, base)[0])
-
-
 def codex_account_offers_tier(
     model: Any, tier: str, *, base_url: Any = None, access_token: Any = None,
 ) -> bool | None:
@@ -182,8 +163,8 @@ def apply_daybreak(agent: Any, overrides: dict[str, Any]) -> None:
 
 
 def extended_context_window(model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None) -> int | None:
-    """The budget a ``-900k`` pick resolves to on this account (the picker's toggle label), or None when
-    ``model`` is not a valid variant on the ChatGPT/Codex subscription route or the catalog is unreadable."""
+    """The budget a ``-900k`` pick resolves to on this account (the picker's toggle label), or None when this
+    account's catalog gives it no larger window than the base, the route is not the subscription, or it is unread."""
     from agent.codex_headers import CODEX_AUX_BASE_URL, is_official_codex_base_url
     from agent import model_metadata as metadata
     from hermes_cli.models import normalize_provider
@@ -195,8 +176,10 @@ def extended_context_window(model: Any, *, provider: Any = None, base_url: Any =
     token = _account_catalog_token(access_token)
     if token is None:
         return None
+    # This account's own catalog entry only: a window above the base's is what the opt-in really buys here.
     ctx, source = metadata._resolve_codex_oauth_context_length_with_source(str(model), token, base)
-    return ctx if source in {"live", "memory"} and metadata.is_codex_context_variant(model) else None
+    base_ctx, _ = metadata._resolve_codex_oauth_context_length_with_source(metadata.strip_codex_context_variant_suffix(str(model)), token, base)
+    return ctx if source in {"live", "memory"} and ctx and base_ctx and ctx > base_ctx else None
 
 
 def ultrafast_offered(model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None) -> bool:

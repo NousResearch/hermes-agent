@@ -1710,42 +1710,30 @@ def codex_extended_window(slug: Optional[str], ctx: Any = None, max_ctx: Any = N
     return CODEX_EXTENDED_CONTEXT_CAP if stale else None
 
 
-def _catalog_extends(slug: str) -> bool:
-    """Any cached account catalog extends ``slug`` (token-free wire/validation only; budgets stay per account)."""
-    with MEMO_LOCK:
-        snapshots = [(ctxs, _codex_oauth_max_context_cache.get(key, {})) for key, (ctxs, _at) in _codex_oauth_context_cache.items()]
-    return any((key := _codex_catalog_key(ctxs, slug)) is not None and codex_extended_window(key, ctxs[key], maxes.get(key)) for ctxs, maxes in snapshots)
-
-
 def is_codex_900k_base(model: Optional[str]) -> bool:
-    """Single source of truth for ``-900k`` VALIDITY (resolution, /model validation, wire stripping):
-    the offline allowlist, or any account catalog this process has read that extends the slug."""
+    """Whether ``model`` is on the offline allowlist (the token-free answer: /model validation without a catalog,
+    offline picker hints). Offering and budgets read the session's own catalog via :func:`codex_extended_window`."""
     slug = _bare_codex_slug(model)
-    if not slug or slug.endswith(CODEX_CONTEXT_VARIANT_SUFFIX):
-        return False
-    return _allowlisted_900k_base(slug) or _catalog_extends(slug)
+    return bool(slug) and not slug.endswith(CODEX_CONTEXT_VARIANT_SUFFIX) and _allowlisted_900k_base(slug)
 
 
 def _codex_variant_base(model: Optional[str]) -> Optional[str]:
-    """Lowercased eligible base of a VALID ``-900k`` variant, else None (``gpt-5.5-900k`` is an invalid alias)."""
+    """Lowercased allowlisted base of a ``-900k`` variant, else None (``gpt-5.5-900k`` is an invalid alias)."""
     slug = _bare_codex_slug(model)
     base = slug[: -len(CODEX_CONTEXT_VARIANT_SUFFIX)] if slug.endswith(CODEX_CONTEXT_VARIANT_SUFFIX) else None
-    if base is None or is_codex_900k_base(base):
-        return base
-    from agent.codex_service_tiers import warm_cold_catalog  # a catalog-only alias can reach the wire first
-    return base if warm_cold_catalog() and _catalog_extends(base) else None
+    return base if base is not None and is_codex_900k_base(base) else None
 
 
 def is_codex_context_variant(model: Optional[str]) -> bool:
-    """Suffix AND eligible base — ``gpt-5.5-900k`` is an invalid alias, not a variant."""
+    """Suffix AND allowlisted base — ``gpt-5.5-900k`` is an invalid alias, not a variant."""
     return _codex_variant_base(model) is not None
 
 
 def strip_codex_context_variant_suffix(model: Optional[str]) -> str:
-    """Wire-safe slug with a VALID ``-900k`` suffix removed (vendor prefix kept); an ineligible alias is
-    returned unchanged so it fails honestly at the API instead of running as another model."""
+    """Wire slug: a trailing ``-900k`` removed (vendor prefix kept). Syntactic, never a catalog read: the suffix is
+    Hermes' own alias namespace and Codex publishes no slug ending in it, so the bare model is always what goes out."""
     raw = (model or "").strip()
-    return raw[: -len(CODEX_CONTEXT_VARIANT_SUFFIX)] if _codex_variant_base(raw) is not None else raw
+    return raw[: -len(CODEX_CONTEXT_VARIANT_SUFFIX)] if raw.lower().endswith(CODEX_CONTEXT_VARIANT_SUFFIX) else raw
 
 
 has_codex_context_variant = is_codex_900k_base  # picker-side alias
@@ -1830,7 +1818,7 @@ def _codex_oauth_token_fingerprint(access_token: str, base_url: str = "") -> str
     return hashlib.sha256(f"{access_token}\n{(base_url or '').strip().rstrip('/')}".encode()).hexdigest()[:16]
 
 
-def _remember_no_codex_catalog(cache_key: str) -> None:
+def _remember_no_codex_catalog(cache_key: str) -> dict[str, int]:
     """A probe that found no catalog (down, non-200, not Codex-shaped) is remembered briefly: context
     resolution runs on init, /status, aux and @-reference turns, and each miss can block ~30s. The entry is
     stamped as if cached ``TTL - NEGATIVE_TTL`` ago, so the shared freshness check expires it after
@@ -1840,9 +1828,13 @@ def _remember_no_codex_catalog(cache_key: str) -> None:
         now = time.time()
         current = _codex_oauth_context_cache.get(cache_key)
         if current is not None and current[0] and now - current[1] < _CODEX_OAUTH_CONTEXT_CACHE_TTL:
-            return
+            return current[0]
         bound_codex_caches(cache_key)
-        _codex_oauth_context_cache[cache_key] = ({}, now - _CODEX_OAUTH_CONTEXT_CACHE_TTL + _CODEX_OAUTH_CONTEXT_NEGATIVE_TTL)
+        # The last positive catalog stays (only its retry is throttled): a failed refresh is no newer evidence,
+        # so a running catalog-only ``-900k`` session keeps its window until a successful read replaces it.
+        last = current[0] if current is not None else {}
+        _codex_oauth_context_cache[cache_key] = (last, now - _CODEX_OAUTH_CONTEXT_CACHE_TTL + _CODEX_OAUTH_CONTEXT_NEGATIVE_TTL)
+    return last
 
 
 @model_metadata_http.offline_skip(lambda *_a, **_k: ({}, False))
@@ -1867,12 +1859,10 @@ def _fetch_codex_oauth_context_lengths_with_source(access_token: str, base_url: 
         )
         if status != 200:
             logger.debug("Codex /models probe returned HTTP %s; falling back to hardcoded defaults", status)
-            _remember_no_codex_catalog(cache_key)
-            return {}, False
+            return _remember_no_codex_catalog(cache_key), False
     except Exception as exc:
         logger.debug("Codex /models probe failed: %s", exc)
-        _remember_no_codex_catalog(cache_key)
-        return {}, False
+        return _remember_no_codex_catalog(cache_key), False
     from agent.codex_service_tiers import remember_catalog
     remember_catalog(cache_key, entries)
     result: dict[str, int] = {}
@@ -1884,8 +1874,7 @@ def _fetch_codex_oauth_context_lengths_with_source(access_token: str, base_url: 
             if isinstance(max_ctx, int) and max_ctx > 0:
                 max_result[slug.strip()] = max_ctx
     if not result:
-        _remember_no_codex_catalog(cache_key)
-        return {}, False
+        return _remember_no_codex_catalog(cache_key), False
     # Max first: a reader that sees the fresh context entry must also see its cap.
     with MEMO_LOCK:
         bound_codex_caches(cache_key)
@@ -1914,10 +1903,10 @@ def _resolve_codex_oauth_context_length_with_source(model: str, access_token: st
         return None, ""
     def _apply_verified_bump(ctx: int, source: str, catalog_max: Optional[int] = None) -> tuple[int, str]:
         """Opted-in ``-900k`` variants only: :func:`codex_extended_window` over this account's windows."""
-        bumped = codex_extended_window(lookup_bare, ctx, catalog_max) if is_codex_context_variant(model_bare) else None
+        opted_in = _bare_codex_slug(model_bare).endswith(CODEX_CONTEXT_VARIANT_SUFFIX)
+        bumped = codex_extended_window(lookup_bare, ctx, catalog_max) if opted_in else None
         return (bumped or ctx), source
-    # The catalog knows only the base slug: drop ``-900k`` (validity is judged after the fetch, which may be
-    # what makes a catalog-derived variant valid) and any ``vendor/`` namespace display/aux callers pass.
+    # The catalog knows only the base slug: drop ``-900k`` and any ``vendor/`` namespace display/aux callers pass.
     lookup_bare = _bare_codex_slug(model_bare).removesuffix(CODEX_CONTEXT_VARIANT_SUFFIX)
     catalog_max = None
     if access_token:

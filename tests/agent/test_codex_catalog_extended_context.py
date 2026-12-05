@@ -1,9 +1,10 @@
-"""Codex ``-900k`` choices come from the account catalog's windows, not a per-model allowlist (#157241)."""
+"""Codex ``-900k`` choices come from the account's OWN catalog windows, not a per-model allowlist (#157241);
+the wire strips the Hermes-only suffix without reading any catalog."""
 
 import base64
 import json
 import sys
-from unittest.mock import patch
+import time
 
 import pytest
 
@@ -22,16 +23,20 @@ def _jwt(subject: str) -> str:
     return f"{header}.{enc(json.dumps({'sub': subject}).encode())}.sig"
 
 
+A, B = _jwt("account-a"), _jwt("account-b")
+
+
 class _Catalogs:
-    """One fake ``/models`` per (credential, endpoint): what each account/route publishes."""
+    """One fake ``/models`` per (credential, endpoint); ``down`` answers 503 everywhere."""
 
     def __init__(self, by_route):
-        self.by_route = by_route
+        self.by_route, self.down = by_route, False
 
     def get(self, url, headers=None, **_kw):
         token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
         rows = next((rows for (tok, base), rows in self.by_route.items() if tok == token and url.startswith(base)), [])
-        return type("Resp", (), {"status_code": 200, "json": lambda _self: {"models": rows}})()
+        status = 503 if self.down else 200
+        return type("Resp", (), {"status_code": status, "json": lambda _self: {"models": rows}})()
 
 
 @pytest.fixture
@@ -43,93 +48,66 @@ def catalogs(monkeypatch):
         fake = _Catalogs(by_route)
         monkeypatch.setattr(mm.model_metadata_http, "get", fake.get)
         monkeypatch.setitem(sys.modules, "httpx", fake)
+        return fake
     return install
 
 
-def _row(ctx, max_ctx, **extra):
-    return {"slug": FUTURE, "context_window": ctx, "max_context_window": max_ctx, "priority": 1, **extra}
-
-
-def _picker(token, base=CHATGPT):
-    return codex_models._fetch_models_from_api(token, base_url=base)
+def _row(ctx, max_ctx, slug=FUTURE, **extra):
+    return {"slug": slug, "context_window": ctx, "max_context_window": max_ctx, "priority": 1, **extra}
 
 
 def _budget(model, token, base=CHATGPT):
     return mm._resolve_codex_oauth_context_length_with_source(model, token, base)[0]
 
 
-@pytest.mark.parametrize("max_ctx,window", [(700_000, 700_000), (1_200_000, 900_000)])
-def test_unknown_slug_with_a_larger_catalog_max_gets_the_choice_and_its_window(catalogs, max_ctx, window):
-    token = _jwt("account-a")
-    catalogs({(token, CHATGPT): [_row(300_000, max_ctx)]})
-    models = _picker(token)
-    assert models[models.index(FUTURE) + 1] == f"{FUTURE}-900k"
-    assert _budget(f"{FUTURE}-900k", token) == window  # min(900K verified cap, catalog max)
-    assert _budget(FUTURE, token) == 300_000  # the base keeps its cheaper advertised window
-    assert mm.strip_codex_context_variant_suffix(f"{FUTURE}-900k") == FUTURE  # the wire gets the bare slug
+# (case, this account's row, another account's row, offered, -900k budget for THIS account)
+_TABLE = [
+    ("extends", _row(300_000, 700_000), None, True, 700_000),
+    ("extends past the cap", _row(300_000, 1_200_000), None, True, 900_000),
+    ("equal", _row(300_000, 300_000), None, False, 300_000),
+    ("smaller", _row(300_000, 200_000), None, False, 300_000),
+    ("missing max", _row(300_000, None), None, False, 300_000),
+    ("missing ctx", _row(None, 700_000), None, False, None),
+    ("string", _row(300_000, "872000"), None, False, 300_000),
+    ("bool", _row(300_000, True), None, False, 300_000),
+    ("negative", _row(-1, 700_000), None, False, None),
+    # A hidden row is never listed, but a typed pick still gets the window the catalog publishes for it.
+    ("hidden", _row(300_000, 700_000, visibility="hide"), None, False, 700_000),
+    # Another account's catalog extending the slug neither offers nor raises it for this one.
+    ("only another account extends", _row(300_000, 300_000), _row(300_000, 700_000), False, 300_000),
+    ("this account lacks the slug", None, _row(300_000, 700_000), False, None),
+]
 
 
-@pytest.mark.parametrize("row", [
-    _row(300_000, 300_000), _row(300_000, 200_000), _row(300_000, None), _row(None, 700_000),
-    _row(300_000, "872000"), _row(300_000, True), _row(-1, 700_000), _row(300_000, 700_000, visibility="hide"),
-], ids=["equal", "smaller", "missing-max", "missing-ctx", "string", "bool", "negative", "hidden"])
-def test_equal_missing_malformed_or_hidden_windows_offer_nothing_and_raise_nothing(catalogs, row):
-    token = _jwt("account-a")
-    catalogs({(token, CHATGPT): [row, {"slug": "gpt-6-sol", "context_window": 272_000, "priority": 2}]})
-    assert f"{FUTURE}-900k" not in _picker(token)
-    ctx = row["context_window"] if type(row["context_window"]) is int and row["context_window"] > 0 else None
-    if row.get("visibility") != "hide":
-        assert _budget(f"{FUTURE}-900k", token) == ctx
-
-
-def test_another_account_or_endpoint_does_not_inherit_the_choice(catalogs):
-    a, b = _jwt("account-a"), _jwt("account-b")
-    catalogs({
-        (a, CHATGPT): [_row(300_000, 700_000)],
-        (b, CHATGPT): [_row(300_000, 300_000)],
-        (a, GATEWAY): [_row(300_000, None)],
-    })
-    assert f"{FUTURE}-900k" in _picker(a)
-    assert _budget(f"{FUTURE}-900k", a) == 700_000
-    assert f"{FUTURE}-900k" not in _picker(b)
-    assert _budget(f"{FUTURE}-900k", b) == 300_000
-    assert f"{FUTURE}-900k" not in _picker(a, GATEWAY)
-    assert _budget(f"{FUTURE}-900k", a, GATEWAY) == 300_000
-
-
-def test_a_saved_allowlisted_pick_still_resolves_and_strips_offline(catalogs):
-    catalogs({})
-    assert mm.strip_codex_context_variant_suffix("gpt-6-sol-900k") == "gpt-6-sol"
-    assert mm._resolve_codex_oauth_context_length_with_source("gpt-6-sol-900k") == (900_000, "fallback")
-    assert "gpt-6-sol-900k" in codex_models._finalize_codex_models(["gpt-6-sol"])
-    with patch.object(mm, "_catalog_extends", return_value=False):
-        assert mm.strip_codex_context_variant_suffix(f"{FUTURE}-900k") == f"{FUTURE}-900k"
-
-
-def test_the_shared_model_list_every_non_desktop_picker_reads_keeps_the_900k_rows(catalogs, monkeypatch, tmp_path):
-    """CLI ``/model``, ``hermes model``, the TUI, messaging ``/model`` and ACP list ``-900k`` ids as models
-    of their own; only the Desktop renderer folds them into a toggle."""
-    token = _jwt("account-a")
+@pytest.mark.parametrize("own,other,offered,budget", [case[1:] for case in _TABLE], ids=[case[0] for case in _TABLE])
+def test_the_own_account_catalog_decides_offering_and_budget(catalogs, monkeypatch, tmp_path, own, other, offered, budget):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
-    catalogs({(token, CHATGPT): [
-        {"slug": "gpt-6.2-sol", "context_window": 500_000, "max_context_window": 872_000, "priority": 1},
-        {"slug": "gpt-6-astra", "context_window": 272_000, "max_context_window": 272_000, "priority": 2},
-    ]})
-    models = codex_models.get_codex_model_ids(access_token=token, base_url=CHATGPT)
+    catalogs({
+        (A, CHATGPT): [*([own] if own else []), _row(272_000, 872_000, slug="gpt-6.2-sol", priority=2)],
+        (B, CHATGPT): [other] if other else [],
+    })
+    _budget(f"{FUTURE}-900k", B)  # account B's catalog is read in this process first
+    models = codex_models.get_codex_model_ids(access_token=A, base_url=CHATGPT)  # what every non-Desktop picker lists
+    assert (f"{FUTURE}-900k" in models) is offered
     assert models[models.index("gpt-6.2-sol") + 1] == "gpt-6.2-sol-900k"
-    assert "gpt-6-astra-900k" not in models  # allowlisted, but this catalog publishes no larger window
+    assert _budget(f"{FUTURE}-900k", A) == budget
+    if own and type(own["context_window"]) is int and own["context_window"] > 0:
+        assert _budget(FUTURE, A) == own["context_window"]  # the base keeps its cheaper advertised window
+    assert f"{FUTURE}-900k" not in codex_models.get_codex_model_ids(access_token=A, base_url=GATEWAY)  # nor another endpoint
 
 
-def test_a_catalog_only_alias_is_stripped_on_the_wire_before_any_context_resolution(catalogs, monkeypatch):
-    """A fresh process whose first use of ``X-900k`` is the wire (an auxiliary model) reads the stored login's
-    catalog itself, so the bare slug goes out instead of an alias Codex rejects."""
-    token = _jwt("account-a")
-    catalogs({(token, GATEWAY): [_row(300_000, 700_000)]})
-    asked = []
-    real_get = mm.model_metadata_http.get
-    monkeypatch.setattr(mm.model_metadata_http, "get", lambda url, **kw: asked.append(url) or real_get(url, **kw))
-    # The stored login is bound to a gateway: its catalog is read there, and only there.
-    monkeypatch.setattr("hermes_cli.auth_codex.resolve_codex_runtime_credentials",
-                        lambda **_kw: {"api_key": token, "base_url": GATEWAY})
+def test_the_wire_strips_the_alias_without_any_catalog_and_a_failed_refresh_keeps_the_budget(catalogs, monkeypatch):
+    fake = catalogs({(A, CHATGPT): [_row(300_000, 700_000)]})
+    # No catalog read yet in this process (an auxiliary model, say): the bare slug still goes out,
+    # and nothing is fetched to decide it.
     assert mm.strip_codex_context_variant_suffix(f"{FUTURE}-900k") == FUTURE
-    assert asked and all(url.startswith(GATEWAY) for url in asked)
+    assert mm.strip_codex_context_variant_suffix(f"openai/{FUTURE}-900k") == f"openai/{FUTURE}"
+    assert not mm._codex_oauth_context_cache
+    assert _budget(f"{FUTURE}-900k", A) == 700_000
+    fake.down = True
+    later = time.time() + mm._CODEX_OAUTH_CONTEXT_CACHE_TTL + 1
+    monkeypatch.setattr(mm.time, "time", lambda: later)
+    assert _budget(f"{FUTURE}-900k", A) == 700_000  # a 503 after the TTL keeps the last known window
+    assert mm.strip_codex_context_variant_suffix(f"{FUTURE}-900k") == FUTURE
+    # A saved allowlisted pick resolves offline too.
+    assert mm._resolve_codex_oauth_context_length_with_source("gpt-6-sol-900k") == (900_000, "fallback")

@@ -611,67 +611,6 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) + var(--portal-space-tight));
 }
 
-/* 240px Settings popover menu (HADESK-265 §5 / Figma 2663:16689). */
-:root[data-shell='portal'] .portal-settings-menu-popover {
-  width: 15rem;
-  padding: 0.25rem;
-  border-radius: var(--portal-radius-floating);
-}
-
-:root[data-shell='portal'] .portal-settings-menu-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.125rem;
-}
-
-:root[data-shell='portal'] .portal-settings-menu-item {
-  display: flex;
-  width: 100%;
-  height: 2rem;
-  align-items: center;
-  gap: 0.5rem;
-  padding-inline: 0.625rem;
-  border-radius: var(--portal-radius-control);
-  color: var(--portal-nav-ink);
-  font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-regular);
-  text-align: start;
-  cursor: pointer;
-}
-
-:root[data-shell='portal'] .portal-settings-menu-item:hover,
-:root[data-shell='portal'] .portal-settings-menu-item:focus-visible {
-  background-color: var(--portal-nav-fill-hover);
-  color: var(--portal-nav-ink-active);
-  outline: none;
-}
-
-:root[data-shell='portal'] .portal-settings-menu-item[data-active='true'] {
-  background-color: var(--portal-nav-fill-selected);
-  color: var(--portal-nav-brand-ink);
-  font-weight: var(--portal-weight-semibold);
-}
-
-/* The menu's search row: a 32px field-shaped button that hands over to the settings palette. Its
-   placeholder uses the menu's normal ink (the menu is chrome, so it stays at menu contrast). */
-:root[data-shell='portal'] .portal-settings-menu-search {
-  cursor: text;
-}
-
-:root[data-shell='portal'] .portal-settings-menu-search-hint {
-  margin-inline-start: auto;
-  color: var(--portal-nav-count-ink);
-  font-size: var(--portal-type-micro-size);
-  letter-spacing: var(--portal-tracking-chip);
-}
-
-:root[data-shell='portal'] .portal-settings-menu-divider {
-  height: 1px;
-  margin: 0.25rem 0.5rem;
-  background-color: var(--portal-stroke-divider);
-}
-
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button {
   inline-size: var(--portal-rail-button);
   block-size: var(--portal-rail-button);

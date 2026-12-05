@@ -238,9 +238,9 @@ _ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0
 # value honours backslash escapes (``"a\"b c"``) and a single-quoted one the shell's
 # ``'\''`` splice, and either may span a newline. The body is capped and possessive: an
 # unterminated or over-long quote masks through the end of its line instead of only its
-# first word, and never rescans the rest of the text from every flag.
+# first word, and never rescans the rest of the text from every flag. An unquoted value is captured whole and split at its first unquoted shell separator in _mask_flag_value (#162644).
 _QUOTED_FLAG_VALUE = (r"\"(?:\\[\s\S]|[^\"\\]){1,512}+\"|'(?:'\\''|[^']){1,512}+'"
-                      r"|[\"'][^\n]*+|\S+")
+                      r"|['\"][^\n]*+|\S+")
 _CLI_SECRET_FLAG_NAMES = (r"(?:password|passwd|passphrase|pass|token|api[-_]?key|apikey"
                           r"|client[-_]?secret|access[-_]?key|account[-_]?key|auth[-_]?token|session[-_]?token"
                           r"|secret|bearer|credential)s?")
@@ -281,10 +281,10 @@ _ENV_ASSIGN_LOWER_RE = re.compile(
     r"(?<![a-z0-9_])([a-z0-9_]+(?:_|^)(?:key|pass|pw|token|secret|password|passwd|credential|auth)(?=[^a-z0-9_]|$))\s*=\s*(['\"]?)(\S+)\2",
     re.IGNORECASE,
 )
+_ENV_KEY_SHAPE_RE = re.compile(rf"(?:[A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}}|(?i:[a-z0-9_]+(?:_|^)(?:key|pass|pw|token|secret|password|passwd|credential|auth)))")
 
 # Lowercase / dotted config-file keys (``spring.datasource.password=x``,
-# line-start ``password=x``). Carve-outs vs prose/code/URLs: values stop at
-# whitespace AND ``&`` (form bodies go pair-by-pair via _redact_form_body);
+# line-start ``password=x``). Carve-outs vs prose/code/URLs: values stop at whitespace and ``&`` (form bodies go pair-by-pair via _redact_form_body); the DOTTED pass keeps that boundary: a config ``;`` stays inside the value (#162644).
 # _CFG_DOTTED_RE needs a NAMESPACED key; _CFG_ANCHORED_RE needs line start
 # (optionally after ``export``). The ``://`` URL guard lives at the call site.
 # The spaced ``key = value`` form is code-shaped too, so it has its own gate: agent/redact_spaced_cfg.py.
@@ -967,10 +967,10 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
             return match.group(0)
         if _is_flag_path_reference(match.group("flag"), stripped):
             return match.group(0)
-    masked = (mask or _mask_token)(stripped)
+    head, tail = (stripped, "") if value[:1] in ("'", '"') or "://" in value or match.re not in (_CLI_SECRET_FLAG_RE, _CLI_LOGIN_P_RE) else _split_shell_value(value); masked = (mask or _mask_token)(head if tail else stripped)
     start = match.start("value") - match.start(0)
     end = match.end("value") - match.start(0)
-    return match.group(0)[:start] + masked + match.group(0)[end:]
+    return match.group(0)[:start] + masked + tail + match.group(0)[end:]
 
 
 # A space-separated flag is followed by whatever comes next, which in ``--help`` output and
@@ -1275,6 +1275,13 @@ def _assignment_sub(render, *, check_keyword: bool):
         groups = m.groups()
         if not _should_redact_assignment(groups[0], groups[-1], check_keyword=check_keyword):
             return m.group(0)
+        if m.re in (_ENV_ASSIGN_RE, _ENV_ASSIGN_LOWER_RE, _CFG_ANCHORED_RE, _CFG_DOTTED_RE) and (prev := m.string[m.start() - 1:m.start()]) not in ("_", "-", ".") and not prev.isalnum() and "://" not in groups[-1]:
+            env_key = _ENV_KEY_SHAPE_RE.fullmatch(groups[0].split()[-1]); head, tail = _split_shell_value(groups[1] + groups[-1] + groups[1]) if groups[1] else _split_shell_value(groups[-1])
+            if groups[1] and tail and (m.re in (_ENV_ASSIGN_RE, _ENV_ASSIGN_LOWER_RE) or env_key) and len(head) > 1: return render(groups[:-2] + ((groups[1], head[1:-1]) if head[-1] == groups[1] else ("", head))) + tail
+            if not groups[1] and env_key and m.re in (_CFG_ANCHORED_RE, _CFG_DOTTED_RE) and tail and len(head) > 1 and head[0] in "'\"" and head[-1] == head[0] and (_REDACTION_MARKER_RE.fullmatch(head[1:-1]) or (len(head) == 15 and head[7:10] == "...")):
+                return render(groups[:-2] + (head[0], head[1:-1])) + tail
+            if not groups[1] and (not tail or m.re in (_ENV_ASSIGN_RE, _ENV_ASSIGN_LOWER_RE) or (env_key and (_REDACTION_MARKER_RE.search(head) or (len(head) >= 13 and head[6:9] == "...")))):
+                return render(groups[:-1] + (head,)) + tail
         return render(groups)
     return _sub
 
@@ -1308,6 +1315,27 @@ def _redact_json_affixed_key_escaped(m: "re.Match[str]", mask) -> str:
     if not _json_affixed_key_secret(m.group(3), m.group(4)):
         return m.group(0)
     return f'{m.group(1)}: {m.group(2)}"{mask(m.group(4))}{m.group(2)}"'
+
+
+def _split_shell_value(token: str) -> "tuple[str, str]":  # first unquoted shell separator (#162644)
+    frames, skip, dollar = [], False, False
+    for i, c in enumerate(token):
+        if (consumed := skip) or (c == "\\" and (not frames or frames[-1] != "'")):
+            skip = not consumed
+        elif frames and frames[-1] in ("'", '"', "`", "$'"):
+            if c == frames[-1][-1]: frames.pop()
+            elif frames[-1] not in ("'", "$'") and (c == "`" or (c == "$" and not dollar and token[i + 1:i + 2] in ("(", "{", "["))):
+                frames.append(c if c == "`" else token[i + 1]); skip = c == "$"
+        elif c == "#" and frames and frames[-1] == "(" and token[i - 1] in ";|&()<>":
+            return token, ""
+        elif c in "'\"`" or (c == "(" and (dollar or not frames or frames[-1] != "{")) or (c == "{" and dollar) or (c == "[" and (dollar or (frames and frames[-1] == "["))):
+            frames.append("$'" if c == "'" and dollar else c)
+        elif c in ")]}" and frames and frames[-1] == ("(" if c == ")" else "{" if c == "}" else "["):
+            frames.pop()
+        elif not frames and c in ";|&)":
+            return token[:i], token[i:]
+        dollar = c == "$" and not consumed and not dollar
+    return token, ""
 
 
 def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:

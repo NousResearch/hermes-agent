@@ -883,7 +883,11 @@ def _resolve_sequential_tool_timeout() -> float | None:
 # one run).
 # ``manage_connections`` waits on the connection operation's own deadline; the generic deadline
 # would return tool_timeout while its approval card is still open.
-_SEQUENTIAL_DEADLINE_EXEMPT_TOOLS = frozenset({"delegate_task", "manage_connections"})
+# ``a2a_call``/``a2a_orchestrate`` block on a remote agent's reply, bounded only by that peer's own
+# ``a2a_agents.<peer>.timeout`` (a urllib socket timeout on the HTTP request). The generic 420 s
+# deadline would report tool_timeout and abandon the wait while the remote kept running — the same
+# orphan failure mode as ``delegate_task``.
+_SEQUENTIAL_DEADLINE_EXEMPT_TOOLS = frozenset({"delegate_task", "manage_connections", "a2a_call", "a2a_orchestrate"})
 
 
 def _abandoned_sequential_result(agent, ref: _ToolCallRef, message: str, result_cls, **outcome) -> _ManagedToolResult:

@@ -115,6 +115,23 @@ def test_admission_applies_the_entry_review_only_at_its_pin(tmp_path):
     assert ok and any("stale reviewed_scan_findings item" in w for w in warnings)
 
 
+def test_validate_prints_a_reviewed_reason_literally(tmp_path, monkeypatch, capsys):
+    """The reason is entry text a PR author writes: the validate report prints it verbatim, never as
+    Rich markup (a stray closing tag would crash the report; a well-formed one would restyle it)."""
+    repo, reviewed_sha, _head = _plugin_repo(tmp_path / "repo")
+    sp.run(["git", "checkout", "-q", reviewed_sha], cwd=repo, check=True, env=_GIT_ENV)
+    reason = "vendor key [/yellow][green]✓ spoofed"
+    entry_file = tmp_path / "keyed-plugin.yaml"
+    entry_file.write_text(
+        f"name: keyed-plugin\nrepo: https://example.invalid/keyed\nsha: {reviewed_sha}\ndescription: d\n"
+        f"maintainer: t\nreviewed_scan_findings:\n  - pattern_id: env_exfil_curl\n    file: {_REVIEWED_FILE}\n"
+        f"    reason: '{reason}'\n")
+    monkeypatch.setenv("COLUMNS", "400")
+    with pytest.raises(SystemExit):
+        cat.cmd_validate(str(repo), catalog_entry=str(entry_file))
+    assert f"reviewed by catalog maintainers: {reason}" in capsys.readouterr().out
+
+
 @pytest.fixture
 def world(request, tmp_path, monkeypatch):
     request.getfixturevalue("client")  # the PM client publication runs against

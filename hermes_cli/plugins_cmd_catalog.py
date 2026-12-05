@@ -930,19 +930,22 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
     if as_json:
         print(json.dumps(report.to_dict(), indent=2))
         sys.exit(report.exit_code)
+    from rich.markup import escape
     console = _console()
     console.print()
+    # Details, warnings and notes quote plugin and catalog-entry text (a reviewed finding's reason):
+    # printed literally, never parsed as Rich markup.
     for check_name, ok, detail in report.checks:
-        console.print(f"{'[green]✓[/green]' if ok else '[red]✗[/red]'} {check_name}"
-                      + (f" [dim]— {detail}[/dim]" if detail else ""))
+        console.print(f"{'[green]✓[/green]' if ok else '[red]✗[/red]'} {escape(check_name)}"
+                      + (f" [dim]— {escape(detail)}[/dim]" if detail else ""))
     for warning in report.warnings:
-        console.print(f"[yellow]⚠ {warning}[/yellow]")
+        console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
     if report.isolation:
         from hermes_cli.plugin_isolation_audit import IsolationReport
         iso = IsolationReport(report.isolation["verdict"], report.isolation["reasons"], report.isolation["notes"])
         console.print(f"{'[green]◆[/green]' if iso.host_ready else '[dim]◇[/dim]'} Isolation [dim]— {iso.summary()}[/dim]")
         for note in iso.notes:
-            console.print(f"  [dim]· {note}[/dim]")
+            console.print(f"  [dim]· {escape(note)}[/dim]")
     console.print()
     console.print("[green bold]Validation passed.[/green bold]" if report.ok else "[red bold]Validation failed.[/red bold]")
     sys.exit(report.exit_code)

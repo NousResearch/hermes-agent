@@ -63,6 +63,26 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 args[key] = [value]
                 logger.info("coerce_tool_args: wrapped bare string in list for %s.%s", tool_name, key)
                 continue
+            if isinstance(value, dict):
+                # A dict is not a list of items for an array-of-object schema: wrapping a
+                # bare dict would mint an item whose fields nest one level deep and every
+                # required field (todo item ``id``) fails validation — the #161117 log
+                # (``wrapped bare dict in list``) plus ``required: 'id'``. A dict that owns
+                # the array under a key of the SAME name is a misnested envelope (the
+                # tool_call bridge double-wrapping the tool's arguments): unwrap exactly one
+                # level and let the native-container path normalize the real items.
+                if value.get(key) is not None:
+                    args[key] = _normalize_json_strings_for_schema(
+                        value.get(key), prop_schema, root_schema=parameters)
+                    logger.warning("coerce_tool_args: %s.%s arrived misnested as a dict "
+                                   "wrapping the array under the same key — unwrapped one "
+                                   "level (#161117)", tool_name, key)
+                    continue
+                args[key] = _normalize_json_strings_for_schema(
+                    value, prop_schema, root_schema=parameters)
+                logger.info("coerce_tool_args: kept bare dict unwrapped for %s.%s "
+                            "(array of objects)", tool_name, key)
+                continue
             args[key] = [value]
             logger.info("coerce_tool_args: wrapped bare %s in list for %s.%s", type(value).__name__, tool_name, key)
             continue

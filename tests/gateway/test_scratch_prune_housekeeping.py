@@ -32,15 +32,16 @@ def test_housekeeping_prunes_every_served_home_again_once_its_hour_is_up(scratch
     from agent.checkpoints import maintenance as checkpoint_maintenance
 
     launch = tmp_path / "launch"
-    served = launch / "profiles" / "b"
-    for home in (launch, served):
+    served, unused = launch / "profiles" / "b", launch / "profiles" / "c"
+    for home in (launch, served, unused):
         home.mkdir(parents=True)
         (home / "config.yaml").write_text("model:\n  provider: nous\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(launch))
     # Its ``git gc`` is not what this test is about, and it can block for tens of seconds.
     monkeypatch.setattr(checkpoint_maintenance, "auto_prune_from_config", lambda: None)
     runner = SimpleNamespace(config=SimpleNamespace(
-        multiplex_profiles=True, _runtime_profile_homes=(("default", launch), ("b", served))))
+        multiplex_profiles=True,
+        _runtime_profile_homes=(("default", launch), ("b", served), ("c", unused))))
 
     # Boot: this process resolves both roots, which spends its one pass per root.
     monkeypatch.setattr(constants, "_scratch_pruned_roots", set(), raising=False)
@@ -60,3 +61,5 @@ def test_housekeeping_prunes_every_served_home_again_once_its_hour_is_up(scratch
 
     gateway_run._start_gateway_housekeeping(_OneTickStopEvent(), interval=0, runner=runner)
     assert scratch_prune_spawns == scratches  # stamped again: the next tick starts nothing
+    # A served profile that never wrote a scratch folder is given none (no folder, stamp or child).
+    assert not (unused / "cache" / "scratch").exists()

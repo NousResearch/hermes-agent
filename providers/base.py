@@ -782,8 +782,19 @@ class ProviderProfile:
     # Curated ids registered as this provider's row of core's static catalog (model detection,
     # defaults, validation) the way a built-in provider's curated list is; empty = no row.
     static_models: tuple = field(default=(), kw_only=True)
-    # Credential files (``~`` allowed) whose mtime is folded into every cached catalog's fingerprint.
+    # Credential files (``~`` allowed) whose content signature is folded into every cached catalog's
+    # fingerprint (content, not mtime: the vendor CLI rewrites its token file on every refresh).
     catalog_credential_files: tuple = field(default=(), kw_only=True)
+
+    def catalog_account_identity(self) -> str:
+        """Account the credentials live discovery would use, for the cached catalog's key.
+
+        Stable across a routine token refresh of the same account, different after an account switch.
+        ``""`` = this provider has no separable identity (its catalog is keyed exactly as before). A
+        cheap local read is allowed; no subprocess, no network. Return an already-hashed/opaque value
+        when the identity is an address or an opaque id: it is folded into a hash, never stored or logged.
+        """
+        return ""
 
     def probe_models(
         self, *, base_url: str, api_key: str | None = None, timeout: float = 5.0,

@@ -83,6 +83,11 @@ class LocalSessionAdapter(BasePlatformAdapter):
     async def edit_message(self, chat_id, message_id, content, *, finalize=False):
         return SendResult(success=True, message_id=message_id)
 
+    async def _deliver_attachments(self, event, extracted, metadata, *, anything_sent, record_delivery):
+        # Local viewers receive attachment references with the reply on the canonical event stream.
+        if extracted.images or extracted.media_files or extracted.local_files:
+            record_delivery(SendResult(success=True, message_id=uuid.uuid4().hex))
+
     async def _record_delivery_obligation(self, *args, **kwargs):
         # No platform ACK to lose: viewers replay the durable transcript. A ledger row would only
         # park a raw copy of the reply in state.db that no redelivery can ever use.

@@ -7,6 +7,9 @@ adapter path was refused or silently dropped.
 import asyncio
 import threading
 import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -17,6 +20,29 @@ from tests.gateway.test_session_end_delegations import _local
 def _admissions(authority, ref, needle):
     rows = authority.persistence.admissions.list(session_id=ref.session_id, pending_only=False)
     return [row for row in rows if needle in str(row.payload)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('caption', ['', 'Here is your report.'])
+async def test_local_reply_acknowledges_media_without_a_fallback(caption, monkeypatch, caplog):
+    from gateway.config import Platform
+    from gateway.platforms.base import cache_document_from_bytes
+    from gateway.platforms.event import MessageEvent
+    from gateway.session import SessionSource
+    from gateway.session_ingress import deliver_response
+    from gateway.session_local import LocalSessionAdapter
+
+    adapter = LocalSessionAdapter(SimpleNamespace())
+    source = SessionSource(platform=Platform.LOCAL, chat_id='local-chat')
+    event = MessageEvent(text='Create a workbook', source=source)
+    path = Path(cache_document_from_bytes(b'workbook', 'report.xlsx'))
+    reply = f'{caption}\nMEDIA:{path.as_posix()}'.lstrip()
+    send = AsyncMock(wraps=adapter.send)
+    monkeypatch.setattr(adapter, 'send', send)
+
+    assert await deliver_response(adapter, event, source.chat_id, reply)
+    assert send.await_count == (1 if caption else 0)
+    assert 'send_document fallback' not in caplog.text
 
 
 @pytest.mark.asyncio

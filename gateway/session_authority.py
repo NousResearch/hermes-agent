@@ -616,7 +616,7 @@ class SessionAuthority:
                 live.pending_retry_local_info = False
 
                 async def _run_tracked():
-                    from gateway.session_runtime_workers import track_owner_thread
+                    from gateway.session_runtime_workers import track_owner_thread, untrack_owner_thread
                     done = loop.create_future()
 
                     def _worker():
@@ -638,7 +638,11 @@ class SessionAuthority:
                     worker = threading.Thread(  # health: allow HX012 -- track_owner_thread requires thread before start; context copied explicitly
                         target=ctx.run, args=(_worker,), name=f'pending-retry-{ref.session_id[:12]}', daemon=True)
                     track_owner_thread(self, worker)
-                    worker.start()
+                    try:
+                        worker.start()
+                    except BaseException:
+                        untrack_owner_thread(self, worker)
+                        raise
                     await done
 
                 task = asyncio.create_task(_run_tracked())

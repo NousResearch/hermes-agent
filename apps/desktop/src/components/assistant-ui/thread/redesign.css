@@ -1214,6 +1214,23 @@
   opacity: var(--portal-text-quiet-opacity);
 }
 
+/* Its words hold still: the pixel pulses and the timer counts, which is all the motion a wait needs.
+   tw-shimmer masks painted text with its own glyphs, so every anti-aliased edge is drawn at its
+   coverage squared; on a 1x-1.25x display 12px strokes thin out and break up, and the row's fade takes
+   the rest. In light mode its white sweep also blanks the words it passes over. */
+:root[data-shell='portal'] :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']) .shimmer {
+  animation: none;
+  background: none;
+  -webkit-mask: none;
+  -webkit-text-fill-color: currentColor;
+}
+
+:root[data-shell='portal']
+  :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])
+  .shimmer::before {
+  content: none;
+}
+
 :root[data-shell='portal'] :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading']) .dither,
 :root[data-shell='portal']
   :is([data-slot='aui_turn-activity'], [data-slot='aui_response-loading'])

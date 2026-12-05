@@ -649,6 +649,126 @@ export function mergeProjectsChangeBatch(batch: MergedProjectsChangeBatch, notic
   }
 }
 
+export type DeltaWriteTarget = 'archived' | 'cron' | 'messaging' | 'portalProjects' | 'projectTree' | 'recents'
+
+export interface DeltaRefreshCommit {
+  connectionId?: null | string
+  excludedConnections?: readonly string[]
+  excludedProfiles?: readonly string[]
+  kind: 'all' | 'connection' | 'owner'
+  profile?: string
+  startedAt: number
+  target: DeltaWriteTarget
+}
+
+interface StoredDeltaRefreshCommit {
+  connKey: null | string
+  excludedConnections: Set<null | string>
+  excludedProfiles: Set<string>
+  kind: 'all' | 'connection' | 'owner'
+  profile: string
+  startedAt: number
+}
+
+const MAX_REFRESH_COMMITS_PER_TARGET = 64
+let deltaFenceClock = 0
+
+const refreshCommitsByTarget: Record<DeltaWriteTarget, StoredDeltaRefreshCommit[]> = {
+  archived: [],
+  cron: [],
+  messaging: [],
+  portalProjects: [],
+  projectTree: [],
+  recents: []
+}
+
+const refreshOverflowFloorByTarget: Record<DeltaWriteTarget, number> = {
+  archived: 0,
+  cron: 0,
+  messaging: 0,
+  portalProjects: 0,
+  projectTree: 0,
+  recents: 0
+}
+
+/** Monotonic logical clock shared between delta GET starts and authoritative refresh
+ *  starts so each target slice can fence only delta GETs older than a refresh whose
+ *  committed response actually covered that owner. */
+export function nextDeltaFenceTick(): number {
+  deltaFenceClock += 1
+
+  return deltaFenceClock
+}
+
+/** Record that an authoritative refresh started at `commit.startedAt` committed fresh
+ *  data for `commit.target` covering the specified scope (minus any uncovered connections
+ *  or failed profiles). */
+export function recordDeltaRefreshCommit(commit: DeltaRefreshCommit): void {
+  const list = refreshCommitsByTarget[commit.target]
+  list.push({
+    connKey: normalizeChangeConnectionId(commit.connectionId),
+    excludedConnections: new Set((commit.excludedConnections ?? []).map(c => normalizeChangeConnectionId(c))),
+    excludedProfiles: new Set((commit.excludedProfiles ?? []).map(p => normalizeChangeProfile(p))),
+    kind: commit.kind,
+    profile: normalizeChangeProfile(commit.profile),
+    startedAt: commit.startedAt
+  })
+
+  if (list.length > MAX_REFRESH_COMMITS_PER_TARGET) {
+    const dropped = list.shift()
+
+    if (dropped && dropped.startedAt > refreshOverflowFloorByTarget[commit.target]) {
+      refreshOverflowFloorByTarget[commit.target] = dropped.startedAt
+    }
+  }
+}
+
+function commitCoversOwner(
+  commit: StoredDeltaRefreshCommit,
+  owner: { connectionId: null | string; profile: string }
+): boolean {
+  const ownerConn = normalizeChangeConnectionId(owner.connectionId)
+  const ownerProfile = normalizeChangeProfile(owner.profile)
+
+  if (commit.excludedConnections.has(ownerConn)) {
+    return false
+  }
+
+  if (commit.excludedProfiles.has(ownerProfile) && (commit.kind !== 'all' || commit.connKey === ownerConn)) {
+    return false
+  }
+
+  if (commit.kind === 'all') {
+    return true
+  }
+
+  if (commit.connKey !== ownerConn) {
+    return false
+  }
+
+  return commit.kind === 'connection' || commit.profile === ownerProfile
+}
+
+/** True when no authoritative refresh for `target` that started after `deltaStartedAt`
+ *  has committed coverage for `owner`. */
+export function isDeltaTargetCurrent(
+  target: DeltaWriteTarget,
+  owner: { connectionId: null | string; profile: string },
+  deltaStartedAt: number
+): boolean {
+  if (refreshOverflowFloorByTarget[target] > deltaStartedAt) {
+    return false
+  }
+
+  for (const commit of refreshCommitsByTarget[target]) {
+    if (commit.startedAt > deltaStartedAt && commitCoversOwner(commit, owner)) {
+      return false
+    }
+  }
+
+  return true
+}
+
 /** Reset on gateway wipe/reconnect — a new backend re-advertises capability on
  *  its own gateway.ready, and stale ticks/watermarks must not fire refreshes into
  *  stores the wipe just cleared. */
@@ -661,4 +781,9 @@ export function resetLiveSync(): void {
   sessionsSeqByOwner.clear()
   projectsSeqByOwner.clear()
   connectionEpochByConn.clear()
+
+  for (const target of Object.keys(refreshCommitsByTarget) as DeltaWriteTarget[]) {
+    refreshCommitsByTarget[target].length = 0
+    refreshOverflowFloorByTarget[target] = 0
+  }
 }

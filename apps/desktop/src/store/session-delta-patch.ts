@@ -7,10 +7,14 @@ import {
   $gatewayBootGeneration,
   changeNoticeConnectionMatches,
   changeNoticeOwnerKey,
+  type DeltaWriteTarget,
+  isDeltaTargetCurrent,
   type MergedOwnerSessionsDelta,
   type MergedSessionsChangeBatch,
+  nextDeltaFenceTick,
   normalizeChangeConnectionId,
-  normalizeChangeProfile
+  normalizeChangeProfile,
+  recordDeltaRefreshCommit
 } from '@/store/live-sync'
 import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-projects'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
@@ -43,65 +47,31 @@ export type DeltaWriteInvalidationScope =
   | { connectionId: null | string; kind: 'owner'; profile: string }
   | { kind: 'all' }
 
-export type DeltaWriteTarget = 'messaging' | 'sessions'
-
-interface TargetRefreshFence {
-  byConn: Map<string, number>
-  byOwner: Map<string, number>
-  global: number
-}
-
-function createTargetRefreshFence(): TargetRefreshFence {
-  return { byConn: new Map(), byOwner: new Map(), global: 0 }
-}
-
-const sliceFences: Record<DeltaWriteTarget, TargetRefreshFence> = {
-  messaging: createTargetRefreshFence(),
-  sessions: createTargetRefreshFence()
-}
-
 function deltaFenceKey(owner: { connectionId: null | string; profile: string }, sessionId: string): string {
   return `${changeNoticeOwnerKey(owner.connectionId, owner.profile)}\u0000${sessionId}`
 }
 
-function normalizedConnEpochKey(connectionId: null | string | undefined): string {
-  return normalizeChangeConnectionId(connectionId) ?? ''
-}
-
-function bumpTargetFence(fence: TargetRefreshFence, scopes?: readonly DeltaWriteInvalidationScope[]): void {
-  if (!scopes || scopes.length === 0) {
-    fence.global += 1
-
-    return
-  }
-
-  for (const scope of scopes) {
-    if (scope.kind === 'all') {
-      fence.global += 1
-      continue
-    }
-
-    if (scope.kind === 'connection') {
-      const connKey = normalizedConnEpochKey(scope.connectionId)
-      fence.byConn.set(connKey, (fence.byConn.get(connKey) ?? 0) + 1)
-      continue
-    }
-
-    const ownerKey = changeNoticeOwnerKey(scope.connectionId, scope.profile)
-    fence.byOwner.set(ownerKey, (fence.byOwner.get(ownerKey) ?? 0) + 1)
-  }
-}
-
-/** Fence out already-in-flight single-row delta writes into the specified sidebar list
- *  slice(s) (`sessions`, `messaging`) for the refreshed owners/connections so a slower
- *  pre-refresh GET cannot overwrite fresher list rows, while keeping project-cache
- *  patches and unrelated slices/connections intact. */
+/** Fence out already-in-flight single-row delta writes into the specified sidebar
+ *  target(s) for the refreshed owners/connections so a slower pre-refresh GET cannot
+ *  overwrite fresher rows, while keeping unrelated targets and owners intact. */
 export function invalidateSessionDeltaWrites(
   scopes?: readonly DeltaWriteInvalidationScope[],
-  targets: readonly DeltaWriteTarget[] = ['sessions', 'messaging']
+  targets: readonly DeltaWriteTarget[] = ['recents', 'cron', 'messaging']
 ): void {
+  const startedAt = nextDeltaFenceTick()
+  const effectiveScopes: readonly DeltaWriteInvalidationScope[] =
+    scopes && scopes.length > 0 ? scopes : [{ kind: 'all' }]
+
   for (const target of targets) {
-    bumpTargetFence(sliceFences[target], scopes)
+    for (const scope of effectiveScopes) {
+      recordDeltaRefreshCommit({
+        ...(scope.kind !== 'all' ? { connectionId: scope.connectionId } : {}),
+        kind: scope.kind,
+        ...(scope.kind === 'owner' ? { profile: scope.profile } : {}),
+        startedAt,
+        target
+      })
+    }
   }
 }
 
@@ -122,40 +92,10 @@ function advanceDeltaWriteFence(owner: { connectionId: null | string; profile: s
   return next
 }
 
-interface TargetFenceSnapshot {
-  connEpoch: number
-  globalEpoch: number
-  ownerEpoch: number
-}
-
 interface DeltaWriteStamp {
   bootGeneration: number
-  messaging: TargetFenceSnapshot
-  sessions: TargetFenceSnapshot
+  startedAt: number
   writeEpoch: number
-}
-
-function captureTargetFence(
-  fence: TargetRefreshFence,
-  owner: { connectionId: null | string; profile: string }
-): TargetFenceSnapshot {
-  return {
-    connEpoch: fence.byConn.get(normalizedConnEpochKey(owner.connectionId)) ?? 0,
-    globalEpoch: fence.global,
-    ownerEpoch: fence.byOwner.get(changeNoticeOwnerKey(owner.connectionId, owner.profile)) ?? 0
-  }
-}
-
-function isTargetFenceCurrent(
-  fence: TargetRefreshFence,
-  owner: { connectionId: null | string; profile: string },
-  snap: TargetFenceSnapshot
-): boolean {
-  return (
-    fence.global === snap.globalEpoch &&
-    (fence.byConn.get(normalizedConnEpochKey(owner.connectionId)) ?? 0) === snap.connEpoch &&
-    (fence.byOwner.get(changeNoticeOwnerKey(owner.connectionId, owner.profile)) ?? 0) === snap.ownerEpoch
-  )
 }
 
 function isCoreDeltaWriteCurrent(
@@ -170,8 +110,21 @@ function isCoreDeltaWriteCurrent(
 }
 
 interface AllowedDeltaTargets {
+  archived: boolean
+  cron: boolean
   messaging: boolean
-  sessions: boolean
+  portalProjects: boolean
+  projectTree: boolean
+  recents: boolean
+}
+
+const ALL_DELTA_TARGETS: AllowedDeltaTargets = {
+  archived: true,
+  cron: true,
+  messaging: true,
+  portalProjects: true,
+  projectTree: true,
+  recents: true
 }
 
 function allowedTargetsFor(
@@ -179,8 +132,12 @@ function allowedTargetsFor(
   stamp: DeltaWriteStamp
 ): AllowedDeltaTargets {
   return {
-    messaging: isTargetFenceCurrent(sliceFences.messaging, owner, stamp.messaging),
-    sessions: isTargetFenceCurrent(sliceFences.sessions, owner, stamp.sessions)
+    archived: isDeltaTargetCurrent('archived', owner, stamp.startedAt),
+    cron: isDeltaTargetCurrent('cron', owner, stamp.startedAt),
+    messaging: isDeltaTargetCurrent('messaging', owner, stamp.startedAt),
+    portalProjects: isDeltaTargetCurrent('portalProjects', owner, stamp.startedAt),
+    projectTree: isDeltaTargetCurrent('projectTree', owner, stamp.startedAt),
+    recents: isDeltaTargetCurrent('recents', owner, stamp.startedAt)
   }
 }
 
@@ -407,14 +364,21 @@ function removeProjectTreeSessionRow(
   })
 }
 
+function hasArchivedRow(owner: { connectionId: null | string; profile: string }, sessionId: string): boolean {
+  return $archivedSessions.get().some(row => sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner))
+}
+
 function removeSessionEverywhere(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
   includeArchived = false,
-  allow: AllowedDeltaTargets = { messaging: true, sessions: true }
+  allow: AllowedDeltaTargets = ALL_DELTA_TARGETS
 ): boolean {
-  if (allow.sessions) {
+  if (allow.recents) {
     removeFromSlice(setSessions, owner, sessionId)
+  }
+
+  if (allow.cron) {
     removeFromSlice(setCronSessions, owner, sessionId)
   }
 
@@ -422,10 +386,19 @@ function removeSessionEverywhere(
     removeFromSlice(setMessagingSessions, owner, sessionId)
   }
 
-  removePortalProjectSessionRow(owner, sessionId)
-  removeProjectTreeSessionRow(owner, sessionId)
+  if (allow.portalProjects) {
+    removePortalProjectSessionRow(owner, sessionId)
+  }
 
-  return includeArchived && allow.sessions ? removeFromArchivedSlice(owner, sessionId) : false
+  if (allow.projectTree) {
+    removeProjectTreeSessionRow(owner, sessionId)
+  }
+
+  if (!includeArchived) {
+    return false
+  }
+
+  return allow.archived ? removeFromArchivedSlice(owner, sessionId) : hasArchivedRow(owner, sessionId)
 }
 
 function recencyOf(row: SessionInfo): number {
@@ -607,6 +580,18 @@ function shouldRemoveFromSidebar(row: SessionInfo, hidden: boolean): boolean {
   return Boolean(row.archived || hidden || row.is_internal_child || (row.message_count ?? 0) < 1 || rowIsTombstoned(row))
 }
 
+function reconcileArchivedForDelta(
+  owner: { connectionId: null | string; profile: string },
+  row: SessionInfo,
+  allowArchived: boolean
+): boolean {
+  if (row.archived) {
+    return true
+  }
+
+  return allowArchived ? removeFromArchivedSlice(owner, row.id) : hasArchivedRow(owner, row.id)
+}
+
 function routePatchedSessionRow(
   owner: { connectionId: null | string; profile: string },
   row: SessionInfo,
@@ -614,8 +599,7 @@ function routePatchedSessionRow(
   hidden: boolean,
   allow: AllowedDeltaTargets
 ): SessionDeltaPatchResult {
-  const wasArchived = !row.archived && allow.sessions && removeFromArchivedSlice(owner, row.id)
-  const touchedArchived = Boolean((row.archived && allow.sessions) || wasArchived)
+  const touchedArchived = reconcileArchivedForDelta(owner, row, allow.archived)
 
   if (shouldRemoveFromSidebar(row, hidden)) {
     removeSessionEverywhere(owner, row.id, !row.archived, allow)
@@ -630,13 +614,13 @@ function routePatchedSessionRow(
   }
 
   // A brand-new untitled chat needs its first-message preview from the list endpoint,
-  // unless a fresher list refresh has already fenced this slice.
+  // unless a fresher recents refresh has already fenced this owner.
   if (!existing && !row.title?.trim() && !row.preview?.trim()) {
-    return { fallbackToFullRefresh: allow.sessions, touchedArchived }
+    return { fallbackToFullRefresh: allow.recents, touchedArchived }
   }
 
   if (source === 'cron') {
-    if (allow.sessions) {
+    if (allow.cron) {
       upsertInSlice(setCronSessions, owner, row)
     }
   } else if (isMessagingSource(source)) {
@@ -644,18 +628,24 @@ function routePatchedSessionRow(
       upsertInSlice(setMessagingSessions, owner, row)
     }
   } else {
-    if (allow.sessions) {
+    if (allow.recents) {
       upsertInSlice(setSessions, owner, row)
     }
 
-    // List refreshes (`refreshSessions` / `refreshMessagingSessions`) do not update
-    // `$portalProjectSessions` or `$projectTree`, so keep applying project-row patches
-    // whenever the core session/boot/tombstone fence still holds.
-    patchPortalProjectSessionRow(owner, row)
-    patchProjectTreeSessionRow(owner, row)
+    if (allow.portalProjects) {
+      patchPortalProjectSessionRow(owner, row)
+    }
+
+    if (allow.projectTree) {
+      patchProjectTreeSessionRow(owner, row)
+    }
   }
 
   return { fallbackToFullRefresh: false, touchedArchived }
+}
+
+function anyListTargetAllowed(allow: AllowedDeltaTargets): boolean {
+  return allow.recents || allow.cron || allow.messaging
 }
 
 async function applySingleSessionDelta(
@@ -665,8 +655,7 @@ async function applySingleSessionDelta(
 ): Promise<SessionDeltaPatchResult> {
   const stamp: DeltaWriteStamp = {
     bootGeneration: $gatewayBootGeneration.get(),
-    messaging: captureTargetFence(sliceFences.messaging, owner),
-    sessions: captureTargetFence(sliceFences.sessions, owner),
+    startedAt: nextDeltaFenceTick(),
     writeEpoch: advanceDeltaWriteFence(owner, sessionId)
   }
   const tombstoneSnapshot = captureSessionTombstoneGenerations()
@@ -689,24 +678,23 @@ async function applySingleSessionDelta(
       return { fallbackToFullRefresh: false, touchedArchived: removedArchived }
     }
 
-    return { fallbackToFullRefresh: allow.sessions || allow.messaging, touchedArchived: false }
+    return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
   }
 
   if (!isCoreDeltaWriteCurrent(owner, sessionId, stamp)) {
     return { fallbackToFullRefresh: false, touchedArchived: false }
   }
 
-  if (!fetched || typeof fetched !== 'object') {
-    const allow = allowedTargetsFor(owner, stamp)
+  const allow = allowedTargetsFor(owner, stamp)
 
-    return { fallbackToFullRefresh: allow.sessions || allow.messaging, touchedArchived: false }
+  if (!fetched || typeof fetched !== 'object') {
+    return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
   }
 
   const raw = fetched as SessionInfo & { end_reason?: null | string; hidden?: boolean | number }
-  const allow = allowedTargetsFor(owner, stamp)
 
   if (raw.end_reason === 'compression' || (fetched.parent_session_id && !existing)) {
-    return { fallbackToFullRefresh: allow.sessions || allow.messaging, touchedArchived: false }
+    return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
   }
 
   const normalized = normalizePatchedRow(fetched, existing, owner, activeConnectionId)

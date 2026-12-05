@@ -22,6 +22,7 @@ import {
   SIDEBAR_FILTERED_PAGE_SIZE,
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
+import { type DeltaWriteTarget, nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/live-sync'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { ALL_PROFILES, messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
 import {
@@ -49,7 +50,6 @@ import {
   setSessionsLoading,
   stampMessagingRowsWithListServer
 } from '@/store/session'
-import { invalidateSessionDeltaWrites } from '@/store/session-delta-patch'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import {
   $removedSessionIds,
@@ -303,6 +303,40 @@ interface UseSessionListActionsArgs {
 /** Owns the sidebar's session-list fetching + paging: recents, cron runs/jobs,
  *  and the per-platform messaging slices. Returns the callbacks the controller
  *  wires into the sidebar and refresh effects. */
+function failedProfileNames(errors: unknown): string[] | undefined {
+  if (!errors) {
+    return undefined
+  }
+
+  if (Array.isArray(errors)) {
+    return errors.map(item => String(item))
+  }
+
+  return typeof errors === 'object' ? Object.keys(errors as Record<string, unknown>) : undefined
+}
+
+function recordListSliceRefreshCommit(
+  target: DeltaWriteTarget,
+  params: {
+    connectionId: null | string
+    errors?: unknown
+    sessionProfile: string
+    startedAt: number
+    uncoveredConnections?: readonly string[]
+  }
+): void {
+  const isAll = params.sessionProfile === 'all' || params.sessionProfile === ALL_PROFILES
+  recordDeltaRefreshCommit({
+    connectionId: params.connectionId,
+    excludedConnections: params.uncoveredConnections,
+    excludedProfiles: failedProfileNames(params.errors),
+    kind: isAll ? 'all' : 'owner',
+    profile: params.sessionProfile,
+    startedAt: params.startedAt,
+    target
+  })
+}
+
 export function useSessionListActions({ profileScope }: UseSessionListActionsArgs) {
   const profileScopeRef = useRef(profileScope)
   const loadMoreMessagingRequestRef = useRef<Record<string, number>>({})
@@ -331,20 +365,6 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
     const requestId = refreshMessagingSessionsRequestRef.current + 1
     refreshMessagingSessionsRequestRef.current = requestId
 
-    // Fence out already-in-flight single-row delta writes into the messaging slice
-    // only so a messaging-only refresh never drops concurrent desktop/project renames.
-    const invalidateDeltaScope = () => {
-      const conn = getApiRequestConnection()
-      invalidateSessionDeltaWrites(
-        sessionProfile === 'all' || sessionProfile === ALL_PROFILES
-          ? [{ kind: 'all' }]
-          : [{ connectionId: conn, kind: 'owner', profile: sessionProfile }],
-        ['messaging']
-      )
-    }
-
-    invalidateDeltaScope()
-
     // Same removal-race guard as the recents refresh (#123685).
     const removalSnapshot = captureSessionTombstoneGenerations()
 
@@ -353,10 +373,13 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       sidebarFetchProfile(profileScopeRef.current) === sessionProfile
 
     let listServer: MessagingListServer | null = null
+    let fetchStartedAt = 0
+    let fetchConn: null | string = null
 
     const fetchPage = () => {
-      invalidateDeltaScope()
-      listServer = messagingListServerForFetch(sessionProfile, getApiRequestConnection())
+      fetchStartedAt = nextDeltaFenceTick()
+      fetchConn = getApiRequestConnection()
+      listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
         excludeSources: MESSAGING_EXCLUDED_SOURCES
@@ -391,6 +414,13 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       setMessagingListServer(listServer)
 
       setMessagingSessions(prev => (sameCronSignature(prev, rows) ? prev : rows))
+      recordListSliceRefreshCommit('messaging', {
+        connectionId: fetchConn,
+        errors: result.errors,
+        sessionProfile,
+        startedAt: fetchStartedAt,
+        uncoveredConnections: result.uncovered_connections
+      })
       // Hit the cap → at least one platform may have more on disk than loaded,
       // so platform sections offer their own per-platform "load more".
       setMessagingTruncated(result.sessions.length >= MESSAGING_SECTION_LIMIT)
@@ -522,22 +552,6 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       const requestId = refreshSessionsRequestRef.current + 1
       refreshSessionsRequestRef.current = requestId
-
-      // Fence out already-in-flight single-row delta writes into the refreshed list
-      // slices (`sessions` + `messaging`) at the shared entry point so direct callers
-      // (e.g. turn complete) block stale overwrites across every gateway unified into
-      // an all-profiles page without discarding project-cache patches the list omits.
-      const invalidateDeltaScope = () => {
-        const conn = getApiRequestConnection()
-        invalidateSessionDeltaWrites(
-          sessionProfile === 'all' || sessionProfile === ALL_PROFILES
-            ? [{ kind: 'all' }]
-            : [{ connectionId: conn, kind: 'owner', profile: sessionProfile }],
-          ['sessions', 'messaging']
-        )
-      }
-
-      invalidateDeltaScope()
       const switchToken = currentGatewaySwitchToken()
       // The loading flag exists to drive the initial skeletons (they only render
       // while the list is empty). Turn-complete / reconnect refreshes over a
@@ -584,11 +598,14 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         // source-scoped slices, instead of three separate listAllProfileSessions
         // calls that each reopened + re-counted every profile DB per refresh.
         let listServer: MessagingListServer | null = null
+        let fetchStartedAt = 0
+        let fetchConn: null | string = null
 
         const fetchPage = () => {
-          invalidateDeltaScope()
+          fetchStartedAt = nextDeltaFenceTick()
+          fetchConn = getApiRequestConnection()
           retargetRefreshSnapshot(snapshot, sessionProfile)
-          listServer = messagingListServerForFetch(sessionProfile, getApiRequestConnection())
+          listServer = messagingListServerForFetch(sessionProfile, fetchConn)
           membershipEpoch = captureMembershipWriteEpoch()
 
           return listSidebarSessions({
@@ -681,6 +698,13 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
             return sameCronSignature(prev, next) ? prev : next
           })
+          recordListSliceRefreshCommit('recents', {
+            connectionId: fetchConn,
+            errors: recentsErrors,
+            sessionProfile,
+            startedAt: fetchStartedAt,
+            uncoveredConnections: recents.uncovered_connections
+          })
           // The live page is now the cache: it replaces the snapshot (pins and
           // the selected row survive the merge) or clears it on an explicit
           // empty page, so deleted/archived rows cannot resurrect next launch.
@@ -734,6 +758,13 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
             return sameCronSignature(prev, incoming) ? prev : incoming
           })
+          recordListSliceRefreshCommit('cron', {
+            connectionId: fetchConn,
+            errors: result.cron.errors ?? result.errors,
+            sessionProfile,
+            startedAt: fetchStartedAt,
+            uncoveredConnections: result.cron.uncovered_connections
+          })
 
           // Messaging sections: drop any non-messaging source the broad exclude
           // didn't catch (custom sources stay in local recents), then split per
@@ -758,6 +789,13 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           setMessagingListServer(listServer)
 
           setMessagingSessions(prev => (sameCronSignature(prev, messagingRows) ? prev : messagingRows))
+          recordListSliceRefreshCommit('messaging', {
+            connectionId: fetchConn,
+            errors: messagingErrors,
+            sessionProfile,
+            startedAt: fetchStartedAt,
+            uncoveredConnections: result.messaging.uncovered_connections
+          })
           // Hit the cap → at least one platform may have more on disk than loaded.
           setMessagingTruncated(prev =>
             messagingErrors?.length ? prev : result.messaging.sessions.length >= MESSAGING_SECTION_LIMIT

@@ -47,6 +47,7 @@ import {
   publishSessionState,
   recordSessionEventScope
 } from '@/store/session-states'
+import { $archivedSessions } from '@/store/sidebar-archive'
 
 import { deferred } from '../../../test/deferred'
 
@@ -1707,5 +1708,126 @@ describe('live rows stay on the backend that runs them', () => {
 
     expect($messagingSessions.get().find(s => s.id === 's-msg-1')?.title).toBe('Telegram fresh')
     expect($sessions.get().find(s => s.id === 's-desk-1')?.title).toBe('Desktop renamed')
+  })
+
+  it('keeps an in-flight secondary delta rename when a unified refreshSessions marks that connection uncovered', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    setSessions([
+      row('s-loc-1', { profile: 'default', title: 'Local old' }),
+      row('s-sec-uncov', { connection_id: 'homelab', profile: 'default', title: 'Secondary before' })
+    ])
+
+    const secDelta = deferred<SessionInfo>()
+    getSession.mockReset()
+    getSession.mockReturnValueOnce(secDelta.promise)
+
+    // 1. Secondary delta GET starts before unified refreshSessions.
+    const pendingSec = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'homelab',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-sec-uncov']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // 2. Unified refreshSessions returns a partial page with homelab in uncovered_connections.
+    listSidebarSessions.mockResolvedValueOnce({
+      cron: { sessions: [] },
+      messaging: { sessions: [] },
+      recents: {
+        sessions: [row('s-loc-1', { last_active: 2500, profile: 'default', title: 'Local fresh' })],
+        uncovered_connections: ['homelab']
+      }
+    })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    // 3. Secondary delta GET resolves — must STILL apply because homelab was uncovered.
+    secDelta.resolve(
+      row('s-sec-uncov', {
+        connection_id: 'homelab',
+        last_active: 2600,
+        profile: 'default',
+        title: 'Secondary renamed while uncovered'
+      })
+    )
+    await pendingSec
+
+    expect($sessions.get().find(s => s.id === 's-sec-uncov')?.title).toBe('Secondary renamed while uncovered')
+  })
+
+  it('still evicts an unarchived secondary chat from $archivedSessions even after a unified recents refresh fences recents', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    const archivedSec = row('s-sec-unarch', {
+      archived: true,
+      connection_id: 'homelab',
+      profile: 'default',
+      title: 'Was archived'
+    })
+    $archivedSessions.set([archivedSec])
+    setSessions([row('s-loc-1', { profile: 'default', title: 'Local chat' })])
+
+    const unarchiveDelta = deferred<SessionInfo>()
+    getSession.mockReset()
+    getSession.mockReturnValueOnce(unarchiveDelta.promise)
+
+    const pendingUnarch = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'homelab',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-sec-unarch']),
+          treeChanged: true
+        }
+      ],
+      'local'
+    )
+
+    // Unified recents refresh publishes the restored row into $sessions (fencing recents, not Archived).
+    listSidebarSessions.mockResolvedValueOnce(
+      sidebar({
+        sessions: [
+          row('s-loc-1', { profile: 'default', title: 'Local chat' }),
+          row('s-sec-unarch', {
+            archived: false,
+            connection_id: 'homelab',
+            last_active: 3000,
+            profile: 'default',
+            title: 'Restored in recents'
+          })
+        ]
+      })
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    unarchiveDelta.resolve(
+      row('s-sec-unarch', {
+        archived: false,
+        connection_id: 'homelab',
+        last_active: 3000,
+        profile: 'default',
+        title: 'Restored via delta'
+      })
+    )
+    const deltaResult = await pendingUnarch
+
+    expect(deltaResult.touchedArchived).toBe(true)
+    expect($archivedSessions.get().some(s => s.id === 's-sec-unarch')).toBe(false)
+    expect($sessions.get().find(s => s.id === 's-sec-unarch')?.title).toBe('Restored in recents')
   })
 })

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/live-sync'
 import { $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
 import { $projectTree } from '@/store/projects'
 
@@ -552,5 +553,83 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect(updatedProject?.lastActive).toBe(3500)
     expect(updatedProject?.previewSessions?.map(r => r.id)).toEqual(['s-older', 's-top'])
     expect(updatedProject?.previewSessions?.[0]?.title).toBe('Older chat woke up')
+  })
+
+  it('fences projectTree writes after a newer project-tree refresh commits without blocking list-only refreshes', async () => {
+    const rowInitial = makeSession({ id: 's-tree-race', last_active: 1000, title: 'Initial' })
+    setSessions([rowInitial])
+    $projectTree.set([
+      {
+        id: 'proj-race',
+        label: 'Race Project',
+        lastActive: 1000,
+        path: '/repo/r',
+        previewSessions: [rowInitial],
+        repos: [],
+        sessionCount: 1,
+        sessionIds: ['s-tree-race']
+      }
+    ])
+
+    let resolveStale!: (row: SessionInfo) => void
+    getSessionMock.mockImplementationOnce(
+      () =>
+        new Promise<SessionInfo>(resolve => {
+          resolveStale = resolve
+        })
+    )
+
+    // 1. Start older delta GET.
+    const pendingDelta = applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-tree-race']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // 2. A newer sequence-gap refresh commits fresh data to BOTH recents and projectTree.
+    const treeStartedAt = nextDeltaFenceTick()
+    const freshRow = makeSession({ id: 's-tree-race', last_active: 2500, title: 'Fresh from tree refresh' })
+    setSessions([freshRow])
+    $projectTree.set([
+      {
+        id: 'proj-race',
+        label: 'Race Project',
+        lastActive: 2500,
+        path: '/repo/r',
+        previewSessions: [freshRow],
+        repos: [],
+        sessionCount: 1,
+        sessionIds: ['s-tree-race']
+      }
+    ])
+    recordDeltaRefreshCommit({
+      connectionId: null,
+      kind: 'owner',
+      profile: 'default',
+      startedAt: treeStartedAt,
+      target: 'recents'
+    })
+    recordDeltaRefreshCommit({
+      connectionId: null,
+      kind: 'owner',
+      profile: 'default',
+      startedAt: treeStartedAt,
+      target: 'projectTree'
+    })
+
+    // 3. Older delta GET resolves last -> neither $sessions nor $projectTree reverts to stale title.
+    resolveStale(makeSession({ id: 's-tree-race', last_active: 1500, title: 'Stale delta title' }))
+    await pendingDelta
+
+    expect($sessions.get().find(r => r.id === 's-tree-race')?.title).toBe('Fresh from tree refresh')
+    expect($projectTree.get()[0]?.previewSessions?.[0]?.title).toBe('Fresh from tree refresh')
   })
 })

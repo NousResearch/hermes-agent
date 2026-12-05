@@ -343,25 +343,34 @@ def test_transport_decision_carries_decided_by_vocabulary(config_home, monkeypat
     assert post[0]["decided_by"] == "transport:external-http"
 
 
-# --- Fail-closed config handling (a malformed section is not "unset") -------
+# --- Configuration failures (a malformed section is not "unset") ------------
+#
+# Three cases are distinct: a section that cannot be READ, a section whose
+# transport_patterns are MALFORMED, and an intentionally EMPTY pattern list.
+# The first two are configuration failures: the gate refuses before any
+# dispatch. The third is the default and changes nothing.
 
 
-def test_malformed_patterns_fail_closed(config_home):
+def test_malformed_patterns_are_a_config_failure_not_jurisdiction(config_home):
     _write_config(
         config_home,
         "security:\n  approval:\n    transport: external-http\n"
         "    transport_patterns:\n      delete in root path: true\n",
     )
-    # A mapping is not a list of pattern keys: the section cannot be parsed
-    # into a jurisdiction list, so with a non-builtin transport selected the
-    # jurisdiction check treats every class as covered rather than letting
-    # the smart guardian's APPROVE stand as final.
+    # A mapping is not a list of pattern keys: the operator's routing intent
+    # cannot be recovered from it. That is a configuration failure — NOT
+    # jurisdiction over everything: routing every class to the transport
+    # would let a healthy transport approve under a configuration nobody
+    # intended, so the gate refuses on the failure itself (see the
+    # gate-level tests below) and jurisdiction answers False.
     assert approval_context._get_transport_patterns() == []
-    assert approval_context._transport_has_jurisdiction([PATTERN_KEY]) is True
-    assert approval_context._transport_has_jurisdiction(["unrelated"]) is True
+    failure = approval_context._transport_config_failure()
+    assert failure is not None and "malformed" in failure
+    assert approval_context._transport_has_jurisdiction([PATTERN_KEY]) is False
+    assert approval_context._transport_has_jurisdiction(["unrelated"]) is False
 
 
-def test_unreadable_config_fails_closed(config_home, monkeypatch):
+def test_unreadable_config_is_a_config_failure(config_home, monkeypatch):
     def _boom():
         raise RuntimeError("config unreadable")
 
@@ -370,14 +379,42 @@ def test_unreadable_config_fails_closed(config_home, monkeypatch):
         "config-error",
         None,
     )
-    assert approval_context._transport_has_jurisdiction([PATTERN_KEY]) is True
+    failure = approval_context._transport_config_failure()
+    assert failure is not None and "could not be read" in failure
+    assert approval_context._transport_has_jurisdiction([PATTERN_KEY]) is False
 
 
-# --- Gate-level fail-closed: the refusal is the gate's own result ------------
+def test_intentional_empty_patterns_are_not_a_config_failure(config_home):
+    _write_config(
+        config_home,
+        "security:\n  approval:\n    transport: external-http\n"
+        "    transport_patterns: []\n",
+    )
+    # The operator selected a transport and routed nothing to it: the
+    # guardian keeps the last word, exactly as stock. No failure, no
+    # jurisdiction.
+    assert approval_context._transport_config_failure() is None
+    assert approval_context._transport_has_jurisdiction([PATTERN_KEY]) is False
+
+
+def test_malformed_patterns_are_inert_under_the_builtin_transport(config_home):
+    _write_config(
+        config_home,
+        "security:\n  approval:\n    transport: builtin\n"
+        "    transport_patterns:\n      delete in root path: true\n",
+    )
+    # Nothing was delegated to an external authority, so a malformed
+    # patterns value misroutes nothing: no failure, stock behaviour.
+    assert approval_context._transport_config_failure() is None
+    assert approval_context._transport_has_jurisdiction([PATTERN_KEY]) is False
+
+
+# --- Gate-level configuration failure: the refusal is the gate's own result --
 #
-# The two tests above stop at the jurisdiction predicate. The two below drive
-# the real gate (real config readers, real detection, stubbed guardian only),
-# so the fail-closed claim is observed where it matters: the gate's result.
+# The reader tests above stop at the predicates. The tests below drive the
+# real gate (real config readers, real detection, stubbed guardian only)
+# with a transport stub that WOULD approve, so the refusal is observed
+# where it matters: the gate's result, with the transport never called.
 # Post-deadline invalidation of a transport decision is NOT re-tested here —
 # it is covered by the host's existing
 # tests/hermes_cli/test_approval_transport.py::
@@ -432,19 +469,23 @@ def test_malformed_patterns_refuse_at_the_gate(config_home, monkeypatch):
     _write_config(
         config_home,
         "security:\n  approval:\n    transport: external-http\n"
+        "    transport_fallback: builtin\n"
         "    transport_patterns:\n      delete in root path: true\n",
     )
+    # The transport stub WOULD approve ("once") and a builtin fallback is
+    # configured: under the old semantics the malformed list routed the
+    # class to that transport and its approval stood. A configuration
+    # failure refuses BEFORE any dispatch — neither the transport nor the
+    # fallback surface is consulted, and the guardian's APPROVE (stubbed
+    # to approve in the rig) does not stand either.
     calls, session_key = _gate_rig(
-        monkeypatch, lambda request: request.respond("deny")
+        monkeypatch, lambda request: request.respond("once")
     )
     result = _run_gate(session_key)
 
-    # The guardian's APPROVE did not stand: the malformed section routed the
-    # class to the transport (one-shot only), and the authority's deny is
-    # the gate's answer.
-    assert len(calls) == 1
-    assert calls[0].allowed_choices == ("once", "deny")
+    assert calls == []
     assert result["approved"] is False
+    assert result.get("outcome") == "transport_config_error"
     assert not result.get("smart_approved")
 
 
@@ -458,12 +499,54 @@ def test_unreadable_config_refuses_at_the_gate(config_home, monkeypatch):
     )
     result = _run_gate(session_key)
 
-    # The "config-error" selection resolves to no transport and denies; the
-    # registered transport is never invoked, and the guardian's APPROVE —
-    # which would have been final over a merely-unset section — is refused.
+    # The registered transport is never invoked, and the guardian's
+    # APPROVE — which would have been final over a merely-unset section —
+    # is refused as the configuration failure it is.
     assert calls == []
     assert result["approved"] is False
+    assert result.get("outcome") == "transport_config_error"
     assert not result.get("smart_approved")
+
+
+def test_config_failure_attempt_never_reaches_the_transport(config_home, monkeypatch):
+    """Dispatch-level guard, behind the gate's own refusal: even called
+    directly, a malformed section with an explicit builtin fallback
+    configured produces a config_error attempt with NO fallback and never
+    invokes the registered (approving) transport."""
+    _write_config(
+        config_home,
+        "security:\n  approval:\n    transport: external-http\n"
+        "    transport_fallback: builtin\n"
+        "    transport_patterns:\n      delete in root path: true\n",
+    )
+    calls = []
+    manager = PluginManager()
+
+    def present(request):
+        calls.append(request)
+        return request.respond("once")
+
+    _context(manager).register_approval_transport("external-http", present)
+    monkeypatch.setattr(approval_prompt, "get_plugin_manager", lambda: manager)
+
+    attempt = approval_prompt._present_with_selected_transport(
+        command=COMMAND,
+        description="recursive delete",
+        pattern_key=PATTERN_KEY,
+        pattern_keys=[PATTERN_KEY],
+        session_key="session-a",
+        surface="cli",
+        allow_session=True,
+        allow_permanent=True,
+    )
+
+    assert calls == []
+    assert attempt["failure"] == "config_error"
+    assert attempt["fallback"] is None  # no fallback surface may run either
+    _choice, denied = approval_prompt._transport_choice(
+        attempt, pattern_key=PATTERN_KEY, description="recursive delete"
+    )
+    assert denied is not None and denied["approved"] is False
 
 
 def test_transport_failure_payload_separates_failure_from_decider(

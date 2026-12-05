@@ -120,37 +120,6 @@ function loadEntry<T>(entry: ScopedEntry<T>): T {
 }
 
 /**
- * Read the current value of a connection-scoped store without importing its
- * declaring module (e.g. `@/store/layout`, which pulls in pane-tree UI stores).
- * Uses the live registered atom when loaded, else decodes persisted storage.
- */
-export function readConnectionScopedValue<T>(
-  key: string,
-  fallback: T,
-  codec: Codec<T> = Codecs.json<T>(),
-  options?: ConnectionScopeOptions
-): T {
-  const registered = registry.find(entry => entry.key === key)
-
-  if (registered) {
-    return registered.$value.get() as T
-  }
-
-  const includeProfile = options?.includeProfile !== false
-  const raw = readKey(key + connectionScopeSuffix(activeConnection, includeProfile))
-
-  if (raw === null) {
-    return fallback
-  }
-
-  try {
-    return codec.decode(raw)
-  } catch {
-    return fallback
-  }
-}
-
-/**
  * A `persistentAtom` whose storage key carries the active connection scope.
  * Reads seed from the current scope's key; writes land under it. When the
  * window's connection changes, every scoped atom reloads from the new scope.

@@ -8,8 +8,6 @@ import {
 } from '@/api/sessions'
 import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import type { ProjectMembershipEdit, SessionInfo } from '@/hermes'
-import { readConnectionScopedValue } from '@/lib/connection-scoped'
-import { Codecs } from '@/lib/persisted'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
   activeGatewayConnectionId,
@@ -17,6 +15,7 @@ import {
   requestGatewayForAgent
 } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
+import { $pinnedSessionIds } from '@/store/pinned-sessions'
 import {
   $portalAgentProjects,
   $portalProjectExpanded,
@@ -607,12 +606,8 @@ async function agentSupportsProjectSessionsPaging(connectionId: null | string, p
   return gateway.projectSessionsPaging === true
 }
 
-const SIDEBAR_PINNED_STORAGE_KEY = 'hermes.desktop.pinnedSessions'
-
 function portalPinnedIds(): string[] {
-  const raw = readConnectionScopedValue(SIDEBAR_PINNED_STORAGE_KEY, [] as string[], Codecs.stringArray, {
-    includeProfile: false
-  })
+  const raw = $pinnedSessionIds.get()
 
   return Array.isArray(raw) ? Array.from(new Set(raw.filter(id => typeof id === 'string' && id.trim()))) : []
 }

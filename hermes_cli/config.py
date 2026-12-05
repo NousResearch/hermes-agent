@@ -25,7 +25,7 @@ import tempfile
 import threading
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Dict, Any, Literal, Optional, List, Tuple, Set
+from typing import Any, Dict, List, Literal, MutableMapping, Optional, Set, Tuple
 
 import hermes_yaml as yaml
 
@@ -1925,7 +1925,7 @@ def _is_ssh_remote_tilde_cwd(backend: str, cwd: str) -> bool:
 
 def apply_terminal_config_to_env(
     *, env: Optional[dict[str, str]] = None, config: Optional[dict[str, Any]] = None,
-    override: Optional[bool] = None) -> dict[str, str]:
+    override: Optional[bool] = None) -> MutableMapping[str, str]:
     """Bridge ``terminal.*`` config into the env vars terminal tools read.
     ``tools.terminal_tool`` is environment-driven because it also runs in child processes (TUI,
     dashboard PTY, gateway workers); this gives those launch paths the same bridge as the CLI

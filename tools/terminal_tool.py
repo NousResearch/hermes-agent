@@ -38,6 +38,7 @@ def _redact_terminal_error_text(value: Any) -> str:
     return redact_sensitive_text("" if value is None else str(value), force=True)
 
 
+from agent.delegation_context import is_delegated_child_context
 from tools.registry import tool_error
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
@@ -136,6 +137,9 @@ def _container_profile() -> str:
     return session or home_profile_name()
 
 
+from approval.context import get_current_session_key
+from gateway.session_context import get_session_env
+from utils import is_truthy_value
 from approval.gate import (
     check_all_command_guards as _check_all_guards_impl,
 )
@@ -266,6 +270,35 @@ _session_cwd_lock = threading.Lock()
 # site registers an explicit alias.
 _container_aliases: dict[str, str] = {}
 _container_alias_lock = threading.Lock()
+
+
+def session_cwd_key(task_id: Optional[str]) -> str:
+    """The key the CALLING session's cwd record lives under, for a tool call carrying *task_id*.
+
+    The session key bound to the turn when there is one: a gateway chat's key outlives the
+    turn's ``task_id`` (the session id, which rotates), and the gateway saves and restores the
+    record under it. Else the ``task_id`` (one-shot runs, sessions whose key is their task id).
+    A delegated child inherits its parent's session key (approvals, completion routing) but its
+    directory is its own, and siblings share that key, so its record stays under its task id.
+    So does a cron run's: one the model starts from a chat carries that chat's key (its
+    approvals), not its directory.
+
+    Only a tool's own lookup goes through here (:func:`tool_session_cwd`, the terminal's record):
+    the accessors below act on exactly the key they are given, so code that names another
+    session's record (a session move, a workspace unbind, a parent seeding its child) cannot
+    reach the caller's.
+    """
+    session_key = get_current_session_key(default="")
+    if is_delegated_child_context() or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
+        return task_id or session_key
+    return session_key or task_id or ""
+
+
+def tool_session_cwd(task_id: Optional[str]) -> Optional[str]:
+    """Recorded cwd of the session making a tool call, or None: where its terminal's last ``cd``
+    left it. Every tool that resolves a directory for the calling session reads it here, so a
+    script and a relative file path follow the terminal."""
+    return get_session_cwd(session_cwd_key(task_id))
 
 
 def record_session_cwd(session_key: Optional[str], cwd: Optional[str]) -> None:
@@ -1621,19 +1654,10 @@ def terminal_tool(
         with _call_in_flight(plan.effective_task_id, task_id), shell_state_scope(_shell_state_chain(task_id)):
             env_type, cwd, effective_task_id = plan.env_type, plan.cwd, plan.effective_task_id
 
-            # Session key for cwd records: the contextvar doesn't cross tool-worker
-            # threads, so fall back to the raw task_id (the top-level agent's
-            # session_key) as a stable anchor.
-            from approval.gate import get_current_session_key
-
+            # The turn's session key (approvals, process ownership), else the raw task_id where
+            # no session is bound.
             session_key = get_current_session_key(default="") or (task_id or "")
-            # A delegated child inherits its parent's session key (approvals, completion routing),
-            # but its cwd is its own: seed_workspace records it under the child's task id, and
-            # sibling children share the parent's key, so reading cwd by that key runs one child
-            # in another's directory (its isolation worktree).
-            from agent.delegation_context import is_delegated_child_context
-
-            cwd_key = (task_id or session_key) if is_delegated_child_context() else session_key
+            cwd_key = session_cwd_key(task_id)
 
             # The supervised-gateway identity probe ends in a kernel process query
             # (psutil create_time) that has wedged for the better part of an hour on

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 

@@ -562,6 +562,35 @@ it('opens the Routines page from the Overview’s Routines row, as its neighbour
   expect(screen.getByTestId('location').textContent).toBe('/cron')
 })
 
+it('lists a routine once in Recent activity: its delivery chat, not its runs', async () => {
+  const rows = [
+    { id: 'run-2', source: 'cron', title: 'Weekly report · Dec 04 12:10', last_active: 400, started_at: 400 },
+    { id: 'run-1', source: 'cron', title: 'Weekly report · Dec 04 12:05', last_active: 300, started_at: 300 },
+    { id: 'bot-chat', source: 'cli', title: 'Bot Chat', last_active: 390, started_at: 100 },
+    { id: 'trip', source: 'desktop', title: 'Trip planning', last_active: 200, started_at: 200 }
+  ]
+
+  // The real endpoint honors `exclude_sources`; this fake does the same.
+  api.mockImplementation(async (request: Request) => {
+    const [pathname, query = ''] = request.path.split('?')
+
+    if (pathname !== '/api/profiles/sessions') {
+      return defaultApi(request)
+    }
+
+    const excluded = new URLSearchParams(query).get('exclude_sources')?.split(',') ?? []
+    const sessions = rows.filter(row => !excluded.includes(row.source))
+
+    return { sessions, total: sessions.length, limit: 5, offset: 0 }
+  })
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  mount('/settings?agentProfile=default')
+
+  expect(await screen.findByText('Bot Chat')).toBeTruthy()
+  expect(screen.getByText('Trip planning')).toBeTruthy()
+  expect(screen.queryByText(/^Weekly report ·/)).toBeNull()
+})
+
 const screenControls = () => screen.findAllByRole('button', { name: new RegExp(`^${botsText().screen.portalTitle}`) })
 
 it.each([

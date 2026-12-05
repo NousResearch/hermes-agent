@@ -4,8 +4,10 @@
    (24px, 16px under 640px) and pad inward by the same inset with 8px block padding and no border.
    Gated under :root[data-shell='portal'] so Classic stays untouched. */
 
-:root[data-shell='portal'] .portal-section {
+/* Scoped off .portal-sidebar .portal-section, which shrinks inside the sidebar flex column. */
+:root[data-shell='portal'] :is([data-page-surface] .portal-section, .portal-section[data-slot='portal-section']) {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   min-width: 0;
   gap: 0.75rem;
@@ -162,6 +164,16 @@
   .catalog-filtered-results
   [data-catalog-card]
   > :is(.catalog-card-copy, .catalog-card-metadata, .catalog-card-dates, .catalog-card-footer) {
+  padding-inline: var(--portal-settings-inset);
+}
+
+/* The default card keeps its chips and dates in one bottom-aligned footer block; the block itself
+   takes no inset, its two rows keep the same inline edge as the copy above them. */
+:root[data-shell='portal']
+  .catalog-filtered-results
+  [data-catalog-card]
+  > .catalog-card-footer-block
+  > :is(.catalog-card-metadata, .catalog-card-dates) {
   padding-inline: var(--portal-settings-inset);
 }
 

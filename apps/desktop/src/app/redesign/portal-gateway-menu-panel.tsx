@@ -27,7 +27,7 @@ import { $gatewayState } from '@/store/session'
 import { runGatewayRestart } from '@/store/system-actions'
 import type { StatusResponse } from '@/types/hermes'
 
-import { COMMAND_CENTER_ROUTE, SETTINGS_ROUTE } from '../routes'
+import { SETTINGS_ROUTE } from '../routes'
 import { useStatusSnapshot } from '../shell/hooks/use-status-snapshot'
 import { useStableNavigate } from '../stable-navigate'
 
@@ -37,6 +37,7 @@ interface GatewayMenuPanelProps {
   gatewayState: string
   inferenceStatus: RuntimeReadinessResult | null
   onClose: () => void
+  onOpenLogs?: () => void
   onOpenSystem: () => void
   statusSnapshot: StatusResponse | null
 }
@@ -174,6 +175,7 @@ export function PortalGatewayMenuPanel({
   gatewayState,
   inferenceStatus,
   onClose,
+  onOpenLogs,
   onOpenSystem,
   statusSnapshot
 }: GatewayMenuPanelProps) {
@@ -210,6 +212,12 @@ export function PortalGatewayMenuPanel({
     recordIaAction('ia.gateway.system')
     onClose()
     onOpenSystem()
+  }
+
+  const openLogs = () => {
+    recordIaAction('ia.gateway.logs')
+    onClose()
+    ;(onOpenLogs ?? onOpenSystem)()
   }
 
   // A restart drops every running turn on the machine, so it asks first. The shared helper never
@@ -308,7 +316,7 @@ export function PortalGatewayMenuPanel({
       {advanced ? (
         <div className="flex items-center justify-between gap-2">
           <SectionLabel>{copy.recentActivity}</SectionLabel>
-          <Button className="text-(--portal-text-brand)" onClick={openSystem} size="xs" variant="text">
+          <Button className="text-(--portal-text-brand)" onClick={openLogs} size="xs" variant="text">
             {copy.viewAllLogs}
           </Button>
         </div>
@@ -358,7 +366,8 @@ export function ActiveMachineStatusPanel({ name, onClose }: { name: string; onCl
       key={scopeKey}
       name={name}
       onClose={onClose}
-      onOpenSystem={() => navigate(`${COMMAND_CENTER_ROUTE}?section=system`)}
+      onOpenLogs={() => navigate(`${SETTINGS_ROUTE}?tab=system#logs`)}
+      onOpenSystem={() => navigate(`${SETTINGS_ROUTE}?tab=system`)}
       statusSnapshot={statusSnapshot}
     />
   )

@@ -1136,7 +1136,7 @@ export function useMessageStream({
         // A bubble a steer sealed while its tool ran stays pending for that tool's
         // result; the turn is over now, so a lost tool.complete must not keep it spinning.
         nextMessages = nextMessages.map(message =>
-          message.pending && message.interim ? { ...message, pending: false } : message
+          message.pending ? { ...message, pending: false } : message
         )
         nextMessages = bindReceiptUserRows(sealOpenToolParts(nextMessages), persistedTurn)
 
@@ -1264,35 +1264,21 @@ export function useMessageStream({
 
         const targetId = repeatedCard?.id ?? streamId
 
-        const nextMessages = prev.some(m => m.id === targetId)
-          ? prev.map(message =>
-              message.id === targetId
-                ? {
-                    ...message,
-                    completedAt: occurredAt,
-                    error,
-                    ...errorSurface,
-                    parts: completeOpenTimelineParts(message.parts, occurredAt),
-                    pending: false,
-                    ...(durationS !== undefined ? { durationS } : {})
-                  }
-                : message
-            )
-          : [
-              ...prev,
-              {
-                id: streamId,
-                role: 'assistant' as const,
-                parts: [],
-                timestamp: occurredAt,
-                completedAt: occurredAt,
-                error,
-                ...errorSurface,
-                pending: false,
-                branchGroupId: groupId,
-                ...(durationS !== undefined ? { durationS } : {})
-              }
-            ]
+        const failedCard = (message?: ChatMessage): ChatMessage => ({
+          ...(message ?? { id: streamId, role: 'assistant' as const, timestamp: occurredAt, branchGroupId: groupId }),
+          completedAt: occurredAt,
+          error,
+          ...errorSurface,
+          parts: message ? completeOpenTimelineParts(message.parts, occurredAt) : [],
+          pending: false,
+          ...(durationS !== undefined ? { durationS } : {})
+        })
+
+        const updated = prev.map(message =>
+          message.id === targetId ? failedCard(message) : message.pending ? { ...message, pending: false } : message
+        )
+
+        const nextMessages = sealOpenToolParts(prev.some(m => m.id === targetId) ? updated : [...updated, failedCard()])
 
         return {
           ...state,

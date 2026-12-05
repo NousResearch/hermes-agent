@@ -32,6 +32,7 @@ import { notifyError } from '@/store/notifications'
 import { notifyRemoteOverrideAuthFailure } from '@/store/profile-remote-override'
 import { dismissProfileSwitchFailure, invalidateProfileSwitch, trackProfileSwitch } from '@/store/profile-switch-state'
 import { exitProjectScope } from '@/store/project-scope'
+import { refreshServedAgent } from '@/store/served-agent-refresh'
 import {
   $connection,
   $selectedStoredSessionId,
@@ -760,7 +761,7 @@ export async function ensureGatewayProfile(
     // created a moment ago: bring it up to date before either lookup below, so
     // the descriptor and the shared-primary route both see the new profile on
     // the tab's socket. No-op elsewhere, and for a profile the set already has.
-    await window.hermesDesktop?.refreshServedProfile?.(target).catch(() => undefined)
+    await refreshServedAgent(null, target)
 
     // ensureGatewayForProfile opens (or reuses) the target's socket and points
     // the active gateway at it — without closing the profile you came from.
@@ -957,6 +958,13 @@ export async function ensureGatewayAgent(
   $gatewaySwapTarget.set(target)
 
   const activationWork = (async () => {
+    if (signal?.aborted) {
+      return
+    }
+
+    // Picked as an agent: an agent created a moment ago is not refused on the set from before.
+    await refreshServedAgent(connection, target)
+
     if (signal?.aborted) {
       return
     }

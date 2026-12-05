@@ -6,6 +6,7 @@ Transport attachment never constructs an agent or takes a turn lease.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
@@ -20,7 +21,7 @@ from gateway.session_contract import (
     SubscriptionSnapshot,
 )
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
-from gateway.session_events import SessionEvents
+from gateway.session_events import READ_THEN_LOCK_READS, SessionEvents
 from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.session_persistence import authority_persistence
@@ -87,6 +88,9 @@ class LiveSession:
     # ``(revision key, payload)`` of the last ``session.context_breakdown``: Desktop re-polls it on
     # every idle mount and reconnect, and a rebuild walks the whole stored transcript (#140667).
     context_breakdown: tuple | None = None
+    # The compacted size an off-turn compaction published (``session_usage.publish_compacted_context``):
+    # what ``session.stats`` / a resume snapshot answers until an agent measures the session again.
+    compacted_context: dict | None = None
     # A viewer attached while a guarded deferred pick awaits consent: the next boundary asks again.
     reask_pick: bool = False
     # (principal, effort) of a ``/reasoning`` command that arrived while a turn ran: applied in memory at
@@ -105,6 +109,15 @@ class LiveSession:
     # wins, so a slow read cannot land over a newer state (gateway/session_control_actions.publish).
     control_seq: int = 0
     control_published_seq: int = 0
+    # The same for ``session.info`` pending publishes (``SessionAuthority._publish_pending``).
+    pending_ticket: int = 0
+    pending_published: int = 0
+    pending_retry_scheduled: bool = False
+    pending_retry_dirty: bool = False
+    pending_retry_pending: bool = False
+    pending_retry_local_info: bool = False
+    pending_retry_timer: object = None
+    pending_retry_task: object = None
     # ``(execution stamp,)`` the last viewer close completed at: a drain alive then retires the closed
     # conversation at its idle exit unless a turn claimed since (gateway/session_retirement.py).
     closed_stamp: tuple | None = None
@@ -205,10 +218,15 @@ class SessionAuthority:
         self.retired = False
         self._classic_evict_at = {}  # route -> last leaked/reaped-slot eviction check (monotonic)
         self.executing = {}  # session id -> generation whose execution is in progress (publish fence)
+        self._loop = None
+        self._stopping = False
+        self._pending_retry_tasks = set()
         # session id -> end_reason of a last-viewer close still waiting for an idle FIFO
         # (gateway/session_viewer_close); a viewer attaching again cancels it.
         self.pending_closes = {}
         self.orphan_closes = {}  # session id -> grace timer of a session left with no viewer, never closed
+        self.queued_closes = collections.deque()
+        self.close_worker = None
         # Logical owner rotated away by the exhaustion auto-reset -> its session key: an admission
         # that reserved it before the rotation commits on that key's current route instead.
         self.rotated_owners = {}
@@ -384,49 +402,76 @@ class SessionAuthority:
         skipped; for a viewer that pages the transcript itself (Desktop over REST).
         *replay_from*: ``(epoch, sequence)`` this connection's reconnect replay answered (SessionEvents.catch_up)."""
         self.authorize(actor, ref, 'session:read')
-        from gateway.session_local_recovery import local_history, prepare_history, transcript_target
-        # The lineage read stays off the loop and the lock; without history the target is resolved under it.
-        prepared = await prepare_history(self, ref) if history else None
+        from gateway.session_events import Overtaken
+        from gateway.session_local_recovery import prepare_history, transcript_target
         from gateway.session_onboarding import keep_from_discard
-        # The last await before the viewer joins: a fresh launch's claim is taken back with no yield
-        # before the join, and a delete already past it answers not_found below.
-        await keep_from_discard(self, ref.session_id)
-        # A delete or eviction can land during those awaits: re-check, so it answers not_found, never a KeyError.
-        self.authorize(actor, ref, 'session:read')
-        live = self.sessions[ref.session_id]
-        from gateway.session_queued_controls import pending_rows
-        with live.event_stream.lock:
-            handle = self._handle(ref)  # before the viewer joins: a delete committed meanwhile is not_found
-            subscription = next((key for key, member in live.subscribers.items()
-                                 if member == actor), None) or uuid.uuid4().hex
-            live.subscribers[subscription] = actor
-            live.viewer_revision += 1
-            self.pending_closes.pop(ref.session_id, None)
-            from gateway.session_viewer_close import cancel_orphan_close
-            cancel_orphan_close(self, ref.session_id)
-            from agent.subagents.background import allow_for_session
-            allow_for_session((self.profile_id, ref.session_id))  # a closed session's work may start again
-            transport = self.events.get(actor.transport_id)
-            if transport is not None:
-                if replay_from is not None and not live.event_stream.fanout.contains(transport):
-                    live.event_stream.catch_up(transport, *replay_from)
-                live.event_stream.fanout.attach(transport)
-                live.event_stream.on_overflow = partial(self._retire_overflowed, ref.session_id)
-            active_generation = handle.execution_generation if handle.execution_state == "running" else None
-            prompts = live.controls.snapshot(ref.session_id, active_generation)
-            epoch, sequence = live.event_stream.watermark()
-            if history:
-                history, target = self.unless_deleted(ref, lambda: tuple(local_history(self, ref, prepared))), None
-            else:
-                history, target = (), self.unless_deleted(ref, lambda: transcript_target(self, ref))
-            snapshot = SubscriptionSnapshot(subscription, handle, epoch, sequence, history,
-                                        tuple(self._pending_receipt(r) for r in pending_rows(self, ref)), prompts,
-                                        transcript_target=target)
+        # The lineage read stays off the loop; resolving the target restores a local route (on the loop).
+        prepared = await prepare_history(self, ref) if history else None
+        if not history:
+            self.unless_deleted(ref, lambda: transcript_target(self, ref))
+        # Storage is read in a worker with no lock; the loop then joins under the stream lock, which no
+        # holder keeps across storage I/O (``persistence.core.io_guard``), if no durable frame landed
+        # during the read (``SessionEvents.read_then_lock``: what the snapshot shows and the frames the
+        # viewer gets after it then cover every write exactly once).
+        for _ in range(READ_THEN_LOCK_READS):
+            # A delete or eviction can land during the awaits: it answers not_found, never a KeyError.
+            self.authorize(actor, ref, 'session:read')
+            live = self.sessions[ref.session_id]
+            fence = live.event_stream.durable_watermark()
+            facts = await asyncio.to_thread(self._read_attach, ref, live, history, prepared)
+            # The last await before the join: the take-back of a chat a fresh launch was about to delete
+            # never yields, so the viewer joins in the same loop step. A wait for a delete in flight
+            # leaves the read stale: read again.
+            if await keep_from_discard(self, ref.session_id) or self.sessions.get(ref.session_id) is not live:
+                continue
+            self.authorize(actor, ref, 'session:read')  # re-check serving/permissions after awaits (in-memory)
+            with live.event_stream.lock:
+                if live.event_stream.durable_watermark() == fence:
+                    snapshot = self._join_viewer(actor, ref, live, replay_from, *facts)
+                    break
+        else:
+            raise AuthorityRefusal('storage_unavailable') from Overtaken()
         from gateway.session_viewer_close import cancel_persisted_close
         await asyncio.to_thread(cancel_persisted_close, self, ref.session_id)  # the viewer cancels it
         from gateway.session_deferred_pick import reask_on_attach
         await reask_on_attach(self, ref, live)
         return snapshot
+
+    def _read_attach(self, ref, live, history, prepared):
+        """Worker: ``(handle, pending, history, transcript_target)`` of *ref* for ``attach``: storage
+        reads only, with no lock (``attach`` checks the durable fence before it uses them)."""
+        from gateway.session_local_recovery import local_history, stored_transcript_target
+        from gateway.session_queued_controls import pending_rows
+        handle = self._handle(ref)  # a delete committed since ``authorize`` is not_found
+        pending = tuple(self._pending_receipt(row) for row in pending_rows(self, ref))
+        target = self.unless_deleted(ref, lambda: stored_transcript_target(self, ref, live))
+        if not history:
+            return handle, pending, (), target
+        rows = self.unless_deleted(ref, lambda: tuple(local_history(self, ref, prepared, target=target)))
+        return handle, pending, rows, None
+
+    def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target):
+        """``attach``'s join, on the loop under the stream lock: in-memory state only."""
+        subscription = next((key for key, member in live.subscribers.items()
+                             if member == actor), None) or uuid.uuid4().hex
+        live.subscribers[subscription] = actor
+        live.viewer_revision += 1
+        self.pending_closes.pop(ref.session_id, None)
+        from gateway.session_viewer_close import cancel_orphan_close
+        cancel_orphan_close(self, ref.session_id)
+        from agent.subagents.background import allow_for_session
+        allow_for_session((self.profile_id, ref.session_id))  # a closed session's work may start again
+        transport = self.events.get(actor.transport_id)
+        if transport is not None:
+            if replay_from is not None and not live.event_stream.fanout.contains(transport):
+                live.event_stream.catch_up(transport, *replay_from)
+            live.event_stream.fanout.attach(transport)
+            live.event_stream.on_overflow = partial(self._retire_overflowed, ref.session_id)
+        active_generation = handle.execution_generation if handle.execution_state == "running" else None
+        prompts = live.controls.snapshot(ref.session_id, active_generation)
+        epoch, sequence = live.event_stream.watermark()
+        return SubscriptionSnapshot(subscription, handle, epoch, sequence, history, pending, prompts,
+                                    transcript_target=target)
 
     def _retire_overflowed(self, session_id, transport):
         """The fanout dropped this peer's backlog: its subscription is over even though the
@@ -497,22 +542,154 @@ class SessionAuthority:
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)  # input committed after its conversation retired
         live = self.sessions[ref.session_id]
+        events = live.event_stream
         from gateway.session_queued_controls import pending_rows
-        with live.event_stream.lock:
+        # The rows are read with no lock (``persistence.core.io_guard``), then published under it. A
+        # ticket orders the publishes: one whose read started before another's never paints over it.
+        with events.lock:
+            live.pending_ticket += 1
+            ticket = live.pending_ticket
+        for _ in range(READ_THEN_LOCK_READS):
+            fence = events.durable_watermark()
             handle = self._handle(ref)
             pending = [asdict(self._pending_receipt(row)) for row in pending_rows(self, ref)]
-            # Turns bump runtime_revision without any session.updated event, so
-            # this is the only place a viewer learns the CAS revision a later
-            # prepared mutation must present.
-            live.event_stream.publish(ref.session_id, {
-                'stored_session_id': ref.session_id, 'pending': pending, 'authority_epoch': self.epoch,
-                'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
-                'running': handle.execution_state == 'running',
-                'execution_generation': handle.execution_generation,
-                'revision': handle.revision,
-            }, event_type='session.info')
+            with events.lock:
+                if live.pending_published > ticket:
+                    break  # a read that started later already published newer state
+                if events.durable_watermark() != fence:
+                    continue  # a durable frame landed during the read: never publish a stale snapshot
+                live.pending_published = ticket
+                # Turns bump runtime_revision without any session.updated event, so
+                # this is the only place a viewer learns the CAS revision a later
+                # prepared mutation must present.
+                events.publish(ref.session_id, {
+                    'stored_session_id': ref.session_id, 'pending': pending, 'authority_epoch': self.epoch,
+                    'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
+                    'running': handle.execution_state == 'running',
+                    'execution_generation': handle.execution_generation,
+                    'revision': handle.revision,
+                }, event_type='session.info')
+                break
+        else:
+            self._schedule_pending_retry(live, ref)
         from gateway.session_bot_mailbox import wake_bot_receipts
         wake_bot_receipts(self, ref.session_id)
+
+    def _schedule_pending_retry(self, live, ref, *, include_local_info=False):
+        """All reads of ``_publish_pending`` or ``publish_local_session_info`` were overtaken by durable
+        frames (e.g. rapid tool events): never paint a known-stale snapshot, and schedule one coalesced
+        single-flight fresh retry on the owner loop."""
+        import logging
+        logging.getLogger(__name__).warning(
+            'Snapshot publish for %s overtaken %d times; scheduling fresh publish',
+            ref.session_id, READ_THEN_LOCK_READS)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = getattr(self, '_loop', None)
+        if loop is None or loop.is_closed() or getattr(self, '_stopping', False):
+            return
+        with live.event_stream.lock:
+            if getattr(self, '_stopping', False):
+                return
+            if include_local_info:
+                live.pending_retry_local_info = True
+            else:
+                live.pending_retry_pending = True
+            if live.pending_retry_scheduled or live.pending_retry_task is not None:
+                live.pending_retry_dirty = True
+                return
+            live.pending_retry_scheduled = True
+
+        def retry():
+            with live.event_stream.lock:
+                live.pending_retry_timer = None
+                live.pending_retry_scheduled = False
+                live.pending_retry_dirty = False
+                if getattr(self, '_stopping', False) or self.sessions.get(ref.session_id) is not live:
+                    live.pending_retry_pending = False
+                    live.pending_retry_local_info = False
+                    return
+                run_pending = live.pending_retry_pending
+                run_local = live.pending_retry_local_info
+                live.pending_retry_pending = False
+                live.pending_retry_local_info = False
+
+                async def _run_tracked():
+                    from gateway.session_runtime_workers import track_owner_thread, untrack_owner_thread
+                    done = loop.create_future()
+
+                    def _worker():
+                        try:
+                            if run_pending:
+                                self._publish_pending(ref)
+                            if run_local:
+                                from gateway.session_local import publish_local_session_info
+                                publish_local_session_info(self, ref, live=live)
+                        except BaseException as exc:  # health: allow BLE001 -- forwards worker exception to asyncio Future
+                            if not loop.is_closed():
+                                loop.call_soon_threadsafe(lambda e=exc: not done.done() and done.set_exception(e))
+                        else:
+                            if not loop.is_closed():
+                                loop.call_soon_threadsafe(lambda: not done.done() and done.set_result(None))
+
+                    import contextvars
+                    ctx = contextvars.copy_context()
+                    worker = threading.Thread(  # health: allow HX012 -- track_owner_thread requires thread before start; context copied explicitly
+                        target=ctx.run, args=(_worker,), name=f'pending-retry-{ref.session_id[:12]}', daemon=True)
+                    track_owner_thread(self, worker)
+                    try:
+                        worker.start()
+                    except BaseException:
+                        untrack_owner_thread(self, worker)
+                        raise
+                    await done
+
+                task = asyncio.create_task(_run_tracked())
+                live.pending_retry_task = task
+                self._pending_retry_tasks.add(task)
+
+            def _done(done_task):
+                self._pending_retry_tasks.discard(done_task)
+                rerun_local = False
+                rerun_pending = False
+                with live.event_stream.lock:
+                    if live.pending_retry_task is done_task:
+                        live.pending_retry_task = None
+                    if (not getattr(self, '_stopping', False)
+                            and live.pending_retry_dirty
+                            and self.sessions.get(ref.session_id) is live):
+                        live.pending_retry_dirty = False
+                        rerun_local = live.pending_retry_local_info
+                        rerun_pending = live.pending_retry_pending
+                if not done_task.cancelled() and done_task.exception() is not None:
+                    logging.getLogger(__name__).warning(
+                        'Pending snapshot retry failed for %s: %r', ref.session_id, done_task.exception())
+                if rerun_pending:
+                    self._schedule_pending_retry(live, ref)
+                elif rerun_local:
+                    self._schedule_pending_retry(live, ref, include_local_info=True)
+
+            task.add_done_callback(_done)
+
+        def _arm_timer():
+            with live.event_stream.lock:
+                if getattr(self, '_stopping', False) or self.sessions.get(ref.session_id) is not live:
+                    live.pending_retry_scheduled = False
+                    live.pending_retry_dirty = False
+                    live.pending_retry_pending = False
+                    live.pending_retry_local_info = False
+                    return
+                live.pending_retry_timer = loop.call_later(0.05, retry)
+
+        try:
+            loop.call_soon_threadsafe(_arm_timer)
+        except RuntimeError:
+            with live.event_stream.lock:
+                live.pending_retry_scheduled = False
+                live.pending_retry_dirty = False
+                live.pending_retry_pending = False
+                live.pending_retry_local_info = False
 
     def _schedule(self, ref):
         from gateway.session_retirement import restore_retired
@@ -919,8 +1096,8 @@ class SessionAuthority:
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)  # the committed cancel unpinned it before the loop got here
         live = self.sessions[ref.session_id]
+        self._publish_pending(ref)  # reads storage: before the lock (``persistence.core.io_guard``)
         with live.event_stream.lock:
-            self._publish_pending(ref)
             running = live.event_stream.execution
             # A queued row owns no execution generation; stamp its own identity so the
             # completion is not attributed to the turn currently running ahead of it.
@@ -1113,6 +1290,38 @@ class SessionAuthority:
         if handle.execution_generation != generation or handle.execution_state != "running":
             raise AuthorityRefusal("stale_generation")
 
+    def with_running_generation(self, session_id, generation, apply):
+        """Run *apply()* under ``live.event_stream.lock`` while *generation* is running, with no storage
+        I/O under that lock. When ``self.executing`` names *generation* (the normal claimed-turn path),
+        no storage read runs at all; otherwise falls back to checking storage before the lock."""
+        live = self.sessions[session_id]
+        with live.event_stream.lock:
+            if self.executing.get(session_id) == generation:
+                return apply()
+        from gateway.session_events import Overtaken
+        try:
+            return live.event_stream.read_then_lock(
+                lambda: self.check_approval_generation(session_id, generation),
+                lambda _: apply(),
+            )
+        except Overtaken:
+            raise AuthorityRefusal('storage_unavailable') from None
+
+    async def with_running_generation_async(self, session_id, generation, apply):
+        """Owner-loop variant of ``with_running_generation``: any fallback storage read runs in a worker."""
+        live = self.sessions[session_id]
+        with live.event_stream.lock:
+            if self.executing.get(session_id) == generation:
+                return apply()
+        from gateway.session_events import Overtaken
+        try:
+            return await live.event_stream.read_then_lock_async(
+                lambda: self.check_approval_generation(session_id, generation),
+                lambda _: apply(),
+            )
+        except Overtaken:
+            raise AuthorityRefusal('storage_unavailable') from None
+
     def publish_execution(self, session_id, generation, event_type, payload):
         """Worker callbacks never outlive their exact running claim."""
         live = self.sessions.get(session_id)
@@ -1134,19 +1343,23 @@ class SessionAuthority:
 
     def register_approval(self, session_id, generation, route, data, *, timeout_s=None):
         live = self.sessions[session_id]
-        with live.event_stream.lock:
-            self.check_approval_generation(session_id, generation)
+
+        def register():
             live.controls.register(session_id, route, generation, data, timeout_s=timeout_s)
             from gateway.session_prompt_hooks import control_opened
             control_opened(self, session_id, live.controls, data['request_id'])
 
+        self.with_running_generation(session_id, generation, register)
+
     def register_clarify(self, session_id, generation, entry, *, timeout_s=None):
         live = self.sessions[session_id]
-        with live.event_stream.lock:
-            self.check_approval_generation(session_id, generation)
+
+        def register():
             live.controls.register_clarify(session_id, generation, entry, timeout_s=timeout_s)
             from gateway.session_prompt_hooks import control_opened
             control_opened(self, session_id, live.controls, entry.clarify_id)
+
+        self.with_running_generation(session_id, generation, register)
 
     async def respond(self, actor, ref, generation, prompt_id, response, *, kind="approval"):
         capability = {"approval": "session:approve", "clarify": "session:respond"}.get(kind)
@@ -1159,10 +1372,15 @@ class SessionAuthority:
                 raise AuthorityRefusal("permission_denied")
             if type(generation) is not int:
                 raise AuthorityRefusal("stale_generation")
-            self.check_approval_generation(ref.session_id, generation)
+
+        def answer():
+            if actor not in live.subscribers.values():
+                raise AuthorityRefusal("permission_denied")
             if not isinstance(prompt_id, str) or not prompt_id:
                 raise AuthorityRefusal("invalid_params")
             return live.controls.respond(ref.session_id, generation, prompt_id, response, kind=kind)
+
+        return await self.with_running_generation_async(ref.session_id, generation, answer)
 
     async def _claim_next(self, ref, live):
         # False asks the pump to re-read after a queued head changed during preflight.
@@ -1285,7 +1503,7 @@ class SessionAuthority:
                 from gateway.session_automation import admission_display
                 live.event_stream.publish(ref.session_id, admission_display(row.get('payload') or {}),
                                           event_type='message.start')
-                self._publish_pending(ref)
+            self._publish_pending(ref)  # reads storage: after the lock (persistence.core.io_guard)
         return row
 
     def _drain_stopping(self, ref, live):
@@ -1591,6 +1809,7 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     await asyncio.to_thread(release_superseded_bot_chat_at_boot, persistence, runner.session_store)
     authority = SessionAuthority(runner, profile_id=profile_id, instance_id=instance_id, epoch=epoch,
                                  persistence=persistence)
+    authority._loop = asyncio.get_running_loop()
     # Prepare while private; publish and register in one loop step, with no intervening await.
     from gateway.session_local_startup import recover_local_sessions_async
     await recover_local_sessions_async(authority, initial=True)

@@ -22,8 +22,9 @@ DESKTOP_KEYBIND_ACTION_IDS = frozenset({
     "workspace.newWorktree", "workspace.openFolder",
 })
 DESKTOP_BUTTON_ACTION_IDS = frozenset({
-    "composer.attach", "message.copy", "message.retry", "sidebar.simplified.enable_settings",
-    "sidebar.simplified.disable", "view_plans",
+    "composer.attach", "composer.voice_options", "message.copy", "message.retry",
+    "sidebar.simplified.enable_settings", "sidebar.simplified.disable", "view_plans",
+    "voice.read_aloud.off", "voice.read_aloud.on", "voice.wake_word.off", "voice.wake_word.on",
 })
 # Content-free IA counters; mirrored by store/ia-metrics-contract.ts in Desktop.
 DESKTOP_IA_ACTIONS = {

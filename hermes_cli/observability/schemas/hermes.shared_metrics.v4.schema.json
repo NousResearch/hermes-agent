@@ -3767,9 +3767,24 @@
             },
             "provider": {
               "$ref": "#/$defs/provider_identifier"
+            },
+            "prefix_diverged_at": {
+              "enum": [
+                "assistant",
+                "model",
+                "none",
+                "not_measured",
+                "other",
+                "system",
+                "tool",
+                "tools",
+                "truncated",
+                "unknown",
+                "user"
+              ]
             }
           },
-          "description": "A prompt-cache break mid-conversation: a cause Hermes knows (compression is expected), or a cold provider read after a warm one on the same route."
+          "description": "A prompt-cache break mid-conversation: a cause Hermes knows (compression is expected), or a cold provider read after a warm one on the same route. prefix_diverged_at (optional: rows recorded before it omit it): on a cold read (provider_reported_miss, cache_expired), the kind of the first prompt piece that differed from the previous answered request (tools, system, a message role, truncated when the request got shorter, none when Hermes resent the whole previous prompt, unknown with nothing to compare); not_measured on causes Hermes announced. Never content."
         },
         "value": {
           "type": "integer",
@@ -4041,6 +4056,10 @@
                 "terminal_pane",
                 "voice_conversation",
                 "voice_dictation",
+                "voice_read_aloud_on",
+                "voice_read_aloud_played",
+                "voice_wake_word_fired",
+                "voice_wake_word_on",
                 "webhooks"
               ]
             }
@@ -4321,6 +4340,7 @@
                 "composer.slash",
                 "composer.steer",
                 "composer.voice",
+                "composer.voice_options",
                 "conversation.scrollPageDown",
                 "conversation.scrollPageUp",
                 "hud.snapToPointer",
@@ -4618,6 +4638,10 @@
                 "view.toggleStatusbar",
                 "view.toggleTabStrip",
                 "view_plans",
+                "voice.read_aloud.off",
+                "voice.read_aloud.on",
+                "voice.wake_word.off",
+                "voice.wake_word.on",
                 "workspace.newWorktree",
                 "workspace.openFolder"
               ]
@@ -4786,6 +4810,7 @@
                 "composer.slash",
                 "composer.steer",
                 "composer.voice",
+                "composer.voice_options",
                 "composer_popout_gestures",
                 "conversation.scrollPageDown",
                 "conversation.scrollPageUp",
@@ -5070,6 +5095,7 @@
                 "projects",
                 "provider_oauth",
                 "reactions",
+                "read_aloud",
                 "restored_draft",
                 "review_pane",
                 "session.archive",
@@ -5140,8 +5166,17 @@
                 "view.toggleStatusbar",
                 "view.toggleTabStrip",
                 "view_plans",
+                "voice.read_aloud.off",
+                "voice.read_aloud.on",
+                "voice.wake_word.off",
+                "voice.wake_word.on",
                 "voice_conversation",
                 "voice_dictation",
+                "voice_read_aloud_on",
+                "voice_read_aloud_played",
+                "voice_wake_word_fired",
+                "voice_wake_word_on",
+                "wake_word",
                 "webhooks",
                 "workspace.newWorktree",
                 "workspace.openFolder"

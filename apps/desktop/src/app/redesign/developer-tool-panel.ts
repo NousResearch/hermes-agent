@@ -1,6 +1,16 @@
 import { computed } from 'nanostores'
 
-import { allPaneIds, findGroupOfPane, type GroupNode, type LayoutNode } from '@/components/pane-shell/tree/model'
+import {
+  allPaneIds,
+  group as createGroup,
+  split as createSplit,
+  findGroupOfPane,
+  type GroupNode,
+  type LayoutNode,
+  normalize,
+  removePane,
+  type SplitNode
+} from '@/components/pane-shell/tree/model'
 import type { PaneSizing } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $collapsedTreeSides,
@@ -9,14 +19,17 @@ import {
   $layoutTree,
   $narrowViewport,
   $panesWithCloser,
+  $userPlacedPanes,
   activateTreePane,
   closeTreePane,
   isCollapsePane,
   isPaneVisible,
+  markActivePreset,
   moveTreePane,
-  moveTreePanes,
+  persistTree,
   restoreTreePane,
   revealTreePane,
+  rootRow,
   setTreePaneHidden,
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
@@ -129,6 +142,32 @@ function toolPanel(tree: LayoutNode): GroupNode | null {
 // Where the tools are one docked panel: the redesign on a wide window. Below wide they are sheets.
 const panelDocked = () => $portalShell.get() && !$narrowViewport.get()
 
+/** Where a preview docks in the redesign: the side panel's own tabs (fronted one first), else a
+ *  built-in tool standing in the tree, which the next gather turns into that panel. Null in
+ *  classic, below wide (where previews are sheets), or before a tree exists. */
+export function portalPreviewHostPane(): null | string {
+  if (!panelDocked()) {
+    return null
+  }
+
+  const tree = $layoutTree.get()
+
+  if (!tree) {
+    return null
+  }
+
+  const panel = toolPanel(tree)
+  const candidates = (
+    panel
+      ? [panel.active, ...panel.panes]
+      : zones(tree)
+          .filter(zone => !zone.panes.includes('workspace') && !zone.panes.includes('sessions'))
+          .flatMap(zone => zone.panes)
+  ).filter((id): id is string => Boolean(id))
+
+  return candidates.find(id => BUILT_IN_TOOLS.includes(id)) ?? candidates.find(isTool) ?? null
+}
+
 /** True while `paneId` stands in the redesign's tool panel. The panel is the window's side even when
  *  a Browser tab in it makes the pane tree read its zone as a main surface (paneRootSide), so a
  *  side-bound closer hides the pane there instead of dismissing it. */
@@ -137,6 +176,79 @@ export function inDeveloperToolPanel(paneId: string): boolean {
   const zone = tree ? findGroupOfPane(tree, paneId) : null
 
   return zone !== null && isToolPanel(zone)
+}
+
+/** Replace the split node `row` with `nextRow`, preserving the rest of the tree. */
+function replaceRowIn(node: LayoutNode, row: SplitNode, nextRow: SplitNode): LayoutNode {
+  if (node.id === row.id) {
+    return nextRow
+  }
+
+  return node.type === 'split' ? { ...node, children: node.children.map(child => replaceRowIn(child, row, nextRow)) } : node
+}
+
+/** Dock a block as ONE new column beside the ROW that holds the chat. The group-targeted
+ *  `moveTreePanes` splits inside its target group, so beside a nested `workspace` (Basic /
+ *  Focus) it would park the panel inside the chat's own column split. */
+function dockPanesInRootPanel(paneIds: readonly string[], activeId: string): void {
+  const tree = $layoutTree.get()
+
+  if (!tree || paneIds.length === 0) {
+    return
+  }
+
+  let without: LayoutNode | null = tree
+
+  for (const id of paneIds) {
+    without = without && removePane(without, id)
+  }
+
+  if (!without) {
+    return
+  }
+
+  const rowHoldingChat = (node: LayoutNode): SplitNode | null => {
+    if (node.type !== 'split') {
+      return null
+    }
+
+    if (node.orientation === 'row' && node.children.some(child => allPaneIds(child).includes('workspace'))) {
+      return node
+    }
+
+    for (const child of node.children) {
+      const hit = rowHoldingChat(child)
+
+      if (hit) {
+        return hit
+      }
+    }
+
+    return null
+  }
+
+  const row = rowHoldingChat(without)
+  const mainIndex = row?.children.findIndex(child => allPaneIds(child).includes('workspace')) ?? -1
+  const block = createGroup([...paneIds], { active: activeId })
+
+  // No row holds the chat (the sessions column was dismissed, or the layout is
+  // one column / demo group): wrap the rest in a root row so the panel has a
+  // side to stand on instead of leaving the layout untouched.
+  const next =
+    !row || mainIndex < 0
+      ? normalize(createSplit('row', [without, block], [3.4, 1]))
+      : normalize(
+          replaceRowIn(without, row, {
+            ...row,
+            children: [...row.children.slice(0, mainIndex + 1), block, ...row.children.slice(mainIndex + 1)],
+            weights: [...row.weights.slice(0, mainIndex + 1), 1, ...row.weights.slice(mainIndex + 1)]
+          })
+        )
+
+  $layoutTree.set(next)
+  persistTree()
+  markActivePreset('custom')
+  $userPlacedPanes.set(new Set([...$userPlacedPanes.get(), ...paneIds]))
 }
 
 /** A deliberate tool reveal uses one side panel, retaining every pane and shell. */
@@ -153,25 +265,50 @@ export function prepareDeveloperToolPanel(paneId: string): void {
 
   const main = findGroupOfPane(tree, 'workspace')
   const panel = toolPanel(tree)
+  // Only a column already standing in the ROOT ROW is the settled panel. A
+  // cold boot can dock Overview alone at the root and stack the preview on it
+  // while Files/Review/Terminal still rest in their own columns, so a root
+  // panel is topped up with every missing built-in tool instead of trusted as
+  // complete. Anything not in the root row is gathered anew below.
+  const panelInRoot = panel && Boolean(rootRow()?.children.includes(panel))
 
   if (!main) {
     return
   }
 
-  if (panel) {
-    if (!panel.panes.includes(OVERVIEW_PANE_ID) && findGroupOfPane(tree, OVERVIEW_PANE_ID)) {
-      moveTreePane(OVERVIEW_PANE_ID, { groupId: panel.id, pos: 'center' })
+  if (panel && panelInRoot) {
+    const inPanel = new Set(panel.panes)
+    let gathered = false
+
+    for (const id of [OVERVIEW_PANE_ID, ...TOOLS, paneId]) {
+      if (!inPanel.has(id) && findGroupOfPane(tree, id)) {
+        moveTreePane(id, { groupId: panel.id, pos: 'center' })
+        inPanel.add(id)
+        gathered = true
+      }
     }
 
-    if (!panel.panes.includes(paneId) && findGroupOfPane(tree, paneId)) {
-      moveTreePane(paneId, { groupId: panel.id, pos: 'center' })
+    // moveTreePane fronts each arrival (it is the gesture path), so a top-up that
+    // pulled a neighbour into the panel would leave THAT tab in front — the band's
+    // Show asks for Overview. Put the caller's pane back in front.
+    if (gathered) {
+      const settled = findGroupOfPane($layoutTree.get() ?? tree, paneId)
+
+      if (settled && settled.active !== paneId) {
+        activateTreePane(settled.id, paneId)
+      }
     }
 
     return
   }
 
-  const panes = [...new Set([OVERVIEW_PANE_ID, ...TOOLS, paneId])].filter(id => findGroupOfPane(tree, id))
-  moveTreePanes(panes, { groupId: main.id, pos: 'right' }, paneId)
+  const panes = [...new Set([...(panel?.panes ?? []), OVERVIEW_PANE_ID, ...TOOLS, paneId])].filter(id =>
+    findGroupOfPane(tree, id)
+  )
+  // Split the ROW holding the chat, never the group's own column: Basic/Focus
+  // nest `workspace` in a column, where a group-relative move would park the
+  // panel inside the chat's column split.
+  dockPanesInRootPanel(panes, paneId)
 }
 
 /** Hide the panel's tools, not a shell or a tab that would expose a sibling tool. Only the built-in

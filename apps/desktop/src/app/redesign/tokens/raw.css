@@ -106,7 +106,15 @@
   --portal-raw-ink-22: color-mix(in srgb, var(--ui-base) 22%, transparent);
   --portal-raw-ink-28: color-mix(in srgb, var(--ui-base) 28%, transparent);
   --portal-raw-ink-40: color-mix(in srgb, var(--ui-base) 40%, transparent);
+  --portal-raw-ink-50: color-mix(in srgb, var(--ui-base) 50%, transparent);
   --portal-raw-ink-60: color-mix(in srgb, var(--ui-base) 60%, transparent);
+  /* The simplified composer's waveform and its high-contrast CTA (HADESK-378): the dictation bars
+     rest at 60 and read 85 once hot; Talk / Stop fill with 90. */
+  --portal-raw-ink-85: color-mix(in srgb, var(--ui-base) 85%, transparent);
+  --portal-raw-ink-90: color-mix(in srgb, var(--ui-base) 90%, transparent);
+  /* The Talk to Hermes avatar's halo (HADESK-378): the prototype's pink, at .28, blurred under the
+     face. The one literal the composer needed. */
+  --portal-raw-voice-halo: rgb(214 40 110 / 0.28);
   /* Brand tints, in the accent: row selection 8, info banner 10, light brand selection 12, dark brand
      selection 25, info banner stroke 60. */
   --portal-raw-brand-8: color-mix(in srgb, var(--portal-raw-accent) 8%, transparent);

@@ -88,15 +88,18 @@ const ATTACH_REQUIRED = new Set([
 // (`session_key`) is the same CAS mutation on a sidebar row.
 const PARENT_ATTACH_REQUIRED = new Set(['session.branch_stored', 'session.branch_whole', 'session.workspace.move'])
 
-// Canonical-only identity keys. The legacy `hermes serve` contract refuses an unknown key as
-// version skew (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its
-// `submission_id` on purpose: the submit path retries identityless on that exact refusal and
-// records the send as legacy-attempted, which a silent strip here would hide. A message-level
-// `session.branch` keeps its legacy `count` prefix; only the canonical row boundary is dropped.
+// Canonical-only keys. The legacy `hermes serve` contract refuses an unknown key as version skew
+// (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its `submission_id`
+// on purpose: the submit path retries identityless on that exact refusal and records the send as
+// legacy-attempted, which a silent strip here would hide. `attachments` is stripped on legacy
+// `prompt.submit`: legacy `image.attach_bytes` queues images onto the session directly, while
+// legacy `PromptSubmitParams` rejects `attachments` with 4000. A message-level `session.branch`
+// keeps its legacy `count` prefix; only the canonical row boundary is dropped.
 const LEGACY_STRIP: Record<string, string[]> = {
   'session.create': ['request_id'],
   'session.branch_stored': ['request_id'],
-  'session.branch': ['through_message_id']
+  'session.branch': ['through_message_id'],
+  'prompt.submit': ['attachments']
 }
 
 function legacyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {

@@ -3,7 +3,8 @@ import type { RedesignOverlay } from './types'
 // French wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const frRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Quand une routine se termine, son résultat arrive ici.',
+    emptyDesc:
+      "Cette boîte de réception affiche les résultats que les routines de cet agent envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
     newResultsTitle: (count: number) => `${count} nouveaux résultats de routines`
   },
   sharedMetrics: {
@@ -488,7 +489,7 @@ export const frRedesign: RedesignOverlay = {
   commandCenter: {
     sectionEntries: {
       system: {
-        detail: 'État de la machine, journaux, redémarrage/mise à jour'
+        detail: 'État de la machine, journaux et diagnostics'
       },
       sessions: {
         title: 'Panneau des discussions',

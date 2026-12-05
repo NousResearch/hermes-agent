@@ -1,73 +1,87 @@
-import type { TestProjectConfiguration } from 'vitest/config'
-import { defineConfig } from 'vitest/config'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-// Node-only tests under src/ that declare `@vitest-environment node` (mostly real loopback
-// WebSocket wire contracts). Keeping them in their own project guarantees they never enter
-// a shared jsdom worker when `isolate: false` is enabled on `ui`.
-const UI_NODE_FILES = [
-  'src/api/canonical-attach-admission.test.ts',
-  'src/api/canonical-attach-snapshot.test.ts',
-  'src/api/canonical-bot-relay-deliver.test.ts',
-  'src/api/canonical-busy-control-attach.test.ts',
-  'src/api/canonical-clarify-batch.test.ts',
-  'src/api/canonical-clarify-prompt.test.ts',
-  'src/api/canonical-create-options.test.ts',
-  'src/api/canonical-producer-contract.test.ts',
-  'src/api/canonical-profile-route.test.ts',
-  'src/api/canonical-protocol-wire.test.ts',
-  'src/api/canonical-reasoning-config-set.test.ts',
-  'src/api/canonical-reasoning-generation-adoption.test.ts',
-  'src/api/canonical-reconnect-replay-owner.test.ts',
-  'src/api/canonical-rewind-redial-profile.test.ts',
-  'src/api/canonical-watch-window-resume.test.ts',
-  'src/api/remote-authority-wire.test.ts',
-  'src/api/remote-canonical-negotiation.test.ts',
-  'src/app/capabilities/catalog/catalog-download.test.ts',
-  'src/hover-variant.test.ts',
-  'src/plugins/hermes-bots/canonical-group-send-windows.test.ts',
-  'src/plugins/hermes-bots/canonical-group-send.test.ts',
-  'src/touch-styles.test.ts'
-]
+import type { TestProjectConfiguration, TestProjectInlineConfiguration } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
 
-const reactUi: TestProjectConfiguration = {
-  extends: './vite.config.ts',
-  test: {
-    name: 'ui',
-    environment: 'jsdom',
-    isolate: false,
-    sequence: { shuffle: true },
-    // Keep padding regressions observable instead of mocking the stylesheet away.
-    css: { include: [/status-stack\.css$/] },
-    setupFiles: ['./vitest.setup.ts'],
-    include: ['src/**/*.test.{ts,tsx}'],
-    exclude: UI_NODE_FILES,
-    globals: true,
-    // React 19.1+ stubs `react`.act to undefined in the production build;
-    // @testing-library/react's act() delegates to it and throws
-    // "React.act is not a function" when NODE_ENV=production. Force the
-    // development build for the test worker so `act` resolves to a real
-    // function, regardless of any ambient NODE_ENV (e.g. a shell that
-    // inherited NODE_ENV=production from a desktop launch).
-    env: { NODE_ENV: 'development' },
-    testTimeout: 30_000,
-    hookTimeout: 30_000
+const DESKTOP_ROOT = path.dirname(fileURLToPath(import.meta.url))
+// Match Vitest's `@vitest-environment jsdom` / `@jest-environment jsdom` comment directive
+// anywhere in the file so a long leading header never hides a directive Vitest would honor.
+const JSDOM_DIRECTIVE_RE = /(?:^|\r?\n)\s*(?:\/\/|\/\*+|\*)\s*@(?:vitest|jest)-environment\s+jsdom\b/
+
+// Pure TypeScript unit tests (`src/**/*.test.ts`) default to plain `node` (`ui-node`) so they
+// skip jsdom construction and @testing-library/react setup. Any `.test.ts` file that touches
+// DOM/window/document/localStorage opts into `ui` via `// @vitest-environment jsdom`,
+// keeping the partition self-maintaining with zero config edits.
+export function discoverJsdomTsFiles(desktopRoot = DESKTOP_ROOT): string[] {
+  const srcRoot = path.join(desktopRoot, 'src')
+  const jsdomFiles: string[] = []
+
+  for (const entry of fs.readdirSync(srcRoot, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.test.ts')) {
+      continue
+    }
+
+    const abs = path.join(entry.parentPath, entry.name)
+    if (JSDOM_DIRECTIVE_RE.test(fs.readFileSync(abs, 'utf8'))) {
+      jsdomFiles.push(path.relative(desktopRoot, abs).replaceAll('\\', '/'))
+    }
   }
+
+  return jsdomFiles.sort()
 }
 
-const uiNode: TestProjectConfiguration = {
-  extends: './vite.config.ts',
-  test: {
-    name: 'ui-node',
-    environment: 'node',
-    isolate: false,
-    sequence: { shuffle: true },
-    include: UI_NODE_FILES,
-    globals: true,
-    env: { NODE_ENV: 'development' },
-    testTimeout: 30_000,
-    hookTimeout: 30_000
+export function createUiTestProjects(
+  desktopRoot = DESKTOP_ROOT
+): [TestProjectInlineConfiguration, TestProjectInlineConfiguration] {
+  const jsdomTsFiles = discoverJsdomTsFiles(desktopRoot)
+
+  const reactUi: TestProjectInlineConfiguration = {
+    extends: './vite.config.ts',
+    test: {
+      name: 'ui',
+      environment: 'jsdom',
+      isolate: false,
+      sequence: { shuffle: true },
+      // Keep padding regressions observable instead of mocking the stylesheet away.
+      css: { include: [/status-stack\.css$/] },
+      setupFiles: ['./vitest.setup.ts'],
+      include: ['src/**/*.test.tsx', ...jsdomTsFiles],
+      globals: true,
+      // React 19.1+ stubs `react`.act to undefined in the production build;
+      // @testing-library/react's act() delegates to it and throws
+      // "React.act is not a function" when NODE_ENV=production. Force the
+      // development build for the test worker so `act` resolves to a real
+      // function, regardless of any ambient NODE_ENV (e.g. a shell that
+      // inherited NODE_ENV=production from a desktop launch).
+      env: { NODE_ENV: 'development' },
+      testTimeout: 30_000,
+      hookTimeout: 30_000
+    }
   }
+
+  const uiNode: TestProjectInlineConfiguration = {
+    extends: './vite.config.ts',
+    test: {
+      name: 'ui-node',
+      environment: 'node',
+      isolate: false,
+      sequence: { shuffle: true },
+      setupFiles: ['./vitest.node-setup.ts'],
+      include: ['src/**/*.test.ts'],
+      exclude: [...configDefaults.exclude, ...jsdomTsFiles],
+      globals: true,
+      env: { NODE_ENV: 'development' },
+      testTimeout: 30_000,
+      hookTimeout: 30_000
+    }
+  }
+
+  return [reactUi, uiNode]
 }
+
+const [reactUi, uiNode] = createUiTestProjects()
 
 const electronNative: TestProjectConfiguration = {
   test: {

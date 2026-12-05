@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterAll, afterEach, expect, it } from 'vitest'
 
 import { $layoutScale } from '@/lib/layout-scale'

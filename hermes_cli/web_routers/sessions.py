@@ -13,7 +13,7 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Annotated, Callable, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -29,7 +29,7 @@ from hermes_cli.web_routers._common import (
     CORRUPT_STORE_DETAIL, corrupt_store_as_status, corrupt_store_status, log as _log, destructive_profile, http_failure,
     is_transient_store_error,
 )
-from persistence.conversation.messages import TranscriptRead, TranscriptView
+from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
 from persistence.core.errors import CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from persistence.core.health import StorageState
@@ -47,6 +47,10 @@ _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.
 _session_db_path_for_profile = late("_session_db_path_for_profile", "hermes_cli.web_server_sessions")
 
 _NOT_FOUND = "Session not found"
+
+# Annotated keeps the Python default a real None, so an in-process call that omits
+# it reads full rows instead of handing a Query object to TranscriptRead.
+_ToolPreviewChars = Annotated[Optional[int], Query(ge=1, le=65536)]
 
 # CRITICAL — every literal-path route on ``manage_router`` MUST be declared
 # BEFORE the templated ``/api/sessions/{session_id}`` family. Starlette matches
@@ -80,9 +84,8 @@ _PRUNE_NUM_FILTERS = (
 _PRUNE_ROW_KEYS = ("id", "source", "title", "model", "started_at", "last_active", "message_count")
 
 
-def _prune_sessions(body: SessionPrune):
-    """Delete ended sessions matching filters (mirrors `hermes sessions prune`)."""
-    from hermes_cli.config import get_hermes_home
+def _prune_plan(body: SessionPrune) -> tuple[Optional[float], Optional[str], dict]:
+    """``(older_than_days, source, PruneCriteria fields)`` for *body*; 400 on a bad cutoff."""
     has_window = body.started_before is not None or body.started_after is not None
     if body.older_than_days is not None and body.older_than_days < 1 and not has_window:
         raise HTTPException(status_code=400, detail="older_than_days must be >= 1")
@@ -94,14 +97,20 @@ def _prune_sessions(body: SessionPrune):
     effective_older_than = body.older_than_days
     if has_window or (attr_filters_set and "older_than_days" not in body.model_fields_set):
         effective_older_than = None
+    return effective_older_than, body.source or None, dict(
+        started_before=body.started_before, started_after=body.started_after,
+        archived=None if body.include_archived else False,
+        **{f: (getattr(body, f) or None) for f in _PRUNE_STR_FILTERS if f != "source"},
+        **{f: getattr(body, f) for f in _PRUNE_NUM_FILTERS})
+
+
+def _prune_sessions(body: SessionPrune):
+    """Delete ended sessions matching filters (mirrors `hermes sessions prune`)."""
+    from hermes_cli.config import get_hermes_home
+    effective_older_than, source, fields = _prune_plan(body)
     profile_home = _cron_profile_home(body.profile)[1] if body.profile else get_hermes_home()
     with _profile_store(body.profile, read_only=body.dry_run) as store:
-        source = body.source or None
-        criteria = PruneCriteria(
-            started_before=body.started_before, started_after=body.started_after,
-            archived=None if body.include_archived else False,
-            **{f: (getattr(body, f) or None) for f in _PRUNE_STR_FILTERS if f != "source"},
-            **{f: getattr(body, f) for f in _PRUNE_NUM_FILTERS})
+        criteria = PruneCriteria(**fields)
         skipped_open = store.maintenance.count_open_prune_matches(effective_older_than, source, criteria=criteria)
         if body.dry_run:
             # Same whole-lineage selection prune_sessions applies, so the preview lists what it deletes.
@@ -159,6 +168,16 @@ def _media_root() -> str:
     from gateway.session_ingress_media import native_inputs_root
 
     return str(native_inputs_root())
+
+
+async def _write_or_hand_to_owner(profile: Optional[str], fn: Callable, owner_params: dict):
+    """``fn(store)`` under the exclusive owner lock, or *owner_params* run by the gateway owning the
+    home (``_maintain_via_gateway_owner``): ``(via_owner, result)``."""
+    def run():
+        with _profile_store(profile, read_only=False) as store:
+            return fn(store)
+    from hermes_cli.web_server_sessions import _maintain_via_gateway_owner
+    return await _maintain_via_gateway_owner(profile, owner_params, run)
 
 
 def _with_db(profile: Optional[str], fn: Callable, *, read_only: bool):
@@ -529,7 +548,9 @@ async def bulk_delete_sessions_endpoint(body: BulkDeleteSessions):
         return outcome.deleted, list(outcome.skipped_guarded)
 
     # skipped: rows a live turn/compression still owns; the UI must keep them listed
-    deleted, skipped = await asyncio.to_thread(_with_db, profile, _delete, read_only=False)
+    ids = [sid for sid in body.ids or () if isinstance(sid, str) and sid]
+    via_owner, result = await _write_or_hand_to_owner(profile, _delete, {"ids": ids})
+    deleted, skipped = (result["deleted"], result.get("skipped_ids") or []) if via_owner else result
     return {"ok": True, "deleted": deleted, "skipped_active": skipped}
 
 
@@ -582,8 +603,8 @@ async def delete_empty_sessions_endpoint(profile: Optional[str] = None):
                                sessions_dir=_session_files_dir(profile))
         return len(removed)
 
-    deleted = await asyncio.to_thread(_with_db, profile, _delete_empty, read_only=False)
-    return {"ok": True, "deleted": deleted}
+    via_owner, deleted = await _write_or_hand_to_owner(profile, _delete_empty, {"empty": True})
+    return {"ok": True, "deleted": deleted["deleted"] if via_owner else deleted}
 
 
 @manage_router.get("/api/sessions/stats")
@@ -741,8 +762,9 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction_display import project_compaction_message_for_display
-    from session_rules.turns import is_compaction_summary_message, restates_inflight_request, withheld_prompt_text
-    from agent.conversation_compression import _extract_steer_text_from_message
+    from session_rules.turns import (
+        is_compaction_summary_message, is_compression_continuation_marker, steer_display_text, withheld_prompt_text,
+    )
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
     from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND, untyped_failed_turn_display_kind
@@ -769,20 +791,20 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             message.get("role"), message.get("content"))
         if failed_turn:
             message = {**message, "display_kind": failed_turn}
-        if _is_untyped_scaffold_notice(message):
+        if _is_untyped_scaffold_notice(message) or is_compression_continuation_marker(message):
             projected = message.copy()
             projected["display_kind"] = "hidden"
             projected_messages.append(projected)
             continue
-        # A compaction re-statement shows the request as typed, never its model-only frame; the steer and
-        # withheld-prompt overrides below still win.
-        if not is_compaction_summary_message(message) and restates_inflight_request(message):
+        # A compaction re-statement, or a row a continuation marker was merged into, shows what was sent,
+        # never the model-only text in front of it; the steer and withheld-prompt overrides below still win.
+        if message.get("role") == "user" and not is_compaction_summary_message(message):
             projected_compaction = project_compaction_message_for_display(message)
-            if projected_compaction is not None:
+            if projected_compaction is not None and projected_compaction["content"] != message.get("content"):
                 message = {**message, "display_content": projected_compaction["content"]}
         # Mid-turn steer: the user's own words, not the model-facing marker (same as session.resume).
         if message.get("role") == "user" and message.get("display_kind") == STEER_DISPLAY_KIND and (
-                steer_text := _extract_steer_text_from_message(message)):
+                steer_text := steer_display_text(message)):
             message = {**message, "display_content": steer_text}
         # A pre_llm_call veto stores a placeholder; the transcript shows what the user typed.
         if message.get("role") == "user" and (typed := withheld_prompt_text(message)) is not None:
@@ -808,13 +830,39 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     return project_history_commentary(projected_messages, home=home)
 
 
+def _parse_before_cursor(
+    before_cursor: Optional[str],
+    *,
+    order: Optional[str],
+    offset: int,
+    view: TranscriptView,
+) -> Optional[TranscriptCursor]:
+    if before_cursor is None:
+        return None
+    if order == "oldest":
+        raise HTTPException(status_code=400, detail="before_cursor is incompatible with order=oldest")
+    if offset > 0:
+        raise HTTPException(status_code=400, detail="before_cursor is incompatible with offset")
+    try:
+        parsed = TranscriptCursor.decode(before_cursor)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if parsed.view is not view:
+        raise HTTPException(status_code=400, detail="before_cursor view does not match include_compacted")
+    return parsed
+
+
 @manage_router.get("/api/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
-    include_compacted: bool = Query(False), inline_images: bool = Query(True)):
+    include_compacted: bool = Query(False), inline_images: bool = Query(True),
+    tool_preview_chars: _ToolPreviewChars = None,
+    before_cursor: Optional[str] = None):
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
+    view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
+    parsed_cursor = _parse_before_cursor(before_cursor, order=order, offset=offset, view=view)
 
     def _read(store):
         sid = _resolve_session_id(store, session_id)
@@ -823,37 +871,48 @@ async def get_session_messages(
         sid = store.lineage.resolve_resume_target(sid)
         # Always page (an omitted limit used to load whole transcripts). Explicit
         # pagination anchors at the start; the default view is the latest page.
-        default_page = limit is None
-        latest_page = order == "latest" or (order is None and default_page)
-        _limit = 500 if default_page else min(limit, 500)
+        default_page = limit is None and parsed_cursor is None
+        latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
+        _limit = 500 if limit is None else min(limit, 500)
         # Include compression-ancestor messages so the REST transcript
         # matches the gateway's session.resume (which uses
         # include_ancestors=True). Without this, the desktop's REST
         # prefetch only shows the child continuation's messages after a
         # compression rotation, hiding the pre-compaction transcript
         # (#51058).
-        rows = store.messages.read_transcript(sid, TranscriptRead(
-            view=TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE, limit=_limit,
-            offset=offset, latest=latest_page, include_lineage=True))
-        return sid, _limit, [row.as_wire_row() for row in rows]
+        page = store.messages.read_transcript_page(sid, TranscriptRead(
+            view=view, limit=_limit, offset=offset, latest=latest_page,
+            before_cursor=parsed_cursor, include_lineage=True,
+            tool_preview_chars=tool_preview_chars))
+        return sid, _limit, latest_page, [row.as_wire_row() for row in page.rows], page.has_more, page.next_cursor
 
-    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    try:
+        result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     if result is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
-    sid, _limit, messages = result
+    sid, _limit, latest_page, messages, has_more, next_cursor = result
     projected_messages = await asyncio.to_thread(
         _project_for_display, messages, home=_history_profile_home(profile),
         inline_images=inline_images)
+    pagination = {
+        "limit": _limit,
+        "offset": offset,
+        "order": order or ("latest" if latest_page else "oldest"),
+        "returned": len(projected_messages),
+    }
+    if latest_page:
+        pagination["has_more"] = has_more
+        pagination["next_cursor"] = next_cursor.encode() if next_cursor is not None else None
     return {
         "session_id": sid,
         # The same stamp list rows carry, so the Desktop keys a page under the
         # owner it already routes the session by.
         "profile": _serving_profile(profile),
         "messages": projected_messages,
-        "pagination": {
-            "limit": _limit, "offset": offset,
-            "order": order or ("latest" if limit is None else "oldest"),
-            "returned": len(projected_messages)}}
+        "pagination": pagination,
+    }
 
 
 def _timeline_session_id(store, session_id: str, owner: str) -> str:
@@ -900,13 +959,15 @@ async def get_session_timeline(
 async def get_session_messages_around(
     session_id: str, row_id: int = Query(..., ge=1), profile: Optional[str] = None,
     limit: int = Query(120, ge=1, le=120),
+    tool_preview_chars: _ToolPreviewChars = None,
 ):
     """Bounded display page starting at a timeline prompt; no intervening payloads."""
     owner = _serving_profile(profile)
 
     def _read(store):
         sid = _timeline_session_id(store, session_id, owner)
-        page = store.messages.read_prompt_page(sid, row_id, limit=limit)
+        page = store.messages.read_prompt_page(
+            sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars)
         if page is None:
             raise HTTPException(status_code=404, detail="Prompt not found")
         return {"session_id": sid, "profile": owner,
@@ -919,6 +980,43 @@ async def get_session_messages_around(
     result["messages"] = await asyncio.to_thread(
         _project_for_display, result["messages"], home=_history_profile_home(profile))
     return result
+
+
+@manage_router.get("/api/sessions/{session_id}/messages/{message_id}")
+async def get_session_message(
+    session_id: str,
+    message_id: int,
+    profile: Optional[str] = None,
+    inline_images: bool = Query(True),
+):
+    """Fetch one display-visible message row with its full, untruncated content (Show all)."""
+    if message_id < 1:
+        raise HTTPException(status_code=404, detail="Message not found")
+
+    def _read(store):
+        sid = _resolve_session_id(store, session_id)
+        if not sid:
+            return None
+        sid = store.lineage.resolve_resume_target(sid)
+        row = store.messages.read_display_message(sid, message_id, include_lineage=True)
+        if row is None:
+            return None
+        return sid, row.as_wire_row()
+
+    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    sid, wire_row = result
+    projected = await asyncio.to_thread(
+        _project_for_display, [wire_row], home=_history_profile_home(profile),
+        inline_images=inline_images)
+    if not projected:
+        raise HTTPException(status_code=404, detail="Message not found")
+    return {
+        "session_id": sid,
+        "profile": _serving_profile(profile),
+        "message": projected[0],
+    }
 
 
 @manage_router.delete("/api/sessions/{session_id}")
@@ -1063,5 +1161,17 @@ async def prune_sessions_endpoint(body: SessionPrune):
     # keeps working unnamed (it is the preview the confirm dialog reads).
     body = body.model_copy(update={
         "profile": destructive_profile(body.profile, "POST /api/sessions/prune")})
-    from hermes_cli.web_server_sessions import _with_session_maintenance
-    return await asyncio.to_thread(_with_session_maintenance, body.profile, _prune_sessions, body)
+    older_than, source, fields = _prune_plan(body)  # a bad cutoff is a 400 before any lock or forward
+    # older_than_days stays even when None: an attribute-only prune has no age bound, and the owner's
+    # prune_sessions would otherwise put its 90-day default back.
+    filters = {"older_than_days": older_than,
+               **{key: value for key, value in (("source", source), *fields.items()) if value is not None}}
+    from hermes_cli.web_server_sessions import _maintain_via_gateway_owner
+    via_owner, result = await _maintain_via_gateway_owner(body.profile, {"filters": filters}, _prune_sessions, body)
+    if not via_owner:
+        return result
+
+    def _open_matches():  # what the owner's prune left: open sessions are never pruned
+        with _profile_store(body.profile, read_only=True) as store:
+            return store.maintenance.count_open_prune_matches(older_than, source, criteria=PruneCriteria(**fields))
+    return {"ok": True, "removed": result["deleted"], "skipped_open": await asyncio.to_thread(_open_matches)}

@@ -123,6 +123,12 @@
   cursor: pointer;
 }
 
+:root[data-shell='portal'] .conn-sheet-close {
+  transition:
+    background-color var(--portal-motion-tab),
+    color var(--portal-motion-tab);
+}
+
 :root[data-shell='portal'] .conn-sheet-close:hover,
 :root[data-shell='portal'] .conn-sheet-menu:hover,
 :root[data-shell='portal'] .conn-tools-menu:hover {
@@ -241,10 +247,10 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 1.75rem;
+  gap: var(--portal-page-header-gap);
   width: 100%;
   min-height: 0;
-  padding-block: calc(var(--titlebar-height) + var(--portal-page-top)) var(--portal-page-end-space);
+  padding-block: calc(var(--titlebar-height) + var(--portal-page-top-breadcrumb)) var(--portal-page-end-space);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -257,7 +263,13 @@
   padding-inline: var(--page-content-inset);
 }
 
-:root[data-shell='portal'] .conn-tools-header {
+:root[data-shell='portal'] .conn-tools-top {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.conn-tools-header {
   display: flex;
   flex-direction: column;
   gap: 0.375rem;
@@ -287,11 +299,12 @@
 
 :root[data-shell='portal'] .conn-tools-subtitle {
   margin: 0;
-  color: var(--portal-text-secondary);
+  color: var(--portal-page-description-ink);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
-  letter-spacing: var(--portal-tracking-ui);
-  line-height: 1.5;
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-regular);
+  letter-spacing: 0;
+  line-height: var(--portal-settings-section-line);
 }
 
 :root[data-shell='portal'] .conn-tools-toolbar {
@@ -526,6 +539,12 @@
   align-items: center;
 }
 
+:root[data-shell='portal'] .conn-tools-switch [aria-disabled='true'],
+:root[data-shell='portal'] .conn-tools-group-action[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 :root[data-shell='portal'] .conn-tools-row[data-off] .conn-tool-name {
   color: var(--portal-text-tertiary);
 }
@@ -610,29 +629,6 @@
   color: var(--portal-text-tertiary);
 }
 
-:root[data-shell='portal'] .conn-dirty-bar,
-:root[data-shell='portal'] .conn-save-bar {
-  position: sticky;
-  z-index: 1;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.75rem 2rem;
-  border-top: 1px solid var(--portal-stroke-divider);
-  background: var(--portal-surface-elevated);
-  box-shadow: var(--portal-shadow-floating);
-}
-
-:root[data-shell='portal'] .conn-save-count {
-  color: var(--portal-text-secondary);
-  font-family: var(--portal-font-body);
-  font-size: var(--portal-type-meta-size);
-  font-weight: var(--portal-weight-medium);
-  letter-spacing: var(--portal-tracking-ui);
-}
-
 :root[data-shell='portal'] .conn-conflict-bar {
   display: flex;
   align-items: center;
@@ -660,13 +656,6 @@
   color: var(--portal-text-primary);
   font-size: var(--portal-type-ui-size);
   font-weight: var(--portal-weight-semibold);
-}
-
-:root[data-shell='portal'] .conn-conflict-body {
-  margin: 0;
-  color: var(--portal-text-secondary);
-  font-size: var(--portal-type-meta-size);
-  line-height: 1.45;
 }
 
 :root[data-shell='portal'] .conn-tools-empty {

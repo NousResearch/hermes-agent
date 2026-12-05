@@ -30,7 +30,15 @@
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
 }
 
-.library-stage > :not(.portal-page-header) + * {
+/* The tab bar takes the header's own 24 with no extra top margin (HADESK-387); the first row under
+   the bar, and every row after another, stacks 20 apart. */
+.library-stage > .portal-page-sticky-bar + * {
+  margin-top: 1.25rem;
+}
+
+.library-stage
+  > :not(.portal-page-header, .portal-page-header-sentinel, .portal-page-sticky-bar)
+  + :not(.portal-page-header-sentinel, .portal-page-sticky-bar) {
   margin-top: 1.25rem;
 }
 

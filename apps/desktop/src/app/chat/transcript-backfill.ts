@@ -251,7 +251,15 @@ function joinBoundaryToolResults(existing: ChatMessage[], newerPage: ChatMessage
         isError: part.isError,
         result: part.result,
         storedResultToolName: part.toolName,
-        toolResultMetadata: part.toolResultMetadata
+        toolResultMetadata: part.toolResultMetadata,
+        ...(part.resultTruncated
+          ? {
+              resultRowId: part.resultRowId,
+              resultTruncated: true,
+              ...(part.resultBytes !== undefined ? { resultBytes: part.resultBytes } : {}),
+              ...(part.resultChars !== undefined ? { resultChars: part.resultChars } : {})
+            }
+          : {})
       }
 
       joined[messageIndex] = {
@@ -631,8 +639,11 @@ export function olderPageReader(
       return []
     }
 
-    const older = await getOlderSessionMessages(storedSessionId, scope, state.nextOffset)
-    state = tailStateFromPage(older)
+    const usedCursor = Boolean(state.nextCursor)
+    const older = state.nextCursor
+      ? await getOlderSessionMessages(storedSessionId, scope, state.nextOffset, undefined, state.nextCursor)
+      : await getOlderSessionMessages(storedSessionId, scope, state.nextOffset)
+    state = tailStateFromPage(older, undefined, usedCursor ? state.nextOffset : undefined)
 
     return toChatMessages(older.messages)
   }
@@ -751,10 +762,13 @@ async function walkToOlderRows(
   let previousPage = ''
 
   while (tail?.possiblyTruncated) {
+    const usedCursor = Boolean(tail.nextCursor)
     let page
 
     try {
-      page = await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset)
+      page = tail.nextCursor
+        ? await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset, undefined, tail.nextCursor)
+        : await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset)
     } catch {
       // Non-fatal: the action stays available and the next click retries.
       return undefined
@@ -788,7 +802,7 @@ async function walkToOlderRows(
     // the paging query and returned the FULL transcript one-shot. The merge
     // prepends whatever prefix the store is missing, and the recorded state
     // marks the session fully loaded so the REST action retires.
-    recordTranscriptBackfillPage(storedSessionId, page, profile)
+    recordTranscriptBackfillPage(storedSessionId, page, profile, { usedCursor })
     const olderRows = unhideOpeningUserRows(page.messages)
     const added = request.applyOlderPage(toChatMessages(olderRows)) !== false
     // The same rows as the page before is a backend repeating itself.

@@ -591,7 +591,8 @@ interface UsagePanelProps {
   usage: AnalyticsResponse | null
 }
 
-function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePanelProps) {
+/** Today's Usage panel, rendered as-is by the Command Center (classic) and Settings ▸ Usage (redesign). */
+export function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePanelProps) {
   const { t } = useI18n()
   const cc = t.commandCenter
   const daily = useMemo(() => usage?.daily ?? [], [usage])

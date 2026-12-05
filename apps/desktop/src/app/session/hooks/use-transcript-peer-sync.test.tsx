@@ -128,7 +128,11 @@ describe('useTranscriptPeerSync (#65047)', () => {
       peer.postMessage({ messageCount: 4, sessionId: STORED })
     })
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(STORED, undefined)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(
+      STORED,
+      undefined,
+      expect.objectContaining({ tailCapture: expect.objectContaining({ capture: expect.any(Function) }) })
+    )
     expect(seeds.at(-1)).toEqual(
       expect.objectContaining({
         sessionId: RUNTIME,

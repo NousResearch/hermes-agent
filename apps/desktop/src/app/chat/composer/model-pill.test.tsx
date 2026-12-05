@@ -342,3 +342,14 @@ describe('ModelPill speed-tier gating', () => {
     expect(screen.getByText('GPT-6.1-sol · Ultrafast')).toBeTruthy()
   })
 })
+
+// A `-900k` pick is the base model with the larger window: the pill names the base and chips the window.
+describe('ModelPill on a large-context pick', () => {
+  it('shows the base model label plus the account budget chip, never the raw -900k id', () => {
+    render(<ModelPill disabled={false} model={modelState({ contextWindow: 872_000, model: 'gpt-6.2-sol-900k' })} />)
+
+    expect(screen.getByTestId('model-pill-context').textContent).toBe('872K')
+    expect(screen.getByText(formatModelPillLabel('gpt-6.2-sol'))).toBeTruthy()
+    expect(screen.queryByText(/900k/i)).toBeNull()
+  })
+})

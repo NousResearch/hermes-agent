@@ -1,13 +1,19 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type * as PluginSdk from '@hermes/plugin-sdk'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { newAgentTarget } from '@/app/agent-settings/new-agent-button'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { en } from '@/i18n/en'
+import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
+import { botsText } from '@/plugins/hermes-bots/i18n'
+import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sections'
+import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $portalAgentOrderByMachine } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -17,13 +23,25 @@ import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
+import type * as AgentScreen from './portal-agent-screen'
+import { PortalBotAgentDialogs } from './portal-bot-agent-items'
 
 // Bot Mode loaded; its Screen row stands in as a marker, so mounting it (which reads a status) shows.
+const botMode = vi.hoisted(() => ({ loaded: true }))
+vi.mock('@/plugins/hermes-bots/i18n', async original =>
+  (await import('@/test/bots-screen-mocks')).botsI18nMock(original)
+)
+vi.mock('@hermes/plugin-sdk', async importOriginal => {
+  const sdk = await importOriginal<typeof PluginSdk>()
+
+  return { ...sdk, host: { ...sdk.host, requestProfile: async () => ({ profiles: [] }) } }
+})
 vi.mock('../simplified-bot-chat-row', async original => ({
   ...(await original<typeof BotChatRow>()),
-  useBotModeLoaded: () => true
+  useBotModeLoaded: () => botMode.loaded
 }))
-vi.mock('./portal-agent-screen', () => ({
+vi.mock('./portal-agent-screen', async original => ({
+  ...(await original<typeof AgentScreen>()),
   AgentScreenRow: ({ agent }: { agent: SimplifiedAgent }) => <i data-agent={agent.profile} data-testid="screen-row" />
 }))
 
@@ -44,7 +62,7 @@ function Groups(props: Omit<Parameters<typeof PortalAgentGroups>[0], 'newAgent'>
   return <PortalAgentGroups {...props} newAgent={useNewAgentOffers(props.agents)} />
 }
 
-function mount(agents: SimplifiedAgent[], expanded: Record<string, boolean> = {}) {
+function mount(agents: SimplifiedAgent[], expanded: Record<string, boolean> = {}, onToggle = () => {}, query = '') {
   return render(
     <MemoryRouter>
       <StableNavigateProvider>
@@ -56,9 +74,9 @@ function mount(agents: SimplifiedAgent[], expanded: Record<string, boolean> = {}
             onNewAgent={onNewAgent}
             onOpenAgent={() => {}}
             onResumeSession={() => {}}
-            onToggle={() => {}}
+            onToggle={onToggle}
             pending={null}
-            query=""
+            query={query}
             renderSessions={() => null}
             scrollRef={{ current: null }}
           />
@@ -84,7 +102,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $botMeta.set({})
+  $lastRoster.set([])
   $fleetRoster.set(null)
+  $portalAgentOrderByMachine.set({})
   $profiles.set([])
   $connection.set(null)
   $gatewayState.set('idle')
@@ -129,7 +150,11 @@ it('borrows only an installed agent of the machine, and waits where it knows non
 
 it('passes over an agent the machine lists but does not serve', () => {
   $fleetRoster.set({
-    agents: [{ ...installed('lab', 'default'), reachable: false }, installed('lab', 'ops'), installed('studio', 'default')],
+    agents: [
+      { ...installed('lab', 'default'), reachable: false },
+      installed('lab', 'ops'),
+      installed('studio', 'default')
+    ],
     sources: [source('studio'), source('lab')]
   } as never)
   mount([agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')])
@@ -171,9 +196,8 @@ it('reads no Screen for an agent whose card is folded', () => {
 })
 
 it('HADESK-234: shows Loading… instead of No chats yet while a secondary gateway is hydrating its sessions', async () => {
-  const { clearSecondaryConnectionsHydrating, markSecondaryConnectionsHydrating } = await import(
-    '@/store/gateway-kept-routes'
-  )
+  const { clearSecondaryConnectionsHydrating, markSecondaryConnectionsHydrating } =
+    await import('@/store/gateway-kept-routes')
   markSecondaryConnectionsHydrating(['lab'])
 
   try {
@@ -183,4 +207,457 @@ it('HADESK-234: shows Loading… instead of No chats yet while a secondary gatew
   } finally {
     clearSecondaryConnectionsHydrating()
   }
+})
+
+describe('Bot Mode roster sections', () => {
+  const filed = (connectionId: string, profile: string, sectionId: string) => ({
+    [`${connectionId}::${profile}`]: { sectionId }
+  })
+
+  /** Each section heading inside a machine with the agents under it, in render order. */
+  const sectionsShown = () =>
+    [...window.document.querySelectorAll<HTMLElement>('.portal-agent-section')].map(section => [
+      section.getAttribute('aria-label'),
+      ...[...section.querySelectorAll('[data-slot="agent-group"]')].map(card => card.getAttribute('aria-label'))
+    ])
+
+  afterEach(() => {
+    $botSections.set([])
+    $botMeta.set({})
+    // Here rather than at a test's end: a test that fails before its end must not leave its rows.
+    $lastRoster.set([])
+  })
+
+  it('groups a machine’s agents under its sections in their stored order, unfiled last, and folds one', () => {
+    $botSections.set([
+      { id: 'w', name: 'Writing' },
+      { id: 'r', name: 'Research' }
+    ])
+    $botMeta.set({ ...filed('studio', 'research', 'r'), ...filed('studio', 'drafts', 'w') })
+    const agents = [
+      agent('studio', 'default', 'Studio'),
+      agent('studio', 'drafts', 'Studio'),
+      agent('studio', 'research', 'Studio'),
+      agent('lab', 'ops', 'Lab box')
+    ]
+    const onToggle = vi.fn()
+
+    mount(agents, { [JSON.stringify(['section', 'studio', 'r'])]: false }, onToggle)
+
+    expect(sectionsShown()).toEqual([
+      ['Writing', 'drafts · Studio'],
+      ['Research'],
+      // The Bots plugin's own "Unassigned" label (its locale bundle is not registered here).
+      [expect.stringMatching(/unassigned/i), 'default · Studio']
+    ])
+    // Lab box files nothing: its agents stay a plain list, with no lone Unassigned heading.
+    expect(screen.getByRole('group', { name: 'ops · Lab box' }).closest('.portal-agent-section')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Research' }))
+    expect(onToggle).toHaveBeenCalledWith(JSON.stringify(['section', 'studio', 'r']), false)
+  })
+
+  it('files the window machine’s agents by its own unscoped roster rows when there is no fleet union', () => {
+    // A single named connection: the profile list and the roster rows come from `studio`, unscoped.
+    $apiRequestScope.set({ connectionId: 'studio', profile: 'default' })
+    $lastRoster.set([{ name: 'drafts' }, { name: 'default' }])
+    $botMeta.set({ drafts: { sectionId: 'w' } })
+    $botSections.set([{ id: 'w', name: 'Writing' }])
+
+    // The classic pane, rendered, files the same rows the same way.
+    const { renderUserSections } = rosterSectionRenderers({
+      allMeta: $botMeta.get(),
+      b: botsText(),
+      dragging: null,
+      groupRooms: {},
+      renderBotRow: bot => <i key={bot.name}>{bot.name}</i>,
+      renderGroupRow: () => null,
+      roster: $lastRoster.get(),
+      rosterSectionCollapsed: () => false,
+      setSectionDialog: () => {},
+      sortedGroupRows: [],
+      toggleRosterSection: () => {},
+      userSections: $botSections.get()
+    })
+    const classic = render(
+      <RootTooltipProvider>{renderUserSections($lastRoster.get().map(bot => ({ bot })))}</RootTooltipProvider>
+    )
+    expect(
+      [...classic.container.querySelectorAll('[data-slot="bots-section"]')].map(block =>
+        [...block.querySelectorAll('i')].map(row => row.textContent)
+      )
+    ).toEqual([['drafts'], ['default']])
+    classic.unmount()
+    mount([
+      agent('studio', 'default', 'Studio'),
+      agent('studio', 'drafts', 'Studio'),
+      agent('lab', 'drafts', 'Lab box')
+    ])
+
+    expect(sectionsShown()).toEqual([
+      ['Writing', 'drafts · Studio'],
+      [expect.stringMatching(/unassigned/i), 'default · Studio']
+    ])
+    // Lab box's same-named agent never borrows Studio's row: nothing filed there, a plain list.
+    expect(screen.getByRole('group', { name: 'drafts · Lab box' }).closest('.portal-agent-section')).toBeNull()
+    $lastRoster.set([])
+  })
+
+  it('files under the row the list groups by on a single named connection: menu and list agree', async () => {
+    $apiRequestScope.set({ connectionId: 'studio', profile: 'default' })
+    $lastRoster.set([{ name: 'drafts' }, { name: 'default' }])
+    $botMeta.set({ drafts: { sectionId: 'w' } })
+    $botSections.set([
+      { id: 'w', name: 'Writing' },
+      { id: 'o', name: 'Ops' }
+    ])
+    mount([agent('studio', 'default', 'Studio'), agent('studio', 'drafts', 'Studio')])
+    expect(sectionsShown()[0]).toEqual(['Writing', 'drafts · Studio'])
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Agent actions: drafts · Studio' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /move to section/i }))
+    // The menu knows where the list shows the agent: that section is marked, and it can be left.
+    expect((await screen.findByRole('menuitem', { name: 'Writing' })).hasAttribute('data-disabled')).toBe(true)
+    expect(screen.getByRole('menuitem', { name: /remove from section/i })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Ops' }))
+    await waitFor(() => expect(sectionsShown()).toContainEqual(['Ops', 'drafts · Studio']))
+    $lastRoster.set([])
+  })
+
+  it('files an agent another profile serves by its own row, apart from that profile, as classic does', async () => {
+    $botSections.set([
+      { id: 'r', name: 'Research' },
+      { id: 'w', name: 'Writing' }
+    ])
+    // Lab box lists `research`, which its `default` profile serves; classic files the two rows apart.
+    $lastRoster.set([
+      { name: 'research', connectionId: 'lab', sourceScoped: true, targetProfile: 'default' },
+      { name: 'default', connectionId: 'lab', sourceScoped: true }
+    ])
+    $botMeta.set({ ...filed('lab', 'research', 'r'), ...filed('lab', 'default', 'w') })
+    mount([{ ...agent('lab', 'research', 'Lab box'), targetProfile: 'default' }, agent('lab', 'default', 'Lab box')])
+
+    expect(sectionsShown()).toEqual([
+      ['Research', 'research · Lab box'],
+      ['Writing', 'default · Lab box']
+    ])
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Agent actions: research · Lab box' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /move to section/i }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Writing' }))
+    await waitFor(() => expect($botMeta.get()['lab::research']).toMatchObject({ sectionId: 'w' }))
+    // The profile serving it stays where it was filed.
+    expect($botMeta.get()['lab::default']).toEqual({ sectionId: 'w' })
+    $lastRoster.set([])
+  })
+
+  it('makes a first section from the menu’s New section… and leaves it with Remove from section', async () => {
+    // A single named connection, where the menu's Screen row and the row the list groups by differ.
+    $apiRequestScope.set({ connectionId: 'studio', profile: 'default' })
+    $lastRoster.set([{ name: 'drafts' }, { name: 'default' }])
+    mount([agent('studio', 'default', 'Studio'), agent('studio', 'drafts', 'Studio')])
+    render(<PortalBotAgentDialogs />)
+
+    const openMoveTo = async (name: string) => {
+      fireEvent.pointerDown(screen.getByRole('button', { name: `Agent actions: ${name}` }), {
+        button: 0,
+        ctrlKey: false
+      })
+      fireEvent.click(await screen.findByRole('menuitem', { name: /move to section/i }))
+    }
+
+    // No section yet: New section… is how the first one gets made, and it files the agent.
+    await openMoveTo('drafts · Studio')
+    fireEvent.click(await screen.findByRole('menuitem', { name: /new section/i }))
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'Clients' } })
+    fireEvent.click(screen.getByRole('button', { name: /create/i }))
+    await waitFor(() =>
+      expect(sectionsShown()).toEqual([
+        ['Clients', 'drafts · Studio'],
+        [expect.stringMatching(/unassigned/i), 'default · Studio']
+      ])
+    )
+
+    await openMoveTo('drafts · Studio')
+    fireEvent.click(await screen.findByRole('menuitem', { name: /remove from section/i }))
+    // Nothing on Studio is filed any more: a plain list again.
+    await waitFor(() => expect(sectionsShown()).toEqual([]))
+  })
+
+  it('holds a folded section open while searching, so the agents in it are still found', () => {
+    $botSections.set([{ id: 'w', name: 'Writing' }])
+    $botMeta.set(filed('studio', 'drafts', 'w'))
+    const agents = [agent('studio', 'default', 'Studio'), agent('studio', 'drafts', 'Studio')]
+    const folded = { [JSON.stringify(['section', 'studio', 'w'])]: false }
+
+    mount(agents, folded)
+    expect(sectionsShown()).toEqual([['Writing'], [expect.stringMatching(/unassigned/i), 'default · Studio']])
+    cleanup()
+
+    mount(agents, folded, () => {}, 'draf')
+    expect(sectionsShown()).toEqual([['Writing', 'drafts · Studio']])
+  })
+
+  it('offers Move up and Move down only within the agent’s own section', async () => {
+    $botSections.set([{ id: 'w', name: 'Writing' }])
+    $botMeta.set({ ...filed('studio', 'drafts', 'w'), ...filed('studio', 'research', 'w') })
+    mount([
+      agent('studio', 'default', 'Studio'),
+      agent('studio', 'drafts', 'Studio'),
+      agent('studio', 'research', 'Studio')
+    ])
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Agent actions: drafts · Studio' }), {
+      button: 0,
+      ctrlKey: false
+    })
+    // First in Writing, though second on its machine: nothing above it to swap with.
+    const up = await screen.findByRole('menuitem', { name: en.sidebar.gatewayGroups.moveUp })
+    expect(up.hasAttribute('data-disabled')).toBe(true)
+    expect(
+      screen.getByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('data-disabled')
+    ).toBe(false)
+  })
+
+  /** The whole rendered list, with generated ids normalised, and the open agent menu's entries. */
+  const surfaceOf = (agents: SimplifiedAgent[]) => {
+    const view = mount(agents)
+    const html = view.container.innerHTML.replace(/_r_[a-z0-9]+_/g, '_id_').replace(/radix-[^" ]+/g, 'radix-id')
+    fireEvent.pointerDown(screen.getByRole('button', { name: /Agent actions: drafts · Studio/ }), {
+      button: 0,
+      ctrlKey: false
+    })
+    const menu = [...screen.getByRole('menu').querySelectorAll('[role^="menuitem"]')].map(item => item.textContent)
+    view.unmount()
+    cleanup()
+
+    return { html, menu }
+  }
+
+  it('changes nothing but the agent menu’s Move to section while Bot Mode is on and no section exists', () => {
+    const agents = [agent('studio', 'default', 'Studio'), agent('studio', 'drafts', 'Studio')]
+    const unfiled = surfaceOf(agents)
+
+    // Membership with no section to show: the list is the plain list, byte for byte.
+    $botMeta.set(filed('studio', 'drafts', 'w'))
+    const filedNoSections = surfaceOf(agents)
+
+    expect(filedNoSections.html).toBe(unfiled.html)
+    expect(filedNoSections.html).not.toContain('portal-agent-section')
+
+    // Against an independent baseline, Bot Mode off: the same list once the Screen rows (Bot Mode's
+    // own, on main too) are taken out, so a new Bot-Mode-only control in the list is noticed.
+    botMode.loaded = false
+    const off = surfaceOf(agents)
+    botMode.loaded = true
+    expect(filedNoSections.html.replace(/<i data-agent="[^"]*" data-testid="screen-row"><\/i>/g, '')).toBe(off.html)
+    // The whole menu. The one entry main does not have is Move to section: with Bot Mode on it is how
+    // a first section gets made, so it stays while no section exists.
+    expect(filedNoSections.menu).toEqual([
+      'View and manage agent',
+      'New project',
+      'Export profile…',
+      'Open in new tab',
+      'Open recent session',
+      'Pin to top',
+      'Edit…',
+      'Manage groups…',
+      'Move to section',
+      'Open Screen',
+      'Open Screen when the bot uses it',
+      'Activity notifications',
+      'Move up',
+      'Move down',
+      'Hide from chat list'
+    ])
+    expect(filedNoSections.menu).toEqual(unfiled.menu)
+  })
+
+  it('shows nothing new with Bot Mode off, even with stale section data', () => {
+    botMode.loaded = false
+    const agents = [agent('studio', 'default', 'Studio'), agent('studio', 'drafts', 'Studio')]
+
+    try {
+      const clean = surfaceOf(agents)
+      $botSections.set([{ id: 'w', name: 'Writing' }])
+      $botMeta.set(filed('studio', 'drafts', 'w'))
+      const stale = surfaceOf(agents)
+
+      expect(stale).toEqual(clean)
+      expect(stale.html).not.toContain('portal-agent-section')
+      expect(stale.menu).not.toContain('Move to section')
+    } finally {
+      botMode.loaded = true
+    }
+  })
+
+  it('sorts a pinned agent to the top of its own section without leaving it', async () => {
+    $botSections.set([{ id: 'w', name: 'Writing' }])
+    $lastRoster.set([
+      { connectionId: 'studio', name: 'default', sourceScoped: true },
+      { connectionId: 'studio', name: 'drafts', sourceScoped: true },
+      { connectionId: 'studio', name: 'research', sourceScoped: true }
+    ])
+    $botMeta.set({ ...filed('studio', 'drafts', 'w'), ...filed('studio', 'research', 'w') })
+
+    mount([
+      agent('studio', 'default', 'Studio'),
+      agent('studio', 'drafts', 'Studio'),
+      agent('studio', 'research', 'Studio')
+    ])
+
+    expect(sectionsShown()).toEqual([
+      ['Writing', 'drafts · Studio', 'research · Studio'],
+      [expect.stringMatching(/unassigned/i), 'default · Studio']
+    ])
+
+    const heading = within(screen.getByRole('group', { name: 'research · Studio' }))
+      .getByRole('button', { name: /actions:/i })
+      .closest('[data-slot="agent-heading"]')!
+
+    fireEvent.contextMenu(heading)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Pin to top' }))
+
+    await waitFor(() =>
+      expect(sectionsShown()).toEqual([
+        ['Writing', 'research · Studio', 'drafts · Studio'],
+        [expect.stringMatching(/unassigned/i), 'default · Studio']
+      ])
+    )
+
+    fireEvent.contextMenu(heading)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Unpin' }))
+
+    await waitFor(() =>
+      expect(sectionsShown()).toEqual([
+        ['Writing', 'drafts · Studio', 'research · Studio'],
+        [expect.stringMatching(/unassigned/i), 'default · Studio']
+      ])
+    )
+  })
+})
+
+it.each(['ops', 'nightly'])('pins and unpins the %s roster row in its own machine group', async name => {
+  $lastRoster.set([
+    { connectionId: 'studio', name, sourceScoped: true, targetProfile: 'ops' },
+    { connectionId: 'lab', name: 'ops', sourceScoped: true }
+  ])
+  mount([
+    agent('studio', 'default', 'Studio'),
+    agent('studio', 'ops', 'Studio'),
+    agent('lab', 'default', 'Lab box'),
+    agent('lab', 'ops', 'Lab box')
+  ])
+
+  const order = () => screen.getAllByRole('group', { name: / · / }).map(row => row.getAttribute('aria-label'))
+
+  const heading = (machine: string) =>
+    within(screen.getByRole('group', { name: `ops · ${machine}` }))
+      .getByRole('button', { name: /actions:/i })
+      .closest('[data-slot="agent-heading"]')!
+
+  const initial = ['default · Studio', 'ops · Studio', 'default · Lab box', 'ops · Lab box']
+
+  expect(order()).toEqual(initial)
+
+  fireEvent.contextMenu(heading('Studio'))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Pin to top' }))
+
+  await waitFor(() => expect($botMeta.get()[`studio::${name}`]?.pinned).toBe(true))
+
+  expect(order()).toEqual(['ops · Studio', 'default · Studio', 'default · Lab box', 'ops · Lab box'])
+
+  fireEvent.contextMenu(heading('Studio'))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Unpin' }))
+
+  await waitFor(() => expect($botMeta.get()[`studio::${name}`]?.pinned).toBe(false))
+  expect(order()).toEqual(initial)
+})
+
+it('keeps Move up, Move down, and drag-drop inside the pinned or unpinned run', async () => {
+  const alpha = agent('studio', 'alpha', 'Studio')
+  const beta = agent('studio', 'beta', 'Studio')
+  const gamma = agent('studio', 'gamma', 'Studio')
+  const delta = agent('studio', 'delta', 'Studio')
+
+  $lastRoster.set([
+    { connectionId: 'studio', name: 'alpha', sourceScoped: true },
+    { connectionId: 'studio', name: 'beta', sourceScoped: true },
+    { connectionId: 'studio', name: 'gamma', sourceScoped: true },
+    { connectionId: 'studio', name: 'delta', sourceScoped: true }
+  ])
+  $botMeta.set({
+    'studio::delta': { pinned: true },
+    'studio::gamma': { pinned: true }
+  })
+
+  mount([alpha, beta, gamma, delta])
+
+  const order = () => screen.getAllByRole('group', { name: / · / }).map(row => row.getAttribute('aria-label'))
+  const headingOf = (name: string) =>
+    within(screen.getByRole('group', { name: `${name} · Studio` }))
+      .getByRole('button', { name: /actions:/i })
+      .closest('[data-slot="agent-heading"]')!
+
+  expect(order()).toEqual(['gamma · Studio', 'delta · Studio', 'alpha · Studio', 'beta · Studio'])
+
+  // First unpinned agent: Move up is disabled across the pin boundary; Move down reorders unpinned peers.
+  fireEvent.contextMenu(headingOf('alpha'))
+  const alphaUp = await screen.findByRole('menuitem', { name: en.sidebar.gatewayGroups.moveUp })
+  const alphaDown = screen.getByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown })
+  expect(alphaUp.hasAttribute('data-disabled')).toBe(true)
+  expect(alphaDown.hasAttribute('data-disabled')).toBe(false)
+  fireEvent.click(alphaDown)
+  expect($portalAgentOrderByMachine.get().studio).toEqual([agentKey(beta), agentKey(alpha)])
+
+  // Last pinned agent: Move down is disabled across the pin boundary; Move up reorders pinned peers.
+  $portalAgentOrderByMachine.set({})
+  fireEvent.contextMenu(headingOf('delta'))
+  const deltaUp = await screen.findByRole('menuitem', { name: en.sidebar.gatewayGroups.moveUp })
+  const deltaDown = screen.getByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown })
+  expect(deltaUp.hasAttribute('data-disabled')).toBe(false)
+  expect(deltaDown.hasAttribute('data-disabled')).toBe(true)
+  fireEvent.click(deltaUp)
+  expect($portalAgentOrderByMachine.get().studio).toEqual([agentKey(delta), agentKey(gamma)])
+
+  // Dragging across the pin boundary does nothing; dragging within a run reorders that run.
+  $portalAgentOrderByMachine.set({})
+  const makeDrag = () => ({
+    effectAllowed: 'none',
+    setData: vi.fn(),
+    types: ['application/x-hermes-portal-agent']
+  })
+  const crossDrag = makeDrag()
+  fireEvent.dragStart(headingOf('alpha'), { dataTransfer: crossDrag })
+  fireEvent.dragOver(headingOf('delta'), { dataTransfer: crossDrag })
+  expect(headingOf('delta').getAttribute('data-drop-hover')).toBeNull()
+  fireEvent.drop(headingOf('delta'), { dataTransfer: crossDrag })
+  fireEvent.dragEnd(headingOf('alpha'))
+  expect($portalAgentOrderByMachine.get()).toEqual({})
+
+  const pinnedDrag = makeDrag()
+  fireEvent.dragStart(headingOf('delta'), { dataTransfer: pinnedDrag })
+  fireEvent.dragOver(headingOf('gamma'), { dataTransfer: pinnedDrag })
+  expect(headingOf('gamma').getAttribute('data-drop-hover')).toBe('true')
+  fireEvent.drop(headingOf('gamma'), { dataTransfer: pinnedDrag })
+  fireEvent.dragEnd(headingOf('delta'))
+  expect($portalAgentOrderByMachine.get().studio).toEqual([agentKey(delta), agentKey(gamma)])
+
+  // A sole pinned agent has no movable peer in its pinned run, so Move up / Move down are omitted.
+  cleanup()
+  $portalAgentOrderByMachine.set({})
+  $botMeta.set({ 'studio::gamma': { pinned: true } })
+  mount([alpha, beta, gamma])
+
+  fireEvent.contextMenu(headingOf('gamma'))
+  await screen.findByRole('menuitem', { name: 'Unpin' })
+  expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveUp })).toBeNull()
+  expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown })).toBeNull()
 })

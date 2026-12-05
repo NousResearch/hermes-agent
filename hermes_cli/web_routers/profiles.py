@@ -594,7 +594,7 @@ def get_profiles_sessions_sidebar(
             "messaging": _failed_load_slice(retryable, total=0),
             "errors": errors, "storage": storage}
 
-    body = {
+    body: dict[str, Any] = {
         "recents": {"sessions": _window("recents"), "profiles_truncated": recents_truncated,
                     "profiles_usage": profile_totals},
         "cron": {"sessions": _window("cron")},

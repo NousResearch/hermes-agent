@@ -257,7 +257,11 @@ class SessionDeleteMixin:
             return list(dict.fromkeys(member for sid in ids for member in self._owned_lineage_ids(scope, sid)))
 
         # A root is kept when it, its lineage or any delegate child the cascade would take is guarded.
-        skipped = sorted(sid for sid in existing if skip_guarded and self._guarded(scope, self._with_delegates(table, expand([sid]))))
+        authority = authority_state(self._backend, scope).snapshot
+        # Live ledger work counts as guarded too: the cascade would refuse the whole batch on it.
+        skipped = sorted(sid for sid in existing if skip_guarded and (
+            self._guarded(scope, members := self._with_delegates(table, expand([sid])))
+            or not all(self._ledger_idle(authority, member) for member in members)))
         existing = [sid for sid in existing if sid not in skipped]
         doomed = list(dict.fromkeys(self._with_delegates(table, expand(existing)))) if existing else []
         if doomed:

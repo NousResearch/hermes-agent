@@ -14,7 +14,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { releaseTypingFocus } from '@/components/ui/keyboard-first'
-import { Tip } from '@/components/ui/tooltip'
+import { HOVERABLE_TIP_DELAY_MS, Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { selectDesktopPaths } from '@/lib/desktop-fs'
 import { displayPath, pathLeaf } from '@/lib/display-path'
@@ -142,7 +142,7 @@ export function ComposerProjectPill({
 
   return (
     <DropdownMenu onOpenChange={setMenuOpen} open={open}>
-      <Tip label={fullPath} side="top">
+      <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={fullPath} side="top">
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={`${t.shell.statusbar.toggleWorkspace}: ${label}`}
@@ -227,7 +227,13 @@ export function ComposerProjectPill({
   )
 }
 
-export function ComposerApprovalPill({ disabled, profile }: { disabled: boolean; profile?: null | string }) {
+export function ComposerApprovalPill({
+  disabled,
+  profile
+}: {
+  disabled: boolean
+  profile?: null | string
+}) {
   const { t } = useI18n()
   const copy = t.shell.approvalMode
   const activeProfile = useStore($activeGatewayProfile)
@@ -265,7 +271,7 @@ export function ComposerApprovalPill({ disabled, profile }: { disabled: boolean;
 
   return (
     <DropdownMenu onOpenChange={setMenuOpen} open={open}>
-      <Tip label={title} side="top">
+      <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={title}

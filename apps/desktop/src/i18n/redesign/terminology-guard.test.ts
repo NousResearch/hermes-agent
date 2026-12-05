@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { isRecord } from '@hermes/shared/i18n'
 import { renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
@@ -130,6 +131,8 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.toolsets.browserRealProfile.prompt.body',
     'settings.toolsets.browserRealProfile.prompt.bulletLiveProfile',
     'settings.toolsets.browserRealProfile.prompt.enable',
+    'settings.toolsets.browserRealProfile.unavailable',
+    'settings.toolsets.browserRealProfile.unavailableNoProfile',
     'commandCenter.maintenance.userFile',
     'commandCenter.maintenance.resetUser'
   ),
@@ -254,6 +257,9 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'settings.localModels.browseHint',
     'settings.toolsets.postSetupHint',
     'settings.toolsets.browserRealProfile.signinsRemote',
+    'settings.toolsets.browserRealProfile.unavailable',
+    'settings.toolsets.browserRealProfile.unavailableNoProfile',
+    'settings.backup.unavailableHere',
     'skills.plugins.desktopHalfRemoteTip',
     'updates.versionDetailsRuntimeExternal',
     'install.activeDesc',

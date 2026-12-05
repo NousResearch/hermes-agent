@@ -14,6 +14,15 @@ export const zhHantCommandCenter = {
     commandCenter: '命令中心',
     appearance: '外觀',
     settings: '設定',
+    allAgents: '所有智慧體',
+    agentLabel: '智慧體',
+    portalBilling: '帳單與額度在入口網站中管理',
+    status: '狀態',
+    troubleshooting: '疑難排解',
+    logs: '記錄',
+    thisDevice: '此裝置',
+    activeChats: '使用中的對話',
+    versionLabel: '版本',
     changeTheme: '變更主題',
     changeColorMode: '變更色彩模式…',
     pets: {
@@ -85,7 +94,7 @@ export const zhHantCommandCenter = {
     },
     sectionEntries: {
       sessions: { title: '工作階段面板', detail: '搜尋、釘選和管理工作階段' },
-      system: { title: '系統面板', detail: '閘道狀態、記錄、重新啟動/更新' },
+      system: { title: '系統面板', detail: '閘道狀態、記錄與診斷' },
       usage: { title: '使用量面板', detail: '詞元、費用和技能活動' }
     },
     providerNavigate: '導覽',

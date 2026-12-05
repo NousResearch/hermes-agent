@@ -44,6 +44,8 @@ interface FakeOptions {
   undoArchive?: null | string
   /** What the cloud agent's finished restore reports it switched off. */
   messagingOff?: string[]
+  /** How many scheduled jobs the cloud agent's finished restore reports it paused. */
+  routinesPaused?: number
 }
 
 /** Both backends with the contract's routes. */
@@ -121,8 +123,9 @@ function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
     }
 
     const off = !running && side !== 'local' && options.messagingOff ? { messaging_off: options.messagingOff } : {}
+    const paused = !running && side !== 'local' && options.routinesPaused ? { routines_paused: options.routinesPaused } : {}
 
-    return { exit_code: running ? null : 0, lines: ['working'], running, ...undo, ...off }
+    return { exit_code: running ? null : 0, lines: ['working'], running, ...undo, ...off, ...paused }
   }
 
   const routes: Record<string, Handler> = {
@@ -158,7 +161,8 @@ describe('transferAgent', () => {
     const { calls, request, uploads } = fakeBackends(archive, {
       chunk: 90,
       flaky: 3,
-      messagingOff: ['Telegram', 'Discord']
+      messagingOff: ['Telegram', 'Discord'],
+      routinesPaused: 2
     })
 
     const progress: TransferProgress[] = []
@@ -168,6 +172,7 @@ describe('transferAgent', () => {
     expect(result).toEqual({
       gatewayDown: false,
       messagingOff: ['Telegram', 'Discord'],
+      routinesPaused: 2,
       undoArchive: '/cloud/pre-transfer.zip'
     })
     expect(progress[0].phase).toBe('backup')
@@ -277,7 +282,7 @@ describe('transferAgent', () => {
       transferAgent(fakeBackends(new Uint8Array([1]), { flaky: 10 }).request, SOURCE, TARGET, () => undefined, {
         timing: instant
       })
-    ).resolves.toEqual({ gatewayDown: false, messagingOff: [], undoArchive: '/cloud/pre-transfer.zip' })
+    ).resolves.toEqual({ gatewayDown: false, messagingOff: [], routinesPaused: 0, undoArchive: '/cloud/pre-transfer.zip' })
 
     const { calls, request } = fakeBackends(new Uint8Array([1]), { flaky: 11 })
 

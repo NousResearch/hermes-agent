@@ -34,6 +34,8 @@ export interface ChatBarState {
     supportsReasoning?: boolean
     supportsFast?: boolean
     supportsUltrafast?: boolean
+    /** This account's budget for a `…-900k` large-context pick (`capabilities.context_window`). */
+    contextWindow?: null | number
   }
   tools: { enabled: boolean; label: string; suggestions?: ContextSuggestion[] }
   voice: { enabled: boolean; active: boolean }

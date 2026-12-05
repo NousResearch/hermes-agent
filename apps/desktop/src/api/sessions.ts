@@ -1,12 +1,17 @@
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
-import { pageHonorsLatestOrder, recordTranscriptTail } from '@/store/transcript-tail'
+import {
+  pageHonorsLatestOrder,
+  recordTranscriptTail,
+  type TranscriptTailCaptureSink
+} from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
   ProjectMembershipEdit,
   SessionInfo,
   SessionMessage,
+  SessionMessageResponse,
   SessionMessagesResponse,
   SessionSearchResponse
 } from '@/types/hermes'
@@ -208,6 +213,8 @@ export interface SidebarSessionSlice {
    *  stamp only the slice that actually failed, so a cron I/O error cannot
    *  carry-forward recents. */
   errors?: Array<{ profile: string; error: string }>
+  /** Saved gateways this slice holds no rows from (see `PaginatedSessions.uncovered_connections`). */
+  uncovered_connections?: string[]
 }
 
 /** Which profiles filled their per-profile window in a returned page. The
@@ -624,7 +631,14 @@ export function getSession(id: string, profile?: ProfileScope): Promise<SessionI
 export function getSessionMessages(
   id: string,
   profile?: ProfileScope,
-  page: { limit?: number; offset?: number; order?: 'latest' | 'oldest'; includeCompacted?: boolean } = {},
+  page: {
+    beforeCursor?: string
+    limit?: number
+    offset?: number
+    order?: 'latest' | 'oldest'
+    includeCompacted?: boolean
+    toolPreviewChars?: number
+  } = {},
   options: { passive?: boolean } = {}
 ): Promise<SessionMessagesResponse> {
   const query = new URLSearchParams()
@@ -640,7 +654,7 @@ export function getSessionMessages(
     query.set('limit', String(page.limit))
   }
 
-  if (page.offset !== undefined) {
+  if (page.offset !== undefined && !page.beforeCursor) {
     query.set('offset', String(page.offset))
   }
 
@@ -652,6 +666,14 @@ export function getSessionMessages(
     query.set('include_compacted', String(page.includeCompacted))
   }
 
+  if (page.toolPreviewChars !== undefined && page.toolPreviewChars > 0) {
+    query.set('tool_preview_chars', String(page.toolPreviewChars))
+  }
+
+  if (page.beforeCursor) {
+    query.set('before_cursor', page.beforeCursor)
+  }
+
   const suffix = query.size ? `?${query.toString()}` : ''
 
   return hermesApi<SessionMessagesResponse>({
@@ -660,6 +682,37 @@ export function getSessionMessages(
     ...(options.passive ? { passive: true } : {})
   })
 }
+
+/**
+ * Fetch one display-visible message row with its full, untruncated body.
+ * Used when the user expands or copies a tool output that arrived as a 2 KB preview.
+ */
+export function getSessionMessage(
+  id: string,
+  messageId: number,
+  profile?: ProfileScope
+): Promise<SessionMessageResponse> {
+  const query = new URLSearchParams()
+  const sessionScope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
+
+  if (sessionScope.profile) {
+    query.set('profile', sessionScope.profile)
+  }
+
+  const suffix = query.size ? `?${query.toString()}` : ''
+
+  return hermesApi<SessionMessageResponse>({
+    ...sessionScope,
+    path: `/api/sessions/${encodeURIComponent(id)}/messages/${messageId}${suffix}`
+  })
+}
+
+/**
+ * Opt-in preview size (chars) for long generic tool outputs on paged transcript
+ * loads. Structured card tool results stay whole; truncated rows carry their
+ * full size and expand on demand via `getSessionMessage`.
+ */
+export const TOOL_OUTPUT_PREVIEW_CHARS = 2048
 
 /**
  * The initial hydration page: enough tail to fill the transcript window a few
@@ -673,7 +726,7 @@ export const LATEST_SESSION_MESSAGES_LIMIT = 120
 export function getLatestSessionMessages(
   id: string,
   profile?: ProfileScope,
-  options: { passive?: boolean } = {}
+  options: { passive?: boolean; tailCapture?: TranscriptTailCaptureSink } = {}
 ): Promise<SessionMessagesResponse> {
   // Key pagination by the effective request owner, not the caller's spelling
   // (ambient, profile string, or explicit pin). Otherwise refreshes create
@@ -683,6 +736,7 @@ export function getLatestSessionMessages(
   // Only the lookup key is normalized — backfill replays `route` verbatim.
   const ambientConnectionId = route.connectionId || ambientOwnerConnectionId()
   const ambientProfile = getApiRequestProfile() || 'default'
+  const { tailCapture, ...requestOptions } = options
 
   // includeCompacted: durable display history must include rows preserved by
   // in-place compaction (active=0, compacted=1); without them the transcript
@@ -693,9 +747,10 @@ export function getLatestSessionMessages(
     {
       limit: LATEST_SESSION_MESSAGES_LIMIT,
       order: 'latest',
-      includeCompacted: true
+      includeCompacted: true,
+      toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
     },
-    options
+    requestOptions
   ).then(async page => {
     // Order-echo guard. A backend built before the `order` param silently drops
     // it (FastAPI ignores unknown query params) and serves the OLDEST page
@@ -707,7 +762,7 @@ export function getLatestSessionMessages(
     // is the one paging contract both backend generations honour.
     const authoritativePage = pageHonorsLatestOrder(page)
       ? page
-      : await completeTranscriptForOrderlessBackend(id, profile, page, options)
+      : await completeTranscriptForOrderlessBackend(id, profile, page, requestOptions)
 
     // Record whether the tail was truncated (page came back full) and where
     // the next older page starts, so "Show earlier" can backfill over REST
@@ -721,10 +776,18 @@ export function getLatestSessionMessages(
       profile: route.profile || page.profile || ambientProfile
     }
 
-    recordTranscriptTail(id, authoritativePage, route, owner)
+    if (tailCapture) {
+      tailCapture.capture(id, authoritativePage, route, owner)
 
-    if (authoritativePage.session_id && authoritativePage.session_id !== id) {
-      recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, owner)
+      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
+        tailCapture.capture(authoritativePage.session_id, authoritativePage, route, owner)
+      }
+    } else {
+      recordTranscriptTail(id, authoritativePage, route, owner)
+
+      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
+        recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, owner)
+      }
     }
 
     return authoritativePage
@@ -814,9 +877,16 @@ export function getOlderSessionMessages(
   id: string,
   profile: ProfileScope,
   offset: number,
-  limit: number = LATEST_SESSION_MESSAGES_LIMIT
+  limit: number = LATEST_SESSION_MESSAGES_LIMIT,
+  beforeCursor?: string
 ): Promise<SessionMessagesResponse> {
-  return getSessionMessages(id, profile, { includeCompacted: true, limit, offset, order: 'latest' })
+  return getSessionMessages(id, profile, {
+    includeCompacted: true,
+    limit,
+    ...(beforeCursor ? { beforeCursor } : { offset }),
+    order: 'latest',
+    toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
+  })
 }
 
 export async function getAllSessionMessages(

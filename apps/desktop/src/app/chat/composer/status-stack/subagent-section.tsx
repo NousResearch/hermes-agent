@@ -6,6 +6,7 @@ import { StatusRow } from '@/components/chat/status-row'
 import { StatusSection } from '@/components/chat/status-section'
 import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
+import { OverflowTip } from '@/components/ui/tooltip'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { useSessionSlice } from '@/lib/use-session-slice'
@@ -55,7 +56,9 @@ export function SubagentSection({ sessionId }: SubagentSectionProps) {
       trailingVisible
     >
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-xs text-(--ui-text-primary)">{item.goal}</span>
+        <OverflowTip label={item.goal}>
+          <span className="block truncate text-xs text-(--ui-text-primary)">{item.goal}</span>
+        </OverflowTip>
         <span className="block truncate text-[0.68rem] text-(--ui-text-tertiary)">
           {item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity)}
         </span>

@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -344,8 +345,30 @@ def _rel(path: Path) -> str:
     return path.relative_to(SRC).as_posix()
 
 
+def _scan_files(src: Path, suffixes: tuple[str, ...]) -> list[Path]:
+    """List non-ignored files under ``src`` (git-aware when in a repo, else rglob)."""
+    proc = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
+        cwd=src,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode == 0:
+        out: list[Path] = []
+        for raw in proc.stdout.split(b"\0"):
+            if not raw:
+                continue
+            p = src / raw.decode("utf-8", errors="surrogateescape")
+            if p.suffix in suffixes and "node_modules" not in p.parts and p.is_file():
+                out.append(p)
+        return sorted(out)
+    return sorted(p for p in src.rglob("*") if p.suffix in suffixes and "node_modules" not in p.parts)
+
+
 def css_files(src: Path) -> list[Path]:
-    return sorted(p for p in src.rglob("*.css") if "node_modules" not in p.parts)
+    return _scan_files(src, (".css",))
 
 
 def file_findings(rel: str, text: str) -> list[Finding]:
@@ -378,7 +401,7 @@ _TS_DEF = re.compile(
 
 
 def _script_files(src: Path) -> list[Path]:
-    return sorted(p for p in src.rglob("*") if p.suffix in (".ts", ".tsx", ".mts") and "node_modules" not in p.parts)
+    return _scan_files(src, (".ts", ".tsx", ".mts"))
 
 
 def strip_comments(text: str, script: bool) -> str:

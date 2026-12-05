@@ -155,6 +155,11 @@
   }
 }
 
+/* Full-page route overlays sit beneath the nav resize handle and z-50 sheets, menus and popovers. */
+:root[data-shell='portal'] [data-overlay-surface][data-page-surface]:not([data-in-tile]) {
+  z-index: var(--portal-layer-page);
+}
+
 /* A workspace page's own shell repaints the page background; on the frame the panel's veiled art
    is that background. */
 :root[data-shell='portal'] [data-tree-group][data-zone-page] :is([data-page-surface], .page-search-body) {
@@ -503,15 +508,22 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   opacity: var(--nav-unread-opacity);
 }
 
-/* Right-edge resize & collapse handle (HADESK-265 §4). */
+/* Right-edge resize & collapse handle (HADESK-265 §4, HADESK-422). */
 :root[data-shell='portal'] .portal-nav-resize-handle {
   position: absolute;
   inset-block: 0;
   inset-inline-end: -0.1875rem;
-  z-index: var(--portal-layer-stage-overlay);
+  z-index: var(--portal-layer-nav-resize);
   width: 0.375rem;
   cursor: col-resize;
   -webkit-app-region: no-drag;
+}
+
+/* Yield to open narrow/medium sheet scrims (including narrow overlays inside layout-cover's
+   isolated stacking context) so the resize handle never pokes through a sheet or backdrop. */
+:root[data-shell='portal'][data-portal-sheet] .portal-nav-resize-handle {
+  z-index: auto;
+  pointer-events: none;
 }
 
 :root[data-shell='portal'] .portal-nav-resize-handle::after {
@@ -556,20 +568,47 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   pointer-events: none;
 }
 
-/* Drag feedback: one release hint, no width readout (HADESK-326 §4). */
+/* Drag feedback: one release hint beside the dragged edge, tracking pointer Y (HADESK-326 §4, HADESK-399). */
 :root[data-shell='portal'] .portal-nav-drag-pill {
   position: absolute;
-  inset-block-end: 1rem;
-  inset-inline-start: 0.75rem;
-  z-index: var(--portal-layer-stage-overlay);
+  inset-block-start: var(--nav-drag-pill-y, 50%);
+  inset-inline-start: calc(100% + var(--portal-space-tight));
+  z-index: var(--portal-layer-popover);
+  transform: translateY(-50%);
   padding: 0.25rem 0.5rem;
   border-radius: var(--portal-radius-control);
   background: var(--portal-surface-elevated);
   border: 1px solid var(--portal-stroke-floating);
+  box-shadow: var(--portal-shadow-floating);
   color: var(--portal-text-primary);
   font-size: var(--portal-type-micro-size);
   white-space: nowrap;
   pointer-events: none;
+}
+
+/* Short viewports set overflow-y: auto on .portal-rail, which would clip absolute rail overlays past its edge. */
+@media (max-height: 30rem) {
+  :root[data-shell='portal'] .portal-nav-resize-handle {
+    position: fixed;
+    inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) - 0.1875rem);
+    inset-inline-end: auto;
+  }
+
+  :root[data-shell='portal'] .portal-nav-drag-pill {
+    position: fixed;
+    inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) + var(--portal-space-tight));
+  }
+}
+
+:root[data-shell='portal'][data-viewport-short] .portal-nav-resize-handle {
+  position: fixed;
+  inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) - 0.1875rem);
+  inset-inline-end: auto;
+}
+
+:root[data-shell='portal'][data-viewport-short] .portal-nav-drag-pill {
+  position: fixed;
+  inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) + var(--portal-space-tight));
 }
 
 /* 240px Settings popover menu (HADESK-265 §5 / Figma 2663:16689). */
@@ -614,16 +653,25 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   font-weight: var(--portal-weight-semibold);
 }
 
+/* The menu's search row: a 32px field-shaped button that hands over to the settings palette. Its
+   placeholder uses the menu's normal ink (the menu is chrome, so it stays at menu contrast). */
+:root[data-shell='portal'] .portal-settings-menu-search {
+  cursor: text;
+}
+
+:root[data-shell='portal'] .portal-settings-menu-search-hint {
+  margin-inline-start: auto;
+  color: var(--portal-nav-count-ink);
+  font-size: var(--portal-type-micro-size);
+  letter-spacing: var(--portal-tracking-chip);
+}
+
 :root[data-shell='portal'] .portal-settings-menu-divider {
   height: 1px;
   margin: 0.25rem 0.5rem;
   background-color: var(--portal-stroke-divider);
 }
 
-:root[data-shell='portal'] .portal-settings-status-back {
-  padding: 0.5rem 0.5rem 0;
-  border-bottom: 1px solid var(--portal-stroke-divider);
-}
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button {
   inline-size: var(--portal-rail-button);
   block-size: var(--portal-rail-button);
@@ -1119,14 +1167,16 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     pointer-events: auto;
   }
 
-  /* Swap leading tool icon for × on hover/focus without changing tab width (Figma N1). */
-  & [data-slot='pane-tab'][data-closeable] [data-slot='pane-tab-close'] {
+  /* Swap leading tool icon for × on hover/focus without changing tab width (Figma N1).
+     A preview tab keeps its × permanently in the TRAILING lane instead (below), so the
+     lead-swap must never spell its close over the page/tool icon. */
+  & [data-slot='pane-tab'][data-closeable]:not([data-tree-tab^='preview-tile:']) [data-slot='pane-tab-close'] {
     inset-inline: 0.375rem auto;
     width: 1.125rem;
   }
 
   /* The icon is the first of TWO children; a tab without one has only its label. */
-  & [data-slot='pane-tab'][data-closeable]:is(:hover, :focus-visible) > .pane-tab-content > span:first-child:not(:last-child) {
+  & [data-slot='pane-tab'][data-closeable]:not([data-tree-tab^='preview-tile:']):is(:hover, :focus-visible) > .pane-tab-content > span:first-child:not(:last-child) {
     opacity: 0;
   }
 
@@ -1134,6 +1184,41 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   & [data-slot='zone-minimize']:not(:hover) {
     color: var(--portal-text-secondary);
   }
+}
+
+/* A Browser/preview tab is a PAGE tab: its × is that page's close control, so it stays visible
+   instead of waiting for hover (the pane's own toolbar carries a second close for a lone page).
+   It occupies the TRAILING lane, matched to the side-panel block's specificity so the lead-swap
+   never wins: the leading icon keeps its place and never fades. */
+:root[data-shell='portal']
+  [data-tree-group]
+  > [data-panel-header]
+  [data-slot='pane-tab'][data-closeable][data-tree-tab^='preview-tile:']:not([data-vertical])
+  [data-slot='pane-tab-close'] {
+  inset-inline: auto 0.375rem;
+  width: 1.125rem;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+:root[data-shell='portal']
+  [data-tree-group]
+  > [data-panel-header]
+  [data-slot='pane-tab'][data-closeable][data-tree-tab^='preview-tile:']:not([data-vertical])
+  > .pane-tab-content {
+  padding-inline-end: 1.25rem;
+}
+
+:root[data-shell='portal']
+  [data-tree-group]
+  > [data-panel-header]
+  [data-slot='pane-tab'][data-closeable][data-tree-tab^='preview-tile:']:not([data-vertical]):is(
+    :hover,
+    :focus-visible
+  )
+  > .pane-tab-content
+  > span:first-child {
+  opacity: 1;
 }
 
 /* Chat tabs in Engineer mode: fixed-width 160px shrinking to ~100px, no chat icon, hover/focus × (Figma E3/N1). */
@@ -1172,7 +1257,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     --global-nav-width: max(var(--portal-rail-reserve), var(--window-native-start, 0px));
   }
 
-  :root[data-shell='portal'] .portal-simple-panel-toggle-wrap {
+  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-simple-panel-toggle-wrap {
     padding-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
   }
 }
@@ -1626,6 +1711,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     display: none;
   }
 
+  /* Compact rail is a fixed-width slide-over drawer; hide the non-interactive resize strip. */
+  :root[data-shell='portal'] .portal-nav-resize-handle {
+    display: none;
+  }
+
   :root[data-shell='portal']:is([data-portal-sheet='sessions'], [data-portal-sheet='page'], [data-portal-sheet='nav'])
     [data-slot='global-nav'] {
     position: fixed;
@@ -1692,14 +1782,14 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 
 :root[data-shell='portal'] [data-slot='bot-screen-meta'] {
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
 }
 
 :root[data-shell='portal'] [data-slot='bot-screen-badge'] {
   border-radius: var(--portal-radius-chip);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-medium);
   letter-spacing: var(--portal-tracking-chip);
@@ -1798,7 +1888,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 }
 
 :root[data-shell='portal'] [data-slot='bot-screen-hero-sub'] {
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-display);
 }
@@ -1867,7 +1957,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 :root[data-shell='portal'] [data-slot='bot_chat_empty'] > div > p:last-child {
   margin: 0;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);

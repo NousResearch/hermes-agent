@@ -671,6 +671,13 @@ CACHE_BREAK_CAUSES = frozenset({
     "cache_expired", "compression", "model_switch", "provider_reported_miss", "system_prompt_rebuild",
     "toolset_change",
 })
+# A cold read (provider_reported_miss, cache_expired): the kind of the first prompt piece that differed
+# from the previous answered request (agent/prompt_cache_lifecycle/divergence.py); none = Hermes resent
+# it all. A cause Hermes announced itself is not_measured.
+PREFIX_DIVERGENCE_POINTS = frozenset({
+    "assistant", "model", "none", "not_measured", "other", "system", "tool", "tools", "truncated", "unknown",
+    "user",
+})
 # ---- end v5 efficiency ----
 # ---- v5 desktop ----
 # Desktop love/hate: which areas get used, what gets in the way, where first run stops. Every value
@@ -694,7 +701,9 @@ DESKTOP_FEATURE_AREAS = DESKTOP_SETTINGS_AREAS | {
     # overlays and pickers
     "command_palette", "find_in_page", "model_picker", "session_picker", "session_switcher",
     # first-class features
-    "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins", "voice_conversation", "voice_dictation",
+    "bot_mode", "classic_sidebar", "simplified_sidebar", "projects", "session_search", "skins",
+    "voice_conversation", "voice_dictation", "voice_read_aloud_on", "voice_read_aloud_played",
+    "voice_wake_word_fired", "voice_wake_word_on",
     # full pages (APP_ROUTES in apps/desktop/src/app/routes.ts, plus contributed plugin pages)
     "agents", "artifacts", "capabilities", "command_center", "cron", "extension_page", "kanban", "messaging",
     "profiles", "session_import", "starmap", "webhooks",
@@ -756,7 +765,8 @@ DESKTOP_FLOW_IDS = frozenset({
 })
 DESKTOP_FEATURE_TOGGLES = frozenset({
     "backdrop", "bot_activity_toasts", "composer_popout_gestures", "intro_splash", "native_notifications",
-    "notification_kind", "reactions", "simplified_sidebar", "thread_timeline", "tips", "tours", "vibe_hearts", "other",
+    "notification_kind", "reactions", "read_aloud", "simplified_sidebar", "thread_timeline", "tips", "tours",
+    "vibe_hearts", "wake_word", "other",
 })
 DESKTOP_UNDO_TARGETS = frozenset({"closed_tab", "restored_draft", "other"})
 DESKTOP_DISLIKE_TARGETS: dict[str, frozenset[str]] = {
@@ -849,7 +859,7 @@ _LEGACY_MODEL_FAMILIES = frozenset({
     "unknown",
 })
 
-_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
+_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues | _AdapterPlatforms]] = {
     CLIENT_ACTIVE_METRIC: {},
     # Retained only so pre-v2 pending rows remain packageable.
     LEGACY_MODEL_CALL_METRIC: {
@@ -1013,7 +1023,7 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
         "tool_schema_tokens_bucket": TOOL_SCHEMA_TOKEN_BUCKETS,
     },
     TOOL_ENABLED_UNUSED_METRIC: {"toolset": TOOLSET_NAMES, "used": YES_NO},
-    CACHE_BREAK_METRIC: {"cause": CACHE_BREAK_CAUSES},
+    CACHE_BREAK_METRIC: {"cause": CACHE_BREAK_CAUSES, "prefix_diverged_at": PREFIX_DIVERGENCE_POINTS},
     # ---- end v5 efficiency ----
     # ---- v5 engagement ----
     ENGAGEMENT_DAY_METRIC: {
@@ -1163,6 +1173,8 @@ _LEGACY_METRIC_FIELDS[EXTENSION_INSTALL_METRIC] = (
 _LEGACY_METRIC_FIELDS[UPDATE_RUN_METRIC] = (_METRIC_FIELDS[UPDATE_RUN_METRIC] - {"failure_class"},)
 # ---- end iuf c1 ----
 _LEGACY_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] = (_METRIC_FIELDS[ENGAGEMENT_DAY_METRIC] - {BUSY_PEAK_FIELD},)  # busy-wait
+# Rows recorded before prefix_diverged_at drain as they were counted.
+_LEGACY_METRIC_FIELDS[CACHE_BREAK_METRIC] = (_METRIC_FIELDS[CACHE_BREAK_METRIC] - {"prefix_diverged_at"},)
 COUNTER_METRICS = frozenset(_METRIC_FIELDS) - {LEGACY_MODEL_CALL_METRIC}
 # Counters whose value is a summed quantity rather than an event count.
 SUM_METRICS = frozenset({MODEL_TOKENS_METRIC, DESKTOP_LONG_FRAMES_METRIC})  # long frames: the day's frame count
@@ -1435,7 +1447,8 @@ def _task_end_counter(event: Any, metric_name: str) -> tuple[str, dict[str, str]
         name: _bounded_dimensions(name, {f: data[f] for f in _METRIC_FIELDS[name]})
         for name in (TASK_FINISHED_METRIC, TASK_DURATION_METRIC)
     }
-    return (metric_name, projections[metric_name]) if all(projections.values()) else None
+    selected = projections[metric_name]
+    return (metric_name, selected) if selected is not None and all(projections.values()) else None
 
 
 def tool_call_dimensions(event: Any) -> dict[str, str] | None:

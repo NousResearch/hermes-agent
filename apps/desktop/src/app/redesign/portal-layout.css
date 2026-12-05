@@ -11,6 +11,14 @@
   padding: var(--portal-settings-top) 0 0;
 }
 
+/* A Settings subpage's breadcrumb sits in the header band, so its top gives the 24px band back to
+   it and the H1 stays at the same y as every top-level Settings page's (HADESK-387). */
+:root[data-shell='portal']
+  [data-page-surface]
+  [data-slot='overlay-main']:has(> .portal-page-header[data-breadcrumb]) {
+  padding-block-start: var(--portal-page-top-breadcrumb);
+}
+
 /* The column's two flows, its header and its scroller, carry the centring and pad their content to
    the TEXT column, --portal-settings-inset inside the 640: the H1, descriptions, section heads,
    forms and every page's own content start there. Only the card primitives (SettingsCard,

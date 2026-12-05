@@ -498,6 +498,8 @@ class ModelCapabilities(Result):
     ultrafast: bool = False
     # This account's Codex catalog lists ``daybreak_blue`` for the model (``agent/codex_service_tiers.py``).
     daybreak: bool = False
+    # A ``-900k`` variant's budget on this account's Codex catalog (``codex_service_tiers.extended_context_window``).
+    context_window: int | None = None
     reasoning: bool
     can_disable_reasoning: bool | None = None
 

@@ -19,6 +19,19 @@ from unittest.mock import MagicMock
 
 import pytest
 
+
+
+class _EveryScratchRootPruned(set):
+    """``hermes_constants._scratch_pruned_roots`` for the test process: every scratch root reads
+    as already pruned, so resolving a scratch dir starts no detached prune and leaves no
+    ``.last_prune`` stamp. A test of the gate swaps in an empty ``set()``."""
+
+    def __contains__(self, _root: object) -> bool:
+        return True
+
+
+EVERY_SCRATCH_ROOT_PRUNED = _EveryScratchRootPruned()
+
 _ORIG_IMPORTORSKIP = pytest.importorskip
 _VERSION_INFO_SEED: object | None = None
 _WEB_SERVER_INITIAL_SESSION_TOKEN: str | None = None
@@ -264,8 +277,8 @@ def _reset_plugins_and_persistence() -> None:
         if isinstance(own_ct, dict):
             own_ct.clear()
     hc = sys.modules.get("hermes_constants")
-    if hc is not None and hasattr(hc, "_scratch_pruned_once"):
-        hc._scratch_pruned_once = True
+    if hc is not None and hasattr(hc, "_scratch_pruned_roots"):
+        hc._scratch_pruned_roots = EVERY_SCRATCH_ROOT_PRUNED
 
 
 def _reset_relay_and_pools() -> None:

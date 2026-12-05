@@ -6,12 +6,14 @@ import { useSessionView } from '@/app/chat/session-view'
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { releaseTypingFocus } from '@/components/ui/keyboard-first'
-import { Tip } from '@/components/ui/tooltip'
+import { HOVERABLE_TIP_DELAY_MS, Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { contextBudgetLabel, contextPickBase } from '@/lib/context-variant'
 import { ChevronDown } from '@/lib/icons'
 import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
@@ -139,14 +141,17 @@ export function ModelPill({
   // the text changes, and a provider that declines leaves the core label.
   const pillLabel = useComposerModelPillLabel({ compact, model: currentModel, reasoningEffort: reasoningEffort || '' })
 
+  // A `…-900k` pick is the base model with the larger window: name the base, chip the window (the picker's chip).
+  const shownModel = contextPickBase(currentModel) ?? currentModel
+
   const label = compact ? (
     <ChevronDown className="size-3.5 shrink-0 opacity-70" />
   ) : (
     <>
       {currentModel.trim() ? (
-        <span className="truncate">
+        <span className="portal-composer-model-name truncate">
           {pillLabel ??
-            formatModelPillLabel(currentModel, {
+            formatModelPillLabel(shownModel, {
               fastMode,
               requireCapabilities: !runtimeId,
               serviceTier,
@@ -157,6 +162,7 @@ export function ModelPill({
       ) : (
         <GlyphSpinner className="opacity-50" spinner="braille" />
       )}
+      {pillLabel ? null : <ContextChip model={currentModel} tokens={model.contextWindow} />}
       {pinnedOverride && (
         <span
           aria-label={copy.modelPinned}
@@ -186,7 +192,7 @@ export function ModelPill({
 
   if (!model.modelMenuContent) {
     return (
-      <Tip label={pinnedOverride ? `${copy.openModelPicker} — ${copy.modelPinned}` : copy.openModelPicker} side="top">
+      <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={pinnedOverride ? `${copy.openModelPicker} — ${copy.modelPinned}` : copy.openModelPicker} side="top">
         <Button
           aria-label={copy.openModelPicker}
           className={pillClass}
@@ -216,7 +222,7 @@ export function ModelPill({
 
   return (
     <DropdownMenu onOpenChange={setMenuOpen} open={open}>
-      <Tip label={title} side="top">
+      <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={title}
@@ -252,5 +258,14 @@ export function ModelPill({
         </ModelMenuCloseContext.Provider>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+/** The picker's budget chip beside a `…-900k` pick's base name; nothing for any other model. */
+function ContextChip({ model, tokens }: { model: string; tokens?: null | number }) {
+  return contextPickBase(model) === null ? null : (
+    <Badge className="shrink-0 uppercase tracking-wide" data-testid="model-pill-context" size="xs" variant="outline">
+      {contextBudgetLabel(tokens)}
+    </Badge>
   )
 }

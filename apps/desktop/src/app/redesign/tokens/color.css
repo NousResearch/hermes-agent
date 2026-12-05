@@ -31,6 +31,10 @@
     )
   );
   --portal-composer-prompt-ink: var(--portal-text-tertiary);
+  /* The composer's high-contrast CTA circle: Talk, Stop and the dictation strip's insert. Ink at .9
+     carrying the card's own colour — black-on-white in light, white-on-navy in dark (HADESK-378). */
+  --portal-composer-cta-fill: var(--portal-raw-ink-90);
+  --portal-composer-cta-ink: var(--portal-composer-fill);
   /* Brand selection: selected destinations, segments, scope chips, choice tiles and the DEFAULT /
      RUNNING chips (856:3444, 1036:7318). */
   --portal-surface-brand-selected: var(--portal-raw-brand-25);
@@ -45,6 +49,12 @@
   --portal-text-secondary: color-mix(in srgb, var(--ui-base) 70%, transparent);
   --portal-text-tertiary: color-mix(in srgb, var(--ui-base) 64%, transparent);
   --portal-text-quaternary: color-mix(in srgb, var(--ui-base) 60%, transparent);
+  /* A page's breadcrumb trail (HADESK-387): 60% ink at rest, its parent steps 90% ink and underlined
+     under the pointer, the current page plain text at the trail's own ink. */
+  --portal-breadcrumb-ink: color-mix(in srgb, var(--ui-base) 60%, transparent);
+  --portal-breadcrumb-link-ink: color-mix(in srgb, var(--ui-base) 90%, transparent);
+  /* The one-line description under a page's H1 (HADESK-387): 72% ink, the same on every page. */
+  --portal-page-description-ink: color-mix(in srgb, var(--ui-base) 72%, transparent);
   /* The floor as a layer opacity, for a live line that dims as a whole: full-ink regular text quieted
      by opacity, not a pale ink stacked under a fade (the working row, design review 2026-11-17).
      Never below 60%: a dimmer line stops being readable (LB-08). */

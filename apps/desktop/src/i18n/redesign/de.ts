@@ -3,7 +3,8 @@ import type { RedesignOverlay } from './types'
 // German wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const deRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Wenn eine Routine fertig ist, landet ihr Ergebnis hier.',
+    emptyDesc:
+      'Dieser Posteingang zeigt Ergebnisse, die die Routinen dieses Agenten hierher senden. Die Zustellungseinstellungen und letzten Läufe einer Routine finden Sie unter Routinen.',
     newResultsTitle: (count: number) => `${count} neue Routine-Ergebnisse`
   },
   sharedMetrics: {

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createPortal } from 'react-dom'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { OverflowTip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
@@ -379,17 +380,19 @@ export function PortalSubagentPopoverHost() {
             return (
               <li className="portal-subagent-popover-row" data-done={!active || undefined} key={task.id}>
                 <PortalStatusGlyph state={glyphState} />
-                <span className="portal-subagent-popover-task">
-                  {mode === 'advanced' && (
-                    <>
-                      <code className="portal-subagent-popover-id">{task.id}</code>
-                      <span aria-hidden="true" className="portal-subagent-popover-sep">
-                        {' · '}
-                      </span>
-                    </>
-                  )}
-                  <span className="portal-subagent-popover-goal">{task.goal}</span>
-                </span>
+                <OverflowTip label={mode === 'advanced' ? `${task.id} · ${task.goal}` : task.goal} placement="row">
+                  <span className="portal-subagent-popover-task">
+                    {mode === 'advanced' && (
+                      <>
+                        <code className="portal-subagent-popover-id">{task.id}</code>
+                        <span aria-hidden="true" className="portal-subagent-popover-sep">
+                          {' · '}
+                        </span>
+                      </>
+                    )}
+                    <span className="portal-subagent-popover-goal">{task.goal}</span>
+                  </span>
+                </OverflowTip>
                 <span className="portal-subagent-popover-state">{taskStatusText[glyphState]}</span>
               </li>
             )

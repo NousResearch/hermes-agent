@@ -355,7 +355,7 @@ def toolsets_partially_stripped(config: dict, enabled_toolsets: set[str]) -> dic
     from tools.toolsets import resolve_toolset, validate_toolset
 
     disabled = [n.strip() for n in parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets")) if n.strip()]
-    report: dict[str, tuple[list[str], list[str]]] = {}
+    report: dict[str, tuple[list[str], list[str], str]] = {}
     for name in sorted(enabled_toolsets):
         tools = set(resolve_toolset(name)) if validate_toolset(name) else set()
         by: dict[str, set[str]] = {}

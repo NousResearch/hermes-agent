@@ -166,7 +166,7 @@ async def standalone_lifespan(app: "FastAPI"):
 
     start_background_bootstrap()
 
-    # dashboard.sessions=gateway: /api/ws sockets are piped to the gateway (off by default).
+    # dashboard.sessions=gateway (the default): /api/ws sockets are piped to the gateway.
     from hermes_cli.web_server_session_relay import start_session_relay
 
     session_relay = start_session_relay(app)

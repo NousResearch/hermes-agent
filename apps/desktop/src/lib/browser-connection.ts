@@ -419,6 +419,9 @@ export function createBrowserConnectionBridge({
         return
       }
 
+      // A roster read between the profile's create and its adoption cached it as unserved under
+      // the list that already names it, so the set's 30 s reuse would refuse the pick on that answer.
+      served.invalidate()
       // On a stall or a failed read the cached set stands, so the pick routes on it.
       await withTimeout(installedProfiles(false), SERVED_SET_READ_TIMEOUT_MS, 'served profile refresh timed out').catch(
         () => undefined

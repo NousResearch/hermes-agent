@@ -17,6 +17,7 @@ import type { WorkspaceMode } from '@/contrib/types'
 import { useI18n } from '@/i18n'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText } from '@/lib/chat-runtime'
+import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { clearClarifyRequest } from '@/store/clarify'
 import type { ComposerAttachment } from '@/store/composer'
@@ -339,7 +340,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
           notify({
             kind: 'warning',
             title: copy.slashCommandIgnoredTitle,
-            message: copy.slashCommandIgnoredBody
+            message: slashWithAttachmentsRefusal(visibleText, copy)
           })
 
           return false
@@ -353,7 +354,7 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
 
       return await submitPromptText(rawText, options)
     },
-    [listTileSession, scope.attachments.$attachments, submitPromptText]
+    [copy, listTileSession, scope.attachments.$attachments, submitPromptText]
   )
 
   const cancelRun = useCallback(async () => {

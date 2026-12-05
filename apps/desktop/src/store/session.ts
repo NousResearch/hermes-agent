@@ -830,17 +830,21 @@ function sessionListIdentity(session: Pick<SessionInfo, 'id' | 'profile'>): stri
  * otherwise vanish until a later successful scan (#73847, #88528).
  *
  * Successful profiles are left alone: their incoming page is still authoritative.
+ * So are the rows of each gateway in `uncovered`: saved, but no rows read from it (a gateway that
+ * answered with none is covered).
  */
 export function carryForwardFailedProfileSessions(
   previous: SessionInfo[],
   incoming: SessionInfo[],
-  errors: Array<{ profile?: string; error?: string }> | undefined | null
+  errors: Array<{ profile?: string; error?: string }> | undefined | null,
+  uncovered?: readonly string[]
 ): SessionInfo[] {
-  if (!errors?.length || previous.length === 0) {
+  if ((!errors?.length && !uncovered?.length) || previous.length === 0) {
     return incoming
   }
 
-  const failed = new Set(errors.map(error => (error.profile ?? '').trim() || 'default'))
+  const failed = new Set((errors ?? []).map(error => (error.profile ?? '').trim() || 'default'))
+  const unread = new Set(uncovered)
   const incomingIds = new Set(incoming.map(sessionListIdentity))
   const carried: SessionInfo[] = []
 
@@ -849,7 +853,7 @@ export function carryForwardFailedProfileSessions(
     // failed-slice carry must not ride it back into the sidebar (#113273).
     if (
       session.hidden ||
-      !(failed.has(ALL_PROFILES_SCAN) || failed.has(sidebarProfileKey(session))) ||
+      !(failed.has(ALL_PROFILES_SCAN) || failed.has(sidebarProfileKey(session)) || unread.has(session.connection_id ?? '')) ||
       incomingIds.has(sessionListIdentity(session))
     ) {
       continue

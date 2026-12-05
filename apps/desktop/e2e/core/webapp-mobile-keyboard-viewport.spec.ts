@@ -7,7 +7,7 @@
 
 import { expect, test } from '@playwright/test'
 
-import { seedUiPreferences } from '../ui-preferences-seed'
+import { CLASSIC_SHELL, seedUiPreferences } from '../ui-preferences-seed'
 
 import { composer, webappLaunchLink, withWebapp } from './harness'
 
@@ -23,6 +23,7 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
 
   await withWebapp('webapp-mobile-keyboard-viewport', async (sandbox, _provider, browser) => {
     seedUiPreferences(sandbox.hermesHome, {
+      ...CLASSIC_SHELL,
       'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE_SEEN),
       'hermes.desktop.interfaceMode.v1': 'advanced'
     })

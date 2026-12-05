@@ -96,3 +96,39 @@ it('retires the live frame only after every child settles, without depending on 
   act(() => upsertSubagent('owner', { subagent_id: 'child', status: 'completed' }, false, 'subagent.complete'))
   expect(screen.queryByText('Live task')).toBeNull()
 })
+
+it('reveals a truncated subagent goal on hover without disturbing the row', () => {
+  vi.useFakeTimers()
+
+  try {
+    const goal = 'A subagent goal long enough that the composer rail has to ellipsize it'
+
+    upsertSubagent('owner', { goal, status: 'running', subagent_id: 'child-long' })
+
+    render(
+      <MemoryRouter>
+        <ComposerStatusStack queue={null} sessionId="owner" />
+      </MemoryRouter>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /1 Subagent/ }))
+
+    const goalEl = screen.getByText(goal)
+
+    Object.defineProperty(goalEl, 'scrollWidth', { configurable: true, value: 520 })
+    Object.defineProperty(goalEl, 'clientWidth', { configurable: true, value: 180 })
+
+    act(() => {
+      fireEvent.pointerEnter(goalEl)
+      vi.advanceTimersByTime(400)
+    })
+
+    expect(screen.getByRole('tooltip').textContent).toContain(goal)
+
+    // The row is still the activation target under the title's tip.
+    fireEvent.click(goalEl)
+    expect(screen.getByRole('textbox')).toBeTruthy()
+  } finally {
+    vi.useRealTimers()
+  }
+})

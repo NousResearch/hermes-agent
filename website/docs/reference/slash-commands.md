@@ -353,6 +353,8 @@ gateway restart; typed as text it works at once.
 - `/status`, `/version`, `/whoami`, `/bg`, `/btw`, `/queue`, `/steer`, `/voice`, `/reload mcp`, `/reload skills`, `/rollback`, `/diff`, `/debug`, `/fast`, `/approvals`, `/busy`, `/footer`, `/curator`, `/kanban`, `/billing`, `/login`, `/suggestions`, `/blueprint`, `/learn`, `/init`, `/resume`, `/loop`, `/pause`, and `/yolo` work in **both** the CLI and the messaging gateway.
 - `/voice join`, `/voice channel`, and `/voice leave` are only meaningful on Discord.
 - `/connectors` is **TUI-only**.
+- `/policy` runs in the classic CLI (`hermes chat`) and in messaging chats; the TUI and Desktop do not run it.
+- In a server governed by [access groups](../user-guide/multi-profile-gateways.md#access-groups) (`gateway.access_groups`), slash gating is always on, whatever `allow_admin_from` and `user_allowed_commands` say for the chat: the bot's owners run every command, the server's admins the commands [listed on the Discord page](../user-guide/messaging/discord.md#slash-commands-in-a-governed-server), everyone else `/help` and `/whoami`. A restricted group runs no `/<skill-name>` or bundle command, and a `type: exec` quick command runs for bot owners only.
 - In the TUI, bare `/resume` opens the session switcher (live sessions in this TUI process plus saved ones). `hermes --tui --resume <id-or-title>` opens a saved transcript at launch.
 
 ## Confirmation prompts for destructive commands

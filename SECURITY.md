@@ -213,8 +213,11 @@ authorization model, but the rules below apply uniformly.
    re-checked against the allowlist (or OS-level equivalent).
 4. **Within the authorized set, all callers are equally trusted.**
    Hermes Agent does not model per-caller capabilities inside a
-   single adapter. Operators who need capability separation should
-   run separate agent instances with separate allowlists.
+   single adapter: capabilities belong to the profile a message runs
+   in. Operators who need capability separation should run separate
+   agent instances with separate allowlists, or, where a platform
+   supports them, use access groups (below), which choose the profile
+   per caller inside one instance and one trust envelope.
    **Profiles are not tenants.** Every profile under one OS user is
    inside the same trust envelope: an authorized dashboard/`serve`
    caller, and the agent itself, can reach any sibling profile's
@@ -224,6 +227,77 @@ authorization model, but the rules below apply uniformly.
    other requires separate OS users or containers (§2.2); reports that
    an `--isolated` server reaches a sibling profile are out of scope
    (§3.2).
+
+   **Access groups do not make profiles tenants.** For a server listed
+   under `gateway.access_groups` (a *governed* server; Discord supports
+   them), Hermes chooses the profile that serves each message from the
+   sender's user id or roles in that server (first matching group),
+   refuses every message no group matches, and runs a restricted group
+   (the default, and every group with roles) only while its profile
+   passes a fixed baseline check: a profile other than the receiving
+   bot's own, an exact toolset list without the cron, Kanban and
+   connection-management tools and without the tools the platform
+   forbids restricted profiles, no `@` reference expansion, delivery
+   only from the profile's own media caches or none under strict
+   delivery, no channel backfill, a working
+   directory inside the profile, no memory provider without the
+   group's fields, manual approvals with no listed approvers, no
+   approve mode for unattended, cron or single-query runs, no saved
+   command allowlist and no plugin approval transport.
+   Capabilities still belong to the profile: what its tools, model
+   endpoints and loaded plugins reach stays inside the trust envelope
+   above. The limits:
+
+   - Which tools a restricted profile gets is the operator's decision;
+     the check does not judge whether they are safe. A restricted
+     profile left with terminal, file or code-execution tools reaches
+     the host, Hermes' own cron and Kanban commands included.
+   - Everything a profile's tools read and write (session search,
+     memory, skills, the profile's `.env`) is shared by every group
+     and server pointing to that profile; audiences that must stay
+     apart need separate profiles.
+   - Only messages from a governed server that the default profile's
+     bot receives are governed. Direct messages, servers without an
+     entry, other platforms and a secondary profile's own bot keep
+     their allowlists; the API server, cron jobs and local CLI, TUI and
+     Desktop sessions carry no message of a governed server.
+   - Queued messages and internal events are checked against the
+     current groups before they run (a sender whose group depends on
+     roles has its roles fetched again from Discord; an internal event
+     does not). A change to the groups or to a restricted profile reaches
+     messages that arrive at least a second later; a turn already
+     running finishes, and a follow-up already waiting inside it runs
+     as it was admitted.
+   - The decision is made in core code, not by a plugin hook. A
+     platform adapter that does not declare access-group support
+     refuses every listed server of its platform, and a group whose
+     profile the gateway does not serve is refused.
+   - When the bot profile's `config.yaml` stops parsing, every server
+     it governed refuses every message until it parses again. A
+     gateway that starts while it does not parse governs no server
+     and, without a good copy of the file, requires no profile route
+     either: the platform's own allowlists then admit senders to the
+     bot's profile. A restricted profile whose `config.yaml` does not
+     parse fails the check.
+   - `enforce_checks: false`, set per server, turns a failed check
+     into a warning, also for a profile without a `config.yaml`, which
+     then runs on Hermes' defaults (a check that cannot judge the
+     profile still refuses).
+   - Whoever assigns roles in a governed server can move users into
+     its restricted groups. Server admins (users of the server's admin
+     groups) manage those groups with `/policy`, pointing them only at
+     profiles a restricted group of their server already runs in (one a
+     bot owner gave a trusted role there included), and
+     set every plugin field there except `env_name` fields, so a plugin
+     field that selects data must be checked by its plugin. Bot owners
+     (`allow_admin_from` of the bot's profile) can change any governed
+     server's groups from chat; a taken-over owner account can change
+     admission and routing there.
+
+   A governed server's message served by a profile other than its
+   group's, or a restricted group served by a profile that fails the
+   check while `enforce_checks` is on, is in scope as a documentation
+   violation (§3.1), outside the limits above.
 5. **Binding a local-only surface to a non-loopback interface is a
    break-glass operator decision (§3.2).** The dashboard and other
    plugin HTTP servers default to loopback; exposing them via

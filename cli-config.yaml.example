@@ -1463,6 +1463,23 @@ gateway:
   # the message instead of running it in the default profile. Off by default.
   # require_profile_route: [discord]
 
+  # Access groups per server: a listed (governed) server's message runs in the profile of the
+  # first group matching its sender, or is dropped; the groups are the server's whole admission.
+  # Groups are restricted unless they say restricted: false (a group with roles always is): a
+  # restricted group runs only in a profile that passes the baseline check of restricted profiles,
+  # which the bot's own profile never does (so: multiplexing and a profile of its own). Read live
+  # from the config.yaml profile_routes come from; /policy manages it.
+  # Direct messages, servers not listed and secondary bots keep their allowlists. Default: {}.
+  # See website/docs/user-guide/multi-profile-gateways.md (Access groups per server).
+  # access_groups:
+  #   discord:
+  #     "111111111111111111":                  # server (guild) id
+  #       paused: false                        # true: only admin groups pass
+  #       enforce_checks: true                 # false: a profile failing its check only warns
+  #       groups:                              # 1 to 32, first match wins
+  #         - {name: operators, users_from: [allow_admin_from], profile: default, restricted: false, admin: true}
+  #         - {name: members, roles: ["111111111111111111"], profile: members}   # server id = @everyone
+
 # =============================================================================
 # Toolsets
 # =============================================================================

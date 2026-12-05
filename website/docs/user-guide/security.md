@@ -358,6 +358,8 @@ Discord interactions through the relay are checked more tightly. The relay forwa
 
 Picker cards (`/model`, `/reasoning`, `/fast` and the usage-limit switch offer) and the `/update` Yes/No prompt always belong to the member who opened them, whatever `approvers` says: only that member and the chat scope's admins can tap them or, for `/update`, answer by typing. Anyone else gets the same private note and the card stays open; their typed text is an ordinary message. A member refused an admin-only command therefore cannot apply an admin's open card instead.
 
+**In a server governed by [access groups](multi-profile-gateways.md#access-groups)** (`gateway.access_groups`), the server's admins (users of its `admin: true` groups) and the bot's owners (`allow_admin_from` of the bot's own profile) answer in place of the platform's admin lists, on every path, and a `*` in `approvers` counts for nothing: the requester, the listed ids and those admins answer. A prompt raised in a restricted group's turn works like `approvers_only: true`: the requester, like any member the server admits, may only deny, and approving takes a listed approver or an admin. Only a bot owner approves permanently, with the "Always" button, `/approve always` or a bare "always". A restricted profile fails its baseline check while its `approvals.approvers` lists any id.
+
 The setting is read when the approval is raised, so with multiplexed profiles each profile's own `config.yaml` decides. Host surfaces (CLI, TUI, Desktop, the API server) answer as the host and are not affected. Matrix keeps its own stricter `MATRIX_APPROVAL_REQUIRE_SENDER` (default on), except for independently approved exec prompts. QQBot already accepts clicks only from the session's own user.
 
 For a shared Matrix room where another bot can request commands, enable independent approvals rather than relying on the requester identity:
@@ -521,6 +523,8 @@ The `_is_user_authorized()` method checks in this order:
 4. **Global allowlist** (`GATEWAY_ALLOWED_USERS=12345,67890`)
 5. **Global allow-all** (`GATEWAY_ALLOW_ALL_USERS=true`)
 6. **Default: deny**
+
+In a server listed under `gateway.access_groups` none of these steps applies: its access groups alone admit, and a sender no group matches is refused ([Access groups per server](multi-profile-gateways.md#access-groups)). Direct messages and servers without an entry keep this order.
 
 ### Platform Allowlists
 

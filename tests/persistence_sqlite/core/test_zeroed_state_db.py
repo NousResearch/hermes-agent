@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+import time
 from pathlib import Path
 
 import pytest
@@ -335,3 +337,204 @@ def test_live_connection_0_byte_not_quarantined_in_process(tmp_path, monkeypatch
         conn.commit()
     finally:
         conn.close()
+
+
+def _fast_lock_windows(monkeypatch, on_holder_miss=None):
+    """Patch both lock namespaces to short timeouts + count acquisitions.
+
+    Production code reads quarantine_cross_process_lock from two module
+    globals (the holder re-imports it alongside dbfile's own uses), so both
+    bindings must be patched for the counts to be complete. A caller-supplied
+    ``timeout`` is preserved so the production probe can still go non-blocking.
+    ``on_holder_miss`` fires once the holder-namespace lock wait has timed out,
+    so a test's lock owner can act on that condition instead of a timer.
+    Returns ``calls`` recording per-namespace lock attempts.
+    """
+    import contextlib
+
+    from persistence.sqlite import _holder as holder_mod
+
+    calls = {"holder": 0, "dbfile": 0}
+
+    def _wrap(module_ns, key, on_miss=None):
+        orig = getattr(module_ns, key)
+        bucket = "holder" if module_ns is holder_mod else "dbfile"
+
+        @contextlib.contextmanager
+        def _patched(path, timeout=0.3):
+            calls[bucket] += 1
+            with orig(path, timeout=timeout) as acquired:
+                if not acquired and on_miss is not None:
+                    on_miss()
+                yield acquired
+
+        monkeypatch.setattr(module_ns, key, _patched)
+
+    _wrap(holder_mod, "quarantine_cross_process_lock", on_holder_miss)
+    _wrap(dbfile_module, "quarantine_cross_process_lock")
+    # raising=False: on unfixed base code the constant does not exist yet,
+    # so the red-run failure must come from behavior assertions, not setup.
+    monkeypatch.setattr(holder_mod, "_QUARANTINE_CONTENTION_WAIT_S", 0.3, raising=False)
+    return calls
+
+
+def _hold_quarantine_lock(db, hold_started, release):
+    """Background holder: takes the quarantine lock and holds it until ``release`` is set."""
+    import fcntl
+
+    lock_path = db.with_name(db.name + ".quarantine.lock")
+    handle = lock_path.open("a+b")
+    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    hold_started.set()
+    release.wait(timeout=15)
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    handle.close()
+
+
+def _start_lock_holder(db):
+    """Thread holding state.db.quarantine.lock until the returned ``release`` Event is set."""
+    import threading
+
+    hold_started = threading.Event()
+    release = threading.Event()
+    holder = threading.Thread(
+        target=_hold_quarantine_lock, args=(db, hold_started, release), daemon=True)
+    holder.start()
+    assert hold_started.wait(timeout=5), "holder failed to take the lock"
+    return holder, release
+
+
+def _stop_lock_holder(holder, release):
+    release.set()
+    holder.join(timeout=5)
+
+
+@pytest.mark.platforms("posix")
+def test_quarantine_lock_contention_single_wait_and_honest_error(tmp_path, monkeypatch):
+    """#126773: a loser that misses the startup quarantine lock must not
+    re-enter the quarantine path (a second full lock wait), and any failure
+    must name lock contention — not "could not be moved aside"."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    calls = _fast_lock_windows(monkeypatch)
+
+    db = tmp_path / "state.db"
+    db.write_bytes(bytes(4096))
+
+    # The owner never delivers a fresh db within the window: the loser must
+    # give up with the contention error after ONE lock wait + ONE poll window.
+    holder, release = _start_lock_holder(db)
+    started = time.monotonic()
+    try:
+        with pytest.raises(sqlite3.DatabaseError) as excinfo:
+            StoreHolder(db)
+        elapsed = time.monotonic() - started
+        # Old code: outer 5s lock wait + a SECOND 5s wait inside
+        # quarantine_invalid_state_db (>10s). Fixed: one lock wait + one
+        # bounded poll for the winner's fresh db.
+        assert elapsed < 3.0, (
+            f"startup took {elapsed:.1f}s — the second quarantine lock wait "
+            f"is back (lock calls: {calls})")
+        # Exactly ONE lock acquisition (the startup lock); the quarantine
+        # path is never entered on contention.
+        assert calls["holder"] == 1 and calls["dbfile"] == 0, calls
+        # The error names the real cause:
+        msg = str(excinfo.value)
+        assert "held by another process" in msg, msg
+        assert "could not be moved aside" not in msg, msg
+    finally:
+        _stop_lock_holder(holder, release)
+
+
+@pytest.mark.platforms("posix")
+def test_quarantine_lock_contention_winner_delivers_connects_clean(tmp_path, monkeypatch):
+    """#126773 normal case: when the lock owner quarantines the invalid file
+    and lays down a fresh db, the waiting loser connects cleanly instead of
+    failing or quarantining itself."""
+    import fcntl
+    import threading
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    db = tmp_path / "state.db"
+    db.write_bytes(bytes(4096))
+
+    loser_missed_lock = threading.Event()
+    winner_errors = []
+
+    def winner():
+        # The owner acts only once the loser has timed out on the startup lock
+        # (signalled by the patched lock), so no timer is needed to order them.
+        try:
+            lock_path = db.with_name(db.name + ".quarantine.lock")
+            handle = lock_path.open("a+b")
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            hold_started.set()
+            if not loser_missed_lock.wait(timeout=5):
+                winner_errors.append("loser never timed out on the startup lock")
+                return
+            db.rename(db.with_name("state.db.winner-sim.bak"))
+            fresh = sqlite3.connect(db)
+            fresh.execute("CREATE TABLE marker (x INTEGER)")
+            fresh.commit()
+            fresh.close()
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            handle.close()
+        except Exception as exc:  # surfaced to the main thread below
+            winner_errors.append(repr(exc))
+        finally:
+            release.set()
+
+    calls = _fast_lock_windows(monkeypatch, on_holder_miss=loser_missed_lock.set)
+    hold_started = threading.Event()
+    release = threading.Event()
+    holder = threading.Thread(target=winner, daemon=True)
+    holder.start()
+    assert hold_started.wait(timeout=5), "winner failed to take the lock"
+
+    started = time.monotonic()
+    store = StoreHolder(db)
+    elapsed = time.monotonic() - started
+    try:
+        assert release.wait(timeout=5), "winner thread did not finish"
+        holder.join(timeout=5)
+        assert not winner_errors, winner_errors
+        assert elapsed < 3.0, f"loser waited {elapsed:.1f}s — double wait is back"
+        assert calls["holder"] == 1 and calls["dbfile"] == 0, calls
+        assert not list(tmp_path.glob("state.db.zeroed-*.bak")), (
+            "loser quarantined the file itself instead of waiting for the winner")
+        assert db.exists()
+    finally:
+        _stop_lock_holder(holder, release)
+        store.close()
+
+
+@pytest.mark.platforms("posix")
+def test_quarantine_error_names_contention_vs_move_failure(tmp_path, monkeypatch):
+    """#126773: _handle_quarantine_if_invalid distinguishes a held lock (probe
+    fails -> contention message) from a genuine rename failure (lock free ->
+    the original "could not be moved aside" message)."""
+    from persistence.sqlite import _holder as holder_mod
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _fast_lock_windows(monkeypatch)
+
+    db = tmp_path / "state.db"
+    db.write_bytes(bytes(4096))
+
+    store = StoreHolder.__new__(StoreHolder)
+    store.db_path = db
+
+    # (a) lock held elsewhere -> contention message.
+    holder, release = _start_lock_holder(db)
+    try:
+        with pytest.raises(sqlite3.DatabaseError) as excinfo:
+            store._handle_quarantine_if_invalid(already_locked=False)
+        assert "held by another process" in str(excinfo.value), str(excinfo.value)
+    finally:
+        _stop_lock_holder(holder, release)
+
+    # (b) lock free but quarantine reports no path -> rename failure message.
+    monkeypatch.setattr(holder_mod, "quarantine_invalid_state_db", lambda *a, **k: None)
+    with pytest.raises(sqlite3.DatabaseError) as excinfo2:
+        store._handle_quarantine_if_invalid(already_locked=False)
+    assert "could not be moved aside" in str(excinfo2.value), str(excinfo2.value)

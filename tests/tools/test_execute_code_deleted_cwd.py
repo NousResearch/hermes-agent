@@ -8,7 +8,7 @@ import shutil
 import pytest
 
 from model_tools import handle_function_call
-from tests.tools._child_env_fixtures import child_env
+from tests.tools._child_env_fixtures import child_env  # the fixture, taken by name below
 
 _PRINT_CWD = {"code": "import os; print(os.getcwd())"}
 
@@ -20,8 +20,9 @@ def _execute_code(task_id):
 
 
 @pytest.mark.platforms("posix")
-def test_execute_code_still_runs_and_says_where_after_the_launch_directory_is_deleted(child_env, monkeypatch):
-    launch = child_env / "launch-dir-gone"
+@pytest.mark.usefixtures("child_env")
+def test_execute_code_still_runs_and_says_where_after_the_launch_directory_is_deleted(tmp_path, monkeypatch):
+    launch = tmp_path / "launch-dir-gone"
     launch.mkdir()
     monkeypatch.setenv("TERMINAL_CWD", str(launch))
     monkeypatch.chdir(launch)  # teardown puts the runner back in a directory that exists
@@ -34,8 +35,9 @@ def test_execute_code_still_runs_and_says_where_after_the_launch_directory_is_de
 
 
 @pytest.mark.platforms("posix")
-def test_execute_code_names_both_directories_when_the_session_directory_is_gone(child_env):
-    kept, gone = child_env / "session-dir-kept", child_env / "session-dir-gone"
+@pytest.mark.usefixtures("child_env")
+def test_execute_code_names_both_directories_when_the_session_directory_is_gone(tmp_path):
+    kept, gone = tmp_path / "session-dir-kept", tmp_path / "session-dir-gone"
     for task_id, directory in (("session-kept", kept), ("session-gone", gone)):
         directory.mkdir()
         moved = json.loads(handle_function_call(
@@ -48,6 +50,6 @@ def test_execute_code_names_both_directories_when_the_session_directory_is_gone(
     assert "cwd_fallback" not in live
 
     dead, dead_cwd = _execute_code("session-gone")
-    assert os.path.samefile(dead_cwd, child_env)  # the next rung, as before: TERMINAL_CWD
+    assert os.path.samefile(dead_cwd, tmp_path)  # the next rung, as before: TERMINAL_CWD
     assert "session-dir-gone" in dead["cwd_fallback"] and dead_cwd in dead["cwd_fallback"]
     assert "this script ran in" in dead["cwd_fallback"]

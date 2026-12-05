@@ -740,4 +740,81 @@ describe('store/portal-projects S4 paged count and shelf preservation', () => {
     expect(merged.nextCursor).toBe('cur-burst-1')
     expect(merged.hasMore).toBe(true)
   })
+
+  it('deduplicates a moved chat across worktree/branch lanes during paged merges (no duplicate across groups)', () => {
+    const movedInMain = makeSession('s-moved', 1_700_000_500, { cwd: '/repo', git_branch: 'main' })
+    const movedInWt = makeSession('s-moved', 1_700_000_600, { cwd: '/repo/.worktrees/feat', git_branch: 'feat' })
+    const stayMain = makeSession('s-stay', 1_700_000_400, { cwd: '/repo', git_branch: 'main' })
+    const olderMain = makeSession('s-older', 1_700_000_100, { cwd: '/repo', git_branch: 'main' })
+
+    const existing: SidebarProjectTree = {
+      hasMore: true,
+      id: 'p_wt',
+      isAuto: false,
+      label: 'WT',
+      nextCursor: 'cur-2',
+      path: '/repo',
+      repos: [
+        {
+          groups: [
+            {
+              id: '/repo::branch::main',
+              isMain: true,
+              label: 'main',
+              path: '/repo',
+              sessions: [movedInMain, stayMain, olderMain]
+            }
+          ],
+          id: '/repo',
+          label: 'repo',
+          path: '/repo',
+          sessionCount: 4
+        }
+      ],
+      sessionCount: 4,
+      sessionIds: ['s-moved', 's-stay', 's-older']
+    }
+
+    // Fresh head moves `s-moved` into worktree `feat`, keeping `s-stay` in `main` (overlap with existing).
+    const freshHead: SidebarProjectTree = {
+      hasMore: true,
+      id: 'p_wt',
+      isAuto: false,
+      label: 'WT',
+      nextCursor: 'cur-1',
+      path: '/repo',
+      repos: [
+        {
+          groups: [
+            {
+              id: '/repo::branch::main',
+              isMain: true,
+              label: 'main',
+              path: '/repo',
+              sessions: [stayMain]
+            },
+            {
+              id: '/repo/.worktrees/feat',
+              isMain: false,
+              label: 'feat',
+              path: '/repo/.worktrees/feat',
+              sessions: [movedInWt]
+            }
+          ],
+          id: '/repo',
+          label: 'repo',
+          path: '/repo',
+          sessionCount: 4
+        }
+      ],
+      sessionCount: 4,
+      sessionIds: ['s-moved', 's-stay']
+    }
+
+    const merged = mergePagedProjectHead(existing, freshHead)
+    const mainGroup = merged.repos[0].groups.find(g => g.id === '/repo::branch::main')!
+    const featGroup = merged.repos[0].groups.find(g => g.id === '/repo/.worktrees/feat')!
+    expect(featGroup.sessions.map(s => s.id)).toEqual(['s-moved'])
+    expect(mainGroup.sessions.map(s => s.id)).toEqual(['s-stay', 's-older'])
+  })
 })

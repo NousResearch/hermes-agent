@@ -36,9 +36,19 @@ export interface TranscriptTailState {
   profile?: TranscriptProfileScope
 }
 
-export interface CursorTailSnapshot {
-  key: string
-  state: TranscriptTailState
+export interface TranscriptTailMessageRef {
+  rowId?: number
+  serverRowSpan?: number
+}
+
+export interface TranscriptTailRefreshGuard {
+  /** Discard any deferred newest-page tail capture without touching the live cursor. */
+  cancel: () => void
+  /** Reconcile the deferred newest-page tail capture with the grafted transcript. */
+  commit: (
+    previousMessages: readonly TranscriptTailMessageRef[] | undefined,
+    graftedMessages: readonly TranscriptTailMessageRef[] | undefined
+  ) => void
 }
 
 export type TranscriptProfileScope =
@@ -52,6 +62,13 @@ export type TranscriptProfileScope =
 export const $transcriptTailBySessionId = atom<Record<string, TranscriptTailState>>({})
 const TRANSCRIPT_TAIL_LIMIT = 256
 let transcriptTailOrder: string[] = []
+
+interface ActiveTailRefresh {
+  captured?: TranscriptTailState
+  key: string
+}
+
+const activeTailRefreshes = new Map<string, ActiveTailRefresh[]>()
 
 type TailPage = Pick<SessionMessagesResponse, 'messages' | 'pagination'>
 
@@ -153,7 +170,7 @@ function pageOldestRowId(page: TailPage): number | undefined {
   return oldest
 }
 
-function messagesOldestRowId(messages: ReadonlyArray<{ rowId?: number }>): number | undefined {
+function messagesOldestRowId(messages: readonly TranscriptTailMessageRef[]): number | undefined {
   let oldest: number | undefined
 
   for (const message of messages) {
@@ -163,6 +180,22 @@ function messagesOldestRowId(messages: ReadonlyArray<{ rowId?: number }>): numbe
   }
 
   return oldest
+}
+
+function durableServerRowCount(messages: readonly TranscriptTailMessageRef[] | undefined): number {
+  if (!messages) {
+    return 0
+  }
+
+  let total = 0
+
+  for (const message of messages) {
+    if (message.rowId !== undefined) {
+      total += message.serverRowSpan ?? 1
+    }
+  }
+
+  return total
 }
 
 /** Paging state after `page`: next cursor (when advertised) or fallback offset, and whether older rows exist. */
@@ -277,8 +310,23 @@ export function recordTranscriptTail(
   // disarms while the rows are still on the backend. Re-recording the kept
   // entry (a no-op write) still bumps it to the MRU end.
   const keepTruncated = page.messages.length === 0 && existing?.possiblyTruncated
+  const nextState = keepTruncated ? existing : tailStateFromPage(page, route)
 
-  setTranscriptTailEntry(key, keepTruncated ? existing : tailStateFromPage(page, route))
+  // When a background refresh is active over a cursor-backed session, defer
+  // committing the newest-page boundary until the refresh actually grafts (or
+  // cancels). That prevents a stale/no-op refresh from clobbering a concurrent
+  // deeper backfill and lets commit reconcile nextOffset with the merged rows.
+  const pendingRefreshes = activeTailRefreshes.get(key)
+
+  if (pendingRefreshes?.length && existing?.cursorBacked) {
+    for (const refresh of pendingRefreshes) {
+      refresh.captured = nextState
+    }
+
+    return
+  }
+
+  setTranscriptTailEntry(key, nextState)
 }
 
 /** Advance the bookkeeping after one older backfill page landed. */
@@ -345,63 +393,126 @@ export function rewindTranscriptTail(
   return true
 }
 
+const NOOP_TAIL_REFRESH: TranscriptTailRefreshGuard = {
+  cancel() {},
+  commit() {}
+}
+
+function unregisterTailRefresh(token: ActiveTailRefresh): void {
+  const list = activeTailRefreshes.get(token.key)
+
+  if (!list) {
+    return
+  }
+
+  const next = list.filter(candidate => candidate !== token)
+
+  if (next.length === 0) {
+    activeTailRefreshes.delete(token.key)
+  } else {
+    activeTailRefreshes.set(token.key, next)
+  }
+}
+
 /**
- * Capture the cursor-backed tail boundary before a newest-page background
- * refresh runs, so `restoreCursorTailAfterGraft` can keep it if the refresh
- * only grafts newer rows onto an already-older in-memory prefix.
+ * Defer newest-page `recordTranscriptTail` mutations for a cursor-backed
+ * session while a background refresh is in flight.
+ *
+ * - `cancel()` (stale/no-op/error exit) leaves `$transcriptTailBySessionId`
+ *   untouched so a concurrent deeper backfill is never clobbered.
+ * - `commit(previousMessages, graftedMessages)` reconciles the captured page
+ *   with the live tail entry: when the graft retained the older prefix it keeps
+ *   the live cursor while shrinking `nextOffset` if rows were removed from the
+ *   tail; when the graft replaced the transcript it commits the refreshed tail.
  */
-export function snapshotCursorTailForGraft(
+export function beginTranscriptTailRefresh(
   storedSessionId: string,
   profile?: TranscriptProfileScope
-): CursorTailSnapshot | undefined {
+): TranscriptTailRefreshGuard {
   if (!storedSessionId) {
-    return undefined
+    return NOOP_TAIL_REFRESH
   }
 
   const entry = resolveTailEntry(storedSessionId, profile) ?? resolveTailEntry(storedSessionId)
 
   if (!entry || !entry[1].cursorBacked || entry[1].oldestRowId === undefined) {
-    return undefined
+    return NOOP_TAIL_REFRESH
   }
 
-  return { key: entry[0], state: entry[1] }
-}
+  const token: ActiveTailRefresh = { key: entry[0] }
+  const existingList = activeTailRefreshes.get(token.key)
 
-/**
- * Keep a cursor-backed backfill boundary after a newest-page refresh left the
- * older in-memory prefix intact (either on a grafted update or a no-op/stale
- * refresh). Never rolls back a concurrent deeper backfill, and never restores
- * when the graft replaced the transcript with newer rows only.
- */
-export function restoreCursorTailAfterGraft(
-  snapshot: CursorTailSnapshot | undefined,
-  previousMessages: ReadonlyArray<{ rowId?: number }> | undefined,
-  resultingMessages: ReadonlyArray<{ rowId?: number }> | undefined
-): void {
-  if (!snapshot || !snapshot.state.cursorBacked || snapshot.state.oldestRowId === undefined) {
-    return
+  if (existingList) {
+    existingList.push(token)
+  } else {
+    activeTailRefreshes.set(token.key, [token])
   }
 
-  const current = $transcriptTailBySessionId.get()[snapshot.key]
+  let settled = false
 
-  if (!current || current === snapshot.state) {
-    return
+  return {
+    cancel() {
+      if (settled) {
+        return
+      }
+
+      settled = true
+      unregisterTailRefresh(token)
+    },
+    commit(previousMessages, graftedMessages) {
+      if (settled) {
+        return
+      }
+
+      settled = true
+      unregisterTailRefresh(token)
+
+      const captured = token.captured
+
+      if (!captured) {
+        return
+      }
+
+      const live = $transcriptTailBySessionId.get()[token.key]
+
+      if (!live?.cursorBacked || live.oldestRowId === undefined) {
+        setTranscriptTailEntry(token.key, captured)
+
+        return
+      }
+
+      if (captured.oldestRowId !== undefined && captured.oldestRowId <= live.oldestRowId) {
+        setTranscriptTailEntry(token.key, captured)
+
+        return
+      }
+
+      const prevMin = previousMessages ? messagesOldestRowId(previousMessages) : undefined
+      const nextMin = graftedMessages ? messagesOldestRowId(graftedMessages) : undefined
+
+      if (prevMin === undefined || nextMin === undefined || nextMin > prevMin) {
+        setTranscriptTailEntry(token.key, captured)
+
+        return
+      }
+
+      // The graft retained the older prefix: preserve the deeper cursor, but
+      // never keep an over-counted nextOffset if another client trimmed rows
+      // from the newest end (otherwise a later rewindTranscriptTail would skip
+      // rows).
+      const prevServerRows = durableServerRowCount(previousMessages)
+      const nextServerRows = durableServerRowCount(graftedMessages)
+      const shrunk = Math.max(0, prevServerRows - nextServerRows)
+      const adjustedOffset = Math.max(
+        0,
+        Math.min(live.nextOffset - shrunk, nextServerRows > 0 ? nextServerRows : live.nextOffset)
+      )
+
+      if (adjustedOffset !== live.nextOffset) {
+        setTranscriptTailEntry(token.key, { ...live, nextOffset: adjustedOffset })
+      }
+    }
   }
-
-  // If the current tail already points AT OR OLDER than the snapshot (e.g. a
-  // concurrent backfill advanced further while the refresh was in flight), keep it.
-  if (current.oldestRowId !== undefined && current.oldestRowId <= snapshot.state.oldestRowId) {
-    return
-  }
-
-  const prevMin = previousMessages ? messagesOldestRowId(previousMessages) : undefined
-  const nextMin = resultingMessages ? messagesOldestRowId(resultingMessages) : undefined
-
-  if (prevMin === undefined || nextMin === undefined || nextMin > prevMin) {
-    return
-  }
-
-  setTranscriptTailEntry(snapshot.key, snapshot.state)
 }
 
 export function transcriptTailState(
@@ -417,6 +528,7 @@ export function transcriptTailState(
 
 /** Drops the LRU order as well as the atom. */
 export function clearTranscriptTailPaging(): void {
+  activeTailRefreshes.clear()
   transcriptTailOrder = []
   $transcriptTailBySessionId.set({})
 }

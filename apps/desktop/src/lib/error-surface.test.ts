@@ -497,5 +497,15 @@ describe('signed-out OAuth provider auth surfaces (HADESK-207)', () => {
     )!
     expect(explicitKey.authKind).toBe('api_key')
     expect(errorCardActions(explicitKey)).toEqual({ primary: 'update_api_key', secondary: 'retry' })
+
+    // Discontinued qwen-oauth must not be backfilled to a broken sign-in CTA.
+    const qwenBySlug = parseErrorSurface({ ...bare, provider: 'qwen-oauth' })!
+    expect(qwenBySlug.authKind).toBeUndefined()
+    expect(errorCardActions(qwenBySlug).primary).not.toBe('sign_in_again')
+
+    const qwenByText = parseErrorSurface(bare, 'Qwen CLI credentials not found.')!
+    expect(qwenByText.authKind).toBeUndefined()
+    expect(qwenByText.provider).toBeUndefined()
+    expect(errorCardActions(qwenByText).primary).not.toBe('sign_in_again')
   })
 })

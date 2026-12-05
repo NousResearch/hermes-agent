@@ -115,6 +115,13 @@ def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch:
         (approval._session_yolo.add if seed else approval._session_yolo.discard)(session_key)
 
 
+def forget_gateway_yolo(session_key: str) -> None:
+    """A missed reset reused this route. Let the new session seed its own toggle or launch policy."""
+    with approval._lock:
+        approval._session_yolo.discard(session_key)
+        approval._launch_yolo_applied.discard(session_key)
+
+
 def transfer_session_yolo(old_key: str, new_key: str) -> None:
     """Move the live bypass when the conversation continues under a new id (compression rotation, /branch).
     The new row records it at creation (``with_session_yolo``), so nothing is written here. Every

@@ -3,13 +3,16 @@ import asyncio
 import contextlib
 import json
 import logging
+from enum import Enum, auto
 
+from approval.yolo import forget_gateway_yolo
 from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource, _session_key_namespace
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence import STORE_FAILURES
 from persistence.authority.bindings import local_session_id
+from persistence.conversation.sessions import END_REASON_SESSION_RESET
 from persistence.core.errors import AuthorityRefusal
 
 # Every pre-multiplex standalone gateway wrote its local receipts under the default namespace,
@@ -288,15 +291,10 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     from gateway.session_history_mount import is_history_mount
     if live is None or is_history_mount(live):
         source = adapter.kept_source(source)
-        with _proven_route(authority, store, route, receipt, route_proof) as (current, stray):
-            if current is not None and current.session_id != target:
-                if not stray:
-                    raise AuthorityRefusal('admission_conflict')
-                current = None
-            # The receipt is the creation copy; a persisted entry for the same target keeps the
-            # route's explicit ``/yolo`` toggle (an OFF over a ``--yolo`` launch must survive a
-            # cold restore). An untoggled entry stays None and keeps following the launch policy.
-            if current is not None:
+        with _proven_route(authority, store, route, receipt, route_proof) as (current, match):
+            # A reset keeps the route, not its old permissions. Compression keeps even an
+            # explicit /yolo OFF over a --yolo launch; the receipt predates that toggle.
+            if match is _RouteMatch.CONTINUATION:
                 entry.yolo = current.yolo
             entry.origin = source
             _publish_local_route_locked(store, entry)
@@ -319,14 +317,12 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     elif _route_already_restored(store, route, target, receipt.get('lineage', [sid])):
         pass  # every claim of a live session lands here: no write, so no wait on the store lock
     else:
-        with _proven_route(authority, store, route, receipt, route_proof) as (current, stray):
+        with _proven_route(authority, store, route, receipt, route_proof) as (current, _):
             if current is None:
                 # A route the loaded store cannot see (an older release's scope, a pruned row) is the
                 # receipt's to rebuild, as on a cold restore: refusing wedges every claim until a restart.
                 entry.origin = source
                 _publish_local_route_locked(store, entry)
-            elif current.session_id not in receipt.get('lineage', [sid]) and not stray:
-                raise AuthorityRefusal('admission_conflict')
             else:
                 current.session_id = target
                 _publish_local_route_locked(store, current)
@@ -344,28 +340,63 @@ def _route_snapshot(store, route):
     return None if entry is None else (entry.session_id, entry.origin.to_dict() if entry.origin else None)
 
 
+class _RouteMatch(Enum):
+    CONTINUATION = auto()
+    RESET = auto()
+    STRAY = auto()
+    CONFLICT = auto()
+
+
 def prove_route(authority, store, route, receipt):
-    """``(route snapshot, stray verdict)`` for *route*, both read off ``store._lock``: loading the
-    index and the stray check read state.db. The holder of the lock re-checks the snapshot."""
+    """Judge the route off ``store._lock``: the index, stray check and compression walk read
+    state.db. The holder of the lock re-checks the snapshot before using the verdict."""
     store._ensure_loaded()
     with store._lock:
         snapshot = _route_snapshot(store, route)
-    return snapshot, snapshot is not None and _stray_route_target(authority, receipt, snapshot[0])
+    if snapshot is None:
+        return snapshot, None
+    current, target = snapshot[0], receipt['entry']['session_id']
+    if current == target:
+        return snapshot, _RouteMatch.CONTINUATION
+    lineage = receipt.get('lineage', [receipt['session_id']])
+    if current not in lineage:
+        stray = _stray_route_target(authority, receipt, current)
+        return snapshot, _RouteMatch.STRAY if stray else _RouteMatch.CONFLICT
+    # The validated lineage admits both resets and compressions. Only walk from the loaded
+    # segment: a reset *before* it must not discard a later revocation.
+    persistence = authority_persistence(authority)
+    tip = persistence.lineage.tip(current)
+    if tip == target:
+        return snapshot, _RouteMatch.CONTINUATION
+    parent = persistence.sessions.get(tip)
+    if tip in lineage and parent is not None and parent.end_reason == END_REASON_SESSION_RESET:
+        return snapshot, _RouteMatch.RESET
+    return snapshot, _RouteMatch.CONFLICT
+
+
+def _route_entry_locked(store, route, match):
+    if match is _RouteMatch.CONFLICT:
+        raise AuthorityRefusal('admission_conflict')
+    if match is _RouteMatch.RESET:
+        # Idle retirement can leave the worker's in-memory bypass armed under the same key.
+        forget_gateway_yolo(route)
+        return None
+    return store._entries.get(route)
 
 
 @contextlib.contextmanager
 def _proven_route(authority, store, route, receipt, proof):
-    """Hold ``store._lock`` over the body with *route*'s entry and its stray verdict. Startup passes
+    """Hold ``store._lock`` over the body with *route*'s entry and its verdict. Startup passes
     the *proof* it took and re-checked under the lock it already holds; otherwise the proof is taken
     off the lock and taken again whenever the route moved before the lock was won."""
     if proof is not None:
-        yield store._entries.get(route), proof[1]
+        yield _route_entry_locked(store, route, proof[1]), proof[1]
         return
     while True:
-        snapshot, stray = prove_route(authority, store, route, receipt)
+        snapshot, match = prove_route(authority, store, route, receipt)
         with store._lock:
             if _route_snapshot(store, route) == snapshot:
-                yield store._entries.get(route), stray
+                yield _route_entry_locked(store, route, match), match
                 return
 
 

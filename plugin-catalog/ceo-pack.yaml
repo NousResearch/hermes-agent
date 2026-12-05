@@ -6,7 +6,7 @@ description: "CEO Pack gives you an AI C-suite inside Hermes. You say what your 
 maintainer: tradersurfer93
 tier: community
 category: tools
-requires_hermes: ">=0.23.0"
+requires_hermes: ">=0.23.2"
 docs_url: https://github.com/tradersurfer/ceo-pack/blob/3236a4672eb75ea840dcea33b9bfbfe37647bb0c/README.md
 image: https://raw.githubusercontent.com/tradersurfer/ceo-pack/3236a4672eb75ea840dcea33b9bfbfe37647bb0c/assets/ceo-pack-cover-v060.png
 screenshots:

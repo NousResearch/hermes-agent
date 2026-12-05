@@ -650,6 +650,18 @@ _WA_VIDEO_CAPTION: contextvars.ContextVar = contextvars.ContextVar(
 _WA_VIDEO_MAX_BYTES = 4_000_000
 
 
+def _wa_reply_anchor(event) -> Optional[str]:
+    """Message a WhatsApp reply quotes: the redirect override when set, nothing for a synthetic wake
+    (its message_id is a producer id, not a WhatsApp id), else the triggering message. WhatsApp has
+    no threads, so none of the base helper's thread rules apply."""
+    override = getattr(event, "reply_anchor_override", None)
+    if override is not None:
+        return override
+    if getattr(event, "internal", False):
+        return None
+    return getattr(event, "message_id", None)
+
+
 def _wa_video_duration(path: str) -> float:
     """Duration in seconds via ffprobe; 0.0 when unknown."""
     try:
@@ -1283,12 +1295,11 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             has_video = any(Path(p).suffix.lower() in _video_exts for p, _v in extracted.media_files)
             text = (extracted.text_content or "").strip()
             if has_video and text:
-                from gateway.platforms.base import _reply_anchor_for_event
                 caption, remainder = (text[:1024], text[1024:].strip()) if len(text) > 1024 else (text, "")
                 _WA_VIDEO_CAPTION.set({
                     "caption": caption,
                     "remainder": remainder,
-                    "reply_to": _reply_anchor_for_event(event),
+                    "reply_to": _wa_reply_anchor(event),
                 })
                 extracted.text_content = ""
         except Exception:

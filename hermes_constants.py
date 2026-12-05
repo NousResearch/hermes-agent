@@ -69,14 +69,33 @@ def _expand_hermes_home(path: str) -> Path:
     return Path(os.path.expanduser(os.path.expandvars(path)))
 
 
+class HomeDirectoryUnresolvedError(RuntimeError):
+    """The environment names no OS home directory, so the platform default Hermes home is unknowable.
+
+    A launcher that rebuilds a child env from a short allowlist drops the home variables; the bare
+    ``Path.home()`` error then read as a damaged install (#146574). The message names the variables.
+    """
+
+
+def _require_user_home(user_home: Callable[[], Path]) -> Path:
+    """``user_home()``, with its RuntimeError restated as the variables that would answer it."""
+    try:
+        return user_home()
+    except RuntimeError as exc:
+        names = "USERPROFILE (or HOMEDRIVE and HOMEPATH) or LOCALAPPDATA" if sys.platform == "win32" else "HOME"
+        raise HomeDirectoryUnresolvedError(
+            f"cannot determine the user's home directory: set {names} in the environment that starts Hermes"
+        ) from exc
+
+
 def _platform_default_hermes_home(environ: Mapping[str, str], user_home: Callable[[], Path]) -> Path:
     """The platform default that *environ* names, with the literal data-directory suffix."""
     suffix = environ.get("HERMES_DATA_DIR_SUFFIX", "")
     if sys.platform == "win32":
         local_appdata = environ.get("LOCALAPPDATA", "").strip()
-        base = Path(local_appdata) if local_appdata else user_home() / "AppData" / "Local"
+        base = Path(local_appdata) if local_appdata else _require_user_home(user_home) / "AppData" / "Local"
         return base / ("hermes" + suffix)
-    return user_home() / (".hermes" + suffix)
+    return _require_user_home(user_home) / (".hermes" + suffix)
 
 
 def _get_platform_default_hermes_home() -> Path:
@@ -714,7 +733,7 @@ def display_hermes_home(home: Path | None = None) -> str:
         home = get_hermes_home()
     try:  # as_posix(): str() on Windows yields chimeras like ~/AppData\Local\hermes/skills/
         return "~/" + home.relative_to(Path.home()).as_posix()
-    except ValueError:
+    except (ValueError, RuntimeError):  # RuntimeError: no OS home to abbreviate against (#146574)
         return str(home)
 
 

@@ -101,6 +101,19 @@ class TestGetDefaultHermesRoot:
 
 
 
+class TestPlatformDefaultWithoutOsHome:
+    """Regression for #146574: an environment with no home variables gets an error naming them."""
+
+    def test_unresolvable_os_home_names_the_variables_to_set(self):
+        def no_os_home():
+            raise RuntimeError("Could not determine home directory.")
+
+        with pytest.raises(hermes_constants.HomeDirectoryUnresolvedError, match=r"set (USERPROFILE|HOME)\b") as caught:
+            hermes_constants._platform_default_hermes_home({}, no_os_home)
+        # Still a RuntimeError: callers that tolerate an unknown home (OSError, RuntimeError) keep doing so.
+        assert isinstance(caught.value, RuntimeError)
+
+
 class TestGetHermesHome:
     """Tests for get_hermes_home() platform-aware fallback."""
 

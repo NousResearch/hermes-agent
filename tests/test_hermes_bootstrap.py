@@ -663,3 +663,21 @@ class TestNeverFreeEnviron:
             grown = tracemalloc.get_traced_memory()[0] - before
             assert grown < 64 * 1024, f"20k set/del of 4 names grew the heap by {grown} bytes"
         """)], check=True, cwd=str(Path(__file__).resolve().parents[1]), timeout=120)
+
+
+@pytest.mark.platforms("windows")
+def test_cli_without_os_home_variables_names_them_instead_of_pm_repair(tmp_path):
+    """Regression for #146574: a launcher that rebuilds the child env from an allowlist drops
+    USERPROFILE, HOMEDRIVE/HOMEPATH and LOCALAPPDATA. The CLI must name those variables, not send
+    the user to `hermes pm repair`, which cannot restore an environment variable."""
+    home_vars = {"USERPROFILE", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA"}
+    env = hermes_child_env(lambda name: name.upper() not in home_vars, HERMES_HOME=str(tmp_path / "hermes-home"))
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, str(root / "hermes"), "--version"],
+        cwd=str(root), env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=120, check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "USERPROFILE" in result.stderr and "LOCALAPPDATA" in result.stderr, result.stderr
+    assert "pm repair" not in result.stderr, result.stderr

@@ -223,12 +223,14 @@ describe('preview tiles mirror the visible session tabs', () => {
     preview.openBrowserTab()
     const browser = tree.treePanesWithPrefix('preview-tile:')[0]
     expect(browser).toBeTruthy()
-    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.id)
-      .toBe(model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id)
+    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.id).toBe(
+      model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id
+    )
     session.$selectedStoredSessionId.set('sess-2')
     session.$selectedStoredSessionId.set('sess-1')
-    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.id)
-      .toBe(model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id)
+    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.id).toBe(
+      model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id
+    )
   })
 
   const htmlTarget = (path: string) =>
@@ -302,10 +304,7 @@ describe('preview tiles mirror the visible session tabs', () => {
     })
     registry.register({ area: 'panes', data: { placement: 'right' }, id: 'files', render: () => null })
     tree.$layoutTree.set(
-      model.split('row', [
-        model.group(['workspace']),
-        model.group(['portal-overview', 'files'], { active: 'files' })
-      ])
+      model.split('row', [model.group(['workspace']), model.group(['portal-overview', 'files'], { active: 'files' })])
     )
     tree.setTreePaneHidden('portal-overview', true)
     tree.setTreePaneHidden('files', true)

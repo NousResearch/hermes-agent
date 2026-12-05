@@ -271,8 +271,7 @@ const ja: DesignSystemCopy = {
   notShown: '表示していないもの',
   notShownIntro: 'このページで描画していない src/components/ui のファイルとその理由。',
   contentSystem: 'コンテンツシステム',
-  contentSystemIntro:
-    'セクション、行、通知、使用量の行が同じテキストの端、1つの書体、2つのサイズを共有する仕組み。',
+  contentSystemIntro: 'セクション、行、通知、使用量の行が同じテキストの端、1つの書体、2つのサイズを共有する仕組み。',
   stillToUnify: '統一が残っている箇所',
   stillToUnifyIntro: '実装がまだ言語と異なる箇所です。一覧は DESIGN.md が管理しています。'
 }
@@ -458,8 +457,7 @@ const ar: DesignSystemCopy = {
   notShown: 'غير معروضة',
   notShownIntro: 'ملفات src/components/ui التي لا تعرضها هذه الصفحة، وسبب ذلك.',
   contentSystem: 'نظام المحتوى',
-  contentSystemIntro:
-    'كيف يتشارك القسم وصفوفه وإشعاره وصف الاستخدام حافة نص واحدة وعائلة خط واحدة وحجمين.',
+  contentSystemIntro: 'كيف يتشارك القسم وصفوفه وإشعاره وصف الاستخدام حافة نص واحدة وعائلة خط واحدة وحجمين.',
   stillToUnify: 'ما زال بحاجة إلى توحيد',
   stillToUnifyIntro: 'حيث ما زال التنفيذ يختلف عن اللغة، وفق DESIGN.md الذي يحتفظ بالقائمة.'
 }

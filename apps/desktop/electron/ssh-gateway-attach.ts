@@ -134,7 +134,10 @@ function profileArgs(profile: string): string {
 
   // Leaving `--profile` off would also follow the saved active_profile: refuse a name that is not one.
   if (!pinned) {
-    throw attachError(`The remote Hermes profile '${String(profile).trim()}' is not a valid profile name. Select an existing remote profile.`, 'gateway-attach-refused')
+    throw attachError(
+      `The remote Hermes profile '${String(profile).trim()}' is not a valid profile name. Select an existing remote profile.`,
+      'gateway-attach-refused'
+    )
   }
 
   // backendProfileArg only passes a profile slug, so it needs no quoting.
@@ -219,7 +222,9 @@ export async function probeSshGateway(
     let outcome: ProbeOutcome
 
     try {
-      outcome = classifyProbeOutput(await ssh.exec(probeCommand(hermes, budget), { timeoutMs: probeAttemptBoundMs(budget) }))
+      outcome = classifyProbeOutput(
+        await ssh.exec(probeCommand(hermes, budget), { timeoutMs: probeAttemptBoundMs(budget) })
+      )
     } catch (error: any) {
       if (error?.kind === 'superseded') {
         throw error
@@ -246,7 +251,12 @@ export async function probeSshGateway(
   )
 }
 
-export function attachCommand(hermes: RemoteHermesCommand, profile: string, start: boolean, timeoutMs = ATTACH_TIMEOUT_MS): string {
+export function attachCommand(
+  hermes: RemoteHermesCommand,
+  profile: string,
+  start: boolean,
+  timeoutMs = ATTACH_TIMEOUT_MS
+): string {
   const waitSeconds = Math.max(1, Math.floor((timeoutMs - ATTACH_REMOTE_MARGIN_MS) / 1000))
 
   // stdout carries the verdict even when attach exits non-zero; the marker keeps that code
@@ -292,7 +302,10 @@ export function validateRemoteEndpoint(endpoint: any): GatewayEndpoint {
     !Array.isArray(endpoint.capabilities) ||
     !endpoint.capabilities.includes('session-authority-v1')
   ) {
-    throw attachError('The remote gateway named an address Desktop cannot reach through SSH.', 'gateway-attach-protocol')
+    throw attachError(
+      'The remote gateway named an address Desktop cannot reach through SSH.',
+      'gateway-attach-protocol'
+    )
   }
 
   return { ...endpoint, transport: 'ssh' }
@@ -312,7 +325,11 @@ function attachable(payload: any): boolean {
 export async function attachSshGateway(
   ssh: SshGatewayExec,
   hermes: RemoteHermesCommand,
-  { profile = '', start = true, timeoutMs = ATTACH_TIMEOUT_MS }: { profile?: string; start?: boolean; timeoutMs?: number } = {}
+  {
+    profile = '',
+    start = true,
+    timeoutMs = ATTACH_TIMEOUT_MS
+  }: { profile?: string; start?: boolean; timeoutMs?: number } = {}
 ): Promise<{ endpoint: GatewayEndpoint; payload: any }> {
   const command = attachCommand(hermes, profile, start, timeoutMs)
   let stdout: string
@@ -320,14 +337,19 @@ export async function attachSshGateway(
   try {
     stdout = await ssh.exec(command, { timeoutMs })
   } catch (cause: any) {
-    throw attachError(`Could not run hermes gateway attach: ${cause?.message || cause}`, 'gateway-attach-retry', { cause })
+    throw attachError(`Could not run hermes gateway attach: ${cause?.message || cause}`, 'gateway-attach-retry', {
+      cause
+    })
   }
 
   const code = Number(/__HERMES_DESKTOP_EXIT=(\d+)/.exec(stdout)?.[1] ?? NaN)
   const payload = lastJsonLine(stdout.replace(/__HERMES_DESKTOP_EXIT=\d+/, ''))
 
   if (!payload) {
-    throw attachError(`hermes gateway attach gave no answer (exit ${Number.isNaN(code) ? 'unknown' : code}).`, 'gateway-attach-retry')
+    throw attachError(
+      `hermes gateway attach gave no answer (exit ${Number.isNaN(code) ? 'unknown' : code}).`,
+      'gateway-attach-retry'
+    )
   }
 
   if (code === 0 && attachable(payload) && payload.endpoint) {
@@ -338,8 +360,12 @@ export async function attachSshGateway(
     throw attachError(SERVICE_SESSION_NOT_RUNNING, 'gateway-not-running', { payload })
   }
 
-  const message = typeof payload.message === 'string' && payload.message.trim() ? payload.message.trim() : `Gateway ${payload.state || 'inaccessible'} (${payload.reason_code || 'attach_failed'}).`
-  const retry = payload.state === 'starting' || payload.state === 'absent' || payload.reason_code === 'ticket_unavailable'
+  const message =
+    typeof payload.message === 'string' && payload.message.trim()
+      ? payload.message.trim()
+      : `Gateway ${payload.state || 'inaccessible'} (${payload.reason_code || 'attach_failed'}).`
+  const retry =
+    payload.state === 'starting' || payload.state === 'absent' || payload.reason_code === 'ticket_unavailable'
 
   throw attachError(message, retry ? 'gateway-attach-retry' : 'gateway-attach-refused', { payload })
 }
@@ -359,7 +385,11 @@ export function createSshGatewayTickets(
   ssh: SshGatewayExec,
   hermes: RemoteHermesCommand,
   endpoint: GatewayEndpoint,
-  { profile = '', requestTimeoutMs, helloTimeoutMs }: { profile?: string; requestTimeoutMs?: number; helloTimeoutMs?: number } = {}
+  {
+    profile = '',
+    requestTimeoutMs,
+    helloTimeoutMs
+  }: { profile?: string; requestTimeoutMs?: number; helloTimeoutMs?: number } = {}
 ): SshGatewayTickets & { channel: SshLineChannel } {
   const channel = createSshLineChannel({
     open: () => ssh.openLines(ticketsServeCommand(hermes, profile)),
@@ -367,7 +397,10 @@ export function createSshGatewayTickets(
     requestTimeoutMs,
     onHello: hello => {
       if (hello?.type === 'error') {
-        throw attachError(`Gateway ticket channel refused: ${hello.error?.message || hello.error?.code || 'unknown'}`, 'gateway-changed')
+        throw attachError(
+          `Gateway ticket channel refused: ${hello.error?.message || hello.error?.code || 'unknown'}`,
+          'gateway-changed'
+        )
       }
 
       if (hello?.type !== 'hello' || hello.protocol !== GATEWAY_TICKETS_PROTOCOL) {
@@ -396,10 +429,13 @@ export function createSshGatewayTickets(
       } catch (cause: any) {
         const message = String(cause?.message || cause)
 
-        throw Object.assign(new Error(message.startsWith('Gateway ticket') ? message : `Gateway ticket channel: ${message}`), {
-          kind: cause?.kind || 'line-channel-closed',
-          cause
-        })
+        throw Object.assign(
+          new Error(message.startsWith('Gateway ticket') ? message : `Gateway ticket channel: ${message}`),
+          {
+            kind: cause?.kind || 'line-channel-closed',
+            cause
+          }
+        )
       }
 
       if (reply?.ok === true && typeof reply.ticket === 'string' && reply.ticket) {
@@ -461,7 +497,9 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
   const deadlineAt = deps.deadlineAt ?? now() + SSH_GATEWAY_CONNECT_DEADLINE_MS
 
   const probe =
-    deps.probe === undefined ? await probeSshGateway(deps.ssh, deps.hermes, { assertCurrent: deps.assertCurrent, deadlineAt, now }) : deps.probe
+    deps.probe === undefined
+      ? await probeSshGateway(deps.ssh, deps.hermes, { assertCurrent: deps.assertCurrent, deadlineAt, now })
+      : deps.probe
 
   if (!probe) {
     log('host has no usable hermes gateway tickets; keeping the private serve path')
@@ -477,13 +515,23 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
   }
 
   // Attach gets what is left of the deadline after keeping room for the forward and the hello.
-  const attachTimeoutMs = Math.min(deps.attachTimeoutMs ?? ATTACH_TIMEOUT_MS, deadlineAt - now() - ATTACH_FOLLOW_UP_RESERVE_MS)
+  const attachTimeoutMs = Math.min(
+    deps.attachTimeoutMs ?? ATTACH_TIMEOUT_MS,
+    deadlineAt - now() - ATTACH_FOLLOW_UP_RESERVE_MS
+  )
 
   if (attachTimeoutMs < ATTACH_MIN_MS) {
-    throw attachError('Hermes on this host took too long to answer before Desktop could attach. Retry the connection.', 'gateway-attach-retry')
+    throw attachError(
+      'Hermes on this host took too long to answer before Desktop could attach. Retry the connection.',
+      'gateway-attach-retry'
+    )
   }
 
-  const { endpoint } = await attachSshGateway(deps.ssh, deps.hermes, { profile: deps.profile, start, timeoutMs: attachTimeoutMs })
+  const { endpoint } = await attachSshGateway(deps.ssh, deps.hermes, {
+    profile: deps.profile,
+    start,
+    timeoutMs: attachTimeoutMs
+  })
   deps.assertCurrent?.()
   // The forward targets the address the gateway listens on: an IPv6 loopback (`[::1]`, already
   // bracketed as `ssh -L` takes it) is not reachable through 127.0.0.1.
@@ -604,7 +652,10 @@ export function sshGatewayConnectionDescriptor({
  * replaced attachment): forget its minter and close its ticket command. It runs no remote command,
  * so the gateway and every turn on it keep running; the caller drops the forward and transport.
  */
-export async function releaseSshGatewayState(state: { gateway?: SshGatewayConnection; unregisterGatewayTickets?: () => void }) {
+export async function releaseSshGatewayState(state: {
+  gateway?: SshGatewayConnection
+  unregisterGatewayTickets?: () => void
+}) {
   try {
     state.unregisterGatewayTickets?.()
   } finally {
@@ -619,11 +670,13 @@ export async function releaseSshGatewayState(state: { gateway?: SshGatewayConnec
  * through the discarded transport. A state without one goes exactly as before: close, stop its
  * keepalive, drop it.
  */
-export async function discardDeadSshState<TState extends { ssh?: { close: () => Promise<unknown> }; gateway?: SshGatewayConnection; unregisterGatewayTickets?: () => void }>(
-  states: Map<string, TState>,
-  scope: string,
-  stopKeepalive: (scope: string) => void
-): Promise<void> {
+export async function discardDeadSshState<
+  TState extends {
+    ssh?: { close: () => Promise<unknown> }
+    gateway?: SshGatewayConnection
+    unregisterGatewayTickets?: () => void
+  }
+>(states: Map<string, TState>, scope: string, stopKeepalive: (scope: string) => void): Promise<void> {
   const state = states.get(scope)
 
   if (state?.gateway) {

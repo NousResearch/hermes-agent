@@ -112,6 +112,7 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             ],
             "rate_limited": res.rate_limited,
             "skipped_locked": res.skipped_locked,
+            "skipped_target_locked": res.skipped_target_locked,
             "memory_pressure": res.memory_pressure,
         }, ascii=True)
         return 0
@@ -148,6 +149,11 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         )
     for tid, reason in res.respawn_guarded:
         print(f"Guarded ({reason}): {tid}")
+    for tid, blocker, shared_path in res.skipped_target_locked:
+        # Printed rather than silently counted: a card that never starts looks
+        # exactly like a card nobody routed, and the operator's first instinct
+        # would be to re-create it.
+        print(f"Deferred (target file {shared_path} is held by {blocker}): {tid}")
     if res.rate_limited:
         print(f"Rate-limited (released to ready, no failure counted): {', '.join(res.rate_limited)}")
     if res.skipped_locked:
@@ -214,6 +220,17 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
             return False
 
     def _on_tick(res):
+        # A card held back because a running card declares the same target file
+        # is serialized on purpose. Counting that as a stalled-dispatcher tick
+        # would send the operator to check venv/PATH/credentials for a lock that
+        # is doing exactly its job — and the warning would be wrong every tick.
+        if (
+            res.skipped_target_locked
+            and not res.spawned
+            and not res.skipped_unassigned
+        ):
+            health_state["bad_ticks"] = 0
+            return
         ready_pending = bool(res.skipped_unassigned) or _ready_queue_nonempty()
         if ready_pending and not res.spawned:
             health_state["bad_ticks"] += 1

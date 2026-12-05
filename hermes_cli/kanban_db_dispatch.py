@@ -83,6 +83,11 @@ class DispatchResult:
     skipped_unassigned: list[str] = field(default_factory=list)
     """Ready task ids with no assignee at all — operator-actionable (usually a
     misfiled task waiting for routing)."""
+    skipped_target_locked: list[tuple[str, str, str]] = field(default_factory=list)
+    """``(task_id, blocking_task_id, shared_path)`` held back because a card
+    already running declares the same ``Target-file``. Not a failure: the card
+    dispatches once the blocker finishes. Skips are surfaced rather than silent
+    because a card that never starts looks identical to a card nobody routed."""
     auto_assigned_default: list[str] = field(default_factory=list)
     """Unassigned task ids that had ``kanban.default_assignee`` applied this
     tick before spawning, so telemetry/CLI/dashboard can show the dispatcher
@@ -142,6 +147,10 @@ def describe_suppression(results: Iterable[Optional[DispatchResult]]) -> str:
             counts["rate_limited"] = counts.get("rate_limited", 0) + len(res.rate_limited)
         if res.skipped_locked:
             counts["skipped_locked"] = counts.get("skipped_locked", 0) + 1
+        if res.skipped_target_locked:
+            counts["skipped_target_locked"] = (
+                counts.get("skipped_target_locked", 0) + len(res.skipped_target_locked)
+            )
         if res.memory_pressure:
             pressure = res.memory_pressure
     parts = [f"{k}={v}" for k, v in sorted(counts.items())]
@@ -2224,10 +2233,34 @@ def _dispatch_once_locked(
         per_profile_cap=per_profile_cap, per_profile_running=per_profile_running,
     )
     default_assignee = _resolve_default_assignee(default_assignee)
+    # Declared-target-file lock. Cards are free to edit the same file unless one
+    # is already running, in which case the second would overwrite the first and
+    # both would report success. Built once per tick; a card spawned earlier in
+    # this same loop is folded in below so two ready cards on one file cannot
+    # both start in the same tick.
+    from hermes_cli.kanban_db_targets import find_conflict, running_targets
+    held_targets = running_targets(conn)
+    declared_by_task: dict[str, frozenset[str]] = {}
+    if ready_rows:
+        from hermes_cli.kanban_db_targets import parse_target_files
+        placeholders = ",".join("?" * len(ready_rows))
+        for brow in conn.execute(
+            f"SELECT id, body FROM tasks WHERE id IN ({placeholders})",
+            [r["id"] for r in ready_rows],
+        ):
+            declared = parse_target_files(brow["body"])
+            if declared:
+                declared_by_task[brow["id"]] = declared
     spawned = 0
     for row in ready_rows:
         if ready_budget is not None and spawned >= ready_budget:
             break
+        conflict = find_conflict(
+            row["id"], declared_by_task.get(row["id"], frozenset()), held_targets
+        )
+        if conflict:
+            result.skipped_target_locked.append((row["id"], conflict[0], conflict[1]))
+            continue
         row_assignee = row["assignee"]
         if not row_assignee:
             row_assignee = _kbda.fill_default_assignee(conn, row["id"], default_assignee, result, dry_run=dry_run)
@@ -2235,6 +2268,12 @@ def _dispatch_once_locked(
                 continue
         if _dispatch_lane_task(conn, row, row_assignee, result, lane="ready", **lane_kwargs):
             spawned += 1
+            # The card is running now: it holds its targets for the rest of this
+            # tick too, so a later ready card on the same file waits instead of
+            # starting a second worker on it.
+            own_targets = declared_by_task.get(row["id"])
+            if own_targets:
+                held_targets[row["id"]] = own_targets
 
     # A review agent (sdlc-review) approves (→ done) or requests changes
     # (→ ready/todo). Review spawns share max_spawn with ready tasks. The loop

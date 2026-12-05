@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict, dataclass
+from typing import Literal
 
 from gateway.session_contract import SessionHandle, SessionRef
 from persistence.core.errors import AuthorityRefusal
@@ -66,7 +67,7 @@ def masked_pending(live, rows, shown_before):
     return sorted((row for row in merged.values() if row['admission_id'] not in shown), key=lambda row: row['seq'])
 
 
-def _execution_state(pending) -> str:
+def _execution_state(pending) -> Literal['idle', 'running', 'unknown']:
     statuses = {row['status'] for row in pending}
     return 'unknown' if 'unknown' in statuses else ('running' if 'started' in statuses else 'idle')
 
@@ -87,6 +88,15 @@ def _readable(authority, actor, session_id) -> bool:
     return True
 
 
+def _listing_facts(store, live_sessions):
+    # The session lock may be held by a publisher waiting on storage. Keep both
+    # the pre-read and post-read masks off the loop along with the database read.
+    shown = {sid: shown_before_read(live) for sid, live in live_sessions.items()}
+    rows, pending = _store_facts(store, list(live_sessions))
+    return rows, {sid: masked_pending(live, pending.get(sid, []), shown[sid])
+                  for sid, live in live_sessions.items()}
+
+
 async def live_entries(authority, actor) -> list[LiveEntry]:
     """Every live session *actor* may read, with its handle, picker row and closed-and-unviewed verdict."""
     from gateway.session_local_close import closed_idle_unviewed
@@ -97,15 +107,15 @@ async def live_entries(authority, actor) -> list[LiveEntry]:
         batch = [sid for sid in snapshot[start:start + LISTING_BATCH] if _readable(authority, actor, sid)]
         if not batch:
             continue
-        shown = {sid: shown_before_read(authority.sessions.get(sid)) for sid in batch}
-        rows, pending = await asyncio.to_thread(_store_facts, authority_persistence(authority), batch)
+        live_sessions = {sid: authority.sessions[sid] for sid in batch}
+        rows, pending = await asyncio.to_thread(_listing_facts, authority_persistence(authority), live_sessions)
         if authority.retiring or authority.retired:
             return []  # parked or unserved during the read: nothing here is this profile's to list any more
         for sid in batch:
             live, row = authority.sessions.get(sid), rows.get(sid)
-            if live is None or row is None:
-                continue  # retired during the read, or its row was deleted (``_handle``'s not_found)
-            masked = masked_pending(live, pending.get(sid, []), shown[sid])
+            if live is not live_sessions[sid] or row is None:
+                continue  # retired or replaced during the read, or its row was deleted
+            masked = pending[sid]
             state = _execution_state(masked)
             handle = SessionHandle(SessionRef(authority.profile_id, sid), authority.instance_id, authority.epoch,
                                    row['runtime_revision'], row['runtime_generation'], state)

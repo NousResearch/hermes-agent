@@ -242,8 +242,10 @@ def restore_local_session(authority, sid):
     return publish_local_session(authority, sid, prepared)
 
 
-def publish_local_session(authority, sid, prepared, *, route_proof=None):
-    """Publish on the owner loop. Startup supplies a locked, read-only route proof."""
+def publish_local_session(authority, sid, prepared, *, route_proof=None, wait_for_lock=True):
+    """Publish on the owner loop. Startup supplies a locked, read-only route proof. ``wait_for_lock=False``
+    (a resume's lock-free fast path): None instead of waiting on ``store._lock`` for a live route that
+    moved since it was found restored; the caller prepares it again."""
     from gateway.session_authority import LiveSession
     from gateway.session_local import LocalSessionAdapter
     receipt, source, route, entry, policy = prepared
@@ -286,6 +288,8 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
         raise AuthorityRefusal('storage_unavailable')
     elif _route_already_restored(store, route, target, receipt.get('lineage', [sid])):
         pass  # every claim of a live session lands here: no write, so no wait on the store lock
+    elif route_proof is None and not wait_for_lock:
+        return None
     else:
         with store._lock if route_proof is None else contextlib.nullcontext():
             current = store._entry_locked(route) if route_proof is None else store._entries.get(route)
@@ -319,6 +323,91 @@ def transcript_target(authority, ref):
         restore_local_session(authority, ref.session_id)
         return authority_persistence(authority).bindings.receipt(ref.session_id).current_target
     return authority.physical_target(ref)
+
+
+# Seconds before each try of a resume step whose read something overtook (a frame, a route, the store
+# lock). Startup never gives up (``_REPREPARE_DELAYS``); a resume is a request, so it answers
+# storage_unavailable once the schedule or the resume's budget runs out. ``session.resume`` starts one budget
+# and passes it to every retrying step (selection, route restore, attach), so its retries stop well inside the
+# clients' 30 s RPC deadline (``hermes_cli.gateway_client.DEFAULT_RPC_TIMEOUT``). The budget only stops new
+# retries: a read already running finishes, and each step's first try runs.
+RESUME_RETRY_DELAYS = (0, 0, 0.05, 0.1, 0.25, 0.5, 1, 2)
+RESUME_BUDGET_S = 10.0
+
+
+def resume_deadline():
+    """The loop time by which a resume starting now stops retrying."""
+    return asyncio.get_running_loop().time() + RESUME_BUDGET_S
+
+
+async def resume_attempts(deadline=None):
+    """Yield each try's index, pausing ``RESUME_RETRY_DELAYS`` before it. The first try always runs; no
+    retry starts once *deadline* (a ``resume_deadline()``; None starts a budget of its own) has passed."""
+    loop = asyncio.get_running_loop()
+    deadline = resume_deadline() if deadline is None else deadline
+    for attempt, delay in enumerate(RESUME_RETRY_DELAYS):
+        if attempt and loop.time() + delay >= deadline:
+            return
+        if delay:
+            await asyncio.sleep(delay)
+            if loop.time() >= deadline:  # the sleep overran the budget
+                return
+        yield attempt
+
+
+async def restore_local_route(authority, sid, *, deadline=None):
+    """``restore_local_session`` without blocking the owner loop: the receipt is validated in a worker and
+    the route published on the loop. A live route already naming the receipt's target needs no write, so
+    no ``store._lock`` (``_route_already_restored``); any other takes the lock only while it is free, with
+    the worker's route proof (``proved_routes``). Returns the physical transcript id."""
+    from gateway.session_authorities import require_serving
+    from gateway.session_history_mount import is_history_mount
+    from gateway.session_local_adoption import adopt_before_restore
+    from gateway.session_local_startup import proved_routes, route_proof
+
+    store, live = authority.runner.session_store, authority.sessions.get(sid)
+    lock_free = live is not None and not is_history_mount(live)
+
+    def restored(item):
+        receipt, _, route, entry, _ = item
+        return _route_already_restored(store, route, entry.session_id, receipt.get('lineage', [sid]))
+
+    def prepare():
+        item = prepare_local_session(authority, sid, catch_up=False)
+        return item, None if lock_free and restored(item) else route_proof(authority, item)
+
+    async for _ in resume_attempts(deadline):
+        try:
+            prepared, proof = await asyncio.to_thread(prepare)
+        except _CatchUpPending:
+            if not await adopt_before_restore(authority, sid):
+                raise
+            continue
+        require_serving(authority)
+        current = authority.sessions.get(sid)
+        if live is not None and current is not live:
+            raise AuthorityRefusal('not_found')  # retired or replaced during the read
+        if lock_free and restored(prepared):
+            if publish_local_session(authority, sid, prepared, wait_for_lock=False) is not None:
+                return prepared[3].session_id  # nothing to write
+            continue  # the route moved meanwhile: prepare it again, with its proof
+        if proof is None:
+            continue  # the route moved after the worker found it restored: prepare its proof
+        with proved_routes(store, [(prepared, proof)]) as proved:
+            if proved:
+                publish_local_session(authority, sid, prepared, route_proof=proof)
+                return prepared[3].session_id
+    raise AuthorityRefusal('storage_unavailable')
+
+
+async def prepare_transcript_target(authority, ref, *, deadline=None):
+    """``transcript_target`` with its blocking reads in workers: a local route is restored first."""
+    live = authority.sessions.get(ref.session_id)
+    if live is None:
+        raise AuthorityRefusal('not_found')  # evicted since the caller's check
+    if live.source is None or live.source.platform != Platform.LOCAL:
+        return await asyncio.to_thread(authority.physical_target, ref)
+    return await restore_local_route(authority, ref.session_id, deadline=deadline)
 
 
 # A resume reply's rows reach Ink twice (``messages`` and ``display_messages``). Archived rows are display-only
@@ -369,9 +458,10 @@ def _fit_archive(live_rows, display):
     return kept[::-1], truncated
 
 
-async def prepare_history(authority, ref):
-    """``local_history``'s lineage read, off the owner loop; the locked part re-reads only the live tip."""
-    target = transcript_target(authority, ref)
+async def prepare_history(authority, ref, *, deadline=None):
+    """``(target, display_rows)``: ``local_history``'s lineage read, off the owner loop. ``local_history`` keeps it
+    while the rows it read as live still are."""
+    target = await prepare_transcript_target(authority, ref, deadline=deadline)
     return target, await asyncio.to_thread(display_rows, authority_persistence(authority), target)
 
 
@@ -412,7 +502,7 @@ def _merge_live_in_stored_order(display, live):
     return rows + pending
 
 
-def local_history(authority, ref, prepared=None):
+def local_history(authority, ref, prepared=None, *, target=None):
     """Display history of logical *ref*: every stored row the user saw, in display order.
 
     A row outside the current physical transcript's active set (summarized away by a compression)
@@ -429,7 +519,8 @@ def local_history(authority, ref, prepared=None):
     (``display_rows``), the first row carries ``archived_truncated: true``.
     """
     store = authority_persistence(authority)
-    target = transcript_target(authority, ref)
+    if target is None:
+        target = transcript_target(authority, ref)
     read_live, display, truncated = (prepared[1] if prepared is not None and prepared[0] == target
                                      else display_rows(store, target))
     live = _live_rows(store, target)

@@ -685,41 +685,45 @@ class AuthorityConnection:
         reconnect = ref.session_id in self.reconnects
         self.reconnects.discard(ref.session_id)
         requested = ref.session_id
+        from gateway.session_local_recovery import resume_deadline
+        deadline = resume_deadline()  # one retry budget for the whole RPC: selection, restore and attach
         if 'latest' in params:
             # Bare `-c` / `--resume latest`: the most recent session of that surface family the
             # actor may read (workspace first), resolved by the owner like a title.
             from gateway.session_local_title import resolve_latest_session
-            ref = resolve_latest_session(self.authority, self.actor, params['latest'], params.get('workspace'))
+            ref = await resolve_latest_session(self.authority, self.actor, params['latest'], params.get('workspace'),
+                                               deadline=deadline)
         elif 'title' in params:
-            from gateway.session_local_title import resolve_titled_session
-            ref = resolve_titled_session(self.authority, self.actor, params['title'])
+            from gateway.session_local_title import resolve_titled_resume
+            ref = await resolve_titled_resume(self.authority, self.actor, params['title'], deadline=deadline)
         else:
             # The TUI exit hint abbreviates canonical local IDs to ``local-`` plus 16 hex
             # characters. Resolve only that family before authorization so a unique hint reaches
             # the same durable local route as its full ID; ambiguous and missing prefixes retain
             # the normal not_found result.
             if re.fullmatch(r'local-[0-9a-f]{16}', ref.session_id):
-                resolved_id = authority_persistence(self.authority).sessions.resolve_id(ref.session_id)
+                resolved_id = await asyncio.to_thread(
+                    authority_persistence(self.authority).sessions.resolve_id, ref.session_id)
                 if resolved_id is not None:
                     ref = SessionRef(ref.profile_id, resolved_id)
-            from gateway.session_local_migration import adopts_client_history, resolve_local_target
+            from gateway.session_local_migration import adopts_client_history, resolve_resume_local_target
             from gateway.session_policy_refresh import refresh_settled
             from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
             # Another viewer's refresh mid-cleanup has committed a policy it has not published yet.
             await refresh_settled(self.authority, ref.session_id)
             store = authority_persistence(self.authority)
-            row = store.sessions.get(ref.session_id)
+            row = await asyncio.to_thread(store.sessions.get, ref.session_id)
             # Canonical LOCAL compression/reset segments keep the receipt on their logical
             # owner, not on the physical transcript ID the history picker / Desktop supplies
             # after list_sessions projects the tip (#139306).
             if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
-                        or adopts_client_history(self.authority, self.actor, row)):
-                ref = resolve_local_target(self.authority, self.actor, store.lineage.tip(ref.session_id))
+                        or await asyncio.to_thread(adopts_client_history, self.authority, self.actor, row)):
+                ref = await resolve_resume_local_target(self.authority, self.actor, ref.session_id, deadline=deadline)
             elif row:
                 # A messaging compression continuation attaches to its lineage root, the session
                 # its lane's turns stream to; the reply names that root.
                 from gateway.session_route_recovery import messaging_owner_ref
-                ref = messaging_owner_ref(self.authority, ref)
+                ref = await asyncio.to_thread(messaging_owner_ref, self.authority, ref)
         if params.get('editor') is not None:
             self.authority.authorize(self.actor, ref, 'session:control')
             from gateway.session_local_mcp import resume_editor_mcp
@@ -752,7 +756,8 @@ class AuthorityConnection:
             from gateway.session_open import open_local
             opening = open_local(self.authority, ref)
         try:
-            snapshot = await self.authority.attach(self.actor, ref, history=not omit, replay_from=replay_from)
+            snapshot = await self.authority.attach(self.actor, ref, history=not omit, replay_from=replay_from,
+                                                   deadline=deadline)
             self.subscriptions[ref.session_id] = snapshot.subscription_id
             self.handed_back.discard(ref.session_id)
             self._spawn_notice(ref)

@@ -148,3 +148,280 @@ async def test_omitted_resume_racing_a_delete_answers_not_found(tmp_path, monkey
     reply = await conn.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'session.resume',
                                  'params': {'session_id': ref.session_id, 'omit_messages': True}})
     assert reply['error']['data']['reason'] == 'not_found', reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('omit', [False, True])
+async def test_resume_receipt_contention_does_not_block_the_owner_loop(tmp_path, monkeypatch, omit):
+    import asyncio
+    import threading
+
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    bindings = authority.persistence.bindings
+    receipt = bindings.receipt
+    loop = asyncio.get_running_loop()
+    timed_out = threading.Event()
+    sampled = threading.Event()
+
+    def contended_receipt(session_id):
+        if session_id == ref.session_id and not sampled.is_set():
+            sampled.set()
+            resumed = threading.Event()
+            loop.call_soon_threadsafe(resumed.set)
+            if not resumed.wait(2):
+                timed_out.set()
+        return receipt(session_id)
+
+    monkeypatch.setattr(bindings, 'receipt', contended_receipt)
+    reply = await _resume(authority, actor, ref, omit_messages=omit)
+    assert sampled.is_set(), 'resume did not resolve the stored transcript target'
+    assert not timed_out.is_set(), 'a blocked SQLite receipt read stopped the owner loop'
+    assert reply['messages'] == []
+    assert reply['stored_session_id'] == ref.session_id
+    assert receipt(ref.session_id).current_target == physical
+
+
+@pytest.mark.asyncio
+async def test_resume_refreshes_sqlite_projection_if_a_completion_arrives(tmp_path, monkeypatch):
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    session = authority.sessions[ref.session_id]
+    read_attach = authority._read_attach
+    completed = False
+
+    def read_then_complete(*args):
+        nonlocal completed
+        facts = read_attach(*args)
+        if not completed:
+            completed = True
+            seed_messages(authority.persistence, physical, {'role': 'assistant', 'content': 'finished'})
+            session.event_stream.publish(ref.session_id, {'text': 'finished'}, event_type='message.complete')
+        return facts
+
+    monkeypatch.setattr(authority, '_read_attach', read_then_complete)
+    reply = await _resume(authority, actor, ref)
+    assert [row['content'] for row in reply['messages']] == ['finished']
+    assert reply['last_sequence'] == session.event_stream.sequence
+
+
+def _counted_reads(monkeypatch, authority, after=None):
+    """Count ``_read_attach`` calls; *after(facts)* runs in the worker once each read returns."""
+    read_attach, reads = authority._read_attach, []
+
+    def counted(*args):
+        facts = read_attach(*args)
+        reads.append(facts)
+        return facts if after is None else after(facts)
+    monkeypatch.setattr(authority, '_read_attach', counted)
+    return reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('omit', [False, True])
+async def test_resume_joins_while_the_reply_streams_tokens(tmp_path, monkeypatch, omit):
+    """Token chunks landing during every read change nothing the snapshot shows: the first read joins."""
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    seed_messages(authority.persistence, physical, {'role': 'user', 'content': 'Q'})
+    stream = authority.sessions[ref.session_id].event_stream
+
+    def stream_tokens(facts):
+        for event_type in ('message.delta', 'reasoning.delta', 'thinking.delta'):
+            stream.publish(ref.session_id, {'text': 't'}, event_type=event_type)
+        return facts
+    reads = _counted_reads(monkeypatch, authority, stream_tokens)
+    reply = await _resume(authority, actor, ref, omit_messages=omit)
+    assert len(reads) == 1
+    assert [row['content'] for row in reply['messages']] == ([] if omit else ['Q'])
+    assert reply['last_sequence'] == stream.sequence  # the viewer joins after the chunks it read past
+
+
+def _snapshot_check(monkeypatch, authority, *, pinned):
+    """Every read snapshot reports a write landed meanwhile (another session's, under ``pinned=False``)."""
+    import contextlib
+    from persistence.conversation.messages import ReadCheck
+
+    @contextlib.contextmanager
+    def overtaken():
+        yield ReadCheck(lambda: False, pinned=pinned)
+    monkeypatch.setattr(authority.persistence.messages, 'read_snapshot', overtaken)
+
+
+@pytest.mark.asyncio
+async def test_resume_keeps_the_second_unpinned_read_while_other_sessions_write(tmp_path, monkeypatch):
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    seed_messages(authority.persistence, physical, {'role': 'user', 'content': 'Q'})
+    reads = _counted_reads(monkeypatch, authority)
+    _snapshot_check(monkeypatch, authority, pinned=False)
+    reply = await _resume(authority, actor, ref)
+    assert [row['content'] for row in reply['messages']] == ['Q']
+    assert [facts is None for facts in reads] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_resume_gives_up_on_a_pinned_read_that_keeps_ending_early(tmp_path, monkeypatch):
+    from gateway import session_local_recovery
+    from persistence.core.errors import AuthorityRefusal
+    authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(session_local_recovery, 'RESUME_RETRY_DELAYS', (0,) * 4)
+    reads = _counted_reads(monkeypatch, authority)
+    _snapshot_check(monkeypatch, authority, pinned=True)
+    with pytest.raises(AuthorityRefusal) as refused:
+        await _resume(authority, actor, ref)
+    assert refused.value.reason == 'storage_unavailable' and len(reads) == 4
+
+
+@pytest.mark.asyncio
+async def test_resume_of_a_restored_route_never_waits_for_the_store_lock(tmp_path, monkeypatch):
+    """A worker holding ``SessionStore._lock`` (a write through a busy store) does not delay the resume:
+    the live route already names the receipt's target, so publishing it writes nothing."""
+    import asyncio
+    import threading
+    import time
+    authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
+    lock, held, done = authority.runner.session_store._lock, threading.Event(), threading.Event()
+
+    def hold():
+        with lock:
+            held.set()
+            done.wait(10)
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    held.wait(5)
+    started = time.monotonic()
+    try:
+        reply = await asyncio.wait_for(_resume(authority, actor, ref, omit_messages=True), 5)
+    finally:
+        done.set()
+        holder.join(5)
+    assert reply['stored_session_id'] == ref.session_id and time.monotonic() - started < 5
+
+
+@pytest.mark.asyncio
+async def test_resume_of_a_route_moving_after_its_restored_check_never_waits_for_the_store_lock(tmp_path, monkeypatch):
+    """A worker moves the route (holding ``SessionStore._lock``) right after the loop found it restored:
+    the publish must not fall back to waiting on that lock on the owner loop."""
+    import asyncio
+    import threading
+    import gateway.session_local_recovery as recovery
+    authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
+    store, loop, loop_thread = authority.runner.session_store, asyncio.get_running_loop(), threading.get_ident()
+    restored, holders = recovery._route_already_restored, []
+    moved, resumed, stalled = threading.Event(), threading.Event(), threading.Event()
+
+    def move_route(route):
+        with store._lock:
+            current = store._entries[route]
+            current.session_id, kept = 'route-moved-concurrently', current.session_id
+            moved.set()
+            loop.call_soon_threadsafe(resumed.set)
+            if not resumed.wait(1):
+                stalled.set()
+            current.session_id = kept
+
+    def checked_then_moved(store_arg, route, target, lineage):
+        found = restored(store_arg, route, target, lineage)
+        if found and threading.get_ident() == loop_thread and not moved.is_set():
+            holders.append(threading.Thread(target=move_route, args=(route,), daemon=True))
+            holders[-1].start()
+            assert moved.wait(2)
+        return found
+    monkeypatch.setattr(recovery, '_route_already_restored', checked_then_moved)
+    try:
+        reply = await _resume(authority, actor, ref, omit_messages=True)
+    finally:
+        resumed.set()
+        for holder in holders:
+            await asyncio.to_thread(holder.join, 2)
+    assert moved.is_set() and not stalled.is_set(), 'the publish waited on the store lock on the owner loop'
+    assert reply['stored_session_id'] == ref.session_id
+
+
+@pytest.mark.asyncio
+async def test_resume_evicted_while_its_transcript_moved_answers_not_found(tmp_path, monkeypatch):
+    from persistence.core.errors import AuthorityRefusal
+    authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
+
+    def moved_and_evicted(facts):
+        authority.sessions.pop(ref.session_id, None)
+        return (*facts[:-1], 'moved-by-a-compression')
+    _counted_reads(monkeypatch, authority, moved_and_evicted)
+    with pytest.raises(AuthorityRefusal) as refused:
+        await _resume(authority, actor, ref)
+    assert refused.value.reason == 'not_found'
+
+
+@pytest.mark.asyncio
+async def test_resume_gives_up_within_one_budget_while_the_transcript_keeps_moving(tmp_path, monkeypatch):
+    """Each move re-prepares the route; the retries of both steps share one budget, not one each."""
+    import time
+    import gateway.session_local_recovery as recovery
+    from persistence.core.errors import AuthorityRefusal
+    authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(recovery, 'RESUME_BUDGET_S', 0.3)
+    restore, deadlines = recovery.restore_local_route, []
+
+    async def recorded(authority, sid, *, deadline=None):
+        deadlines.append(deadline)
+        return await restore(authority, sid, deadline=deadline)
+    monkeypatch.setattr(recovery, 'restore_local_route', recorded)
+    _counted_reads(monkeypatch, authority, lambda facts: (*facts[:-1], 'moved-by-a-compression'))
+    started = time.monotonic()
+    with pytest.raises(AuthorityRefusal) as refused:
+        await _resume(authority, actor, ref)
+    assert refused.value.reason == 'storage_unavailable' and time.monotonic() - started < 2
+    assert len(deadlines) > 1 and None not in deadlines and len(set(deadlines)) == 1
+
+
+@pytest.mark.asyncio
+async def test_resume_retries_stop_when_a_pause_overruns_the_budget(monkeypatch):
+    import asyncio
+    import gateway.session_local_recovery as recovery
+    sleep = asyncio.sleep
+
+    async def overslept(delay):
+        await sleep(delay + 0.05)  # a loaded loop wakes the retry late
+    monkeypatch.setattr(recovery, 'RESUME_RETRY_DELAYS', (0, 0.001, 0.001))
+    monkeypatch.setattr(recovery.asyncio, 'sleep', overslept)
+    deadline = asyncio.get_running_loop().time() + 0.02
+    assert [attempt async for attempt in recovery.resume_attempts(deadline)] == [0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('by_title', [False, True])
+async def test_cold_resume_restores_the_route_off_the_owner_loop(tmp_path, monkeypatch, by_title):
+    """A session retired from memory is restored by the resume (by id or by title): its receipt read must not
+    stop the loop."""
+    import asyncio
+    import threading
+    from gateway.session_retirement import retire_idle
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    assert retire_idle(authority, ref.session_id, live, physical)
+    bindings, loop = authority.persistence.bindings, asyncio.get_running_loop()
+    receipt, stalled, sampled = bindings.receipt, threading.Event(), threading.Event()
+
+    def contended_receipt(session_id):
+        if session_id == ref.session_id and not sampled.is_set():
+            sampled.set()
+            resumed = threading.Event()
+            loop.call_soon_threadsafe(resumed.set)
+            if not resumed.wait(2):
+                stalled.set()
+        return receipt(session_id)
+    monkeypatch.setattr(bindings, 'receipt', contended_receipt)
+    import gateway.session_local_recovery as recovery
+    restore, attach, deadlines = recovery.restore_local_route, authority.attach, []
+
+    async def restore_with(authority_arg, sid, *, deadline=None):
+        deadlines.append(deadline)
+        return await restore(authority_arg, sid, deadline=deadline)
+
+    async def attach_with(*args, deadline=None, **kwargs):
+        deadlines.append(deadline)
+        return await attach(*args, deadline=deadline, **kwargs)
+    monkeypatch.setattr(recovery, 'restore_local_route', restore_with)
+    monkeypatch.setattr(authority, 'attach', attach_with)
+    by = {'title': ref.session_id} if by_title else {}
+    reply = await _resume(authority, actor, ref, omit_messages=True, **by)
+    assert len(deadlines) >= 2 and None not in deadlines and len(set(deadlines)) == 1  # one budget for the RPC
+    assert sampled.is_set() and not stalled.is_set(), 'the cold restore read the receipt on the owner loop'
+    assert reply['stored_session_id'] == ref.session_id and ref.session_id in authority.sessions

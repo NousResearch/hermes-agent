@@ -28,6 +28,7 @@ _TEXT_ONLY = frozenset({'text', 'surface_v1', 'display_v1', 'local_operator_v1'}
 # cron, kanban, a2a and hosted-room (bot_room) producers read a saved result for every outcome they
 # do not name, so a transfer or replacement would strand them: never offered, refused by name.
 _INTERACTIVE_SOURCES = frozenset({'cli', 'tui', 'gui', 'desktop', 'acp'})
+_UNREAD = object()
 
 
 def handlers(connection):
@@ -37,15 +38,16 @@ def handlers(connection):
 
 def _interactive(authority, session_id):
     """The session's frozen launch source (a local session's row records it) names a local surface.
-    Callers hold the stream lock: one plain read per session, cached (``get_session`` flushes token
+    One plain read per session (an attach's worker warms it, the join reads it under the stream lock), cached (``get_session`` flushes token
     counts, a write). Under WAL it takes the lock-free reader pool, as ``_pending_rows`` does there."""
     sources = authority.launch_sources
-    if session_id not in sources:
+    source = sources.get(session_id, _UNREAD)
+    if source is _UNREAD:  # read into a local: a retirement may drop the cache entry meanwhile
         found = authority_persistence(authority).sessions.list_row(session_id)
         if found is None:
             return False
-        sources[session_id] = found.source
-    return sources[session_id] in _INTERACTIVE_SOURCES
+        source = sources[session_id] = found.source
+    return source in _INTERACTIVE_SOURCES
 
 
 def queued_controls(authority, row):
@@ -64,14 +66,32 @@ def pending_rows(authority, ref):
     """The pending rows a viewer is shown, plus each queued admission in transfer to the running
     claim: listed ``started`` and ``steering``, because it may still go back to its queue place, and a
     client must not retire an admission it no longer sees. The caller holds the stream lock."""
-    from gateway.session_authority import admission_row
-    rows = {row['admission_id']: row for row in authority._pending_rows(ref)}
+    return with_steering(authority._pending_rows(ref),
+                         steering_rows(authority_persistence(authority), viewer_transfers(authority, ref)))
+
+
+def viewer_transfers(authority, ref):
+    """The admission ids in transfer to *ref*'s running claim (the caller holds the stream lock)."""
     entry = authority.steer_transfers.get(ref.session_id)
-    for admission_id in entry[1] if entry is not None else ():
-        row = authority_persistence(authority).admissions.get(admission_id=admission_id)
+    return tuple(entry[1]) if entry is not None else ()
+
+
+def steering_rows(store, transfers):
+    """``{admission_id: row}`` of each of *transfers* the store holds as handed to the claim (``STEERING``)."""
+    from gateway.session_authority import admission_row
+    rows = {}
+    for admission_id in transfers:
+        row = store.admissions.get(admission_id=admission_id)
         if row is not None and row.status == 'terminal' and row.outcome == STEERING:
             rows[admission_id] = admission_row(row)
-    return sorted(rows.values(), key=lambda row: row['seq'])
+    return rows
+
+
+def with_steering(rows, steering):
+    """*rows* with the *steering* rows (``steering_rows``) in place of their own, in queue order."""
+    merged = {row['admission_id']: row for row in rows}
+    merged.update(steering)
+    return sorted(merged.values(), key=lambda row: row['seq'])
 
 
 async def _queued(connection, ref, admission_id):

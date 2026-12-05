@@ -189,10 +189,11 @@ def _discards(authority):
 
 
 async def keep_from_discard(authority, session_id):
-    """``attach``, after its last other await: a chat a fresh launch was about to delete is kept. The
-    take-back itself never yields, so the viewer joins in the same loop step and a later start sees it
-    watched; a start claims only on the loop. A delete in flight holds the lock across its write, so
-    that wait runs off the loop and the take-back is retried after it."""
+    """``attach``, as the last await before the viewer joins: a chat a fresh launch was about to delete is
+    kept. The take-back itself never yields, so the viewer joins in the same loop step and a later start
+    sees it watched; a start claims only on the loop. An attach that must read again calls it again.
+    A delete in flight holds the lock across its write, so that wait runs off the loop and the take-back
+    is retried after it."""
     discards = getattr(authority, '_onboarding_discards', None)
     while discards is not None and session_id in discards.ids:
         if discards.lock.acquire(blocking=False):

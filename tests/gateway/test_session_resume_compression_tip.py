@@ -1,5 +1,5 @@
 """Fast unit test of session.resume's legacy-source branch: a pre-authority cli/tui/gui tip is handed
-to resolve_local_target (monkeypatched here). Canonical ``source=local`` segments are covered end to
+to resolve_resume_local_target (monkeypatched here). Canonical ``source=local`` segments are covered end to
 end, with a real authority and SQLite, by test_local_resume_compression_child.py (LC-12)."""
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -37,9 +37,11 @@ async def test_session_resume_still_remaps_legacy_cli_source(monkeypatch):
     owner_ref = SessionRef('fixture', owner_id)
     resolved = []
 
-    monkeypatch.setattr(
-        'gateway.session_local_migration.resolve_local_target',
-        lambda authority, actor, sid: resolved.append(sid) or owner_ref)
+    async def resolve(authority, actor, sid, *, deadline=None):
+        resolved.append(sid)
+        return owner_ref
+
+    monkeypatch.setattr('gateway.session_local_migration.resolve_resume_local_target', resolve)
 
     authority = SimpleNamespace(
         profile_id='fixture',

@@ -5,6 +5,7 @@ native control ticket, or the owner signed in to the Webapp: gateway.owner_ident
 The historical ID becomes the stable logical owner without copying its messages.
 Compression and reset may later advance the physical target, never FIFO identity.
 """
+import asyncio
 from dataclasses import asdict, replace
 from datetime import datetime
 import json
@@ -45,8 +46,7 @@ def legacy_row(row):
             'origin_json': None if row.origin is None else json.dumps(row.origin), 'profile_name': row.profile_name}
 
 
-def resolve_local_target(authority, actor, sid):
-    """Resolve physical history IDs without silently adopting canonical corruption."""
+def _local_target_facts(authority, sid):
     store = authority_persistence(authority)
     row = store.sessions.get(sid)
     if row is None:
@@ -56,12 +56,33 @@ def resolve_local_target(authority, actor, sid):
     # A copied chat_id is not evidence that this row belongs to the owner's lineage.
     if bound and row.chat_id and marks.lineage_owner != row.chat_id:
         raise AuthorityRefusal('storage_unavailable')
-    if bound or str(row.chat_id or '').startswith('local-'):
-        ref = SessionRef(authority.profile_id, row.chat_id)
-        authority.authorize(actor, ref, 'session:read')
-        from gateway.session_local_recovery import restore_local_session
-        return restore_local_session(authority, ref.session_id) if bound else ref
-    return adopt_legacy_session(authority, actor, row)
+    ref = (SessionRef(authority.profile_id, row.chat_id)
+           if bound or str(row.chat_id or '').startswith('local-') else None)
+    return row, ref, bound
+
+
+def resolve_local_target(authority, actor, sid):
+    """Resolve physical history IDs without silently adopting canonical corruption."""
+    row, ref, bound = _local_target_facts(authority, sid)
+    if ref is None:
+        return adopt_legacy_session(authority, actor, row)
+    authority.authorize(actor, ref, 'session:read')
+    from gateway.session_local_recovery import restore_local_session
+    return restore_local_session(authority, ref.session_id) if bound else ref
+
+
+async def resolve_resume_local_target(authority, actor, sid, *, deadline=None):
+    """``resolve_local_target`` of physical *sid*'s lineage tip, its reads in a worker and with no
+    ``authorize``: the caller authorizes the ref. A bound route not in memory is restored without
+    blocking the loop (``restore_local_route``); a legacy row is adopted on the loop, as before."""
+    store = authority_persistence(authority)
+    row, ref, bound = await asyncio.to_thread(lambda: _local_target_facts(authority, store.lineage.tip(sid)))
+    if ref is None:
+        return adopt_legacy_session(authority, actor, row)
+    if bound and ref.session_id not in authority.sessions and 'session:read' in actor.capabilities:
+        from gateway.session_local_recovery import restore_local_route
+        await restore_local_route(authority, ref.session_id, deadline=deadline)  # else ``authorize`` restores it on the loop
+    return ref
 
 
 def _adoptable_cwd(row, value):

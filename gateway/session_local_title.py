@@ -6,6 +6,8 @@ applies the classic CLI rule (``hermes_cli.main._resolve_session_by_name_or_id``
 """
 from __future__ import annotations
 
+import asyncio
+
 from persistence.core.errors import AuthorityRefusal
 
 
@@ -15,16 +17,7 @@ def resolve_titled_session(authority, actor, name, *, missing_ok=False):
     actor may read is returned, or one a messaging lane took over from a local surface
     (``handed_off_ref``); a foreign or other non-local match is ``not_found`` so another
     principal's titles are never confirmed."""
-    if not isinstance(name, str) or not name.strip():
-        raise AuthorityRefusal('invalid_params')
-    from gateway.session_persistence import authority_persistence
-    store = authority_persistence(authority)
-    row = store.sessions.get(name)
-    # Title-as-identity (not a literal id): skip deliberately archived rows so a
-    # retired hidden Bot Chat is not treated as still occupying the name (#139779).
-    # Recoverable auto-archives stay resolvable for unarchive_recoverable_session.
-    sid = row.session_id if row else store.sessions.resolve_by_title(name)
-    tip = store.sessions.get(store.lineage.tip(sid)) if sid else None
+    tip = _titled_tip(authority, name)
     if tip is None:
         if missing_ok:
             return None
@@ -44,7 +37,45 @@ def resolve_titled_session(authority, actor, name, *, missing_ok=False):
     return ref
 
 
-def resolve_latest_session(authority, actor, family, workspace=None):
+def _titled_tip(authority, name):
+    """The lineage-tip row *name* (an exact session id, else a title) resolves to, or None."""
+    if not isinstance(name, str) or not name.strip():
+        raise AuthorityRefusal('invalid_params')
+    from gateway.session_persistence import authority_persistence
+    store = authority_persistence(authority)
+    row = store.sessions.get(name)
+    # Title-as-identity (not a literal id): skip deliberately archived rows so a
+    # retired hidden Bot Chat is not treated as still occupying the name (#139779).
+    # Recoverable auto-archives stay resolvable for unarchive_recoverable_session.
+    sid = row.session_id if row else store.sessions.resolve_by_title(name)
+    return store.sessions.get(store.lineage.tip(sid)) if sid else None
+
+
+async def resolve_titled_resume(authority, actor, name, *, deadline=None):
+    """``resolve_titled_session`` for ``session.resume``: its reads run in a worker and a local route no
+    longer in memory is restored off the owner loop (``resolve_resume_local_target``), as for a resume by
+    id or ``latest``. A legacy row is still adopted on the loop."""
+    from gateway.session_local_migration import resolve_resume_local_target
+    from gateway.session_route_recovery import handed_off_ref
+
+    def facts():
+        tip = _titled_tip(authority, name)
+        return tip, (handed_off_ref(authority, tip.session_id) if tip is not None else None)
+
+    tip, moved = await asyncio.to_thread(facts)
+    if tip is None:
+        raise AuthorityRefusal('not_found')
+    try:
+        ref = moved or await resolve_resume_local_target(authority, actor, tip.session_id, deadline=deadline)
+        authority.authorize(actor, ref, 'session:read')
+    except AuthorityRefusal as exc:
+        if exc.reason == 'permission_denied':
+            raise AuthorityRefusal('not_found') from None
+        raise
+    return ref
+
+
+async def resolve_latest_session(authority, actor, family, workspace=None, *, deadline=None):
     """The most recently active session of a surface family (``cli`` = classic CLI incl. its finite
     one-shot runs, ``tui``), scoped to ``workspace`` (git root / cwd) first and then global: the
     classic ``hermes -c`` / ``--resume latest`` rule (``hermes_cli.main._resolve_last_session``),
@@ -54,7 +85,7 @@ def resolve_latest_session(authority, actor, family, workspace=None):
     families = {'cli': sorted(CLI_FAMILY_SOURCES), 'tui': ['tui']}
     if family not in families or (workspace is not None and (not isinstance(workspace, str) or not workspace)):
         raise AuthorityRefusal('invalid_params')
-    from gateway.session_local_migration import resolve_local_target
+    from gateway.session_local_migration import resolve_resume_local_target
     from gateway.session_persistence import authority_persistence
     from persistence.conversation.sessions import SessionWindow
     store = authority_persistence(authority)
@@ -64,11 +95,13 @@ def resolve_latest_session(authority, actor, family, workspace=None):
         # A launch stub (the CLI crashed or a resume failed before the first turn) is the newest row
         # and carries the surface from its insert. It has no messages and no admission, so it is never
         # "latest"; a session whose first prompt is admitted but not yet written still is.
-        for row in store.sessions.search_sessions(sources=sources, local_created_sources=[family], window=SessionWindow(limit=50),
-                                                  workspace_key=scope, skip_launch_stubs=True):
-            tip = store.lineage.tip(row.session.session_id)
+        rows = await asyncio.to_thread(store.sessions.search_sessions, sources=sources, local_created_sources=[family],
+                                       window=SessionWindow(limit=50), workspace_key=scope, skip_launch_stubs=True)
+        for row in rows:
             try:
-                return resolve_local_target(authority, actor, tip)
+                ref = await resolve_resume_local_target(authority, actor, row.session.session_id, deadline=deadline)
+                authority.authorize(actor, ref, 'session:read')
+                return ref
             except AuthorityRefusal as exc:
                 if exc.reason not in {'permission_denied', 'not_found', 'profile_mismatch'}:
                     raise

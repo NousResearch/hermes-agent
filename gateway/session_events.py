@@ -27,6 +27,8 @@ class SessionEvents:
         weakref.finalize(self, event_replay.release_key, self._key, blocking=False).atexit = False
         self.epoch = uuid.uuid4().hex
         self.sequence = 0
+        # The seq of the newest frame that is not a display-only token (``durable_watermark``).
+        self.durable_sequence = 0
         self._public_id = None
         self.execution = {}
         # Synchronous same-thread recipients (API run projections): unlike fanout peers they
@@ -97,8 +99,16 @@ class SessionEvents:
                 # The shared bounded cache evicted this session. Never reuse a
                 # sequence in the old epoch, even if publication resumes later.
                 self.epoch = uuid.uuid4().hex
-                self.sequence = 0
+                self.sequence = self.durable_sequence = 0
             return self.epoch, self.sequence
+
+    def durable_watermark(self):
+        """``(epoch, seq)`` of the newest frame other than a per-token chunk (``STREAMING_EVENT_TYPES``).
+        Unchanged across a read, nothing a snapshot shows changed: a reply streaming meanwhile only sent
+        tokens a viewer joining after them would not have seen either. Unlike ``watermark`` it never takes
+        the shared replay lock, so the owner loop can read it; the join's ``watermark`` notices an eviction."""
+        with self.lock:
+            return self.epoch, self.durable_sequence
 
     def publish(self, session_id, payload, *, event_type="message.complete", execution=None):
         # ``execution`` stamps this frame alone; the shared stamp is read without the lock elsewhere.
@@ -118,6 +128,8 @@ class SessionEvents:
             frame['params']['session_id'] = session_id
             self._public_id = session_id
             self.sequence = frame['params']['seq']
+            if event_type not in event_replay.STREAMING_EVENT_TYPES:
+                self.durable_sequence = self.sequence
 
             def overflow(transport):
                 # The peer's socket is healthy; only its event subscription ended. Same

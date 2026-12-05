@@ -35,8 +35,10 @@ async def test_session_resume_still_remaps_legacy_cli_source(monkeypatch):
     owner_id = 'legacy-cli-owner'
     tip_id = 'legacy-cli-tip'
     owner_ref = SessionRef('fixture', owner_id)
+    resolved = []
+
     async def resolve(authority, actor, sid):
-        assert sid == tip_id
+        resolved.append(sid)
         return owner_ref
 
     monkeypatch.setattr('gateway.session_local_migration.resolve_resume_local_target', resolve)
@@ -62,4 +64,5 @@ async def test_session_resume_still_remaps_legacy_cli_source(monkeypatch):
             'session:create', 'session:read', 'session:control']},
     )
     result = await connection.resume(SessionRef('fixture', tip_id), {})
+    assert resolved == [tip_id]
     assert result['session_id'] == owner_id

@@ -1,5 +1,6 @@
 """Local startup recovery: blocking preparation in workers, publication on the owner loop."""
 import asyncio
+import contextlib
 import logging
 
 from gateway.config import Platform
@@ -18,21 +19,43 @@ def _route_snapshot(store, route):
     return None if entry is None else (entry.session_id, entry.origin.to_dict() if entry.origin else None)
 
 
+def route_proof(authority, item):
+    """Blocking, for a worker: the read-only proof of prepared *item*'s route (``prepare_local_session``)
+    that ``proved_routes`` checks before ``publish_local_session`` uses it."""
+    from gateway.session_local_recovery import _stray_route_target
+    receipt, _, route, _, _ = item
+    store = authority.runner.session_store
+    with store._lock:
+        store._ensure_loaded_locked()
+        snapshot = _route_snapshot(store, route)
+        stray = snapshot is not None and _stray_route_target(authority, receipt, snapshot[0])
+    return snapshot, stray
+
+
+@contextlib.contextmanager
+def proved_routes(store, prepared):
+    """On the owner loop: hold ``store._lock`` without waiting for it, while every ``(item, proof)`` of
+    *prepared* still names the route its worker read. Yields False (lock held by a worker, or a route
+    moved) and the caller prepares again; True: publish with ``route_proof`` before the block ends."""
+    if not store._lock.acquire(blocking=False):
+        yield False
+        return
+    try:
+        yield all(_route_snapshot(store, item[2]) == proof[0] for item, proof in prepared)
+    finally:
+        store._lock.release()
+
+
 def _prepare(authority, schedule):
     from gateway.session_local_recovery import (
-        _CatchUpPending, _ReceiptRefused, _stray_route_target, local_receipt_ids, prepare_local_session,
+        _CatchUpPending, _ReceiptRefused, local_receipt_ids, prepare_local_session,
     )
     from gateway.session_viewer_close import persisted_closes, startup_orphan_delays
-    store, prepared, pending, retry = authority.runner.session_store, {}, {}, []
+    prepared, pending, retry = {}, {}, []
     for sid in local_receipt_ids(authority):
         try:
             item = prepare_local_session(authority, sid, catch_up=False)
-            receipt, _, route, _, _ = item
-            with store._lock:
-                store._ensure_loaded_locked()
-                snapshot = _route_snapshot(store, route)
-                stray = snapshot is not None and _stray_route_target(authority, receipt, snapshot[0])
-            prepared[sid] = item, (snapshot, stray)
+            prepared[sid] = item, route_proof(authority, item)
             pending[sid] = authority_persistence(authority).admissions.list(session_id=sid)
         except _CatchUpPending:
             retry.append(sid)
@@ -110,15 +133,10 @@ def _publish(authority, bundle, before, adapter, previous_closes, viewers, sched
             or (current_adapter is not None and getattr(current_adapter, 'authority', None) is not authority)):
         return True
     prepared, pending, closes, delays, _ = bundle
-    store = authority.runner.session_store
-    if not store._lock.acquire(blocking=False):
-        return False
-    try:
-        if any(_route_snapshot(store, item[2]) != proof[0] for item, proof in prepared.values()):
+    with proved_routes(authority.runner.session_store, prepared.values()) as proved:
+        if not proved:
             return False
         published = _publish_sessions(authority, prepared, before)
-    finally:
-        store._lock.release()
     if schedule:
         _publish_closes(authority, published, pending, closes, delays, previous_closes, viewers)
     return True

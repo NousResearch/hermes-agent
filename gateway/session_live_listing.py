@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict, dataclass
+from typing import Literal
 
 from gateway.session_contract import SessionHandle, SessionRef
 from persistence.core.errors import AuthorityRefusal
@@ -66,7 +67,7 @@ def masked_pending(live, rows, shown_before):
     return sorted((row for row in merged.values() if row['admission_id'] not in shown), key=lambda row: row['seq'])
 
 
-def _execution_state(pending) -> str:
+def _execution_state(pending) -> Literal['idle', 'running', 'unknown']:
     statuses = {row['status'] for row in pending}
     return 'unknown' if 'unknown' in statuses else ('running' if 'started' in statuses else 'idle')
 

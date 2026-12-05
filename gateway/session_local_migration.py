@@ -72,9 +72,17 @@ def resolve_local_target(authority, actor, sid):
 
 
 async def resolve_resume_local_target(authority, actor, sid):
-    """Resolve the resume route in a worker. The attach validates its current receipt."""
-    row, ref, _ = await asyncio.to_thread(_local_target_facts, authority, sid)
-    return adopt_legacy_session(authority, actor, row) if ref is None else ref
+    """``resolve_local_target`` of physical *sid*'s lineage tip, its reads in a worker and with no
+    ``authorize``: the caller authorizes the ref. A bound route not in memory is restored without
+    blocking the loop (``restore_local_route``); a legacy row is adopted on the loop, as before."""
+    store = authority_persistence(authority)
+    row, ref, bound = await asyncio.to_thread(lambda: _local_target_facts(authority, store.lineage.tip(sid)))
+    if ref is None:
+        return adopt_legacy_session(authority, actor, row)
+    if bound and ref.session_id not in authority.sessions and 'session:read' in actor.capabilities:
+        from gateway.session_local_recovery import restore_local_route
+        await restore_local_route(authority, ref.session_id)  # else ``authorize`` restores it on the loop
+    return ref
 
 
 def _adoptable_cwd(row, value):

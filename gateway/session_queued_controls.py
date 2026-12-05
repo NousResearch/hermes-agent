@@ -64,14 +64,32 @@ def pending_rows(authority, ref):
     """The pending rows a viewer is shown, plus each queued admission in transfer to the running
     claim: listed ``started`` and ``steering``, because it may still go back to its queue place, and a
     client must not retire an admission it no longer sees. The caller holds the stream lock."""
-    from gateway.session_authority import admission_row
-    rows = {row['admission_id']: row for row in authority._pending_rows(ref)}
+    return with_steering(authority._pending_rows(ref),
+                         steering_rows(authority_persistence(authority), viewer_transfers(authority, ref)))
+
+
+def viewer_transfers(authority, ref):
+    """The admission ids in transfer to *ref*'s running claim (the caller holds the stream lock)."""
     entry = authority.steer_transfers.get(ref.session_id)
-    for admission_id in entry[1] if entry is not None else ():
-        row = authority_persistence(authority).admissions.get(admission_id=admission_id)
+    return tuple(entry[1]) if entry is not None else ()
+
+
+def steering_rows(store, transfers):
+    """``{admission_id: row}`` of each of *transfers* the store holds as handed to the claim (``STEERING``)."""
+    from gateway.session_authority import admission_row
+    rows = {}
+    for admission_id in transfers:
+        row = store.admissions.get(admission_id=admission_id)
         if row is not None and row.status == 'terminal' and row.outcome == STEERING:
             rows[admission_id] = admission_row(row)
-    return sorted(rows.values(), key=lambda row: row['seq'])
+    return rows
+
+
+def with_steering(rows, steering):
+    """*rows* with the *steering* rows (``steering_rows``) in place of their own, in queue order."""
+    merged = {row['admission_id']: row for row in rows}
+    merged.update(steering)
+    return sorted(merged.values(), key=lambda row: row['seq'])
 
 
 async def _queued(connection, ref, admission_id):

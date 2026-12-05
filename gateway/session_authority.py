@@ -358,10 +358,9 @@ class SessionAuthority:
         row = authority_persistence(self).sessions.get(ref.session_id)
         if row is None:  # deleted after ``authorize``: the commit lands before the retirement runs
             raise AuthorityRefusal('not_found')
-        pending = self._pending_rows(ref)
-        state = 'unknown' if any(r['status'] == 'unknown' for r in pending) else (
-            'running' if any(r['status'] == 'started' for r in pending) else 'idle')
-        return SessionHandle(ref, self.instance_id, self.epoch, row.runtime_revision, row.runtime_generation, state)
+        from gateway.session_live_listing import _execution_state
+        return SessionHandle(ref, self.instance_id, self.epoch, row.runtime_revision, row.runtime_generation,
+                             _execution_state(self._pending_rows(ref)))
 
     async def resolve(self, actor, ref):
         self.authorize(actor, ref, 'session:read')
@@ -384,46 +383,46 @@ class SessionAuthority:
         skipped; for a viewer that pages the transcript itself (Desktop over REST).
         *replay_from*: ``(epoch, sequence)`` this connection's reconnect replay answered (SessionEvents.catch_up)."""
         self.authorize(actor, ref, 'session:read')
-        from gateway.session_local_recovery import prepare_history, prepare_transcript_target
+        from gateway.session_local_recovery import RESUME_RETRY_DELAYS, prepare_history, prepare_transcript_target
+        from gateway.session_live_listing import _execution_state
         from gateway.session_onboarding import keep_from_discard
+        from gateway.session_queued_controls import with_steering
 
         live = self.sessions[ref.session_id]
         prepared = await prepare_history(self, ref) if history else None
-        prepared_target = prepared[0] if prepared is not None else await prepare_transcript_target(self, ref)
-        for _ in range(8):
+        prepared_target = prepared[0] if prepared is not None else None
+        # Nothing here waits on the loop: the worker takes the stream lock and reads the durable facts;
+        # the loop joins only if it gets the lock at once and nothing those facts show changed meanwhile
+        # (no frame but per-token chunks, ``durable_watermark``; the same route and transfers and
+        # transcript). Else it reads again; a busy lock is waited out by the next read's worker.
+        for attempt, delay in enumerate(RESUME_RETRY_DELAYS):
+            if delay:
+                await asyncio.sleep(delay)
             if self.sessions.get(ref.session_id) is not live:
                 raise AuthorityRefusal('not_found')
-            with live.event_stream.lock:
-                cursor = live.event_stream.watermark()
-                transfers = self._viewer_transfers(ref)
-                source = live.source
-                shown = shown_before_read(live)
-            facts = await asyncio.to_thread(self._read_attach, ref, source, transfers, history, prepared)
+            if prepared_target is None:
+                prepared_target = await prepare_transcript_target(self, ref)
+            facts = await asyncio.to_thread(self._read_attach, ref, live, history, prepared, attempt)
             if facts is None:
                 continue
-            row, admissions, steering, messages, target = facts
+            fence, row, admissions, steering, messages, target = facts
             if target != prepared_target:
-                # A compression or reset moved the physical transcript while the worker read it.
-                prepared_target = await prepare_transcript_target(self, ref)
-                prepared = None
+                prepared_target = prepared = None  # a compression or reset moved the transcript: prepare again
                 continue
-
-            # Take back a fresh launch's claim as the last await before the viewer joins.
-            await keep_from_discard(self, ref.session_id)
+            await keep_from_discard(self, ref.session_id)  # no await follows it before the join below
             if self.sessions.get(ref.session_id) is not live:
                 raise AuthorityRefusal('not_found')
             self.authorize(actor, ref, 'session:read')
-            with live.event_stream.lock:
-                if (live.event_stream.watermark() != cursor or live.source is not source
-                        or self._viewer_transfers(ref) != transfers):
-                    continue  # A frame or route changed while we read SQLite. Refresh before joining.
-                from gateway.session_live_listing import _execution_state
-                visible = masked_pending(live, admissions, shown)
+            if not live.event_stream.lock.acquire(blocking=False):
+                continue
+            try:
+                watermark, source, transfers = self._attach_fence(ref, live)
+                if watermark != fence[0] or source is not fence[1] or transfers != fence[2]:
+                    continue
+                visible = masked_pending(live, admissions, fence[3])
                 handle = SessionHandle(ref, self.instance_id, self.epoch, row.runtime_revision,
                                        row.runtime_generation, _execution_state(visible))
-                by_id = {item['admission_id']: item for item in visible}
-                by_id.update(steering)
-                pending = tuple(self._pending_receipt(item) for item in sorted(by_id.values(), key=lambda r: r['seq']))
+                pending = tuple(self._pending_receipt(item) for item in with_steering(visible, steering))
                 subscription = self._join_viewer(actor, ref, live, replay_from)
                 active_generation = handle.execution_generation if handle.execution_state == "running" else None
                 prompts = live.controls.snapshot(ref.session_id, active_generation)
@@ -431,6 +430,8 @@ class SessionAuthority:
                 snapshot = SubscriptionSnapshot(subscription, handle, epoch, sequence, messages,
                                                 pending, prompts, transcript_target=None if history else target)
                 break
+            finally:
+                live.event_stream.lock.release()
         else:
             raise AuthorityRefusal('storage_unavailable')
         from gateway.session_viewer_close import cancel_persisted_close
@@ -439,27 +440,30 @@ class SessionAuthority:
         await reask_on_attach(self, ref, live)
         return snapshot
 
-    def _viewer_transfers(self, ref):
-        """Snapshot the transferred steering admissions while the stream lock is held."""
-        entry = self.steer_transfers.get(ref.session_id)
-        return tuple(entry[1]) if entry is not None else ()
+    def _attach_fence(self, ref, live):
+        """What an attach's read must still match when its viewer joins (the caller holds the stream lock)."""
+        from gateway.session_queued_controls import viewer_transfers
+        return live.event_stream.durable_watermark(), live.source, viewer_transfers(self, ref)
 
-    def _read_attach(self, ref, source, transfers, history, prepared):
-        """Read durable facts without holding the stream lock or touching live session state."""
+    def _read_attach(self, ref, live, history, prepared, attempt):
+        """Worker: ``(fence, row, admissions, steering, messages, target)`` of *ref*, the stored facts in one
+        read snapshot after the fence (``_attach_fence`` and ``shown_before_read``), or None to read again.
+        A store with no pooled reader pins nothing, so any write landing meanwhile, another session's
+        included, fails the check: from the second try that read stands, as ``_poll``'s does."""
         from gateway.session_local_recovery import local_history
+        from gateway.session_queued_controls import _interactive, steering_rows
         from gateway.config import Platform
 
+        with live.event_stream.lock:
+            fence = (*self._attach_fence(ref, live), shown_before_read(live))
+        _, source, transfers, _ = fence
         store = authority_persistence(self)
         with store.messages.read_snapshot() as consistent:
             row = store.sessions.get(ref.session_id)
             if row is None:
                 raise AuthorityRefusal('not_found')
             admissions = [admission_row(item) for item in store.admissions.list(session_id=ref.session_id)]
-            steering = {}
-            for admission_id in transfers:
-                item = store.admissions.get(admission_id=admission_id)
-                if item is not None and item.status == 'terminal' and item.outcome == STEERING:
-                    steering[admission_id] = admission_row(item)
+            steering = steering_rows(store, transfers)
 
             def read_transcript():
                 target = (store.bindings.receipt(ref.session_id).current_target
@@ -469,9 +473,11 @@ class SessionAuthority:
                 return messages, target
 
             messages, target = self.unless_deleted(ref, read_transcript)
-            if consistent():
-                return row, admissions, steering, messages, target
-        return None
+            if not (consistent() or (attempt and not consistent.pinned)):
+                return None
+        for sid in {item['target_session_id'] for item in (*admissions, *steering.values())}:
+            _interactive(self, sid)  # its cached launch-source read, which the join would make on the loop
+        return fence, row, admissions, steering, messages, target
 
     def _join_viewer(self, actor, ref, live, replay_from):
         """Join under the stream lock after the durable projection has been checked."""

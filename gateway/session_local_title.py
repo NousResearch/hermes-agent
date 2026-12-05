@@ -69,9 +69,8 @@ async def resolve_latest_session(authority, actor, family, workspace=None):
         rows = await asyncio.to_thread(store.sessions.search_sessions, sources=sources, local_created_sources=[family],
                                        window=SessionWindow(limit=50), workspace_key=scope, skip_launch_stubs=True)
         for row in rows:
-            tip = await asyncio.to_thread(store.lineage.tip, row.session.session_id)
             try:
-                ref = await resolve_resume_local_target(authority, actor, tip)
+                ref = await resolve_resume_local_target(authority, actor, row.session.session_id)
                 authority.authorize(actor, ref, 'session:read')
                 return ref
             except AuthorityRefusal as exc:

@@ -715,8 +715,7 @@ class AuthorityConnection:
             # after list_sessions projects the tip (#139306).
             if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
                         or await asyncio.to_thread(adopts_client_history, self.authority, self.actor, row)):
-                tip = await asyncio.to_thread(store.lineage.tip, ref.session_id)
-                ref = await resolve_resume_local_target(self.authority, self.actor, tip)
+                ref = await resolve_resume_local_target(self.authority, self.actor, ref.session_id)
             elif row:
                 # A messaging compression continuation attaches to its lineage root, the session
                 # its lane's turns stream to; the reply names that root.

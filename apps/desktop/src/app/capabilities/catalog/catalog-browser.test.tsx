@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -25,7 +26,7 @@ afterEach(() => {
   $catalogCardView.set(true)
 })
 
-function setup(kind: CatalogKind, agentLayout = false, portal = false) {
+function setup(kind: CatalogKind, agentLayout = false, portal = false, locale: 'en' | 'ru' = 'en') {
   const entries = parseCatalog(
     kind,
     ['alpha', 'beta'].map(name => ({
@@ -77,7 +78,7 @@ function setup(kind: CatalogKind, agentLayout = false, portal = false) {
     onInstall,
     ...render(
       <MemoryRouter>
-        <Harness />
+        <I18nProvider configClient={null} initialLocale={locale}><Harness /></I18nProvider>
       </MemoryRouter>
     )
   }
@@ -186,6 +187,14 @@ it('shares the saved layout choice when moving between Skills and Plugins', () =
   expect(container.querySelector('[data-catalog-list="plugins"]')).not.toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Card view' }))
   expect($catalogCardView.get()).toBe(true)
+})
+
+it('searches localized plugin categories and installs the original catalog entry', async () => {
+  const { entries, onInstall } = setup('plugins', false, false, 'ru')
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search catalog' }), { target: { value: 'память' } })
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1))
+  fireEvent.click(within(card('alpha')).getByRole('button', { name: 'Добавить alpha' }))
+  expect(onInstall).toHaveBeenCalledExactlyOnceWith(entries[0])
 })
 
 it.each(['skills', 'plugins'] as const)('supports compact agent facet filtering and clearing for %s', async kind => {

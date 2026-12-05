@@ -214,3 +214,14 @@ it('draws its wing without another asset request', () => {
 
   expect(mask.startsWith('url("data:image/svg+xml')).toBe(true)
 })
+
+it('recovers a Russian session after the app graph fails, with no translation provider', async () => {
+  localStorage.setItem('desktop.i18n.localeHint', 'ru')
+  const reload = vi.fn()
+  await bootRenderer(() => Promise.reject(new Error('Chunk failed'))).catch(error => showBootFailure(error, reload))
+  expect(within(root).getByRole('main').lang).toBe('ru')
+  expect(within(root).getByRole('heading').textContent).toContain('Не удалось открыть приложение')
+  expect(within(root).getByRole('alert').textContent).toContain('Часть приложения не загрузилась')
+  within(root).getByRole('button', { name: 'Загрузить снова' }).click()
+  expect(reload).toHaveBeenCalledTimes(1)
+})

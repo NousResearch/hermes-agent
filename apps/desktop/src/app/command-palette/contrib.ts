@@ -7,6 +7,7 @@
 import { useStore } from '@nanostores/react'
 
 import { useContributions } from '@/contrib/react/use-contributions'
+import { translateNow } from '@/i18n'
 import type { IconComponent } from '@/lib/icons'
 import { $offeredKeybindActions, keybindAction, type KeybindActionMeta } from '@/lib/keybinds/actions'
 
@@ -65,7 +66,7 @@ export function paletteToggle(
 
   const data: PaletteContribution = {
     ...rest,
-    detail: () => (get() ? 'on' : 'off'),
+    detail: () => translateNow(get() ? 'common.on' : 'common.off').toLowerCase(),
     detailVariant: 'state',
     keepOpen: true,
     keywords: [...keywords, 'on', 'off', 'enable', 'disable'],

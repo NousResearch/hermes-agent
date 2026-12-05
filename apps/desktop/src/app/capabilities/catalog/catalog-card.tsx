@@ -5,7 +5,7 @@ import { type CSSProperties, memo, type ReactNode, useState } from 'react'
 import { RowButton } from '@/components/ui/row-button'
 import { cn } from '@/lib/utils'
 
-import { catalogAuthor, type CatalogEntry, catalogLabel } from './catalog-data'
+import { catalogAuthor, type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
 import { CatalogDates, CatalogHeaderMeta, CatalogMetadata, CatalogRating } from './catalog-metadata'
 
 export function catalogIcon(category: string) {
@@ -63,6 +63,7 @@ const CARD_ACCENTS = [
 export type CatalogCardVariant = 'default' | 'hero' | 'showcase' | 'compact' | 'horizontal'
 
 interface CatalogCardProps {
+  kind?: CatalogKind
   variant?: CatalogCardVariant
   entry: CatalogEntry
   action: ReactNode
@@ -91,7 +92,7 @@ function CatalogCardFooter({ entry, action, hero }: { entry: CatalogEntry; actio
   )
 }
 
-export const CatalogCard = memo(function CatalogCard({ entry, action, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
+export const CatalogCard = memo(function CatalogCard({ entry, kind, action, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
   return (
     <article
       className={cn(
@@ -144,6 +145,7 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, accentInde
       {variant === 'default' && <div className="catalog-card-metadata px-3 pb-3 [&_button]:relative">
         <CatalogMetadata
           entry={entry}
+          kind={kind}
           onCategory={onCategory}
           onOpen={() => onOpen(entry)}
           onSearch={onSearch}

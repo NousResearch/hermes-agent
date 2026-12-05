@@ -4279,6 +4279,17 @@ export const deOverrides = {
     versionDetailsBackend: 'Verbundenes Backend',
     versionDetailsCommit: 'Commit',
     versionDetailsBuildOrigin: 'Build-Ursprung',
+    versionDetailsSource: {
+      build: 'Build',
+      ci: 'CI',
+      'commit-build': 'Commit-Build',
+      docker: 'Docker',
+      fallback: 'Fallback',
+      git: 'Git',
+      local: 'Lokal',
+      nix: 'Nix',
+      unknown: 'Unbekannt'
+    },
     versionDetailsDistribution: 'Distribution',
     versionDetailsDistributionDesktop: 'Desktop-App',
     versionDetailsDistributionDesktopMsix: 'Desktop-App (MSIX)',
@@ -5269,8 +5280,13 @@ export const deOverrides = {
       readAloud: 'Vorlesen',
       copyFullResponse: 'Vollständige Antwort kopieren',
       readAloudFullResponseHint: 'Umschalt-Klick: vollständige Antwort vorlesen',
-      contentRefusedNotice:
-        'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
+      steered: "Anweisung übernommen",
+      failedTurnNotices: {
+        notProcessed: 'Deine Anfrage wurde nicht verarbeitet. Sende sie bei Bedarf erneut.',
+        partial: 'Die Anfrage wurde nicht abgeschlossen. Einige Aktionen wurden möglicherweise bereits ausgeführt. Prüfe das Ergebnis, bevor du die Anfrage erneut sendest.',
+        automationInterrupted: 'Die automatische Ausführung wurde unterbrochen und nicht erneut gestartet. Prüfe, welche Aktionen bereits ausgeführt wurden.'
+      },
+      contentRefusedNotice: 'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
       editMessage: 'Nachricht bearbeiten',
       expandMessage: 'Nachricht aufklappen',
       scrollToBottom: 'Nach unten scrollen',

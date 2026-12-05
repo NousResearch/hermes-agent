@@ -361,7 +361,7 @@ import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-li
 import { localProfileIsLive } from './local-profile-liveness'
 import { resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
 import { resolveDesktopClientVersion } from './local-runtime-version'
-import { localSkinProfileKey, registerLocalSkinIpc } from './local-skin'
+import { localSkinProfileKey, readLocalDisplayLanguage, registerLocalSkinIpc } from './local-skin'
 import { ACTIVE_LOG_POLL_MS, planLogRotation, reclaimActiveLogIfOversized } from './log-rotation'
 import { guardMacApplicationsLaunch, type MacApplicationsGuardResult } from './mac-applications-guard'
 import { resolveMacAppBundle } from './mac-bundle-location'
@@ -13184,6 +13184,11 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   // policy this window used before it moved into the shared helper, so a
   // crashed peer renderer now logs and recovers exactly like the primary one.
   const mainContentsId = mainWindow.webContents.id
+
+  const recoveryLocale = () =>
+    readLocalDisplayLanguage(HERMES_HOME, windowConnectionRoutes.get(mainContentsId)?.profile ?? primaryProfileKey()) ??
+    app.getLocale()
+
   installWindowRendererLifecycle(mainWindow, {
     kind: 'main',
     callbacks: {
@@ -13239,12 +13244,15 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           rememberLog(
             '[renderer] Windows stack-cookie crash loop (0xC0000409) with GPU fallback unavailable; surfacing error page (#108047)'
           )
-          if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
-            errorCode: details?.exitCode,
-            errorDescription: 'The desktop renderer crashed repeatedly (Windows STATUS_STACK_BUFFER_OVERRUN / 0xC0000409). GPU fallback could not recover the window.',
-            repairHint: 'hermes desktop --force-build',
-            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-          }) }
+          if (mainWindow) {
+            void loadRendererLoadErrorPage(mainWindow, {
+              locale: recoveryLocale(),
+              errorCode: details?.exitCode,
+              failure: 'gpuCrashLoop',
+              repairHint: 'hermes desktop --force-build',
+              reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
+            })
+          }
 
           return
         }
@@ -13295,13 +13303,16 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           `[renderer:main] load-failure budget exhausted; loading visible error page` +
             `${details?.errorCode === undefined ? '' : ` code=${String(details.errorCode)}`}`
         )
-        if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
+        if (mainWindow) {
+          void loadRendererLoadErrorPage(mainWindow, {
+            locale: recoveryLocale(),
             errorCode: details?.errorCode,
             url: details?.url,
-            errorDescription: 'The desktop renderer failed to load repeatedly after the update.',
+            failure: 'repeatedLoad',
             repairHint: 'hermes desktop --force-build',
             reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-          }) }
+          })
+        }
       },
       // #116472: the OS/Chromium can kill a renderer while the window is live (memory
       // reclaim, an external SIGTERM/SIGKILL). The lifecycle reloads that under the shared
@@ -13317,11 +13328,15 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
         const reason = details?.reason ? String(details.reason) : 'unknown'
         const exit = details?.exitCode === undefined ? '' : `, exit code ${String(details.exitCode)}`
         rememberLog(`[renderer:main] renderer terminated while live (reason=${reason}${exit}); surfacing recovery page`)
-        if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
-            title: 'Hermes desktop UI was terminated',
-            errorDescription: `The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). Your sessions and the background gateway are unaffected — reload to continue.`,
+        if (mainWindow) {
+          void loadRendererLoadErrorPage(mainWindow, {
+            locale: recoveryLocale(),
+            failure: 'terminated',
+            terminationReason: details?.reason,
+            exitCode: details?.exitCode,
             reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-          }) }
+          })
+        }
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
@@ -13355,8 +13370,9 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
         `(${tornAssets.length} missing asset(s)); loading visible repair page instead of a white screen`
     )
     void loadRendererLoadErrorPage(mainWindow, {
+      locale: recoveryLocale(),
       errorCode: 'ERR_FILE_NOT_FOUND',
-      errorDescription: `The desktop renderer bundle is incomplete after the last update (${tornAssets.length} missing file(s)).`,
+      failure: 'incomplete',
       missingAssets: tornAssets,
       repairHint: 'hermes desktop --force-build',
       reloadUrl: pathToFileURL(rendererIndex).toString()

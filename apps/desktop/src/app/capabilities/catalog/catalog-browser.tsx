@@ -195,8 +195,9 @@ const catalogResults = memoArgs(
     query: string,
     isInstalled: (entry: CatalogEntry) => boolean,
     kind: CatalogKind,
-    sort: CatalogSort
-  ) => sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
+    sort: CatalogSort,
+    categories: Parameters<typeof filterCatalog>[5]
+  ) => sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind, categories), sort, kind)
 )
 
 const memoCatalogById = memoArgs((visible: CatalogEntry[]) => new Map(visible.map(entry => [entry.id, entry])))
@@ -968,7 +969,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded)
 
-  const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort)
+  const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, c.pluginCategories)
   const visibleById = memoCatalogById(visible)
   const categories = memoCatalogCategories(visible)
   const sources = memoCatalogSources(visible, kind)
@@ -1037,6 +1038,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         action={entryAction(entry, variant === 'hero')}
         entry={entry}
         key={entry.id}
+        kind={kind}
         onCategory={filters.chooseCategory}
         onOpen={openEntry}
         onSearch={searchFor}
@@ -1045,7 +1047,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         variant={variant}
       />
     ),
-    [entryAction, filters.chooseCategory, filters.toggleTag, openEntry, searchFor]
+    [entryAction, filters.chooseCategory, filters.toggleTag, kind, openEntry, searchFor]
   )
   const details = selected ? (
     <CatalogDetail

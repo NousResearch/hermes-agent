@@ -1,5 +1,6 @@
 import { sortCatalogPlugins } from '@hermes/shared'
 
+import type { CatalogTranslations } from '@/i18n/types_catalog'
 import { memoArgs } from '@/lib/memo-args'
 
 import { PLUGIN_TIER_ORDER, pluginTier } from './catalog-curation'
@@ -66,7 +67,8 @@ export function filterCatalog(
   facets: CatalogFacets,
   query: string,
   isInstalled: (entry: CatalogEntry) => boolean,
-  kind: CatalogKind
+  kind: CatalogKind,
+  pluginCategories?: CatalogTranslations['pluginCategories']
 ) {
   const { sources, categories, tags, installedOnly, updatesOnly } = facets
 
@@ -82,7 +84,7 @@ export function filterCatalog(
       (!tags.length || tags.some(tag => entry.tags.includes(tag))) &&
       (!installedOnly || isInstalled(entry)) &&
       (!updatesOnly || Boolean(entry.updateAvailable)) &&
-      (!query || entry.search.includes(query))
+      (!query || entry.search.includes(query) || (kind === 'plugins' && pluginCategories?.[entry.category]?.label?.toLowerCase().includes(query)))
   )
 }
 

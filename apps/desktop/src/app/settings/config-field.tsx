@@ -312,7 +312,7 @@ function EnumControl({ schemaKey, value, options, optionLabels, onChange, segmen
 
   const label = (option: string) =>
     option
-      ? (optionLabels?.[option] ?? prettyName(option))
+      ? (optionLabels?.[option] ?? t.settings.optionLabels[schemaKey]?.[option] ?? prettyName(option))
       : schemaKey === 'display.personality'
         ? c.none
         : schemaKey === 'memory.provider'

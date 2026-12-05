@@ -50,7 +50,7 @@ export function AgentToolsets({ profile, toolsets, query, onQueryChange }: Agent
     setPlaced({ ...placed, ...sectionsOf(unplaced) })
   }
 
-  const visible = filteredToolsets(toolsets, query, {}, true)
+  const visible = filteredToolsets(toolsets, query, {}, true, t.catalog.builtinToolsets)
   const inOn = (toolset: ToolsetInfo) => placed[toolset.name] ?? toolset.enabled
   const on = visible.filter(inOn)
   const off = visible.filter(toolset => !inOn(toolset))

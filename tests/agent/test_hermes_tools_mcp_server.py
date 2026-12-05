@@ -118,7 +118,6 @@ def test_stateless_call_does_not_wait_for_socket(monkeypatch, tmp_path):
     import agent.transports.hermes_tools_mcp_server as server_mod
 
     monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(tmp_path / "missing.sock"))
-    monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", "b" * 43)
     connects = []
 
     def _connect(self, timeout):
@@ -173,7 +172,10 @@ def test_list_retries_within_one_second(monkeypatch, _short_uds_home):
         assert uds.acquire_listener() is True
         secret = uds.register_child(agent)
         monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(uds.bridge_path()))
-        monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", secret)
+        monkeypatch.setenv(
+            "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE",
+            str(uds.write_bootstrap_file(secret, agent=agent)),
+        )
         timeouts = []
         real_connect = uds.StdioBridgeClient.connect
 
@@ -227,7 +229,10 @@ def test_nested_schema_on_session_tool(monkeypatch, _short_uds_home):
         assert uds.acquire_listener() is True
         secret = uds.register_child(agent)
         monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(uds.bridge_path()))
-        monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", secret)
+        monkeypatch.setenv(
+            "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE",
+            str(uds.write_bootstrap_file(secret, agent=agent)),
+        )
         server = server_mod._build_server()
         tools = asyncio.run(server.list_tools())
         tool = next(item for item in tools if item.name == "memory")
@@ -261,7 +266,10 @@ def test_instructions_match_registered_set(monkeypatch, _short_uds_home):
         assert uds.acquire_listener() is True
         secret = uds.register_child(agent)
         monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(uds.bridge_path()))
-        monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", secret)
+        monkeypatch.setenv(
+            "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE",
+            str(uds.write_bootstrap_file(secret, agent=agent)),
+        )
         server = server_mod._build_server()
         names = _names(server)
         text = server.instructions or ""
@@ -318,7 +326,10 @@ def test_hello_failure_omits_session_tools(monkeypatch, _short_uds_home):
         assert uds.acquire_listener() is True
         uds.register_child(agent)
         monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(uds.bridge_path()))
-        monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", "wrong-bootstrap")
+        monkeypatch.setenv(
+            "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE",
+            str(uds.write_bootstrap_file("wrong-bootstrap", agent=agent)),
+        )
         server = server_mod._build_server()
         assert _names(server) == exposed_tools_available()
         result = asyncio.run(server.call_tool("todo_list", {}))
@@ -468,7 +479,10 @@ def test_bridge_exposes_compact_tool_search_describe_call(monkeypatch, _short_ud
         assert uds.acquire_listener() is True
         secret = uds.register_child(agent)
         monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(uds.bridge_path()))
-        monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", secret)
+        monkeypatch.setenv(
+            "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE",
+            str(uds.write_bootstrap_file(secret, agent=agent)),
+        )
         server = server_mod._build_server()
         listed = asyncio.run(server.list_tools())
         by_name = {tool.name: tool for tool in listed}
@@ -543,7 +557,10 @@ def test_bridge_session_tool_call_strips_harness_tool_summary_over_uds(
         assert uds.acquire_listener() is True
         secret = uds.register_child(agent)
         monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(uds.bridge_path()))
-        monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", secret)
+        monkeypatch.setenv(
+            "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE",
+            str(uds.write_bootstrap_file(secret, agent=agent)),
+        )
         server = server_mod._build_server()
         asyncio.run(server.list_tools())
         lease = issue_lease(agent, turn_id="turn-1", host_id="stdio")
@@ -710,7 +727,7 @@ def test_bootstrap_file_fails_closed_on_missing_symlink_or_bad_mode(monkeypatch,
         secret = uds.register_child(agent)
         bridge_dir = uds.bridge_path().parent
 
-        # 1. Missing bootstrap file fails closed even if legacy env var is set.
+        # 1. Missing bootstrap file fails closed; a plain-env secret is not a channel.
         monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", str(uds.bridge_path()))
         monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", secret)
         monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP_FILE", str(bridge_dir / "missing.tok"))
@@ -844,3 +861,15 @@ def test_bootstrap_fifo_fails_closed_fast_in_subprocess_server_startup(_short_ud
         for _ in range(4):
             uds.release_listener()
         uds.unregister_child(agent)
+
+
+def test_plain_env_bootstrap_is_not_a_channel(monkeypatch, _short_uds_home):
+    """A secret exported as a plain env var must not authenticate the child."""
+    import agent.transports.hermes_tools_mcp_server as server_mod
+
+    monkeypatch.setenv("HERMES_DELEGATED_MCP_SOCKET", "unused.sock")
+    monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", "b" * 43)
+    server_mod._BOOTSTRAP_SECRET = None
+    assert server_mod._consume_bootstrap_secret() == ""
+    server = server_mod._build_server()
+    assert all(name not in _names(server) for name in SESSION_TOOL_NAMES)

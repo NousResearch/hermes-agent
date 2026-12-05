@@ -19,7 +19,7 @@ import logging
 import os
 import queue
 import secrets
-import select
+import selectors
 import socket
 import stat
 import struct
@@ -32,7 +32,6 @@ from typing import Any, Callable
 logger = logging.getLogger(__name__)
 
 SOCKET_ENV = "HERMES_DELEGATED_MCP_SOCKET"
-BOOTSTRAP_ENV = "HERMES_DELEGATED_MCP_BOOTSTRAP"
 BOOTSTRAP_FILE_ENV = "HERMES_DELEGATED_MCP_BOOTSTRAP_FILE"
 BOOTSTRAP_FD_ENV = "HERMES_DELEGATED_MCP_BOOTSTRAP_FD"
 DEFAULT_CALL_TIMEOUT_S = 60.0
@@ -1015,31 +1014,60 @@ def _drain_all() -> None:
 
 
 def _demux(runtime: _Runtime) -> None:
-    while not runtime.stop.is_set():
-        _drain_all()
-        if runtime.stop.is_set():
-            break
-        with _conn_lock:
-            conns = [conn for conn in _conns if not conn.closed]
-        watching = [runtime.sock, *[conn.sock for conn in conns]]
-        try:
-            readable, _writeable, _errors = select.select(watching, [], [], 0.05)
-        except (OSError, ValueError):
+    # ``select.select`` raises ValueError once any watched fd number reaches
+    # FD_SETSIZE (1024), and retrying the same watch list would spin a core
+    # forever. ``selectors.DefaultSelector`` uses epoll on this Linux-only
+    # transport, so a busy process with high fd numbers keeps working.
+    selector = selectors.DefaultSelector()
+    watched: list[socket.socket] = []
+    try:
+        while not runtime.stop.is_set():
+            _drain_all()
             if runtime.stop.is_set():
                 break
-            continue
-        if runtime.stop.is_set():
-            break
-        if runtime.sock in readable:
+            with _conn_lock:
+                conns = [conn for conn in _conns if not conn.closed]
+            sockets = [runtime.sock, *[conn.sock for conn in conns]]
+            if sockets != watched:
+                for sock in watched:
+                    try:
+                        selector.unregister(sock)
+                    except (KeyError, ValueError):
+                        pass
+                for sock in sockets:
+                    try:
+                        selector.register(sock, selectors.EVENT_READ)
+                    except (KeyError, ValueError, OSError):
+                        logger.debug("delegated_mcp_uds demux cannot watch fd", exc_info=True)
+                watched = sockets
             try:
-                _accept(runtime)
-            except Exception:
-                logger.debug("delegated_mcp_uds accept failed", exc_info=True)
+                events = selector.select(0.05)
+            except (OSError, ValueError):
+                if runtime.stop.is_set():
+                    break
+                # A socket was closed under us; rebuild the watch set next pass.
+                for sock in watched:
+                    try:
+                        selector.unregister(sock)
+                    except (KeyError, ValueError):
+                        pass
+                watched = []
                 continue
-        for conn in conns:
-            if conn.closed or conn.sock not in readable:
-                continue
-            _read_conn(conn)
+            if runtime.stop.is_set():
+                break
+            readable = {key.fileobj for key, _mask in events}
+            if runtime.sock in readable:
+                try:
+                    _accept(runtime)
+                except Exception:
+                    logger.debug("delegated_mcp_uds accept failed", exc_info=True)
+                    continue
+            for conn in conns:
+                if conn.closed or conn.sock not in readable:
+                    continue
+                _read_conn(conn)
+    finally:
+        selector.close()
 
 
 def _dispatch_lock(agent: Any) -> threading.Lock:
@@ -1409,14 +1437,18 @@ def read_bootstrap_from_env(
     pop_file_env: bool = True,
     consume_fd: bool = True,
 ) -> str:
-    """Read the per-child bootstrap secret from a mode-0600 token file (preferred), FD, or env.
+    """Read the per-child bootstrap secret from a mode-0600 token file or an inherited FD.
 
     When ``HERMES_DELEGATED_MCP_BOOTSTRAP_FILE`` is set, pops the env var from
     the child's environment (when ``pop_file_env=True``), opens with
     ``O_NOFOLLOW|O_NONBLOCK``, verifies ``fstat`` ownership/mode
     ``0o600``/regular-file/``st_nlink==1``, and reads the secret (failing closed
-    without falling back to env if the file is missing, non-regular, or invalid). Unlinks the file only if ``consume_file=True``; normally
+    without falling back if the file is missing, non-regular, or invalid). Unlinks the file only if ``consume_file=True``; normally
     the parent unlinks it on close, ``unregister_child()``, or ``atexit``.
+
+    There is deliberately no plain-environment channel: a secret exported as an
+    env var lands in ``/proc/<pid>/environ`` and is inherited by every process
+    the session spawns, including model-chosen shell commands.
     """
     raw_file = (
         os.environ.pop(BOOTSTRAP_FILE_ENV, "")
@@ -1459,7 +1491,7 @@ def read_bootstrap_from_env(
             return b"".join(chunks).decode("ascii").strip()
         except UnicodeDecodeError:
             return ""
-    return os.environ.get(BOOTSTRAP_ENV) or ""
+    return ""
 
 
 def _connect_unix_socket(sock: socket.socket, path: str) -> None:

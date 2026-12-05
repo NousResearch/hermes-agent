@@ -86,7 +86,12 @@ _BOOTSTRAP_SECRET: str | None = None
 
 
 def _consume_bootstrap_secret() -> str:
-    """Read parent-owned bootstrap file (preferred) or drain one-shot FD once, else fall back to env."""
+    """Read the parent-owned bootstrap file or inherited FD once; no env-value channel.
+
+    A secret exported as a plain environment variable is readable from
+    ``/proc/<pid>/environ`` and inherited by every process this child spawns, so
+    only the 0600 token file and the one-shot FD are accepted.
+    """
     global _BOOTSTRAP_SECRET
     if _BOOTSTRAP_SECRET is not None:
         return _BOOTSTRAP_SECRET
@@ -96,7 +101,7 @@ def _consume_bootstrap_secret() -> str:
         secret = uds.read_bootstrap_from_env(consume_file=False, pop_file_env=True, consume_fd=True)
         _BOOTSTRAP_SECRET = secret
         return secret
-    return os.environ.get("HERMES_DELEGATED_MCP_BOOTSTRAP") or ""  # health: allow HX002 -- parent-to-child stdio IPC bootstrap secret, not user config
+    return ""
 
 
 def _ensure_exposed_tools_discovered() -> None:

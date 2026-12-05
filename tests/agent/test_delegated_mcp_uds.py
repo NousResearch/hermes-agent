@@ -833,8 +833,7 @@ def test_clear_turn1_does_not_drop_turn2(bridge, monkeypatch):
     secret = bridge.register_child(agent)
     assert bridge.acquire_listener() is True
     os.environ["HERMES_DELEGATED_MCP_SOCKET"] = str(bridge.bridge_path())
-    os.environ["HERMES_DELEGATED_MCP_BOOTSTRAP"] = secret
-    client = bridge.StdioBridgeClient()
+    client = bridge.StdioBridgeClient(bootstrap=secret)
     assert client.connect(1.0) is True
     invokes = []
 
@@ -1964,3 +1963,35 @@ def test_read_bootstrap_file_rejects_fifo_without_blocking(bridge):
         assert fifo_path.exists()
     finally:
         fifo_path.unlink(missing_ok=True)
+
+
+@_LINUX_ONLY
+def test_plain_env_bootstrap_value_is_not_a_channel(bridge, monkeypatch):
+    """Only the 0600 file and inherited FD authenticate the child, not a plain env value."""
+    monkeypatch.setenv("HERMES_DELEGATED_MCP_BOOTSTRAP", "b" * 43)
+    assert bridge.read_bootstrap_from_env() == ""
+
+
+@_LINUX_ONLY
+def test_demux_keeps_working_above_fd_setsize(bridge, monkeypatch):
+    """A watched fd past FD_SETSIZE (1024) must not wedge accept/read (old select spin)."""
+    filler = [os.open(os.devnull, os.O_RDONLY) for _ in range(1200)]
+    try:
+        agent = _Agent("high-fd")
+        secret = bridge.register_child(agent)
+        assert bridge.acquire_listener() is True
+        monkeypatch.setattr(bridge, "_invoke_session_tool", lambda lease, name, arguments: "ok-high-fd")
+        lease = _arm(agent, "turn-high-fd")
+        raw = _Raw(bridge, secret)
+        try:
+            assert raw.sock.fileno() >= 1024
+            frame = raw.call("todo_list", {}, lease=lease.token, timeout=3)
+            assert frame is not None and frame["ok"] is True, "demux wedged above FD_SETSIZE"
+        finally:
+            raw.close()
+    finally:
+        for fd in filler:
+            try:
+                os.close(fd)
+            except OSError:
+                pass

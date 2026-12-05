@@ -8,6 +8,7 @@ import { resetLiveSync } from '@/store/live-sync'
 import { $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
 import { ALL_PROFILES } from '@/store/profile'
 import {
+  $cronSessions,
   $messagingSessions,
   $sessions,
   MESSAGING_SECTION_LIMIT,
@@ -649,5 +650,329 @@ describe('session-list refresh delta watermarks (HADESK-357)', () => {
 
     expect($messagingSessions.get().find(s => s.id === 'tg-paged-old')?.title).toBe('Paged TG renamed')
     expect($messagingSessions.get().find(s => s.id === 'tg-0')?.title).toBe('Top TG fresh')
+  })
+
+  it('qualifies carried-forward session exclusions by owner so same-ID chats in different profiles do not collide', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    // Direction 1 (recents): default/s-shared is returned fresh on the page while coder/s-shared is
+    // carried forward as an open tile. Bare-ID matching would falsely mark coder/s-shared covered.
+    $sessionTiles.set([{ runtimeId: 'rt-coder-shared', storedSessionId: 's-shared' }])
+    setSessions([
+      row('s-shared', { last_active: 5000, profile: 'default', title: 'Default shared initial' }),
+      row('s-shared', { last_active: 100, profile: 'coder', title: 'Coder shared initial' })
+    ])
+
+    // Direction 2 (messaging): coder/tg-shared is carried forward past the capped Load-more window,
+    // while default/tg-shared was inside the window and deleted on the server. Bare-ID matching would
+    // falsely exempt deleted default/tg-shared from fencing and let it resurrect.
+    const seed = Array.from({ length: MESSAGING_SECTION_LIMIT }, (_, i) =>
+      row(`tg-${i}`, { last_active: 5000 - i, profile: 'default', source: 'telegram', started_at: 4000 - i })
+    )
+    setMessagingSessions([
+      ...seed,
+      row('tg-shared', { last_active: 4950, profile: 'default', source: 'telegram', started_at: 4000, title: 'Default TG deleted' }),
+      row('tg-shared', { last_active: 100, profile: 'coder', source: 'telegram', started_at: 90, title: 'Coder TG carried' })
+    ])
+
+    const defaultSharedDelta = deferred<SessionInfo>()
+    const coderSharedDelta = deferred<SessionInfo>()
+    const defaultDeletedTgDelta = deferred<SessionInfo>()
+    const coderCarriedTgDelta = deferred<SessionInfo>()
+    getSession
+      .mockReturnValueOnce(defaultSharedDelta.promise)
+      .mockReturnValueOnce(coderSharedDelta.promise)
+      .mockReturnValueOnce(defaultDeletedTgDelta.promise)
+      .mockReturnValueOnce(coderCarriedTgDelta.promise)
+
+    const pDefShared = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-shared']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pCodShared = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'coder',
+          sessionIds: new Set(['s-shared']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pDefDelTg = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['tg-shared']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pCodCarriedTg = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'coder',
+          sessionIds: new Set(['tg-shared']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    listSidebarSessions.mockResolvedValueOnce(
+      sidebar(
+        { sessions: [row('s-shared', { last_active: 6000, profile: 'default', title: 'Default shared fresh' })] },
+        [],
+        seed
+      )
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    defaultSharedDelta.resolve(row('s-shared', { last_active: 5500, profile: 'default', title: 'Default shared stale' }))
+    coderSharedDelta.resolve(row('s-shared', { last_active: 100, profile: 'coder', title: 'Coder shared renamed' }))
+    defaultDeletedTgDelta.resolve(
+      row('tg-shared', {
+        last_active: 4950,
+        profile: 'default',
+        source: 'telegram',
+        title: 'Default TG zombie resurrect'
+      })
+    )
+    coderCarriedTgDelta.resolve(
+      row('tg-shared', { last_active: 100, profile: 'coder', source: 'telegram', title: 'Coder TG renamed' })
+    )
+    await Promise.all([pDefShared, pCodShared, pDefDelTg, pCodCarriedTg])
+
+    // Direction 1: default/s-shared stays fresh; coder/s-shared gets its rename.
+    expect($sessions.get().find(s => s.id === 's-shared' && s.profile === 'default')?.title).toBe(
+      'Default shared fresh'
+    )
+    expect($sessions.get().find(s => s.id === 's-shared' && s.profile === 'coder')?.title).toBe(
+      'Coder shared renamed'
+    )
+    // Direction 2: coder/tg-shared gets its rename; deleted default/tg-shared stays fenced and cannot resurrect.
+    expect($messagingSessions.get().find(s => s.id === 'tg-shared' && s.profile === 'coder')?.title).toBe(
+      'Coder TG renamed'
+    )
+    expect($messagingSessions.get().some(s => s.id === 'tg-shared' && s.profile === 'default')).toBe(false)
+  })
+
+  it('still fences a fetched row when mergeSessionPage carries a non-local connection_id onto an untagged refresh row', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    // Previous row carries a non-local connection_id tag; server returns the same row untagged with a fresher title.
+    setSessions([
+      row('s-tagged', {
+        connection_id: 'homelab',
+        last_active: 1000,
+        profile: 'default',
+        title: 'Tagged before'
+      })
+    ])
+
+    const staleTaggedDelta = deferred<SessionInfo>()
+    getSession.mockReturnValueOnce(staleTaggedDelta.promise)
+
+    const pendingStale = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'homelab',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-tagged']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // Unified local refresh returns s-tagged untagged (no connection_id); mergeSessionPage preserves
+    // previous.connection_id = 'homelab' on the merged row. Because s-tagged WAS fetched, it must NOT
+    // be treated as a carried-forward survivor.
+    listSidebarSessions.mockResolvedValueOnce(
+      sidebar({
+        sessions: [row('s-tagged', { last_active: 3000, profile: 'default', title: 'Fresh untagged title' })]
+      })
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+    expect($sessions.get().find(s => s.id === 's-tagged')?.connection_id).toBe('homelab')
+    expect($sessions.get().find(s => s.id === 's-tagged')?.title).toBe('Fresh untagged title')
+
+    // Older 'homelab' delta GET resolves last — must stay fenced and NOT overwrite the fresh page title.
+    staleTaggedDelta.resolve(
+      row('s-tagged', {
+        connection_id: 'homelab',
+        last_active: 1500,
+        profile: 'default',
+        title: 'Stale homelab delta'
+      })
+    )
+    await pendingStale
+
+    expect($sessions.get().find(s => s.id === 's-tagged')?.title).toBe('Fresh untagged title')
+  })
+
+  it('keeps pending cron and messaging renames eligible when a refresh reports a wildcard all-profiles scan error', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    setCronSessions([row('s-cron-1', { last_active: 1000, profile: 'default', source: 'cron', title: 'Cron old' })])
+    setMessagingSessions([
+      row('s-tg-1', { last_active: 1000, profile: 'default', source: 'telegram', title: 'TG old' })
+    ])
+
+    const cronDelta = deferred<SessionInfo>()
+    const tgDelta = deferred<SessionInfo>()
+    getSession.mockReturnValueOnce(cronDelta.promise).mockReturnValueOnce(tgDelta.promise)
+
+    const pCron = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-cron-1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pTg = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-tg-1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // Batched sidebar refresh reports a wildcard profile:'all' scan error; carryForwardFailedProfileSessions
+    // preserves prior cron and messaging rows, so their pending renames must stay eligible.
+    listSidebarSessions.mockResolvedValueOnce({
+      cron: { errors: [{ error: 'scan failed', profile: 'all' }], sessions: [] },
+      messaging: { errors: [{ error: 'scan failed', profile: 'all' }], sessions: [] },
+      recents: { errors: [{ error: 'scan failed', profile: 'all' }], sessions: [] }
+    })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    cronDelta.resolve(
+      row('s-cron-1', { last_active: 2500, profile: 'default', source: 'cron', title: 'Cron renamed' })
+    )
+    tgDelta.resolve(
+      row('s-tg-1', { last_active: 2500, profile: 'default', source: 'telegram', title: 'TG renamed' })
+    )
+    await Promise.all([pCron, pTg])
+
+    expect($cronSessions.get().find(s => s.id === 's-cron-1')?.title).toBe('Cron renamed')
+    expect($messagingSessions.get().find(s => s.id === 's-tg-1')?.title).toBe('TG renamed')
+  })
+
+  it('fences fresh secondary gateway rows while keeping carried primary rows eligible on a primary profile:all scan error', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    setSessions([
+      row('s-pri-carried', { last_active: 1000, profile: 'default', title: 'Primary old' }),
+      row('s-sec-fresh', { connection_id: 'homelab', last_active: 1000, profile: 'default', title: 'Secondary old' })
+    ])
+
+    const priDelta = deferred<SessionInfo>()
+    const secDelta = deferred<SessionInfo>()
+    getSession.mockReturnValueOnce(priDelta.promise).mockReturnValueOnce(secDelta.promise)
+
+    const pPri = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-pri-carried']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pSec = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'homelab',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-sec-fresh']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // Primary local scan fails with profile:'all' (carrying primary rows forward), while secondary
+    // 'homelab' answers with a fresh title in the same unified response.
+    listSidebarSessions.mockResolvedValueOnce(
+      sidebar({
+        errors: [{ error: 'primary scan failed', profile: 'all' }],
+        sessions: [
+          row('s-sec-fresh', {
+            connection_id: 'homelab',
+            last_active: 3000,
+            profile: 'default',
+            title: 'Secondary fresh from unified refresh'
+          })
+        ]
+      })
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    priDelta.resolve(row('s-pri-carried', { last_active: 2500, profile: 'default', title: 'Primary renamed' }))
+    secDelta.resolve(
+      row('s-sec-fresh', {
+        connection_id: 'homelab',
+        last_active: 1500,
+        profile: 'default',
+        title: 'Secondary stale delta'
+      })
+    )
+    await Promise.all([pPri, pSec])
+
+    // Carried primary row receives its rename; fresh secondary row stays fenced against the older GET.
+    expect($sessions.get().find(s => s.id === 's-pri-carried')?.title).toBe('Primary renamed')
+    expect($sessions.get().find(s => s.id === 's-sec-fresh')?.title).toBe('Secondary fresh from unified refresh')
   })
 })

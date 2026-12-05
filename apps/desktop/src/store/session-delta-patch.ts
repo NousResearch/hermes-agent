@@ -5,12 +5,13 @@ import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $gatewayBootGeneration,
+  beginDeltaFenceRead,
   changeNoticeConnectionMatches,
   changeNoticeOwnerKey,
+  endDeltaFenceRead,
   isDeltaTargetCurrent,
   type MergedOwnerSessionsDelta,
   type MergedSessionsChangeBatch,
-  nextDeltaFenceTick,
   normalizeChangeConnectionId,
   normalizeChangeProfile
 } from '@/store/live-sync'
@@ -621,59 +622,65 @@ async function applySingleSessionDelta(
   activeConnectionId: null | string,
   bootGeneration: number
 ): Promise<SessionDeltaPatchResult> {
+  const startedAt = beginDeltaFenceRead()
   const stamp: DeltaWriteStamp = {
     bootGeneration,
-    startedAt: nextDeltaFenceTick(),
+    startedAt,
     writeEpoch: advanceDeltaWriteFence(owner, sessionId)
   }
-  const tombstoneSnapshot = captureSessionTombstoneGenerations()
-  const membershipEpoch = captureMembershipWriteEpoch()
-  const existing = findExistingRow(owner, sessionId)
-  let fetched: SessionInfo
 
   try {
-    fetched = await getSession(sessionId, fetchScopeFor(owner, activeConnectionId))
-  } catch (err) {
+    const tombstoneSnapshot = captureSessionTombstoneGenerations()
+    const membershipEpoch = captureMembershipWriteEpoch()
+    const existing = findExistingRow(owner, sessionId)
+    let fetched: SessionInfo
+
+    try {
+      fetched = await getSession(sessionId, fetchScopeFor(owner, activeConnectionId))
+    } catch (err) {
+      if (!isCoreDeltaWriteCurrent(owner, sessionId, stamp)) {
+        return { fallbackToFullRefresh: false, touchedArchived: false }
+      }
+
+      const allow = allowedTargetsFor(owner, stamp, sessionId)
+
+      if (isNotFoundError(err)) {
+        const removedArchived = removeSessionEverywhere(owner, sessionId, true, allow)
+
+        return { fallbackToFullRefresh: false, touchedArchived: removedArchived }
+      }
+
+      return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
+    }
+
     if (!isCoreDeltaWriteCurrent(owner, sessionId, stamp)) {
       return { fallbackToFullRefresh: false, touchedArchived: false }
     }
 
     const allow = allowedTargetsFor(owner, stamp, sessionId)
 
-    if (isNotFoundError(err)) {
-      const removedArchived = removeSessionEverywhere(owner, sessionId, true, allow)
-
-      return { fallbackToFullRefresh: false, touchedArchived: removedArchived }
+    if (!fetched || typeof fetched !== 'object') {
+      return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
     }
 
-    return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
+    const raw = fetched as SessionInfo & { end_reason?: null | string; hidden?: boolean | number }
+
+    if (raw.end_reason === 'compression' || (fetched.parent_session_id && !existing)) {
+      return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
+    }
+
+    const normalized = normalizePatchedRow(fetched, existing, owner, activeConnectionId)
+
+    if (tombstoneLifecycleChanged(tombstoneSnapshot, [sessionId, ...tombstoneRowIds(normalized)])) {
+      return { fallbackToFullRefresh: false, touchedArchived: false }
+    }
+
+    const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)
+
+    return routePatchedSessionRow(owner, row, existing, Boolean(raw.hidden), allow)
+  } finally {
+    endDeltaFenceRead(startedAt)
   }
-
-  if (!isCoreDeltaWriteCurrent(owner, sessionId, stamp)) {
-    return { fallbackToFullRefresh: false, touchedArchived: false }
-  }
-
-  const allow = allowedTargetsFor(owner, stamp, sessionId)
-
-  if (!fetched || typeof fetched !== 'object') {
-    return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
-  }
-
-  const raw = fetched as SessionInfo & { end_reason?: null | string; hidden?: boolean | number }
-
-  if (raw.end_reason === 'compression' || (fetched.parent_session_id && !existing)) {
-    return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
-  }
-
-  const normalized = normalizePatchedRow(fetched, existing, owner, activeConnectionId)
-
-  if (tombstoneLifecycleChanged(tombstoneSnapshot, [sessionId, ...tombstoneRowIds(normalized)])) {
-    return { fallbackToFullRefresh: false, touchedArchived: false }
-  }
-
-  const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)
-
-  return routePatchedSessionRow(owner, row, existing, Boolean(raw.hidden), allow)
 }
 
 /** Apply targeted in-order S5 `sessions.changed` deltas by fetching only the named chat rows
@@ -688,10 +695,6 @@ export async function applySessionsChangeDelta(
   let touchedArchived = false
 
   for (const entry of entries) {
-    if ($gatewayBootGeneration.get() !== batchBootGeneration) {
-      return { fallbackToFullRefresh: false, touchedArchived: false }
-    }
-
     const owner = { connectionId: entry.connectionId, profile: entry.profile }
 
     for (const deletedId of entry.deletedIds) {

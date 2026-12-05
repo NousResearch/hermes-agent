@@ -623,7 +623,7 @@ export interface DeltaRefreshCommit {
   connectionId?: null | string
   excludedConnections?: readonly string[]
   excludedProfiles?: readonly string[]
-  excludedSessionIds?: readonly string[]
+  excludedSessionKeys?: readonly string[]
   kind: 'all' | 'connection' | 'owner'
   profile?: string
   projectId?: string
@@ -635,13 +635,20 @@ interface StoredDeltaRefreshCommit {
   connKey: null | string
   excludedConnections: Set<null | string>
   excludedProfiles: Set<string>
-  excludedSessionIds: Set<string>
+  excludedSessionKeys: Set<string>
   kind: 'all' | 'connection' | 'owner'
   profile: string
   startedAt: number
 }
 
+interface CarriedSessionWatermark {
+  connKey: null | string
+  profile: string
+  watermark: number
+}
+
 interface TargetRefreshWatermarks {
+  carriedSessionMax: Map<string, CarriedSessionWatermark>
   connMax: Map<null | string, number>
   exclusionCommits: StoredDeltaRefreshCommit[]
   globalMax: number
@@ -651,9 +658,41 @@ interface TargetRefreshWatermarks {
 
 const MAX_EXCLUSION_COMMITS_PER_TARGET = 64
 let deltaFenceClock = 0
+const activeDeltaReadTicks = new Set<number>()
+
+export function deltaSessionExclusionKey(
+  owner: { connectionId?: null | string; profile?: null | string },
+  sessionId: string
+): string {
+  return `${changeNoticeOwnerKey(owner.connectionId ?? null, owner.profile ?? 'default')}\u0000${sessionId}`
+}
+
+function parseDeltaSessionExclusionOwner(key: string): { connKey: null | string; profile: string } | null {
+  const sep = key.indexOf('\u0000')
+
+  if (sep <= 0) {
+    return null
+  }
+
+  try {
+    const parsed = JSON.parse(key.slice(0, sep)) as [null | string, string]
+
+    if (!Array.isArray(parsed) || parsed.length !== 2) {
+      return null
+    }
+
+    return {
+      connKey: normalizeChangeConnectionId(parsed[0]),
+      profile: normalizeChangeProfile(parsed[1])
+    }
+  } catch {
+    return null
+  }
+}
 
 function createTargetWatermarks(): TargetRefreshWatermarks {
   return {
+    carriedSessionMax: new Map(),
     connMax: new Map(),
     exclusionCommits: [],
     globalMax: 0,
@@ -681,6 +720,146 @@ function bumpMax(map: Map<string, number>, key: string, value: number): void {
   }
 }
 
+function baseWatermarkForOwner(
+  bucket: TargetRefreshWatermarks,
+  connKey: null | string,
+  profile: string
+): number {
+  const ownerKey = changeNoticeOwnerKey(connKey, profile)
+
+  return Math.max(bucket.globalMax, bucket.connMax.get(connKey) ?? 0, bucket.ownerMax.get(ownerKey) ?? 0)
+}
+
+function ownerWithinCommitScope(
+  kind: 'all' | 'connection' | 'owner',
+  commitConnKey: null | string,
+  commitProfile: string,
+  ownerConn: null | string,
+  ownerProfile: string
+): boolean {
+  if (kind === 'all') {
+    return true
+  }
+
+  if (commitConnKey !== ownerConn) {
+    return false
+  }
+
+  return kind === 'connection' || commitProfile === ownerProfile
+}
+
+function maxExclusionCommitWatermark(
+  bucket: TargetRefreshWatermarks,
+  connKey: null | string,
+  profile: string,
+  sessionKey: string
+): number {
+  let max = 0
+
+  for (const commit of bucket.exclusionCommits) {
+    if (commit.startedAt > max && exclusionCommitCoversOwner(commit, connKey, profile, sessionKey)) {
+      max = commit.startedAt
+    }
+  }
+
+  return max
+}
+
+function applySessionExclusionWatermark(
+  bucket: TargetRefreshWatermarks,
+  kind: 'all' | 'connection' | 'owner',
+  connKey: null | string,
+  profile: string,
+  startedAt: number,
+  excludedSessionKeys: ReadonlySet<string>
+): void {
+  // 1. Freeze each newly excluded session at its pre-commit covering watermark
+  //    (including any earlier partial-exclusion commit that covered it).
+  for (const key of excludedSessionKeys) {
+    if (bucket.carriedSessionMax.has(key)) {
+      continue
+    }
+
+    const parsed = parseDeltaSessionExclusionOwner(key)
+
+    if (!parsed || !ownerWithinCommitScope(kind, connKey, profile, parsed.connKey, parsed.profile)) {
+      continue
+    }
+
+    const preCommitWm = Math.max(
+      baseWatermarkForOwner(bucket, parsed.connKey, parsed.profile),
+      maxExclusionCommitWatermark(bucket, parsed.connKey, parsed.profile, key)
+    )
+
+    if (startedAt > preCommitWm) {
+      bucket.carriedSessionMax.set(key, {
+        connKey: parsed.connKey,
+        profile: parsed.profile,
+        watermark: preCommitWm
+      })
+    }
+  }
+
+  // 2. Promote or clear previously carried sessions that this commit covered.
+  for (const [key, entry] of bucket.carriedSessionMax.entries()) {
+    if (excludedSessionKeys.has(key)) {
+      continue
+    }
+
+    if (!ownerWithinCommitScope(kind, connKey, profile, entry.connKey, entry.profile)) {
+      continue
+    }
+
+    const baseWm = baseWatermarkForOwner(bucket, entry.connKey, entry.profile)
+
+    if (startedAt >= baseWm) {
+      bucket.carriedSessionMax.delete(key)
+    } else if (startedAt > entry.watermark) {
+      entry.watermark = startedAt
+    }
+  }
+
+  // 3. Advance the base scope watermark. Only drop partial commits that are
+  //    strictly dominated by THIS exclusion-free commit's own `startedAt`.
+  if (kind === 'all') {
+    if (startedAt > bucket.globalMax) {
+      bucket.globalMax = startedAt
+    }
+
+    if (excludedSessionKeys.size === 0) {
+      bucket.exclusionCommits = bucket.exclusionCommits.filter(entry => entry.startedAt > startedAt)
+    }
+  } else if (kind === 'connection') {
+    if (startedAt > (bucket.connMax.get(connKey) ?? 0)) {
+      bucket.connMax.set(connKey, startedAt)
+    }
+  } else {
+    bumpMax(bucket.ownerMax, changeNoticeOwnerKey(connKey, profile), startedAt)
+  }
+}
+
+function pruneExclusionCommits(bucket: TargetRefreshWatermarks): void {
+  if (bucket.exclusionCommits.length <= MAX_EXCLUSION_COMMITS_PER_TARGET) {
+    return
+  }
+
+  if (activeDeltaReadTicks.size > 0) {
+    let minActive = Number.POSITIVE_INFINITY
+
+    for (const tick of activeDeltaReadTicks) {
+      if (tick < minActive) {
+        minActive = tick
+      }
+    }
+
+    bucket.exclusionCommits = bucket.exclusionCommits.filter(entry => entry.startedAt > minActive)
+
+    return
+  }
+
+  bucket.exclusionCommits.shift()
+}
+
 /** Monotonic logical clock shared between delta GET starts and authoritative refresh
  *  starts so each target slice can fence only delta GETs older than a refresh whose
  *  committed response actually covered that owner. */
@@ -690,64 +869,52 @@ export function nextDeltaFenceTick(): number {
   return deltaFenceClock
 }
 
+/** Register an in-flight delta read so rare partial-exclusion commits cannot be
+ *  pruned while this read is still awaiting its response. */
+export function beginDeltaFenceRead(): number {
+  const tick = nextDeltaFenceTick()
+  activeDeltaReadTicks.add(tick)
+
+  return tick
+}
+
+export function endDeltaFenceRead(tick: number): void {
+  activeDeltaReadTicks.delete(tick)
+}
+
 /** Record that an authoritative refresh started at `commit.startedAt` committed fresh
- *  data for `commit.target` covering the specified scope (minus any uncovered connections
- *  or failed profiles). */
+ *  data for `commit.target` covering the specified scope (minus any uncovered connections,
+ *  failed profiles, or carried-forward sessions). */
 export function recordDeltaRefreshCommit(commit: DeltaRefreshCommit): void {
   const bucket = refreshWatermarksByTarget[commit.target]
   const connKey = normalizeChangeConnectionId(commit.connectionId)
+  const profile = commit.kind === 'owner' ? normalizeChangeProfile(commit.profile) : ''
   const excludedConnections = new Set((commit.excludedConnections ?? []).map(c => normalizeChangeConnectionId(c)))
   const excludedProfiles = new Set((commit.excludedProfiles ?? []).map(p => normalizeChangeProfile(p)))
-  const excludedSessionIds = new Set((commit.excludedSessionIds ?? []).filter(Boolean))
+  const excludedSessionKeys = new Set((commit.excludedSessionKeys ?? []).filter(Boolean))
 
   if (commit.kind === 'owner') {
-    const profile = normalizeChangeProfile(commit.profile)
-
-    if (excludedConnections.has(connKey) || excludedProfiles.has(profile)) {
+    if (excludedConnections.has(connKey) || excludedProfiles.has('all') || excludedProfiles.has(profile)) {
       return
     }
 
-    if (excludedSessionIds.size === 0) {
-      const ownerKey = changeNoticeOwnerKey(connKey, profile)
-
-      if (commit.projectId) {
-        bumpMax(bucket.ownerProjectMax, ownerProjectWatermarkKey(ownerKey, commit.projectId), commit.startedAt)
-      } else {
-        bumpMax(bucket.ownerMax, ownerKey, commit.startedAt)
-      }
+    if (commit.projectId) {
+      bumpMax(
+        bucket.ownerProjectMax,
+        ownerProjectWatermarkKey(changeNoticeOwnerKey(connKey, profile), commit.projectId),
+        commit.startedAt
+      )
 
       return
     }
 
-    bucket.exclusionCommits.push({
-      connKey,
-      excludedConnections,
-      excludedProfiles,
-      excludedSessionIds,
-      kind: 'owner',
-      profile,
-      startedAt: commit.startedAt
-    })
-
-    if (bucket.exclusionCommits.length > MAX_EXCLUSION_COMMITS_PER_TARGET) {
-      bucket.exclusionCommits.shift()
-    }
+    applySessionExclusionWatermark(bucket, 'owner', connKey, profile, commit.startedAt, excludedSessionKeys)
 
     return
   }
 
-  const hasExclusions = excludedConnections.size > 0 || excludedProfiles.size > 0 || excludedSessionIds.size > 0
-
-  if (!hasExclusions) {
-    if (commit.kind === 'all') {
-      if (commit.startedAt > bucket.globalMax) {
-        bucket.globalMax = commit.startedAt
-      }
-      // A full-scope commit dominates every older exclusion commit.
-      bucket.exclusionCommits = bucket.exclusionCommits.filter(entry => entry.startedAt > bucket.globalMax)
-    } else if (commit.startedAt > (bucket.connMax.get(connKey) ?? 0)) {
-      bucket.connMax.set(connKey, commit.startedAt)
-    }
+  if (excludedConnections.size === 0 && excludedProfiles.size === 0) {
+    applySessionExclusionWatermark(bucket, commit.kind, connKey, '', commit.startedAt, excludedSessionKeys)
 
     return
   }
@@ -756,26 +923,21 @@ export function recordDeltaRefreshCommit(commit: DeltaRefreshCommit): void {
     connKey,
     excludedConnections,
     excludedProfiles,
-    excludedSessionIds,
+    excludedSessionKeys,
     kind: commit.kind,
-    profile: '',
+    profile,
     startedAt: commit.startedAt
   })
-
-  if (bucket.exclusionCommits.length > MAX_EXCLUSION_COMMITS_PER_TARGET) {
-    // Only drop the oldest partial-exclusion commit; never invent a global floor
-    // that would suppress deltas for owners the partial refreshes never covered.
-    bucket.exclusionCommits.shift()
-  }
+  pruneExclusionCommits(bucket)
 }
 
 function exclusionCommitCoversOwner(
   commit: StoredDeltaRefreshCommit,
   ownerConn: null | string,
   ownerProfile: string,
-  sessionId?: string
+  sessionKey: null | string
 ): boolean {
-  if (sessionId && commit.excludedSessionIds.has(sessionId)) {
+  if (sessionKey && commit.excludedSessionKeys.has(sessionKey)) {
     return false
   }
 
@@ -783,15 +945,14 @@ function exclusionCommitCoversOwner(
     return false
   }
 
-  if (commit.excludedProfiles.has(ownerProfile) && (commit.kind !== 'all' || commit.connKey === ownerConn)) {
+  if (
+    (commit.excludedProfiles.has('all') || commit.excludedProfiles.has(ownerProfile)) &&
+    (commit.kind !== 'all' || commit.connKey === ownerConn)
+  ) {
     return false
   }
 
-  if (commit.kind === 'owner') {
-    return commit.connKey === ownerConn && commit.profile === ownerProfile
-  }
-
-  return commit.kind === 'all' || commit.connKey === ownerConn
+  return ownerWithinCommitScope(commit.kind, commit.connKey, commit.profile, ownerConn, ownerProfile)
 }
 
 /** True when no authoritative refresh for `target` that started after `deltaStartedAt`
@@ -805,21 +966,16 @@ export function isDeltaTargetCurrent(
   const projectId = typeof scope === 'string' ? scope : scope?.projectId
   const sessionId = typeof scope === 'string' ? undefined : scope?.sessionId
   const bucket = refreshWatermarksByTarget[target]
-
-  if (bucket.globalMax > deltaStartedAt) {
-    return false
-  }
-
   const ownerConn = normalizeChangeConnectionId(owner.connectionId)
-
-  if ((bucket.connMax.get(ownerConn) ?? 0) > deltaStartedAt) {
-    return false
-  }
-
   const ownerProfile = normalizeChangeProfile(owner.profile)
   const ownerKey = changeNoticeOwnerKey(ownerConn, ownerProfile)
+  const sessionKey = sessionId ? `${ownerKey}\u0000${sessionId}` : null
+  const effectiveWatermark =
+    sessionKey && bucket.carriedSessionMax.has(sessionKey)
+      ? bucket.carriedSessionMax.get(sessionKey)!.watermark
+      : baseWatermarkForOwner(bucket, ownerConn, ownerProfile)
 
-  if ((bucket.ownerMax.get(ownerKey) ?? 0) > deltaStartedAt) {
+  if (effectiveWatermark > deltaStartedAt) {
     return false
   }
 
@@ -828,7 +984,7 @@ export function isDeltaTargetCurrent(
   }
 
   for (const commit of bucket.exclusionCommits) {
-    if (commit.startedAt > deltaStartedAt && exclusionCommitCoversOwner(commit, ownerConn, ownerProfile, sessionId)) {
+    if (commit.startedAt > deltaStartedAt && exclusionCommitCoversOwner(commit, ownerConn, ownerProfile, sessionKey)) {
       return false
     }
   }
@@ -848,6 +1004,7 @@ export function resetLiveSync(): void {
   sessionsSeqByOwner.clear()
   projectsSeqByOwner.clear()
   connectionEpochByConn.clear()
+  activeDeltaReadTicks.clear()
 
   for (const target of Object.keys(refreshWatermarksByTarget) as DeltaWriteTarget[]) {
     const bucket = refreshWatermarksByTarget[target]
@@ -855,6 +1012,7 @@ export function resetLiveSync(): void {
     bucket.connMax.clear()
     bucket.ownerMax.clear()
     bucket.ownerProjectMax.clear()
+    bucket.carriedSessionMax.clear()
     bucket.exclusionCommits.length = 0
   }
 }

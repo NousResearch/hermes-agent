@@ -53,7 +53,7 @@ import { agentKey, agentOwner, type SimplifiedAgent, type useSimplifiedAgents } 
 
 import { type AgentChatCount, agentChatCount } from './agent-chat-cap'
 import type { NewAgentOffer } from './new-agent-offers'
-import { PortalAgentContextMenu, PortalAgentMenu, PortalMachineContextMenu } from './portal-agent-menu'
+import { PortalAgentContextMenu, PortalAgentMenu } from './portal-agent-menu'
 import { AgentScreenRow } from './portal-agent-screen'
 import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
 import { PortalHiddenAgents } from './portal-hidden-agents'
@@ -273,6 +273,19 @@ function AgentCard({
   )
 }
 
+/** Listed agents per machine: hidden agents are not listed, so they do not count (HADESK-435). */
+function countListedAgents(agents: SimplifiedAgent[], hidden: ReadonlySet<string>) {
+  const counts = new Map<string | null, number>()
+
+  for (const agent of agents) {
+    if (!hidden.has(agentKey(agent))) {
+      counts.set(agent.connectionId, (counts.get(agent.connectionId) ?? 0) + 1)
+    }
+  }
+
+  return counts
+}
+
 /** Whether a search keeps an agent listed: by its name, or by a chat of its that matched. */
 export const agentMatches = (list: PortalAgentGroupsProps['agents'], agent: SimplifiedAgent, query: string) =>
   (list.sessionsByAgent.get(agentKey(agent))?.length ?? 0) > 0 ||
@@ -451,6 +464,9 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
 
   const hiddenAgents = agents.filter(isHidden)
 
+  // The collapsed row counts the machine's listed agents, never their chats.
+  const listedAgentCounts = countListedAgents(agents, hidden)
+
   const groups = new Map<string | null, SimplifiedAgent[]>()
 
   for (const agent of agents) {
@@ -587,81 +603,79 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
           const machineDropHover = dragOverMachine === machineKey && !machineDragging
 
           return (
-            <PortalMachineContextMenu
+            <div
+              className={cn(DROP_TARGET, machineDragging && DRAGGING)}
+              data-drop-hover={machineDropHover ? 'true' : undefined}
+              data-open={open && group.length > 0}
+              data-slot="gateway-group"
+              draggable={armedMachine === machineKey}
               key={gatewayId}
-              moveDownDisabled={machineIndex >= machineKeys.length - 1}
-              moveUpDisabled={machineIndex <= 0}
-              onMove={machineKeys.length > 1 ? delta => moveMachine(machineKey, delta) : undefined}
+              onDragEnd={() => {
+                setArmedMachine(null)
+                setDragMachine(null)
+                setDragOverMachine(null)
+              }}
+              onDragLeave={event => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                  setDragOverMachine(current => (current === machineKey ? null : current))
+                }
+              }}
+              onDragOver={event => {
+                if (!event.dataTransfer.types.includes(MACHINE_DRAG_TYPE) || machineDragging) {
+                  return
+                }
+
+                event.preventDefault()
+                setDragOverMachine(machineKey)
+              }}
+              onDragStart={event => {
+                if (armedMachine !== machineKey) {
+                  return
+                }
+
+                event.stopPropagation()
+                event.dataTransfer.effectAllowed = 'move'
+                event.dataTransfer.setData(MACHINE_DRAG_TYPE, machineKey)
+                setDragMachine(machineKey)
+              }}
+              onDrop={event => {
+                if (!event.dataTransfer.types.includes(MACHINE_DRAG_TYPE) || !dragMachine) {
+                  return
+                }
+
+                event.preventDefault()
+                event.stopPropagation()
+
+                const next = reorderMachineList(machineKeys, dragMachine, machineKey)
+
+                if (next !== machineKeys) {
+                  persistMachineOrder(machineKeys, next)
+                }
+
+                setDragMachine(null)
+                setDragOverMachine(null)
+              }}
+              // Native drag starts only from the machine's own name row: a
+              // press anywhere else (an agent card, its chats) stays theirs.
+              onPointerDown={event => {
+                setArmedMachine((event.target as HTMLElement).closest('.portal-machine-row') ? machineKey : null)
+              }}
+              onPointerUp={() => setArmedMachine(current => (current === machineKey ? null : current))}
             >
-              <div
-                className={cn(DROP_TARGET, machineDragging && DRAGGING)}
-                data-drop-hover={machineDropHover ? 'true' : undefined}
-                data-open={open && group.length > 0}
-                data-slot="gateway-group"
-                draggable={armedMachine === machineKey}
-                onDragEnd={() => {
-                  setArmedMachine(null)
-                  setDragMachine(null)
-                  setDragOverMachine(null)
-                }}
-                onDragLeave={event => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                    setDragOverMachine(current => (current === machineKey ? null : current))
-                  }
-                }}
-                onDragOver={event => {
-                  if (!event.dataTransfer.types.includes(MACHINE_DRAG_TYPE) || machineDragging) {
-                    return
-                  }
-
-                  event.preventDefault()
-                  setDragOverMachine(machineKey)
-                }}
-                onDragStart={event => {
-                  if (armedMachine !== machineKey) {
-                    return
-                  }
-
-                  event.stopPropagation()
-                  event.dataTransfer.effectAllowed = 'move'
-                  event.dataTransfer.setData(MACHINE_DRAG_TYPE, machineKey)
-                  setDragMachine(machineKey)
-                }}
-                onDrop={event => {
-                  if (!event.dataTransfer.types.includes(MACHINE_DRAG_TYPE) || !dragMachine) {
-                    return
-                  }
-
-                  event.preventDefault()
-                  event.stopPropagation()
-
-                  const next = reorderMachineList(machineKeys, dragMachine, machineKey)
-
-                  if (next !== machineKeys) {
-                    persistMachineOrder(machineKeys, next)
-                  }
-
-                  setDragMachine(null)
-                  setDragOverMachine(null)
-                }}
-                // Native drag starts only from the machine's own name row: a
-                // press anywhere else (an agent card, its chats) stays theirs.
-                onPointerDown={event => {
-                  setArmedMachine((event.target as HTMLElement).closest('.portal-machine-row') ? machineKey : null)
-                }}
-                onPointerUp={() => setArmedMachine(current => (current === machineKey ? null : current))}
-              >
-                <SimplifiedGatewayHeader
-                  machine={machine}
-                  onNewAgent={props.onNewAgent}
-                  onToggle={query ? undefined : () => props.onToggle(gatewayId, open)}
-                  open={open}
-                />
-                {open && group.length > 0 && (
-                  <div className="portal-machine-agents">{renderMachineAgents(connectionId, machineKey, group)}</div>
-                )}
-              </div>
-            </PortalMachineContextMenu>
+              <SimplifiedGatewayHeader
+                agentCount={listedAgentCounts.get(connectionId) ?? 0}
+                machine={machine}
+                moveDownDisabled={machineIndex >= machineKeys.length - 1}
+                moveUpDisabled={machineIndex <= 0}
+                onMove={machineKeys.length > 1 ? delta => moveMachine(machineKey, delta) : undefined}
+                onNewAgent={props.onNewAgent}
+                onToggle={query ? undefined : () => props.onToggle(gatewayId, open)}
+                open={open}
+              />
+              {open && group.length > 0 && (
+                <div className="portal-machine-agents">{renderMachineAgents(connectionId, machineKey, group)}</div>
+              )}
+            </div>
           )
         })}
       </FadeScroll>

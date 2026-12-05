@@ -3714,6 +3714,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       viewAllLogs: string
       messagingPlatforms: string
       machineStatus: (machine: string, status: string) => string
+      address: string
+      deviceActions: (device: string) => string
+      expandAgentsFor: (device: string) => string
+      collapseAgentsFor: (device: string) => string
+      openInSettings: string
+      ordering: string
+      troubleshootConnection: string
+      viewActivity: string
+      reconnectDevice: string
       checkAgain: string
       switchToMachine: string
       machineSettings: string

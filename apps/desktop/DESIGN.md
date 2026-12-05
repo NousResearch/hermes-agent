@@ -1258,7 +1258,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-machine-fill` | `var(--portal-raw-ink-2)` | ″ | An open machine is one card (set 16292:15581): radius 12, light/2, 5px in from the rows on each side, its header 16px over and under its name; its agents 6px inside it. |
 | `--portal-sidebar-machine-radius` | `12px` | ″ |  |
 | `--portal-sidebar-machine-pad` | `0.3125rem` | ″ |  |
-| `--portal-sidebar-machine-head` | `3.25rem` | ″ |  |
+| `--portal-sidebar-machine-head` | `2.5rem` | ″ |  |
 | `--portal-sidebar-agent-inset` | `0.25rem` | ″ | Agent cards (16292:15592): radius 9, 6px leading pad (12 to the name past the 32px tile), 16px trailing, 12px over and under, a soft drop shadow. The open agent is the brand slab, white .10 / black .40 / blue (#2E2EA8); the others white .10 / black .60 / blue .30 (16292:15630). Both carry the CRT texture at 5% colour-dodge. Light draws both as blue .10 on white .80 under a 1px brand rule, the open one solid brand, the others brand .10 (16292:25188, 16292:25226), the texture at 90%. |
 | `--portal-sidebar-agent-radius` | `9px` | ″ |  |
 | `--portal-sidebar-agent-pad-block` | `0.75rem` | ″ |  |
@@ -1287,6 +1287,11 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-meta` | `var(--ui-text-quaternary)` | ″ |  |
 | `--portal-sidebar-green` | `var(--portal-status-online)` | ″ |  |
 | `--portal-sidebar-orange` | `var(--portal-status-pending)` | ″ |  |
+| `--portal-device-dot` | `0.375rem` | ″ | Device row (HADESK-435): a 6px dot, the name, the folded count, a reserved 88px status slot, New agent, and the disclosure at the far right. The dropdown is 300 wide with 16px insets and 36px detail/action rows; it borrows the sidebar's popover radius and the floating shadow. |
+| `--portal-device-status-slot` | `5.5rem` | ″ |  |
+| `--portal-device-menu-width` | `18.75rem` | ″ |  |
+| `--portal-device-menu-radius` | `var(--portal-sidebar-popover-radius)` | ″ |  |
+| `--portal-device-row` | `2.25rem` | ″ |  |
 | `--portal-sidebar-amber` | `var(--portal-status-attention)` | ″ |  |
 | `--portal-sidebar-popover-radius` | `10px` | ″ |  |
 | `--portal-sidebar-count-fill` | `var(--portal-raw-brand-25)` | `var(--portal-raw-brand-10)` |  |

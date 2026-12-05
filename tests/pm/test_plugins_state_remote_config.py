@@ -31,7 +31,13 @@ def test_pm_runtime_reads_the_local_selection_without_the_plane(remote_home, mon
     for name in [m for m in sys.modules if m.startswith("plugins.config_backends.remote")]:
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.setitem(sys.modules, "plugins.config_backends.remote", None)
-    assert plugins_state.read_home_selection(remote_home)["plugins"]["enabled"] == ["alpha"]
+    managed_dir = remote_home.parent / "etc-hermes"
+    managed_dir.mkdir()
+    (managed_dir / "config.yaml").write_text("memory:\n  provider: honcho\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed_dir))
+    selection = plugins_state.read_home_selection(remote_home)
+    assert selection["plugins"]["enabled"] == ["alpha"]
+    assert "memory" not in selection
     assert plugins_state.read_home_selection(remote_home / "absent") is None
 
 

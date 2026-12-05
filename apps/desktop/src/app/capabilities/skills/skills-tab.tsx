@@ -169,8 +169,11 @@ function ScopedSkillsTab({
     }
   }
 
-  const focusSkillEditor = () => {
-    expandSkillPaneIfCollapsed()
+  const focusSkillEditor = (inDialog: boolean) => {
+    if (!inDialog) {
+      expandSkillPaneIfCollapsed()
+    }
+
     editorContainer.current?.scrollIntoView?.({ block: 'nearest' })
     editorApi.current?.focus()
   }
@@ -181,13 +184,13 @@ function ScopedSkillsTab({
     }
   }, [skillEditor])
 
-  const openSkillEditor = async (name: string) => {
+  const openSkillEditor = async (name: string, inDialog: boolean) => {
     if (saving.current) {
       return
     }
 
     if (skillEditor?.name === name) {
-      focusSkillEditor()
+      focusSkillEditor(inDialog)
 
       return
     }
@@ -207,7 +210,10 @@ function ScopedSkillsTab({
         return
       }
 
-      expandSkillPaneIfCollapsed()
+      if (!inDialog) {
+        expandSkillPaneIfCollapsed()
+      }
+
       setSkillEditor({ name })
       setSkillDraft(node.content)
     } catch (err) {
@@ -407,7 +413,7 @@ function ScopedSkillsTab({
                     setArchiveTarget(skill.name)
                   }
                 }}
-                onEdit={() => void openSkillEditor(skill.name)}
+                onEdit={() => void openSkillEditor(skill.name, Boolean(inDialog))}
                 profile={profile}
                 skill={skill}
               />

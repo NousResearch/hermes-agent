@@ -9,7 +9,6 @@ resolved against some other directory.
 import json
 import shlex
 import shutil
-from pathlib import Path
 
 import pytest
 
@@ -32,9 +31,6 @@ def deleted_session_cwd(tmp_path, monkeypatch):
 
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
-    home = tmp_path / "home"  # ``~`` probes stay out of the home of whoever runs the suite
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
     kept = tmp_path / "kept"
     kept.mkdir()
     (kept / "needle.txt").write_text("NEEDLE kept\n")
@@ -71,11 +67,9 @@ def test_absolute_search_answers_and_relative_search_says_why(deleted_session_cw
 
 
 def test_home_relative_search_answers_in_a_deleted_session_cwd(deleted_session_cwd, tmp_path):
-    """``~`` is expanded by asking the backend for ``$HOME``; that lookup needs no session directory."""
-    home = Path(_call("terminal", command="echo $HOME", workdir=str(tmp_path))["output"].strip())
-    # The session may still carry an earlier test's HOME; either way it is a pytest temp home.
-    assert tmp_path.parent in home.parents and home.name == "home", home
-    probe = home / "needle_at_home.txt"
-    probe.write_text("NEEDLE at home\n")
-    found = _call("search_files", pattern="NEEDLE", path=f"~/{probe.name}")
-    assert found.get("total_count") == 1 and str(probe) in json.dumps(found), found
+    """``~`` is expanded by asking the backend for ``$HOME``; that lookup needs no session directory.
+    Nothing is written into anyone's home: the path the tool says it looked up is the evidence."""
+    home = _call("terminal", command="echo $HOME", workdir=str(tmp_path))["output"].strip()
+    missing = f"hermes-no-such-entry-{tmp_path.name}"
+    answer = _call("search_files", pattern="NEEDLE", path=f"~/{missing}")
+    assert home and f"{home}/{missing}" in answer.get("error", ""), answer

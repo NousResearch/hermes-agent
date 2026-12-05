@@ -41,7 +41,7 @@ from hermes_cli.models_catalog_static import (
     _AGGREGATOR_PROVIDERS,
     _AZURE_FOUNDRY_RESPONSES_PREFIXES,
     _BORROWED_MODEL_PROVIDERS,
-    _LIVE_FIRST_PICKER_PROVIDERS,
+    _LIVE_FIRST_PICKER_PROVIDERS, _LIVE_CATALOG_IS_WHOLE,
     _MODELS_DEV_PREFERRED,
     _OPENAI_FAST_MODE_PREFIXES,
     _OPENAI_ULTRAFAST_MODELS,
@@ -1600,7 +1600,7 @@ def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -
         rows = CuratedFallbackModels(profile.fallback_models) if profile.fallback_models else None
     else:
         curated = list(static_catalog(normalized)) or list(profile.fallback_models or ())
-        if not curated:
+        if not curated or normalized in _LIVE_CATALOG_IS_WHOLE:
             rows = live
         else:
             primary, secondary = (live, curated) if normalized in _LIVE_FIRST_PICKER_PROVIDERS else (curated, live)

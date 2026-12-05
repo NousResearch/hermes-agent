@@ -34,6 +34,7 @@ export {
   hasUnresolvedToolCall,
   isRedeliveredToolEvent,
   markQueuedPromptStarted,
+  parseStoredToolResult,
   QUESTION_CARD_TOOLS,
   queuedPromptAwaitsNextTurn,
   restorePendingBlockingToolCall,

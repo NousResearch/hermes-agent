@@ -381,6 +381,12 @@ export const zhHantAssistant = {
       resultUnavailable: '結果無法使用',
       resultInterrupted: '已中斷',
       memoryWriteNoted: '已記下記憶寫入',
+      previewSummary: size => `目前為預覽（共 ${size}）`,
+      previewSummaryUnknown: '目前為預覽',
+      showAllOutput: '顯示全部',
+      loadingFullOutput: '載入中…',
+      loadFullOutputFailed: '無法載入完整輸出',
+      retryLoadFullOutput: '重試',
       actions: {
         read: '已讀取',
         reading: '正在讀取',

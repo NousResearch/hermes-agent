@@ -5368,6 +5368,12 @@ export const frOverrides = {
       resultUnavailable: 'Résultat indisponible',
       resultInterrupted: 'Interrompu',
       memoryWriteNoted: 'Écriture en mémoire enregistrée',
+      previewSummary: size => `Aperçu (${size} au total)`,
+      previewSummaryUnknown: 'Aperçu affiché',
+      showAllOutput: 'Tout afficher',
+      loadingFullOutput: 'Chargement…',
+      loadFullOutputFailed: 'Impossible de charger la sortie complète',
+      retryLoadFullOutput: 'Réessayer',
       actions: {
         read: 'Lu',
         reading: 'Lecture en cours',

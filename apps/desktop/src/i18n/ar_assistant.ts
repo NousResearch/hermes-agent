@@ -374,6 +374,12 @@ export const arAssistant = {
       resultUnavailable: 'النتيجة غير متاحة',
       resultInterrupted: 'تمت المقاطعة',
       memoryWriteNoted: 'تم تسجيل كتابة الذاكرة',
+      previewSummary: size => `عرض المعاينة (${size} إجمالاً)`,
+      previewSummaryUnknown: 'عرض المعاينة',
+      showAllOutput: 'عرض الكل',
+      loadingFullOutput: 'جارٍ التحميل…',
+      loadFullOutputFailed: 'تعذر تحميل المخرجات الكاملة',
+      retryLoadFullOutput: 'إعادة المحاولة',
       actions: {
         read: 'قراءة',
         reading: 'جار القراءة',

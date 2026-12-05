@@ -22,7 +22,9 @@ __all__ = [
     "CONTENT_REFUSED_METADATA_KEY",
     "CONTENT_REFUSED_NOTICE",
     "DB_PERSISTED_MARKER_KEY",
+    "DEFAULT_TOOL_PREVIEW_CHARS",
     "QUEUED_PROMPT_METADATA_KEY",
+    "WHOLE_CARD_TOOL_NAMES",
     "AnchoredView",
     "AnchoredWindow",
     "BatchAppendProgress",
@@ -72,6 +74,36 @@ __all__ = [
     "batch_progress",
     "stamp_live",
 ]
+
+#: Default opt-in character budget for SQL-truncated generic tool outputs on initial transcript pages.
+DEFAULT_TOOL_PREVIEW_CHARS = 2048
+
+#: Tool names whose results are consumed whole by structured Desktop cards and renderers
+#: (diffs, clarify answers, todos, generated images, delegate fan-outs, connectors, MCP setup,
+#: catalog installs, theme picker, onboarding setup steps, deferred tool-call bridge, agent
+#: delivery, screenshots/vision, TTS/media, and web search result cards). Never truncated by
+#: ``TranscriptRead.tool_preview_chars``.
+WHOLE_CARD_TOOL_NAMES: frozenset[str] = frozenset({
+    "edit_file",
+    "patch",
+    "write_file",
+    "clarify",
+    "todo",
+    "todo_list",
+    "image_generate",
+    "delegate_task",
+    "manage_connections",
+    "setup_mcp",
+    "manage_catalog",
+    "set_theme",
+    "setup_beat",
+    "tool_call",
+    "message_agent",
+    "text_to_speech",
+    "browser_take_screenshot",
+    "vision_analyze",
+    "web_search",
+})
 
 #: Prefix of a stored ``content`` cell holding JSON-encoded structured content; NUL cannot collide with text.
 CONTENT_JSON_PREFIX = "\x00json:"
@@ -817,6 +849,8 @@ class TranscriptRead:
     """What ``read_transcript`` reads: the ``view``, a page (``limit`` ``None`` reads to the end, ``offset`` skips, ``latest`` pages back from the newest end and still returns chronological order), keyset paging after ``after_id``, and ``include_lineage`` to read the compression lineage root to tip.
 
     ``after_id`` combines with neither ``latest`` or ``offset``, nor the ``DISPLAY`` view, nor ``include_lineage``.
+    ``tool_preview_chars`` optionally slices long generic ``tool`` row bodies inside storage (keeping
+    structured card tool results whole) and stamps ``content_truncated`` / ``content_bytes`` / ``content_chars``.
     """
 
     view: TranscriptView = TranscriptView.ACTIVE
@@ -825,6 +859,8 @@ class TranscriptRead:
     latest: bool = False
     after_id: Optional[MessageId] = None
     include_lineage: bool = False
+    tool_preview_chars: Optional[int] = None
+    extra_whole_tool_names: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if self.after_id is not None and (self.latest or self.offset):
@@ -833,6 +869,8 @@ class TranscriptRead:
             raise ValueError("after_id is incompatible with include_compacted (deduped display reads use offset paging)")
         if self.after_id is not None and self.include_lineage:
             raise ValueError("after_id is incompatible with include_ancestors (merged-lineage reads use offset paging)")
+        if self.tool_preview_chars is not None and (type(self.tool_preview_chars) is not int or self.tool_preview_chars <= 0):
+            raise ValueError("tool_preview_chars must be a positive int or None")
 
 
 # The stored row dict's key order (the ``messages`` columns minus the two display-index columns); ``_compressed_summary`` follows last and only when true.
@@ -879,6 +917,9 @@ class TranscriptRow:
     absorbed_message_uids: Optional[str] = None
     tool_call_uids: Optional[str] = None
     tool_call_uid: Optional[str] = None
+    content_truncated: bool = False
+    content_bytes: Optional[int] = None
+    content_chars: Optional[int] = None
 
     def as_wire_row(self) -> dict[str, JsonValue]:
         active, compacted = {
@@ -896,6 +937,12 @@ class TranscriptRow:
         out: dict[str, JsonValue] = {key: derived[key] if key in derived else getattr(self, key) for key in _WIRE_ROW_KEYS}
         if self.compressed_summary:
             out["_compressed_summary"] = True
+        if self.content_truncated:
+            out["content_truncated"] = True
+            if self.content_bytes is not None:
+                out["content_bytes"] = self.content_bytes
+            if self.content_chars is not None:
+                out["content_chars"] = self.content_chars
         return out
 
 
@@ -1119,8 +1166,26 @@ class MessageRepository(Protocol):
         """The session's human prompts in display order after the ``after_row_id`` cursor, at most ``limit``, from one snapshot."""
         ...
 
-    def read_prompt_page(self, session_id: SessionId, row_id: MessageId, *, limit: int = 120) -> Optional[PromptPage]:
+    def read_prompt_page(
+        self,
+        session_id: SessionId,
+        row_id: MessageId,
+        *,
+        limit: int = 120,
+        tool_preview_chars: Optional[int] = None,
+        extra_whole_tool_names: frozenset[str] = frozenset(),
+    ) -> Optional[PromptPage]:
         """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt."""
+        ...
+
+    def read_display_message(
+        self,
+        session_id: SessionId,
+        message_id: MessageId,
+        *,
+        include_lineage: bool = True,
+    ) -> Optional[TranscriptRow]:
+        """One display-visible stored row of ``session_id`` (or its resume lineage when ``include_lineage``) with its full, untruncated content; ``None`` when absent, rewound, model-only, or owned by another session."""
         ...
 
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:

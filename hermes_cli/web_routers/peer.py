@@ -50,6 +50,7 @@ _ROUTES: dict[tuple[str, str], str] = {
         ("POST", "v1/runs/*/steer"), ("POST", "v1/runs/*/approval"), ("POST", "v1/runs/*/clarify"),
         ("POST", "v1/runs/*/resolve-unknown"),
         ("PATCH", "api/sessions/*"), ("DELETE", "api/sessions/*"), ("GET", "api/sessions/*/messages"),
+        ("GET", "api/sessions/*/messages/*"),
         ("POST", "api/sessions/*/fork"), ("POST", "api/sessions/*/model"),
         ("GET", "api/jobs"), ("POST", "api/jobs"), ("GET", "api/jobs/*"), ("PATCH", "api/jobs/*"),
         ("DELETE", "api/jobs/*"), ("POST", "api/jobs/*/pause"), ("POST", "api/jobs/*/resume"),

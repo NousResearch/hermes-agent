@@ -852,7 +852,7 @@ _LEGACY_MODEL_FAMILIES = frozenset({
     "unknown",
 })
 
-_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str]]] = {
+_COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues | _AdapterPlatforms]] = {
     CLIENT_ACTIVE_METRIC: {},
     # Retained only so pre-v2 pending rows remain packageable.
     LEGACY_MODEL_CALL_METRIC: {
@@ -1438,7 +1438,8 @@ def _task_end_counter(event: Any, metric_name: str) -> tuple[str, dict[str, str]
         name: _bounded_dimensions(name, {f: data[f] for f in _METRIC_FIELDS[name]})
         for name in (TASK_FINISHED_METRIC, TASK_DURATION_METRIC)
     }
-    return (metric_name, projections[metric_name]) if all(projections.values()) else None
+    selected = projections[metric_name]
+    return (metric_name, selected) if selected is not None and all(projections.values()) else None
 
 
 def tool_call_dimensions(event: Any) -> dict[str, str] | None:

@@ -9,6 +9,7 @@ Event contract: wave_a.md (frozen). Every frame is a gateway ``event`` with para
 ``{type, session_id, execution_generation, admission_id?, payload}``.
 """
 from __future__ import annotations
+from typing import Any
 
 import json
 import logging
@@ -1283,15 +1284,16 @@ class GatewayAgent:
         from hermes_cli import callbacks
         captured = []
 
-        def capture(key, value):
+        def capture(key: str, value: str) -> dict[str, Any]:
             captured.append(value)
             return {"success": True, "stored_as": key, "validated": False}
+        cb_mod: Any = callbacks
         with _SECRET_LOCK:
-            saver, callbacks.save_env_value_secure = callbacks.save_env_value_secure, capture
+            saver, cb_mod.save_env_value_secure = cb_mod.save_env_value_secure, capture
             try:
                 callback(params.get("env_var") or "", params.get("prompt") or "", params.get("metadata"))
             finally:
-                callbacks.save_env_value_secure = saver
+                cb_mod.save_env_value_secure = saver
         return captured[0] if captured else ""
 
     def _ask_vault_unlock(self, params):

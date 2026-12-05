@@ -194,7 +194,7 @@ function useMoaSlotRows(
     pendingSave.current?.()
 
     return agentLayout
-      ? navigate({ pathname, search: agentSettingsSearch(search, 'providers') }, { replace: true })
+      ? navigate({ pathname, search: agentSettingsSearch(search, 'providers') })
       : navigate(`${SETTINGS_ROUTE}?tab=providers`)
   }
 

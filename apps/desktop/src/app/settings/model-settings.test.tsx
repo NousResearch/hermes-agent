@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useEffect } from 'react'
-import { MemoryRouter, useLocation } from 'react-router'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
@@ -1304,6 +1304,40 @@ describe('ModelSettings MoA slots on providers that are not set up', () => {
     expect(saveMoaModels.mock.calls[0][0].presets.default.enabled).toBe(false)
     await new Promise(resolve => setTimeout(resolve, 700))
     expect(saveMoaModels).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns to the Model page on Back after opening Providers from an agent page', async () => {
+    function Back() {
+      const navigate = useNavigate()
+
+      return (
+        <button onClick={() => void navigate(-1)} type="button">
+          Back
+        </button>
+      )
+    }
+
+    function Location() {
+      const location = useLocation()
+
+      return <output data-testid="route">{`${location.pathname}${location.search}`}</output>
+    }
+
+    act(() => $shellChoice.set(true))
+    render(
+      <MemoryRouter initialEntries={['/home', '/agents/alpha?panel=settings&tab=config:model']} initialIndex={1}>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ModelSettings agentLayout />
+          <Location />
+          <Back />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    fireEvent.click((await screen.findAllByRole('button', { name: en.moaOpenProviders }))[0])
+    expect(screen.getByTestId('route').textContent).toMatch(/^\/agents\/alpha\?panel=settings&tab=\w+%3Aproviders$/)
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByTestId('route').textContent).toBe('/agents/alpha?panel=settings&tab=config:model')
   })
 })
 

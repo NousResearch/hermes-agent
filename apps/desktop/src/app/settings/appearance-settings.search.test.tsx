@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { $commandPaletteOpen, $commandPalettePage, $commandPaletteSeed } from '@/store/command-palette'
+import { $promptPinned } from '@/store/prompt-pin'
 import { $shellChoice } from '@/store/shell-variant'
 import { ThemeProvider } from '@/themes/context'
 
@@ -50,6 +51,22 @@ function renderPage(subpage: string) {
 }
 
 describe('Appearance page search', () => {
+  it('lets a desktop reader unpin prompts from the searchable chat settings', () => {
+    const initial = $promptPinned.get()
+    try {
+      $promptPinned.set(true)
+      renderPage('chat-display')
+      const toggle = screen.getByRole('switch', { name: 'Pin user messages while scrolling' })
+      fireEvent.click(toggle)
+      expect($promptPinned.get()).toBe(false)
+      expect(localStorage.getItem('hermes.desktop.promptPinned')).toBe('false')
+      expect(appearanceSearchEntries(en, 'en', true).some(entry => entry.id === 'setting:appearance.prompt-pin')).toBe(true)
+      expect(appearanceSearchEntries(en, 'en', false).some(entry => entry.id === 'setting:appearance.prompt-pin')).toBe(false)
+    } finally {
+      $promptPinned.set(initial)
+    }
+  })
+
   it('searches every subpage and labels a hit with the page it lives on', () => {
     renderPage('typography')
 

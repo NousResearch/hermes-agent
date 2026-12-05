@@ -266,6 +266,12 @@ export const SETTINGS_MANIFEST = {
       'toolView',
       'toolCalls'
     ),
+    promptPin: {
+      subpage: 'chat-display',
+      keywords: ['sticky', 'pin', 'unpin', 'prompt', 'scroll'],
+      available: portal => portal,
+      copy: (_t, _portal, locale) => advancedRowCopy('promptPin', locale)
+    },
     hideCodeDiffs: redesignedAppearanceSetting(
       'chat-display',
       ['code', 'diff', 'patch', 'file edits', 'inline', 'added', 'removed'],

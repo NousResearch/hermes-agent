@@ -546,9 +546,30 @@ def _live_cache_signature() -> Optional[str]:
     return live_cache_signature()
 
 
+def _config_signature(home: Path) -> Optional[str]:
+    """Stat signature of *home*'s ``config.yaml`` (``mtime_ns:size`` or ``"absent"``), or None on error."""
+    try:
+        st = (Path(home) / "config.yaml").stat()
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return None
+    return f"{st.st_mtime_ns}:{st.st_size}"
+
+
+def _managed_scope_present() -> bool:
+    """True when an enterprise managed-scope directory exists (its overlay can change fetch_policy)."""
+    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
+    if override:
+        return Path(override).is_dir()
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        return False
+    return Path("/etc/hermes").is_dir()
+
+
 def _read_settled_record(path: Path) -> dict:
     """Read ``cache/default-plugins.settled``; legacy plain-text identity files return ``defaults_hash=None``."""
-    empty = {"identity": "", "defaults_hash": None, "defaults": None, "live_cache_sig": None}
+    empty = {"identity": "", "defaults_hash": None, "defaults": None, "live_cache_sig": None, "config_sigs": None}
     try:
         raw = path.read_text(encoding="utf-8-sig").strip() if path.is_file() else ""
     except OSError:
@@ -563,12 +584,15 @@ def _read_settled_record(path: Path) -> dict:
         return empty
     if not isinstance(data, dict):
         return empty
-    dhash, live_sig, defaults = data.get("defaults_hash"), data.get("live_cache_sig"), data.get("defaults")
+    dhash, live_sig, defaults, csigs = (
+        data.get("defaults_hash"), data.get("live_cache_sig"), data.get("defaults"), data.get("config_sigs"),
+    )
     return {
         "identity": data["identity"] if isinstance(data.get("identity"), str) else "",
         "defaults_hash": dhash if isinstance(dhash, str) and dhash else None,
         "defaults": [str(n) for n in defaults] if isinstance(defaults, list) else None,
         "live_cache_sig": live_sig if isinstance(live_sig, str) and live_sig else None,
+        "config_sigs": {str(k): str(v) for k, v in csigs.items()} if isinstance(csigs, dict) else None,
     }
 
 
@@ -579,7 +603,8 @@ def _read_settled(path: Path) -> tuple[str, Optional[str]]:
 
 
 def _write_settled(path: Path, identity: str, defaults_hash: str, *,
-                   default_names: Optional[list[str]] = None, live_cache_sig: Optional[str] = None) -> None:
+                   default_names: Optional[list[str]] = None, live_cache_sig: Optional[str] = None,
+                   config_sigs: Optional[dict[str, str]] = None) -> None:
     from utils import atomic_write_text
     path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict = {"identity": identity, "defaults_hash": defaults_hash}
@@ -587,6 +612,8 @@ def _write_settled(path: Path, identity: str, defaults_hash: str, *,
         payload["defaults"] = sorted(default_names)
     if live_cache_sig is not None:
         payload["live_cache_sig"] = live_cache_sig
+    if config_sigs is not None:
+        payload["config_sigs"] = config_sigs
     atomic_write_text(path, json.dumps(payload), tmp_prefix=f"{path.name}.tmp-")
 
 
@@ -608,6 +635,29 @@ def _fast_settled_hit(root: Path, allowed_homes: list[Path]) -> bool:
         return False
     expected = rec["defaults"]
     return not expected or all(all(name in _recorded(home) for name in expected) for home in allowed_homes)
+
+
+def _fast_settled_hit_before_policy(root: Path, homes: list[Path]) -> bool:
+    """Stat-only fast path that avoids importing ``hermes_cli.config`` and parsing every home's
+    ``config.yaml`` on steady-state CLI boots when every home's config file and recorded defaults
+    are unchanged since the last clean settle."""
+    if fetch_policy is not _UNPATCHED_FETCH_POLICY or default_entries is not _UNPATCHED_DEFAULT_ENTRIES:
+        return False
+    if not homes or _managed_scope_present():
+        return False
+    rec = _read_settled_record(_state(root, "settled"))
+    csigs = rec["config_sigs"]
+    if not csigs or rec["defaults_hash"] is None or rec["live_cache_sig"] is None or rec["defaults"] is None:
+        return False
+    live_sig = _live_cache_signature()
+    if live_sig is None or live_sig != rec["live_cache_sig"] or rec["identity"] != _identity():
+        return False
+    for home in homes:
+        sig = _config_signature(home)
+        if sig is None or csigs.get(str(home)) != sig:
+            return False
+    expected = rec["defaults"]
+    return not expected or all(all(name in _recorded(home) for name in expected) for home in homes)
 
 
 # ── detached child & boot-bootstrap step ─────────────────────────────────────
@@ -697,12 +747,14 @@ def install_and_record(*, say: Callable[[str], None] = print, wait: float = 900.
             return outcome
         _note_success(root, _BACKOFF)
         if allowed_homes:
+            csigs = {str(h): sig for h in allowed_homes if (sig := _config_signature(h)) is not None}
             _write_settled(
                 _state(root, "settled"),
                 _identity(),
                 _defaults_hash(used_entries),
                 default_names=[e.name for e in used_entries],
                 live_cache_sig=_live_cache_signature(),
+                config_sigs=csigs if len(csigs) == len(allowed_homes) else None,
             )
         return outcome
 
@@ -719,10 +771,14 @@ def step_install_default_plugins() -> dict:
         homes = list(dependency_homes())
         if any(_is_remote_config_backend(home) for home in homes):
             return {"ok": True, "skipped": "remote-config-backend"}
+        if homes and os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").strip().lower() in ("1", "true", "yes"):
+            return {"ok": True, "skipped": "lazy-installs-disabled"}
+        root = Path(dependency_home_root())
+        if _fast_settled_hit_before_policy(root, homes):
+            return {"ok": True}
         policies = {home: fetch_policy(home) for home in homes}
         if homes and all(policy == "denied" for policy in policies.values()):
             return {"ok": True, "skipped": "lazy-installs-disabled"}
-        root = Path(dependency_home_root())
         allowed_homes = [home for home, policy in policies.items() if policy == "allowed"]
         if all(policy != "unreadable" for policy in policies.values()):
             if _fast_settled_hit(root, allowed_homes):
@@ -739,6 +795,9 @@ def step_install_default_plugins() -> dict:
         return {"ok": True, "spawned": spawn_install(), "owed": True}
     except (OSError, ValueError) as exc:  # unreadable profiles dir, failed spawn: still owed, retried next boot
         return {"ok": False, "error": str(exc), "owed": True}
+
+
+_UNPATCHED_FETCH_POLICY = fetch_policy
 
 
 __all__ = [

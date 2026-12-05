@@ -300,3 +300,25 @@ def test_a_timed_out_status_probe_never_strands_index_lock(tmp_path):
     _git_version_info(tmp_path, include_untracked=True)
 
     assert not (tmp_path / ".git" / "index.lock").exists()
+
+
+def test_get_base_version_skips_git_status_and_rev_list(tmp_path, monkeypatch):
+    """get_base_version resolves the latest merged release tag without invoking git status or rev-list."""
+    from hermes_cli import version_info
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(version_info, "_resolve_stamp_file", lambda: None)
+    monkeypatch.setattr(version_info, "_resolve_repo_dir", lambda: repo)
+
+    seen_cmds: list[tuple[str, ...]] = []
+
+    def fake_run_git(_repo, *args):
+        seen_cmds.append(args)
+        if args[:2] == ("tag", "--merged"):
+            return "v0.23.5\nv0.23.6\n"
+        raise AssertionError(f"unexpected git call during get_base_version: {args}")
+
+    monkeypatch.setattr(version_info, "_run_git", fake_run_git)
+    assert version_info.get_base_version() == "0.23.6"
+    assert seen_cmds == [("tag", "--merged", "HEAD", "--list", "v[0-9]*")]

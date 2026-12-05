@@ -18,7 +18,7 @@ import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
-import { $projectTree } from '@/store/projects'
+import { allProjectTreeSessions } from '@/store/project-tree'
 import {
   $cronSessions,
   $currentCwd,
@@ -1892,12 +1892,7 @@ function upsertResolvedSession(
 // the only rows guaranteed to name their owning profile (the gateway stamps
 // the request scope onto them), so owner resolution has to see them.
 function projectTreeSessions(): SessionInfo[] {
-  return $projectTree
-    .get()
-    .flatMap(project => [
-      ...(project.previewSessions ?? []),
-      ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
-    ])
+  return allProjectTreeSessions()
 }
 
 // The best cached row for a stored id, across every list that can hold one.

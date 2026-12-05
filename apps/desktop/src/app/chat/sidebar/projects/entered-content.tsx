@@ -45,7 +45,8 @@ export function EnteredProjectContent({
   onNewSessionSplit,
   repoWorktrees,
   liveSessions,
-  removedSessionIds
+  removedSessionIds,
+  paging
 }: {
   project: SidebarProjectTree
   renderRows: (sessions: SessionInfo[]) => React.ReactNode
@@ -55,7 +56,13 @@ export function EnteredProjectContent({
   repoWorktrees?: Record<string, HermesGitWorktree[]>
   liveSessions?: SessionInfo[]
   removedSessionIds?: ReadonlySet<string>
+  paging?: { hasMore: boolean; loadingMore: boolean; loadOlder: () => void }
 }) {
+  const { t } = useI18n()
+  const hasMore = Boolean(paging?.hasMore)
+  const loadingMore = Boolean(paging?.loadingMore)
+  const onLoadOlder = paging?.loadOlder
+
   if (!project.repos.length) {
     return null
   }
@@ -63,7 +70,15 @@ export function EnteredProjectContent({
   // Home's rows aren't anchored to a folder, so there's no repo or worktree
   // structure to show — just the chats, paged so a huge Home stays cheap.
   if (project.isNoProject) {
-    return <HomeSessions project={project} renderRows={renderRows} />
+    return (
+      <HomeSessions
+        hasMore={hasMore}
+        loadingMore={loadingMore}
+        onLoadOlder={onLoadOlder}
+        project={project}
+        renderRows={renderRows}
+      />
+    )
   }
 
   const single = project.repos.length === 1
@@ -85,14 +100,27 @@ export function EnteredProjectContent({
           showHeader={!single}
         />
       ))}
+      {hasMore && onLoadOlder && (
+        <WorkspaceShowMoreRow
+          disabled={loadingMore}
+          label={loadingMore ? t.sidebar.loading : t.sidebar.loadOlder}
+          onClick={onLoadOlder}
+        />
+      )}
     </>
   )
 }
 
 function HomeSessions({
+  hasMore = false,
+  loadingMore = false,
+  onLoadOlder,
   project,
   renderRows
 }: {
+  hasMore?: boolean
+  loadingMore?: boolean
+  onLoadOlder?: () => void
   project: SidebarProjectTree
   renderRows: (sessions: SessionInfo[]) => React.ReactNode
 }) {
@@ -103,9 +131,15 @@ function HomeSessions({
   return (
     <>
       {renderRows(home.shown)}
-      {home.more > 0 && (
+      {home.more > 0 ? (
         <WorkspaceShowMoreRow label={t.sidebar.showMoreIn(home.more, project.label)} onClick={home.showMore} />
-      )}
+      ) : hasMore && onLoadOlder ? (
+        <WorkspaceShowMoreRow
+          disabled={loadingMore}
+          label={loadingMore ? t.sidebar.loading : t.sidebar.loadOlder}
+          onClick={onLoadOlder}
+        />
+      ) : null}
     </>
   )
 }

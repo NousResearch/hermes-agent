@@ -189,6 +189,7 @@ export const zhHantChrome = {
     showMoreIn: (count, label) => `在 ${label} 中再顯示 ${count} 個`,
     loading: '載入中…',
     loadMore: '載入更多',
+    loadOlder: '載入較早對話',
     loadCount: step => `再載入 ${step} 個`,
     messageCount: count => `${count} 條訊息`,
     toolCallCount: count => `${count} 次工具調用`,

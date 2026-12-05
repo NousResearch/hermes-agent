@@ -303,6 +303,7 @@ export const arChrome = {
     showMoreIn: (count, label) => `إظهار ${count} أخرى في ${label}`,
     loading: 'جار التحميل...',
     loadMore: 'تحميل المزيد',
+    loadOlder: 'تحميل الأقدم',
     loadCount: step => `تحميل ${step} أخرى`,
     row: {
       pin: 'تثبيت',

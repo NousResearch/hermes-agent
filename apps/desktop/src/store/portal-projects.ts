@@ -413,12 +413,24 @@ export interface PortalProjectBackendSessions {
   sessions: SessionInfo[] | null
   loading: boolean
   failed: boolean
+  /** True iff older pages remain on the backend after the currently loaded `sessions`. */
+  hasMore?: boolean
+  /** Opaque cursor pointing after the last session of the latest loaded page. */
+  nextCursor?: null | string
+  /** True while an explicit "Load older" page request is in flight. */
+  loadingMore?: boolean
+  /** Pinned or currently running sessions belonging to this project that fell outside page 1. */
+  shelfSessions?: SessionInfo[]
 }
 
 export interface BackendProjectTreeSummary {
   id: string
   sessionCount?: number | null
   sessionIds?: readonly string[] | null
+  previewSessions?: readonly SessionInfo[] | null
+  shelfSessions?: readonly SessionInfo[] | null
+  hasMore?: boolean | null
+  nextCursor?: string | null
 }
 
 export const $portalProjectSessions = atom<Record<string, PortalProjectBackendSessions>>({})
@@ -472,8 +484,70 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
 }
 
+function tagOwnedSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
+  const profile = session.profile?.trim() || owner.profile || 'default'
+  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
+
+  return {
+    ...session,
+    profile,
+    ...(connectionId ? { connection_id: connectionId } : {})
+  }
+}
+
+function dedupeSessionsById(rows: readonly SessionInfo[]): SessionInfo[] {
+  const seen = new Set<string>()
+  const out: SessionInfo[] = []
+
+  for (const row of rows) {
+    if (row?.id && !seen.has(row.id)) {
+      seen.add(row.id)
+      out.push(row)
+    }
+  }
+
+  return out
+}
+
+function buildPagedPortalProjectEntry(
+  owner: AgentSidebarOwner,
+  node: BackendProjectTreeSummary,
+  prev: PortalProjectBackendSessions | undefined,
+  sessionIds: string[],
+  sessionCount: number
+): PortalProjectBackendSessions {
+  const freshPage1 = dedupeSessionsById((node.previewSessions ?? []).map(row => tagOwnedSession(row, owner)))
+  const shelfSessions = dedupeSessionsById((node.shelfSessions ?? []).map(row => tagOwnedSession(row, owner)))
+  const freshIds = new Set(freshPage1.map(row => row.id))
+  const olderCarried =
+    prev?.sessions && prev.sessions.length > freshPage1.length
+      ? prev.sessions.filter(row => !freshIds.has(row.id))
+      : []
+  const mergedSessions = olderCarried.length ? dedupeSessionsById([...freshPage1, ...olderCarried]) : freshPage1
+  const keptOlderTail = olderCarried.length > 0
+  const hasMore = keptOlderTail ? Boolean(prev?.hasMore) : Boolean(node.hasMore)
+  const nextCursor = keptOlderTail ? (prev?.nextCursor ?? null) : (node.nextCursor ?? null)
+  const combinedIds = Array.from(
+    new Set([...sessionIds, ...mergedSessions.map(row => row.id), ...shelfSessions.map(row => row.id)])
+  )
+
+  return {
+    failed: false,
+    hasMore,
+    loading: false,
+    loadingMore: prev?.loadingMore ?? false,
+    nextCursor,
+    sessionCount: Math.max(mergedSessions.length, sessionCount),
+    sessionIds: combinedIds,
+    sessions: mergedSessions,
+    shelfSessions
+  }
+}
+
 /** Merge authoritative `projects.tree` counts and session IDs for one owner into `$portalProjectSessions`.
- *  Preserves already-hydrated `sessions` rows and returns hydrated project IDs whose backend session set changed. */
+ *  Preserves already-hydrated `sessions` rows and returns hydrated project IDs whose backend session set changed.
+ *  When a node carries S4 paging metadata (`hasMore` boolean), seeds or head-merges page 1 + `shelfSessions`
+ *  directly so expanding the project needs no second RPC and already-loaded older pages stay intact. */
 export function applyBackendProjectTreeCounts(
   owner: AgentSidebarOwner,
   nodes: readonly BackendProjectTreeSummary[]
@@ -504,6 +578,12 @@ export function applyBackendProjectTreeCounts(
         ? Math.max(0, node.sessionCount)
         : sessionIds.length
     const prev = current[key]
+
+    if (typeof node.hasMore === 'boolean') {
+      changed = true
+      next[key] = buildPagedPortalProjectEntry(owner, node, prev, sessionIds, sessionCount)
+      continue
+    }
 
     if (prev) {
       const idsChanged = !sameStringList(prev.sessionIds, sessionIds)
@@ -561,23 +641,132 @@ export function setPortalProjectSessionsLoading(owner: AgentSidebarOwner, projec
   })
 }
 
+export function setPortalProjectSessionsLoadingMore(
+  owner: AgentSidebarOwner,
+  projectId: string,
+  loadingMore: boolean
+): void {
+  const key = portalProjectCacheKey(owner, projectId)
+  const current = $portalProjectSessions.get()
+  const prev = current[key]
+
+  if (!prev || prev.loadingMore === loadingMore) {
+    return
+  }
+
+  $portalProjectSessions.set({
+    ...current,
+    [key]: { ...prev, loadingMore }
+  })
+}
+
+export interface PortalProjectPagingMeta {
+  hasMore?: boolean
+  nextCursor?: null | string
+  shelfSessions?: SessionInfo[]
+}
+
 export function setPortalProjectSessionsLoaded(
   owner: AgentSidebarOwner,
   projectId: string,
   sessions: SessionInfo[],
   sessionIds: string[],
-  sessionCount: number
+  sessionCount: number,
+  paging?: PortalProjectPagingMeta
 ): void {
   const key = portalProjectCacheKey(owner, projectId)
   const current = $portalProjectSessions.get()
+  const prev = current[key]
+  const isPaged = paging !== undefined && typeof paging.hasMore === 'boolean'
+
+  if (isPaged && prev?.sessions && prev.sessions.length > sessions.length) {
+    // Forced page-1 refresh on a project that already loaded older pages: merge head onto tail.
+    const headIds = new Set(sessions.map(row => row.id))
+    const olderTail = prev.sessions.filter(row => !headIds.has(row.id))
+
+    if (olderTail.length > 0) {
+      const merged = dedupeSessionsById([...sessions, ...olderTail])
+      const shelfSessions = paging.shelfSessions ?? prev.shelfSessions ?? []
+      const combinedIds = Array.from(
+        new Set([...sessionIds, ...merged.map(row => row.id), ...shelfSessions.map(row => row.id)])
+      )
+
+      $portalProjectSessions.set({
+        ...current,
+        [key]: {
+          failed: false,
+          hasMore: Boolean(prev.hasMore),
+          loading: false,
+          loadingMore: false,
+          nextCursor: prev.nextCursor ?? null,
+          sessionCount: Math.max(merged.length, sessionCount),
+          sessionIds: combinedIds,
+          sessions: merged,
+          shelfSessions
+        }
+      })
+      return
+    }
+  }
+
   $portalProjectSessions.set({
     ...current,
     [key]: {
       failed: false,
       loading: false,
+      loadingMore: false,
       sessionCount,
       sessionIds,
-      sessions
+      sessions,
+      ...(isPaged
+        ? {
+            hasMore: Boolean(paging.hasMore),
+            nextCursor: paging.nextCursor ?? null,
+            shelfSessions: paging.shelfSessions ?? []
+          }
+        : { hasMore: false, nextCursor: null })
+    }
+  })
+}
+
+/** Append one cursor-fetched page onto an already-loaded project entry, deduplicating by session id. */
+export function appendPortalProjectSessionsPage(
+  owner: AgentSidebarOwner,
+  projectId: string,
+  pageRows: SessionInfo[],
+  meta: {
+    hasMore: boolean
+    nextCursor: null | string
+    sessionCount: number
+    sessionIds: string[]
+  }
+): void {
+  const key = portalProjectCacheKey(owner, projectId)
+  const current = $portalProjectSessions.get()
+  const prev = current[key]
+  const merged = dedupeSessionsById([...(prev?.sessions ?? []), ...pageRows])
+  const shelfSessions = prev?.shelfSessions ?? []
+  const combinedIds = Array.from(
+    new Set([
+      ...(prev?.sessionIds ?? []),
+      ...meta.sessionIds,
+      ...merged.map(row => row.id),
+      ...shelfSessions.map(row => row.id)
+    ])
+  )
+
+  $portalProjectSessions.set({
+    ...current,
+    [key]: {
+      failed: false,
+      hasMore: meta.hasMore,
+      loading: false,
+      loadingMore: false,
+      nextCursor: meta.nextCursor,
+      sessionCount: Math.max(merged.length, meta.sessionCount),
+      sessionIds: combinedIds,
+      sessions: merged,
+      shelfSessions
     }
   })
 }
@@ -625,10 +814,224 @@ export interface MergedPortalProjectView {
   loading: boolean
   hydrated: boolean
   failed: boolean
+  hasMore: boolean
+  loadingMore: boolean
 }
 
 function sessionTimestamp(row: Pick<SessionInfo, 'last_active' | 'started_at'>): number {
   return Number(row.last_active || row.started_at || 0)
+}
+
+function computePagedPortalProjectCount(params: {
+  allAgentSessionsById: ReadonlyMap<string, SessionInfo>
+  backendEntry: PortalProjectBackendSessions
+  backendOwnerMap?: ReadonlyMap<string, string>
+  backendRows: readonly SessionInfo[]
+  excludedByState: (
+    id: string,
+    row?: Pick<SessionInfo, 'archived' | 'connection_id' | 'cwd' | 'id' | 'profile' | 'project_id'>
+  ) => boolean
+  loadedProjectSessions: readonly SessionInfo[]
+  mergedById: ReadonlyMap<string, SessionInfo>
+  projectId: string
+  visibleCount: number
+}): number {
+  const {
+    allAgentSessionsById,
+    backendEntry,
+    backendOwnerMap,
+    backendRows,
+    excludedByState,
+    loadedProjectSessions,
+    mergedById,
+    projectId,
+    visibleCount
+  } = params
+  const knownBackendRows = new Map<string, SessionInfo | undefined>()
+
+  for (const id of backendEntry.sessionIds) {
+    if (id) {
+      knownBackendRows.set(id, undefined)
+    }
+  }
+
+  for (const row of backendRows) {
+    if (row.id) {
+      knownBackendRows.set(row.id, row)
+    }
+  }
+
+  const excludedBackendIds = new Set<string>()
+
+  for (const [id, row] of knownBackendRows) {
+    if (excludedByState(id, row)) {
+      excludedBackendIds.add(id)
+    }
+  }
+
+  for (const [id, liveRow] of allAgentSessionsById) {
+    if (excludedBackendIds.has(id) || knownBackendRows.has(id)) {
+      continue
+    }
+
+    const ownedHere =
+      liveRow.project_id === projectId || (backendOwnerMap?.get(id) === projectId && liveRow.project_id !== '')
+
+    if (ownedHere && excludedByState(id, liveRow)) {
+      excludedBackendIds.add(id)
+    }
+  }
+
+  let liveAddedCount = 0
+
+  for (const row of loadedProjectSessions) {
+    if (mergedById.has(row.id) && !knownBackendRows.has(row.id)) {
+      liveAddedCount += 1
+    }
+  }
+
+  return Math.max(visibleCount, backendEntry.sessionCount - excludedBackendIds.size + liveAddedCount)
+}
+
+function pagedTailBoundary(rows: readonly SessionInfo[]): { id: string; ts: number } | null {
+  if (!rows.length) {
+    return null
+  }
+
+  let tailTs = Number.POSITIVE_INFINITY
+  let tailId = ''
+
+  for (const row of rows) {
+    const ts = sessionTimestamp(row)
+
+    if (ts < tailTs || (ts === tailTs && (!tailId || row.id < tailId))) {
+      tailTs = ts
+      tailId = row.id
+    }
+  }
+
+  return { id: tailId, ts: tailTs }
+}
+
+function rowBelongsInPagedWindow(
+  row: SessionInfo,
+  backendRowIds: ReadonlySet<string>,
+  tail: { id: string; ts: number } | null,
+  optimisticTarget: string | null | undefined,
+  projectId: string
+): boolean {
+  if (backendRowIds.has(row.id) || optimisticTarget === projectId || row.is_active || !tail) {
+    return true
+  }
+
+  const ts = sessionTimestamp(row)
+
+  return ts > tail.ts || (ts === tail.ts && row.id > tail.id)
+}
+
+function seedMergedLiveRows(params: {
+  archivedIds: ReadonlySet<string>
+  backendEntry: PortalProjectBackendSessions
+  loadedProjectSessions: readonly SessionInfo[]
+  optimisticFor: (id: string) => string | null | undefined
+  projectId: string
+  removedIds: ReadonlySet<string>
+}): Map<string, SessionInfo> {
+  const { archivedIds, backendEntry, loadedProjectSessions, optimisticFor, projectId, removedIds } = params
+  const mergedById = new Map<string, SessionInfo>()
+  const clipToPagedWindow =
+    backendEntry.sessions !== null && Boolean(backendEntry.hasMore) && backendEntry.sessions.length > 0
+  const backendRowIds = clipToPagedWindow
+    ? new Set([
+        ...(backendEntry.sessions ?? []).map(row => row.id),
+        ...(backendEntry.shelfSessions ?? []).map(row => row.id)
+      ])
+    : null
+  const pageTail = clipToPagedWindow && backendEntry.sessions ? pagedTailBoundary(backendEntry.sessions) : null
+
+  for (const row of loadedProjectSessions) {
+    if (removedIds.has(row.id) || archivedIds.has(row.id) || row.archived) {
+      continue
+    }
+
+    if (backendRowIds && !rowBelongsInPagedWindow(row, backendRowIds, pageTail, optimisticFor(row.id), projectId)) {
+      continue
+    }
+
+    mergedById.set(row.id, row)
+  }
+
+  return mergedById
+}
+
+function buildHydratedPortalProjectView(params: {
+  allAgentSessionsById: ReadonlyMap<string, SessionInfo>
+  backendEntry: PortalProjectBackendSessions
+  backendOwnerMap?: ReadonlyMap<string, string>
+  excludedByState: (
+    id: string,
+    row?: Pick<SessionInfo, 'archived' | 'connection_id' | 'cwd' | 'id' | 'profile' | 'project_id'>
+  ) => boolean
+  filtering?: boolean
+  filterSession?: (row: SessionInfo) => boolean
+  loadedProjectSessions: readonly SessionInfo[]
+  mergedById: Map<string, SessionInfo>
+  projectId: string
+}): MergedPortalProjectView {
+  const {
+    allAgentSessionsById,
+    backendEntry,
+    backendOwnerMap,
+    excludedByState,
+    filtering,
+    filterSession,
+    loadedProjectSessions,
+    mergedById,
+    projectId
+  } = params
+  const extra: SessionInfo[] = []
+  const backendRows = [...(backendEntry.sessions ?? []), ...(backendEntry.shelfSessions ?? [])]
+
+  for (const row of backendRows) {
+    if (mergedById.has(row.id) || excludedByState(row.id, row)) {
+      continue
+    }
+
+    if (filterSession && !filterSession(row)) {
+      continue
+    }
+
+    mergedById.set(row.id, row)
+    extra.push(row)
+  }
+
+  extra.sort((a, b) => sessionTimestamp(b) - sessionTimestamp(a))
+  const sessions = [...loadedProjectSessions.filter(row => mergedById.has(row.id)), ...extra]
+  const hasMore = Boolean(backendEntry.hasMore)
+  const count =
+    hasMore && !filtering
+      ? computePagedPortalProjectCount({
+          allAgentSessionsById,
+          backendEntry,
+          backendOwnerMap,
+          backendRows,
+          excludedByState,
+          loadedProjectSessions,
+          mergedById,
+          projectId,
+          visibleCount: sessions.length
+        })
+      : sessions.length
+
+  return {
+    count,
+    failed: backendEntry.failed,
+    hasMore,
+    hydrated: true,
+    loading: backendEntry.loading,
+    loadingMore: Boolean(backendEntry.loadingMore),
+    sessions
+  }
 }
 
 /** Merge live `$sessions` rows with lazily hydrated `projects.project_sessions` rows and
@@ -671,8 +1074,10 @@ export function mergePortalProjectView(params: {
     return {
       count: loadedProjectSessions.length,
       failed: false,
+      hasMore: false,
       hydrated: true,
       loading: false,
+      loadingMore: false,
       sessions: [...loadedProjectSessions]
     }
   }
@@ -681,8 +1086,10 @@ export function mergePortalProjectView(params: {
     return {
       count: loadedProjectSessions.length,
       failed: false,
+      hasMore: false,
       hydrated: false,
       loading: false,
+      loadingMore: false,
       sessions: [...loadedProjectSessions]
     }
   }
@@ -717,40 +1124,27 @@ export function mergePortalProjectView(params: {
     })
   }
 
-  const mergedById = new Map<string, SessionInfo>()
-
-  for (const row of loadedProjectSessions) {
-    if (!removedIds.has(row.id) && !archivedIds.has(row.id) && !row.archived) {
-      mergedById.set(row.id, row)
-    }
-  }
+  const mergedById = seedMergedLiveRows({
+    archivedIds,
+    backendEntry,
+    loadedProjectSessions,
+    optimisticFor,
+    projectId: project.id,
+    removedIds
+  })
 
   if (backendEntry.sessions !== null) {
-    const extra: SessionInfo[] = []
-
-    for (const row of backendEntry.sessions) {
-      if (mergedById.has(row.id) || excludedByState(row.id, row)) {
-        continue
-      }
-
-      if (filterSession && !filterSession(row)) {
-        continue
-      }
-
-      mergedById.set(row.id, row)
-      extra.push(row)
-    }
-
-    extra.sort((a, b) => sessionTimestamp(b) - sessionTimestamp(a))
-    const sessions = [...loadedProjectSessions.filter(row => mergedById.has(row.id)), ...extra]
-
-    return {
-      count: sessions.length,
-      failed: backendEntry.failed,
-      hydrated: true,
-      loading: backendEntry.loading,
-      sessions
-    }
+    return buildHydratedPortalProjectView({
+      allAgentSessionsById,
+      backendEntry,
+      backendOwnerMap,
+      excludedByState,
+      filtering,
+      filterSession,
+      loadedProjectSessions,
+      mergedById,
+      projectId: project.id
+    })
   }
 
   if (filtering) {
@@ -759,8 +1153,10 @@ export function mergePortalProjectView(params: {
     return {
       count: sessions.length,
       failed: backendEntry.failed,
+      hasMore: Boolean(backendEntry.hasMore),
       hydrated: false,
       loading: backendEntry.loading,
+      loadingMore: Boolean(backendEntry.loadingMore),
       sessions
     }
   }
@@ -777,8 +1173,10 @@ export function mergePortalProjectView(params: {
   return {
     count: countedIds.size + overflow,
     failed: backendEntry.failed,
+    hasMore: Boolean(backendEntry.hasMore),
     hydrated: false,
     loading: backendEntry.loading,
+    loadingMore: Boolean(backendEntry.loadingMore),
     sessions: [...mergedById.values()]
   }
 }

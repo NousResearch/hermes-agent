@@ -1370,6 +1370,17 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             await asyncio.sleep(1)  # Poll interval
 
     async def _process_inbound(self, msg_data: dict[str, Any]) -> None:
+        # Drop configured agent chatter before event building, batching, or busy
+        # steering. Inspect only the new body, never the quoted human message.
+        prefixes = self.config.extra.get("ignored_message_prefixes", [])
+        if isinstance(prefixes, str):
+            prefixes = prefixes.split(",")
+        body = str(msg_data.get("body") or "").lstrip().casefold()
+        if isinstance(prefixes, (list, tuple)) and any(
+            isinstance(prefix, str) and prefix.strip()
+            and body.startswith(prefix.strip().casefold()) for prefix in prefixes
+        ):
+            return
         event = await self._build_message_event(msg_data)
         if event:
             # Fire-and-forget: a slow bridge /read must not delay dispatch.

@@ -16,6 +16,7 @@ import os
 import time
 from dataclasses import asdict
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Optional
 
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
@@ -60,7 +61,7 @@ _PRUNE_TX_BATCH = 200
 def _group_lineage_batches(
     session_ids: list[str],
     conversations: dict[str, tuple[str, ...]],
-    parents: Optional[dict[str, Optional[str]]] = None,
+    parents: Optional[Mapping[str, Optional[str]]] = None,
     batch_size: Optional[int] = None,
 ) -> list[list[str]]:
     """Pack *session_ids* into write-transaction batches of up to *batch_size* without splitting

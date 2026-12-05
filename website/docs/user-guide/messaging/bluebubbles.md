@@ -177,6 +177,8 @@ Send and receive iMessages. Markdown is automatically stripped for clean plain-t
 ### Tapback Reactions
 Love, like, dislike, laugh, emphasize, and question reactions. Requires the BlueBubbles [Private API helper](https://docs.bluebubbles.app/helper-bundle/installation).
 
+Incoming tapbacks need no Private API. When an authorized sender adds one of those six to a message the agent sent, the agent receives it as `reaction:added:<emoji>` with the reacted-to message as reply context. Removed tapbacks, emoji and sticker tapbacks, and tapbacks on other people's messages are acknowledged without starting a turn.
+
 ### Typing Indicators
 Shows "typing..." in the iMessage conversation while the agent is processing. Requires Private API.
 

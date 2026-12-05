@@ -124,6 +124,12 @@ def test_a_catalog_only_alias_is_stripped_on_the_wire_before_any_context_resolut
     """A fresh process whose first use of ``X-900k`` is the wire (an auxiliary model) reads the stored login's
     catalog itself, so the bare slug goes out instead of an alias Codex rejects."""
     token = _jwt("account-a")
-    catalogs({(token, CHATGPT): [_row(300_000, 700_000)]})
-    monkeypatch.setattr("agent.codex_service_tiers._account_catalog_token", lambda _token: token)
+    catalogs({(token, GATEWAY): [_row(300_000, 700_000)]})
+    asked = []
+    real_get = mm.model_metadata_http.get
+    monkeypatch.setattr(mm.model_metadata_http, "get", lambda url, **kw: asked.append(url) or real_get(url, **kw))
+    # The stored login is bound to a gateway: its catalog is read there, and only there.
+    monkeypatch.setattr("hermes_cli.auth_codex.resolve_codex_runtime_credentials",
+                        lambda **_kw: {"api_key": token, "base_url": GATEWAY})
     assert mm.strip_codex_context_variant_suffix(f"{FUTURE}-900k") == FUTURE
+    assert asked and all(url.startswith(GATEWAY) for url in asked)

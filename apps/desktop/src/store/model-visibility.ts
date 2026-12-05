@@ -272,6 +272,8 @@ export function resolveVisibleKeys(
   for (const provider of providers) {
     const providerPrefix = `${provider.slug}::`
 
+    foldSiblingKeys(provider, next)
+
     if (stored.has(emptyProviderSentinelKey(provider.slug))) {
       continue
     }
@@ -286,6 +288,18 @@ export function resolveVisibleKeys(
   }
 
   return next
+}
+
+/** A `…-900k` row the user kept visible before it folded into its base row counts as the base's
+ *  key, so the picker and Edit Models read and edit one choice (the next save drops the old key). */
+function foldSiblingKeys(provider: ModelOptionProvider, keys: Set<string>): void {
+  for (const family of collapseModelFamilies(provider.models ?? [])) {
+    const siblingKey = family.contextId ? modelVisibilityKey(provider.slug, family.contextId) : null
+
+    if (siblingKey && keys.delete(siblingKey)) {
+      keys.add(modelVisibilityKey(provider.slug, family.id))
+    }
+  }
 }
 
 /** Resolve which keys are currently visible for DISPLAY: the resolved working

@@ -103,15 +103,22 @@ def _account_catalog_token(access_token: Any) -> str | None:
 
 
 def warm_cold_catalog() -> bool:
-    """In a process that has tried no Codex catalog read yet, read this profile's own (stored login, official
-    endpoint) through the cached probe. True when one was read. Lets a catalog-only ``-900k`` alias that
+    """In a process that has tried no Codex catalog read yet, read this profile's own (stored login, at the
+    endpoint it is bound to) through the cached probe. True when one was read. Lets a catalog-only ``-900k`` alias that
     reaches the wire before any context resolution (an auxiliary model, say) still be recognised."""
     from agent import model_metadata as metadata
     from agent.codex_headers import CODEX_AUX_BASE_URL
+    from hermes_cli.auth_codex import resolve_codex_runtime_credentials
+    from hermes_cli.auth_constants import AuthError
     if metadata._codex_oauth_context_cache:  # a read was already attempted (a miss is negative-cached)
         return False
-    token = _account_catalog_token(None)
-    return bool(token) and bool(metadata._fetch_codex_oauth_context_lengths_with_source(token, CODEX_AUX_BASE_URL)[0])
+    try:
+        creds = resolve_codex_runtime_credentials(read_only=True)
+    except AuthError:  # no Codex login on this profile
+        return False
+    # The credential's own route, never a fixed host: a gateway's key is asked at that gateway only.
+    token, base = creds.get("api_key"), str(creds.get("base_url") or "").strip() or CODEX_AUX_BASE_URL
+    return isinstance(token, str) and bool(token) and bool(metadata._fetch_codex_oauth_context_lengths_with_source(token, base)[0])
 
 
 def codex_account_offers_tier(

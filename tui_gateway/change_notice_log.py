@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hermes_cli.sqlite_safe_read import connect_tracked
+from hermes_cli.sqlite_safe_read import UntrackableConnectionError, connect_tracked
 from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
 
 MAX_TRACKED_ROWS = 10_000
@@ -95,7 +95,7 @@ def read_session_fingerprints(
             if not fields:
                 return None
             return _scan_fingerprints(conn, fields, max_rows)
-    except (sqlite3.Error, OSError):
+    except (sqlite3.Error, OSError, UntrackableConnectionError):
         return None
 
 

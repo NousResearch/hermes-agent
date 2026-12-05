@@ -662,7 +662,8 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
             continue
         if event not in _change_sigs:
             if event == "sessions.changed" and isinstance(sig, dict):
-                _seed_sessions_fingerprints(sig)
+                with contextlib.suppress(Exception):  # health: allow BLE001 -- seeding is best-effort; a failed seed falls back to full_refresh on the next move
+                    _seed_sessions_fingerprints(sig)
             _change_sigs[event] = sig
             continue
         floor = _CHANGE_BROADCAST_FLOOR_S.get(event, 0.0)
@@ -670,8 +671,12 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
             continue
         if floor and now - _change_broadcast_at.get(event, -floor) < floor:
             continue  # floored: old signature stays so it re-fires when the window opens
-        before, _change_sigs[event] = _change_sigs[event], sig
-        payload = diff_fn[0](before, sig) if diff_fn else payload_fn()
+        before = _change_sigs[event]
+        try:
+            payload = diff_fn[0](before, sig) if diff_fn else payload_fn()
+        except Exception:  # health: allow BLE001 -- a failing payload builder must never kill the shared change-watcher thread; leave sig unconsumed so the next tick retries
+            continue
+        _change_sigs[event] = sig
         if payload is None:
             continue
         _change_broadcast_at[event] = now

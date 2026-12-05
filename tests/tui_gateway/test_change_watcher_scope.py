@@ -357,3 +357,61 @@ def test_explicit_full_refresh_and_bounded_ring_buffer(multi_profile_watcher):
 def test_legacy_empty_payload_remains_valid_in_contract():
     registry.check_payload("sessions.changed", {})
     registry.check_payload("projects.changed", {})
+
+
+def test_payload_builder_error_keeps_watcher_alive_and_retries(multi_profile_watcher, monkeypatch):
+    homes, events = multi_profile_watcher
+    db = homes["default"] / "state.db"
+    _init_minimal_sessions_db(db, [("s1", "Initial", 1, "/repo", None)])
+    (homes["coder"] / "projects.db").write_bytes(b"seed")
+    server._broadcast_watched_changes(now=0.0)
+
+    # Trigger both a sessions.changed move and a projects.changed move.
+    _exec_sql(db, "UPDATE sessions SET title = 'Moved' WHERE id = 's1'", bump=1)
+    (homes["coder"] / "projects.db").write_bytes(b"updated-coder")
+    _bump_mtime(homes["coder"] / "projects.db", 2)
+
+    orig_sessions_watch = server._CHANGE_WATCHES["sessions.changed"]
+    should_fail = {"sessions": True}
+
+    def flaky_diff(before, after):
+        if should_fail["sessions"]:
+            raise RuntimeError("transient diff failure")
+        return orig_sessions_watch[3](before, after)
+
+    monkeypatch.setitem(
+        server._CHANGE_WATCHES,
+        "sessions.changed",
+        (orig_sessions_watch[0], orig_sessions_watch[1], orig_sessions_watch[2], flaky_diff),
+    )
+
+    # First pass: sessions.changed payload builder raises, but watcher must stay alive
+    # and sibling projects.changed must still broadcast in the same pass.
+    server._broadcast_watched_changes(now=10.0)
+    assert _events_of(events, "sessions.changed") == []
+    proj_events = _events_of(events, "projects.changed")
+    assert len(proj_events) == 1
+    assert proj_events[0]["profiles"] == ["coder"]
+
+    # Second pass: once the transient error clears, the un-consumed sessions.changed
+    # signature retries and broadcasts the moved session without losing the change.
+    should_fail["sessions"] = False
+    server._broadcast_watched_changes(now=20.0)
+    sess_events = _events_of(events, "sessions.changed")
+    assert len(sess_events) == 1
+    assert sess_events[0]["profiles"] == ["default"]
+    assert sess_events[0]["changes"][0]["session_ids"] == ["s1"]
+
+
+def test_read_session_fingerprints_handles_untrackable_connection_error(tmp_path, monkeypatch):
+    from hermes_cli.sqlite_safe_read import UntrackableConnectionError
+    from tui_gateway import change_notice_log
+
+    db = tmp_path / "state.db"
+    _init_minimal_sessions_db(db, [("s1", "Initial", 1, "/repo", None)])
+
+    def raise_untrackable(*_args, **_kwargs):
+        raise UntrackableConnectionError("refusing untracked path")
+
+    monkeypatch.setattr(change_notice_log, "connect_tracked", raise_untrackable)
+    assert change_notice_log.read_session_fingerprints(db) is None

@@ -56,7 +56,10 @@ describe('useCyclingPlaceholder', () => {
 
     expect(result.current).toMatchObject({ animated: false, leaving: null, phrase: 'Ask Hermes anything' })
 
-    act(() => void vi.advanceTimersByTime(3_200))
+    act(() => void vi.advanceTimersByTime(9_599))
+    expect(result.current).toMatchObject({ animated: false, leaving: null, phrase: 'Ask Hermes anything' })
+
+    act(() => void vi.advanceTimersByTime(1))
 
     expect(result.current.animated).toBe(true)
     expect(result.current.leaving).toBe('Ask Hermes anything')
@@ -75,7 +78,7 @@ describe('useCyclingPlaceholder', () => {
     )
 
     rerender({ stopped: true })
-    act(() => void vi.advanceTimersByTime(10_000))
+    act(() => void vi.advanceTimersByTime(20_000))
 
     expect(result.current).toMatchObject({ animated: false, leaving: null, phrase: 'Ask Hermes anything' })
   })
@@ -88,7 +91,7 @@ describe('useCyclingPlaceholder', () => {
       { initialProps: { scopeKey: 'a' }, wrapper }
     )
 
-    act(() => void vi.advanceTimersByTime(3_200))
+    act(() => void vi.advanceTimersByTime(9_600))
     expect(result.current.phrase).toBe('Give Hermes a task')
 
     rerender({ scopeKey: 'b' })
@@ -101,7 +104,7 @@ describe('useCyclingPlaceholder', () => {
 
     const { result } = renderHook(() => useCyclingPlaceholder({ scopeKey: 'a', stopped: false }), { wrapper })
 
-    act(() => void vi.advanceTimersByTime(10_000))
+    act(() => void vi.advanceTimersByTime(20_000))
 
     expect(result.current).toMatchObject({ animated: false, leaving: null })
   })
@@ -112,7 +115,7 @@ describe('useCyclingPlaceholder', () => {
 
     const { result } = renderHook(() => useCyclingPlaceholder({ scopeKey: 'a', stopped: false }), { wrapper })
 
-    act(() => void vi.advanceTimersByTime(10_000))
+    act(() => void vi.advanceTimersByTime(20_000))
 
     expect(result.current).toMatchObject({ animated: false, leaving: null })
   })

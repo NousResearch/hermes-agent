@@ -354,7 +354,7 @@
 .portal-subagent-popover-state {
   flex-shrink: 0;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-display);
 }

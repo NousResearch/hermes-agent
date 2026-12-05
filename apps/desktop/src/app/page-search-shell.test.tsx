@@ -130,8 +130,15 @@ it('pins the tab bar fill once the sentinel leaves the scroller top without repe
     takeRecords() {
       return []
     }
+    // Not intersecting means the sentinel has left through the scroller's top, as on a real scroll.
     emit(isIntersecting: boolean) {
-      this.callback([{ isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+      const entry = {
+        boundingClientRect: { top: isIntersecting ? 10 : -10 } as DOMRectReadOnly,
+        isIntersecting,
+        rootBounds: { top: 0 } as DOMRectReadOnly
+      } as IntersectionObserverEntry
+
+      this.callback([entry], this as unknown as IntersectionObserver)
     }
   }
 

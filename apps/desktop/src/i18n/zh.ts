@@ -566,8 +566,10 @@ export const zhOverrides = {
       keysTools: '工具',
       keysSettings: '设置',
       mcp: 'MCP',
-      archivedChats: '已归档对话',
+      archivedChats: '已归档会话',
       sessions: '会话',
+      usage: '用量',
+      system: '系统',
       backup: '备份与迁移',
       backupOnly: '备份',
       about: '关于',
@@ -656,6 +658,7 @@ export const zhOverrides = {
       failed: '失败',
       kinds: { bundled: '内置', disk: '磁盘', runtime: '运行时' },
       installModal: {
+        runInBackground: '在后台运行',
         installFromGit: '从 Git 安装',
         reviewRepository: '检查仓库',
         repoPlaceholder: 'https://github.com/owner/repo',
@@ -1707,9 +1710,9 @@ export const zhOverrides = {
         invoices: '发票',
         plan: '套餐',
         paymentAndCredits: '支付与额度',
-        usage: '用量'
+        usage: '套餐限额'
       },
-      usage: { title: '用量' },
+      usage: { title: '套餐限额' },
       buyCredits: {
         customAmount: '自定义充值金额',
         title: '立即购买额度',
@@ -1963,6 +1966,10 @@ export const zhOverrides = {
       updateDirFailed: '无法更新默认目录',
       clearDirFailed: '无法清除默认目录'
     },
+    backup: {
+      unavailableHere:
+        '此智能体不可用：它的设置保存在远程配置中，而不是其机器上的设置文件，而备份和迁移需要复制该文件。'
+    },
     toolsets: {
       loadingConfig: '正在加载配置',
       savedTitle: '凭据已保存',
@@ -2045,6 +2052,10 @@ export const zhOverrides = {
         needsSetupConfirmAction: '仍然选择'
       },
       browserRealProfile: {
+        unavailable:
+          '不可用：运行 Hermes 的机器没有将 Chrome、Edge、Brave 或 Chromium 设为默认浏览器，因此没有可复制的配置文件。云端智能体始终没有。',
+        unavailableNoProfile:
+          '暂不可用：运行 Hermes 的机器上的默认浏览器从未打开过，因此没有可复制的配置文件。请先打开一次以创建配置文件，然后再回来。',
         label: '使用我的真实浏览器配置文件',
         description:
           '将默认浏览器的登录信息和 Cookie 复制到托管快照中，代理使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新会话。',
@@ -2169,6 +2180,13 @@ export const zhOverrides = {
       emptyHint: '在下方目录中浏览，一键安装经过审核的插件。',
       loadFailed: '无法加载 agent 插件',
       toggleFailed: (name: string) => `无法切换 ${name}`,
+      restartRequired: '需要重启',
+      restartRequiredTip: '重启 Hermes 后此插件才会生效。',
+      restartRequiredToast: (name: string) => `${name} 已开启。重启 Hermes 后生效。`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} 需要重启 Hermes 才能生效。`
+          : `${count} 个插件需要重启 Hermes 才能生效：${names}。`,
       legacyBackend: '此后端版本较旧，不支持按键名切换插件 — 请更新 Hermes 后再在此管理。',
       portableBadge: '便携',
       alreadyInstalled: (name: string) => `${name} 已安装在此配置中。`,
@@ -2332,6 +2350,15 @@ export const zhOverrides = {
     commandCenter: '命令中心',
     appearance: '外观',
     settings: '设置',
+    allAgents: '所有智能体',
+    agentLabel: '智能体',
+    portalBilling: '账单和额度在门户中管理',
+    status: '状态',
+    troubleshooting: '故障排查',
+    logs: '日志',
+    thisDevice: '此设备',
+    activeChats: '活跃对话',
+    versionLabel: '版本',
     changeTheme: '更改主题',
     changeColorMode: '更改颜色模式…',
     pets: {
@@ -2403,7 +2430,7 @@ export const zhOverrides = {
     },
     sectionEntries: {
       sessions: { title: '会话面板', detail: '搜索、置顶与管理会话' },
-      system: { title: '系统面板', detail: '网关状态、日志、重启/更新' },
+      system: { title: '系统面板', detail: '网关状态、日志和诊断' },
       usage: { title: '用量面板', detail: '词元、成本与技能活动' }
     },
     providerNavigate: '导航',
@@ -3733,6 +3760,8 @@ export const zhOverrides = {
     gitUnusable: 'Hermes 无法在这台电脑上运行 Git，因此无法检查更新。',
     latestBody: '你正在运行最新版本。',
     latestBodyBackend: '后端正在运行最新版本。',
+    latestBodyBackendTrack: track => `后端正在运行最新版本（${track}）。`,
+    latestBodyBackendAhead: track => `后端领先于最新发布版本（${track}）。`,
     allSetTitle: '已是最新',
     availableTitle: '有可用更新',
     availableBody: '新版 Hermes 已可安装。',
@@ -4071,7 +4100,8 @@ export const zhOverrides = {
       updateFailed: '模型选项更新失败',
       fastFailed: '快速模式更新失败',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Daybreak 更新失败'
+      daybreakFailed: 'Daybreak 更新失败',
+      extendedContext: (size: string) => `${size} 上下文`
     },
     gatewayMenu: {
       connectionLabel: '连接',
@@ -4564,6 +4594,8 @@ export const zhOverrides = {
       contentRefusedNotice: '该消息被模型的安全过滤器拒绝 — 请换一个问题重试。',
       editMessage: '编辑消息',
       expandMessage: '展开消息',
+      pinPrompts: '固定提示',
+      unpinPrompts: '取消固定提示',
       scrollToBottom: '滚动到底部',
       stop: '停止',
       restorePrevious: '恢复上一个检查点',
@@ -4636,6 +4668,7 @@ export const zhOverrides = {
       copyFile: '复制文件',
       copyPath: '复制路径',
       failedCalls: (count: number) => `${count} 次工具调用失败`,
+      notRecordedCalls: (count: number) => `另有 ${count} 次工具调用未记录`,
       skillActivity: {
         loading: '正在加载技能',
         loaded: '已加载技能',
@@ -4662,6 +4695,12 @@ export const zhOverrides = {
       resultUnavailable: '结果不可用',
       resultInterrupted: '已中断',
       memoryWriteNoted: '已记下记忆写入',
+      previewSummary: size => `当前为预览（共 ${size}）`,
+      previewSummaryUnknown: '当前为预览',
+      showAllOutput: '显示全部',
+      loadingFullOutput: '加载中…',
+      loadFullOutputFailed: '无法加载完整输出',
+      retryLoadFullOutput: '重试',
       actions: {
         read: '已读取',
         reading: '正在读取',

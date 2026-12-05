@@ -21,6 +21,7 @@ import threading
 from collections import OrderedDict
 from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterator, Optional
 
 _OWNER: ContextVar[Optional[str]] = ContextVar("hermes_lsp_deferred_owner", default=None)
@@ -42,6 +43,9 @@ class _Note:
 _QUEUED: OrderedDict[str, OrderedDict[str, _Note]] = OrderedDict()
 # owner -> tokens of its checks still running (their verdict lands in _QUEUED or nowhere)
 _PENDING: dict[str, set[object]] = {}
+# abs path -> digest of what write_file / patch last wrote there, newest last
+_LAST_WRITTEN: OrderedDict[str, str] = OrderedDict()
+_MAX_WRITTEN = 512
 
 
 @contextlib.contextmanager
@@ -92,15 +96,46 @@ def restore(owner: Optional[str], path: str, notes) -> None:
             post(owner, path, note.text, note.baseline_text)
 
 
+def record_write(path: str, text: str) -> None:
+    """Remember what a file tool (any session) just wrote to ``path``."""
+    from agent.lsp.edit_check import _digest
+    digest = _digest(text)
+    with _LOCK:
+        _LAST_WRITTEN.pop(path, None)
+        _LAST_WRITTEN[path] = digest
+        excess = len(_LAST_WRITTEN) - _MAX_WRITTEN
+        if excess > 0:  # oldest first, never a path a queued verdict still needs
+            queued = {p for notes in _QUEUED.values() for p in notes}
+            for old in [p for p in _LAST_WRITTEN if p not in queued][:excess]:
+                del _LAST_WRITTEN[old]
+
+
+def _changed_outside_file_tools(path: str) -> bool:
+    """True iff ``path`` no longer holds what the last ``write_file`` / ``patch`` wrote to it: a shell
+    command, script or editor changed it since, or it is gone, so a verdict about it describes code
+    the agent no longer has.  A later file-tool edit, by any session, keeps the verdict (that edit's
+    own check decides what it fixed)."""
+    with _LOCK:
+        digest = _LAST_WRITTEN.get(path)
+    if digest is None:
+        return False
+    from agent.lsp.edit_check import _digest
+    try:
+        return _digest(Path(path).read_text(encoding="utf-8-sig", errors="replace")) != digest
+    except OSError:
+        return True
+
+
 def pop_notes(*owners: Optional[str]) -> list[tuple[str, str]]:
-    """Every queued ``(path, text)`` for ``owners``, oldest first, and clear them."""
-    out: list[tuple[str, str]] = []
+    """Every queued ``(path, text)`` for ``owners``, oldest first, and clear them; notes about a file
+    changed outside the file tools since are dropped."""
+    taken: list[tuple[str, _Note]] = []
     with _LOCK:
         for owner in dict.fromkeys(o for o in owners if o):
             notes = _QUEUED.pop(owner, None)
             if notes:
-                out.extend((path, note.text) for path, note in notes.items())
-    return out
+                taken.extend(notes.items())
+    return [(path, note.text) for path, note in taken if not _changed_outside_file_tools(path)]
 
 
 def track_pending(owner: str) -> object:
@@ -149,5 +184,5 @@ def forward_to_agent(agent: Any) -> None:
         queue_plugin_notice(agent, f"lsp:{path}", text)
 
 
-__all__ = ["TURN_END_WAIT", "bind_owner", "current_owner", "forward_to_agent", "pop_notes", "post", "restore",
-           "settle_for_agent", "settled", "take", "track_pending"]
+__all__ = ["TURN_END_WAIT", "bind_owner", "current_owner", "forward_to_agent", "pop_notes", "post", "record_write",
+           "restore", "settle_for_agent", "settled", "take", "track_pending"]

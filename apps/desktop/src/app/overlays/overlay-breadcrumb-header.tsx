@@ -18,6 +18,8 @@ interface OverlayBreadcrumbHeaderProps {
   /** A child's own sub-page (third nav level). */
   grandchild?: OverlayNavLink
   group: OverlayNavGroup
+  /** Whether clicking the group crumb navigates away from the current page (HADESK-395). */
+  groupNavigable?: boolean
   /** Optional click handler for the root breadcrumb (e.g. Settings opens the sidebar menu). */
   onRootClick?: () => void
   rootLabel: string
@@ -29,6 +31,7 @@ export function OverlayBreadcrumbHeader({
   description,
   grandchild,
   group,
+  groupNavigable = true,
   onRootClick,
   rootLabel,
   trailing
@@ -49,7 +52,7 @@ export function OverlayBreadcrumbHeader({
             <PageBreadcrumb
               items={[
                 onRootClick ? { label: rootLabel, onClick: onRootClick } : { label: rootLabel },
-                { label: group.label, onClick: group.onSelect },
+                groupNavigable ? { label: group.label, onClick: group.onSelect } : { label: group.label },
                 ...(grandchild && child ? [{ label: child.label, onClick: child.onSelect }] : []),
                 { label: current.label }
               ]}
@@ -74,9 +77,13 @@ export function OverlayBreadcrumbHeader({
         <ChevronRight aria-hidden className="size-3 shrink-0" />
         {child ? (
           <>
-            <Button onClick={group.onSelect} size="inline" variant="text">
-              {group.label}
-            </Button>
+            {groupNavigable ? (
+              <Button onClick={group.onSelect} size="inline" variant="text">
+                {group.label}
+              </Button>
+            ) : (
+              <span className="shrink-0">{group.label}</span>
+            )}
             <ChevronRight aria-hidden className="size-3 shrink-0" />
             {grandchild ? (
               <>

@@ -29,10 +29,14 @@ export function getAgentMessaging(owner: AgentSettingsOwner): Promise<MessagingP
   })
 }
 
+// Routine runs stay out of the agent's recent chats (Routines owns run history); the server filters
+// them so a routine firing every few minutes cannot fill the whole page. `subagent` rides along
+// because that pair is the recents shape: the server drops the `subagent` exclusion again for a
+// profile that turned on `sessions.show_subagents`, where `cron` alone would hide its delegate runs.
 export function getAgentRecentSessions(owner: AgentSettingsOwner, limit = 5, offset = 0): Promise<PaginatedSessions> {
   return hermesApi({
     ...capabilityScoped(owner),
-    path: `/api/profiles/sessions?profile=${encodeURIComponent(owner.profile)}&limit=${limit}&offset=${offset}&archived=exclude&order=recent`
+    path: `/api/profiles/sessions?profile=${encodeURIComponent(owner.profile)}&limit=${limit}&offset=${offset}&archived=exclude&order=recent&exclude_sources=cron,subagent`
   })
 }
 

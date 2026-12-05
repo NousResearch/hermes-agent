@@ -398,7 +398,7 @@
    only. Rows bleed 12px past the caption's 32px inset so their fills hold the leading dot, which
    stands on the inset; their titles start 12px after it. */
 
-.portal-section {
+.portal-sidebar .portal-section {
   display: flex;
   min-height: 0;
   flex-direction: column;
@@ -445,7 +445,7 @@
 
 /* A chat held over Pinned (session-pin-drag.ts): the section wears the focus ring, inset so the
    sidebar's own clip keeps it whole. */
-.portal-section[data-session-drop-hover='true'] {
+.portal-sidebar .portal-section[data-session-drop-hover='true'] {
   border-radius: var(--portal-radius-control);
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-inset);
@@ -1033,6 +1033,17 @@ button.portal-section-title:hover {
   padding-inline: var(--portal-sidebar-agent-inset);
 }
 
+/* A Bot Mode section inside a machine: the sidebar's own caption row, on the machine's inset. */
+.portal-agent-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.portal-agent-section > .portal-section-header {
+  padding-block: 0.375rem 0.25rem;
+  padding-inline: var(--portal-sidebar-machine-pad) 0.25rem;
+}
+
 /* ── Agent cards (item 16292:15592): the colour tile, name over a mono second line, the caret ──── */
 
 .portal-sidebar [data-slot='agent-heading'] {
@@ -1256,6 +1267,12 @@ button.portal-section-title:hover {
   display: none;
 }
 
+/* Its pager for chats still on the backend is content too (HADESK-268): an agent whose loaded chats
+   are all pinned still pages in the older ones. */
+.portal-agent-sessions:has([data-load-more]) {
+  display: block;
+}
+
 /* The agent's live Screen is a chat-shaped row that stands without chats: its list always shows.
    With chats under it the two lists read as one, on the chat rows' pitch: the padding between
    them goes. */
@@ -1300,7 +1317,7 @@ button.portal-section-title:hover {
   color: var(--portal-sidebar-row-selected-ink);
 }
 
-/* "Show 10 more" / "Show less" row under an agent's most recent chats: a chat row's pitch and
+/* "Show 10 more" / "Load more" / "Show less" row under an agent's most recent chats: a chat row's pitch and
    title inset, in the caption ink so it never reads as a chat. It sits in the list's own flow,
    after the chats it reveals: a sticky bottom edge painted it over whichever chat happened to be
    at the viewport's foot. */
@@ -1316,9 +1333,8 @@ button.portal-section-title:hover {
 
 .portal-session-more {
   display: flex;
-  /* A fold row — or the column's own labelled Load more — never grows: in the sidebar's flex
-     column that made pagination a 303px slab and crushed the Agents list. Only the horizontal
-     Show more row lets it fill (below). */
+  /* A fold row button never grows: in the sidebar's flex column that made pagination a 303px slab
+     and crushed the Agents list. Only the horizontal Show more row lets it fill (below). */
   flex: none;
   min-width: 0;
   min-height: var(--portal-sidebar-chat-row);

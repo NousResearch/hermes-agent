@@ -11,10 +11,12 @@ import { openShellSheet } from '../shell/shell-sheet'
 export function SettingsSubpageHeader({
   description,
   group,
+  groupNavigable = true,
   child
 }: {
   description?: ReactNode
   group: OverlayNavGroup
+  groupNavigable?: boolean
   child?: OverlayNavLink
 }) {
   const { t } = useI18n()
@@ -36,6 +38,7 @@ export function SettingsSubpageHeader({
       description={description}
       grandchild={grandchild}
       group={group}
+      groupNavigable={groupNavigable}
       onRootClick={openMenu}
       rootLabel={t.commandCenter.settings}
     />

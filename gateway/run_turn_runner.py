@@ -86,7 +86,8 @@ _LEDGER_PASSTHROUGH_KEYS = (
 # so the authority's ``message.complete`` carries the same error card the TUI path builds;
 # ``usage_window_message`` also marks a window-plan refusal for the chat rewording.
 _FAILURE_DESCRIPTOR_KEYS = (
-    "free_tier", "free_plan_limit", "failure_retryable", "failure_resets_at", "usage_window_message", "primary_auth_failure")
+    "auth_kind", "free_tier", "free_plan_limit", "failure_retryable", "failure_resets_at",
+    "usage_window_message", "primary_auth_failure")
 
 
 def _finite_viewer_turn() -> bool:
@@ -182,6 +183,32 @@ def _cause_chain(exc: BaseException):
         link = link.__cause__ or link.__context__
 
 
+def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, str]:
+    """Best-effort ``{"provider", "model"}`` for a pre-agent resolution failure so ``error_surface``
+    can classify OAuth vs API-key recovery instead of defaulting to "Update API key"."""
+    from hermes_cli.auth import AuthError
+
+    auth_links = [link for link in _cause_chain(exc) if isinstance(link, AuthError)]
+    if any(link.code in ("no_provider_configured", "invalid_provider") for link in auth_links):
+        return {}
+    auth_provider = next(
+        (p for link in auth_links if (p := str(link.provider or "").strip().lower()) not in ("", "auto")), "")
+    policy_provider = ""
+    policy_model = ""
+    if policy is not None:
+        with suppress(Exception):
+            from gateway.session_authorities import active_authority
+            frozen, model = policy.effective(active_authority(runner))
+            model_cfg = frozen.get("model") if isinstance(frozen, dict) else None
+            if isinstance(model_cfg, dict):
+                policy_provider = str(model_cfg.get("provider") or "").strip().lower()
+                policy_model = str(model or model_cfg.get("default") or "").strip()
+            elif model:
+                policy_model = str(model).strip()
+    provider = auth_provider or ("" if policy_provider == "auto" else policy_provider)
+    return {k: v for k, v in (("provider", provider), ("model", policy_model)) if v}
+
+
 def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, str, bool]:
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
@@ -215,10 +242,23 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # /login — the profile's own credentials were never in play.
         return (f"⚠️ This session's launch credentials are no longer available ({exc.reason}), so this "
                 "message wasn't processed. Start a new session from the CLI to bind them again.", auth_permanent, False)
-    if is_rate_limited_auth_error(exc.__cause__):
+    if any(is_rate_limited_auth_error(link) for link in _cause_chain(exc)):
         # Quota cap with valid credentials: /login cannot help; name the reset window (#89401).
         from gateway.run import _gateway_provider_error_reply
-        return _gateway_provider_error_reply(str(exc)), auth_permanent, False
+        return _gateway_provider_error_reply(str(exc)), FailoverReason.rate_limit.value, True
+    transient_auth = next(
+        (link for link in _cause_chain(exc)
+         if isinstance(link, AuthError) and not link.relogin_required
+         and (link.code == "temporarily_unavailable" or link.retryable is True)),
+        None,
+    )
+    if transient_auth is not None:
+        raw_code = transient_auth.code or ""
+        code = "overloaded" if raw_code in ("", "temporarily_unavailable", "upstream_blocked") else raw_code
+        if platform == Platform.LOCAL:
+            return f"⚠️ {exc}", code, True
+        from gateway.run import _gateway_provider_error_reply
+        return _gateway_provider_error_reply(str(exc)), code, True
     if platform == Platform.LOCAL:
         # The local operator reads the terminal: the resolver's own sentence ("provider 'custom'
         # resolved without credentials ...") is the diagnosis; /login is not.
@@ -1257,10 +1297,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         ctx.session_key or "?", ctx.session_id, entry_session_id,
                     )
                 elif agent_session_id is not None:
-                    entry.session_id = agent_session_id
-                    runner.session_store._save()
-                    runner.session_store._record_gateway_session_peer(agent_session_id, ctx.session_key, ctx.source)
-                    persisted = True
+                    if runner.session_store.adopt_compression_child(ctx.session_key, ctx.session_id, agent_session_id):
+                        runner.session_store._record_gateway_session_peer(agent_session_id, ctx.session_key, ctx.source)
+                        persisted = True
+                    else:  # a /resume or /new took the key after the check above
+                        logger.info("Skipping session split sync for %s: the route moved off %s",
+                                    ctx.session_key or "?", ctx.session_id)
             # Only after this run published its split — a stale /stop→/new predecessor must not
             # mutate routing state.
             if persisted:
@@ -1449,7 +1491,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from agent.turn_failure_copy import stamp_failure
             text, reason, retryable = _resolution_failure_reply(exc, ctx.source.platform)
             return stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [],
-                                  "failed": True, "completed": False, "error": str(exc)}, reason, retryable)
+                                  "failed": True, "completed": False, "error": str(exc),
+                                  **_resolution_failure_identity(exc, policy, runner)}, reason, retryable)
         from gateway.session_authorities import active_authority
         from gateway.session_worker_construct import session_routing
         pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -135,7 +136,7 @@ def test_wizard_service_choice_controls_installation(supervisor, monkeypatch, st
     def popen(argv, *args, **kwargs):
         if "hermes_cli.main" in argv:
             spawned.append((argv, kwargs))
-            return None
+            return SimpleNamespace(pid=1, poll=lambda: None, wait=lambda: 0)
         return original_popen(argv, *args, **kwargs)
 
     monkeypatch.setattr(gateway.subprocess, "Popen", popen)
@@ -221,7 +222,7 @@ def test_wizard_start_does_not_spawn_over_reserved_owner(supervisor, monkeypatch
     def boundary(argv, *args, **kwargs):
         if "hermes_cli.main" in argv:
             spawned.append(argv)
-            return None
+            return SimpleNamespace(pid=1, poll=lambda: None, wait=lambda: 0)
         return original(argv, *args, **kwargs)
     monkeypatch.setattr(gateway.subprocess, "Popen", boundary)
     owner = ProfileOwnership()

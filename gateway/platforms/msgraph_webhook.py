@@ -298,7 +298,7 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
             self._seen_receipts.discard(self._seen_receipt_order.popleft())
 
     def _build_message_event(self, notification: dict[str, Any], receipt_key: Optional[str]) -> MessageEvent:
-        message_id = receipt_key or f"sha1:{sha1(json.dumps(notification, sort_keys=True).encode('utf-8')).hexdigest()}"
+        message_id = receipt_key or f"sha1:{sha1(json.dumps(notification, sort_keys=True).encode('utf-8'), usedforsecurity=False).hexdigest()}"
         source = self.build_source(
             chat_id=f"msgraph:{notification.get('subscriptionId', 'unknown')}", chat_name="msgraph/webhook",
             chat_type="webhook", user_id="msgraph", user_name="Microsoft Graph")

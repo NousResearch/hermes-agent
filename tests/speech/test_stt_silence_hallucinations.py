@@ -70,6 +70,33 @@ class TestBuildLocalTranscribeKwargs:
         assert kwargs["language"] == "en"
         assert kwargs["initial_prompt"] == "Hermes glossary"
 
+    def test_beam_size_default(self):
+        kwargs = build_local_transcribe_kwargs({})
+        assert kwargs["beam_size"] == 5
+        assert kwargs["condition_on_previous_text"] is False
+        assert kwargs["no_speech_threshold"] == _NO_SPEECH_PROB_THRESHOLD_DEFAULT
+        assert kwargs["log_prob_threshold"] == _LOGPROB_THRESHOLD_DEFAULT
+        assert kwargs["vad_filter"] is True
+        assert kwargs["vad_parameters"] == {"min_silence_duration_ms": 500}
+
+    def test_beam_size_configured(self):
+        kwargs = build_local_transcribe_kwargs({"local": {"beam_size": 1}})
+        assert kwargs["beam_size"] == 1
+        assert kwargs["condition_on_previous_text"] is False
+        assert kwargs["no_speech_threshold"] == _NO_SPEECH_PROB_THRESHOLD_DEFAULT
+        assert kwargs["log_prob_threshold"] == _LOGPROB_THRESHOLD_DEFAULT
+        assert kwargs["vad_filter"] is True
+        assert kwargs["vad_parameters"] == {"min_silence_duration_ms": 500}
+
+    def test_beam_size_clamped(self):
+        kwargs = build_local_transcribe_kwargs({"local": {"beam_size": 0}})
+        assert kwargs["beam_size"] == 1
+        assert kwargs["condition_on_previous_text"] is False
+        assert kwargs["no_speech_threshold"] == _NO_SPEECH_PROB_THRESHOLD_DEFAULT
+        assert kwargs["log_prob_threshold"] == _LOGPROB_THRESHOLD_DEFAULT
+        assert kwargs["vad_filter"] is True
+        assert kwargs["vad_parameters"] == {"min_silence_duration_ms": 500}
+
 
 class TestConfidenceGate:
     def test_high_no_speech_and_low_logprob_dropped(self):

@@ -342,6 +342,9 @@ export const arChat = {
       switchTo: branch => `التبديل إلى ${branch}`,
       switchFailed: branch => `تعذّر التبديل إلى ${branch}`,
       branchInFolder: (branch, folder) => `${branch}، مسحوب في ${folder}`,
+      sessionBranches: count => `الفروع: ${count}`,
+      sessionBranchesTitle: 'الفروع التي تعمل عليها هذه المحادثة',
+      mainLane: 'هذه المحادثة',
       worktrees: 'أشجار العمل'
     }
   },

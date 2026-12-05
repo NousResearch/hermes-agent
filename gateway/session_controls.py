@@ -326,6 +326,8 @@ class AuthorityConnection:
         handlers.update(stored_read_handlers(self))
         from gateway.session_inbox import handlers as inbox_handlers
         handlers.update(inbox_handlers(self))
+        from gateway.session_worktrees import handlers as worktree_handlers
+        handlers.update(worktree_handlers(self))
         return handlers
 
     async def dispatch(self, request):

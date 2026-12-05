@@ -365,6 +365,9 @@ export const zhHantChat = {
       switchTo: branch => `切換到 ${branch}`,
       switchFailed: branch => `無法切換到 ${branch}`,
       branchInFolder: (branch, folder) => `${folder} 中簽出的 ${branch}`,
+      sessionBranches: count => `${count} 個分支`,
+      sessionBranchesTitle: '此對話正在處理的分支',
+      mainLane: '此對話',
       worktrees: '工作樹'
     }
   },

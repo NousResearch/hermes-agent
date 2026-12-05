@@ -3309,6 +3309,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       switchTo: (branch: string) => string
       switchFailed: (branch: string) => string
       branchInFolder: (branch: string, folder: string) => string
+      sessionBranches: (count: number) => string
+      sessionBranchesTitle: string
+      mainLane: string
       worktrees: string
     }
   }

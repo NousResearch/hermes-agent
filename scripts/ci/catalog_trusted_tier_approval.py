@@ -178,10 +178,14 @@ def find_prs(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -
         if owner:  # other PRs from the same fork branch share the head
             query = urllib.parse.urlencode({"state": "open", "head": f"{owner}:{named['head']['ref']}"})
             candidates += _pages(fetch, f"/repos/{repo}/pulls?{query}")
-    found = {pr["number"] for pr in candidates
-             if pr["state"] == "open" and pr["head"]["sha"] == sha and pr["base"]["ref"] == base}
-    # The list endpoints omit changed_files; the single-PR read carries it.
-    return [_get(fetch, f"/repos/{repo}/pulls/{n}") for n in sorted(found)]
+    def judged(pr: dict) -> bool:
+        return pr["state"] == "open" and pr["head"]["sha"] == sha and pr["base"]["ref"] == base
+
+    # The single-PR read carries changed_files (the lists omit it) and is the authoritative
+    # state: a PR retargeted or pushed between the two reads drops out here.
+    numbers = sorted({pr["number"] for pr in candidates if judged(pr)})
+    fresh = [_get(fetch, f"/repos/{repo}/pulls/{n}") for n in numbers]
+    return [pr for pr in fresh if judged(pr)]
 
 
 def _post(fetch: Fetch, repo: str, sha: str, state: str, description: str) -> None:
@@ -203,8 +207,7 @@ def main(argv: list[str] | None = None, fetch: Fetch | None = None) -> int:
     fetch = fetch or github_fetch(os.environ["GH_TOKEN"])
 
     named = re.fullmatch(r"Relay PR (\d+)", args.relay_title)
-    prs = [pr for pr in find_prs(fetch, repo, args.sha, args.base, int(named[1]) if named else None)
-           if pr["head"]["sha"] == args.sha]
+    prs = find_prs(fetch, repo, args.sha, args.base, int(named[1]) if named else None)
     if not prs:
         print("No open PR has that head any more; the newer head's own run sets the status.")
         return 0

@@ -3847,6 +3847,12 @@ export const ruOverrides = {
       resultUnavailable: 'Результат недоступен',
       resultInterrupted: 'Прервано',
       memoryWriteNoted: 'Запись в память отмечена',
+      previewSummary: size => `Предпросмотр (всего ${size})`,
+      previewSummaryUnknown: 'Показан предпросмотр',
+      showAllOutput: 'Показать всё',
+      loadingFullOutput: 'Загрузка…',
+      loadFullOutputFailed: 'Не удалось загрузить полный вывод',
+      retryLoadFullOutput: 'Повторить',
       actions: {
         read: 'Чтение',
         reading: 'Читает',

@@ -7,6 +7,7 @@ import type {
   ProjectMembershipEdit,
   SessionInfo,
   SessionMessage,
+  SessionMessageResponse,
   SessionMessagesResponse,
   SessionSearchResponse
 } from '@/types/hermes'
@@ -624,7 +625,13 @@ export function getSession(id: string, profile?: ProfileScope): Promise<SessionI
 export function getSessionMessages(
   id: string,
   profile?: ProfileScope,
-  page: { limit?: number; offset?: number; order?: 'latest' | 'oldest'; includeCompacted?: boolean } = {},
+  page: {
+    limit?: number
+    offset?: number
+    order?: 'latest' | 'oldest'
+    includeCompacted?: boolean
+    toolPreviewChars?: number
+  } = {},
   options: { passive?: boolean } = {}
 ): Promise<SessionMessagesResponse> {
   const query = new URLSearchParams()
@@ -652,6 +659,10 @@ export function getSessionMessages(
     query.set('include_compacted', String(page.includeCompacted))
   }
 
+  if (page.toolPreviewChars !== undefined && page.toolPreviewChars > 0) {
+    query.set('tool_preview_chars', String(page.toolPreviewChars))
+  }
+
   const suffix = query.size ? `?${query.toString()}` : ''
 
   return hermesApi<SessionMessagesResponse>({
@@ -660,6 +671,37 @@ export function getSessionMessages(
     ...(options.passive ? { passive: true } : {})
   })
 }
+
+/**
+ * Fetch one display-visible message row with its full, untruncated body.
+ * Used when the user expands or copies a tool output that arrived as a 2 KB preview.
+ */
+export function getSessionMessage(
+  id: string,
+  messageId: number,
+  profile?: ProfileScope
+): Promise<SessionMessageResponse> {
+  const query = new URLSearchParams()
+  const sessionScope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
+
+  if (sessionScope.profile) {
+    query.set('profile', sessionScope.profile)
+  }
+
+  const suffix = query.size ? `?${query.toString()}` : ''
+
+  return hermesApi<SessionMessageResponse>({
+    ...sessionScope,
+    path: `/api/sessions/${encodeURIComponent(id)}/messages/${messageId}${suffix}`
+  })
+}
+
+/**
+ * Opt-in preview size (chars) for long generic tool outputs on paged transcript
+ * loads. Structured card tool results stay whole; truncated rows carry their
+ * full size and expand on demand via `getSessionMessage`.
+ */
+export const TOOL_OUTPUT_PREVIEW_CHARS = 2048
 
 /**
  * The initial hydration page: enough tail to fill the transcript window a few
@@ -693,7 +735,8 @@ export function getLatestSessionMessages(
     {
       limit: LATEST_SESSION_MESSAGES_LIMIT,
       order: 'latest',
-      includeCompacted: true
+      includeCompacted: true,
+      toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
     },
     options
   ).then(async page => {
@@ -816,7 +859,13 @@ export function getOlderSessionMessages(
   offset: number,
   limit: number = LATEST_SESSION_MESSAGES_LIMIT
 ): Promise<SessionMessagesResponse> {
-  return getSessionMessages(id, profile, { includeCompacted: true, limit, offset, order: 'latest' })
+  return getSessionMessages(id, profile, {
+    includeCompacted: true,
+    limit,
+    offset,
+    order: 'latest',
+    toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
+  })
 }
 
 export async function getAllSessionMessages(

@@ -49,6 +49,7 @@ from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_displa
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
+from ._store.tool_preview import get_display_message
 from ._store.transcript_repair import _active_logical_message_row, transcript_row_snapshot
 from ._errors import refusals
 from ._store import stored_reads, timeline
@@ -208,6 +209,9 @@ def _transcript_row(row: Mapping[str, Any]) -> TranscriptRow:
         absorbed_message_uids=row.get("absorbed_message_uids"),
         tool_call_uids=row.get("tool_call_uids"),
         tool_call_uid=row.get("tool_call_uid"),
+        content_truncated=bool(row.get("content_truncated")),
+        content_bytes=row.get("content_bytes"),
+        content_chars=row.get("content_chars"),
     )
 
 
@@ -524,7 +528,8 @@ class SQLiteMessageRepository:
                 session_id, include_inactive=request.view is TranscriptView.ALL,
                 include_compacted=request.view is TranscriptView.DISPLAY, limit=request.limit, offset=request.offset,
                 latest=request.latest, after_id=None if request.after_id is None else int(request.after_id),
-                include_ancestors=request.include_lineage)
+                include_ancestors=request.include_lineage, tool_preview_chars=request.tool_preview_chars,
+                extra_whole_tool_names=request.extra_whole_tool_names)
         return tuple(_transcript_row(row) for row in rows)
 
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
@@ -616,16 +621,38 @@ class SQLiteMessageRepository:
             limit=page["limit"], after_row_id=page["after_row_id"], returned=page["returned"], total=page["total"],
             has_more=page["has_more"], next_cursor=page["next_cursor"])
 
-    def read_prompt_page(self, session_id: SessionId, row_id: MessageId, *, limit: int = 120) -> Optional[PromptPage]:
+    def read_prompt_page(
+        self,
+        session_id: SessionId,
+        row_id: MessageId,
+        *,
+        limit: int = 120,
+        tool_preview_chars: Optional[int] = None,
+        extra_whole_tool_names: frozenset[str] = frozenset(),
+    ) -> Optional[PromptPage]:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            result = timeline.get_session_messages_around(holder, session_id, row_id, limit=limit)
+            result = timeline.get_session_messages_around(
+                holder, session_id, row_id, limit=limit,
+                tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
         if result is None:
             return None
         page = result["pagination"]
         return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
                           limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],
                           has_older=page["has_older"], has_newer=page["has_newer"])
+
+    def read_display_message(
+        self,
+        session_id: SessionId,
+        message_id: MessageId,
+        *,
+        include_lineage: bool = True,
+    ) -> Optional[TranscriptRow]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            row = get_display_message(holder, session_id, int(message_id), include_ancestors=include_lineage)
+        return None if row is None else _transcript_row(row)
 
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:
         holder = self._store.holder()

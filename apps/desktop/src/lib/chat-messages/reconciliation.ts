@@ -278,18 +278,38 @@ export function reconcileLocalAssistantTimeline(
       const localPart = local.parts[localIndex]
       const completedAt = latestBoundary(part.completedAt, localPart.completedAt)
       const timestamp = earliestBoundary(part.timestamp, localPart.timestamp)
+      // A background REST refresh sends 2 KB previews for long tool outputs;
+      // never downgrade a tool call whose full output is already held locally
+      // (e.g. from the live turn that just finished).
+      const keepLocalFullResult =
+        part.type === 'tool-call' &&
+        localPart.type === 'tool-call' &&
+        part.resultTruncated === true &&
+        !localPart.resultTruncated &&
+        localPart.result !== undefined
 
       // Keep the incoming object when the merge changes nothing: every live
       // delta republishes the whole transcript through this reconciler, and the
       // runtime repository keys its normalized-message cache by object
       // identity. Reallocating settled parts here forces a full
       // `fromThreadMessageLike` re-normalization of every prior turn per flush.
-      if (completedAt === part.completedAt && timestamp === part.timestamp) {
+      if (!keepLocalFullResult && completedAt === part.completedAt && timestamp === part.timestamp) {
         continue
       }
 
       parts ??= message.parts.slice()
-      parts[partIndex] = { ...part, completedAt, timestamp } as ChatMessagePart
+      parts[partIndex] = keepLocalFullResult
+        ? ({
+            ...part,
+            completedAt,
+            result: localPart.result,
+            resultBytes: undefined,
+            resultChars: undefined,
+            resultRowId: undefined,
+            resultTruncated: undefined,
+            timestamp
+          } as ChatMessagePart)
+        : ({ ...part, completedAt, timestamp } as ChatMessagePart)
     }
 
     const mergedParts = parts ?? message.parts

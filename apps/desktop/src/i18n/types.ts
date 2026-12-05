@@ -4251,6 +4251,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       resultUnavailable: string
       resultInterrupted: string
       memoryWriteNoted: string
+      previewSummary: (size: string) => string
+      previewSummaryUnknown: string
+      showAllOutput: string
+      loadingFullOutput: string
+      loadFullOutputFailed: string
+      retryLoadFullOutput: string
       actions: {
         read: string
         reading: string

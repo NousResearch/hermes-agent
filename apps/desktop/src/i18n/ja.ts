@@ -3654,6 +3654,12 @@ export const jaOverrides = {
       resultUnavailable: '結果を取得できません',
       resultInterrupted: '中断されました',
       memoryWriteNoted: 'メモリへの書き込みを記録',
+      previewSummary: size => `プレビューを表示中（合計 ${size}）`,
+      previewSummaryUnknown: 'プレビューを表示中',
+      showAllOutput: 'すべて表示',
+      loadingFullOutput: '読み込み中…',
+      loadFullOutputFailed: '完全な出力を読み込めませんでした',
+      retryLoadFullOutput: '再試行',
       actions: {
         read: '読み取り完了',
         reading: '読み取り中',

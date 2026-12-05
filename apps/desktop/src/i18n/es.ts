@@ -5372,6 +5372,12 @@ export const esOverrides = {
       resultUnavailable: 'Resultado no disponible',
       resultInterrupted: 'Interrumpido',
       memoryWriteNoted: 'Escritura de memoria anotada',
+      previewSummary: size => `Mostrando vista previa (${size} en total)`,
+      previewSummaryUnknown: 'Mostrando vista previa',
+      showAllOutput: 'Mostrar todo',
+      loadingFullOutput: 'Cargando…',
+      loadFullOutputFailed: 'No se pudo cargar la salida completa',
+      retryLoadFullOutput: 'Reintentar',
       actions: {
         read: 'Leyó',
         reading: 'Leyendo',

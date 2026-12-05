@@ -40,6 +40,10 @@ from persistence.sqlite.conversation._store.rules import (
     CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID, _is_checkpoint_item, _newest_checkpoint_carrier,
     _sanitize_surrogates, coerce_epoch, lift_data_use, stamp_message_uid,
 )
+from persistence.sqlite.conversation._store.legacy_display import legacy_display_page
+from persistence.sqlite.conversation._store.tool_preview import (
+    build_tool_preview_select, fetch_rows_by_ids_with_preview, read_plain_rows_with_preview,
+)
 
 
 def _bump_conversation_generation(holder: StoreHolder, conn, session_id: str, end_reason: str) -> None:
@@ -1254,58 +1258,24 @@ def _ensure_display_order(holder: StoreHolder, session_id: str) -> bool:
     return bool(holder._execute_write(_do))
 
 
-def _legacy_display_page(holder: StoreHolder, session_id: str, *, active_clause: str, limit: Optional[int], offset: int,
-                         latest: bool) -> list[Any]:
-    """Project a legacy read-only display page without retaining transcript payloads."""
-    representatives: dict[bytes, tuple[int, int]] = {}
-    with holder._read_ctx() as conn:
-        conn.execute("BEGIN")
-        try:
-            has_session_index = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
-                ("idx_messages_session_id",),
-            ).fetchone() is not None
-            index_hint = "INDEXED BY idx_messages_session_id" if has_session_index else "NOT INDEXED"
-            rows = conn.execute(
-                "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, active, "
-                f"display_kind, display_metadata FROM messages {index_hint} "
-                f"WHERE session_id = ?{active_clause} ORDER BY id ASC",
-                (session_id,))
-            for row in rows:
-                if _is_model_only_row(holder, row):
-                    continue
-                identity = _display_identity(_display_dedupe_key(holder, row))
-                current = representatives.get(identity)
-                candidate = (row["active"], row["id"])
-                if current is None or candidate > current:
-                    representatives[identity] = candidate
-            rows.close()
-
-            identities = list(representatives)
-            identities = identities[::-1][offset:][:limit][::-1] if latest else identities[offset:][:limit]
-            selected_ids = [representatives[identity][1] for identity in identities]
-            selected = {}
-            for start in range(0, len(selected_ids), 900):
-                chunk = selected_ids[start:start + 900]
-                selected.update({row["id"]: row for row in conn.execute(
-                    f"SELECT * FROM messages WHERE session_id = ?{active_clause} "
-                    f"AND id IN ({_placeholders(chunk)})",
-                    (session_id, *chunk))})
-            return [selected[row_id] for row_id in selected_ids if row_id in selected]
-        finally:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-
-
 def _row_to_message_dict(holder: StoreHolder, row, *, warn_context: str, summary_flag: bool) -> dict[str, Any]:
     """``dict(row)`` with content/tool_calls/display_metadata decoded; *summary_flag* keeps
     ``_compressed_summary`` only as ``True``."""
     msg = dict(row)
     msg.pop("display_identity", None)
     msg.pop("display_order", None)
+    truncated = bool(msg.pop("_content_truncated", 0))
+    content_bytes = msg.pop("_content_bytes", None)
+    content_chars = msg.pop("_content_chars", None)
     if summary_flag and msg.pop("_compressed_summary", 0):
         msg["_compressed_summary"] = True
     msg["content"] = _decode_content(msg["content"])
+    if truncated:
+        msg["content_truncated"] = True
+        if content_bytes is not None:
+            msg["content_bytes"] = int(content_bytes)
+        if content_chars is not None:
+            msg["content_chars"] = int(content_chars)
     if msg.get("tool_calls"):
         msg["tool_calls"] = _json_or(
             msg["tool_calls"], [], f"Failed to deserialize tool_calls in {warn_context}, falling back to []")
@@ -1323,11 +1293,18 @@ def _row_to_message_dict(holder: StoreHolder, row, *, warn_context: str, summary
 
 
 def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = None,
-                            offset: int = 0, latest: bool = False, after: Optional[int] = None):
+                            offset: int = 0, latest: bool = False, after: Optional[int] = None,
+                            tool_preview_chars: Optional[int] = None,
+                            extra_whole_tool_names: frozenset[str] = frozenset()):
     """One display-history projection for normal reads and transactional verification. *after*: keyset
     paging past that ``display_order`` (before it when *latest*)."""
     direction = "DESC" if latest else "ASC"
     keyset = "" if after is None else f" AND display_order {'<' if latest else '>'} {int(after)}"
+    if tool_preview_chars is not None:
+        select_cols, preview_params = build_tool_preview_select(
+            conn, "chosen", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
+    else:
+        select_cols, preview_params = "chosen.*", []
     return conn.execute(
         f"""WITH page AS (
                    SELECT display_order FROM messages
@@ -1335,7 +1312,7 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
                    GROUP BY display_order ORDER BY display_order {direction}
                    LIMIT ? OFFSET ?
                )
-               SELECT chosen.* FROM page
+               SELECT {select_cols} FROM page
                JOIN messages AS chosen ON chosen.id = (
                    SELECT candidate.id FROM messages AS candidate
                    WHERE candidate.session_id = ?
@@ -1344,7 +1321,7 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
                    ORDER BY candidate.active DESC, candidate.id DESC LIMIT 1
                )
                ORDER BY page.display_order ASC""",
-        (session_id, -1 if limit is None else limit, offset, session_id),
+        (session_id, -1 if limit is None else limit, offset, *preview_params, session_id),
     ).fetchall()
 
 
@@ -1377,7 +1354,9 @@ def _active_clause(include_inactive: bool, include_compacted: bool) -> str:
 
 def get_messages(holder: StoreHolder, session_id: str, include_inactive: bool = False, include_compacted: bool = False,
                  limit: Optional[int] = None, offset: int = 0, latest: bool = False,
-                 after_id: Optional[int] = None, include_ancestors: bool = False) -> list[dict[str, Any]]:
+                 after_id: Optional[int] = None, include_ancestors: bool = False,
+                 tool_preview_chars: Optional[int] = None,
+                 extra_whole_tool_names: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
     """Load messages in insertion order (id, never timestamp: clocks regress). ``include_inactive``:
     rewind rows too; ``include_compacted``: compaction-archived display history (not rewind rows).
     ``latest`` pages back from the newest but returns chronological order; ``after_id``: keyset paging.
@@ -1390,35 +1369,38 @@ def get_messages(holder: StoreHolder, session_id: str, include_inactive: bool = 
         raise ValueError("after_id is incompatible with include_compacted (deduped display reads use offset paging)")
     if after_id is not None and include_ancestors:
         raise ValueError("after_id is incompatible with include_ancestors (merged-lineage reads use offset paging)")
+    if tool_preview_chars is not None and (type(tool_preview_chars) is not int or tool_preview_chars <= 0):
+        raise ValueError("tool_preview_chars must be a positive int or None")
     active_clause = _active_clause(include_inactive, include_compacted)
-    # Ancestor expansion uses the resume lineage (explicit /branch copies stay single-session).
     session_ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
     if len(session_ids) > 1:
-        # Multi-segment lineage: dedupe-then-page on the merged display set, matching the
-        # canonical multi-segment projection in get_messages_as_conversation(include_ancestors=True).
-        # (display_order is per-segment and not comparable across segments, so the per-segment
-        # display_order paging below does not apply across a lineage.)
-        display = include_compacted and not include_inactive  # removed rows too: see drop_removed
+        display = include_compacted and not include_inactive
         sql = _lineage_rows_sql("*", session_ids, active_clause)
         rows = _dedupe_display_generations(holder, _display_set(holder, sql, session_ids) if display
                                            else holder._read_all(sql, session_ids), drop_removed=display)
         rows = rows[::-1][offset:][:limit][::-1] if latest else rows[offset:][:limit]
+        if tool_preview_chars is not None and rows:
+            selected_ids = [int(r["id"]) for r in rows]
+            rows = holder._read_retrying_ioerr(lambda conn: fetch_rows_by_ids_with_preview(
+                conn, selected_ids, tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names))
     elif include_compacted and not include_inactive and _ensure_display_order(holder, session_id):
-        # _read_retrying_ioerr: mode=ro pooled readers see a transient IOERR mid-checkpoint (#100871).
-        rows = holder._read_retrying_ioerr(
-            lambda conn: _display_rows_from_conn(
-                conn, session_id, limit=limit, offset=offset, latest=latest))
+        rows = holder._read_retrying_ioerr(lambda conn: _display_rows_from_conn(
+            conn, session_id, limit=limit, offset=offset, latest=latest,
+            tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names))
     elif include_compacted:
-        # Read-only legacy stores cannot persist display identities; keep only fixed-width
-        # identities and representative ids while scanning, then fetch the selected payloads.
-        rows = _legacy_display_page(holder,
-            session_id, active_clause=active_clause, limit=limit, offset=offset, latest=latest)
+        rows = legacy_display_page(holder, session_id, active_clause=active_clause, limit=limit, offset=offset,
+            latest=latest, tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
+    elif tool_preview_chars is not None:
+        rows = holder._read_retrying_ioerr(lambda conn: read_plain_rows_with_preview(
+            conn, session_id, active_clause=active_clause, limit=limit, offset=offset, latest=latest,
+            after_id=after_id, tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names))
+        if latest:
+            rows.reverse()
     else:
         sql = (f"SELECT * FROM messages WHERE session_id = ?{active_clause}"
             f"{' AND id > ?' if after_id is not None else ''} ORDER BY id {'DESC' if latest else 'ASC'}")
         params: list = [session_id] if after_id is None else [session_id, after_id]
         if limit is not None or offset:
-            # SQLite's OFFSET requires LIMIT; -1 means "no limit".
             sql += " LIMIT ? OFFSET ?"
             params.extend([-1 if limit is None else limit, offset])
         rows = holder._read_all(sql, params)

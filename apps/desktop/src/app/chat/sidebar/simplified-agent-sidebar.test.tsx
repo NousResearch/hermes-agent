@@ -401,6 +401,32 @@ describe('Portal sidebar', () => {
     expect($sessions.get()).toBe(original)
   })
 
+  it('pages older chats only inside the expanded agent whose list is truncated (HADESK-268)', async () => {
+    $sessions.set([
+      ...$sessions.get(),
+      makeSessionInfo({ id: 'research-note', title: 'Research note', profile: 'research' })
+    ])
+    $sessionProfilesTruncated.set({ default: true })
+    const loadMore = vi.fn()
+    mount({ onLoadMoreSessions: loadMore })
+    const hermes = () => screen.getByRole('group', { name: /^Hermes ·/ })
+
+    // The one Load more sits in the truncated agent's own list, not at the foot of the sidebar.
+    expect(await screen.findAllByRole('button', { name: 'Load more' })).toHaveLength(1)
+    expect(within(hermes()).getByRole('button', { name: 'Load more' })).toBeTruthy()
+    expect(
+      within(screen.getByRole('group', { name: /^Research ·/ })).queryByRole('button', { name: 'Load more' })
+    ).toBeNull()
+    fireEvent.click(within(hermes()).getByRole('button', { name: 'Load more' }))
+    expect(loadMore).toHaveBeenCalledTimes(1)
+
+    // A collapsed agent offers its Expand toggle, never paging.
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse: Hermes' }))
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Expand: Hermes' }))
+    expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+  })
+
   it('retains agent expansion across navigation remounts and hide/show', () => {
     $sessions.set([
       ...$sessions.get(),

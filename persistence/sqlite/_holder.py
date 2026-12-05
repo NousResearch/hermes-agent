@@ -89,6 +89,11 @@ _READ_ONLY_IOERR_RETRY_ATTEMPTS, _READ_ONLY_IOERR_RETRY_BACKOFF_S = 3, 0.05
 # connection's 1 s timeout exists for writes (they retry at application level) and starved readers
 # into "database is locked" (dashboard 503s, `hermes sessions list` crashes) under a busy gateway.
 _READ_BUSY_TIMEOUT_S = 5.0
+# Same window as quarantine_cross_process_lock's default timeout: a loser that
+# missed the startup quarantine lock waits at most this long for the winner's fresh
+# database (normally milliseconds) before naming the contention (#126773).
+_QUARANTINE_CONTENTION_WAIT_S = 5.0
+_QUARANTINE_CONTENTION_POLL_S = 0.05
 
 
 # Live-DB guard knobs live HERE (not in ``_state.guard``): the hermetic conftest monkeypatches
@@ -431,10 +436,13 @@ class StoreHolder:
                 preflight_db_writability(self.db_path, db_label="state.db", directory_only=True)
                 with quarantine_cross_process_lock(self.db_path) as lock_acquired:
                     if not lock_acquired:
-                        logger.warning(
-                            "startup quarantine lock for %s not acquired within 5s; proceeding",
-                            self.db_path,
-                        )
+                        # Contention: another opener owns the quarantine and is replacing the
+                        # invalid file. Re-entering the quarantine path would wait out a SECOND
+                        # lock window and then raise the misleading "could not be moved aside"
+                        # DatabaseError (#126773), so wait for the owner's fresh db instead; once
+                        # it is in place the quarantine below is a no-op (the file is valid) and
+                        # never touches the lock.
+                        self._await_quarantine_owner()
                     # Preflight under the lock: unlocked, it can list state.db just before a
                     # concurrent opener renames it aside, and os.access on the vanished path
                     # then reports a writable DB as "read-only for this user".
@@ -514,6 +522,36 @@ class StoreHolder:
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _await_quarantine_owner(self) -> None:
+        """Startup quarantine lock lost to another opener (#126773): wait for the owner's fresh
+        db instead of re-entering the quarantine path, which would wait out a SECOND lock window
+        and then raise the misleading "could not be moved aside".  Normally milliseconds; on the
+        ceiling the error names the contention — an absent path is still mid-swap, never
+        permission to create a competing DB under the owner's feet."""
+        logger.warning(
+            "startup quarantine lock for %s not acquired within 5s; waiting for the lock "
+            "owner's fresh database instead of quarantining ourselves", self.db_path,
+        )
+        deadline = time.monotonic() + _QUARANTINE_CONTENTION_WAIT_S
+        while time.monotonic() < deadline:
+            if self._owner_delivered_fresh_db():
+                return
+            time.sleep(_QUARANTINE_CONTENTION_POLL_S)
+        if not self._owner_delivered_fresh_db():
+            msg = (
+                f"state.db has an invalid header and the startup quarantine lock was held by "
+                "another process for the full window; the file was left in place. Wait for other "
+                "Hermes processes to exit, then retry — or run `hermes sessions recover --source "
+                f"{self.db_path} --inspect-only`, or restore a snapshot with `/snapshot list` then "
+                "`/snapshot restore <id>` (terminal `hermes` chat only)."
+            )
+            logger.error(msg)
+            set_last_init_error(msg)
+            raise sqlite3.DatabaseError(msg)
+
+    def _owner_delivered_fresh_db(self) -> bool:
+        return self.db_path.exists() and not has_invalid_sqlite_header_preopen(self.db_path)
+
     def _handle_quarantine_if_invalid(self, already_locked: bool = False) -> None:
         """Quarantine a zero-byte/headerless state.db so a fresh one can open; if quarantine failed,
         raise the clear message instead of opening the zeroed file."""
@@ -525,6 +563,25 @@ class StoreHolder:
             zsize = -1
         qpath = quarantine_invalid_state_db(self.db_path, already_locked=already_locked)
         where = f"moved aside to {qpath}" if qpath else "left in place (it could not be moved aside)"
+        if (qpath is None and not already_locked and self.db_path.exists()
+                and has_invalid_sqlite_header_preopen(self.db_path)):
+            # No qpath + file STILL invalid on a caller that does not hold the lock: either the
+            # quarantine lock was held elsewhere, or the rename itself failed. Probe the lock once
+            # (non-blocking) so the error names the real cause instead of "could not be moved
+            # aside" (#126773).
+            with quarantine_cross_process_lock(self.db_path, timeout=0.0) as probe:
+                if not probe:
+                    msg = (
+                        f"state.db was empty or damaged ({zsize} bytes); the startup quarantine "
+                        "lock was held by another process for the full window, so the invalid file "
+                        "was left in place. Wait for the other Hermes process to finish starting, "
+                        f"then retry — or run `hermes sessions recover --source {self.db_path} "
+                        "--inspect-only`, or restore a snapshot with `/snapshot list` then "
+                        "`/snapshot restore <id>` (terminal `hermes` chat only)."
+                    )
+                    logger.error(msg)
+                    set_last_init_error(msg)
+                    raise sqlite3.DatabaseError(msg)
         msg = (
             f"state.db was empty or damaged ({zsize} bytes) and has been {where}; Hermes started with a "
             "fresh, empty session database. To bring old sessions back, run "

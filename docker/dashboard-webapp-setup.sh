@@ -17,6 +17,22 @@ DECISION=/run/hermes-dashboard/serve
 PY=/opt/hermes/.venv/bin/python
 HELPER=/opt/hermes/docker/dashboard_webapp.py
 
+# An agent run by Hermes Cloud keeps `hermes dashboard`: the Cloud Portal
+# stamps every agent it runs with HERMES_HOSTING=nous_cloud and talks to
+# that process. Nothing below runs for it: no decision is recorded or
+# removed, the gateway marker in the home and /etc/hermes (where the Portal
+# may keep its own managed configuration) are not touched, and the slot's
+# run script, finding no decision, starts `hermes dashboard` as before.
+hosting=$(printf '%s' "${HERMES_HOSTING:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+if [ "$hosting" = nous_cloud ]; then
+    case "${HERMES_DASHBOARD:-}" in
+        1|true|TRUE|True|yes|YES|Yes)
+            echo "[dashboard] HERMES_HOSTING=nous_cloud: this agent is run by Hermes Cloud, so \`hermes dashboard\` starts as before." >&2
+            ;;
+    esac
+    exit 0
+fi
+
 rm -f "$DECISION"
 as_hermes() { if [ "$(id -u)" = 0 ]; then s6-setuidgid hermes "$@"; else "$@"; fi; }
 

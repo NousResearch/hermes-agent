@@ -295,3 +295,79 @@ def test_setup_takes_the_overlay_back_when_apply_fails(tmp_path, apply_rc):
     assert steps[:4] == ["forget", "remove", "plan", "apply"]
     assert steps[4:] == (["remove"] if apply_rc else [])
     assert ("starting `hermes dashboard` as before" in ran.stderr) is bool(apply_rc)
+
+
+def _setup_run(tmp_path, env: dict, overlay_text: str | None = None):
+    """dashboard-webapp-setup.sh with a stand-in helper that records each step it is asked for and, on
+    ``remove``, deletes the stand-in overlay. Returns (result, steps, overlay path, decision path)."""
+    if shutil.which("sh") is None:
+        pytest.skip("requires a POSIX sh to exercise the shipped setup script")
+    bins, trace = tmp_path / "bin", tmp_path / "trace"
+    overlay, decision = tmp_path / "etc-hermes" / "config.yaml", tmp_path / "serve"
+    bins.mkdir()
+    overlay.parent.mkdir()
+    if overlay_text is not None:
+        overlay.write_text(overlay_text)
+    decision.write_text("left-by-someone\n")
+    for name, body in {"id": "echo 10000",
+                       "py": 'for step; do case "$step" in forget|remove|plan|apply) break;; esac; done; '
+                             'echo "$step" >> "$TRACE"; [ "$step" != remove ] || rm -f "$OVERLAY_FILE"'}.items():
+        (bins / name).write_text("#!/bin/sh\n" + body + "\n")
+        (bins / name).chmod(0o755)
+    text = (REPO / "docker" / "dashboard-webapp-setup.sh").read_text().replace(
+        "/opt/hermes/.venv/bin/python", str(bins / "py")).replace(
+        "/run/hermes-dashboard/serve", str(decision)).replace("cd /opt/hermes &&", f"cd {tmp_path} &&")
+    ran = subprocess.run(["sh", "-c", text], capture_output=True, text=True, timeout=30, check=False, env={
+        "PATH": f"{bins}:/usr/bin:/bin", "TRACE": str(trace), "OVERLAY_FILE": str(overlay), **env})
+    return ran, (trace.read_text().split() if trace.exists() else []), overlay, decision
+
+
+@pytest.mark.parametrize("stamp", ["nous_cloud", " NOUS_CLOUD ", "Nous_Cloud\t"], ids=["exact", "spaced-upper", "mixed"])
+@pytest.mark.parametrize("dashboard", ["1", ""], ids=["dashboard-on", "dashboard-off"])
+def test_setup_leaves_an_agent_run_by_hermes_cloud_as_it_is(tmp_path, stamp, dashboard):
+    """The Cloud Portal stamps the agents it runs with HERMES_HOSTING=nous_cloud and talks to the
+    `hermes dashboard` process in each. For those, container start does what the image did before the
+    Webapp took the dashboard's address: no helper step runs, no decision is recorded or removed, and a
+    managed configuration in /etc/hermes (the Portal's own, or anyone's) is not touched."""
+    foreign = "model:\n  default: from-the-portal\n"
+    ran, steps, overlay, decision = _setup_run(
+        tmp_path, {"HERMES_HOSTING": stamp, "HERMES_DASHBOARD": dashboard}, overlay_text=foreign)
+    assert (ran.returncode, steps) == (0, [])
+    assert overlay.read_text() == foreign and decision.read_text() == "left-by-someone\n"
+    said = "HERMES_HOSTING=nous_cloud: this agent is run by Hermes Cloud, so `hermes dashboard` starts as before."
+    assert ran.stderr == (f"[dashboard] {said}\n" if dashboard else "")
+    assert ran.stdout == ""
+
+
+@pytest.mark.parametrize("hosting", [None, "", "self_hosted", "nous_cloud_2", "nous cloud"],
+                         ids=["unset", "empty", "self-hosted", "longer", "inner-space"])
+def test_setup_plans_the_webapp_for_every_other_hosting(tmp_path, hosting):
+    """Only the exact stamp (trimmed, any case) is Hermes Cloud; everything else plans as before."""
+    env = {"HERMES_DASHBOARD": "1", **({} if hosting is None else {"HERMES_HOSTING": hosting})}
+    ran, steps, _overlay, decision = _setup_run(tmp_path, env)
+    assert (ran.returncode, steps) == (0, ["forget", "remove", "plan", "apply"])
+    assert "Hermes Cloud" not in ran.stderr and not decision.exists()  # the stand-in apply records nothing
+
+
+def test_slot_of_an_agent_run_by_hermes_cloud_starts_the_dashboard(tmp_path):
+    """With no decision recorded, the slot goes straight to `hermes dashboard` (no helper step, no s6
+    call), and a dashboard that exits is restarted, whatever its exit code but 78."""
+    (tmp_path / "bin").mkdir()
+    for name, body in {"id": "echo 10000", "py": 'echo "py $*" >> "$TRACE"',
+                       "hermes": 'echo "$*" >> "$TRACE"'}.items():
+        (tmp_path / "bin" / name).write_text("#!/bin/sh\n" + body + "\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    env = {"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin", "TRACE": str(tmp_path / "trace"), "HOME": str(tmp_path),
+           "HERMES_DASHBOARD": "1", "HERMES_HOSTING": "nous_cloud"}
+
+    def run(name, *args):
+        text = (FINISH.parent / name).read_text().replace("/opt/data", str(tmp_path)).replace(
+            "/run/hermes-dashboard/serve", str(tmp_path / "serve")).replace(
+            "/opt/hermes/.venv/bin/python", str(tmp_path / "bin" / "py"))
+        return subprocess.run(["sh", "-c", text, name, *args], env=env, capture_output=True, text=True,
+                              timeout=30, check=False)
+    ran = run("run")
+    assert (ran.returncode, ran.stderr) == (0, "")
+    assert (tmp_path / "trace").read_text().splitlines() == [
+        "dashboard --host 0.0.0.0 --port 9119 --no-open --external-supervisor"]
+    assert [run("finish", code, "0").returncode for code in ("0", "1", "256", "78")] == [0, 0, 0, 125]

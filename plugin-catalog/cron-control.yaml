@@ -1,0 +1,48 @@
+name: cron-control
+repo: https://github.com/metamindedu/hermes-cron-control
+sha: 3319a2d5f4030b8da14b0247f07222a27469f833
+subdir: ""
+description: >-
+  Windows Hermes Desktop dashboard for all same-user local profiles' cron jobs,
+  with operational issues, results inbox, untreated/handled follow-up queue and
+  native notification preferences. The UI is English-first with a Korean toggle;
+  AI and stored status text currently remain Korean. Disclosure — reads cron
+  jobs.json, executions.db and bounded saved Markdown run documents through the
+  local default Gateway. Explicit dashboard actions can create/edit, pause,
+  resume, run, stop or delete selected jobs and save cron.model /
+  cron.model_provider in a profile's config.yaml. Follow-up triage is on by
+  default: when global AI is on and the job is not opted out, bounded agent
+  excerpts or structured summaries, including eligible successful self-attested
+  no-agent stdout, are sent to the default profile's configured model route and
+  can incur provider costs. Structured summaries capture actions beyond the
+  legacy first 3,200 characters. Artifact references are metadata only and are
+  never automatically read, fetched, rendered or executed. Existing verdicts and
+  handled/read state are not backfilled. Review chats are normal default-profile
+  chats started only by an operator click; diagnosis changes require approval.
+  No telemetry, credential-store access, new port or startup program.
+maintainer: NewMetaW
+tier: community
+category: desktop
+requires_hermes: ">=0.23.1"
+docs_url: https://github.com/metamindedu/hermes-cron-control#readme
+version: "0.6.0"
+title: "Cron Control"
+platforms: [windows]
+readme: true
+screenshots:
+  - https://raw.githubusercontent.com/metamindedu/hermes-cron-control/3319a2d5f4030b8da14b0247f07222a27469f833/docs/cron-control.png
+capabilities:
+  provides_tools:
+    - cron_control_review
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "Windows-only; requires a running local default Gateway. Remote-Gateway mode is not supported."
+  - "Pending admission: private cron/session/auth interfaces remain. Maintainers requested public-route replacements; this release does not claim that request is resolved. Some private helpers are unavailable at the declared minimum Hermes version; validate against the target host."
+  - "Tools and hooks register only in the default profile; loading the entry under another profile may report declared capabilities as not registered."
+  - "Pending admission: AI prompts and stored reasons remain Korean regardless of the selected page language. Maintainers requested language-following behavior, English by default."
+  - "AI diagnosis and triage can incur provider costs, including classification of no-agent stdout. Global AI OFF is the master and per-job AI OFF is the opt-out. Producer guidance only reaches cron sessions in profiles where the plugin is admitted and active; no_agent producers must emit the common format themselves."
+  - "Script markers are self-attestation, not independent execution proof. Review session creation and first submission are non-atomic; consent changes cannot retract a brief already in flight. Publication is not proof of resident Gateway adoption."
+  - "Cron producer guidance adds about 1,500 characters (bounded to 4,000) to new cron sessions where the plugin is active, without a separate guidance switch. Final responses/deliveries may append a cron-control-followup JSON block unless SILENT or exact-output requirements take priority. Disabling the plugin removes its guidance."

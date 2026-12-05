@@ -126,7 +126,9 @@ def cmd_show(name: str) -> None:
     manifest = _pc()._read_manifest(Path(dir_path)) if dir_path else {}
     emits = manifest.get("emits") or []
     listens = manifest.get("listens") or []
-    status = _pc()._plugin_status(pname, _pc()._get_enabled_set(), _pc()._get_disabled_set(), key=key)
+    status = _entry_status(
+        match, _pc()._get_enabled_set(), _pc()._get_disabled_set(), _pc()._category_active_names(),
+    )
     console.print()
     console.print(f"[bold]{pname}[/bold]" + (f" [dim]v{version}[/dim]" if version else ""))
     if description:

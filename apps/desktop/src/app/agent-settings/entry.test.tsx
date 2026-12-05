@@ -147,6 +147,10 @@ const api = vi.fn(async ({ path, method }: Request): Promise<unknown> => {
     return { providers: [], connections: [] }
   }
 
+  if (pathname === '/api/providers/custom-endpoints') {
+    return { endpoints: [] }
+  }
+
   return {}
 })
 
@@ -373,7 +377,7 @@ it('opens Providers & Keys from the Overview in Settings', async () => {
   fireEvent.click(await screen.findByRole('button', { name: /^AI providers & keys/ }))
 
   await waitFor(() => {
-    expect(route()).toBe('/settings?tab=providers')
+    expect(route()).toBe('/settings?panel=settings&tab=agent%3Aproviders&agentProfile=default&connection=beta')
   })
 })
 

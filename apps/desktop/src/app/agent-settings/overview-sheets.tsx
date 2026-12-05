@@ -24,8 +24,11 @@ import { StatusChip } from '../routines/routine-parts'
 import { enumOptionsFor, getNested } from '../settings/helpers'
 
 import { useAgentDialogs } from './agent-dialogs'
+import { agentPageHref } from './agent-page-route'
 import type { AgentRouteOwner } from './data'
 import { useAgentOverviewCopy } from './overview-copy'
+import { PortalAvatarRow } from './settings-general'
+import { agentSettingsFullHref } from './settings-routes'
 import { useConfigFieldSave } from './use-config-field-save'
 
 interface SheetFrameProps {
@@ -104,6 +107,7 @@ interface ChoiceOption {
 
 interface ChoiceSheetProps {
   description: string
+  moreHref?: string
   onClose: () => void
   onSelect: (value: string) => Promise<unknown>
   options: readonly ChoiceOption[]
@@ -112,8 +116,8 @@ interface ChoiceSheetProps {
 }
 
 /** One option per row; picking one saves at once, and a failed write puts the previous choice back
- *  while the banner offers Try again for the value that failed. */
-export function ChoiceSheet({ description, onClose, onSelect, options, title, value }: ChoiceSheetProps) {
+ *  while the failure banner offers a retry. A sheet that stands in for a fuller page links to it. */
+export function ChoiceSheet({ description, moreHref, onClose, onSelect, options, title, value }: ChoiceSheetProps) {
   const copy = useAgentOverviewCopy()
   const name = useId()
   const [selected, setSelected] = useState(value)
@@ -179,7 +183,20 @@ export function ChoiceSheet({ description, onClose, onSelect, options, title, va
           </label>
         ))}
       </div>
+      {moreHref && <SheetMoreLink href={moreHref} label={copy.moreSettings} />}
     </SheetFrame>
+  )
+}
+
+/** The sheet's quiet way out: the one-row choice stays the fast path, the full editor is one click. */
+function SheetMoreLink({ href, label }: { href: string; label: string }) {
+  const navigate = useNavigate()
+
+  return (
+    <button className="agent-sheet-more" onClick={() => navigate(href)} type="button">
+      {label}
+      <Codicon aria-hidden name="chevron-right" />
+    </button>
   )
 }
 
@@ -284,6 +301,7 @@ export function NameColorSheet({
           ))}
         </div>
       </section>
+      <PortalAvatarRow label={copy.nameColor} owner={owner} />
       {dialogs}
     </SheetFrame>
   )
@@ -306,6 +324,7 @@ export function ConversationStyleSheet({
   return (
     <ChoiceSheet
       description={copy.sheetStyleDescription}
+      moreHref={agentSettingsFullHref(owner, 'chat')}
       onClose={onClose}
       onSelect={value => saveFields([{ key: 'display.personality', value }])}
       options={options}
@@ -326,6 +345,7 @@ export function VoiceSheet({ onClose, owner }: { onClose: () => void; owner: Age
   return (
     <ChoiceSheet
       description={copy.sheetVoiceDescription}
+      moreHref={agentSettingsFullHref(owner, 'voice')}
       onClose={onClose}
       onSelect={value => saveFields([{ key: 'tts.provider', value }])}
       options={options}
@@ -353,6 +373,7 @@ export function AskBeforeActingSheet({ onClose, owner }: { onClose: () => void; 
   return (
     <ChoiceSheet
       description={copy.sheetAskDescription}
+      moreHref={agentSettingsFullHref(owner, 'safety')}
       onClose={onClose}
       onSelect={value => saveFields([{ key: 'approvals.mode', value }])}
       options={options}
@@ -429,9 +450,13 @@ export function ModelSheet({
   }
 
   if (!options.length) {
+    // A settled empty list is not a load in flight: say so and open the place that fixes it.
     return (
       <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
-        <SheetSkeletonRows />
+        <div className="agent-sheet-empty-block" role="status">
+          <p>{copy.noModels}</p>
+          <SheetMoreLink href={agentPageHref(owner, { kind: 'legacy', section: 'providers' })} label={copy.providers} />
+        </div>
       </SheetFrame>
     )
   }
@@ -439,6 +464,7 @@ export function ModelSheet({
   return (
     <ChoiceSheet
       description={copy.sheetModelDescription}
+      moreHref={agentSettingsFullHref(owner, 'model')}
       onClose={onClose}
       onSelect={choose}
       options={options}

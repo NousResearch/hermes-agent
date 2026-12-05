@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { agentPageHref, type AgentPageRoute, agentSettingsPage } from './agent-page-route'
+import { agentSettingsFullHref } from './settings-routes'
 
 const owner = { connectionId: 'local', profile: 'default' }
 
@@ -9,6 +10,30 @@ const page = (search: string) => agentSettingsPage(new URLSearchParams(search))
 describe('agent page routing (HADESK-380)', () => {
   it('opens the Overview with no parameters', () => {
     expect(page('')).toEqual({ choice: null, kind: 'overview', routineSheet: false })
+  })
+
+  it('keeps a deep link to the full section when the escape hatch asks for it', () => {
+    expect(page('panel=settings&tab=config:model&full=1')).toEqual({ kind: 'legacy', section: 'model' })
+    expect(page('panel=settings&tab=config:voice&full=1')).toEqual({ kind: 'legacy', section: 'voice' })
+    expect(page('panel=settings&tab=config:chat&full=1')).toEqual({ kind: 'legacy', section: 'chat' })
+    expect(page('panel=settings&tab=config:safety&full=1')).toEqual({ kind: 'legacy', section: 'safety' })
+    expect(page('panel=settings&tab=config:memory&full=1')).toEqual({ kind: 'legacy', section: 'memory' })
+    expect(page('panel=settings&tab=config:browser&full=1')).toEqual({ kind: 'legacy', section: 'browser' })
+  })
+
+  it('accepts view=full as the same escape hatch', () => {
+    expect(page('panel=settings&tab=config:model&view=full')).toEqual({ kind: 'legacy', section: 'model' })
+  })
+
+  it('writes the full settings escape link pinned to the agent', () => {
+    const href = agentSettingsFullHref(owner, 'voice')
+    const params = new URLSearchParams(href.split('?')[1])
+
+    expect(href.startsWith('/settings?')).toBe(true)
+    expect(params.get('tab')).toBe('config:voice')
+    expect(params.get('full')).toBe('1')
+    expect(params.get('agentProfile')).toBe('default')
+    expect(params.get('connection')).toBe('local')
   })
 
   it('keeps every old settings link working', () => {

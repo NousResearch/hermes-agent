@@ -88,7 +88,6 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const [error, setError] = useState('')
   const [opening, setOpening] = useState(false)
   const { owner } = props
-
   const { label, machine } = useAgentMachine(owner)
   const sameConnection = owner.connectionId === agentMachine(apiScope.connectionId ?? active)
   const ownerActive = sameConnection && profile === owner.profile

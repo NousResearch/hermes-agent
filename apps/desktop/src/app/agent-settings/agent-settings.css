@@ -105,6 +105,19 @@
   white-space: nowrap;
 }
 
+/* Another machine's agent before it is opened: its name, then its machine; a long machine name
+ * wraps to its own line and truncates rather than leaving the card. */
+.agent-management-gated-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .agent-management-machine[data-connected='true'] {
   background-color: var(--portal-badge-ok-fill);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--portal-badge-ok-ink) 24%, transparent);
@@ -306,9 +319,14 @@
   inset-inline-end: 0;
 }
 
-/* A running screen in the Screen row's place: the plugin's own tile (its colours and caption are
-   classic's), never wider than a comfortable preview, with the radius of a control nested in the
-   card. The row around it is not itself a control, so it takes no row hover (index.tsx). */
+/* A running screen in the Screen row's place: the plugin's tile, on the rows' own rhythm. */
+.agent-overview-screen {
+  padding-block: 12px;
+}
+
+.agent-overview-row + .agent-overview-screen {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
 
 .portal-agent-screen-thumbnail {
   width: 100%;
@@ -947,6 +965,37 @@
   font-size: var(--portal-settings-row-label-size);
   font-weight: var(--portal-weight-medium);
   line-height: 1.4;
+}
+
+/* The sheets' quiet escape hatch: one text row under the card, never a second control cluster. */
+.agent-sheet-more {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--portal-text-brand);
+  cursor: pointer;
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+.agent-sheet-more:hover {
+  text-decoration: underline;
+}
+
+.agent-sheet-empty-block {
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+  padding: 1rem 0;
+}
+
+.agent-sheet-empty-block > p {
+  margin: 0;
+  color: var(--portal-text-secondary);
 }
 
 .agent-choice-description {

@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { bulkDelta, type CollectionItem, MemoryCollection, SwitchCollection } from './collection-page'
@@ -99,7 +100,9 @@ describe('collection page states', () => {
 
     render(
       <QueryClientProvider client={client}>
-        <MemoryCollection owner={{ connectionId: 'local', profile: 'default' }} />
+        <MemoryRouter>
+          <MemoryCollection owner={{ connectionId: 'local', profile: 'default' }} />
+        </MemoryRouter>
       </QueryClientProvider>
     )
 

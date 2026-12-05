@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -36,15 +36,21 @@ import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
 import { CONNECTIONS_ROUTE } from '../routes'
+import { BrowserRealProfilePanel } from '../settings/browser-real-profile-panel'
+import { ConfigSettings } from '../settings/config-settings'
 import { toolsetDisplayLabel } from '../settings/helpers'
+import { SettingsDisclosure } from '../settings/settings-card'
 import { useSettingsGatewayRequest } from '../settings/settings-owner-request'
 import { VaultSettings } from '../settings/vault-settings'
 
 import type { AgentCollection } from './agent-page-route'
+import { agentPluginSettingsHref } from './agent-page-route'
 import type { AgentRouteOwner } from './data'
 import { useAgentOverviewCopy } from './overview-copy'
 import { SheetError } from './overview-sheets'
-import { agentCapabilityHref } from './settings-routes'
+import { AgentToolKeys } from './settings-editor'
+import { useAgentSettingsLayoutCopy } from './settings-layout-copy'
+import { agentCapabilityHref, agentSettingsFullHref } from './settings-routes'
 import { useConfigFieldSave } from './use-config-field-save'
 
 interface CollectionPageProps {
@@ -66,11 +72,7 @@ export function AgentCollectionPage({ collection, owner }: CollectionPageProps) 
     case 'memory':
       return <MemoryCollection owner={owner} />
     case 'browser':
-      return (
-        <div className="agent-collection agent-collection-config">
-          <VaultSettings />
-        </div>
-      )
+      return <BrowserCollection owner={owner} />
     case 'apps':
       return <AppsCollection owner={owner} />
   }
@@ -82,6 +84,8 @@ export interface CollectionItem {
   description?: string
   enabled: boolean
   needsSetup?: string
+  /** False when the row has no settings page, hiding the gear its collection would otherwise show. */
+  settings?: boolean
 }
 
 export interface SwitchCollectionProps {
@@ -90,6 +94,7 @@ export interface SwitchCollectionProps {
   findMore?: () => void
   items: readonly CollectionItem[]
   loading: boolean
+  onConfigure?: (item: CollectionItem) => void
   onRetry: () => void
   onSetup?: (item: CollectionItem) => void
   onToggle: (item: CollectionItem, enabled: boolean) => Promise<void>
@@ -105,6 +110,7 @@ export function SwitchCollection({
   findMore,
   items,
   loading,
+  onConfigure,
   onRetry,
   onSetup,
   onToggle,
@@ -178,13 +184,25 @@ export function SwitchCollection({
           </Button>
         </>
       ) : (
-        <Switch
-          aria-disabled={pending.has(item.id) || bulkBusy}
-          aria-label={`${item.name}: ${item.enabled ? copy.on : copy.off}`}
-          checked={item.enabled}
-          disabled={pending.has(item.id) || bulkBusy}
-          onCheckedChange={checked => void flip(item, checked)}
-        />
+        <>
+          {onConfigure && item.settings !== false && (
+            <Button
+              aria-label={`${copy.settings}: ${item.name}`}
+              onClick={() => onConfigure(item)}
+              size="icon-xs"
+              variant="ghost"
+            >
+              <Codicon aria-hidden name="settings" />
+            </Button>
+          )}
+          <Switch
+            aria-disabled={pending.has(item.id) || bulkBusy}
+            aria-label={`${item.name}: ${item.enabled ? copy.on : copy.off}`}
+            checked={item.enabled}
+            disabled={pending.has(item.id) || bulkBusy}
+            onCheckedChange={checked => void flip(item, checked)}
+          />
+        </>
       )}
     </div>
   )
@@ -378,9 +396,10 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
   )
 }
 
-function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
+export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
   const { t } = useI18n()
+  const layout = useAgentSettingsLayoutCopy()
   const navigate = useNavigate()
   const tools = useToolsetsQuery(owner)
   const key = toolsetsQueryKey(owner)
@@ -427,6 +446,7 @@ function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         findMore={() => navigate(agentCapabilityHref('toolsets', owner))}
         items={items}
         loading={tools.isPending}
+        onConfigure={item => setSetup(tools.data?.find(row => row.name === item.id) ?? null)}
         onRetry={() => void tools.refetch()}
         onSetup={item => setSetup(tools.data?.find(row => row.name === item.id) ?? null)}
         onToggle={async (item, enabled) => {
@@ -473,13 +493,16 @@ function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         }}
         searchPlaceholder={copy.searchPlaceholder(items.length, copy.actions.toLocaleLowerCase())}
       />
+      <SettingsDisclosure description={layout.summaries.tools} title={t.settings.sections.advanced}>
+        <AgentToolKeys owner={owner} />
+      </SettingsDisclosure>
       {setup && (
         <Sheet onOpenChange={open => !open && setSetup(null)} open>
           <SheetContent className="agent-sheet" showCloseButton={false}>
             <SheetCloseButton aria-label={t.common.close} asDialogClose className="agent-sheet-close" srLabel={t.common.close} />
             <header className="agent-sheet-header">
               <SheetTitle className="agent-sheet-title">{toolsetDisplayLabel(setup)}</SheetTitle>
-              <p className="agent-sheet-description">{copy.needsKey}</p>
+              {!setup.configured && <p className="agent-sheet-description">{copy.needsKey}</p>}
             </header>
             <div className="agent-sheet-body">
               <ToolsetDetail
@@ -518,8 +541,17 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
     description: row.description,
     enabled: row.status === 'enabled',
     id: row.key ?? row.name,
-    name: row.name
+    name: row.name,
+    settings: Boolean(row.settings_schema?.length)
   }))
+
+  function openSettings(item: CollectionItem) {
+    const row = installed.find(candidate => (candidate.key ?? candidate.name) === item.id)
+
+    if (row) {
+      void navigate(agentPluginSettingsHref(owner, row.key ?? row.name))
+    }
+  }
 
   async function setMany(targets: CollectionItem[], enabled: boolean) {
     try {
@@ -545,6 +577,7 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
       findMore={() => navigate(agentCapabilityHref('plugins', owner))}
       items={items}
       loading={!owned && status !== 'error'}
+      onConfigure={openSettings}
       onRetry={() => void loadAgentPlugins(request, owner.profile)}
       onToggle={(item, enabled) => setMany([item], enabled)}
       onToggleAll={async enabled => {
@@ -582,6 +615,7 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
 
 export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
+  const navigate = useNavigate()
   const { config, saveFields, get } = useConfigFieldSave(owner)
   const [pending, setPending] = useState<null | string>(null)
   const [banner, setBanner] = useState<null | { key: string; next: boolean }>(null)
@@ -644,6 +678,29 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
           ))}
         </PageCard>
       </PageSection>
+      <button className="agent-sheet-more" onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))} type="button">
+        {copy.moreSettings}
+        <Codicon aria-hidden name="chevron-right" />
+      </button>
+    </div>
+  )
+}
+
+export function BrowserCollection({ owner }: { owner: AgentRouteOwner }) {
+  const { t } = useI18n()
+  const layout = useAgentSettingsLayoutCopy()
+  const importInputRef = useRef<HTMLInputElement | null>(null)
+
+  return (
+    <div className="agent-collection agent-collection-config">
+      <VaultSettings
+        after={
+          <SettingsDisclosure description={layout.summaries.browser} title={t.settings.sections.advanced}>
+            <BrowserRealProfilePanel profile={owner} />
+            <ConfigSettings activeSectionId="browser" importInputRef={importInputRef} subpage="network" />
+          </SettingsDisclosure>
+        }
+      />
     </div>
   )
 }

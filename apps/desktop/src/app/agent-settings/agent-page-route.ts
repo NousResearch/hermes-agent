@@ -78,9 +78,21 @@ export function agentSettingsPage(params: URLSearchParams): AgentPageRoute {
     return { kind: 'overview', choice: null, routineSheet: true }
   }
 
+  return sectionRoute(params, section)
+}
+
+/** What a resolved section opens: the full editor, its one-row sheet, or its collection page. */
+function sectionRoute(params: URLSearchParams, section: AgentSettingsSection): AgentPageRoute {
+  const tab = params.get('tab') ?? ''
   const deepLink = ['page', 'field', 'aux'].some(key => params.get(key))
   const legacyAgentTab = tab.startsWith('agent:')
   const choice = CHOICE_SECTIONS[section]
+
+  // The sheets' "More settings" escape hatch: the same section link with `full=1` (or `view=full`)
+  // opens the full editor page, breadcrumb and all, instead of intercepting back into the sheet.
+  if (params.get('full') === '1' || params.get('view') === 'full') {
+    return { kind: 'legacy', section }
+  }
 
   if (choice && !deepLink && !legacyAgentTab) {
     return { kind: 'overview', choice, routineSheet: false }
@@ -158,6 +170,21 @@ export function agentPageHref(owner: AgentRouteOwner, route: AgentPageRoute): st
 function agentSettingsLegacyHref(owner: AgentRouteOwner, section: AgentSettingsSection): string {
   const query = new URLSearchParams(agentSettingsSearch('', section).slice(1))
   query.set('agentProfile', owner.profile)
+
+  if (owner.connectionId) {
+    query.set('connection', owner.connectionId)
+  }
+
+  return `${SETTINGS_ROUTE}?${query}`
+}
+
+/** One installed add-on's own settings page (`?tab=plugins&plugin=<key>`), pinned to this agent. */
+export function agentPluginSettingsHref(owner: AgentRouteOwner, plugin: string): string {
+  const query = new URLSearchParams({
+    agentProfile: owner.profile,
+    plugin,
+    tab: 'plugins'
+  })
 
   if (owner.connectionId) {
     query.set('connection', owner.connectionId)

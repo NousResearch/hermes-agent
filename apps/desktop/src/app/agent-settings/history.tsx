@@ -368,6 +368,16 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
         >
           {c.select}
         </Button>
+        <Button
+          onClick={() => {
+            cleanupDelete.current = false
+            setCleanup({})
+            setDeletedBanner(null)
+          }}
+          variant="secondary"
+        >
+          {c.cleanupLink}…
+        </Button>
       </div>
 
       {selecting && (

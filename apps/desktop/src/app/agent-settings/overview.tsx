@@ -1,9 +1,12 @@
 import { compactNumber } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useMemo } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
+import { AgentScreenThumbnail, useAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
+import { useBotModeLoaded } from '@/app/chat/sidebar/simplified-bot-chat-row'
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
   DropdownMenu,
@@ -19,9 +22,13 @@ import { sessionTitle } from '@/lib/chat-runtime'
 import { Pin } from '@/lib/icons'
 import { platformStatusTone } from '@/lib/platform-status'
 import { formatDateTime } from '@/lib/time'
+import { withTimeout } from '@/lib/with-timeout'
+import { useBots } from '@/plugins/hermes-bots/i18n'
+import { startBotScreen } from '@/plugins/hermes-bots/screen-open'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $interfaceMode } from '@/store/interface-mode'
+import { notifyError } from '@/store/notifications'
 import { $profiles, profileLabel } from '@/store/profile'
 import { $gatewayState, $sessionProfilesUsage } from '@/store/session'
 import type { ProfileInfo } from '@/types/hermes'
@@ -73,6 +80,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const general = editor.generalPage
   const copy = useAgentOverviewCopy()
   const navigate = useNavigate()
+  const botMode = useBotModeLoaded()
   const advanced = useStore($interfaceMode) === 'advanced'
   const usage = useStore($sessionProfilesUsage)
   const profiles = useStore($profiles)
@@ -109,7 +117,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
     jobs: jobs.data,
     messaging: messaging.data,
     model: configValue('model.default') || configValue('model'),
-    onFixProviders: () => navigate(`${SETTINGS_ROUTE}?tab=providers`),
+    onFixProviders: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'providers' })),
     onOpenMessaging: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'messaging' })),
     onOpenRoutine: job => {
       onClose()
@@ -306,9 +314,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             })}
           {row(copy.providers, {
             description: copy.providersDescription,
-            onClick: () => navigate(`${SETTINGS_ROUTE}?tab=providers`),
-            trailing: copy.openInSettings,
-            trailingLink: true
+            onClick: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'providers' }))
           })}
         </Section>
 
@@ -362,6 +368,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
             onClick: () => open('approvals'),
             value: value(approvalLabel(configValue('approvals.mode')))
           })}
+          {botMode && <AgentScreenRow onOpened={onClose} owner={owner} />}
         </Section>
 
         {advanced && (
@@ -377,6 +384,90 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
         )}
       </div>
     </>
+  )
+}
+
+/** Starting a desktop session can take a while on a cold machine; past this it is not coming. */
+const START_SCREEN_TIMEOUT_MS = 60_000
+
+/** The agent's Screen (Bot Mode: its own desktop) on the Overview, exactly where origin/main had it:
+ *  a live thumbnail while it runs, a Start row while it is installed and off, nothing otherwise. */
+function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owner: AgentRouteOwner }) {
+  const b = useBots()
+  const { bot, tone, says, open } = useAgentScreen(owner.connectionId, owner.profile)
+  // Opening waits on a route lookup: by then the page may be gone, or a second click be waiting too.
+  const page = useRef({ closed: false, shown: true })
+  const [starting, setStarting] = useState(false)
+  const startRequest = useRef<Promise<void> | null>(null)
+
+  useEffect(() => {
+    const state = page.current
+
+    state.shown = true
+
+    return () => {
+      state.shown = false
+    }
+  }, [])
+
+  if (tone === 'unsupported' || tone === 'unavailable') {
+    return null
+  }
+
+  const start = async () => {
+    setStarting(true)
+
+    // One request at a time: a press after the wait ran out waits on the one still out.
+    startRequest.current ??= startBotScreen(bot).finally(() => {
+      startRequest.current = null
+    })
+
+    try {
+      await withTimeout(startRequest.current, START_SCREEN_TIMEOUT_MS, b.bot.openReasonTimeout(owner.profile))
+    } catch (error) {
+      if (page.current.shown) {
+        notifyError(error, b.screen.heroStart)
+      }
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const opened = (did: boolean) => {
+    if (did && page.current.shown && !page.current.closed) {
+      page.current.closed = true
+      onOpened()
+    }
+  }
+
+  // A running screen shows itself: the tile says who holds it, so the row would only repeat it.
+  if (tone === 'live' || tone === 'human' || tone === 'other') {
+    return (
+      <div className="agent-overview-screen">
+        <AgentScreenThumbnail bot={bot} onOpened={() => opened(true)} />
+      </div>
+    )
+  }
+
+  const row = (
+    <OverviewRow
+      onClick={() => void open().then(opened)}
+      title={b.screen.portalTitle}
+      value={says}
+    />
+  )
+
+  // A screen that is installed and off starts from here; one that is not installed is the pane's
+  // business, behind the row.
+  return tone === 'off' ? (
+    <div className="agent-overview-screen-stopped">
+      {row}
+      <Button disabled={starting} onClick={() => void start()} size="sm" variant="secondary">
+        {b.screen.heroStart}
+      </Button>
+    </div>
+  ) : (
+    row
   )
 }
 

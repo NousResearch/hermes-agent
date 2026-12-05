@@ -997,19 +997,31 @@
   align-items: center;
   gap: 12px;
   padding: 12px 0;
-  border-radius: var(--portal-radius-control);
 }
 
 .agent-chat-row + .agent-chat-row {
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
-.agent-chat-row:hover {
-  background: var(--portal-surface-row-hover);
+/* One full-bleed wash: the shared `.portal-row-bleed-hover::before` paints hover edge to edge
+   inside the card. The row itself never paints a second, inset rectangle. */
+.agent-chat-row[data-selected]::before {
+  background: var(--portal-surface-selected, var(--portal-surface-row-hover));
 }
 
-.agent-chat-row[data-selected] {
+/* Selection is the settled state: hovering a selected row does not double the wash. */
+.agent-chat-row[data-selected]:hover::before {
   background: var(--portal-surface-selected, var(--portal-surface-row-hover));
+}
+
+/* First and last rows fill the card's own block padding too, so a one-row card has no gap above
+   or below its highlight; the card's clipped radius keeps the corners clean. */
+.agent-chats-card > .agent-chat-row:first-child::before {
+  inset-block-start: calc(-1 * var(--portal-card-pad-block));
+}
+
+.agent-chats-card > .agent-chat-row:last-child::before {
+  inset-block-end: calc(-1 * var(--portal-card-pad-block));
 }
 
 .agent-chat-check {

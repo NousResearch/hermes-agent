@@ -294,7 +294,7 @@ function AgentCapabilitiesSettings({
 }
 
 /** The tool API keys, grouped by the toolset that calls each (895:23456). */
-function AgentToolKeys({ owner }: { owner: AgentSettingsOwner }) {
+export function AgentToolKeys({ owner }: { owner: AgentSettingsOwner }) {
   const copy = useAgentCapabilityCopy()
   const { data: toolsets } = useToolsetsQuery(owner)
 

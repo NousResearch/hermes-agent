@@ -305,6 +305,8 @@ it('hides the empty-chats cleanup line when nothing is empty', async () => {
   await screen.findByText('History entry 24')
   expect(screen.queryByText(/have no messages/)).toBeNull()
   expect(screen.queryByRole('button', { name: 'Delete them' })).toBeNull()
+  // The general Clean up dialog stays reachable even with no empty chats.
+  expect(screen.getByRole('button', { name: 'Clean up…' })).toBeTruthy()
 })
 
 it('toggles selection instead of opening a chat while Select mode is on', async () => {

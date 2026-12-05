@@ -1353,7 +1353,7 @@ def format_plan(plan: BackendPlan, *, dry_run: bool) -> list[str]:
     for item, text, steps in plan.unsupported:
         where = f"{item.supervisor} {item.unit or ''}".strip() if item else "gateway service"
         lines += [f"  ✗ {where} cannot be migrated automatically. Nothing changed.", f"    {text}"]
-        if text is not HERMES_CLOUD_REFUSAL:  # that one has no steps: nothing is done by hand either
+        if steps:
             lines += ["    Steps, in this order (one command per line):", *[f"      {s}" for s in steps]]
     if plan.rec:
         lines += _plan_body(plan)

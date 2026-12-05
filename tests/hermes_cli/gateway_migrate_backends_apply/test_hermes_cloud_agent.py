@@ -14,7 +14,7 @@ import pytest
 
 from hermes_cli import gateway_migrate_backends_apply as engine
 from hermes_cli.gateway_migrate_backends import BackendItem
-from hermes_cli.gateway_migrate_backends_plan import HERMES_CLOUD_REFUSAL
+from hermes_cli.gateway_migrate_backends_plan import BackendPlan, HERMES_CLOUD_REFUSAL, format_plan
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost, _args, _files
 
 SENTENCE = "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here."
@@ -112,3 +112,25 @@ def test_a_move_made_before_the_stamp_is_still_undone_and_reported(home, capsys,
     assert engine.cmd_restore(restoring, _args(apply=False, restore=True)) == engine.EXIT_OK
     assert SENTENCE not in capsys.readouterr().out
     assert engine.status_payload(FakeHost(home))["state"] == "restored"
+
+
+def test_format_plan_omits_steps_heading_when_steps_are_empty_regardless_of_string_identity(home):
+    item = BackendItem(supervisor="systemd", unit="hermes-dashboard.service", running=True, pid=1234,
+                       hermes_home=str(home), this_home=True)
+    reconstructed = "".join(list(HERMES_CLOUD_REFUSAL))
+    assert reconstructed == HERMES_CLOUD_REFUSAL and reconstructed is not HERMES_CLOUD_REFUSAL
+
+    reconstructed_plan = BackendPlan(home=str(home), unsupported=[(item, reconstructed, [])])
+    reconstructed_out = "\n".join(format_plan(reconstructed_plan, dry_run=True))
+    assert SENTENCE in reconstructed_out
+    assert "Steps" not in reconstructed_out, reconstructed_out
+
+    withheld_plan = BackendPlan(home=str(home), unsupported=[(item, "Manual migration withheld.", [])])
+    withheld_out = "\n".join(format_plan(withheld_plan, dry_run=True))
+    assert "Manual migration withheld." in withheld_out
+    assert "Steps" not in withheld_out, withheld_out
+
+    manual_plan = BackendPlan(home=str(home), unsupported=[(item, "Move by hand.", ["hermes gateway restart"])])
+    manual_out = "\n".join(format_plan(manual_plan, dry_run=True))
+    assert "Steps, in this order (one command per line):" in manual_out
+    assert "      hermes gateway restart" in manual_out

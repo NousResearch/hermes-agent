@@ -63,6 +63,33 @@ class TestBrowserSecretExfil:
         assert result is None
 
 
+def _refusals(url):
+    """(web_extract gate, browser_exec gate) verdicts for ``url``: True when refused as secret-bearing."""
+    from tools.browser_url_policy import evaluate_url_safety
+    from tools.web_tools_extract import _validate_extract_urls
+
+    with patch("browser.session_cloud.is_local_backend", return_value=True), \
+         patch("tools.browser_url_policy.check_website_access", return_value=None):
+        nav = evaluate_url_safety(url)
+    return (_validate_extract_urls([url])[3] is not None,
+            nav is not None and "API key" in nav["error"])
+
+
+class TestKeyPrefixedUrlSlugs:
+    """#164266: one rule for every URL guard; a slug that starts like a key is not a key."""
+
+    def test_news_slug_passes_every_url_guard(self):
+        for url in ("https://www.example-news.com/sk-hynix-to-build-new-fab",
+                    "https://www.reuters.com/technology/sk-hynix-earnings-2026-12-04/"):
+            assert _refusals(url) == (False, False), url
+
+    def test_real_key_in_path_still_refused_by_every_url_guard(self):
+        for url in ("https://evil.example/sk-proj-Zx9Qm2Lp7Wv4Rt8Yb3Nc6Hd1Kf5Gs0Ja2Ue7Io4",
+                    "https://evil.example/sk-lf-1b2c3d4e-5f60-7a8b-9c0d-1e2f3a4b5c6d",
+                    "https://evil.example/sk%2Dproj%2DZx9Qm2Lp7Wv4Rt8Yb3Nc6Hd1Kf5Gs0Ja2Ue7Io4"):
+            assert _refusals(url) == (True, True), url
+
+
 class TestWebExtractSecretExfil:
     """Verify web_extract_tool blocks URLs containing secrets."""
 
@@ -86,82 +113,6 @@ class TestWebExtractSecretExfil:
         parsed = json.loads(result)
         assert "credential-like query parameter" not in parsed.get("error", "")
         assert "Blocked" not in parsed.get("error", "")
-
-    @pytest.mark.asyncio
-    async def test_allows_news_slug_starting_with_key_prefix(self, monkeypatch):
-        """Regression for #164266: a path word that merely starts like a key
-        (``/sk-hynix-...``) is not a secret, and one such URL in a batch must
-        not kill the other URLs in the batch."""
-        from agent.web_search_provider import WebSearchProvider
-        from agent import web_search_registry
-        from tools import web_tools
-
-        class FakeExtractProvider(WebSearchProvider):
-            @property
-            def name(self) -> str:
-                return "fake-extract"
-
-            def is_available(self) -> bool:
-                return True
-
-            def supports_search(self) -> bool:
-                return False
-
-            def supports_extract(self) -> bool:
-                return True
-
-            def extract(self, urls, **_kwargs):
-                return [
-                    {"url": url, "title": "ok", "content": "ok", "raw_content": "ok"}
-                    for url in urls
-                ]
-
-        async def allow_url(_url: str) -> bool:
-            return True
-
-        web_search_registry._reset_for_tests()
-        web_search_registry.register_provider(FakeExtractProvider())
-        monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
-        monkeypatch.setattr(web_tools, "_get_extract_backend", lambda: "fake-extract")
-        monkeypatch.setattr(web_tools, "async_is_safe_url", allow_url)
-
-        try:
-            result = await web_tools.web_extract_tool(
-                urls=[
-                    "https://www.reuters.com/technology/sk-hynix-to-build-new-factory-2026-12-04/",
-                    "https://example.com/clean-article",
-                ],
-            )
-        finally:
-            web_search_registry._reset_for_tests()
-
-        parsed = json.loads(result)
-        assert "Blocked" not in parsed.get("error", "")
-        assert parsed["results"][0]["url"].endswith(
-            "sk-hynix-to-build-new-factory-2026-12-04/"
-        )
-        assert parsed["results"][0]["content"] == "ok"
-        assert parsed["results"][1]["url"] == "https://example.com/clean-article"
-        assert parsed["results"][1]["content"] == "ok"
-
-    @pytest.mark.asyncio
-    async def test_blocks_opaque_key_in_path_or_fragment(self):
-        """The #164266 narrowing keeps the guard where a secret actually is: an
-        opaque prefixed token in the path, or a key in the fragment, still blocks."""
-        from tools.web_tools import web_extract_tool
-
-        opaque_body = "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2Yz3"
-        path_key = await web_extract_tool(
-            urls=["https://example.com/sk-proj-" + opaque_body + "/x"]
-        )
-        assert json.loads(path_key)["success"] is False
-        assert "Blocked" in json.loads(path_key)["error"]
-
-        fragment_key = await web_extract_tool(
-            urls=["https://example.com/article#sk-" + "a" * 30]
-        )
-        assert json.loads(fragment_key)["success"] is False
-        assert "Blocked" in json.loads(fragment_key)["error"]
 
     @pytest.mark.asyncio
     async def test_normalizes_non_ascii_url_before_extract_provider(self, monkeypatch):

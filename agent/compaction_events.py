@@ -93,6 +93,11 @@ _ATTEMPT_INTS = {
 _warned_lock = threading.Lock()
 _warned = False
 
+# (home, event, command) whose "configured but unreachable" skip was already logged this process —
+# logged once per hook, not per committed compaction (#161238).
+_skip_logged: set[tuple[str, str, str]] = set()
+_skip_logged_lock = threading.Lock()
+
 
 @functools.cache
 def _failure_classes() -> frozenset[str]:
@@ -249,6 +254,39 @@ def fire_post_compaction(
             "post_compaction", session_id=session_id, old_session_id=old_session_id, kind=kind, reason=reason,
             before_tokens=before_tokens, after_tokens=after_tokens, messages_removed=messages_removed,
         )
+        return
+    _log_unreachable_post_compaction()
+
+
+def _log_unreachable_post_compaction() -> None:
+    """``has_hook('post_compaction')`` is False, yet config configures a consented post_compaction hook
+    the process never registered: log once per hook so a hook that is present-but-unreachable (a manager
+    drift that could not self-heal before the committed compaction) is not skipped silently (#161238).
+    A hook that was never configured, or one still awaiting consent, stays silent (the consent path logs
+    its own skip), so only an unreachable *consented* hook speaks. Never raises into compaction."""
+    try:
+        from agent.shell_hooks import consented_configured_hooks, _home_key  # lazy: avoids import cycle
+
+        for spec in consented_configured_hooks("post_compaction"):
+            entry = (_home_key(), spec.event, spec.command)
+            with _skip_logged_lock:
+                if entry in _skip_logged:
+                    continue
+                _skip_logged.add(entry)
+            logger.info(
+                "compaction committed but the configured post_compaction shell hook is unreachable — "
+                "no listener is registered on the active plugin manager; the hook did not run: %s. "
+                "Re-approve it (hermes hooks revoke '<cmd>' then --accept-hooks) if it stays unreachable.",
+                spec.command,
+            )
+    except Exception:
+        logger.debug("post_compaction unreachable-hook check failed", exc_info=True)
+
+
+def _clear_skip_log_for_tests() -> None:
+    """Test-only: forget the once-per-process unreachable-hook log (``shell_hooks.reset_for_tests``)."""
+    with _skip_logged_lock:
+        _skip_logged.clear()
 
 
 def _fire_for(payload: dict[str, Any], session_id: str) -> None:

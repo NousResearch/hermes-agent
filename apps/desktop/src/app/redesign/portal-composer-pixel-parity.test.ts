@@ -73,6 +73,12 @@ describe('portal composer pixel shapes', () => {
     expect(rule('.portal-dictation-processing {')).toContain('display: flex;')
   })
 
+  it('renders nothing below the card: no sub-row or approvals-off chrome', () => {
+    expect(CSS).not.toContain('.portal-composer-subrow')
+    expect(CSS).not.toContain('.portal-composer-meta')
+    expect(CSS).not.toContain('.portal-approvals-off')
+  })
+
   it('makes the dictation strip the card’s one row, with the field only while there is a draft', () => {
     expect(rule('[data-dictating] {')).toContain('display: flex;')
     expect(rule('[data-dictating][data-empty]')).toContain('display: none;')

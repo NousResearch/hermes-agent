@@ -101,18 +101,20 @@ describe('portal composer card structure (HADESK-378)', () => {
     expect(card!.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
   })
 
-  it('keeps Simple’s amber approvals chip outside the card too', () => {
+  it('renders nothing under the card in Simple mode, even with approvals off', () => {
     setInterfaceMode('simple')
     $approvalModes.set({ default: 'off' })
 
     const { container } = renderPortal()
     const card = container.querySelector<HTMLElement>("[data-slot='composer-surface']")
-    const meta = container.querySelector<HTMLElement>("[data-slot='portal-composer-simple-row']")
 
-    expect(meta).toBeTruthy()
-    expect(meta!.querySelector('.portal-approvals-off')).toBeTruthy()
-    expect(card!.contains(meta)).toBe(false)
-    expect(meta!.parentElement).toBe(card!.parentElement)
+    expect(card).toBeTruthy()
+    // The card is the whole composer in both interface modes: no approvals chip,
+    // no meta strip, no engineer row.
+    expect(container.querySelector("[data-slot='portal-composer-engineer-row']")).toBeNull()
+    expect(container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
+    expect(container.querySelector('.portal-composer-meta')).toBeNull()
+    expect(container.querySelector('.portal-approvals-off')).toBeNull()
   })
 
   it('renders nothing under the card in Simple mode while approvals are on', () => {
@@ -121,6 +123,7 @@ describe('portal composer card structure (HADESK-378)', () => {
 
     const { container } = renderPortal()
 
+    expect(container.querySelector("[data-slot='portal-composer-engineer-row']")).toBeNull()
     expect(container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
     expect(container.querySelector('.portal-composer-meta')).toBeNull()
   })

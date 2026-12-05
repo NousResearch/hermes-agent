@@ -2,7 +2,6 @@ import type { ReadableAtom } from 'nanostores'
 
 import type { ConversationStatus } from '../hooks/use-voice-conversation'
 
-import { PortalComposerSubrow } from './portal-subrow'
 import { PortalVoiceGlow } from './portal-voice-strip'
 
 /**
@@ -20,40 +19,31 @@ interface PortalComposerBelowCardProps {
     status: ConversationStatus
   }
   conversationActive: boolean
-  disabled: boolean
   guidedChat: boolean
   portal: boolean
-  profile?: null | string
 }
 
 /**
- * The two things that sit OUTSIDE the card, in the shell: the voice-level glow flush along the
- * card's bottom edge, then the Simple-only approvals chip. Keeping them out here is what lets the
- * card stay a single 52–54px bar with `overflow: hidden` and crisp 12px corners.
+ * The one thing that sits OUTSIDE the card, in the shell: the voice-level glow flush along the
+ * card's bottom edge. Keeping it out here is what lets the card stay a single 52–54px bar with
+ * `overflow: hidden` and crisp 12px corners.
  */
 export function PortalComposerBelowCard({
   conversation,
   conversationActive,
-  disabled,
   guidedChat,
-  portal,
-  profile
+  portal
 }: PortalComposerBelowCardProps) {
-  if (!portal || guidedChat) {
+  if (!portal || guidedChat || !conversationActive) {
     return null
   }
 
   return (
-    <>
-      {conversationActive && (
-        <PortalVoiceGlow
-          active={conversationActive}
-          levelStore={conversation.levelStore}
-          muted={conversation.muted}
-          status={conversation.status}
-        />
-      )}
-      <PortalComposerSubrow disabled={disabled} profile={profile} />
-    </>
+    <PortalVoiceGlow
+      active={conversationActive}
+      levelStore={conversation.levelStore}
+      muted={conversation.muted}
+      status={conversation.status}
+    />
   )
 }

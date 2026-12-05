@@ -1683,17 +1683,14 @@ export function ChatBar({
                   )}
                 </div>
               </div>
-              {/* The card is done: the voice glow and the Simple-only approvals chip
-                  are its SIBLINGS, so the glow is never clipped by the card's overflow
-                  and the card itself stays a single 52–54px bar. Both are decided in
-                  the portal body, keeping this component's branch count flat. */}
+              {/* The card is done: the voice glow is its SIBLING, so it is never clipped
+                  by the card's overflow and the card itself stays a single 52–54px bar.
+                  It is decided in the portal body, keeping this component's branch count flat. */}
               <PortalComposerBelowCard
                 conversation={conversation}
                 conversationActive={voiceConversationActive}
-                disabled={controlsDisabled(disabled, backendTransition)}
                 guidedChat={guidedChat}
                 portal={surfaceMode.portal}
-                profile={profile}
               />
             </div>
           </ComposerPrimitive.Root>

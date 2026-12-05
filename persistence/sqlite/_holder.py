@@ -351,6 +351,7 @@ class StoreHolder:
         # Read-open failure backoff is a TIMESTAMP, not a sticky bool: the likeliest trigger
         # is transient EMFILE, and a permanent flag would demote every reader forever.
         self._read_open_failed_at = 0.0
+        self._last_read_degrade_warn_at = 0.0
         self._wal_active, self._write_count = False, 0
         # File identity of the opened state.db, compared on every write so an out-of-band
         # replace cannot limp through in-place surgery (inode: mv/new-file; application_id: cp).
@@ -710,7 +711,27 @@ class StoreHolder:
         if pooled_only:
             yield None
             return
+        with self._read_conns_lock:
+            failed_at = self._read_open_failed_at
+            backing_off = bool(failed_at and time.monotonic() - failed_at < _READ_OPEN_RETRY_SECONDS)
+        _degrade_reason = (
+            "read_only" if self.read_only
+            else "non_wal" if not self._wal_active
+            else "backoff" if backing_off
+            else "pool_full"
+        )
+        _wait_t0 = time.monotonic()
         with self._lock:
+            _now = time.monotonic()
+            _wait_ms = (_now - _wait_t0) * 1000.0
+            if _wait_ms >= 100.0 or (
+                _degrade_reason in ("pool_full", "backoff") and _now - self._last_read_degrade_warn_at >= 5.0
+            ):
+                self._last_read_degrade_warn_at = _now
+                logger.warning(
+                    "state.db read degraded to writer lock: reason=%s wait_ms=%.1f db=%s",
+                    _degrade_reason, _wait_ms, self.db_path,
+                )
             if self._conn is None:  # close() raced a still-unwinding reader
                 if not reopen:
                     raise sqlite3.ProgrammingError(f"SessionDB for {self.db_path} is closed")

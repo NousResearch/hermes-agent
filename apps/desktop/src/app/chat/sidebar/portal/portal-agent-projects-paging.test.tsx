@@ -157,4 +157,38 @@ describe('PortalAgentProjects S4 Load older flow', () => {
     expect(screen.getByText('Chat #56')).toBeTruthy()
     expect(screen.queryByText('Chat #55')).toBeNull()
   })
+
+  it('keeps a project with unexplored older pages visible while filtering even when page 1 has 0 matches', () => {
+    const onLoadOlder = vi.fn()
+
+    render(
+      <PortalAgentProjects
+        agent={agent}
+        allAgentSessionIds={[]}
+        gatewayOpen
+        onLoadOlderProject={onLoadOlder}
+        owner={owner}
+        projectCounts={new Map([['p_big', 0]])}
+        projectHasMore={new Map([['p_big', true]])}
+        projectHydrated={new Map([['p_big', true]])}
+        projectLoading={new Map([['p_big', false]])}
+        projectLoadingMore={new Map([['p_big', false]])}
+        projects={[project]}
+        renderChats={rows => (
+          <ul>
+            {rows.map(r => (
+              <li key={r.id}>{r.title}</li>
+            ))}
+          </ul>
+        )}
+        searching
+        sessionsByProject={new Map([['p_big', []]])}
+      />
+    )
+
+    expect(screen.getByText('Big Project')).toBeTruthy()
+    const loadOlder = screen.getByRole('button', { name: /load older/i })
+    fireEvent.click(loadOlder)
+    expect(onLoadOlder).toHaveBeenCalledWith('p_big')
+  })
 })

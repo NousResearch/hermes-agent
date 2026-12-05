@@ -706,6 +706,32 @@ class TestManifestMatchesInRepoLists:
             "git add website/static/api/model-catalog.json"
         )
 
+    def test_stealth_tinsel_alpha_is_curated_and_published(self):
+        """stealth/tinsel-alpha must reach the picker from BOTH sources.
+
+        The model works when named explicitly via ``hermes config set model.default``
+        (and is served by Nous Portal) but was absent from the curated fallback
+        list, so the runtime fetcher's stale-while-revalidate and offline floors
+        never offered it in the Desktop model picker under OpenRouter. The static
+        list is the floor; the published manifest is what fresh installs fetch —
+        both must carry it.
+        """
+        from hermes_cli.models_catalog_static import OPENROUTER_MODELS
+
+        curated_ids = [mid for mid, _desc in OPENROUTER_MODELS]
+        assert "stealth/tinsel-alpha" in curated_ids
+
+        repo_root = Path(__file__).resolve().parents[2]
+        manifest_path = repo_root / "website" / "static" / "api" / "model-catalog.json"
+        if not manifest_path.exists():
+            pytest.skip(f"manifest missing at {manifest_path}")
+        with open(manifest_path, encoding="utf-8") as fh:
+            manifest_ids = [
+                entry["id"]
+                for entry in json.load(fh)["providers"]["openrouter"]["models"]
+            ]
+        assert "stealth/tinsel-alpha" in manifest_ids
+
     def test_nous_lists_portal_served_muse_spark_but_not_contributor_twins(self):
         """The Portal serves plain muse-spark; only the -contributor twins are OpenRouter-only."""
         from hermes_cli.models_catalog_static import _PROVIDER_MODELS, OPENROUTER_MODELS

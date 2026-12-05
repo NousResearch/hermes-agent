@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-03T09:08:46Z",
+  "updated_at": "2026-12-05T05:45:01Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -196,6 +196,10 @@
         {
           "id": "nvidia/nemotron-3.5-lightning:free",
           "description": "free"
+        },
+        {
+          "id": "stealth/tinsel-alpha",
+          "description": "free, stealth model"
         }
       ]
     },
@@ -331,6 +335,9 @@
         },
         {
           "id": "amazon/ergo-1.0"
+        },
+        {
+          "id": "stealth/tinsel-alpha"
         }
       ]
     }

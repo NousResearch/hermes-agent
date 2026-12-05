@@ -383,6 +383,14 @@ def _thread_body(text: str, thread_id: Optional[str]) -> dict[str, Any]:
     return body
 
 
+def _response_thread_name(result: Optional[SendResult]) -> Optional[str]:
+    """``thread.name`` from a created message, so continuation chunks can reply inside it."""
+    raw = getattr(result, "raw_response", None)
+    if not isinstance(raw, dict):
+        return None
+    return (raw.get("thread") or {}).get("name") or None
+
+
 def _create_kwargs(chat_id: str, body: dict[str, Any]) -> dict[str, Any]:
     """messages.create kwargs. With ``thread.name`` we MUST pass
     ``messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD`` — the default silently
@@ -399,6 +407,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
     GOOGLE_CHAT_SERVICE_ACCOUNT_JSON + optional allowlist/home-channel/flow-control keys)."""
 
     MAX_MESSAGE_LENGTH = _MAX_TEXT_LENGTH
+    # send() chunks long content itself (_chunk_text/_send_in_thread), so the
+    # gateway must hand it the FULL payload. Without this flag the cron delivery
+    # path truncates at MAX_PLATFORM_OUTPUT (4000) before the adapter ever sees it.
+    splits_long_messages = True
     # Pub/Sub supervisor configuration.
     _MAX_RECONNECT_ATTEMPTS = 10
     _RECONNECT_BASE_DELAY = 2.0
@@ -434,6 +446,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self._dedup = MessageDeduplicator()
         self._shutting_down = False
         self._typing_messages: dict[str, str] = {}
+        # Track which thread owns the chat-scoped typing-card slot.
+        self._typing_card_threads: dict[str, Optional[str]] = {}
         self._clarify_state, self._rate_limit_hits = {}, {}
         # Last inbound thread per space: DMs get a NEW thread per top-level message but users
         # see one conversation, so thread_id leaves the source (stable session key) and is cached here.
@@ -984,8 +998,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 self._last_inbound_thread.pop(space_name, None)
         else:
             session_thread_id = thread_name
-            if thread_name and space_name:
-                self._last_inbound_thread[space_name] = thread_name
+            # Group replies receive their thread through source metadata. Do not
+            # write a shared fallback cache that sibling threads can overwrite.
 
         media_urls: list[str] = []
         media_types: list[str] = []
@@ -1099,8 +1113,13 @@ class GoogleChatAdapter(BasePlatformAdapter):
             if not chunks:
                 return SendResult(success=False, error="empty message")
             last_result: Optional[SendResult] = None
-            typing_msg_name = self._typing_messages.pop(chat_id, None)
-            if typing_msg_name == _TYPING_CONSUMED_SENTINEL:
+            # A sibling session may own this chat-scoped typing card. Patching
+            # it would put this reply in the sibling's immutable thread.
+            slot = self._typing_messages.get(chat_id)
+            if slot and slot != _TYPING_CONSUMED_SENTINEL and self._typing_card_threads.get(chat_id) == thread_id:
+                typing_msg_name = self._typing_messages.pop(chat_id)
+                self._typing_card_threads.pop(chat_id, None)
+            else:
                 typing_msg_name = None
             patched_typing = False
             for idx, chunk in enumerate(chunks):
@@ -1134,6 +1153,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
                         if hits >= _RATE_LIMIT_WARN_THRESHOLD:
                             logger.warning("[GoogleChat] Rate limit hit %d times on chat; throttling", hits)
                     raise
+                # First chunk created as a new space message: adopt its thread so every
+                # continuation chunk lands as a threaded reply under it, not top-level.
+                if idx == 0 and thread_id is None:
+                    thread_id = _response_thread_name(last_result)
             if last_result is None:
                 return SendResult(success=False, error="empty message")
             # Sentinel keeps a trailing _keep_typing tick from posting a fresh marker that
@@ -1319,7 +1342,11 @@ class GoogleChatAdapter(BasePlatformAdapter):
             op_name="messages.create",
         )
         self._track_outbound_thread(chat_id, resp)
-        return SendResult(success=True, message_id=resp.get("name"))
+        result = SendResult(success=True, message_id=resp.get("name"))
+        # Keep the raw payload: ``send()`` reads thread.name off it so continuation chunks
+        # reply inside the first chunk's thread instead of starting new top-level messages.
+        result.raw_response = resp
+        return result
 
     async def send_typing(self, chat_id: str, metadata: Any = None) -> None:
         """Post a visible 'Hermes is thinking…' marker (Chat has no typing API); ``send()``
@@ -1346,6 +1373,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 if result.success and result.message_id:
                     if chat_id not in self._typing_messages:
                         self._typing_messages[chat_id] = result.message_id
+                        self._typing_card_threads[chat_id] = thread_id
                     else:
                         # send() or another create claimed the slot first: orphan;
                         # on_processing_complete cleans it up.
@@ -1380,7 +1408,17 @@ class GoogleChatAdapter(BasePlatformAdapter):
             return
         chat_id = event.source.chat_id
         try:
-            current = self._typing_messages.pop(chat_id, None)
+            current = self._typing_messages.get(chat_id)
+            our_thread = getattr(event.source, "thread_id", None)
+            if (
+                current is None
+                or current == _TYPING_CONSUMED_SENTINEL
+                or self._typing_card_threads.get(chat_id) == our_thread
+            ):
+                current = self._typing_messages.pop(chat_id, None)
+                self._typing_card_threads.pop(chat_id, None)
+            else:
+                current = None
             if current and current != _TYPING_CONSUMED_SENTINEL:
                 label = t("platform.google_chat.typing.interrupted" if outcome == ProcessingOutcome.CANCELLED
                           else "platform.google_chat.typing.no_reply")
@@ -1391,14 +1429,19 @@ class GoogleChatAdapter(BasePlatformAdapter):
             logger.debug("[GoogleChat] cleanup in on_processing_complete failed", exc_info=True)
 
     # -- attachments ---------------------------------------------------------
-    async def _consume_typing_card_with_text(self, chat_id: str, text: str) -> Optional[SendResult]:
+    async def _consume_typing_card_with_text(
+        self, chat_id: str, text: str, *, thread_id: Optional[str] = None,
+    ) -> Optional[SendResult]:
         """Patch the tracked typing card with ``text`` (no tombstone); None when there is no
         real card (caller creates a message) — the SENTINEL stays so ``_keep_typing`` doesn't
         post a fresh card during a subsequent attachment send. Raises transient HttpErrors."""
         current = self._typing_messages.get(chat_id)
         if not current or current == _TYPING_CONSUMED_SENTINEL:
             return None
+        if self._typing_card_threads.get(chat_id) != thread_id:
+            return None
         self._typing_messages.pop(chat_id, None)
+        self._typing_card_threads.pop(chat_id, None)
         try:
             result = await self._patch_message(current, {"text": text})
             self._typing_messages[chat_id] = _TYPING_CONSUMED_SENTINEL
@@ -1416,7 +1459,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         thread_id = self._resolve_thread_id(reply_to, metadata, chat_id=chat_id)
         text = "\n".join(([caption] if caption else []) + [image_url])
         try:
-            patched = await self._consume_typing_card_with_text(chat_id, text)
+            patched = await self._consume_typing_card_with_text(
+                chat_id, text, thread_id=thread_id,
+            )
             if patched is not None:
                 return patched
             return await self._create_message(chat_id, _thread_body(text, thread_id))
@@ -1539,7 +1584,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         if chat_api is None:
             return await self._post_attachment_fallback(chat_id, path, filename, caption, thread_id)
         try:
-            await self._consume_typing_card_with_text(chat_id, caption or " ")
+            await self._consume_typing_card_with_text(
+                chat_id, caption or " ", thread_id=thread_id,
+            )
         except Exception as exc:
             logger.debug("[GoogleChat] _send_file pre-patch typing-card failed", exc_info=not _proxy_error(exc))
 

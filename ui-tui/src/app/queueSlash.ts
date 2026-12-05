@@ -1,3 +1,5 @@
+import { clipUnits } from '@hermes/shared/text-clip'
+
 import type { QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
 import { savePendingInput } from '../lib/pendingInputs.js'
@@ -153,7 +155,7 @@ export function planQueueSlash(displayCommand: string, expandedCommand: string):
 const clip = (text: string) => {
   const flat = text.replace(/\n/g, ' ')
 
-  return `${flat.slice(0, 80)}${flat.length > 80 ? '…' : ''}`
+  return `${clipUnits(flat, 80)}${flat.length > 80 ? '…' : ''}`
 }
 
 const shownRows = (surface: QueueSurface) =>

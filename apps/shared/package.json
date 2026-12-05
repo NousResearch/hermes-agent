@@ -36,6 +36,7 @@
     "./slash": "./src/slash.ts",
     "./slash-input": "./src/slash-input.ts",
     "./slash-score": "./src/slash-score.ts",
+    "./text-clip": "./src/text-clip.ts",
     "./theme-presets": "./src/theme-presets.ts",
     "./usage-tick": "./src/usage-tick.ts"
   },

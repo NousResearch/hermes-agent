@@ -1,3 +1,5 @@
+import { clipUnits } from '@hermes/shared/text-clip'
+
 import { ANNOTATE_CSS_KEYS, ANNOTATE_HTML_BUDGET } from './tokens'
 
 export interface ElementSnapshot {
@@ -46,7 +48,7 @@ function clip(value: string, max: number): string {
     return trimmed
   }
 
-  return `${trimmed.slice(0, max - 1)}…`
+  return `${clipUnits(trimmed, max - 1)}…`
 }
 
 /**

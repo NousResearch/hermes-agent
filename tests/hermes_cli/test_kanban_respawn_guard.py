@@ -1,13 +1,19 @@
-"""The respawn guard's ``blocker_auth`` evidence (``hermes_cli.kanban_db_respawn_guard``).
+"""The respawn guard's ``blocker_auth`` evidence and its ``active_pr`` ownership
+exemption (``hermes_cli.kanban_db_respawn_guard``).
 
 A quota/auth ``tasks.last_failure_error`` stamp left by an older run must not park a card a newer
 run superseded (#119070; live write-up shimpeiws/hermes-setup#545), and clearing the stamp stays
 the operator's retry. Cooldown order, the ``crashed`` exclusion and the curated pattern live in
 ``test_kanban_db.py``.
+
+``active_pr``: a card citing a PR that ANOTHER card published is only citing it —
+gate, audit and merge lanes cite by contract, so re-spawning them cannot duplicate
+that PR. Anything else (the cited PR is unowned, or the card's own) stays guarded.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -108,4 +114,94 @@ def test_respawn_guard_cleared_stamp_lets_operator_retry(kanban_home):
 
         assert kb.unblock_task(conn, tid)
         assert kb.get_task(conn, tid).status == "ready"
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+# --- active_pr: the cited PR belongs to another card -------------------------
+
+
+def _record_published_pr(conn, tid, url, *, profile="dev", ended_at=5_000_000):
+    """Record the completed run that published ``url``.
+
+    ``task_runs.metadata.published_pr`` is the guard's ownership evidence: a run
+    that ends without it leaves the PR unowned (fail closed). ``ended_at`` sits
+    outside the ``recent_success`` window so only ``active_pr`` can fire.
+    """
+    with kb.write_txn(conn):
+        conn.execute(
+            "INSERT INTO task_runs (task_id, profile, status, outcome, started_at,"
+            " ended_at, metadata) VALUES (?, ?, 'completed', 'completed', ?, ?, ?)",
+            (tid, profile, ended_at, ended_at, json.dumps({"published_pr": url})),
+        )
+
+
+def test_active_pr_guard_exempts_a_card_citing_another_cards_pr(
+    kanban_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gate/audit/merge card cites a PR **by contract**; when the PR was
+    published by ANOTHER card, respawning the citing card cannot duplicate it.
+
+    The 24h comment-wide window parked every such card on every verdict comment
+    (measured: 52-70% of ``active_pr`` suppressions across five live boards).
+    The publisher's own citation keeps the guard — that PR is its own.
+    """
+    import hermes_cli.profiles as profmod
+
+    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
+    pr = "https://github.com/example/repo/pull/77"
+
+    with kbc.connect() as conn:
+        publisher = kb.create_task(conn, title="implement feature", assignee="engineer")
+        _record_published_pr(conn, publisher, pr)
+        gate = kb.create_task(conn, title="gate 2: verify", assignee="quality-engineer")
+        kb.add_comment(conn, gate, author="quality-engineer",
+                       body=f"Gate 2 verdict on {pr}: approved")
+        kb.add_comment(conn, publisher, author="engineer", body=f"Opened {pr}")
+
+        assert kbd.check_respawn_guard(conn, gate) is None
+        assert kbd.check_respawn_guard(conn, publisher) == "active_pr"
+
+        res = kbd.dispatch_once(conn, dry_run=True)
+        assert gate in [s[0] for s in res.spawned]
+        assert dict(res.respawn_guarded).get(publisher) == "active_pr"
+
+
+def test_active_pr_guard_keeps_an_unowned_cited_pr_guarded(kanban_home: Path) -> None:
+    """No card recorded publishing the cited PR → nothing proves it is not this
+    card's own, so the guard fails closed (the duplicate-PR case #111910)."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="claims a PR", assignee="dev")
+        kb.add_comment(conn, tid, author="dev",
+                       body="Opened https://github.com/example/repo/pull/88")
+        assert kbd.check_respawn_guard(conn, tid) == "active_pr"
+
+
+def test_active_pr_guard_keeps_a_card_citing_its_own_and_another_cards_pr(
+    kanban_home: Path,
+) -> None:
+    """One owned citation is enough to guard: a respawn could duplicate the
+    card's own PR even though it also cites a sibling card's PR."""
+    own = "https://github.com/example/repo/pull/44"
+    other = "https://github.com/example/repo/pull/77"
+    with kbc.connect() as conn:
+        sibling = kb.create_task(conn, title="publisher", assignee="engineer")
+        _record_published_pr(conn, sibling, other)
+        tid = kb.create_task(conn, title="own pr plus review note", assignee="dev")
+        _record_published_pr(conn, tid, own)
+        kb.add_comment(conn, tid, author="dev",
+                       body=f"Opened {own}; reviewed {other} as well")
+        assert kbd.check_respawn_guard(conn, tid) == "active_pr"
+
+
+def test_active_pr_guard_exempts_a_card_contracted_to_land_the_cited_pr(
+    kanban_home: Path,
+) -> None:
+    """A merge card contracted to land an EXISTING PR cannot publish a new one;
+    it cites that PR because landing it is its job."""
+    pr = "https://github.com/example/repo/pull/99"
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="merge it", assignee="project-manager",
+                             completion_contract=pr)
+        kb.add_comment(conn, tid, author="project-manager",
+                       body=f"Merged {pr} into integration")
         assert kbd.check_respawn_guard(conn, tid) is None

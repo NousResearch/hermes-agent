@@ -221,3 +221,71 @@ def test_severity_at_or_above_uses_threshold_semantics():
     assert kd.severity_at_or_above("error", "critical") is False
     assert kd.severity_at_or_above("mystery", "warning") is False
     assert kd.severity_at_or_above("warning", None) is True
+
+
+# ---------------------------------------------------------------------------
+# respawn_guarded_by_pr rule — the dispatcher's own suppression, attributed
+# ---------------------------------------------------------------------------
+
+
+def _guard_events(start: int, count: int, reason: str = "active_pr") -> list[dict]:
+    return [_event("respawn_guarded", ts=start + 60 * i, reason=reason) for i in range(count)]
+
+
+def test_respawn_guarded_by_pr_reports_the_rearm_count():
+    """A ready card the dispatcher keeps declining with ``active_pr`` is a
+    stranding signal; the count since the last handoff is what tells an operator
+    whether a lift happened and re-armed (#measured: 98k such events across five
+    live boards)."""
+    now = 1_000_000
+    lifted = now - 4 * 3600
+    # Seven declined ticks spanning 3h, the newest one a minute ago: the card is
+    # still parked (a stale episode clears).
+    ticks = [now - 3 * 3600, now - 2 * 3600, now - 3600, now - 1800,
+             now - 900, now - 300, now - 60]
+    events = [_event("assigned", ts=lifted, assignee="engineer", **{"from": "project-manager"})]
+    events += [_event("respawn_guarded", ts=ts, reason="active_pr") for ts in ticks]
+
+    diags = [d for d in kd.compute_task_diagnostics(
+        _task(status="ready", claim_lock=None), events, [], now=now,
+    ) if d.kind == "respawn_guarded_by_pr"]
+
+    assert len(diags) == 1
+    diag = diags[0]
+    assert diag.severity == "critical"  # held 3h
+    assert diag.count == 7
+    assert diag.data["rearm_count"] == 7
+    assert diag.first_seen_at == now - 3 * 3600
+    assert diag.last_seen_at == now - 60
+    commands = " ".join(a.payload.get("command", "") for a in diag.actions)
+    assert "hermes kanban reassign t_demo00 project-manager" in commands
+    # The chain hands the card back to its own assignee.
+    assert "hermes kanban reassign t_demo00 demo" in commands
+
+
+def test_respawn_guarded_by_pr_clears_after_a_handoff_lifts_it():
+    """The lift the PM applies drops the last guard event behind the handoff, so
+    the rule auto-clears instead of pinning a stale diagnosis."""
+    now = 1_000_000
+    events = _guard_events(now - 3600, 5)
+    events.append(_event("assigned", ts=now - 60, assignee="engineer", **{"from": "project-manager"}))
+
+    diags = [d for d in kd.compute_task_diagnostics(
+        _task(status="ready", claim_lock=None), events, [], now=now,
+    ) if d.kind == "respawn_guarded_by_pr"]
+    assert diags == []
+
+
+def test_respawn_guarded_by_pr_ignores_other_reasons_claimed_cards_and_stale_ticks():
+    """Only the live ``active_pr`` suppression on an unclaimed card is a signal:
+    another guard reason is a different fix, a claimed card is being worked on,
+    and a guard event minutes stale means the dispatcher already moved on."""
+    now = 1_000_000
+    for task, events in (
+        (_task(status="ready", claim_lock=None), _guard_events(now - 120, 3, reason="blocker_auth")),
+        (_task(status="running", claim_lock="srv1:1"), _guard_events(now - 120, 3)),
+        (_task(status="ready", claim_lock=None), _guard_events(now - 3600, 3)),
+    ):
+        diags = [d for d in kd.compute_task_diagnostics(task, events, [], now=now)
+                 if d.kind == "respawn_guarded_by_pr"]
+        assert diags == []

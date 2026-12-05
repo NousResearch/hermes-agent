@@ -736,6 +736,90 @@ def _rule_stranded_in_ready(task, events, runs, now, cfg) -> list[Diagnostic]:
     )]
 
 
+# Event kinds the dispatcher's own lift query filters on (`_is_handoff_event`
+# treats every non-``assigned`` kind as a lift, so callers must pre-filter).
+_HANDOFF_EVENT_KINDS = frozenset({"assigned", "changes_requested", "review_reopened"})
+
+
+def _rule_respawn_guarded_by_pr(task, events, runs, now, cfg) -> list[Diagnostic]:
+    """A ``ready`` card the dispatcher keeps declining to spawn because its own
+    recent comments cite a GitHub PR URL (``respawn_guarded`` reason
+    ``active_pr``), reported with the re-arm count since the last handoff.
+
+    ``stranded_in_ready`` already fires for the wait but cannot say WHICH guard
+    holds the card; attributing a 19h stranding to repeated ``active_pr`` re-arms
+    took operator hours on a live board. Gate/audit/merge lanes reach this state
+    by citing the PR they gate on, so the detail names the lift workaround.
+    Auto-clears when a handoff lifts the guard or the card leaves the ready lane.
+    """
+    stale_seconds = float(cfg.get("respawn_guard_stale_seconds", 15 * 60))
+    if _task_field(task, "status") != "ready" or _task_field(task, "claim_lock"):
+        return []
+
+    # The guard owns what counts as a lift (a cross-profile ``assigned``, a review
+    # reopen, changes_requested); reuse it so this diagnostic cannot drift from it.
+    # ``_is_handoff_event`` says True for every non-``assigned`` kind in the
+    # guard's own pre-filtered query, so the kind filter stays here.
+    from hermes_cli.kanban_db_respawn_guard import _is_handoff_event
+
+    handoff_at = max([0, *(_event_ts(ev) for ev in events
+                           if _event_kind(ev) in _HANDOFF_EVENT_KINDS
+                           and _is_handoff_event(_event_kind(ev),
+                                                json.dumps(_parse_payload(ev))))])
+    held_ticks = [_event_ts(ev) for ev in events
+                  if _event_kind(ev) == "respawn_guarded"
+                  and _parse_payload(ev).get("reason") == "active_pr"]
+    held_ticks = [ts for ts in held_ticks if ts > handoff_at]
+    if not held_ticks:
+        return []
+    last_guarded = max(held_ticks)
+    if now - last_guarded > stale_seconds:
+        return []
+
+    task_id = str(_task_field(task, "id") or "")
+    assignee = _task_field(task, "assignee") or ""
+    held_seconds = max(now - min(held_ticks), 0)
+    held_str = f"{held_seconds / 3600:.1f}h" if held_seconds >= 3600 else f"{int(held_seconds / 60)}m"
+    # A guard event is written per declined tick: the count since the last handoff
+    # IS the re-arm count an operator could not see before.
+    rearm_count = len(held_ticks)
+    if held_seconds >= 2 * 3600:
+        severity = "critical"
+    elif held_seconds >= 30 * 60:
+        severity = "error"
+    else:
+        severity = "warning"
+
+    actions = [
+        _cli_hint(
+            "Lift the guard with a reassign chain",
+            f"hermes kanban reassign {task_id} project-manager"
+            f" && hermes kanban reassign {task_id} {assignee or '<owner>'}",
+            suggested=True,
+        ),
+        _cli_hint("See the guard events", f"hermes kanban events {task_id}"),
+    ]
+    return [Diagnostic(
+        kind="respawn_guarded_by_pr", severity=severity,
+        title=f"Held {held_str} by active_pr re-arms ({rearm_count} ticks)",
+        detail=(
+            f"{task_id} cites a GitHub pull-request URL in a comment from the last 24h "
+            f"and no handoff event has followed it, so the dispatcher declines to "
+            f"re-spawn it (a respawn could open a duplicate PR). It has been held "
+            f"{held_str} across {rearm_count} declined ticks. Gate, audit and merge "
+            f"cards reach this state by citing the PR they act on; the guard releases "
+            f"them once another card's ownership of the cited PR is recorded "
+            f"(run metadata published_pr) or a handoff lifts it."
+        ),
+        actions=actions,
+        first_seen_at=min(held_ticks), last_seen_at=last_guarded,
+        count=rearm_count,
+        data={"task_id": task_id, "rearm_count": rearm_count,
+              "held_seconds": int(held_seconds), "last_guarded_at": last_guarded,
+              "last_handoff_at": handoff_at or None},
+    )]
+
+
 def _rule_stale_running(task, events, runs, now, cfg) -> list[Diagnostic]:
     """A ``running`` card whose claim expired >= cfg["stale_running_grace_seconds"]
     (default 1h) ago with no live recorded worker.
@@ -818,6 +902,7 @@ _RULES: list[RuleFn] = [
     _rule_running_with_open_parents,
     _rule_stuck_in_blocked,
     _rule_block_unblock_cycling,
+    _rule_respawn_guarded_by_pr,
     _rule_stranded_in_ready,
     _rule_stale_running,
 ]
@@ -831,9 +916,12 @@ DEFAULT_CONFIG = {
     "spawn_failure_threshold": 2,
     "crash_threshold": 2,
     "blocked_stale_hours": 24,
-    # Below 30 min the signal is dominated by tasks about to be claimed on
-    # the next dispatcher tick.
+    # Below 30 min the signal is dominated by tasks about to be claimed on the
+    # next dispatcher tick.
     "stranded_threshold_seconds": 30 * 60,
+    # An `active_pr` suppression older than two dispatcher ticks means the card is
+    # parked, not momentarily between ticks.
+    "respawn_guard_stale_seconds": 15 * 60,
     # The dispatcher reclaims an expired claim on its own next tick, so a card
     # still `running` an hour past its expiry means every reclaim path declined
     # it. Same hour the heartbeat backstop uses.

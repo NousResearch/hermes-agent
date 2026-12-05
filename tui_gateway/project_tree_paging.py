@@ -13,13 +13,13 @@ import base64
 from collections import OrderedDict
 import contextlib
 from dataclasses import dataclass
+import hashlib
 import json
 import math
 import os
 import threading
 import time
 from typing import Any, Callable
-import uuid
 
 from hermes_constants import get_hermes_home
 from tui_gateway.project_tree import session_order_key, stamp_profile
@@ -47,15 +47,31 @@ class ParsedCursor:
 class _ProjectEntry:
     full_node: dict[str, Any]
     ordered_sessions: list[dict[str, Any]]
+    snapshot_id: str
 
 
 @dataclass(frozen=True)
 class _SnapshotData:
-    snapshot_id: str
     created_at: float
     session_limit: int
     truncated: bool
     projects: dict[str, _ProjectEntry]
+
+
+def _project_snapshot_id(
+    project_id: str,
+    full_node: dict[str, Any],
+    ordered_sessions: list[dict[str, Any]],
+) -> str:
+    """Deterministic per-project content hash so unchanged projects keep byte-identical
+    ``nextCursor`` across tree refreshes (preserving ``replaceEqualDeep`` identity on Desktop)."""
+    h = hashlib.sha256()
+    h.update(project_id.encode("utf-8"))
+    h.update(f"\0{int(full_node.get('sessionCount', 0))}".encode())
+    for row in ordered_sessions:
+        ts, sid = session_order_key(row)
+        h.update(f"\0{sid}:{ts!r}".encode())
+    return h.hexdigest()[:12]
 
 
 @dataclass
@@ -170,15 +186,13 @@ def _lookup_snapshot(
         for snap in (slot.active_project, slot.tree):
             if snap is None:
                 continue
-            if snap.snapshot_id != snapshot_id:
-                continue
             if (now - snap.created_at) > SNAPSHOT_TTL_SECONDS:
                 continue
             if snap.truncated and requested_session_limit > snap.session_limit:
                 continue
             entry = snap.projects.get(project_id)
-            if entry is not None:
-                return entry, snap.snapshot_id
+            if entry is not None and entry.snapshot_id == snapshot_id:
+                return entry, entry.snapshot_id
         return None
 
 
@@ -345,14 +359,17 @@ def build_paged_tree(
         fetched_count_out=fetched_count,
     )
 
-    snapshot_id = uuid.uuid4().hex[:12]
     entries: dict[str, _ProjectEntry] = {}
     for node in tree["projects"]:
         pid = node["id"]
-        entries[pid] = _ProjectEntry(full_node=node, ordered_sessions=collected.get(pid, []))
+        ordered = collected.get(pid, [])
+        entries[pid] = _ProjectEntry(
+            full_node=node,
+            ordered_sessions=ordered,
+            snapshot_id=_project_snapshot_id(pid, node, ordered),
+        )
 
     snapshot = _SnapshotData(
-        snapshot_id=snapshot_id,
         created_at=time.monotonic(),
         session_limit=session_limit,
         truncated=fetched_count[0] >= session_limit,
@@ -370,7 +387,7 @@ def build_paged_tree(
             entry.ordered_sessions,
             limit=limit,
             cursor=None,
-            snapshot_id=snapshot_id,
+            snapshot_id=entry.snapshot_id,
             pinned_ids=pinned_set,
             running_ids=running_set,
             hydrate_lanes=False,
@@ -435,10 +452,10 @@ def build_paged_project_sessions(
         full_node = next(iter(tree["projects"]), None)
         if full_node is None:
             return None
-        snapshot_id = uuid.uuid4().hex[:12]
-        entry = _ProjectEntry(full_node=full_node, ordered_sessions=collected.get(project_id, []))
+        ordered = collected.get(project_id, [])
+        snapshot_id = _project_snapshot_id(project_id, full_node, ordered)
+        entry = _ProjectEntry(full_node=full_node, ordered_sessions=ordered, snapshot_id=snapshot_id)
         snapshot = _SnapshotData(
-            snapshot_id=snapshot_id,
             created_at=time.monotonic(),
             session_limit=session_limit,
             truncated=fetched_count[0] >= session_limit,

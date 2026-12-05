@@ -512,3 +512,49 @@ def test_truncated_tree_omits_has_more_so_older_project_chats_stay_reachable(mon
         p2_ids = [s["id"] for r in p2["repos"] for g in r["groups"] for s in g["sessions"]]
         assert p2_ids == b_ids[25:]
         assert p2["hasMore"] is False
+
+
+def test_unchanged_project_keeps_identical_next_cursor_across_tree_refreshes(monkeypatch, tmp_path):
+    """Unrelated activity in another project must not rotate an unchanged project's nextCursor."""
+    home = tmp_path / "launch"
+    home.mkdir()
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    (dir_a / ".git").mkdir(parents=True)
+    (dir_b / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid_a = _ok_rpc("projects.create", {"name": "A", "folders": [str(dir_a)]})["project"]["id"]
+        pid_b = _ok_rpc("projects.create", {"name": "B", "folders": [str(dir_b)]})["project"]["id"]
+        _seed_chats(home, 35, cwd=str(dir_a), prefix="a", project_id=pid_a, git_repo_root=str(dir_a))
+        b_ids = _seed_chats(home, 35, cwd=str(dir_b), prefix="b", project_id=pid_b, git_repo_root=str(dir_b))
+
+        tree1 = _ok_rpc("projects.tree", {"per_project_limit": 25})
+        b1 = next(p for p in tree1["projects"] if p["id"] == pid_b)
+        a1 = next(p for p in tree1["projects"] if p["id"] == pid_a)
+
+        # Add a brand-new chat in A only; B is completely untouched.
+        _seed_chats(
+            home,
+            1,
+            cwd=str(dir_a),
+            prefix="a_extra",
+            base_ts=1_750_000_000.0,
+            project_id=pid_a,
+            git_repo_root=str(dir_a),
+        )
+        tree2 = _ok_rpc("projects.tree", {"per_project_limit": 25})
+        b2 = next(p for p in tree2["projects"] if p["id"] == pid_b)
+        a2 = next(p for p in tree2["projects"] if p["id"] == pid_a)
+
+        # Unchanged B keeps byte-identical nextCursor; changed A rotates its cursor.
+        assert b2["nextCursor"] == b1["nextCursor"]
+        assert a2["nextCursor"] != a1["nextCursor"]
+
+        # B's stable cursor still resolves page 2 cleanly via snapshot hit.
+        p2 = _ok_rpc("projects.project_sessions", {"project_id": pid_b, "limit": 25, "cursor": b2["nextCursor"]})[
+            "project"
+        ]
+        p2_ids = [s["id"] for r in p2["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert p2_ids == b_ids[25:]

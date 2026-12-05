@@ -447,16 +447,21 @@ class GitHubSource(SkillSource):
         if repo_data is None:
             return None
         default_branch = repo_data.get("default_branch", "main")
+        commit_data = self._github_json(f"{_API}/{repo}/commits/{default_branch}")
+        commit_sha = commit_data.get("sha") if isinstance(commit_data, dict) and isinstance(commit_data.get("sha"), str) else ""
+        tree_ref = commit_sha or default_branch
         tree_data = self._github_json(
-            f"{_API}/{repo}/git/trees/{default_branch}", params={"recursive": "1"}, timeout=30.0,
+            f"{_API}/{repo}/git/trees/{tree_ref}", params={"recursive": "1"}, timeout=30.0,
         )
         if tree_data is None:
             return None
         if tree_data.get("truncated"):
             logger.debug("Git tree truncated for %s", repo)
             return None
-        if isinstance(tree_data.get("sha"), str) and tree_data["sha"]:
-            self._tree_revisions[repo] = tree_data["sha"]
+        if commit_sha:
+            self._tree_revisions[repo] = commit_sha
+        else:
+            self._tree_revisions.pop(repo, None)
         self._tree_cache[repo] = tree = (default_branch, tree_data.get("tree", []))
         return tree
 

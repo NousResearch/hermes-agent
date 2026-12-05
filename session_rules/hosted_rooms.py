@@ -216,7 +216,7 @@ def room_tool_name(name: str) -> str:
     if not name.startswith("mcp__"):
         return name
     rest = name[len("mcp__"):]
-    if re.search(r"_[0-9a-f]{8}$", name):
+    if len(name) == 64 and re.search(r"_[0-9a-f]{8}$", name):  # tools/mcp/schema.py clamps to exactly 64
         return "mcp__tool"
     return f"mcp__{rest.rsplit('__', 1)[-1]}"  # an already-stripped name passes unchanged
 

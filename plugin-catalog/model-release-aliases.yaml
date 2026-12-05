@@ -2,20 +2,7 @@ name: model-release-aliases
 repo: https://github.com/lytcode-llc/model-release-aliases
 sha: 131ae217a0cf1ab3cc882891dc686f3eface9ab0
 title: "model-release-aliases"
-description: >-
-  Floating model aliases for model providers: declare a stable model id once
-  (glm-latest) and the plugin resolves it to the newest matching model the
-  provider actually serves, so the config keeps working when the provider ships
-  a newer release. The alias id stays the model id everywhere (picker, setup,
-  persisted selection) and the resolved id goes on the wire. Disclosure — model
-  provider; on first resolution, when a cached resolution goes stale, and
-  whenever the /model picker forces a refresh, the plugin fetches the
-  models.dev catalog and each configured target's GET /models endpoint, sending
-  the provider's API key from the environment as a Bearer header to that target
-  only. Reads ~/.hermes/config.yaml and the API key named by the target's
-  key_env; writes resolution state and last-known-good metadata under
-  ~/.hermes/cache/model-release-aliases/. No telemetry, shell commands, background
-  processes or stored credentials.
+description: "Floating model aliases for model providers: declare a stable model id once (glm-latest) and the plugin resolves it to the newest matching model the provider actually serves, so the config keeps working when the provider ships a newer release. The alias id stays the model id everywhere (picker, setup, persisted selection) and the resolved id goes on the wire. Disclosure — model provider that re-registers each configured target provider (bundled or custom) under its own name with an alias-resolving copy of that provider's profile; at startup when its cache is stale, and whenever the /model picker refreshes, it fetches the models.dev catalog and each target's GET /models endpoint, sending that provider's API key (read through Hermes' secret scope) as a Bearer header to that target only and refusing redirects to another host. Reads the active profile's config.yaml and writes resolution state and last-known-good metadata under the active profile's cache/model-release-aliases/. No telemetry, shell commands, background processes or stored credentials."
 maintainer: Lytcode LLC
 tier: community
 category: models

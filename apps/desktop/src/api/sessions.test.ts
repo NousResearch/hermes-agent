@@ -8,7 +8,11 @@ import { makeSessionInfo } from '@/test/session-info'
 import type { SidebarSessionsResponse } from './sessions'
 
 vi.mock('@/lib/gateway-rpc', () => ({ isMissingRestEndpoint: () => false }))
-vi.mock('@/store/transcript-tail', () => ({ pageHonorsLatestOrder: () => true, recordTranscriptTail: vi.fn() }))
+vi.mock('@/store/transcript-tail', () => ({
+  claimTranscriptTailCapture: () => null,
+  pageHonorsLatestOrder: () => true,
+  recordTranscriptTail: vi.fn()
+}))
 vi.mock('./client', () => ({
   ambientOwnerConnectionId: vi.fn(() => 'prometheus'),
   capabilityScoped: vi.fn(),

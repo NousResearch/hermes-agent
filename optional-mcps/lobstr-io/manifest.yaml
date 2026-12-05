@@ -1,0 +1,32 @@
+# Nous-approved MCP catalog entry.
+# Presence in this directory = approval. Merged via PR review.
+manifest_version: 1
+
+name: lobstr-io
+description: 'Web data API for your AI agents: one call, JSON back in seconds, the same fields every time.'
+source: https://docs.lobstr.io/agents
+
+# Official vendor-hosted remote MCP over Streamable HTTP (nothing runs locally),
+# with native OAuth 2.1: Client ID Metadata Documents (Hermes's own document is
+# verified) and Dynamic Client Registration, PKCE S256. `?login=1` asks for the
+# sign-in when Hermes connects; the plain URL keeps discovery open for clients
+# that sign in on a tool's 401.
+transport:
+  type: http
+  url: https://api.lobstr.io/v2/mcp?login=1
+
+auth:
+  type: oauth
+
+# Composer-suggestion triggers (desktop brand pills).
+suggest:
+  keywords:
+    - lobstr.io
+  hosts:
+    - lobstr.io
+
+post_install: |
+  On first connection, Hermes opens a browser to sign in to lobstr.io.
+  After sign-in, restart your Hermes session so the lobstr.io tools are loaded.
+  Finding and reading operations is free; running one uses your lobstr.io
+  credits, and each answer says what it cost.

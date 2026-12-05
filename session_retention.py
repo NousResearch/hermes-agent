@@ -161,6 +161,25 @@ def _seconds_since(now: float, raw) -> Optional[float]:
         return None
 
 
+def run_settled_result_compression(store, *, min_interval_hours: int = 24) -> dict[str, Any]:
+    """Store settled result rows compressed when that is smaller. Never changes what a reader sees.
+
+    Runs at most once per ``min_interval_hours`` (the ``last_settled_result_compression`` state key)
+    and is deliberately independent of ``sessions.auto_prune``: it deletes no session, no message and
+    no result, so an install that never prunes still gets the space back. Returns
+    ``{"skipped", "compressed"}``.
+    """
+    from persistence.sqlite.housekeeping._compression import BATCH_ROWS
+    now = time.time()
+    since = _seconds_since(now, store.state_meta.get("last_settled_result_compression"))
+    if since is not None and since < min_interval_hours * 3600:
+        return {"skipped": True, "compressed": 0}
+    compressed = store.maintenance.compress_settled_results(batch=BATCH_ROWS)
+    if compressed:
+        logger.info("state.db settled-result compression: %d rows rewritten", compressed)
+    return {"skipped": False, "compressed": compressed}
+
+
 def run_auto_prune_and_vacuum(
     store, admin: StoreAdmin | AdminUnsupported | None, *, store_home, media_root: str, retention_days: int = 90, min_interval_hours: int = 24, vacuum: bool = True,
     sessions_dir: Optional[Path] = None, min_vacuum_interval_days: int = 30,

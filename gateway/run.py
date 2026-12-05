@@ -4148,14 +4148,21 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
     dir (:func:`_launch_sessions_dir`) so its override still governs its own profile."""
     from hermes_cli.config import load_config as _load_full_config
     _sess_cfg = (_load_full_config().get("sessions") or {})
-    if not (_sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False)):
+    _wants_prune = _sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False)
+    # Compression is not a prune: no session, message or result is deleted, so it runs on installs
+    # that turned pruning off (the long-lived ones whose result rows are the ones that grow).
+    _wants_compress = _sess_cfg.get("compress_settled_results", True)
+    if not (_wants_prune or _wants_compress):
         return
     from gateway.session_ingress_media import native_inputs_root
     from persistence_assembly import open_persistence, open_store_admin, profile_scope
-    from session_retention import run_auto_archive, run_auto_prune_and_vacuum
+    from session_retention import run_auto_archive, run_auto_prune_and_vacuum, run_settled_result_compression
     scope = profile_scope()
     store = open_persistence(scope, eager=True)
     try:
+        if _wants_compress:
+            run_settled_result_compression(
+                store, min_interval_hours=int(_sess_cfg.get("min_interval_hours", 24)))
         if _sess_cfg.get("auto_archive", False):
             run_auto_archive(
                 store, idle_days=float(_sess_cfg.get("auto_archive_days", 3)),

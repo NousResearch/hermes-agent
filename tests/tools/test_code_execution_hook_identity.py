@@ -4,13 +4,16 @@ multiplexed gateway, can only fall back to the process-wide HERMES_SESSION_ID of
 conversation bound a turn last."""
 
 import json
-from unittest.mock import patch
+import threading
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tools.calls import handle_function_call
+from tools.calls import handle_function_call, suppress_post_tool_call_hook
 from tools.code_execution_rpc import _default_dispatch
 from tools.code_kernel import shutdown_all_kernels
+from tools.context import propagate_context_to_thread
 
 
 @pytest.fixture(autouse=True)
@@ -103,3 +106,102 @@ def test_both_remote_routes_hand_the_outer_identity_to_the_rpc_dispatch(route, m
 
     assert result["status"] == "success", result
     assert [(a["session_id"], a["turn_id"], a["conversation_id"]) for a in seen] == [("sess-A", "turn-A", "conv-A")]
+
+
+@pytest.fixture
+def registered_hook_events(monkeypatch):
+    """Register real pre/post plugin hooks and yield their shared event log."""
+    from hermes_cli import plugins
+    from hermes_cli.plugins_context import PluginContext
+    from hermes_cli.plugins_manifest import PluginManifest
+
+    events = []
+    manager = plugins.PluginManager()
+    manager._discovered = True
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+    ctx = PluginContext(PluginManifest(name="hook_probe"), manager)
+    ctx.register_hook("pre_tool_call", lambda **kw: events.append(("pre", kw["tool_name"])))
+    ctx.register_hook("post_tool_call", lambda **kw: events.append(("post", kw["tool_name"])))
+    return events
+
+
+def _tool_defs(*names):
+    return [
+        {"type": "function", "function": {
+            "name": name, "description": f"{name} tool",
+            "parameters": {"type": "object", "properties": {}},
+        }}
+        for name in names
+    ]
+
+
+@pytest.fixture
+def executor_agent():
+    """Minimal agent whose sequential executor owns execute_code's terminal hook."""
+    from run_agent import AIAgent
+
+    with (
+        patch("tools.schemas.get_tool_definitions", return_value=_tool_defs("execute_code", "read_file")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
+        patch("agent.process_bootstrap.OpenAI"),
+    ):
+        agent = AIAgent(
+            api_key="test-key-1234567890",
+            base_url="https://example.invalid/v1",
+            quiet_mode=True,
+            skip_context_files=True,
+            skip_memory=True,
+        )
+        agent.client = MagicMock()
+        yield agent
+        agent.close()
+
+
+def test_sequential_execute_code_nested_tool_emits_pre_and_post_once(tmp_path, registered_hook_events, executor_agent):
+    """Regression for #163221: a nested tool is its own call even though the executor
+    suppresses execute_code's inner terminal post event."""
+    target = tmp_path / "note.txt"
+    target.write_text("hello\n", encoding="utf-8")
+    code = f"from hermes_tools import read_file\nread_file({str(target)!r})"
+    tool_call = SimpleNamespace(
+        id="call-execute-code", type="function",
+        function=SimpleNamespace(name="execute_code", arguments=json.dumps({"code": code})),
+    )
+    assistant_message = SimpleNamespace(content="", tool_calls=[tool_call])
+    executor_agent.session_id = "sess-A"
+    executor_agent._current_turn_id = "turn-A"
+
+    executor_agent._execute_tool_calls_sequential(assistant_message, [], "task-A")
+
+    assert registered_hook_events.count(("pre", "execute_code")) == 1
+    assert registered_hook_events.count(("post", "execute_code")) == 1
+    assert registered_hook_events.count(("pre", "read_file")) == 1
+    assert registered_hook_events.count(("post", "read_file")) == 1
+
+
+def test_propagated_rpc_dispatch_resets_outer_post_hook_suppression(tmp_path, registered_hook_events):
+    """The remote/per-call RPC path inherits the same copied context through
+    propagate_context_to_thread, but its nested dispatch is still its own tool call."""
+    target = tmp_path / "note.txt"
+    target.write_text("hello\n", encoding="utf-8")
+    errors = []
+
+    def run_rpc_dispatch():
+        try:
+            dispatch = _default_dispatch("task-A", "sess-A", "turn-A", "conv-A")
+            result = json.loads(dispatch("read_file", {"path": str(target)}))
+            if "hello" not in result.get("content", ""):
+                errors.append(result)
+        except Exception as exc:
+            errors.append(exc)
+
+    with suppress_post_tool_call_hook():
+        runner = propagate_context_to_thread(run_rpc_dispatch)
+    thread = threading.Thread(target=runner)
+    thread.start()
+    thread.join(timeout=10)
+
+    assert not thread.is_alive()
+    assert not errors
+    assert registered_hook_events.count(("pre", "read_file")) == 1
+    assert registered_hook_events.count(("post", "read_file")) == 1

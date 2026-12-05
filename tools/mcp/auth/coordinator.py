@@ -335,7 +335,7 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
     return {
         "client_metadata": client_metadata,
         "storage": storage,
-        "redirect_handler": _auth_flows._make_redirect_handler(port, redirect_uri=redirect_uri, redirect_host=cfg.get("redirect_host")),
+        "redirect_handler": _auth_flows._make_redirect_handler(port, redirect_uri=redirect_uri, redirect_host=cfg.get("redirect_host"), storage=storage),
         "callback_handler": _auth_flows._make_callback_waiter(port, cfg.get("_cimd_url"), timeout=float(cfg.get("timeout", 300))),
         "token_user_agent": _auth_flows.token_request_user_agent(cfg),
         "oauth_flow": cfg.get("flow", "browser"),

@@ -41,8 +41,8 @@ from tools.file_tools_write_guards import (
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
     _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
 from tools.file_tools_read_tracking import (
-    _bump_consecutive, _cap_read_tracker_data, _carry_full_write_baselines, _check_file_staleness,
-    _check_not_found_cache, _dedup_lookup, _known_full_content_sha256,
+    _bump_consecutive, _backend_page_matches_host, _cap_read_tracker_data, _carry_full_write_baselines,
+    _check_file_staleness, _check_not_found_cache, _dedup_lookup, _known_full_content_sha256,
     _file_metadata, _file_version, _on_host,
     _mark_full_write_baseline, _mark_verification_stale, _note_read_coverage, _note_read_served, _patch_failure_lock,
     _patch_failure_tracker, _read_tracker, _read_tracker_lock, _record_not_found,
@@ -564,6 +564,28 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
     }, ensure_ascii=False)
 
 
+def _read_version_before(file_ops, resolved: str) -> tuple:
+    """``(version_before, backend_view)``: the file metadata stamped before a read. A host backend's
+    read gets it as its version (dedup, staleness, the write baseline). A backend that is not the
+    host serves the page itself, but when the host can stat the same path (SSH to this machine, a
+    sandbox binding host paths 1:1) the write guard judges that host file, so its stamp is kept
+    aside until ``_backend_view_version`` has checked the page against it."""
+    meta = _file_metadata(resolved)
+    return (meta, None) if _file_ops_uses_host_paths(file_ops) else (None, meta)
+
+
+def _backend_view_version(version_before, backend_view, resolved: str, content: str, offset: int,
+                          result_dict: dict):
+    """The version a read records: the host backend's stamp, else the stamp taken beside a
+    non-host backend's read whose page shows the host file's own lines
+    (``_backend_page_matches_host``), else ``None`` (the read describes no host file)."""
+    if backend_view is None or not _backend_page_matches_host(
+            resolved, content, offset, result_dict.get("total_lines"),
+            clamped=bool(result_dict.get("truncated_lines"))):
+        return version_before
+    return backend_view
+
+
 def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_str: str,
                             offset: int, limit: int, dedup_key: tuple, *, partial: bool,
                             redacted: bool = False, end_line: int | None = None,
@@ -734,7 +756,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         task_data, cached_version, content_served_in_generation = _dedup_lookup(task_id, dedup_key)
         # Same rule as skill_view: the review fork shares the parent's task_id and its
         # read-before-write guard needs a real read, which the stub path never records (#95976).
-        version_before = _file_metadata(resolved_str) if _file_ops_uses_host_paths(file_ops) else None
+        version_before, backend_view = _read_version_before(file_ops, resolved_str)
         if (cached_version is not None and not is_background_review()
                 and version_before == cached_version and content_served_in_generation):
             return _dedup_stub_or_block(task_data, dedup_key, path)
@@ -763,6 +785,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             result.content = _apply_char_budget(
                 result_dict, result.content or "", offset,
                 result_dict.get("total_lines", "unknown"), max_chars)
+        version_before = _backend_view_version(version_before, backend_view, resolved_str, result.content or "",
+                                               offset, result_dict)
         redacted = False
         if result.content:
             unredacted = result.content

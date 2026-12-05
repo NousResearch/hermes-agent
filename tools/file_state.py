@@ -164,13 +164,17 @@ class FileStateRegistry:
             if current_mtime != read_mtime:
                 return (
                     f"{resolved} was modified since you last read it "
-                    "on disk (external edit or unrecorded writer). "
-                    "Re-read the file before writing.")
+                    "on disk (by a terminal command, a script, another process "
+                    "or an unrecorded writer), so the content you read is out of "
+                    "date. Re-read it in full (read_file without offset/limit) "
+                    "before overwriting it, or use patch for a targeted edit.")
             if partial:
                 return (
                     f"{resolved} was last read with offset/limit pagination "
-                    "(partial view). Read the remaining pages, or use patch, "
-                    "before overwriting it.")
+                    "(a partial view that did not show every line). Read it in "
+                    "full before overwriting it (one read_file call without "
+                    "offset/limit, or every remaining page up to the last line), "
+                    "or use patch for a targeted edit.")
             return None
 
         return (

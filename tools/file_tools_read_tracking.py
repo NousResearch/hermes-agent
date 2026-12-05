@@ -366,6 +366,46 @@ def _file_version(resolved: str) -> tuple | None:
         return None
 
 
+_CLAMPED_LINE_MARK = "... [truncated]"  # ShellFileOperations._add_line_numbers' clamp suffix
+
+
+def _backend_page_matches_host(resolved: str, content: str, offset: int, total_lines, *,
+                               clamped: bool = False) -> bool:
+    """Whether a ``read_file`` page served by a backend that is not the host (SSH, a sandbox)
+    shows the host file at the same path: each ``N|text`` line is host line N (a clamped line
+    only a prefix of it) and the backend counted the host file's lines. Such a backend can
+    reach the host's files at the very path the write guard stats (SSH to this machine, a
+    sandbox binding host paths 1:1); only then may the page count toward the write baseline.
+    Decoded like the read path (BOM dropped from line 1, invalid UTF-8 replaced)."""
+    if not isinstance(total_lines, int) or not _on_host(resolved):
+        return False
+    shown = []
+    for number, line in enumerate(content.split("\n") if content else (), start=offset):
+        prefix, sep, text = line.partition("|")
+        if not sep or prefix != str(number):
+            return False
+        shown.append(text)
+    count = compared = 0
+    try:
+        if not stat.S_ISREG(os.stat(resolved).st_mode):
+            return False
+        fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, "rb") as stream:
+            for count, raw in enumerate(stream, start=1):
+                if not offset <= count < offset + len(shown):
+                    continue
+                host = raw.removesuffix(b"\n").decode("utf-8", errors="replace")
+                seen = shown[count - offset]
+                if count == 1:
+                    host = host.removeprefix("\ufeff")
+                if seen != host and not (clamped and host.startswith(seen.removesuffix(_CLAMPED_LINE_MARK))):
+                    return False
+                compared += 1
+    except OSError:
+        return False
+    return count == total_lines and compared == len(shown)
+
+
 def _mark_full_write_baseline(resolved: str, task_id: str, expected_sha256: str | None = None) -> None:
     """Record that *task_id* saw the whole current content of *resolved* (full
     unredacted read_file, or its own successful write_file), so a later

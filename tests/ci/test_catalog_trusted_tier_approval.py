@@ -7,6 +7,8 @@ import sys
 import urllib.parse
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts" / "ci"))
 
@@ -183,3 +185,17 @@ def test_reviewed_scan_findings_need_a_named_approval_when_added_changed_or_carr
     # Unchanged list at the same pin, or the list dropped: grants nothing.
     assert gate._grant(reviewed, {**reviewed, "description": "x"}) is None
     assert gate._grant(reviewed, {**old, "sha": "b" * 40}) is None
+
+
+@pytest.mark.parametrize(("change", "gated"), [
+    ({"subdir": "plugins/other"}, True),
+    ({"repo": "https://github.com/someone-else/p"}, True),
+    ({"some_future_key": "x"}, True),
+    ({"description": "reworded", "screenshots": ["https://github.com/o/p/raw/a/s.png"]}, False),
+])
+def test_a_reviewed_entry_needs_approval_for_any_change_beyond_display_keys(change, gated):
+    """The exemption covers one plugin's content: re-pointing the entry at another directory or repo at
+    the same sha (or any key not known to be display-only) reuses it for content no maintainer read."""
+    reviewed = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "subdir": "plugins/p",
+                "reviewed_scan_findings": [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "reason": "r"}]}
+    assert (gate._grant(reviewed, {**reviewed, **change}) is not None) is gated

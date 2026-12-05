@@ -202,6 +202,63 @@ def test_resolving_a_path_entry_under_the_home_is_command_lookup(protected_home,
         guard.check(entry.parent, metadata=False)
 
 
+def test_pm_tool_store_binary_can_be_read_but_never_changed(tmp_path, monkeypatch):
+    """The PM tool store (the managed interpreter's ``tools`` sibling) holds install machinery,
+    not user state: the doctor PM-store probe hashes the launched ripgrep and reads it back
+    through a fixture symlink, content reads the guard must allow. Destructive ops and
+    user-state siblings stay refused; an arbitrary <root>/tools dir is not the managed store."""
+    from tests import home_io_guard
+    from tests.home_io_guard import HomeIOGuard
+
+    root = tmp_path / "home"
+    store = root / "tools"
+    tool = store / "ripgrep-15.2.0-linux-x64" / "rg"
+    tool.parent.mkdir(parents=True)
+    tool.write_bytes(b"ripgrep-binary")
+    monkeypatch.setattr(home_io_guard, "_PM_TOOL_STORE_STRS", (os.path.normcase(str(store)),))
+    guard = HomeIOGuard(lambda: [root])
+    guard.check(tool)                 # open / read_bytes / read_text
+    guard.check(tool, metadata=True)  # stat / access
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(tool, destructive=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(root / "auth.json")
+    link = tmp_path / "link-rg"
+    link.symlink_to(tool)
+    guard.check(link)  # a fixture symlink resolving into the tool store is readable too
+    with monkeypatch.context() as patcher:
+        guard.install(patcher)
+        assert tool.read_bytes() == b"ripgrep-binary"
+        assert link.read_bytes() == b"ripgrep-binary"
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            tool.write_bytes(b"clobbered")
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            tool.unlink()
+    assert tool.read_bytes() == b"ripgrep-binary"
+
+
+def test_unlinking_a_fixture_symlink_into_a_guarded_root_removes_only_the_link(tmp_path, monkeypatch):
+    """Entry-modifying ops act on the directory entry, not a symlink's target: removing a
+    fixture symlink that points into the guarded root deletes the link and leaves the target
+    untouched. Removing the guarded target itself is still refused."""
+    from tests.home_io_guard import HomeIOGuard
+
+    root = tmp_path / "home"
+    root.mkdir()
+    target = root / "file.txt"
+    target.write_text("unchanged", encoding="utf-8")
+    link = tmp_path / "link.txt"
+    link.symlink_to(target)
+    guard = HomeIOGuard(lambda: [root])
+    with monkeypatch.context() as patcher:
+        guard.install(patcher)
+        link.unlink()  # removes the link, not the guarded target
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            target.unlink()
+    assert not link.exists()
+    assert target.read_text(encoding="utf-8") == "unchanged"
+
+
 def test_checkout_inside_a_guarded_root_is_not_hermes_state():
     """The default install checks the repo out INSIDE the home (install.sh:
     INSTALL_DIR=$HERMES_HOME/hermes-agent): the checkout, its .venv and test

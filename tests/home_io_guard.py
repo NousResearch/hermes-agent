@@ -48,6 +48,17 @@ _INTERPRETER_PREFIXES = tuple({
 # resolve once at import, as before: they are fixed for the process lifetime.
 _normcase = os.path.normcase
 _INTERPRETER_PREFIX_STRS = tuple(_normcase(os.fspath(p)) for p in _INTERPRETER_PREFIXES)
+# The PM tool store is the ``tools`` directory holding the managed interpreter and its sibling
+# sealed tools (ripgrep, node, ffmpeg, ...). It is install machinery, not Hermes user state, so
+# reads of the tool binaries are exempt (the doctor PM-store probe hashes the launched ripgrep).
+# Derived only from the real interpreter prefixes: a system python (``/usr``) adds nothing, and an
+# arbitrary ``<root>/tools`` directory in a test is not the managed store and stays guarded.
+_PM_TOOL_STORES = tuple({
+    Path(p).resolve().parent
+    for p in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
+    if Path(p).resolve().parent.name == "tools"
+})
+_PM_TOOL_STORE_STRS = tuple(_normcase(os.fspath(p)) for p in _PM_TOOL_STORES)
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -74,80 +85,120 @@ class HomeIOGuard:
         self.checking = threading.local()
         self.directories: dict[int, Path] = {}
 
-    def check(self, value, *, dir_fd=None, metadata=False, destructive=False):
+    def check(self, value, *, dir_fd=None, metadata=False, destructive=False, link_op=False):
         if value is None or isinstance(value, int) or getattr(self.checking, "active", False):
             return
         self.checking.active = True
         try:
-            candidate = os.fsdecode(value)
-            if candidate.startswith("~"):
-                # A test may have patched Path.expanduser to fail; the guard must not
-                # turn that into its own crash — the unexpanded path is checked instead.
-                try:
-                    candidate = os.fspath(Path(candidate).expanduser())
-                except Exception:
-                    pass
-            if dir_fd is not None and not os.path.isabs(candidate):
-                parent = self.directories.get(dir_fd)
-                if parent is None:
-                    raise AssertionError("TEST BUG: untracked dir_fd in guarded filesystem I/O")
-                candidate = os.path.join(os.fspath(parent), candidate)
-            absolute = _normcase(os.path.abspath(candidate))
+            absolute = self._absolute_path(value, dir_fd)
             # /proc/<pid>/fd/N is descriptor inspection (deleted-WAL holder scans stat the magic
             # link to compare inode identity); resolving it names whatever file that fd holds,
             # which is not I/O against the home.
             if metadata and (absolute == "/proc" or absolute.startswith("/proc" + os.sep)):
                 return
-            resolved = self._refuse_installed_app_change(value, absolute) if destructive else None
+            resolved = self._refuse_installed_app_change(value, absolute, link_op=link_op) if destructive else None
             roots = tuple(_normcase(os.fspath(r)) for r in self.roots())
-            # Resolving the root itself (get_default_hermes_root's relative_to
-            # probe) reads no state; only its contents are guarded.
-            if metadata and absolute in roots:
+            if self._lexical_exempt(absolute, roots, metadata, destructive):
                 return
-            # ``shutil.which`` stats/accesses ``<PATH entry>/<name>``, and command resolution
-            # realpath()s the entry itself (is it a Hermes-managed bin dir?), which lstats each of
-            # its ancestors. A developer shell puts PM's tool store (~/.hermes/tools/...) on PATH;
-            # probing there is command lookup, not reading Hermes state. CI has no such entries.
-            if metadata:
-                path = os.environ.get("PATH", "")
-                cwd = os.getcwd() if self._relative_path_entries(path) else None
-                entries = self._path_entries(path, cwd)
-                if os.path.dirname(absolute) in entries or any(_contains(absolute, entry) for entry in entries):
-                    return
-            # The interpreter's own installation (a PM-managed python under ~/.hermes/tools):
-            # stdlib source reads (linecache, traceback) are not Hermes state either, nor is
-            # realpath() walking up through its ancestors.
-            for prefix in _INTERPRETER_PREFIX_STRS:
-                if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
-                    return
             # Check the lexical path first: resolving must not probe a protected
             # tree merely to decide that the original path was forbidden.
             for root in roots:
                 if _within(absolute, root):
                     self.refuse(value)
+            # Entry-modifying ops (unlink/rename/rmdir/...) act on the directory entry itself,
+            # not on a symlink's target: removing a fixture symlink that points into the home
+            # deletes the link, leaving the home untouched. They are judged by the literal path
+            # above; only target-following ops (open / write / chmod) are resolved below.
+            if link_op:
+                return
             if resolved is None:
                 resolved = _normcase(os.path.realpath(absolute))
-            if metadata and resolved in roots:
+            if self._resolved_exempt(resolved, roots, metadata, destructive):
                 return
-            # A fixture symlink to the running interpreter resolves into its installation.
-            for prefix in _INTERPRETER_PREFIX_STRS:
-                if _within(resolved, prefix):
-                    return
             for root in roots:
                 if _within(resolved, root):
                     self.refuse(value)
         finally:
             self.checking.active = False
 
-    def _refuse_installed_app_change(self, value, absolute):
+    def _absolute_path(self, value, dir_fd):
+        """Normalize a guarded operand to a case-folded absolute path (no symlink resolution)."""
+        candidate = os.fsdecode(value)
+        if candidate.startswith("~"):
+            # A test may have patched Path.expanduser to fail; the guard must not
+            # turn that into its own crash — the unexpanded path is checked instead.
+            try:
+                candidate = os.fspath(Path(candidate).expanduser())
+            except Exception:
+                pass
+        if dir_fd is not None and not os.path.isabs(candidate):
+            parent = self.directories.get(dir_fd)
+            if parent is None:
+                raise AssertionError("TEST BUG: untracked dir_fd in guarded filesystem I/O")
+            candidate = os.path.join(os.fspath(parent), candidate)
+        return _normcase(os.path.abspath(candidate))
+
+    @staticmethod
+    def _lexical_exempt(absolute, roots, metadata, destructive):
+        """Install-machinery exemptions judged on the literal path (before any resolution)."""
+        # Resolving the root itself (get_default_hermes_root's relative_to probe) reads no
+        # state; only its contents are guarded.
+        if metadata and absolute in roots:
+            return True
+        # ``shutil.which`` stats/accesses ``<PATH entry>/<name>``, and command resolution
+        # realpath()s the entry itself (is it a Hermes-managed bin dir?), which lstats each of
+        # its ancestors. A developer shell puts PM's tool store (~/.hermes/tools/...) on PATH;
+        # probing there is command lookup, not reading Hermes state. CI has no such entries.
+        if metadata:
+            path = os.environ.get("PATH", "")
+            cwd = os.getcwd() if HomeIOGuard._relative_path_entries(path) else None
+            entries = HomeIOGuard._path_entries(path, cwd)
+            if os.path.dirname(absolute) in entries or any(_contains(absolute, entry) for entry in entries):
+                return True
+        # The interpreter's own installation (a PM-managed python under ~/.hermes/tools):
+        # stdlib source reads (linecache, traceback) are not Hermes state either, nor is
+        # realpath() walking up through its ancestors.
+        for prefix in _INTERPRETER_PREFIX_STRS:
+            if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
+                return True
+        # The PM tool store (<home>/tools/<tool>-<version>/...) around the managed interpreter
+        # is install machinery (ripgrep, node, ffmpeg), not Hermes user state. Reading a sealed
+        # tool binary — the doctor PM-store probe hashes the launched ripgrep, and reads it back
+        # through a fixture symlink — is install inspection, not a state read. Destructive ops
+        # stay refused. Only the real tool store (the managed interpreter's sibling) is exempt,
+        # so an arbitrary <root>/tools directory is still guarded.
+        if not destructive:
+            for store in _PM_TOOL_STORE_STRS:
+                if _within(absolute, store):
+                    return True
+        return False
+
+    @staticmethod
+    def _resolved_exempt(resolved, roots, metadata, destructive):
+        """Install-machinery exemptions judged on the symlink-resolved path."""
+        if metadata and resolved in roots:
+            return True
+        # A fixture symlink to the running interpreter resolves into its installation.
+        for prefix in _INTERPRETER_PREFIX_STRS:
+            if _within(resolved, prefix):
+                return True
+        if not destructive:
+            for store in _PM_TOOL_STORE_STRS:
+                if _within(resolved, store):
+                    return True
+        return False
+
+    def _refuse_installed_app_change(self, value, absolute, link_op=False):
         """Fail on a change to an installed app (already normalized, literal and resolved);
-        returns the resolved path so check() does not resolve it again, or None."""
+        returns the resolved path so check() does not resolve it again, or None. Entry-modifying
+        (link) ops are judged by the literal path only: they act on the directory entry, not on
+        a symlink's target, and resolving would re-enter the guarded lstat/readlink calls."""
         apps = self.installed_apps()
         if not apps:
             return None
-        resolved = _normcase(os.path.realpath(absolute))
+        resolved = None if link_op else _normcase(os.path.realpath(absolute))
         for app in apps:
-            if _within(absolute, app) or _within(resolved, app):
+            if _within(absolute, app) or (resolved is not None and _within(resolved, app)):
                 import pytest
                 # pytest.fail, not AssertionError: removal helpers catch Exception and would log
                 # the refusal as a warning while the test passed.
@@ -177,7 +228,7 @@ class HomeIOGuard:
         )
 
     def install(self, monkeypatch):
-        def wrap(module, name, parameters, *, metadata=False, destructive=False):
+        def wrap(module, name, parameters, *, metadata=False, destructive=False, link_op=False):
             original = getattr(module, name)
 
             @wraps(original)
@@ -185,7 +236,8 @@ class HomeIOGuard:
                 for index, (parameter, descriptor) in enumerate(parameters):
                     value = args[index] if index < len(args) else kwargs.get(parameter)
                     self.check(value, dir_fd=kwargs.get(descriptor) if descriptor else None, metadata=metadata,
-                               destructive=destructive(args, kwargs) if callable(destructive) else destructive)
+                               destructive=destructive(args, kwargs) if callable(destructive) else destructive,
+                               link_op=link_op)
                 return original(*args, **kwargs)
 
             monkeypatch.setattr(module, name, guarded)
@@ -196,14 +248,17 @@ class HomeIOGuard:
 
         for module in (builtins, io):
             wrap(module, "open", (("file", None),), destructive=open_writes)
-        for name in ("mkdir", "unlink", "remove", "rmdir", "chmod", "utime"):
-            wrap(os, name, (("path", "dir_fd"),), destructive=name != "mkdir")
+        wrap(os, "mkdir", (("path", "dir_fd"),))
+        for name in ("unlink", "remove", "rmdir"):
+            wrap(os, name, (("path", "dir_fd"),), destructive=True, link_op=True)
+        for name in ("chmod", "utime"):
+            wrap(os, name, (("path", "dir_fd"),), destructive=True)
         for name in ("stat", "lstat", "readlink", "access"):
             wrap(os, name, (("path", "dir_fd"),), metadata=True)
         for name in ("makedirs", "listdir", "scandir"):
             wrap(os, name, (("name" if name == "makedirs" else "path", None),))
         for name in ("rename", "replace"):
-            wrap(os, name, (("src", "src_dir_fd"), ("dst", "dst_dir_fd")), destructive=True)
+            wrap(os, name, (("src", "src_dir_fd"), ("dst", "dst_dir_fd")), destructive=True, link_op=True)
         wrap(shutil, "rmtree", (("path", "dir_fd"),), destructive=True)
         wrap(sqlite3, "connect", (("database", None),))
 

@@ -4,6 +4,10 @@ import { useStore } from '@nanostores/react'
 import { useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import {
+  profileScopeForTranscriptSession,
+  resolveActiveTranscriptSession
+} from '@/app/contrib/hooks/use-background-sync'
 import { Button } from '@/components/ui/button'
 import { toolResultRecord } from '@/lib/tool-result-metadata'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -12,9 +16,9 @@ import {
   $toolOutputExpansion,
   formatToolOutputBytes,
   loadFullToolOutput,
-  resolveToolOutputScope,
   toolOutputExpansionKey
 } from '@/store/tool-output-expansion'
+import { transcriptTailState } from '@/store/transcript-tail'
 
 import { buildToolView, inlineDiffFromResult, toolCopyPayload, type ToolPart } from './fallback-model'
 
@@ -48,15 +52,23 @@ export function useToolOutputPreview(
   part: Pick<ToolPart, 'result' | 'resultRowId' | 'resultTruncated'>
 ): ToolOutputPreviewState {
   const { result, resultRowId, resultTruncated } = part
-  const { $storedId, $transcriptStoredId } = useSessionView()
+  const { $runtimeId, $storedId, $transcriptStoredId } = useSessionView()
   const transcriptStoredId = useStoreSelector($transcriptStoredId ?? $storedId, id => id)
   const selectedStoredId = useStoreSelector($storedId, id => id)
+  const runtimeId = useStoreSelector($runtimeId, id => id)
   const storedSessionId = transcriptStoredId ?? selectedStoredId
 
-  const previewScope = useMemo(
-    () => (resultTruncated && storedSessionId ? resolveToolOutputScope(storedSessionId) : undefined),
-    [resultTruncated, storedSessionId]
-  )
+  // The owner this surface's transcript was read from (a tile's own route), so
+  // Show all and Copy fetch the row that preview came from.
+  const previewScope = useMemo(() => {
+    if (!resultTruncated || !storedSessionId) {
+      return undefined
+    }
+
+    const owner = resolveActiveTranscriptSession(storedSessionId, runtimeId ?? '')
+
+    return owner ? profileScopeForTranscriptSession(owner) : transcriptTailState(storedSessionId)?.profile
+  }, [resultTruncated, runtimeId, storedSessionId])
 
   const expansionKey =
     resultTruncated && resultRowId !== undefined && storedSessionId

@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestLocalMode, setApiRequestProfile } from '@/api/client'
 import { getLatestSessionMessages } from '@/api/sessions'
+import { PRIMARY_SESSION_VIEW, type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { reconcileLocalAssistantTimeline, toChatMessages } from '@/lib/chat-messages'
-import { $selectedStoredSessionId } from '@/store/session'
+import { $selectedStoredSessionId, setSessionOwnerHint } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import { clearToolOutputExpansions } from '@/store/tool-output-expansion'
 import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
 
@@ -46,6 +49,7 @@ describe('tool output previews and on-demand Show all (HADESK-352)', () => {
     clearToolOutputExpansions()
     $toolDisclosureStates.set({})
     $selectedStoredSessionId.set(null)
+    $sessionTiles.set([])
     setApiRequestLocalMode(false)
     setApiRequestProfile(null)
     setApiRequestConnection(null)
@@ -239,6 +243,80 @@ describe('tool output previews and on-demand Show all (HADESK-352)', () => {
     expect(await screen.findByRole('button', { name: /copy failed/i })).toBeTruthy()
     expect(api).toHaveBeenCalledTimes(1)
     expect(writeClipboardText).not.toHaveBeenCalled()
+  })
+
+  it('expands a tile row from the owner its transcript was read from, not the foreground profile', async () => {
+    // Two profiles can hold the same stored id and row id (a cloned home). The tile
+    // reads its transcript through its own owner route, so Show all must too.
+    const hydrated = toChatMessages([
+      {
+        content: '',
+        id: 30,
+        role: 'assistant',
+        timestamp: 3000,
+        tool_calls: [
+          {
+            function: { arguments: JSON.stringify({ command: 'make' }), name: 'terminal' },
+            id: 'call-tile',
+            type: 'function'
+          }
+        ]
+      },
+      {
+        content: JSON.stringify({ exit_code: 0, output: 'T'.repeat(2048) }),
+        content_bytes: 9000,
+        content_chars: 9000,
+        content_truncated: true,
+        id: 42,
+        role: 'tool',
+        timestamp: 3001,
+        tool_call_id: 'call-tile',
+        tool_name: 'terminal'
+      } as never
+    ])
+
+    setSessionOwnerHint('stored-preview-sess', { connectionId: 'local', mode: 'local', profile: 'work' })
+    $sessionTiles.set([
+      {
+        ownerRoute: { connectionId: 'local', mode: 'local', profile: 'bot' },
+        runtimeId: 'rt-tile',
+        storedSessionId: 'stored-preview-sess'
+      }
+    ])
+
+    const tileView: SessionView = {
+      ...PRIMARY_SESSION_VIEW,
+      $runtimeId: atom<string | null>('rt-tile'),
+      $storedId: atom<string | null>('stored-preview-sess'),
+      $transcriptStoredId: atom<string | null>('stored-preview-sess'),
+      kind: 'tile'
+    }
+
+    const props = hydrated[0]!.parts[0] as unknown as ComponentProps<typeof ToolFallback>
+    setToolDisclosureOpen(toolEntryDisclosureId('msg-preview', props), true)
+    api.mockResolvedValueOnce({
+      message: {
+        content: JSON.stringify({ exit_code: 0, output: `${'T'.repeat(4096)}\nBOT_FULL` }),
+        id: 42,
+        role: 'tool'
+      },
+      profile: 'bot',
+      session_id: 'stored-preview-sess'
+    })
+    render(
+      <SessionViewProvider value={tileView}>
+        <ToolFallback {...props} />
+      </SessionViewProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: /show all/i }))
+
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        expect.objectContaining({ path: '/api/sessions/stored-preview-sess/messages/42?profile=bot' })
+      )
+    )
+    expect(await screen.findByText(/BOT_FULL/)).toBeTruthy()
   })
 
   it('shows an error and Try again when fetching the full output fails, then recovers on retry', async () => {

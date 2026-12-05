@@ -3,9 +3,6 @@ import { atom, computed, type ReadableAtom } from 'nanostores'
 import { type ProfileScope, profileScopeKey } from '@/api/client'
 import { getSessionMessage } from '@/api/sessions'
 import { parseStoredToolResult } from '@/lib/chat-messages/tool-parts'
-import { $activeGatewayProfile } from '@/store/profile'
-import { $connection, getSessionOwnerHint } from '@/store/session'
-import { transcriptTailState } from '@/store/transcript-tail'
 
 export type ToolOutputExpansionEntry =
   | { status: 'loading' }
@@ -19,23 +16,6 @@ const inFlight = new Map<string, Promise<unknown>>()
 const keyOrder: string[] = []
 // Bumped by every clear, so a request that started before it never writes into the reset cache.
 let cacheGeneration = 0
-
-/** Resolve the owning connection/profile scope for a stored session's on-demand tool read. */
-export function resolveToolOutputScope(storedSessionId: string): ProfileScope | undefined {
-  const connection = $connection.get()
-  const connectionId = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')
-  const activeProfile = $activeGatewayProfile.get()
-  const owner = getSessionOwnerHint(
-    storedSessionId,
-    connectionId ? { connectionId, profile: activeProfile } : undefined
-  )
-
-  if (owner) {
-    return { connectionId: owner.connectionId, profile: owner.targetProfile || owner.profile }
-  }
-
-  return transcriptTailState(storedSessionId)?.profile
-}
 
 /** Stable per-owner cache key for one stored tool-result row. */
 export function toolOutputExpansionKey(sessionId: string, rowId: number, scope?: ProfileScope): string {
@@ -74,11 +54,7 @@ function recordExpansionEntry(key: string, entry: ToolOutputExpansionEntry) {
  * Single-flight per (scope, session, rowId) and cached in `$toolOutputExpansions`
  * so background transcript refreshes never revert an expanded row to a preview.
  */
-export async function loadFullToolOutput(
-  sessionId: string,
-  rowId: number,
-  scope?: ProfileScope
-): Promise<unknown> {
+export async function loadFullToolOutput(sessionId: string, rowId: number, scope?: ProfileScope): Promise<unknown> {
   const key = toolOutputExpansionKey(sessionId, rowId, scope)
   const existing = $toolOutputExpansions.get()[key]
 

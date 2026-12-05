@@ -2,8 +2,11 @@ import { readKey, writeKey } from './storage'
 
 type ZoomState = { level: number; percent: number }
 
-/** The element's measured box over its layout box: the zoom that box carries, or 0 when the
- *  element has no layout box to compare. */
+const storedUiScale = () => Number(document.documentElement.style.getPropertyValue('--browser-ui-scale')) || 1
+
+/** The zoom the element's measured box carries, or 0 when it has no layout box to compare. The
+ *  layout box (offsetWidth/Height) is whole pixels, so the ratio is only exact to within a pixel
+ *  of it: when the stored scale explains the box that closely, the stored scale is the answer. */
 function measuredZoom(element: Element, box?: DOMRectReadOnly): number {
   if (!(element instanceof HTMLElement)) {
     return 0
@@ -11,10 +14,15 @@ function measuredZoom(element: Element, box?: DOMRectReadOnly): number {
 
   const { height, width } = box ?? element.getBoundingClientRect()
   const wide = element.offsetWidth >= element.offsetHeight
+  const [measured, layout] = wide ? [width, element.offsetWidth] : [height, element.offsetHeight]
 
-  return wide
-    ? element.offsetWidth && width / element.offsetWidth
-    : element.offsetHeight && height / element.offsetHeight
+  if (!layout || !Number.isFinite(measured)) {
+    return 0
+  }
+
+  const stored = storedUiScale()
+
+  return Math.abs(measured / stored - layout) < 1 ? stored : measured / layout
 }
 
 /**
@@ -22,10 +30,10 @@ function measuredZoom(element: Element, box?: DOMRectReadOnly): number {
  * zoom is the browser's). Under it a measured box is in screen pixels and a CSS length is not, so
  * a length written from a measurement is divided by this first.
  *
- * An element's own `currentCSSZoom` answers first. Without it (WebKit), the factor is measured off
- * the element, not read from the stored scale: WebKit can still hand back the previous zoom's box
- * in the same task that set the new one, and only a factor taken from that same box converts it.
- * A caller converting a box it already measured passes it as `box`.
+ * An element's own `currentCSSZoom` answers first. Without it (WebKit), the factor is checked
+ * against the element: WebKit can still hand back the previous zoom's box in the same task that
+ * set the new one, and only a factor taken from that same box converts it. A caller converting a
+ * box it already measured passes it as `box`.
  */
 export const browserUiScale = (element?: Element | null, box?: DOMRectReadOnly): number => {
   const zoom = element && 'currentCSSZoom' in element ? (element as { currentCSSZoom?: number }).currentCSSZoom : 0
@@ -36,9 +44,7 @@ export const browserUiScale = (element?: Element | null, box?: DOMRectReadOnly):
 
   const measured = element ? measuredZoom(element, box) : 0
 
-  return Number.isFinite(measured) && measured > 0
-    ? measured
-    : Number(document.documentElement.style.getPropertyValue('--browser-ui-scale')) || 1
+  return measured > 0 ? measured : storedUiScale()
 }
 
 /** App scale is independent of browser zoom and monitor pixel density. */

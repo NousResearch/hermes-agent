@@ -813,8 +813,9 @@ export function PortalAgentProjects({
       {ordered.map((project, index) => {
         const chats = sessionsByProject.get(project.id) ?? []
         const count = projectCounts?.get(project.id) ?? chats.length
+        const hasMore = projectHasMore?.get(project.id) ?? false
 
-        if (searching && chats.length === 0) {
+        if (searching && chats.length === 0 && !hasMore) {
           return null
         }
 
@@ -830,7 +831,7 @@ export function PortalAgentProjects({
             dropHover={order.dropHover}
             failed={projectFailed?.get(project.id) ?? false}
             gatewayOpen={gatewayOpen}
-            hasMore={projectHasMore?.get(project.id) ?? false}
+            hasMore={hasMore}
             hydrated={projectHydrated?.get(project.id) ?? !project.backend}
             key={project.id}
             loading={projectLoading?.get(project.id) ?? false}

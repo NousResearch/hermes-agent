@@ -997,15 +997,18 @@ function rowBelongsInPagedWindow(
 function seedMergedLiveRows(params: {
   archivedIds: ReadonlySet<string>
   backendEntry: PortalProjectBackendSessions
+  filtering?: boolean
   loadedProjectSessions: readonly SessionInfo[]
   optimisticFor: (id: string) => string | null | undefined
   projectId: string
   removedIds: ReadonlySet<string>
 }): Map<string, SessionInfo> {
-  const { archivedIds, backendEntry, loadedProjectSessions, optimisticFor, projectId, removedIds } = params
+  const { archivedIds, backendEntry, filtering, loadedProjectSessions, optimisticFor, projectId, removedIds } = params
   const mergedById = new Map<string, SessionInfo>()
+  // Do not clip already-loaded live matches while a status filter is active: a matching
+  // row (e.g. an unread chat behind page 1's tail) must stay visible in the filtered view.
   const clipToPagedWindow =
-    backendEntry.sessions !== null && Boolean(backendEntry.hasMore) && backendEntry.sessions.length > 0
+    !filtering && backendEntry.sessions !== null && Boolean(backendEntry.hasMore) && backendEntry.sessions.length > 0
   const backendRowIds = clipToPagedWindow
     ? new Set([
         ...(backendEntry.sessions ?? []).map(row => row.id),
@@ -1192,6 +1195,7 @@ export function mergePortalProjectView(params: {
   const mergedById = seedMergedLiveRows({
     archivedIds,
     backendEntry,
+    filtering,
     loadedProjectSessions,
     optimisticFor,
     projectId: project.id,

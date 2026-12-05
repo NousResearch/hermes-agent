@@ -817,4 +817,44 @@ describe('store/portal-projects S4 paged count and shelf preservation', () => {
     expect(featGroup.sessions.map(s => s.id)).toEqual(['s-moved'])
     expect(mainGroup.sessions.map(s => s.id)).toEqual(['s-stay', 's-older'])
   })
+
+  it('keeps matching older live rows behind page-1 tail when a status filter is active', () => {
+    const project: PortalProject = {
+      archived: false,
+      backend: true,
+      createdAt: 1,
+      id: 'p_filter',
+      name: 'Filter',
+      path: '/repo'
+    }
+    const page1 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${60 - i}`, 1_700_000_000 + (60 - i) * 10))
+    const olderMatch = makeSession('s-20', 1_700_000_000 + 20 * 10)
+    const owner = { connectionId: 'local', profile: 'default' }
+    const key = portalProjectCacheKey(owner, 'p_filter')
+
+    setPortalProjectSessionsLoaded(owner, 'p_filter', page1, page1.map(r => r.id), 60, {
+      hasMore: true,
+      nextCursor: 'cur-1',
+      shelfSessions: []
+    })
+
+    // Status filter matches only older chat `s-20` (already in the flat live window, behind page 1 tail).
+    const view = mergePortalProjectView({
+      agentProjects: { projects: [project], sessionProject: {} },
+      allAgentSessionsById: new Map([...page1, olderMatch].map(r => [r.id, r])),
+      archivedIds: new Set(),
+      backendEntry: $portalProjectSessions.get()[key],
+      filtering: true,
+      filterSession: row => row.id === 's-20',
+      isPinned: () => false,
+      loadedProjectSessions: [olderMatch],
+      owner,
+      project,
+      removedIds: new Set(),
+      searching: false
+    })
+
+    expect(view.sessions.map(r => r.id)).toEqual(['s-20'])
+    expect(view.hasMore).toBe(true)
+  })
 })

@@ -92,3 +92,39 @@ def test_group_lineage_batches_keeps_multi_segment_conversations_together():
     assert len(containing) == 1
     assert {"seg-a", "seg-b", "seg-c"}.issubset(set(containing[0]))
     assert sorted(x for b in batches for x in b) == sorted(ids)
+
+
+def test_group_lineage_batches_keeps_parent_compression_chains_together():
+    parents = {"s0": None, "s1": None, "anc": None, "mid": "anc", "leaf": "mid", "s2": None}
+    batches = maint_mod._group_lineage_batches(
+        ["s0", "s1", "anc", "s2", "mid", "leaf"], {}, parents=parents, batch_size=3
+    )
+    containing = [b for b in batches if any(x in b for x in ("anc", "mid", "leaf"))]
+    assert len(containing) == 1
+    assert {"anc", "mid", "leaf"}.issubset(set(containing[0]))
+
+
+def test_prune_sessions_preserves_committed_ids_on_later_batch_contention(backend, scope_a, tmp_path, monkeypatch):
+    import sqlite3
+
+    store = backend.open(scope_a)
+    old = time.time() - 120 * 86400
+    payloads = [_old_session(f"p-{i:03d}", started_at=old + i, ended_at=old + i + 1) for i in range(30)]
+    assert store.maintenance.import_sessions(payloads).imported == 30
+    monkeypatch.setattr(maint_mod, "_PRUNE_TX_BATCH", 10)
+
+    holder = store.holder()
+    real_write = holder._execute_write
+    calls = 0
+
+    def fail_on_second_batch(fn, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise sqlite3.OperationalError("database is locked")
+        return real_write(fn, *args, **kwargs)
+
+    monkeypatch.setattr(holder, "_execute_write", fail_on_second_batch)
+    result = store.maintenance.prune_sessions(older_than_days=30, media_root=str(tmp_path))
+    assert result.count == 10
+    assert len(result.deleted_ids) == 10

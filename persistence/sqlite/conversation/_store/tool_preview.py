@@ -127,8 +127,12 @@ def _eligibility_sql(alias: str, limit_expr: str, whole_names_sql: str, generic_
         f"WHERE _ad.id = (SELECT _ap.id FROM messages AS _ap WHERE _ap.session_id = {alias}.session_id "
         f"AND _ap.id < {alias}.id AND _ap.role = 'assistant' ORDER BY _ap.id DESC LIMIT 1) "
         f"AND _ad.tool_calls IS NOT NULL "
-        f"AND instr(_ad.tool_calls, {alias}.tool_call_id) > 0 "
-        f"AND _ad.tool_calls LIKE '%-p %chat%-q%Message from%')) "
+        # The delivery command must be on the call that issued this result, not a parallel one;
+        # the whole-array LIKE keeps json_each off every other assistant row.
+        f"AND CASE WHEN _ad.tool_calls LIKE '%-p %chat%-q%Message from%' AND json_valid(_ad.tool_calls) "
+        f"THEN EXISTS (SELECT 1 FROM json_each(_ad.tool_calls) AS _tc "
+        f"WHERE instr(_tc.value, {alias}.tool_call_id) > 0 "
+        f"AND _tc.value LIKE '%-p %chat%-q%Message from%') ELSE 0 END)) "
         f"AND NOT (COALESCE({alias}.tool_name, '') NOT IN ({generic_names_sql}) AND EXISTS ("
         f"SELECT 1 FROM messages AS _pm "
         f"WHERE _pm.session_id = {alias}.session_id "
@@ -239,8 +243,9 @@ def apply_tool_preview_python(
         call_id = msg.get("tool_call_id")
         if tool_name == "terminal" and call_id:
             issuer = next((prev for prev in reversed(rows[:idx]) if prev.get("role") == "assistant"), None)
-            calls = json.dumps(issuer["tool_calls"]) if issuer and issuer.get("tool_calls") else ""
-            if call_id in calls and _DELIVERY_COMMAND_RE.search(calls):
+            calls = issuer.get("tool_calls") if issuer else None
+            elements = calls if isinstance(calls, list) else list(calls.values()) if isinstance(calls, dict) else []
+            if any(call_id in (text := json.dumps(call)) and _DELIVERY_COMMAND_RE.search(text) for call in elements):
                 out.append(msg)
                 continue
 

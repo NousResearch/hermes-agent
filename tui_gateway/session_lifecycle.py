@@ -18,6 +18,9 @@ def _session_turn_admission(session: dict):
     from hermes_cli.backend_retirement import retirement
 
     with retirement.work() as admitted, session["history_lock"]:
+        if admitted and session.get('_pending_plugin_cards') and not (session.get('running') or session.get('_closing')):
+            from tui_gateway.plugin_cards import drain_live_cards
+            drain_live_cards(session)
         yield admitted
 
 

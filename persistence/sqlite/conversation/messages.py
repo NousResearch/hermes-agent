@@ -31,7 +31,7 @@ from ._store.compression import (
     clear_compression_failure_cooldown, get_compression_failure_cooldown_row, record_compression_failure_cooldown,
     restore_compression_failure_cooldown_row,
 )
-from ._store.detached_results import append_completion_note, append_delegation_delivery
+from ._store.detached_results import append_completion_note, append_delegation_delivery, drain_plugin_cards, has_pending_plugin_cards, record_plugin_card
 from ._store.identity import _restore_row_identity
 from ._store.messages import (
     _append_messages_in_transaction, _ensure_display_order, _execute_transcript_write,
@@ -365,6 +365,20 @@ class SQLiteMessageRepository:
         with _refusals(holder, session_id):
             return MessageId(append_completion_note(holder, session_id, admission_id, content, display_kind,
                                                        dict(metadata)))
+
+    def record_plugin_card(self, session_id: SessionId, model_text: str, text: str, card: Mapping[str, JsonValue], *,
+                           existing_only: bool = False, wait_for: Optional[tuple[str, ...]] = None) -> str:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return record_plugin_card(holder, session_id, model_text, text, dict(card), existing_only=existing_only, wait_for=wait_for)
+
+    def has_pending_plugin_cards(self, session_id: SessionId) -> bool:
+        return has_pending_plugin_cards(self._store.holder(), session_id)
+
+    def drain_plugin_cards(self, session_id: SessionId, waiting: frozenset[str] = frozenset()) -> tuple[tuple[dict, ...], bool]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return drain_plugin_cards(holder, session_id, waiting)
 
     def replace_transcript(self, session_id: SessionId, messages: Sequence[NewMessage], mode: ReplaceMode, *,
                            reject_active_turn_lease: bool = False) -> ReplaceResult:

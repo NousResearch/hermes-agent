@@ -318,6 +318,13 @@ CREATE TABLE IF NOT EXISTS runtime_epoch (
     epoch INTEGER NOT NULL CHECK (epoch > 0),
     instance_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pending_plugin_cards (
+    seq INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    plugin_id TEXT NOT NULL, card_id TEXT NOT NULL, model_text TEXT NOT NULL,
+    display_text TEXT NOT NULL, descriptor TEXT NOT NULL, wait_for TEXT NOT NULL,
+    UNIQUE(session_id, plugin_id, card_id)
+);
 CREATE TABLE IF NOT EXISTS session_admissions (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     admission_id TEXT NOT NULL UNIQUE,

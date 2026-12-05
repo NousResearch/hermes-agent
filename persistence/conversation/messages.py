@@ -1059,6 +1059,23 @@ class MessageRepository(Protocol):
         """Record an unviewed completion's note once as a ``user`` row, keyed by ``admission_id`` (stored as ``metadata.completion_admission``) over the compression lineage, with the guards of ``append_delegation_delivery``."""
         ...
 
+    def record_plugin_card(self, session_id: SessionId, model_text: str, text: str, card: Mapping[str, JsonValue], *,
+                           existing_only: bool = False, wait_for: Optional[tuple[str, ...]] = None) -> str:
+        """Record a standalone host's note once per (plugin_id, card_id) in the compression lineage.
+        Return `created`, `duplicate` for identical display data, `conflict` for changed data, or
+        `missing` when `existing_only` forbids a new note. When `wait_for` is supplied, persist the card
+        behind the current turn and the named queued inputs and return `pending` instead of inserting a note."""
+        ...
+
+    def has_pending_plugin_cards(self, session_id: SessionId) -> bool:
+        """Whether this compression lineage has accepted cards awaiting the end of an earlier turn."""
+        ...
+
+    def drain_plugin_cards(self, session_id: SessionId, waiting: frozenset[str] = frozenset()) -> tuple[tuple[dict, ...], bool]:
+        """Return the display events for the notes committed and whether any still wait for a queued input.
+        Stop at the first card whose earlier prompts intersect `waiting`. A live turn lease refuses the write."""
+        ...
+
     def replace_transcript(self, session_id: SessionId, messages: Sequence[NewMessage], mode: ReplaceMode, *, reject_active_turn_lease: bool = False) -> ReplaceResult:
         """Replace the live transcript with ``messages`` per ``mode`` in one transaction, counters reset to the replacement. With ``reject_active_turn_lease`` a live compression lock (``CompressionInProgress``) or live turn lease (``TurnLeaseLost``) refuses and a stale one is removed; a session ended by compression raises ``CompressionClosed``."""
         ...

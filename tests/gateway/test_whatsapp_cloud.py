@@ -1454,6 +1454,30 @@ class TestReplyContextResolution:
     """
 
     @pytest.mark.asyncio
+    async def test_document_reply_keeps_inline_flags_aligned_with_quoted_media(self, tmp_path):
+        adapter = _make_adapter()
+        quoted = tmp_path / "chart.png"
+        document = tmp_path / "notes.txt"
+        document.write_text("example notes", encoding="utf-8")
+        adapter._upload_media = AsyncMock(return_value=("MEDIA-ID", None))
+        adapter._post_messages = AsyncMock(return_value=([{"id": "wamid.CHART"}], None))
+        adapter._http_client = MagicMock()
+        quoted.write_bytes(b"\x89PNG fake")
+        assert (await adapter.send_image_file("1555", str(quoted))).success
+        adapter._download_media_to_cache = AsyncMock(return_value=(str(document), "text/plain"))
+
+        event = await adapter._build_message_event_from_cloud(
+            {"from": "1555", "id": "wamid.REPLY", "type": "document",
+             "document": {"id": "MEDIA-DOC", "mime_type": "text/plain"},
+             "context": {"id": "wamid.CHART", "from": "1550"}},
+            {}, {"display_phone_number": "1550"},
+        )
+
+        assert event is not None
+        assert event.media_urls == [str(document), str(quoted)]
+        assert event.media_text_inlined == [True, False]
+
+    @pytest.mark.asyncio
     async def test_reply_to_own_earlier_message_resolves_text(self):
         """User replies to their own earlier message — its text was indexed
         on the earlier inbound, so the reply resolves it."""

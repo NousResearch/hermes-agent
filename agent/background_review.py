@@ -1355,13 +1355,28 @@ def _publish_review_summary(agent: Any, actions: list[str]) -> None:
             agent.background_review_callback(t("display.review.summary_callback", summary=summary))
 
 
+def _publish_no_action_completion(agent: Any) -> None:
+    """Announce a completed review that deliberately changed nothing.
+
+    The action summary only fires when the fork wrote something, so the started
+    line could be followed by pure silence — no way for the user to tell "no
+    changes needed" from "still running" or "killed off". This line rides the
+    same ``_safe_print`` / ``background_review_callback`` rail and the same
+    ``display.memory_notifications`` gate as every other review line."""
+    agent._safe_print(t("display.review.no_actions_cli"))
+    if agent.background_review_callback:
+        with suppress(Exception):
+            agent.background_review_callback(t("display.review.no_actions_callback"))
+
+
 def _run_review_in_thread(
     agent: Any, messages_snapshot: list[dict], prompt: str,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
     review_memory: bool = False, explicit: bool = False,
 ) -> None:
     """Daemon-thread worker: build the fork, run the prompt, surface the action summary via
-    ``agent._safe_print`` / ``background_review_callback``. ``review_run`` (from
+    ``agent._safe_print`` / ``background_review_callback``; a completed pass with no actions
+    announces itself with the no-action completion line instead. ``review_run`` (from
     :func:`prepare_background_review_run`) cancelled before the first provider call aborts
     without entering ``run_conversation()``.
 
@@ -1383,6 +1398,17 @@ def _run_review_in_thread(
         )
         _set_thread_approval_callback(None)
         return
+    # Foreground the otherwise invisible fork: the started line rides the same
+    # ``background_review_callback`` rail as the completion summary (tui_gateway emits
+    # it as a ``review.summary`` event; the gateway defers it until after the turn's
+    # response), so a review thread that costs the next turns GPU time announces
+    # itself instead of reading as a latency spike. Gated by display.memory_notifications
+    # exactly like the completion lines.
+    if getattr(agent, "memory_notifications", "on") != "off":
+        agent._safe_print(t("display.review.started_cli"))
+        if agent.background_review_callback:
+            with suppress(Exception):
+                agent.background_review_callback(t("display.review.started_callback"))
     st = _ReviewForkState()
     # The gateway's stop may close the parent's handle while the review runs: the fork records its usage through its
     # own reference on the same store, released when the fork finishes.
@@ -1429,6 +1455,16 @@ def _run_review_in_thread(
         _log_review_completion(st.review_usage, _classify_review_result(actions))
         if actions:
             _publish_review_summary(agent, actions)
+        elif (
+            # A review that decided "Nothing to save." left the started line
+            # unanswered — silence reads as "still running". A completed
+            # no-change pass therefore announces itself on the same rail. A
+            # review preempted by a live turn is NOT complete, so a cancelled
+            # run stays silent like before.
+            getattr(agent, "memory_notifications", "on") != "off"
+            and not (review_run is not None and review_run.cancel_requested.is_set())
+        ):
+            _publish_no_action_completion(agent)
     except Exception as e:
         logger.warning("Background memory/skill review failed: %s", e)
         if st.review_usage:

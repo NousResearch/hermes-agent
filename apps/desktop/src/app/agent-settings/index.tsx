@@ -31,7 +31,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
-import { $activeGatewayProfile, $profiles, ensureGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $profiles, defaultAgentDisplayName, ensureGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import type { HermesConfigRecord, ProfileInfo } from '@/types/hermes'
 
@@ -103,6 +103,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   const [opening, setOpening] = useState(false)
   const { owner } = props
 
+  const { label, machine } = useAgentMachine(owner)
   const sameConnection = owner.connectionId === agentMachine(apiScope.connectionId ?? active)
   const ownerActive = sameConnection && profile === owner.profile
 
@@ -137,7 +138,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
         <PageBreadcrumb
           items={[
             { label: t.simplifiedAgents.agents, onClick: () => navigate(PROFILES_ROUTE) },
-            { label: owner.profile }
+            { label }
           ]}
           label={t.simplifiedAgents.agents}
         />
@@ -149,7 +150,13 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
           }
           className="mt-6"
           description={error ? <span role="alert">{error}</span> : c.openAgentDescription}
-          title={owner.profile}
+          // Every machine's default agent is "Hermes": the machine badge says which one this is.
+          title={
+            <span className="inline-flex items-center gap-2">
+              {label}
+              <span className="agent-management-machine">{machine}</span>
+            </span>
+          }
         />
       </Panel>
     )
@@ -391,7 +398,8 @@ function AgentManagementHeader({ breadcrumb, gateway, onOpenChat, owner, profile
 }
 
 /** The agent's machine: the roster's label (what the chat opener records) and the label the chat
- *  sidebar shows ("Hermes host"), never the raw serving address. */
+ *  sidebar shows ("Hermes host"), never the raw serving address; plus the agent's own name as the
+ *  Agents list shows it ("Hermes" for a default). */
 function useAgentMachine(owner: AgentRouteOwner) {
   const { t } = useI18n()
   const roster = useStore($fleetRoster)
@@ -402,11 +410,15 @@ function useAgentMachine(owner: AgentRouteOwner) {
     roster?.sources.find(source => source.connectionId === owner.connectionId)?.label ??
     gatewayLabel(owner.connectionId, registry, t.settings.gateway.webappHostTitle)
 
-  const machine =
-    agents.find(agent => agent.profile === owner.profile && agentMachine(agent.connectionId) === owner.connectionId)
-      ?.gateway ?? gateway
+  const agent = agents.find(
+    item => item.profile === owner.profile && agentMachine(item.connectionId) === owner.connectionId
+  )
 
-  return { gateway, machine }
+  return {
+    gateway,
+    label: agent?.label ?? defaultAgentDisplayName(owner.profile),
+    machine: agent?.gateway ?? gateway
+  }
 }
 
 /** Recent activity before (or without) rows: the query asks for five, so loading reserves five and

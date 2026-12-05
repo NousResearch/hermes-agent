@@ -240,3 +240,26 @@ test('the runner resolves the local backend per command and refuses when Hermes 
 
   await expect(absent(STATUS, { label: 'status', timeoutMs: 5 })).rejects.toThrow('not installed')
 })
+
+test('get() waits for an in-flight set() so a newly mounted screen observes the settled choice', async () => {
+  let releaseDecline!: () => void
+  const cli = fakeCli()
+  const run = async (args: string[]) => {
+    if (args.includes('--decline')) {
+      await new Promise<void>(resolve => {
+        releaseDecline = resolve
+      })
+    }
+
+    return cli.run(args)
+  }
+
+  const service = createGatewayService({ run, log: vi.fn(), broadcast: vi.fn() })
+  const declining = service.set(false)
+  const reading = service.get()
+  await vi.waitFor(() => expect(releaseDecline).toBeTypeOf('function'))
+  releaseDecline()
+
+  await expect(declining).resolves.toMatchObject({ installed: false, choice: 'decline' })
+  await expect(reading).resolves.toMatchObject({ installed: false, choice: 'decline' })
+})

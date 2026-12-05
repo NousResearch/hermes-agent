@@ -1,11 +1,14 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { GatewayServiceStatus, HermesConnection } from '@/global'
+import { en } from '@/i18n/en'
 import { $desktopOnboarding, type DesktopOnboardingState, type OnboardingContext } from '@/store/onboarding'
+import { $connection } from '@/store/session'
 import { makeOAuthProvider } from '@/test/oauth-provider'
 import type { OAuthProvider } from '@/types/hermes'
 
-import { ApiKeyForm, Picker } from '.'
+import { ApiKeyForm, FreeTierReadyPanel, Picker } from '.'
 
 function setProviders(providers: OAuthProvider[]) {
   $desktopOnboarding.set({
@@ -170,5 +173,47 @@ describe('ApiKeyForm manual local-model fallback', () => {
         'command-a-plus-05-2026'
       )
     })
+  })
+})
+
+describe('FreeTierReadyPanel gateway autostart', () => {
+  const originalDesktop = window.hermesDesktop
+  const baseStatus: GatewayServiceStatus = {
+    available: true,
+    backend: 'launchd',
+    installed: false,
+    choice: null,
+    managed: false,
+    reason: null
+  }
+
+  afterEach(() => {
+    window.hermesDesktop = originalDesktop
+    $connection.set(null)
+  })
+
+  it('offers the pre-checked autostart checkbox on local gateways and applies it on Begin', async () => {
+    $connection.set({ connectionId: 'local', mode: 'local' } as HermesConnection)
+    const api = {
+      get: vi.fn(async () => baseStatus),
+      set: vi.fn(async (enabled: boolean) => ({
+        ...baseStatus,
+        installed: enabled,
+        choice: enabled ? ('install' as const) : ('decline' as const)
+      })),
+      onChanged: vi.fn(() => () => undefined)
+    }
+    window.hermesDesktop = { ...originalDesktop, gatewayService: api }
+
+    const onDismiss = vi.fn(async (after?: () => void) => {
+      after?.()
+    })
+
+    render(<FreeTierReadyPanel connectionId="local" leaving={false} onDismiss={onDismiss} />)
+    const box = await screen.findByRole('checkbox', { name: en.gatewayAutostart.title })
+    expect(box.getAttribute('aria-checked')).toBe('true')
+
+    fireEvent.click(screen.getByRole('button', { name: en.freeTier.begin }))
+    await waitFor(() => expect(api.set).toHaveBeenCalledWith(true))
   })
 })

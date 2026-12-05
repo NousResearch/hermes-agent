@@ -47,6 +47,12 @@ export function useGatewayAutostartOffer(connectionId?: null | string) {
 
     let cancelled = false
 
+    const unsubscribe = bridge.onChanged(next => {
+      if (!cancelled) {
+        setOffered(shouldOfferGatewayAutostart(next))
+      }
+    })
+
     void bridge
       .get()
       .then(status => {
@@ -62,6 +68,7 @@ export function useGatewayAutostartOffer(connectionId?: null | string) {
 
     return () => {
       cancelled = true
+      unsubscribe()
     }
   }, [local])
 

@@ -9,16 +9,19 @@ turn that was still running. Rows keep ``server._session_live_item``'s shape; ``
 """
 from __future__ import annotations
 
+import asyncio
+
 from persistence.core.errors import AuthorityRefusal
 
 
-def _status(live, handle, pending) -> str:
+async def _status(live, handle, pending) -> str:
     if handle.execution_state == 'running':
         from gateway.session_server_requests import open_requests
         sid = handle.ref.session_id
         # A question holds the turn: a shared control (approval) or a viewer request (clarify batch,
         # sudo, secret, vault) still open on the stream.
-        asked = live.controls.snapshot(sid, handle.execution_generation) or open_requests(live.event_stream, sid)
+        waiting = await asyncio.to_thread(live.controls.waiting_kinds, generation=handle.execution_generation)
+        asked = waiting or open_requests(live.event_stream, sid)
         return 'waiting' if asked else 'working'
     # Admitted, not yet claimed by the drain: the turn exists, its agent has not started.
     return 'starting' if any(row['status'] == 'queued' for row in pending) else 'idle'
@@ -40,9 +43,12 @@ async def active_list(connection, ref, params):
         if row.get('source') in INTERNAL_LISTING_SOURCES or entry.closed:
             continue
         sid, started = entry.session_id, float(row.get('started_at') or 0)
+        # Turn workers can hold the prompt lock while this observer checks liveness.
+        # Keep that wait off the shared loop, even while the session itself is busy.
+        status = await _status(entry.live, entry.handle, entry.pending)
         rows.append({'current': sid == current, 'id': sid, 'session_key': sid,
                      'last_active': float(row.get('ended_at') or started), 'started_at': started,
                      'message_count': int(row.get('message_count') or 0),
                      'model': str(row.get('model') or ''), 'preview': '', 'title': row.get('title') or '',
-                     'source': row.get('source'), 'status': _status(entry.live, entry.handle, entry.pending)})
+                     'source': row.get('source'), 'status': status})
     return {'sessions': rows}

@@ -148,3 +148,56 @@ async def test_omitted_resume_racing_a_delete_answers_not_found(tmp_path, monkey
     reply = await conn.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'session.resume',
                                  'params': {'session_id': ref.session_id, 'omit_messages': True}})
     assert reply['error']['data']['reason'] == 'not_found', reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('omit', [False, True])
+async def test_resume_receipt_contention_does_not_block_the_owner_loop(tmp_path, monkeypatch, omit):
+    import asyncio
+    import threading
+
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    bindings = authority.persistence.bindings
+    receipt = bindings.receipt
+    loop = asyncio.get_running_loop()
+    timed_out = threading.Event()
+    sampled = threading.Event()
+
+    def contended_receipt(session_id):
+        if session_id == ref.session_id and not sampled.is_set():
+            sampled.set()
+            resumed = threading.Event()
+            loop.call_soon_threadsafe(resumed.set)
+            if not resumed.wait(2):
+                timed_out.set()
+        return receipt(session_id)
+
+    monkeypatch.setattr(bindings, 'receipt', contended_receipt)
+    reply = await _resume(authority, actor, ref, omit_messages=omit)
+    assert sampled.is_set(), 'resume did not resolve the stored transcript target'
+    assert not timed_out.is_set(), 'a blocked SQLite receipt read stopped the owner loop'
+    assert reply['messages'] == []
+    assert reply['stored_session_id'] == ref.session_id
+    assert receipt(ref.session_id).current_target == physical
+
+
+@pytest.mark.asyncio
+async def test_resume_refreshes_sqlite_projection_if_a_completion_arrives(tmp_path, monkeypatch):
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    session = authority.sessions[ref.session_id]
+    read_attach = authority._read_attach
+    completed = False
+
+    def read_then_complete(*args):
+        nonlocal completed
+        facts = read_attach(*args)
+        if not completed:
+            completed = True
+            seed_messages(authority.persistence, physical, {'role': 'assistant', 'content': 'finished'})
+            session.event_stream.publish(ref.session_id, {'text': 'finished'}, event_type='message.complete')
+        return facts
+
+    monkeypatch.setattr(authority, '_read_attach', read_then_complete)
+    reply = await _resume(authority, actor, ref)
+    assert [row['content'] for row in reply['messages']] == ['finished']
+    assert reply['last_sequence'] == session.event_stream.sequence

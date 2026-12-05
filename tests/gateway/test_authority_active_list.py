@@ -7,6 +7,7 @@ session: a foreground tool quiet for 45 s read as a reaped turn, and Desktop pai
 this turn without a reply" over a turn that was still running.
 """
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -74,5 +75,41 @@ async def test_a_row_names_its_source(owner):
 async def test_a_turn_blocked_on_a_prompt_reads_waiting(owner, monkeypatch):
     await owner.submit('hi')
     controls = owner.authority.sessions['chat'].controls
-    monkeypatch.setattr(controls, 'snapshot', lambda session_id, generation: ({'kind': 'approval'},))
+    monkeypatch.setattr(controls, 'waiting_kinds', lambda *, generation: ['approval'])
     assert (await owner.active())['chat']['status'] == 'waiting'
+
+
+@pytest.mark.asyncio
+async def test_prompt_status_does_not_block_loop_on_session_lock(owner, monkeypatch):
+    await owner.submit('hi')
+    live = owner.authority.sessions['chat']
+    loop = asyncio.get_running_loop()
+    loop_progressed = threading.Event()
+    lock_held = threading.Event()
+    timed_out = threading.Event()
+    lock = live.event_stream.lock
+
+    class ProbedLock:
+        def __enter__(self):
+            loop.call_soon_threadsafe(loop_progressed.set)
+            return lock.__enter__()
+
+        def __exit__(self, *args):
+            return lock.__exit__(*args)
+
+    def hold_lock():
+        with lock:
+            lock_held.set()
+            if not loop_progressed.wait(2):
+                timed_out.set()
+
+    monkeypatch.setattr(live.event_stream, 'lock', ProbedLock())
+    holder = threading.Thread(target=hold_lock, daemon=True)
+    holder.start()
+    assert await asyncio.to_thread(lock_held.wait, 2)
+    try:
+        assert (await owner.active())['chat']['status'] == 'working'
+        assert not timed_out.is_set(), 'session.active_list blocked the owner loop on the event lock'
+    finally:
+        loop_progressed.set()
+        await asyncio.to_thread(holder.join, 2)

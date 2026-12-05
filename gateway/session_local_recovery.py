@@ -321,6 +321,49 @@ def transcript_target(authority, ref):
     return authority.physical_target(ref)
 
 
+async def prepare_transcript_target(authority, ref):
+    """Read the receipt in a worker and publish its validated route on the owner loop."""
+    live = authority.sessions[ref.session_id]
+    if live.source is None or live.source.platform != Platform.LOCAL:
+        return await asyncio.to_thread(authority.physical_target, ref)
+
+    from gateway.session_authorities import require_serving
+    from gateway.session_local_adoption import adopt_before_restore
+    from gateway.session_local_startup import _route_snapshot
+
+    store = authority.runner.session_store
+
+    def prepare():
+        item = prepare_local_session(authority, ref.session_id, catch_up=False)
+        receipt, _, route, _, _ = item
+        with store._lock:
+            store._ensure_loaded_locked()
+            route_state = _route_snapshot(store, route)
+            stray = route_state is not None and _stray_route_target(authority, receipt, route_state[0])
+        return item, (route_state, stray)
+
+    for _ in range(8):
+        try:
+            prepared, proof = await asyncio.to_thread(prepare)
+        except _CatchUpPending:
+            if not await adopt_before_restore(authority, ref.session_id):
+                raise
+            continue
+        require_serving(authority)
+        if authority.sessions.get(ref.session_id) is not live:
+            raise AuthorityRefusal('not_found')
+        if not store._lock.acquire(blocking=False):
+            continue
+        try:
+            if _route_snapshot(store, prepared[2]) != proof[0]:
+                continue
+            publish_local_session(authority, ref.session_id, prepared, route_proof=proof)
+            return prepared[3].session_id
+        finally:
+            store._lock.release()
+    raise AuthorityRefusal('storage_unavailable')
+
+
 # A resume reply's rows reach Ink twice (``messages`` and ``display_messages``). Archived rows are display-only
 # and fill only what the live rows leave of this budget, so they keep the reply well under the gateway clients'
 # 8 MiB WebSocket frame cap (``hermes_cli/gateway_client.py``) and never push a reply main could send past it.
@@ -371,7 +414,7 @@ def _fit_archive(live_rows, display):
 
 async def prepare_history(authority, ref):
     """``local_history``'s lineage read, off the owner loop; the locked part re-reads only the live tip."""
-    target = transcript_target(authority, ref)
+    target = await prepare_transcript_target(authority, ref)
     return target, await asyncio.to_thread(display_rows, authority_persistence(authority), target)
 
 
@@ -412,7 +455,7 @@ def _merge_live_in_stored_order(display, live):
     return rows + pending
 
 
-def local_history(authority, ref, prepared=None):
+def local_history(authority, ref, prepared=None, *, target=None):
     """Display history of logical *ref*: every stored row the user saw, in display order.
 
     A row outside the current physical transcript's active set (summarized away by a compression)
@@ -429,7 +472,8 @@ def local_history(authority, ref, prepared=None):
     (``display_rows``), the first row carries ``archived_truncated: true``.
     """
     store = authority_persistence(authority)
-    target = transcript_target(authority, ref)
+    if target is None:
+        target = transcript_target(authority, ref)
     read_live, display, truncated = (prepared[1] if prepared is not None and prepared[0] == target
                                      else display_rows(store, target))
     live = _live_rows(store, target)

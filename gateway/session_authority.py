@@ -384,49 +384,113 @@ class SessionAuthority:
         skipped; for a viewer that pages the transcript itself (Desktop over REST).
         *replay_from*: ``(epoch, sequence)`` this connection's reconnect replay answered (SessionEvents.catch_up)."""
         self.authorize(actor, ref, 'session:read')
-        from gateway.session_local_recovery import local_history, prepare_history, transcript_target
-        # The lineage read stays off the loop and the lock; without history the target is resolved under it.
-        prepared = await prepare_history(self, ref) if history else None
+        from gateway.session_local_recovery import prepare_history, prepare_transcript_target
         from gateway.session_onboarding import keep_from_discard
-        # The last await before the viewer joins: a fresh launch's claim is taken back with no yield
-        # before the join, and a delete already past it answers not_found below.
-        await keep_from_discard(self, ref.session_id)
-        # A delete or eviction can land during those awaits: re-check, so it answers not_found, never a KeyError.
-        self.authorize(actor, ref, 'session:read')
+
         live = self.sessions[ref.session_id]
-        from gateway.session_queued_controls import pending_rows
-        with live.event_stream.lock:
-            handle = self._handle(ref)  # before the viewer joins: a delete committed meanwhile is not_found
-            subscription = next((key for key, member in live.subscribers.items()
-                                 if member == actor), None) or uuid.uuid4().hex
-            live.subscribers[subscription] = actor
-            live.viewer_revision += 1
-            self.pending_closes.pop(ref.session_id, None)
-            from gateway.session_viewer_close import cancel_orphan_close
-            cancel_orphan_close(self, ref.session_id)
-            from agent.subagents.background import allow_for_session
-            allow_for_session((self.profile_id, ref.session_id))  # a closed session's work may start again
-            transport = self.events.get(actor.transport_id)
-            if transport is not None:
-                if replay_from is not None and not live.event_stream.fanout.contains(transport):
-                    live.event_stream.catch_up(transport, *replay_from)
-                live.event_stream.fanout.attach(transport)
-                live.event_stream.on_overflow = partial(self._retire_overflowed, ref.session_id)
-            active_generation = handle.execution_generation if handle.execution_state == "running" else None
-            prompts = live.controls.snapshot(ref.session_id, active_generation)
-            epoch, sequence = live.event_stream.watermark()
-            if history:
-                history, target = self.unless_deleted(ref, lambda: tuple(local_history(self, ref, prepared))), None
-            else:
-                history, target = (), self.unless_deleted(ref, lambda: transcript_target(self, ref))
-            snapshot = SubscriptionSnapshot(subscription, handle, epoch, sequence, history,
-                                        tuple(self._pending_receipt(r) for r in pending_rows(self, ref)), prompts,
-                                        transcript_target=target)
+        prepared = await prepare_history(self, ref) if history else None
+        prepared_target = prepared[0] if prepared is not None else await prepare_transcript_target(self, ref)
+        for _ in range(8):
+            if self.sessions.get(ref.session_id) is not live:
+                raise AuthorityRefusal('not_found')
+            with live.event_stream.lock:
+                cursor = live.event_stream.watermark()
+                transfers = self._viewer_transfers(ref)
+                source = live.source
+                shown = shown_before_read(live)
+            facts = await asyncio.to_thread(self._read_attach, ref, source, transfers, history, prepared)
+            if facts is None:
+                continue
+            row, admissions, steering, messages, target = facts
+            if target != prepared_target:
+                # A compression or reset moved the physical transcript while the worker read it.
+                prepared_target = await prepare_transcript_target(self, ref)
+                prepared = None
+                continue
+
+            # Take back a fresh launch's claim as the last await before the viewer joins.
+            await keep_from_discard(self, ref.session_id)
+            if self.sessions.get(ref.session_id) is not live:
+                raise AuthorityRefusal('not_found')
+            self.authorize(actor, ref, 'session:read')
+            with live.event_stream.lock:
+                if (live.event_stream.watermark() != cursor or live.source is not source
+                        or self._viewer_transfers(ref) != transfers):
+                    continue  # A frame or route changed while we read SQLite. Refresh before joining.
+                from gateway.session_live_listing import _execution_state
+                visible = masked_pending(live, admissions, shown)
+                handle = SessionHandle(ref, self.instance_id, self.epoch, row.runtime_revision,
+                                       row.runtime_generation, _execution_state(visible))
+                by_id = {item['admission_id']: item for item in visible}
+                by_id.update(steering)
+                pending = tuple(self._pending_receipt(item) for item in sorted(by_id.values(), key=lambda r: r['seq']))
+                subscription = self._join_viewer(actor, ref, live, replay_from)
+                active_generation = handle.execution_generation if handle.execution_state == "running" else None
+                prompts = live.controls.snapshot(ref.session_id, active_generation)
+                epoch, sequence = live.event_stream.watermark()
+                snapshot = SubscriptionSnapshot(subscription, handle, epoch, sequence, messages,
+                                                pending, prompts, transcript_target=None if history else target)
+                break
+        else:
+            raise AuthorityRefusal('storage_unavailable')
         from gateway.session_viewer_close import cancel_persisted_close
         await asyncio.to_thread(cancel_persisted_close, self, ref.session_id)  # the viewer cancels it
         from gateway.session_deferred_pick import reask_on_attach
         await reask_on_attach(self, ref, live)
         return snapshot
+
+    def _viewer_transfers(self, ref):
+        """Snapshot the transferred steering admissions while the stream lock is held."""
+        entry = self.steer_transfers.get(ref.session_id)
+        return tuple(entry[1]) if entry is not None else ()
+
+    def _read_attach(self, ref, source, transfers, history, prepared):
+        """Read durable facts without holding the stream lock or touching live session state."""
+        from gateway.session_local_recovery import local_history
+        from gateway.config import Platform
+
+        store = authority_persistence(self)
+        with store.messages.read_snapshot() as consistent:
+            row = store.sessions.get(ref.session_id)
+            if row is None:
+                raise AuthorityRefusal('not_found')
+            admissions = [admission_row(item) for item in store.admissions.list(session_id=ref.session_id)]
+            steering = {}
+            for admission_id in transfers:
+                item = store.admissions.get(admission_id=admission_id)
+                if item is not None and item.status == 'terminal' and item.outcome == STEERING:
+                    steering[admission_id] = admission_row(item)
+
+            def read_transcript():
+                target = (store.bindings.receipt(ref.session_id).current_target
+                          if source is not None and source.platform == Platform.LOCAL
+                          else self.physical_target(ref))
+                messages = tuple(local_history(self, ref, prepared, target=target)) if history else ()
+                return messages, target
+
+            messages, target = self.unless_deleted(ref, read_transcript)
+            if consistent():
+                return row, admissions, steering, messages, target
+        return None
+
+    def _join_viewer(self, actor, ref, live, replay_from):
+        """Join under the stream lock after the durable projection has been checked."""
+        subscription = next((key for key, member in live.subscribers.items()
+                             if member == actor), None) or uuid.uuid4().hex
+        live.subscribers[subscription] = actor
+        live.viewer_revision += 1
+        self.pending_closes.pop(ref.session_id, None)
+        from gateway.session_viewer_close import cancel_orphan_close
+        cancel_orphan_close(self, ref.session_id)
+        from agent.subagents.background import allow_for_session
+        allow_for_session((self.profile_id, ref.session_id))
+        transport = self.events.get(actor.transport_id)
+        if transport is not None:
+            if replay_from is not None and not live.event_stream.fanout.contains(transport):
+                live.event_stream.catch_up(transport, *replay_from)
+            live.event_stream.fanout.attach(transport)
+            live.event_stream.on_overflow = partial(self._retire_overflowed, ref.session_id)
+        return subscription
 
     def _retire_overflowed(self, session_id, transport):
         """The fanout dropped this peer's backlog: its subscription is over even though the

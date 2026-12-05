@@ -25,7 +25,6 @@ export interface SettingsHomeCopy {
   description: { firstVisit: string; dismissed: string }
   /** The quiet header link that replaced the sidebar menu's Agent settings row. */
   agentSettingsLink: string
-  search: { placeholder: string; label: string }
   banner: {
     title: string
     body: string
@@ -51,7 +50,6 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         'These settings apply to all your agents. Each agent has its own settings for the model it uses and the providers it connects to.'
     },
     agentSettingsLink: 'Go to agent settings',
-    search: { placeholder: 'Search settings…', label: 'Search settings' },
     banner: {
       title: 'These settings apply to every agent',
       body: 'Each agent also has its own settings: its AI model, instructions, tools, and when it asks you first. Change those on the agent’s page.',
@@ -103,10 +101,6 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         'Ces réglages s’appliquent à tous vos agents. Chaque agent a ses propres réglages pour le modèle qu’il utilise et les fournisseurs auxquels il se connecte.'
     },
     agentSettingsLink: 'Aller aux réglages de l’agent',
-    search: {
-      placeholder: 'Rechercher des réglages…',
-      label: 'Rechercher des réglages'
-    },
     banner: {
       title: 'Ces réglages s’appliquent à tous les agents',
       body: 'Chaque agent a aussi ses propres réglages : son modèle d’IA, ses instructions, ses outils et quand il vous demande confirmation. Modifiez-les sur la page de l’agent.',
@@ -159,10 +153,6 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         'Diese Einstellungen gelten für alle deine Agenten. Jeder Agent hat eigene Einstellungen für sein Modell und die Anbieter, mit denen er verbunden ist.'
     },
     agentSettingsLink: 'Zu den Agent-Einstellungen',
-    search: {
-      placeholder: 'Einstellungen durchsuchen…',
-      label: 'Einstellungen durchsuchen'
-    },
     banner: {
       title: 'Diese Einstellungen gelten für alle Agenten',
       body: 'Jeder Agent hat auch eigene Einstellungen: sein KI-Modell, seine Anweisungen, seine Werkzeuge und ob er vorher nachfragt. Ändere sie auf der Seite des Agenten.',
@@ -215,7 +205,6 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         'Estos ajustes se aplican a todos tus agentes. Cada agente tiene sus propios ajustes para el modelo que usa y los proveedores a los que se conecta.'
     },
     agentSettingsLink: 'Ir a los ajustes del agente',
-    search: { placeholder: 'Buscar ajustes…', label: 'Buscar ajustes' },
     banner: {
       title: 'Estos ajustes se aplican a todos los agentes',
       body: 'Cada agente también tiene sus propios ajustes: su modelo de IA, sus instrucciones, sus herramientas y cuándo te pregunta primero. Cámbialos en la página del agente.',
@@ -268,7 +257,6 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         'これらの設定はすべてのエージェントに適用されます。各エージェントには、使用するモデルや接続するプロバイダーの個別設定があります。'
     },
     agentSettingsLink: 'エージェント設定へ',
-    search: { placeholder: '設定を検索…', label: '設定を検索' },
     banner: {
       title: 'これらの設定はすべてのエージェントに適用されます',
       body: '各エージェントにも独自の設定があります。AI モデル、指示、ツール、確認を求めるタイミングなどです。エージェントのページで変更できます。',
@@ -318,7 +306,6 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       dismissed: '这些设置适用于你的所有智能体。每个智能体都有自己的设置，用于其使用的模型和连接的提供商。'
     },
     agentSettingsLink: '前往智能体设置',
-    search: { placeholder: '搜索设置…', label: '搜索设置' },
     banner: {
       title: '这些设置适用于所有智能体',
       body: '每个智能体也有自己的设置：AI 模型、指令、工具，以及何时先询问你。请在该智能体页面中更改。',
@@ -368,7 +355,6 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       dismissed: '這些設定適用於你的所有智慧體。每個智慧體都有自己的設定，用於其使用的模型和連線的供應商。'
     },
     agentSettingsLink: '前往智慧體設定',
-    search: { placeholder: '搜尋設定…', label: '搜尋設定' },
     banner: {
       title: '這些設定適用於所有智慧體',
       body: '每個智慧體也有自己的設定：AI 模型、指示、工具，以及何時先詢問你。請在該智慧體頁面中變更。',
@@ -420,7 +406,6 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         'Эти настройки применяются ко всем вашим агентам. У каждого агента есть свои настройки для используемой модели и подключённых провайдеров.'
     },
     agentSettingsLink: 'Перейти к настройкам агента',
-    search: { placeholder: 'Поиск настроек…', label: 'Поиск настроек' },
     banner: {
       title: 'Эти настройки применяются ко всем агентам',
       body: 'У каждого агента также есть свои настройки: модель ИИ, инструкции, инструменты и когда он сначала спрашивает вас. Измените их на странице агента.',
@@ -472,7 +457,6 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
         'تنطبق هذه الإعدادات على كل وكلائك. لكل وكيل إعداداته الخاصة للنموذج الذي يستخدمه والمزوّدين الذين يتصل بهم.'
     },
     agentSettingsLink: 'الانتقال إلى إعدادات الوكيل',
-    search: { placeholder: 'البحث في الإعدادات…', label: 'البحث في الإعدادات' },
     banner: {
       title: 'تنطبق هذه الإعدادات على كل وكيل',
       body: 'لكل وكيل أيضًا إعداداته الخاصة: نموذج الذكاء الاصطناعي والتعليمات والأدوات ومتى يسألك أولًا. غيّرها في صفحة الوكيل.',

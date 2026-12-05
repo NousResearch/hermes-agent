@@ -284,6 +284,7 @@ export function SettingsHome() {
         <button
           className="settings-home-header-link"
           data-slot="settings-home-agent-settings-link"
+          data-testid="settings-home-agent-settings-link"
           onClick={openAgentSettings}
           type="button"
         >

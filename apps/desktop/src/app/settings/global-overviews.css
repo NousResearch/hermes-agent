@@ -1013,7 +1013,7 @@
 /* Header search (16292:16369): a 36px field-shaped button that opens the ⌘K settings palette. */
 .settings-home-search {
   display: flex;
-  width: 18rem;
+  width: min(18rem, 42vw);
   max-width: 100%;
   height: 2.25rem;
   flex-shrink: 0;
@@ -1089,6 +1089,7 @@
 
 .settings-home-banner-actions {
   display: flex;
+  flex-wrap: wrap;
   flex-shrink: 0;
   align-items: center;
   gap: 0.75rem;
@@ -1104,7 +1105,6 @@
   height: 1rem;
   flex-shrink: 0;
   color: var(--portal-text-secondary);
-  opacity: 0.72;
 }
 
 .settings-home-row .global-settings-link-row-text {
@@ -1124,7 +1124,6 @@
   height: 1rem;
   flex-shrink: 0;
   color: var(--portal-text-tertiary);
-  opacity: 0.6;
 }
 
 @media (max-width: 39.999rem) {

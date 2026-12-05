@@ -204,6 +204,7 @@ describe('the full-page Settings home (HADESK-440)', () => {
 
     expect(screen.queryByText(copy.banner.title)).toBeNull()
     expect(screen.getByText(copy.description.dismissed)).toBeTruthy()
+    expect(screen.getByTestId('settings-home-agent-settings-link')).toBeTruthy()
     expect(screen.getByRole('button', { name: copy.agentSettingsLink })).toBeTruthy()
     expect(screen.queryByTestId('settings-home-banner')).toBeNull()
     expect($settingsHomeBannerDismissed.get()).toBe(true)

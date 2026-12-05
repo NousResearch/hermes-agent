@@ -48,6 +48,13 @@ describe('the rail Settings control', () => {
     expect(screen.getByTestId('location').textContent).toBe('/settings')
   })
 
+  it('returns from an agent-profile Settings page to the home', () => {
+    mount('/settings?agentProfile=default&connection=local')
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+
+    expect(screen.getByTestId('location').textContent).toBe('/settings')
+  })
+
   it('leaves the home where it is when pressed there', () => {
     mount('/settings')
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))

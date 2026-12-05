@@ -28,7 +28,8 @@ export function PortalSettingsMenu({ active }: PortalSettingsMenuProps) {
   const compact = useStore($widthClass) === 'compact'
   const collapsed = globalNavProgress(width) === 0 || compact
 
-  const onSettingsHome = pathname === SETTINGS_ROUTE && !new URLSearchParams(search).get('tab')
+  const params = new URLSearchParams(search)
+  const onSettingsHome = pathname === SETTINGS_ROUTE && !params.get('tab') && !params.get('agentProfile')
 
   const trigger = (
     <button

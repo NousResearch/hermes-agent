@@ -139,7 +139,6 @@ const en: BotsWording = {
     freshProfile: 'Fresh agent (bundled skills)',
     fullConfigHint: 'Full configuration needs a newer Hermes version (update Hermes, then restart it).',
     gatewayDefault: 'machine default',
-    inheritLaunch: 'Inherit (launch agent)',
     inheritedModel: 'inherited from launch agent',
     mcpHint:
       'Configured servers copy from the main agent. Add another server from Connections or with `hermes mcp add`.',
@@ -369,7 +368,6 @@ const ja: BotsWording = {
     fullConfigHint:
       'すべての設定を使うには新しいバージョンの Hermes が必要です（Hermes を更新して再起動してください）。',
     gatewayDefault: 'マシンの既定値',
-    inheritLaunch: '継承（起動エージェント）',
     inheritedModel: '起動時のエージェントから継承',
     mcpHint:
       '設定済みサーバーはメインエージェントからコピーされます。別のサーバーは「接続」または `hermes mcp add` から追加できます。',
@@ -589,10 +587,8 @@ const zh: BotsWording = {
     freshProfile: '新智能体（内置技能）',
     fullConfigHint: '完整配置需要更新版本的 Hermes（请更新 Hermes，然后重启 Hermes）。',
     gatewayDefault: '机器默认值',
-    inheritLaunch: '继承（启动智能体）',
     inheritedModel: '继承启动时的智能体',
-    mcpHint:
-      '已配置的服务器从主智能体复制。可在“连接”页面或通过 `hermes mcp add` 添加其他服务器。',
+    mcpHint: '已配置的服务器从主智能体复制。可在“连接”页面或通过 `hermes mcp add` 添加其他服务器。',
     nameFirstHint: '请先为智能体命名，打开此标签页时将创建草稿智能体（取消时会丢弃）。',
     newerGateway: '能力目录需要更新版本的 Hermes（请更新 Hermes，然后重启 Hermes）。',
     noImageModel: '没有可用的图像模型。如果刚启用模型或更新了 Hermes，请重启 Hermes：Ctrl+K →“重启 Hermes”。',
@@ -792,10 +788,8 @@ const zhHant: BotsWording = {
     freshProfile: '新智慧體（內建技能）',
     fullConfigHint: '完整設定需要更新版本的 Hermes（請更新 Hermes，然後重新啟動 Hermes）。',
     gatewayDefault: '機器預設值',
-    inheritLaunch: '繼承（啟動智慧體）',
     inheritedModel: '繼承啟動時的智慧體',
-    mcpHint:
-      '已設定的伺服器從主要智慧體複製。可在「連線」頁面或透過 `hermes mcp add` 新增其他伺服器。',
+    mcpHint: '已設定的伺服器從主要智慧體複製。可在「連線」頁面或透過 `hermes mcp add` 新增其他伺服器。',
     nameFirstHint: '請先為智慧體命名，開啟此分頁時將建立草稿智慧體（取消時會捨棄）。',
     nameTaken: name => `名為「${name}」的智慧體已存在。`,
     nameTakenOn: (name, target) => `${target} 上已存在名為「${name}」的智慧體。`,

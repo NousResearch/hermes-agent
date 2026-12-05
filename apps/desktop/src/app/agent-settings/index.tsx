@@ -152,7 +152,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
           description={error ? <span role="alert">{error}</span> : c.openAgentDescription}
           // Every machine's default agent is "Hermes": the machine badge says which one this is.
           title={
-            <span className="inline-flex items-center gap-2">
+            <span className="agent-management-gated-title">
               {label}
               <span className="agent-management-machine">{machine}</span>
             </span>

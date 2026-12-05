@@ -416,3 +416,14 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     assert compacted_context(authority, ref, live, None) == {}
     stored["newest"] = 40  # and the record is gone for good, not revived by later rows
     assert compacted_context(authority, ref, live, None) == {}
+    # A newer compaction's record, published while an older read is checking the store, survives it.
+    publish_compacted_context(runner, "k1", "s-old", throwaway, compacted, released)
+    newer = {"mark": ("root", 50, 13), "stats": {"context_tokens": 1}}
+    watermark = persistence.messages.active_watermark
+
+    def racing_read(sid):
+        live.compacted_context = newer
+        return SimpleNamespace(last_active=31)  # the older record's check fails
+    persistence.messages.active_watermark = racing_read
+    assert compacted_context(authority, ref, live, None) == {} and live.compacted_context is newer
+    persistence.messages.active_watermark = watermark

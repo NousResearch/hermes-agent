@@ -186,7 +186,8 @@ def compacted_context(authority, ref, live, agent) -> dict:
         if tip == was_tip and calls == was_calls and newest is not None and was_newest is not None \
                 and newest >= was_newest:
             return dict(record["stats"])
-    live.compacted_context = None
+    if live.compacted_context is record:  # a newer compaction's record, published during these reads, stays
+        live.compacted_context = None
     return {}
 
 

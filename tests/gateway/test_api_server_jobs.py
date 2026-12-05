@@ -304,6 +304,103 @@ class TestUpdateJob:
 
 
 # ---------------------------------------------------------------------------
+# enabled_toolsets: the per-job toolset allowlist, against the real store
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def cron_store(tmp_path, monkeypatch):
+    """The real cron store on a temp dir, wired into the handlers in place of the mocks."""
+    from cron import jobs
+    monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
+    monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
+    monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
+    with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(f"{_MOD}._cron_create", jobs.create_job), \
+            patch(f"{_MOD}._cron_update", jobs.update_job), patch(f"{_MOD}._cron_get", jobs.get_job):
+        yield jobs
+
+
+class TestJobToolsetAllowlist:
+    _JOB = {"name": "digest", "schedule": "0 9 * * *", "prompt": "p"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("toolsets", [["web", "file"], []], ids=["named", "zero-tool"])
+    async def test_create_stores_the_allowlist_as_sent(self, adapter, cron_store, toolsets):
+        """POST /api/jobs stores ``enabled_toolsets``; ``[]`` stays ``[]`` (no tools), it is not
+        read as "no restriction" (#82010). The handler used to drop the field."""
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            resp = await cli.post("/api/jobs", json={**self._JOB, "enabled_toolsets": toolsets})
+            assert resp.status == 200
+            job_id = (await resp.json())["job"]["id"]
+            fetched = await cli.get(f"/api/jobs/{job_id}")
+            assert (await fetched.json())["job"]["enabled_toolsets"] == toolsets
+        assert cron_store.get_job(job_id)["enabled_toolsets"] == toolsets
+
+    @pytest.mark.asyncio
+    async def test_a_job_without_the_field_is_created_unrestricted_as_before(self, adapter, cron_store):
+        """No ``enabled_toolsets`` in the body: no allowlist is stored, the cron platform's
+        toolsets apply."""
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            resp = await cli.post("/api/jobs", json=self._JOB)
+            assert resp.status == 200
+            job_id = (await resp.json())["job"]["id"]
+        assert cron_store.get_job(job_id)["enabled_toolsets"] is None
+
+    @pytest.mark.asyncio
+    async def test_a_basic_create_passes_no_allowlist_to_the_store(self, adapter):
+        """The create call for a body without the field carries no ``enabled_toolsets`` at all."""
+        mock_create = MagicMock(return_value=SAMPLE_JOB)
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(f"{_MOD}._cron_create", mock_create):
+                resp = await cli.post("/api/jobs", json=self._JOB)
+                assert resp.status == 200
+        assert "enabled_toolsets" not in mock_create.call_args[1]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stored, sent", [
+        (None, ["web"]), (["web", "file"], ["web"]), (["web"], []), (None, []), ([], ["web"]),
+        (["web"], None), ([], None),
+    ], ids=["set", "narrow", "empty", "empty-from-unset", "refill", "clear", "clear-zero-tool"])
+    async def test_update_stores_the_allowlist_as_sent(self, adapter, cron_store, stored, sent):
+        """PATCH with only ``enabled_toolsets`` is a valid update (it was "No valid fields to
+        update"): a list replaces the stored one, ``[]`` stays ``[]``, ``null`` lifts the
+        restriction."""
+        job = cron_store.create_job(**self._JOB, enabled_toolsets=stored)
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            resp = await cli.patch(f"/api/jobs/{job['id']}", json={"enabled_toolsets": sent})
+            assert resp.status == 200
+            assert (await resp.json())["job"]["enabled_toolsets"] == sent
+        assert cron_store.get_job(job["id"])["enabled_toolsets"] == sent
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stored", [None, [], ["web"]], ids=["unset", "zero-tool", "named"])
+    async def test_an_update_without_the_field_leaves_the_allowlist(self, adapter, cron_store, stored):
+        """PATCH of another field does not touch the stored allowlist."""
+        job = cron_store.create_job(**self._JOB, enabled_toolsets=stored)
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            resp = await cli.patch(f"/api/jobs/{job['id']}", json={"name": "renamed"})
+            assert resp.status == 200
+        assert cron_store.get_job(job["id"])["name"] == "renamed"
+        assert cron_store.get_job(job["id"])["enabled_toolsets"] == stored
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", ["web", 7, {"web": True}], ids=["string", "number", "object"])
+    async def test_a_value_that_is_not_a_list_is_a_400_on_create_and_update(
+            self, adapter, cron_store, bad):
+        """The store's rule is the only rule: a non-list is rejected as 400 ``{"error": ...}`` on
+        POST and PATCH, nothing is created and the stored allowlist stays."""
+        job = cron_store.create_job(**self._JOB, enabled_toolsets=["web"])
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            created = await cli.post("/api/jobs", json={**self._JOB, "name": "other", "enabled_toolsets": bad})
+            assert created.status == 400
+            assert "enabled_toolsets" in (await created.json())["error"]
+            patched = await cli.patch(f"/api/jobs/{job['id']}", json={"enabled_toolsets": bad})
+            assert patched.status == 400
+            assert "enabled_toolsets" in (await patched.json())["error"]
+        assert [j["name"] for j in cron_store.list_jobs(include_disabled=True)] == ["digest"]
+        assert cron_store.get_job(job["id"])["enabled_toolsets"] == ["web"]
+
+
+# ---------------------------------------------------------------------------
 # 13. test_delete_job
 # ---------------------------------------------------------------------------
 

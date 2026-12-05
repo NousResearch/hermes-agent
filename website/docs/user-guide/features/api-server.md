@@ -688,6 +688,8 @@ List all scheduled jobs.
 
 Create a new scheduled job. Body accepts the same shape as `hermes cron` — prompt, schedule, skills, provider override, delivery target.
 
+`enabled_toolsets` (a list of toolset names) gives the job its own toolset allowlist instead of the `cron` platform's, as described in [Toolsets available to cron jobs](./cron.md#toolsets-available-to-cron-jobs). `["web", "file"]` gives the job those two toolsets. MCP servers follow the list too: name one (`github` or `mcp-github`) and the job gets only the servers it names, name none and it keeps every enabled server, add `no_mcp` and it gets none. `[]` is stored as `[]` — the job's agent gets no tools at all, MCP servers included. Leave the field out and the job gets the `cron` platform's toolsets. A value that is not a list is a `400`.
+
 ### GET /api/jobs/\{job_id\}
 
 Fetch a single job's definition and last-run state.
@@ -695,6 +697,8 @@ Fetch a single job's definition and last-run state.
 ### PATCH /api/jobs/\{job_id\}
 
 Update fields on an existing job (prompt, schedule, etc.). Partial updates are merged.
+
+`enabled_toolsets` replaces the job's toolset allowlist: a list sets it, `[]` leaves the job with no tools, and `null` lifts the restriction so the job gets the `cron` platform's toolsets again. A body without the field leaves the stored allowlist alone.
 
 ### DELETE /api/jobs/\{job_id\}
 

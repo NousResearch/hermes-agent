@@ -575,11 +575,19 @@ def _require_own_dependencies(project_root: Path,
 
     PM's store Python boots with none, so for it there is nothing to keep: refuse instead of
     running on whatever PYTHONPATH it inherited (historically the pre-PM in-tree venv).
+
+    A launcher that named its own state folder is the documented exception: it ``starts Hermes on an
+    interpreter it prepared``, so that interpreter's packages ARE its own (see
+    :func:`named_install_state_dir`). The store Python only arrives here that way when a launch
+    inherited ``HERMES_RUNTIME_DIR`` pointing at the shared store — a real setup where the caller
+    deliberately supplies the interpreter and its dependencies.
     """
     import sys
 
     if sys.prefix != sys.base_prefix:
         return  # a venv interpreter (developer .venv, test env) carries its own packages
+    if named_install_state_dir() is not None:
+        return  # a launcher named its state folder: its interpreter brings its own packages
     if Path(sys.base_prefix).resolve().is_relative_to(store_root(project_root).resolve()):
         raise NoCommittedEnvironment(reason)
 

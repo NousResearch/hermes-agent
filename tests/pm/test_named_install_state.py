@@ -291,3 +291,39 @@ def test_a_kanban_worker_keeps_the_named_state_folder(tmp_path):
 
     env = {"PATH": "/bin", "HERMES_INSTALL_STATE_DIR": str(tmp_path / "named")}
     assert worker_client_env(env, tmp_path / "assignee") == env
+
+
+def test_a_store_interpreter_with_a_named_state_folder_is_not_refused(tmp_path, monkeypatch):
+    """The store interpreter carries the packages the launcher gave it, so nothing is missing.
+
+    A launch that inherits ``HERMES_RUNTIME_DIR`` pointing at the shared store runs on the store's own
+    Python. That interpreter has no committed generation of its own, and the named folder records
+    that the caller supplied it deliberately, so start-up must not end on the missing generation.
+    """
+    from pm import environments
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "named"))
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "store"))
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "store" / "python"), raising=False)
+    monkeypatch.setattr(sys, "base_prefix", str(tmp_path / "store" / "python"), raising=False)
+
+    environments.activate_dependencies(root)
+
+
+def test_a_store_interpreter_without_a_named_state_folder_is_still_refused(tmp_path, monkeypatch):
+    """With nothing committed and no launcher naming a folder, the store interpreter is refused."""
+    from pm import environments
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("HERMES_INSTALL_STATE_DIR", raising=False)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "store"))
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "store" / "python"), raising=False)
+    monkeypatch.setattr(sys, "base_prefix", str(tmp_path / "store" / "python"), raising=False)
+
+    with pytest.raises(environments.NoCommittedEnvironment):
+        environments.activate_dependencies(root)

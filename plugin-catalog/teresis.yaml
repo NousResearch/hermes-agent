@@ -1,0 +1,26 @@
+name: teresis
+repo: https://github.com/raitoxlol/teresis
+sha: d0e694d3cf054f88678d83a7ab458012eb8dc2a0
+subdir: src/teresis
+description: >-
+  Local SQLite memory provider that runs alongside Hermes's built-in memory: scoped recall,
+  versioned facts with history, and a store it can share with other local agents through the
+  Teresis MCP server. No LLM calls, no account and no API key; the default lexical search makes
+  no network calls. Optional Ollama or OpenAI-compatible embeddings, configured per profile.
+  Saving whole conversations is off by default (plugins.teresis.capture_turns). No telemetry.
+  Disclosure — the database lives outside the plugin folder (default
+  ~/.local/share/teresis/memory.db, shared with the Teresis CLI and MCP server); configured
+  embeddings send memory text and queries to that endpoint, with TERESIS_EMBED_KEY read through
+  Hermes's secret API; with embeddings on, an in-process daemon thread embeds saved turns.
+maintainer: raitoxlol
+tier: community
+category: memory
+requires_hermes: ">=0.23.3"
+docs_url: https://github.com/raitoxlol/teresis/blob/d0e694d3cf054f88678d83a7ab458012eb8dc2a0/src/teresis/README.md
+version: "0.5.1"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

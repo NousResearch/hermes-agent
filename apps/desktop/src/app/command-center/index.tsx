@@ -35,6 +35,7 @@ import { $pinnedSessionIds, pinSession, SIDEBAR_SESSIONS_PAGE_SIZE, unpinSession
 import { notify } from '@/store/notifications'
 import { $sessionProfilesTruncated, $sessions, sessionPinId } from '@/store/session'
 import { confirmSharedGatewayRestart } from '@/store/system-actions'
+import { startActiveUpdate } from '@/store/updates'
 
 import { SidebarLoadMoreRow } from '../chat/sidebar/load-more-row'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
@@ -499,7 +500,7 @@ export function CommandCenterView({
                           <Button onClick={() => void runSystemAction('restart')} size="xs" variant="text">
                             {cc.restartGateway}
                           </Button>
-                          <UpdateHermesButton label={cc.updateHermes} onClick={() => void runSystemAction('update')} />
+                          <UpdateHermesButton label={cc.updateHermes} onClick={() => startActiveUpdate('backend')} />
                         </div>
                       </div>
                       {systemAction && (

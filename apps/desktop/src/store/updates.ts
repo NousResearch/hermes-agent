@@ -25,6 +25,7 @@ import { persistString, storedString } from '@/lib/storage'
 import { cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
 import { reconnectGateway } from '@/store/gateway-reconnect'
+import { runManagedUpdate } from '@/store/managed-updates'
 import { dismissNotification, notify } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import type { BackendUpdateCheckResponse, UpdateReceiptSummary } from '@/types/hermes'
@@ -1078,6 +1079,54 @@ function legacyBackendReachedTarget(
 
 let backendUpdateInFlight: Promise<DesktopUpdateApplyResult> | null = null
 
+async function activeManagedSshConnectionId(): Promise<string | null> {
+  if (typeof window === 'undefined') {
+    return null
+  }
+
+  const connectionId = $connection.get()?.connectionId
+  const updateManaged = window.hermesDesktop?.connections?.updateManaged
+
+  if (!connectionId || !updateManaged) {
+    return null
+  }
+
+  const registry = $connectionsRegistry.get() ?? (await refreshConnectionsRegistry().catch(() => null))
+  const connection = registry?.connections.find(entry => entry.id === connectionId)
+
+  return connection?.kind === 'ssh' ? connectionId : null
+}
+
+async function applyManagedBackendUpdate(connectionId: string): Promise<DesktopUpdateApplyResult> {
+  const managed = await runManagedUpdate(connectionId)
+
+  if (managed.status === 'updated') {
+    return finishBackendApply(true)
+  }
+
+  const message = managed.message || translateNow('updates.applyStatus.failed')
+  $backendUpdateApply.set({
+    ...$backendUpdateApply.get(),
+    applying: false,
+    stage: 'error',
+    error: 'apply-failed',
+    message
+  })
+
+  return { ok: false, error: 'apply-failed', message }
+}
+
+function finishManualBackendApply(started: Awaited<ReturnType<typeof updateHermes>>): DesktopUpdateApplyResult {
+  const message = (started as { message?: string }).message || translateNow('updates.applyStatus.notAvailable')
+  // An empty update_command is the backend saying "there is no command to
+  // run here" (managed container, commit build) — render the message-only
+  // view. Only a field absent from an older backend falls back.
+  const command = ((started as { update_command?: string | null }).update_command ?? 'hermes update') || null
+  $backendUpdateApply.set({ ...IDLE, applying: false, stage: 'manual', message, command })
+
+  return { ok: false, error: 'manual', manual: true, message, command: command ?? undefined }
+}
+
 async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
   dismissNotification(UPDATE_TOAST_ID)
   $backendUpdateApply.set({
@@ -1088,6 +1137,12 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
   })
 
   try {
+    const managedConnectionId = await activeManagedSshConnectionId()
+
+    if (managedConnectionId) {
+      return applyManagedBackendUpdate(managedConnectionId)
+    }
+
     const previousStatus = $backendUpdateStatus.get()
     const requestedTargetSha = previousStatus?.commits?.at(0)?.sha
 
@@ -1099,14 +1154,7 @@ async function runBackendUpdate(): Promise<DesktopUpdateApplyResult> {
     const applyStartedAtMs = Date.now()
 
     if (!started.ok) {
-      const message = (started as { message?: string }).message || translateNow('updates.applyStatus.notAvailable')
-      // An empty update_command is the backend saying "there is no command to
-      // run here" (managed container, commit build) — render the message-only
-      // view. Only a field absent from an older backend falls back.
-      const command = ((started as { update_command?: string | null }).update_command ?? 'hermes update') || null
-      $backendUpdateApply.set({ ...IDLE, applying: false, stage: 'manual', message, command })
-
-      return { ok: false, error: 'manual', manual: true, message, command: command ?? undefined }
+      return finishManualBackendApply(started)
     }
 
     $backendUpdateApply.set({

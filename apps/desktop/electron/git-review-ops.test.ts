@@ -63,6 +63,38 @@ test('resolveRenamePath: plain path is unchanged', () => {
   assert.equal(resolveRenamePath('src/a.ts'), 'src/a.ts')
 })
 
+test('review diffs stay plain unified text whatever the repo sets for color and blank lines', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'a\n\nb\n')
+  execFileSync('git', ['commit', '-qam', 'three lines'], { cwd: dir })
+
+  for (const [key, value] of [
+    ['color.ui', 'always'],
+    ['color.diff', 'always'],
+    ['diff.suppressBlankEmpty', 'true']
+  ]) {
+    execFileSync('git', ['config', key, value], { cwd: dir })
+  }
+
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'A\n\nB\n')
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'fresh\n')
+
+  const diffs = [
+    await reviewDiff(dir, 'tracked.txt', 'uncommitted', null, false, 'git'),
+    await fileDiffVsHead(dir, 'tracked.txt', 'git'),
+    await reviewDiff(dir, 'new.txt', 'uncommitted', null, false, 'git')
+  ]
+
+  for (const diff of diffs) {
+    assert.ok(diff.includes('\n@@ -'), diff)
+    assert.ok(!diff.includes('\u001b['), JSON.stringify(diff))
+  }
+
+  // The blank context line keeps its ' ' marker, so it stays one line of the hunk.
+  assert.ok(diffs[0].includes('-a\n+A\n \n-b\n+B\n'), JSON.stringify(diffs[0]))
+})
+
 test('gitFor accepts an internally resolved git binary path containing spaces', () => {
   assert.doesNotThrow(() => gitFor(process.cwd(), 'C:\\Program Files\\Git\\cmd\\git.exe'))
 })

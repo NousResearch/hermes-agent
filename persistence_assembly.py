@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 from persistence import ProfileScope, StorageHealth
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
 from persistence.core.backend import PersistenceStore
+from persistence.core.context import canonical_dir
 
 __all__ = [
     "Persistence",
@@ -128,7 +129,7 @@ def profile_scope(profile: Optional[str] = None, *, home: Optional[Path] = None)
         target = get_default_hermes_root()
     else:
         target = get_hermes_home()
-    canonical = target.expanduser().resolve(strict=False)
+    canonical = canonical_dir(target)
     name = profile_name_for_home(canonical)
     if name is not None and name != "default" and (named_profile_home(canonical) or canonical) == canonical:
         return ProfileScope(profile_dir=canonical, name=name)

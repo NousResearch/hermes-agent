@@ -17,6 +17,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { PathText } from '@/components/ui/path-text'
 import { RowButton } from '@/components/ui/row-button'
 import { CountSkeleton } from '@/components/ui/skeleton'
+import { OverflowTip } from '@/components/ui/tooltip'
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
@@ -154,7 +155,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
           title={
             <span className="agent-management-gated-title">
               {label}
-              <span className="agent-management-machine">{machine}</span>
+              <MachineBadge name={machine} />
             </span>
           }
         />
@@ -344,6 +345,26 @@ function SettingRow({
   )
 }
 
+interface MachineBadgeProps {
+  children?: ReactNode
+  connected?: boolean
+  name: string
+}
+
+/** The agent's machine as a chip. A long name ends in an ellipsis (agent-settings.css), and two
+ *  machines that differ only at the end ("… East" / "… West") would read the same: the full name
+ *  opens on hover and on keyboard focus whenever the chip is cut. */
+function MachineBadge({ children, connected, name }: MachineBadgeProps) {
+  return (
+    <OverflowTip label={name}>
+      <span className="agent-management-machine" data-connected={connected} tabIndex={0}>
+        {name}
+        {children}
+      </span>
+    </OverflowTip>
+  )
+}
+
 interface AgentManagementHeaderProps {
   breadcrumb: ReactNode
   gateway: string
@@ -371,10 +392,9 @@ function AgentManagementHeader({ breadcrumb, gateway, onOpenChat, owner, profile
       }
       // The machine beside the name (18563:12863): green while this window's gateway is connected.
       badge={
-        <span className="agent-management-machine" data-connected={connected}>
-          {gateway}
+        <MachineBadge connected={connected} name={gateway}>
           <span className="sr-only">{connected ? c.connected : c.disconnected}</span>
-        </span>
+        </MachineBadge>
       }
       breadcrumb={breadcrumb}
       // The page's one-line description, after the default-agent chip (HADESK-387).

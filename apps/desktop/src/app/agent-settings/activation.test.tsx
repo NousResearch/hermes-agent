@@ -240,3 +240,44 @@ it("names another machine's agent and its machine before it is opened", () => {
   expect(title?.textContent).toBe('HermesRemote')
   expect(title?.querySelector('.agent-management-machine')?.textContent).toBe('Remote')
 })
+
+// A long machine name ends in an ellipsis, so "… East" and "… West" would read the same: the cut
+// chip opens its full name on keyboard focus and on hover.
+it("opens a cut machine name in full on keyboard focus and on hover", () => {
+  vi.useFakeTimers()
+
+  try {
+    mount('/settings?agentProfile=default&connection=remote')
+    const badge = screen
+      .getByRole('button', { name: 'Open agent' })
+      .closest('[data-slot="empty-state"]')
+      ?.querySelector<HTMLElement>('.agent-management-machine')
+
+    if (!badge) {
+      throw new Error('machine badge missing')
+    }
+
+    // jsdom has no layout: model the ellipsis, and the focus ring Chromium paints for Tab.
+    Object.defineProperty(badge, 'clientWidth', { configurable: true, value: 224 })
+    Object.defineProperty(badge, 'scrollWidth', { configurable: true, value: 420 })
+    const matches = badge.matches.bind(badge)
+    Object.defineProperty(badge, 'matches', {
+      configurable: true,
+      value: (selector: string) => selector === ':focus-visible' || matches(selector)
+    })
+
+    fireEvent.keyDown(badge.ownerDocument, { key: 'Tab' })
+    act(() => badge.focus())
+    expect(badge.ownerDocument.activeElement).toBe(badge)
+    expect(screen.getByRole('tooltip').textContent).toContain('Remote')
+
+    act(() => badge.blur())
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    fireEvent.pointerEnter(badge)
+    act(() => void vi.advanceTimersByTime(1_000))
+    expect(screen.getByRole('tooltip').textContent).toContain('Remote')
+  } finally {
+    vi.useRealTimers()
+  }
+})

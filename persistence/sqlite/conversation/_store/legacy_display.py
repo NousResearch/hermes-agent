@@ -62,6 +62,9 @@ def legacy_display_page_with_cursor(
                 start = 0 if limit is None else max(0, end - limit)
                 page_entries = ordered[start:end]
                 has_more = start > 0
+            elif (limit is not None and limit < 0) or offset < 0:
+                page_entries = ordered[::-1][offset:][:limit][::-1] if latest else ordered[offset:][:limit]
+                has_more = False
             elif latest:
                 end = max(0, len(ordered) - offset)
                 start = 0 if limit is None else max(0, end - limit)

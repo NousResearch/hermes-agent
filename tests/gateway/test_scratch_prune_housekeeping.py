@@ -1,15 +1,18 @@
-"""Scratch pruning rides the gateway housekeeping tick, because the per-process gate in
-``get_scratch_dir`` fires once per process.
+"""Scratch pruning rides the gateway housekeeping tick, for every home the gateway serves.
 
-A gateway that stays up for days spends that single chance on whichever call comes first. When
-that call lands inside the hour the previous pass stamped -- a restart minutes after a prune, or
-any boot short of the hour -- it prunes nothing and the process never asks again, so a long-lived
-deployment accumulates every artifact it wrote since. One such deployment reached 5 days and
-18 MB that way. The chore re-asks the stamped hour on every tick; the hour, not the process age,
-is the floor.
+A process asks for a scratch root's prune once, when it first resolves that root. A gateway stays
+up for days and serves every profile from one process, so "once per process" was "once ever" for
+the launch home and "never" for most served profiles: one deployment's profile scratch reached
+1.4 GB with its ``.last_prune`` stamp nine days old. The chore re-asks the stamped hour on every
+tick, by path, for the launch home and each served profile home.
 """
 
+import os
+import time
+from types import SimpleNamespace
+
 import gateway.run as gateway_run
+from hermes_constants import get_scratch_dir
 
 
 class _OneTickStopEvent:
@@ -24,49 +27,36 @@ class _OneTickStopEvent:
         return True
 
 
-def test_gateway_housekeeping_reasks_the_scratch_hour(monkeypatch):
+def test_housekeeping_prunes_every_served_home_again_once_its_hour_is_up(scratch_prune_spawns, tmp_path, monkeypatch):
     import hermes_constants as constants
+    from agent.checkpoints import maintenance as checkpoint_maintenance
 
-    calls = []
-    monkeypatch.setattr(constants, "prune_scratch_dir_if_due", lambda: calls.append(True))
-
-    gateway_run._start_gateway_housekeeping(_OneTickStopEvent(), interval=0)
-
-    assert calls == [True]
-
-
-def test_multiplexed_scratch_chore_reaches_every_served_profile(tmp_path, monkeypatch):
-    """On a multiplexed gateway the chore must re-ask the hour for each profile's OWN scratch.
-
-    ``prune_scratch_dir_if_due()`` resolves its root through ``get_hermes_home()``, and the
-    housekeeping thread carries no turn, so nothing binds a profile for it: a bare registration
-    pruned the launch profile's scratch on every tick while each named profile's cache grew with
-    no hourly pass at all. The boot-time gate cannot cover a gateway that stays up for days.
-    """
-    from pathlib import Path
-    from types import SimpleNamespace
-
-    import hermes_constants as constants
-
-    fake_home = tmp_path / "home"
-    launch = fake_home / ".hermes"
+    launch = tmp_path / "launch"
     served = launch / "profiles" / "b"
     for home in (launch, served):
-        home.mkdir(parents=True, exist_ok=True)
+        home.mkdir(parents=True)
         (home / "config.yaml").write_text("model:\n  provider: nous\n", encoding="utf-8")
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
     monkeypatch.setenv("HERMES_HOME", str(launch))
-
     # Its ``git gc`` is not what this test is about, and it can block for tens of seconds.
-    from agent.checkpoints import maintenance as checkpoint_maintenance
     monkeypatch.setattr(checkpoint_maintenance, "auto_prune_from_config", lambda: None)
+    runner = SimpleNamespace(config=SimpleNamespace(
+        multiplex_profiles=True, _runtime_profile_homes=(("default", launch), ("b", served))))
 
-    visited: list[str] = []
-    monkeypatch.setattr(
-        constants, "prune_scratch_dir_if_due",
-        lambda *args, **kwargs: visited.append(str(constants.get_hermes_home())))
+    # Boot: this process resolves both roots, which spends its one pass per root.
+    monkeypatch.setattr(constants, "_scratch_pruned_roots", set(), raising=False)
+    scratches = [get_scratch_dir(home) for home in (launch, served)]
+    for scratch in scratches:
+        (scratch / ".last_prune").touch()
+    scratch_prune_spawns.clear()
 
-    runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True))
     gateway_run._start_gateway_housekeeping(_OneTickStopEvent(), interval=0, runner=runner)
+    assert scratch_prune_spawns == []  # inside the stamped hour: a tick starts nothing
 
-    assert visited == [str(launch), str(served)]
+    two_hours_ago = time.time() - 2 * 3600
+    for scratch in scratches:
+        os.utime(scratch / ".last_prune", (two_hours_ago, two_hours_ago))
+    gateway_run._start_gateway_housekeeping(_OneTickStopEvent(), interval=0, runner=runner)
+    assert scratch_prune_spawns == scratches  # the launch home and the served profile, by path
+
+    gateway_run._start_gateway_housekeeping(_OneTickStopEvent(), interval=0, runner=runner)
+    assert scratch_prune_spawns == scratches  # stamped again: the next tick starts nothing

@@ -12,6 +12,7 @@ rejects a level fix its declared set, never a predicate.
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Optional, Sequence
 
@@ -268,7 +269,7 @@ def declared_reasoning_efforts(
             wanted = custom_provider_aliases(provider, "")
             entries = [
                 e for e in entries
-                if custom_provider_aliases(e.get("name"), e.get("provider_key")) & wanted
+                if custom_provider_aliases(str(e.get("name") or ""), str(e.get("provider_key") or "")) & wanted
             ]
         for entry in entries:
             if not isinstance(entry, dict):
@@ -276,7 +277,8 @@ def declared_reasoning_efforts(
             levels = _declared_model_efforts(entry, model)
             if levels:
                 return levels
-    except Exception:
+    except Exception:  # an unreadable config must never break a request or a menu
+        logging.getLogger(__name__).debug("reasoning_efforts lookup failed for %s", model, exc_info=True)
         return ()
     return ()
 
@@ -306,6 +308,7 @@ def offered_effort_levels(
     try:
         explicit = explicit_route_efforts(provider, model, base_url)
     except Exception:  # a menu must never break on a catalog read
+        logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
         explicit = ()
     return ("none", *(lv for lv in VALID_REASONING_EFFORTS if not explicit or lv in explicit))
 

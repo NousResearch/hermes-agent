@@ -868,7 +868,7 @@
   padding: 7px 4px;
   font-size: var(--portal-type-composer-size);
   line-height: var(--portal-type-composer-line);
-  overflow-y: hidden;
+  overflow-y: auto;
   scrollbar-width: thin;
 }
 

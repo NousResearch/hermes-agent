@@ -83,12 +83,20 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
       const text = editor.textContent ?? ''
 
       if (!grownRef.current) {
-        if (editor.clientWidth > 0) {
-          singleRowWidthRef.current = editor.clientWidth
+        if (lineHeight > 0 && editor.scrollHeight > lineHeight * WRAP_LINE_FACTOR) {
+          // Keep the resting single-row width already measured; a large paste can introduce a
+          // classic scrollbar on this frame and narrow clientWidth before the grown row commits.
+          if (singleRowWidthRef.current === 0 && editor.clientWidth > 0) {
+            singleRowWidthRef.current = editor.clientWidth
+          }
+
+          applyGrown(true)
+
+          return
         }
 
-        if (lineHeight > 0 && editor.scrollHeight > lineHeight * WRAP_LINE_FACTOR) {
-          applyGrown(true)
+        if (editor.clientWidth > 0) {
+          singleRowWidthRef.current = editor.clientWidth
         }
 
         return

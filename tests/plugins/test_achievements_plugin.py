@@ -18,6 +18,7 @@ contract: the plugin scans ALL of your sessions, not the first 200.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import threading
 import time
@@ -403,3 +404,64 @@ def test_write_json_does_not_recreate_a_home_removed_after_its_dir_resolved(plug
     with pytest.raises(FileNotFoundError):
         plugin_api._write_json("state.json", {"a": 1})
     assert not home.exists()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "names"),
+    [
+        ({"calls": [{"name": "cronjob_manage", "arguments": {"action": "list"}}]}, ["cronjob_manage"]),
+        (json.dumps({"calls": [{"name": "cronjob_manage", "arguments": {"action": "list"}}]}), ["cronjob_manage"]),
+        ({"name": "cronjob", "arguments": {"action": "create"}}, ["cronjob"]),
+        ({"calls": [{"name": "cronjob_manage"}, {"name": "process_manage"}, {"name": "cronjob_manage"}]},
+         ["cronjob_manage", "process_manage", "cronjob_manage"]),
+        ({"calls": {"name": "cronjob_manage", "arguments": {}}}, ["cronjob_manage"]),
+        ({"calls": json.dumps([{"name": "cronjob_manage", "arguments": {}}])}, ["cronjob_manage"]),
+        ("invalid JSON cronjob_manage", ["tool_call"]),
+    ],
+)
+def test_wrapped_tool_calls_receive_the_same_credit_as_direct_calls(plugin_api, arguments, names):
+    """Count invocations, including repeated batch entries, without counting tool results twice."""
+    results = [{"role": "tool", "tool_name": name, "content": "ok"} for name in names]
+    direct = plugin_api.analyze_messages("s1", "Tools", [
+        {"role": "assistant", "tool_calls": [{"function": {"name": name}} for name in names]},
+        *results,
+    ])
+    wrapped = plugin_api.analyze_messages("s1", "Tools", [
+        {"role": "assistant", "tool_calls": [{"function": {"name": "tool_call", "arguments": arguments}}]},
+        *results,
+    ])
+
+    for metric in ("cron_calls", "process_calls", "tool_call_count", "tool_names", "distinct_tool_count"):
+        assert wrapped[metric] == direct[metric]
+
+
+def test_scan_backfills_wrapped_calls_from_old_checkpoints(plugin_api, tmp_path, monkeypatch):
+    """An unchanged delegated session must recover its missing credit after upgrading the scanner."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with open_persistence(profile_scope(home=tmp_path)) as seed:
+        seed_session(seed, "parent", "cli")
+        seed_session(seed, "child", "subagent", parent_session_id="parent")
+        seed_messages(seed, "child", {"role": "assistant", "tool_calls": [{
+            "function": {"name": "tool_call", "arguments": json.dumps({
+                "calls": [{"name": "cronjob_manage", "arguments": {"action": "create"}}],
+            })},
+        }]}, {"role": "tool", "content": "ok", "tool_name": "cronjob_manage"})
+
+    plugin_api.scan_sessions()
+    checkpoint = plugin_api.load_checkpoint()
+    assert set(checkpoint["sessions"]) == {"parent", "child"}
+    checkpoint["schema_version"] = 2
+    for entry in checkpoint["sessions"].values():
+        entry["stats"] = {"cron_calls": 0, "tool_call_count": 1}
+    plugin_api._write_json(plugin_api.CHECKPOINT_FILE, checkpoint)
+
+    scan = plugin_api.scan_sessions()
+    warm_scan = plugin_api.scan_sessions()
+
+    assert scan["aggregate"]["total_cron_calls"] == 1
+    assert scan["scan_meta"]["sessions_reused"] == 0
+    assert warm_scan["aggregate"]["total_cron_calls"] == 1
+    assert warm_scan["scan_meta"]["sessions_rescanned"] == 0

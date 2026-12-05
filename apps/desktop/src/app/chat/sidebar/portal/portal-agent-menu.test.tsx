@@ -95,6 +95,8 @@ it('files this agent into a section from Move to, as the Bots pane’s row menu 
   fireEvent.click(await screen.findByRole('menuitem', { name: /move to section/i }))
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Writing' }))
 
-  await waitFor(() => expect($botMeta.get()[botMetaKey(LAB_OPS)]).toMatchObject({ sectionId: 'w', sectionName: 'Writing' }))
+  await waitFor(() =>
+    expect($botMeta.get()[botMetaKey(LAB_OPS)]).toMatchObject({ sectionId: 'w', sectionName: 'Writing' })
+  )
   $botSections.set([])
 })

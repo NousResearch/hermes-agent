@@ -19,9 +19,11 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from hermes_cli.projects_db import is_active_project_id
 from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, SessionId
+from persistence.authority.vocabulary import RETRY_HORIZON_S
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptRow, TranscriptView
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, SessionLineageKind, SessionRecord
 from persistence.housekeeping.maintenance import (
+    CRON_SUPPRESSED_END_REASON,
     GHOST_SESSION_MIN_AGE,
     GHOST_SESSION_SOURCE,
     IMPORT_MAX_SESSIONS,
@@ -400,15 +402,28 @@ class InMemoryMaintenance:
 
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+        return self._reap_empty(lambda sid, row, parents: (
+            row["ended_at"] is None and row["source"] in STALE_OPEN_EMPTY_SOURCES and row["title"] is None
+            and row["started_at"].timestamp() < cutoff and self._recency(row) < cutoff), media_root)
+
+    def prune_suppressed_cron_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        retry_cutoff = time.time() - RETRY_HORIZON_S
+        return self._reap_empty(lambda sid, row, parents: (
+            row["source"] == "cron" and row.get("end_reason") == CRON_SUPPRESSED_END_REASON
+            and row["ended_at"] is not None and row["ended_at"].timestamp() < retry_cutoff
+            and sid not in parents), media_root)
+
+    def _reap_empty(self, selects: Callable[[str, dict, set], bool], media_root: str) -> tuple[SessionId, ...]:
+        """Delete the message-less, unpinned, unguarded rows *selects* (id, row, parent ids) picks, as SQLite's ``_reap_empty``."""
         sessions = self._backend.sessions
         transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
         tail = self._pinned_tail()
         with authority_state(self._backend, self._scope).transaction() as staged:
+            rows = staged.scope.get("sessions", {})
+            parents = {row["parent_session_id"] for row in rows.values()}
             candidates = [
-                sid for sid, row in staged.scope.get("sessions", {}).items()
-                if row["ended_at"] is None and row["source"] in STALE_OPEN_EMPTY_SOURCES
-                and row["title"] is None and not (row.get("pinned") or sid in tail)
-                and row["started_at"].timestamp() < cutoff and self._recency(row) < cutoff
+                sid for sid, row in rows.items()
+                if selects(sid, row, parents) and not (row.get("pinned") or sid in tail)
                 and not (sid in transcripts and transcripts[sid].rows)
                 and not self._guarded(sid)
             ]

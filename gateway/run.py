@@ -4129,9 +4129,8 @@ def _profile_sessions_dir(launch: Optional[tuple[Path, Path]]) -> Path:
 
 
 def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = None) -> None:
-    """Stale-session auto-archive plus auto-prune/VACUUM for ONE profile's state.db; both are gated
-    by sessions.min_interval_hours (VACUUM additionally by its own throttles). Opens its own handle
-    on the profile's store and closes it when done.
+    """Suppressed cron reap (always on, daily) plus opt-in auto-archive and auto-prune/VACUUM (gated by
+    sessions.min_interval_hours) for ONE profile's state.db, through a handle it opens and closes.
 
     Profile-scoped by its caller: ``profile_scope()``, ``get_hermes_home()`` and ``load_config()`` all
     resolve through the active scope, so an unscoped run swept only the LAUNCH profile's store with
@@ -4140,15 +4139,16 @@ def _housekeeping_state_db_maintenance(launch: Optional[tuple[Path, Path]] = Non
     gateway owns (``web_server_sessions``). *launch* carries the launch home's configured transcript
     dir (:func:`_launch_sessions_dir`) so its override still governs its own profile."""
     from hermes_cli.config import load_config as _load_full_config
-    _sess_cfg = (_load_full_config().get("sessions") or {})
-    if not (_sess_cfg.get("auto_archive", False) or _sess_cfg.get("auto_prune", False)):
-        return
     from gateway.session_ingress_media import native_inputs_root
-    from persistence_assembly import open_persistence, open_store_admin, profile_scope
-    from session_retention import run_auto_archive, run_auto_prune_and_vacuum
-    scope = profile_scope()
+    from persistence_assembly import open_persistence, open_store_admin, profile_scope, store_exists
+    from session_retention import run_auto_archive, run_auto_prune_and_vacuum, run_suppressed_cron_reap
+    _sess_cfg, scope = (_load_full_config().get("sessions") or {}), profile_scope()
+    if not (_sess_cfg.get("auto_archive") or _sess_cfg.get("auto_prune")) and not store_exists(scope):
+        return  # only the reap runs by default; an unused profile has no store, and opening one creates it
     store = open_persistence(scope, eager=True)
     try:
+        run_suppressed_cron_reap(store, store_home=scope.profile_dir, media_root=str(native_inputs_root()),
+                                 sessions_dir=_profile_sessions_dir(launch))  # not gated by auto_prune
         if _sess_cfg.get("auto_archive", False):
             run_auto_archive(
                 store, idle_days=float(_sess_cfg.get("auto_archive_days", 3)),

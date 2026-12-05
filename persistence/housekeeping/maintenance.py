@@ -16,6 +16,7 @@ from ..core.identity import JsonValue, SessionId
 
 __all__ = [
     "AUTO_PRUNE_STALE_OPEN_SOURCES",
+    "CRON_SUPPRESSED_END_REASON",
     "GHOST_SESSION_MIN_AGE",
     "GHOST_SESSION_SOURCE",
     "IMPORT_MAX_MESSAGES_PER_SESSION",
@@ -63,6 +64,11 @@ STALE_OPEN_EMPTY_MIN_AGE = timedelta(hours=24)
 #: session) with no lease, lock or ledger to fence with, and retiring the id would break that
 #: session's persistence. Those sources keep the orphan sweep's close-after-retention semantics.
 STALE_OPEN_EMPTY_SOURCES: tuple[str, ...] = ("cron", "kanban", "subagent", "tool", "recovered")
+
+#: ``end_reason`` the cron scheduler stamps on a fire whose script or monitor gate suppressed the
+#: agent run. Such a row is ended and titled but holds nothing: ``prune_suppressed_cron_sessions``
+#: deletes it (with its local creation receipt) once it ended more than ``RETRY_HORIZON_S`` ago.
+CRON_SUPPRESSED_END_REASON = "cron_suppressed"
 
 #: Sources whose stale open rows the automatic prune reaps.
 AUTO_PRUNE_STALE_OPEN_SOURCES: tuple[str, ...] = ("cli", "cron", "kanban", "acp", "api_server", "subagent", "tool", "recovered")
@@ -331,6 +337,10 @@ class SessionMaintenance(Protocol):
 
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         """Delete every OPEN row of a ``STALE_OPEN_EMPTY_SOURCES`` source that started more than ``STALE_OPEN_EMPTY_MIN_AGE`` ago, has been equally idle, is untitled and holds no message row, in one write; return the deleted ids. Spared: pinned rows (and continuations of a pinned segment), rows a live turn lease or compression lock guards (expired guards are reclaimed), and rows whose ledger holds work; a local reset/compression conversation is swept only whole, as ``retire_prunable`` fences it. The sources are the fire-driven lifecycles only — a ``cli``/``api_server``/``acp`` row can be a live process's own empty session between turns, so those keep the orphan sweep's close-after-retention semantics. An empty row of a reaped source holds nothing to resume, so unlike the orphan sweep it is deleted outright rather than closed to age another retention window. ``media_root`` as for ``SessionRepository.delete``."""
+        ...
+
+    def prune_suppressed_cron_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        """Delete every ENDED ``cron`` row whose ``end_reason`` is ``CRON_SUPPRESSED_END_REASON`` (titled or not) that ended more than ``RETRY_HORIZON_S`` ago, has no child rows and holds no message row, in one write; return the deleted ids. Such a row is the placeholder of a fire whose gate kept the agent from running, so it holds nothing to resume; until the retry horizon an exact cron submit retry, ``recover`` and startup ``reconcile_pending`` still need the row and its receipt. Each delete retires the row's receipts as any session delete does (its local creation receipt included). Spared: pinned rows (and continuations of a pinned segment), rows a live turn lease or compression lock guards (expired guards are reclaimed), and rows whose ledger holds work; a local reset/compression conversation is swept only whole, as ``retire_prunable`` fences it. Every pass, one that deletes nothing included, also reclaims the deletion tombstones retired more than ``RETRY_HORIZON_S`` ago, as ``prune_sessions`` does; a user delete's marker stays. Independent of ``sessions.auto_prune``: the owner runs it on every install. ``media_root`` as for ``SessionRepository.delete``."""
         ...
 
     def sweep_orphaned_sessions(self, *, max_idle_seconds: float, sources: tuple[str, ...] = ('tui', 'desktop', 'subagent'), exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = False, heartbeat_staleness_seconds: Optional[float] = None, heartbeat_ownership_grace_seconds: Optional[float] = None, respect_gateway_heartbeats: bool = True) -> tuple[SessionId, ...]:

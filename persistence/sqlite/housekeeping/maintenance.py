@@ -14,12 +14,13 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Optional
 
+from persistence.authority.vocabulary import RETRY_HORIZON_S
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
     SESSION_PROJECTION_FIELDS,
-    STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
+    CRON_SUPPRESSED_END_REASON, STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
     PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, TreeServeFacts,
 )
 
@@ -297,19 +298,37 @@ class SQLiteSessionMaintenance(SessionPortability):
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
         srcs = STALE_OPEN_EMPTY_SOURCES
-        def _do(conn):
-            ids = [r[0] for r in conn.execute(f"""
-                SELECT id FROM sessions
-                WHERE ended_at IS NULL
+        return self._reap_empty(f"""
+                ended_at IS NULL
                   AND {_not_pinned_sql('sessions')}
                   AND title IS NULL
                   AND source IN ({_placeholders(srcs)})
                   AND started_at < ?
-                  AND {_sql_session_last_active('sessions')} < ?
+                  AND {_sql_session_last_active('sessions')} < ?""", (*srcs, cutoff, cutoff), media_root)
+
+    def prune_suppressed_cron_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        # A suppressed fire's row and receipt serve exact cron retry/recover until the retry horizon.
+        retry_cutoff = time.time() - RETRY_HORIZON_S
+        return self._reap_empty(f"""
+                source = 'cron' AND end_reason = ? AND ended_at IS NOT NULL AND ended_at < ?
+                  AND {_not_pinned_sql('sessions')}
+                  AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = sessions.id)""",
+            (CRON_SUPPRESSED_END_REASON, retry_cutoff), media_root, reclaim_tombstones=True)
+
+    def _reap_empty(self, where: str, params: tuple, media_root: str, *,
+                    reclaim_tombstones: bool = False) -> tuple[SessionId, ...]:
+        """Delete the message-less rows *where* selects, in one write, under the write guards and ``retire_prunable``.
+        With *reclaim_tombstones* the same write first reclaims expired deletion tombstones, as every prune pass does."""
+        def _do(conn):
+            if reclaim_tombstones:
+                prune_retired_tombstones(conn)
+            ids = [r[0] for r in conn.execute(f"""
+                SELECT id FROM sessions
+                WHERE {where}
                   AND NOT EXISTS (
                       SELECT 1 FROM messages WHERE messages.session_id = sessions.id
                   )
-            """, (*srcs, cutoff, cutoff)).fetchall()]
+            """, params).fetchall()]
             if not ids:
                 return []
             # A live turn lease or compression lock means a process is acting in the row right

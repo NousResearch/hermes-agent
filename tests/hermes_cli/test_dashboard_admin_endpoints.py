@@ -837,6 +837,28 @@ class TestUpdateCheckEndpoint:
         # git/pip installs can apply the update in place from the dashboard.
         assert body["can_apply"] is True
 
+    def test_diverged_branch_is_not_a_tip_count(self, monkeypatch):
+        monkeypatch.setattr(_cfg_mod, "detect_install_method", lambda *a, **k: "git")
+        from hermes_cli.source_check import UPDATE_DIVERGED
+
+        monkeypatch.setattr(
+            "hermes_cli.source_check.check_for_updates",
+            lambda **kw: {
+                "behind": UPDATE_DIVERGED,
+                "channel": "git",
+                "branch": "feature",
+                "sourceVersion": "1.2.3",
+                "commits": [{"sha": "abc", "summary": "should not surface"}],
+            },
+        )
+
+        body = self.client.get("/api/hermes/update/check").json()
+        assert body["behind"] == UPDATE_DIVERGED
+        assert body["update_available"] is True
+        assert "diverged" in body["message"]
+        assert "commits" not in body
+        assert body["branch"] == "feature"
+
 
     @pytest.mark.parametrize("version", [None, "", "1.2.3"])
     @pytest.mark.parametrize("held", [True, False], ids=["held", "rollback"])

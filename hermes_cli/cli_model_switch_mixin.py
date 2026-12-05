@@ -161,6 +161,30 @@ def _merge_preflight_warning(cli, result, custom_providers) -> None:
         logger.debug("preflight-compression switch warning failed: %s", exc)
 
 
+def _matching_config_context_length(cli, result) -> int | None:
+    """Return the profile override only when it belongs to this target route.
+
+    Before the first user turn ``cli.agent`` does not exist yet, but ``/model``
+    is already available.  Do not lose an explicit context override in that
+    window, and do not leak one model's override into another model/provider.
+    """
+    config = getattr(cli, "config", None)
+    model_cfg = config.get("model") if isinstance(config, dict) else None
+    if not isinstance(model_cfg, dict):
+        return None
+    configured_model = str(model_cfg.get("default") or model_cfg.get("model") or "").strip()
+    configured_provider = str(model_cfg.get("provider") or "").strip()
+    raw_context = model_cfg.get("context_length")
+    if (
+        configured_model == result.new_model
+        and (not configured_provider or configured_provider == result.target_provider)
+        and isinstance(raw_context, int)
+        and raw_context > 0
+    ):
+        return raw_context
+    return None
+
+
 def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_context: bool) -> None:
     """Record the next-turn switch note and print the "Model switched" block.
 
@@ -192,12 +216,17 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
     # models.dev entry (gpt-5.5 is 1.05M on openai but 272K on Codex OAuth).
     mi = result.model_info
     agent = cli.agent
+    config_context_length = (
+        getattr(agent, "_config_context_length", None)
+        if agent is not None
+        else _matching_config_context_length(cli, result)
+    )
     try:
         ctx = resolve_display_context_length(
             result.new_model, result.target_provider,
             base_url=result.base_url or cli.base_url or "",
             api_key=result.api_key or cli.api_key or "", model_info=mi,
-            config_context_length=getattr(agent, "_config_context_length", None) if agent else None,
+            config_context_length=config_context_length,
             custom_providers=getattr(agent, "_custom_providers", None) if agent else None)
     except Exception:
         if strict_context:
@@ -206,7 +235,7 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
     if ctx:
         from agent.context_pin import context_window_suffix
         _cprint(f"    {t('gateway.model.context_label', tokens=f'{ctx:,}')}" + context_window_suffix(
-            ctx, getattr(agent, '_config_context_length', None) if agent else None, model=result.new_model,
+            ctx, config_context_length, model=result.new_model,
             provider=result.target_provider, base_url=result.base_url or cli.base_url or ""))
     if mi:
         if mi.max_output:

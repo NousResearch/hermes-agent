@@ -1,5 +1,5 @@
 import { Button, host, LruCache, randomUuid } from '@hermes/plugin-sdk'
-import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from 'react'
+import { type ClipboardEvent, type DragEvent, type MutableRefObject, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
@@ -7,7 +7,7 @@ import { offersGroupMethod, offersGroupSafetyMethod, useGroupMethods } from './c
 import { CanonicalGroupDetails, CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
 import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
-import { useCanonicalGroupLabels } from './canonical-group-labels'
+import { type CanonicalGroupLabels, useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
 import { forgetCanonicalGroup, registerCanonicalGroup } from './canonical-group-registry'
@@ -62,8 +62,8 @@ export function roomLogPageAfter<T extends { seq: number }>(cursor: number, page
   return fresh.every((event, index) => event.seq === cursor + index + 1) ? fresh : null
 }
 
-const canSendNow = (gate: { restored: boolean; busy: boolean; stopping: boolean; uploading: boolean; pending: boolean; draft: string; attachments: number; driver: boolean }) =>
-  gate.restored && !gate.busy && !gate.stopping && !gate.uploading && gate.driver && (gate.pending || !!gate.draft.trim() || gate.attachments > 0)
+const canSendNow = (gate: { restored: boolean; busy: boolean; stopping: boolean; uploading: boolean; pending: boolean; text: string; attachments: number; driver: boolean }) =>
+  gate.restored && !gate.busy && !gate.stopping && !gate.uploading && gate.driver && (gate.pending || !!gate.text.trim() || gate.attachments > 0)
 
 // Both groups.send dispatchers mark a refusal raised before the user event committed (and only
 // that) `admitted: false`: proof that this request posted nothing. A reason or code alone is not:
@@ -98,6 +98,58 @@ function confirmSend(result: unknown, eventId: string, unconfirmed: string) {
 
 const NO_MEMBERS: CanonicalRoomMember[] = []
 
+type RemovedComposer = MutableRefObject<(() => void) | null>
+
+/** The room's composer, and the ONLY owner of its text while it is live: a keystroke re-renders this leaf and
+ *  the input, never the room transcript behind it. The room writes text in (restored draft, a handed-back
+ *  intent, a Reply tag) as a numbered ``write``; ``onSubmit`` hands back the words of a Send. */
+function RoomComposerBar({ attachLocked, attachments, attachmentsDisabled, binding, busy, canSendWhen, compose, driver, labels, mentionMembers, onChangeAttachments, onUploadingChange, onSubmit, pending, removedComposer, reply, sendLabel, status, text, uploads, uploader, write, writeSeq }: {
+  attachLocked: boolean; attachments: Attachment[]; attachmentsDisabled: boolean; binding: CanonicalGroupBinding; busy: boolean
+  canSendWhen: (text: string) => boolean; compose: (text: string, event: ClipboardEvent | DragEvent, data: DataTransfer | null) => void
+  driver: boolean; labels: CanonicalGroupLabels; mentionMembers: { name: string; handle: string; display_name: string | undefined }[]
+  onChangeAttachments: (attachments: Attachment[]) => void; onUploadingChange: (uploading: boolean) => void
+  onSubmit: (text: string) => void; pending: boolean; removedComposer: RemovedComposer; reply: RoomReply | null; sendLabel: string
+  status: ReactNode; text: string; uploader: RefObject<CanonicalGroupUploader | null>; uploads: boolean
+  write: { seq: number; text: string }; writeSeq: number
+}) {
+  // The composer's text lives here, not in the room: a keystroke re-renders this leaf and the input alone.
+  const [draft, setDraft] = useState(text)
+  const [cancelReply, setCancelReply] = useState(0)
+  // The room focuses the input through this stable ref; a DOM ref cannot be handed between components.
+  const composerInput = useRef<HTMLTextAreaElement>(null)
+  // A numbered write from the room (restored draft, a handed-back intent, a Reply tag) lands after paint, so the
+  // input is never written during render and a keystroke that arrives first is not clobbered mid-typing.
+  useLayoutEffect(() => {
+    if (writeSeq) {setDraft(write.text)}
+  }, [write.text, writeSeq])
+  // ``removedComposer`` is a stable ref from the room: clearing the reply chip re-runs on the counter alone.
+  useLayoutEffect(() => { if (cancelReply) {removedComposer.current?.()} }, [cancelReply, removedComposer])
+  const canSend = canSendWhen(draft)
+
+  // Focus after its text lands (a Reply tag, a write): the caret belongs at the end of what was just written.
+  useLayoutEffect(() => {
+    if (composerInput.current) {focusComposerEnd(composerInput)}
+  }, [])
+
+  return <div className="px-4">
+    <RoomComposer
+      above={reply && <RoomReplyChip cancelLabel={labels.cancelReply} label={fill(labels.replyingTo, { name: reply.name })}
+        onCancel={() => setCancelReply(count => count + 1)} quote={reply.quote} />}
+      attach={<CanonicalGroupAttachments attachments={attachments} binding={binding} disabled={attachLocked} downloads={attachmentsDisabled} onChange={onChangeAttachments} onUploadingChange={onUploadingChange} ref={uploader} uploads={uploads} />}
+      canSend={canSend}
+      className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)]"
+      onDragOver={event => { if (event.dataTransfer.types.includes('Files')) {event.preventDefault()} }}
+      onDrop={event => compose(draft, event, event.dataTransfer)}
+      onPaste={event => compose(draft, event, event.clipboardData)}
+      onSubmit={() => onSubmit(draft)}
+      sendLabel={sendLabel}
+      status={status}>
+      <GroupMentionInput aria-label={labels.groupMessage} className={ROOM_COMPOSER_INPUT_CLASS} disabled={attachLocked} handleFor={member => member.handle}
+        members={mentionMembers} onChange={setDraft} onSubmitDraft={() => onSubmit(draft)} placeholder={labels.composerPlaceholder} ref={composerInput} value={draft} />
+    </RoomComposer>
+  </div>
+}
+
 export function CanonicalGroupWorkspace({ binding, visible = true, onBack, onReplaced }: {
   binding: CanonicalGroupBinding; visible?: boolean; onBack?: () => void; onReplaced?: (key: string) => void
 }) {
@@ -115,7 +167,17 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const [events, setEvents] = useState<RoomEvent[]>([])
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')
-  const [draft, setDraft] = useState('')
+  // The composer's live text: a programmatic write (restored draft, handed-back intent, a Reply tag) is the
+  // room's to make, but a keystroke is not. ``draftText`` holds the last text the room wrote and ``draftSeq``
+  // numbers those writes, which is how the composer leaf tells one from a mere re-render.
+  const draftText = useRef('')
+  const [draftSeq, setDraftSeq] = useState(0)
+  const writeDraft = (text: string) => { draftText.current = text; setDraftSeq(seq => seq + 1) }
+  // Clearing the reply chip: the composer leaf runs this through a stable ref instead of owning draft state.
+  const removedComposer = useRef<(() => void) | null>(null)
+  // The room focuses the end of the composer (a DOM ref cannot be handed between components) after a Reply tag.
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const focusedComposer = useRef<(() => void) | null>(null)
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [uploading, setUploading] = useState(false)
   const [restored, setRestored] = useState(false)
@@ -174,9 +236,10 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         setRestoredPending(true)
       }
 
+      // The restored draft goes in as a numbered write, so the composer leaf takes it once it is mounted.
       if (entry) {
         draftThread.current = entry.params.payload.thread_id as string | undefined
-        setDraft(String(entry.params.payload.text ?? ''))
+        writeDraft(String(entry.params.payload.text ?? ''))
         setAttachments((entry.params.payload.attachments as Attachment[] | undefined) ?? [])
       }
 
@@ -417,7 +480,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     setPending(null)
     setReply(next?.reply ?? null)
     setRestoredPending(false)
-    setDraft(next?.text ?? '')
+    writeDraft(next?.text ?? '')
     setAttachments(next?.attachments ?? [])
   }
 
@@ -439,7 +502,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       setReply(current => current?.thread === draftThread.current ? current : null)
       setPending(null)
       setRestoredPending(false)
-      setDraft(words.text)
+      writeDraft(words.text)
       setAttachments(words.attachments)
       setSendHint(hint)
     } else {setSendHint(labels.sendMaybe)}
@@ -466,7 +529,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
   const sendIntent = async (run: SendRun) => {
     await retireDeliveredIntent()
-    const typed = { text: draft, attachments, thread_id: reply?.thread ?? draftThread.current }
+    const typed = { text: draftText.current, attachments, thread_id: reply?.thread ?? draftThread.current }
     const replacing = editing.current
     const exact = pending ?? (replacing ? await replaceCanonicalGroupSend(binding, replacing, typed) : await prepareCanonicalGroupSend(binding, typed))
     editing.current = null
@@ -481,13 +544,13 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     }
 
     // Another window won the room's slot: send its intent first, keep this window's words.
-    if (!pending && !sameGroupPayload(exact.params.payload, draft, attachments, reply?.thread)) {
+    if (!pending && !sameGroupPayload(exact.params.payload, draftText.current, attachments, reply?.thread)) {
       heldDraft.current = holdDraft(heldDraft.current, { ...typed, reply })
     }
 
     const words = { text: String(exact.params.payload.text ?? ''), attachments: (exact.params.payload.attachments as Attachment[] | undefined) ?? [] }
     setPending(exact)
-    setDraft(words.text)
+    writeDraft(words.text)
     setAttachments(words.attachments)
     // Save before waiting; Stop can still hold this intent back.
     await peerRenewalBeforeSend(exact.binding, state, methods)
@@ -526,9 +589,12 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     if (alive.current) {releaseComposer()}
   }
 
-  const send = () => {
+  const send = (text: string) => {
+    // The composer's words are the truth for this Send: they were not the room's to hold before it was pressed.
+    draftText.current = text
+
     // A Stop still fencing behind the last Send would cancel this one too: it waits until Stop is done.
-    if (!restored || busyRef.current || stopPending.current || uploading || !state?.driver_status || (!pending && !draft.trim() && !attachments.length)) {return}
+    if (!restored || busyRef.current || stopPending.current || uploading || !state?.driver_status || (!pending && !text.trim() && !attachments.length)) {return}
     stopIntent.current = null
     setSendHint('')
     setNotice('')
@@ -656,23 +722,39 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
     if (member) {
       const tag = `@${member.handle}`
-      setDraft(current => current.trimStart().startsWith(tag) ? current : `${tag} ${current}`)
+      writeDraft(draftText.current.trimStart().startsWith(tag) ? draftText.current : `${tag} ${draftText.current}`)
     }
 
-    focusComposerEnd(composerInput)
+    focusedComposer.current?.()
   }
 
   // Text pastes stay in the composer; only files go through the picker's upload.
-  const attachTransfer = (event: ClipboardEvent | DragEvent, data: DataTransfer | null) => {
+  const attachTransfer = (event: ClipboardEvent | DragEvent, data: DataTransfer | null, text: string) => {
     const files = [...(data?.files ?? [])]
 
     if (!files.length) {return}
     event.preventDefault()
+    // The composer owns its text: a dropped or pasted line lands there first, the room only sees files.
+    draftText.current = text
 
     if (!composerLocked && offersGroupMethod(methods, 'groups.attachment.upload')) {uploader.current?.upload(files)}
   }
 
-  const canSend = canSendNow({ restored, busy, stopping, uploading, pending: !!pending, draft, attachments: attachments.length, driver: !!driver })
+  // The picker's uploads stay open while it uploads, even with an intent pending: only the composer's Send locks.
+  const attachUploads = offersGroupMethod(methods, 'groups.attachment.upload')
+  // The composer leaf asks the same Send gate for this keystroke's text; the room never sees the keystroke.
+  const canSendWhen = (text: string) =>
+    canSendNow({ restored, busy, stopping, uploading, pending: !!pending, text, attachments: attachments.length, driver: !!driver })
+
+  // Handles the leaf cannot make for itself, published once: clearing the Reply chip (the thread is the room's),
+  // and focusing the end of the composer after a Reply tag lands. Neither mirrors a reactive store.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- room callbacks for the composer leaf, not a store mirror
+  useEffect(() => {
+    removedComposer.current = () => { draftThread.current = undefined; setReply(null) }
+    focusedComposer.current = () => focusComposerEnd(inputRef)
+
+    return () => { removedComposer.current = null }
+  }, [])
 
   return <section className="flex h-full min-h-0" data-room-surface="">
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -710,23 +792,12 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       </div>
       {restoredPending && <p className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)] px-4 pb-1 text-[0.6875rem] text-(--ui-text-tertiary)" role="status">{labels.restoredPendingSend}</p>}
       {sendHint && <p aria-live="polite" className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)] px-4 pb-1 text-xs text-(--ui-text-secondary)">{sendHint}</p>}
-      <div className="px-4">
-      <RoomComposer
-        above={reply && <RoomReplyChip cancelLabel={labels.cancelReply} label={fill(labels.replyingTo, { name: reply.name })}
-          onCancel={() => { draftThread.current = undefined; setReply(null) }} quote={reply.quote} />}
-        attach={<CanonicalGroupAttachments attachments={attachments} binding={binding} disabled={composerLocked} downloads={offersGroupMethod(methods, 'groups.attachment.download')} onChange={setAttachments} onUploadingChange={setUploading} ref={uploader} uploads={offersGroupMethod(methods, 'groups.attachment.upload')} />}
-        canSend={canSend}
-        className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)]"
-        onDragOver={event => { if (event.dataTransfer.types.includes('Files')) {event.preventDefault()} }}
-        onDrop={event => attachTransfer(event, event.dataTransfer)}
-        onPaste={event => attachTransfer(event, event.clipboardData)}
-        onSubmit={send}
-        sendLabel={pending ? labels.retry : labels.send}
-        status={<CanonicalGroupCycle cycle={cycle} driver={driver} labels={labels} members={members} statuses={statuses} />}>
-        <GroupMentionInput aria-label={labels.groupMessage} className={ROOM_COMPOSER_INPUT_CLASS} disabled={composerLocked} handleFor={member => member.handle}
-          members={mentionMembers} onChange={setDraft} onSubmitDraft={send} placeholder={labels.composerPlaceholder} ref={composerInput} value={draft} />
-      </RoomComposer>
-      </div>
+      <RoomComposerBar attachLocked={composerLocked} attachments={attachments} attachmentsDisabled={offersGroupMethod(methods, 'groups.attachment.download')}
+        binding={binding} busy={busy} canSendWhen={canSendWhen} compose={(text, event, data) => attachTransfer(event, data, text)}
+        driver={!!driver} labels={labels} mentionMembers={mentionMembers} onChangeAttachments={setAttachments} onSubmit={send}
+        onUploadingChange={setUploading} pending={!!pending} removedComposer={removedComposer} reply={reply} sendLabel={pending ? labels.retry : labels.send}
+        status={<CanonicalGroupCycle cycle={cycle} driver={driver} labels={labels} members={members} statuses={statuses} />}
+        text={draftText.current} uploader={uploader} uploads={attachUploads} write={{ seq: draftSeq, text: draftText.current }} writeSeq={draftSeq} />
     </div>
     {detailsOpen && state?.room && <CanonicalGroupDetails avatarFor={avatarFor} labels={labels} onClose={() => setDetailsOpen(false)} room={state.room} statuses={statuses}>
       <CanonicalGroupRoomSettings autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} disabled={busy} members={state.room.members} onSaved={refreshAfterChange} />

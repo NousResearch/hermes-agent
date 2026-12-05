@@ -272,19 +272,10 @@ def sanitize_tool_call_arguments(
                 function["arguments"] = "{}"
                 msg.pop(_DB_PERSISTED_MARKER, None)
                 continue
-            if isinstance(arguments, str):
-                try:
-                    if isinstance(json.loads(arguments), dict):
-                        continue
-                except (json.JSONDecodeError, ValueError):
-                    pass  # corrupted JSON falls through to the repair path below
-            elif isinstance(arguments, dict):
-                continue
-            # Non-object arguments: corrupted JSON, or valid-but-scalar/list JSON the model
-            # emitted (e.g. arguments="code"). The executor rejects these ("Tool arguments must
-            # be a valid JSON object"), yet replaying them verbatim 400s every later request on
-            # object-strict wires (MiniMax /anthropic: "tool_use.input: Input should be a valid
-            # dictionary (2013)") and wedges the session.
+            # Only an object is valid input on every wire: "[1, 2]" replayed verbatim 400s each later turn.
+            with contextlib.suppress(json.JSONDecodeError, TypeError, ValueError):
+                if isinstance(arguments, dict) or isinstance(json.loads(arguments), dict):
+                    continue
             # Canonical ``call_id || id`` precedence so scan and stub share the id the pipeline
             # uses; bare ``id`` misses Codex call_id results and orphans a stub.
             # Keying on bare ``id`` here would fail to find a result built with ``call_id`` (Codex Responses

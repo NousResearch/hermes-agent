@@ -33,52 +33,23 @@ def _tool_use_inputs(messages):
                 yield b
 
 
-def test_scalar_json_arguments_never_reach_the_wire():
-    # The production wedge: arguments emitted as a bare JSON string scalar.
-    _, result = convert_messages_to_anthropic(_messages_with_args('"code"'))
-    blocks = list(_tool_use_inputs(result))
-    assert blocks and all(isinstance(b["input"], dict) for b in blocks)
-
-
-def test_list_and_number_arguments_are_coerced():
-    for raw in ("[1, 2]", "42"):
+def test_tool_use_input_is_always_an_object_on_the_wire():
+    # Valid-but-non-object JSON, non-strings, and a stored replay block carrying a scalar input all
+    # become {}; a real object passes through untouched.
+    for raw in ('"code"', "[1, 2]", "42", None, ["not", "json"], 7):
         _, result = convert_messages_to_anthropic(_messages_with_args(raw))
-        assert all(isinstance(b["input"], dict) for b in _tool_use_inputs(result))
-
-
-def test_none_and_non_string_arguments_are_coerced():
-    for raw in (None, ["not", "json"], 7):
-        _, result = convert_messages_to_anthropic(_messages_with_args(raw))
-        assert all(isinstance(b["input"], dict) for b in _tool_use_inputs(result))
-
-
-def test_real_object_arguments_are_untouched():
-    _, result = convert_messages_to_anthropic(
-        _messages_with_args('{"code": "print(1)", "lang": "py"}')
-    )
-    inputs = [b["input"] for b in _tool_use_inputs(result)]
-    assert inputs == [{"code": "print(1)", "lang": "py"}]
-
-
-def test_stored_replay_block_with_scalar_input_is_coerced():
-    # anthropic_content_blocks replay: the stored block itself carries a non-dict
-    # input (captured verbatim from a malformed stream).
-    messages = [
+        blocks = list(_tool_use_inputs(result))
+        assert blocks and all(b["input"] == {} for b in blocks), raw
+    replay = [
         {"role": "user", "content": "hi"},
         {"role": "assistant", "content": "", "anthropic_content_blocks": [
             {"type": "text", "text": "x"},
             {"type": "tool_use", "id": _TOOL_ID, "name": "execute_code", "input": "code"},
         ]},
-        {"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": _TOOL_ID, "content": "err"}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": _TOOL_ID, "content": "err"}]},
     ]
-    _, result = convert_messages_to_anthropic(messages)
-    blocks = list(_tool_use_inputs(result))
-    assert blocks and all(isinstance(b["input"], dict) for b in blocks)
-
-
-def test_tool_use_block_helper_coerces_directly():
-    assert _tool_use_block("id-1", "t", "code")["input"] == {}
-    assert _tool_use_block("id-1", "t", None)["input"] == {}
-    assert _tool_use_block("id-1", "t", '{"a": 1}')["input"] == {"a": 1}
+    _, result = convert_messages_to_anthropic(replay)
+    assert [b["input"] for b in _tool_use_inputs(result)] == [{}]
+    _, result = convert_messages_to_anthropic(_messages_with_args('{"code": "print(1)", "lang": "py"}'))
+    assert [b["input"] for b in _tool_use_inputs(result)] == [{"code": "print(1)", "lang": "py"}]
     assert _tool_use_block("id-1", "t", {"a": 1})["input"] == {"a": 1}

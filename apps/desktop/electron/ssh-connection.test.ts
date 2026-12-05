@@ -33,6 +33,7 @@ import {
   withRemoteTimeout
 } from './ssh-connection'
 import { createControlMasterHolders } from './ssh-control-master-holders'
+import { detectRemotePlatform } from './windows-remote-lifecycle'
 
 const execFileAsync = promisify(execFile)
 
@@ -1462,7 +1463,7 @@ test('withRemoteTimeout kills a hung probe remotely instead of orphaning it (#11
 
 test('exec wraps POSIX payloads in sh -c so a fish login shell never parses them', async () => {
   const spawnFn = scriptedSpawn((args: any) =>
-    args.at(-1) === 'uname -s' ? { code: 0, stdout: 'Linux\n' } : { code: 0, stdout: 'OK\n' }
+    String(args.at(-1)).startsWith('uname') ? { code: 0, stdout: 'Linux\nx86_64\n' } : { code: 0, stdout: 'OK\n' }
   )
 
   const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, controlDir: '/tmp/d' })
@@ -1472,9 +1473,24 @@ test('exec wraps POSIX payloads in sh -c so a fish login shell never parses them
   assert.match(cmd, /help="\$\(true\)"/)
 })
 
+test('a new connection probes the remote platform once for platform detection and exec', async () => {
+  const spawnFn = scriptedSpawn((args: any) =>
+    String(args.at(-1)).includes('uname') ? { code: 0, stdout: 'Linux\nx86_64\n' } : { code: 0, stdout: 'OK\n' }
+  )
+
+  const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, controlDir: '/tmp/d' })
+  assert.deepEqual(await detectRemotePlatform(conn), { os: 'Linux', arch: 'x86_64' })
+  await conn.exec('echo "${X:-y}"')
+
+  const commands = spawnFn.calls.map((args: any) => args.at(-1))
+  assert.equal(commands.filter((command: string) => command.includes('uname')).length, 1)
+  assert.equal(commands.length, 2)
+  assert.match(commands[1], /^sh -c '/)
+})
+
 test('exec leaves Windows PowerShell payloads unwrapped', async () => {
   const spawnFn = scriptedSpawn((args: any) =>
-    args.at(-1) === 'uname -s' ? { code: 1, stderr: 'uname: command not found' } : { code: 0 }
+    String(args.at(-1)).startsWith('uname') ? { code: 1, stderr: 'uname: command not found' } : { code: 0 }
   )
 
   const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, controlDir: '/tmp/d' })

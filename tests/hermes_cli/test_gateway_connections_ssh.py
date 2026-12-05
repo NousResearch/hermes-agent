@@ -29,6 +29,7 @@ from hermes_cli.gateway_connections_ssh_remote import (
     fingerprint_token,
     lockfile_path,
     parse_lockfile,
+    probe_remote_platform,
     remote_install_root,
     spawn_log_path,
     spawn_token_path,
@@ -398,6 +399,23 @@ def test_remote_watchdog_kills_a_hung_probe_and_keeps_a_healthy_ones_output():
     assert hung.returncode != 0 and time.monotonic() - started < 15
     ok = subprocess.run(["sh", "-c", with_remote_timeout("echo hi", 5)], capture_output=True, text=True, timeout=20, check=False)
     assert ok.returncode == 0 and ok.stdout.strip() == "hi"
+
+
+@pytest.mark.platforms("posix")
+def test_a_new_connection_probes_the_remote_platform_once_for_detection_and_exec(tmp_path):
+    # A stand-in ssh that logs each remote command and runs it in a local sh, as sshd would.
+    log = tmp_path / "commands.log"
+    fake_ssh = tmp_path / "ssh"
+    fake_ssh.write_text(f'#!/bin/sh\nfor last; do :; done\nprintf "%s\\n" "$last" >> {log}\nexec sh -c "$last"\n')
+    fake_ssh.chmod(0o755)
+    conn = SshConnection(_endpoint(), ssh_binary=str(fake_ssh))
+
+    assert probe_remote_platform(conn) == (os.uname().sysname, os.uname().machine)
+    assert conn.exec('echo "${X:-y}"').strip() == "y"
+
+    commands = log.read_text().splitlines()
+    assert [c for c in commands if "uname" in c] == ["uname -s; uname -m"]
+    assert len(commands) == 2 and commands[1].startswith("sh -c '")
 
 
 @pytest.mark.platforms("posix")

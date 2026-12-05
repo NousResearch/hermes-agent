@@ -702,6 +702,11 @@ function stopTunnelChild(child, timeoutMs = 5_000) {
 
 // SshConnection — the public manager
 
+interface PosixPlatform {
+  os: 'Linux' | 'Darwin'
+  arch: string
+}
+
 class SshConnection {
   host: string
   user: string
@@ -719,7 +724,8 @@ class SshConnection {
   _tunnelRestartDelayMs: number
   _opened: boolean
   _mux: boolean
-  _posixRemote: boolean | null = null
+  /** undefined until probed; null when the remote is not Linux/Darwin. */
+  _posixPlatform?: PosixPlatform | null
   _tunnels: Map<string, any>
   _controlMasters: ControlMasterHolders
   _forwardedSpecs: Set<string>
@@ -1048,29 +1054,46 @@ class SshConnection {
     }
   }
 
+  // One `uname` per connection, raw in the login shell: exec() needs it to pick
+  // the sh -c wrapper and detectRemotePlatform takes it as the platform, so
+  // neither pays its own round trip.
+  async posixPlatform({ timeoutMs }: { timeoutMs?: number } = {}): Promise<PosixPlatform | null> {
+    if (this._posixPlatform === undefined) {
+      let probe: any
+
+      try {
+        probe = await runSsh(buildExecArgs(this, 'uname -s; uname -m', this._connectTimeoutMs), {
+          timeoutMs: timeoutMs ?? this._execTimeoutMs,
+          spawnFn: this._spawnFn,
+          command: this.sshBinary
+        })
+      } catch (error) {
+        throw this._fail(error)
+      }
+
+      if (probe.code === 255) {
+        throw this._fail(probe)
+      }
+
+      const [os = '', arch = ''] = String(probe.stdout || '')
+        .trim()
+        .split('\n')
+
+      this._posixPlatform = probe.code === 0 && (os === 'Linux' || os === 'Darwin') ? { os, arch } : null
+    }
+
+    return this._posixPlatform
+  }
+
   // One-shot remote command over the control connection. Resolves stdout;
   // rejects with a classified error on non-zero exit or timeout.
   //
   // sshd hands the command to the user's LOGIN shell. Payloads are POSIX sh, so
   // fish rejects `help="$(…)"`. On Linux/Darwin wrap in `sh -c`; Windows stays raw.
   async exec(remoteCommand, { timeoutMs, stdinData }: any = {}) {
-    if (this._posixRemote === null) {
-      try {
-        const probe: any = await runSsh(buildExecArgs(this, 'uname -s', this._connectTimeoutMs), {
-          timeoutMs: timeoutMs ?? this._execTimeoutMs,
-          spawnFn: this._spawnFn,
-          command: this.sshBinary
-        })
-
-        if (probe.code !== 255) {
-          this._posixRemote = probe.code === 0 && /^(Linux|Darwin)$/.test(String(probe.stdout || '').trim())
-        }
-      } catch {
-        // transport failure: leave uncached, send this payload raw
-      }
-    }
-
-    const command = this._posixRemote ? `sh -c ${loginShellQuote(remoteCommand)}` : remoteCommand
+    // transport failure: leave uncached, send this payload raw
+    const posix = await this.posixPlatform({ timeoutMs }).catch(() => null)
+    const command = posix ? `sh -c ${loginShellQuote(remoteCommand)}` : remoteCommand
     const args = buildExecArgs(this, command, this._connectTimeoutMs)
     let result
 

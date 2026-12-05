@@ -74,7 +74,7 @@
   grid-area: eyebrow;
   margin-bottom: 0.25rem;
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);

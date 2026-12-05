@@ -113,7 +113,8 @@ describe('portal live tool ticker sits inside the run card', () => {
 
     expect(ticker).toMatch(/padding-inline:\s*1rem/)
     expect(ticker).toMatch(/margin-block:\s*0\.5rem/)
-    expect(ticker).toMatch(/--conversation-line-height:\s*1rem/)
+    // One meta line (1rem at the Default text size, riding the chat text scale with the font).
+    expect(ticker).toMatch(/--conversation-line-height:\s*var\(--portal-conversation-meta-line\)/)
     expect(ticker).not.toMatch(/padding-block|padding-(top|bottom)/)
     expect(ticker).not.toMatch(/(?:^|\s)height:/)
   })

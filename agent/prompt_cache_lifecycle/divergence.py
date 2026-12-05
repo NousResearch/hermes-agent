@@ -20,7 +20,8 @@ import hashlib
 import json
 from typing import Any
 
-_HEAD_KEYS = (("tools", "tools"), ("system", "system"), ("instructions", "system"))
+# Chat Completions / Anthropic / Responses, plus the Bedrock Converse spellings (modelId, toolConfig).
+_HEAD_KEYS = (("tools", "tools"), ("toolConfig", "tools"), ("system", "system"), ("instructions", "system"))
 _BODY_KEYS = ("messages", "input")
 # Message roles and Responses item types -> the piece kind reported.
 _ITEM_KINDS = {
@@ -31,17 +32,24 @@ _ITEM_KINDS = {
 Pieces = tuple[tuple[str, bytes], ...]
 
 
+def _is_marker(key: str, value: Any) -> bool:
+    """A cache breakpoint: an Anthropic ``cache_control`` marker (never a tool-schema property that
+    happens to share the name) or a Bedrock ``cachePoint`` block."""
+    return isinstance(value, dict) and (
+        (key == "cache_control" and value.get("type") == "ephemeral") or (key == "cachePoint" and "type" in value))
+
+
 def _rendered(value: Any) -> Any:
     """The value as the provider renders it: no breakpoint markers, a lone text part read as its text."""
     if isinstance(value, dict):
-        rendered = {k: _rendered(v) for k, v in value.items() if k != "cache_control"}
+        rendered = {k: _rendered(v) for k, v in value.items() if not _is_marker(k, v)}
         content = rendered.get("content")
         part = content[0] if isinstance(content, list) and len(content) == 1 else None
         if isinstance(part, dict) and part.keys() == {"type", "text"} and part["type"] == "text":
             rendered["content"] = part["text"]
         return rendered
-    if isinstance(value, list):
-        return [_rendered(v) for v in value]
+    if isinstance(value, list):  # a Bedrock cachePoint is its own list item: drop the emptied block
+        return [_rendered(v) for v in value if not (isinstance(v, dict) and v and all(_is_marker(k, x) for k, x in v.items()))]
     return value
 
 
@@ -57,7 +65,7 @@ def _item_kind(item: Any) -> str:
 
 def request_pieces(api_kwargs: dict[str, Any]) -> Pieces:
     """The request in prefix order as (kind, digest); pieces the request does not carry are left out."""
-    pieces = [("model", _digest(api_kwargs.get("model")))]
+    pieces = [("model", _digest(api_kwargs.get("model") or api_kwargs.get("modelId")))]
     pieces += [(kind, _digest(api_kwargs[key])) for key, kind in _HEAD_KEYS if api_kwargs.get(key)]
     for key in _BODY_KEYS:
         items = api_kwargs.get(key)

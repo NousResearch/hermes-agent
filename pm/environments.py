@@ -314,7 +314,7 @@ def store_root(project_root: Path, *, honor_runtime_override: bool = True) -> Pa
                 return _unstamped_store(root)
             value = data.get("runtimeDir") if isinstance(data, dict) else None
             return Path(value).resolve() if value else _unstamped_store(root)
-    return get_default_hermes_root() / "tools"
+    return _unstamped_store(root)
 
 
 def _unstamped_store(project_root: Path) -> Path:
@@ -325,6 +325,22 @@ def _unstamped_store(project_root: Path) -> Path:
     with the home. The checkout's own launchers exec the owner's interpreter, so a borrowing
     launch resolves the same one (#123238).
     """
+    try:
+        comm = committed_venv(project_root)
+    except (OSError, ValueError, RuntimeError):
+        comm = None
+    if comm:
+        cfg = comm / "pyvenv.cfg"
+        try:
+            if cfg.is_file():
+                for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+                    key, sep, value = line.partition("=")
+                    if sep and key.strip() == "home" and value.strip():
+                        cand_store = Path(value.strip()).resolve().parent
+                        if (cand_store / "facts.json").is_file():
+                            return cand_store
+        except (OSError, ValueError, RuntimeError):
+            pass
     return (owning_home_root(project_root) or get_default_hermes_root()) / "tools"
 
 

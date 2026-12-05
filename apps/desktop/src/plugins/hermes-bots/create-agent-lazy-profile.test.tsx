@@ -223,7 +223,10 @@ describe('materializing the draft profile', () => {
     fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
     await waitFor(() =>
-      expect(mocks.request).toHaveBeenCalledWith('profiles.configure', expect.objectContaining({ disabled_skills: ['arxiv'] }))
+      expect(mocks.request).toHaveBeenCalledWith(
+        'profiles.configure',
+        expect.objectContaining({ disabled_skills: ['arxiv'] })
+      )
     )
   })
 
@@ -416,11 +419,7 @@ describe('provider readiness before the intro turn', () => {
     fireEvent.click(await screen.findByRole('option', { name: 'Studio' }))
     fireEvent.click(screen.getByRole('button', { name: translateBots('editor.createBot') }))
 
-    await waitFor(() =>
-      expect(mocks.notify).toHaveBeenLastCalledWith(
-        expect.objectContaining({ kind: 'warning' })
-      )
-    )
+    await waitFor(() => expect(mocks.notify).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'warning' })))
     expect(mocks.requestProfile).toHaveBeenCalledWith(
       expect.objectContaining({ connectionId: 'studio' }),
       'setup.runtime_check',
@@ -437,7 +436,9 @@ describe('the clone-from default', () => {
 
     // `labeled()` renders a bare <label>, so the trigger is found by position.
     const cloneFrom = () =>
-      screen.getByText(translateBots('editor.cloneFrom')).parentElement!.querySelector('[role="combobox"]') as HTMLElement
+      screen
+        .getByText(translateBots('editor.cloneFrom'))
+        .parentElement!.querySelector('[role="combobox"]') as HTMLElement
 
     expect(cloneFrom().textContent).toBe('default')
 

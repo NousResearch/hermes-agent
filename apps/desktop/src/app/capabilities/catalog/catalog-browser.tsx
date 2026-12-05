@@ -365,12 +365,13 @@ function CatalogSearchHeader({
 }) {
   const { t } = useI18n()
   const c = t.catalog
-  const trailing = actions || viewToggle ? (
-    <>
-      {actions}
-      {viewToggle}
-    </>
-  ) : undefined
+  const trailing =
+    actions || viewToggle ? (
+      <>
+        {actions}
+        {viewToggle}
+      </>
+    ) : undefined
 
   return (
     <header className="catalog-search-header shrink-0" data-catalog-header>
@@ -784,22 +785,22 @@ function AgentCatalog({
   return (
     <div className="agent-capability-list">
       {installedOnly ? null : (
-      <AgentCapabilityBanner
-        action={
-          <Button asChild variant="outline">
-            <Link to={browse}>{banner.browse}</Link>
-          </Button>
-        }
-        // The count line is held while the feed loads, so the sections below never move down.
-        description={
-          libraryCount ? (
-            banner.bannerBody(libraryCount.toLocaleString(locale))
-          ) : pending ? (
-            <Skeleton className="agent-capability-skeleton-line" />
-          ) : undefined
-        }
-        title={banner.bannerTitle}
-      />
+        <AgentCapabilityBanner
+          action={
+            <Button asChild variant="outline">
+              <Link to={browse}>{banner.browse}</Link>
+            </Button>
+          }
+          // The count line is held while the feed loads, so the sections below never move down.
+          description={
+            libraryCount ? (
+              banner.bannerBody(libraryCount.toLocaleString(locale))
+            ) : pending ? (
+              <Skeleton className="agent-capability-skeleton-line" />
+            ) : undefined
+          }
+          title={banner.bannerTitle}
+        />
       )}
       <CapabilitySearch
         actions={
@@ -1244,7 +1245,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
               <div
                 className={cn(
                   'h-full min-h-0',
-                  detailOpen ? '[&_aside]:max-sm:hidden' : '[&_main]:max-sm:hidden [&>.master-detail>section]:max-sm:hidden'
+                  detailOpen
+                    ? '[&_aside]:max-sm:hidden'
+                    : '[&_main]:max-sm:hidden [&>.master-detail>section]:max-sm:hidden'
                 )}
                 data-catalog-list={kind}
               >

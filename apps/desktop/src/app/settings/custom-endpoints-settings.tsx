@@ -163,11 +163,7 @@ function RedesignCustomEndpoints({
                   className="grid gap-3 global-settings-card-body py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
                   key={endpoint.id}
                 >
-                  <button
-                    className="min-w-0 text-left"
-                    onClick={() => onSelect(endpoint)}
-                    type="button"
-                  >
+                  <button className="min-w-0 text-left" onClick={() => onSelect(endpoint)} type="button">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="truncate text-sm font-medium">{endpoint.name}</span>
                       {endpoint.is_current && (
@@ -291,14 +287,18 @@ function RedesignCustomEndpoints({
                 <label className="flex items-center gap-2">
                   <Checkbox
                     checked={form.makeDefault}
-                    onCheckedChange={checked => onFormChange(current => ({ ...current, makeDefault: checked === true }))}
+                    onCheckedChange={checked =>
+                      onFormChange(current => ({ ...current, makeDefault: checked === true }))
+                    }
                   />
                   {ce.fields.useNewChats}
                 </label>
                 <label className="flex items-center gap-2">
                   <Checkbox
                     checked={form.discoverModels}
-                    onCheckedChange={checked => onFormChange(current => ({ ...current, discoverModels: checked === true }))}
+                    onCheckedChange={checked =>
+                      onFormChange(current => ({ ...current, discoverModels: checked === true }))
+                    }
                   />
                   {ce.fields.discoverModels}
                 </label>
@@ -324,11 +324,7 @@ function RedesignCustomEndpoints({
   )
 }
 
-export function CustomEndpointsSettings({
-  header,
-  onConfigSaved,
-  onMainModelChanged
-}: CustomEndpointsSettingsProps) {
+export function CustomEndpointsSettings({ header, onConfigSaved, onMainModelChanged }: CustomEndpointsSettingsProps) {
   const { t } = useI18n()
   const redesign = usePortalShell()
   const ce = t.settings.customEndpoints

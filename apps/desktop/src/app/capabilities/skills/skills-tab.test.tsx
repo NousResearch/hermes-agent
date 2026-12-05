@@ -10,7 +10,7 @@ import type * as HermesApi from '@/hermes'
 import { TRANSLATIONS } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import type * as HubActions from '@/store/hub-actions'
-import { setPaneHeightOverride } from '@/store/panes'
+import { $paneHeightOverride, setPaneHeightOverride } from '@/store/panes'
 import type { SkillInfo } from '@/types/hermes'
 
 import { $catalogCardView } from '../catalog/store'
@@ -415,5 +415,20 @@ describe('HADESK-420: Hermes Market skill detail lock toggle and Edit visibility
     // Filtering by path-simulation's own category also keeps it selected and preserves typed text.
     fireEvent.click(within(detailColumn).getByRole('button', { name: 'Workflow' }))
     expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'SKILL.md editor' }).value).toBe(unsaved)
+  })
+
+  it('leaves a collapsed Classic DetailPane height intact when editing inline inside Hermes Market', async () => {
+    setPaneHeightOverride('skill-editor', 0)
+    await renderMarketSkills()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'path-simulation' }))
+    const dialog = await screen.findByRole('dialog', { name: 'path-simulation' })
+    const editButton = await within(dialog).findByRole('button', { name: TRANSLATIONS.en.skills.edit })
+
+    fireEvent.click(editButton)
+    await within(dialog).findByRole('textbox', { name: 'SKILL.md editor' })
+    fireEvent.click(editButton)
+
+    expect($paneHeightOverride('skill-editor').get()).toBe(0)
   })
 })

@@ -1335,6 +1335,15 @@ may store the thread's own id as `chat_id`, so it still needs `--parent-chat-id`
 
 For `notify+wake`, delivery completes only once the wake is admitted to the adapter's turn queue as well as the passive ping being sent. Missing handlers, rejected routes, and full queues are retried on later notifier ticks without expiring the subscription. Sent pings are checkpointed separately in SQLite, so a rejected wake does not repeat an already checkpointed ping. `notify` remains passive and never starts a turn. Admission is not a guarantee of model execution or a successful reply; normal turn gates still apply. This is not exactly-once delivery: a process crash between a send and its checkpoint can repeat the ping, and the existing claim-before-delivery cursor is not a crash-recoverable queue.
 
+To keep the passive completion as the only visible reply while still continuing parent work, opt in in the **owning profile's** configuration:
+
+```yaml
+kanban:
+  silent_completion_continuation: true  # default false
+```
+
+This applies only to push-capable gateway chats in `notify+wake` mode, when a batch contains no other wake-worthy events besides completions and its passive ping was sent or already checkpointed. The continuation uses the normal durable admission and turn gates; its freeform text, streaming, progress and media remain private. Approval, clarification and connection controls remain live, and independent subsequent turns display normally. All prose from this one continuation is private, including new parent-work output; use a later turn when you want another visible result. Kanban failure events, review events, mixed batches, `wake`-only subscriptions and non-push/API/TUI destinations retain their existing presentation. This setting does not remove the crash window between a passive send and its checkpoint.
+
 A "wake" forges a synthetic inbound message to the destination gateway agent so it takes a normal turn (reads the comment + result, reasons, replies) instead of getting a one-line passive notification. It only fires when the notifier runs inside a live gateway process; otherwise a `notify+wake` subscription still delivers its passive message, while a `wake`-only subscription does nothing in that process.
 
 Nobody typed a wake turn, so it runs unattended: a command that would ask for approval resolves from `approvals.unattended_mode` (default `deny`) instead of posting an approval card to the chat, and it cannot merge a PR, write through `gh api`, publish a release or push to `main`/`master` on its own. Pushing a work branch still runs. A message you send into the running wake turn makes it attended again. Turns a background process's notification or a delegation's result starts are treated the same way, so a wake turn cannot hand the write to one of those, and neither can a `hermes chat -q` it runs or a Kanban worker (under `approvals.single_query_mode: deny`). See [Remote repository writes with nobody present](../security.md#remote-repository-writes-with-nobody-present).

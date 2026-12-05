@@ -110,15 +110,17 @@ test('listBranches: lists locals and flags the checked-out branch', async () => 
 
     assert.deepEqual(names, [current, 'feature'].sort())
     // The repo's own checkout is flagged; the unused branch is convertible.
-    assert.equal(branches.find(b => b.name === current).checkedOut, true)
-    assert.equal(branches.find(b => b.name === current).isDefault, true)
-    assert.equal(
-      fs.realpathSync.native(branches.find(b => b.name === current).worktreePath),
-      fs.realpathSync.native(dir)
-    )
-    assert.equal(branches.find(b => b.name === 'feature').checkedOut, false)
-    assert.equal(branches.find(b => b.name === 'feature').isDefault, false)
-    assert.equal(branches.find(b => b.name === 'feature').worktreePath, null)
+    const checkedOut = branches.find(b => b.name === current)
+    const feature = branches.find(b => b.name === 'feature')
+
+    assert.ok(checkedOut?.worktreePath)
+    assert.equal(checkedOut.checkedOut, true)
+    assert.equal(checkedOut.isDefault, true)
+    assert.equal(fs.realpathSync.native(checkedOut.worktreePath), fs.realpathSync.native(dir))
+    assert.ok(feature)
+    assert.equal(feature.checkedOut, false)
+    assert.equal(feature.isDefault, false)
+    assert.equal(feature.worktreePath, null)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -134,7 +136,7 @@ test('listBranches: flags a free default branch as default, not checked out', as
     execFileSync('git', ['switch', '-c', 'rawr'], { cwd: dir })
 
     const branches = await listBranches(dir, 'git')
-    const defaultBranch = branches.find(b => b.name === trunk)
+    const defaultBranch = branches.find(b => b.name === trunk)!
 
     assert.equal(defaultBranch.checkedOut, false)
     assert.equal(defaultBranch.isDefault, true)
@@ -158,7 +160,7 @@ test('listBranches: a branch claimed by a worktree is flagged checked out', asyn
 
     const branches = await listBranches(dir, 'git')
 
-    assert.equal(branches.find(b => b.name === 'feature').checkedOut, true)
+    assert.equal(branches.find(b => b.name === 'feature')!.checkedOut, true)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -238,8 +240,8 @@ test('listBaseBranches: lists local branches and flags the default', async () =>
       true
     )
     // The trunk is flagged as the default.
-    assert.equal(branches.find(b => b.name === trunk).isDefault, true)
-    assert.equal(branches.find(b => b.name === 'feature').isDefault, false)
+    assert.equal(branches.find(b => b.name === trunk)!.isDefault, true)
+    assert.equal(branches.find(b => b.name === 'feature')!.isDefault, false)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -531,7 +533,7 @@ test('listBranches: offers remote branches that have no local counterpart', asyn
 
     // `main` is checked out locally, so it shows once as a local branch.
     // "origin/main" is a duplicate of a branch that is already in the list.
-    assert.equal(byName.get('main').isRemote, false)
+    assert.equal(byName.get('main')!.isRemote, false)
     assert.equal(byName.has('origin/main'), false)
 
     // "origin/HEAD" is an alias for the default branch of the remote. It is not
@@ -674,6 +676,7 @@ test.skipIf(process.platform === 'win32')(
 
       for (const options of [{ name: 'fresh', branch: 'fresh' }, { existingBranch: 'existing' }]) {
         const branch = options.existingBranch || options.branch
+        assert.ok(branch)
         // Git has registered the worktree and attached its branch by the time it smudges the file.
         git('config', 'filter.interrupt.smudge', 'kill -KILL "$CHECKOUT_PARENT"; cat')
         await assert.rejects(addWorktree(repo, options, wrapper))

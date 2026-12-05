@@ -22,6 +22,10 @@ const TIP_DELAY_MS = 200
  *  again. */
 const TIP_SKIP_DELAY_MS = 300
 
+/** The composer's deliberate-hover delay (HADESK-378): long enough that a passing cursor never
+ *  flashes a tip, short enough that an intentional hover reads as answered. */
+export const HOVERABLE_TIP_DELAY_MS = 350
+
 /** True inside `RootTooltipProvider`. `Tip` uses this to decide whether it
  *  needs to supply its own provider — see the note on `Tip`. */
 const HasTooltipProvider = React.createContext(false)
@@ -247,6 +251,15 @@ interface TipProps extends Omit<TooltipContentProps, 'content'> {
   label: React.ReactNode
   children: React.ReactNode
   delayDuration?: number
+  /** Keep the trigger mounted but never open, so a width-driven reveal can suppress the tip
+   *  without remounting (and losing focus on) the row underneath it. */
+  disabled?: boolean
+  /** WCAG 1.4.13: the pointer may move onto the tip's own content without dismissing it. */
+  hoverable?: boolean
+  /** Controlled open state. Triggers that need the tip gone the moment a pointer leaves (drag
+   *  handles, splitters) own the open state so no Radix hover/focus transition can outlive it. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
 }
 
 // Drop-in replacement for native `title=`: wrap any single element. Instant,
@@ -268,7 +281,16 @@ interface TipProps extends Omit<TooltipContentProps, 'content'> {
 // tried and reverted. `asChild` puts `data-slot="tooltip-trigger"` on the
 // child element itself, so arming REPLACES that node — which broke 18 tests
 // encoding that contract, and risks focus/ref identity at every call site.
-function Tip({ label, children, delayDuration = TIP_DELAY_MS, ...props }: TipProps) {
+function Tip({
+  disabled,
+  label,
+  children,
+  delayDuration = TIP_DELAY_MS,
+  hoverable = false,
+  open,
+  onOpenChange,
+  ...props
+}: TipProps) {
   // A component rendered in isolation (every unit test, and any surface
   // mounted outside the app root) has no provider above it, and Radix throws
   // "`Tooltip` must be used within `TooltipProvider`". Fall back to a local
@@ -281,13 +303,36 @@ function Tip({ label, children, delayDuration = TIP_DELAY_MS, ...props }: TipPro
   }
 
   const tip = (
-    <Tooltip delayDuration={delayDuration} disableHoverableContent>
+    <Tooltip
+      delayDuration={delayDuration}
+      disableHoverableContent={!hoverable}
+      onOpenChange={onOpenChange}
+      open={disabled ? false : open}
+    >
       <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent {...props}>{label}</TooltipContent>
+      <TooltipContent
+        {...props}
+        className={cn(props.className, hoverable && 'pointer-events-auto')}
+      >
+        {label}
+      </TooltipContent>
     </Tooltip>
   )
 
-  return provided ? tip : <TooltipProvider delayDuration={delayDuration}>{tip}</TooltipProvider>
+  if (provided) {
+    // Root accepts `disableHoverableContent` itself, so one tip can be hoverable without a private
+    // provider: a nested provider would break Radix's shared warm window and let several composer
+    // tips sit open at once.
+    return tip
+  }
+
+  // A component rendered in isolation (every unit test, and any surface mounted outside the app
+  // root) still needs a provider of its own.
+  return (
+    <TooltipProvider delayDuration={delayDuration} disableHoverableContent={!hoverable}>
+      {tip}
+    </TooltipProvider>
+  )
 }
 
 /** Hover-open delay for `OverflowTip`. Longer than `TIP_DELAY_MS`: the trigger

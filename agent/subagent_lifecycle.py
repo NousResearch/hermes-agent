@@ -386,9 +386,10 @@ class SubagentLifecycleService:
 
     def _record(self, handle: SubagentHandle | Mapping[str, Any]) -> Optional[_Record]:
         """Registry record for a well-formed, capability-verified handle owned by the active parent."""
-        handle = _coerce_handle(handle)
-        if not _handle_is_well_formed(handle):
+        coerced = _coerce_handle(handle)
+        if coerced is None or not _handle_is_well_formed(coerced):
             return None
+        handle = coerced
         expected = self._capability(handle.subagent_id, handle.parent_session_id, handle.created_at)
         if not hmac.compare_digest(handle.capability, expected):
             return None
@@ -440,7 +441,9 @@ class SubagentLifecycleService:
         result = dataclasses.replace(result, result_hash=hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest())
         with _REGISTRY.lock:
             record.agent, record.result, record.state = None, result, result.terminal_state
-            record.completed_at = record.updated_at = result.completed_at
+            record.completed_at = result.completed_at
+            if result.completed_at is not None:
+                record.updated_at = result.completed_at
 
     @staticmethod
     def _capability(subagent_id: str, parent_session_id: Optional[str], created_at: float) -> str:

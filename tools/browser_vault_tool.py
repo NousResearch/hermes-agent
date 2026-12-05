@@ -38,7 +38,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Generator, Optional
 
 from agent.vault_store import normalize_origin
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
@@ -54,7 +54,7 @@ def _check_vault_available() -> bool:
     """Schema-gate: the vault rides with the browser. An empty vault still needs save_login so the
     agent can offer to remember a login the first time it meets a form; hiding the tool until an item
     exists meant nobody ever discovered the feature. Deferral keeps that presence nearly free."""
-    from agent.browser_page_registry import list_providers
+    from agent.browser_page_registry import list_providers  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
     from browser.session_cdp import get_cdp_override_raw
     from tools.browser_use_cli import browser_exec_available
     return bool(browser_exec_available() or get_cdp_override_raw() or list_providers())
@@ -164,7 +164,7 @@ def _holds_checked_session(task_id: str, checked: Optional[str]) -> bool:
 
 
 @contextmanager
-def _stamps_removed(task_id: str, nonce: str) -> Iterator[None]:
+def _stamps_removed(task_id: str, nonce: str) -> Generator[None, None, None]:
     """Remove the stamps of the inspection ``nonce`` on every exit of the operation that made them.
 
     Each operation stamps under its own attribute name, so nothing else ever removes them, and a
@@ -182,7 +182,7 @@ def _stamps_removed(task_id: str, nonce: str) -> Iterator[None]:
 
 
 @contextmanager
-def _pinned_page_session(task_id: str, checked: _CheckedPage) -> Iterator[Optional[dict[str, Any]]]:
+def _pinned_page_session(task_id: str, checked: _CheckedPage) -> Generator[Optional[dict[str, Any]], None, None]:
     """Pin every eval inside this block to the channel the origin check ran on.
 
     The pin is that plugin page or CDP session, not the one current when the block is entered: a
@@ -300,6 +300,7 @@ def _eval_js_secret(task_id: str, expression: str) -> dict[str, Any]:
 
     if page is not None:
         return _page_eval(page, task_id, expression, secret=True)
+    assert supervisor is not None
     try:
         sup = supervisor.evaluate_runtime(expression, session_id=session, await_promise=False)
     except Exception as exc:  # health: allow BLE001 -- its text can quote the expression, i.e. the secret
@@ -517,10 +518,19 @@ def browser_vault_list() -> str:
     return json.dumps(out, ensure_ascii=False)
 
 
+def _prompt_unavailable(kind: str, fallback: str) -> str:
+    """No surface answered a vault prompt (no client attached, a client without the card, a timeout).
+    That is not a user decline, so the agent must not be told the user declined or not to ask again."""
+    return json.dumps({"success": False, "error_type": "prompt_unavailable",
+                       "error": (f"No client answered the {kind} prompt (none is attached, it cannot show the card, "
+                                 f"or nobody responded in time). Tell the user to {fallback}.")})
+
+
 def browser_vault_unlock(backend_name: str) -> str:
     """Ask the user (via the surface's masked prompt) to unlock an external manager for this session."""
     from agent.vault_backends import enabled_backends
-    from agent.vault_backends.unlock import can_prompt_here, get_unlock_prompt_callback
+    # health: allow PLC0415 -- the vault store costs ~30 ms at tool discovery; only a vault call needs it
+    from agent.vault_backends.unlock import VaultPromptUnavailable, can_prompt_here, get_unlock_prompt_callback
 
     backend = next((b for b in enabled_backends() if b.name == backend_name and b.needs_unlock), None)
     if backend is None:
@@ -533,12 +543,19 @@ def browser_vault_unlock(backend_name: str) -> str:
                                      "master password (headless/cron/API). Unlock it from an interactive Hermes "
                                      "session or the Desktop app first.")})
     prompt = get_unlock_prompt_callback()
-    master = prompt(backend.name, backend.display_name) if prompt else ""
+    try:
+        master = prompt(backend.name, backend.display_name) if prompt else ""
+    except VaultPromptUnavailable:
+        return _prompt_unavailable("unlock", f"unlock {backend.display_name} from an interactive Hermes session "
+                                             "or the Desktop app first")
     if not master:
         return json.dumps({"success": False, "error_type": "unlock_cancelled",
                            "error": f"The user declined to unlock {backend.display_name}."})
     try:
-        backend.unlock(master)  # type: ignore[attr-defined]
+        unlock_fn = getattr(backend, "unlock", None)
+        if not callable(unlock_fn):
+            raise RuntimeError(f"{backend.display_name} does not support interactive unlock.")
+        unlock_fn(master)
     except Exception as exc:
         return json.dumps({"success": False, "error_type": "unlock_failed", "error": str(exc)[:300]})
     finally:
@@ -549,7 +566,9 @@ def browser_vault_unlock(backend_name: str) -> str:
 def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> str:
     """Ask the user (masked prompt on their surface) for the login of the CURRENT page, store it in the local
     vault bound to that origin, and fill the login at once. The values never enter the conversation."""
-    from agent.vault_backends.unlock import can_prompt_here, get_save_login_prompt_callback
+    # health: allow PLC0415 -- surfaces swap these callbacks per turn; the names are read at call time
+    from agent.vault_backends.unlock import (VaultPromptUnavailable, can_prompt_here,
+                                              get_save_login_prompt_callback)
     from agent.vault_store import get_vault_store
 
     effective_task_id = task_id or "default"
@@ -567,7 +586,11 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
                                      f"`hermes vault add` or use Desktop → Settings → Passwords & Logins for {origin}.")})
     host = origin.split("://", 1)[-1]
     site = label.strip() or host
-    answer = prompt(origin, host)  # the prompt names the site by host: the user recognises URLs, not agent labels
+    try:
+        answer = prompt(origin, host)  # the prompt names the site by host: the user recognises URLs, not agent labels
+    except VaultPromptUnavailable:
+        return _prompt_unavailable("save-login", "run `hermes vault add` or use Desktop → Settings → "
+                                                 f"Passwords & Logins for {origin}")
     if not answer or not answer.get("password") or not answer.get("identifier"):
         return json.dumps({"success": False, "error_type": "save_declined",
                            "error": "The user chose not to save a login for this site. Do not ask again this turn."})
@@ -651,7 +674,8 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
     """Inspect the page for its code field (stamping under ``nonce``) and write the code (minted, else
     asked of the user)."""
     from agent.redact import register_vault_redaction_value
-    from agent.vault_backends.unlock import can_prompt_here, get_code_prompt_callback
+    # health: allow PLC0415 -- the vault store costs ~30 ms at tool discovery; only a vault call needs it
+    from agent.vault_backends.unlock import VaultPromptUnavailable, can_prompt_here, get_code_prompt_callback
     from agent.vault_login_classifier import (LoginControl, build_fill_js, build_inspection_js, build_otp_fills,
                                               classify_otp_controls)
 
@@ -694,7 +718,11 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
         return json.dumps({"success": False, "error_type": "prompt_unavailable",
                            "error": (f"{site} asks for a one-time code and this session cannot ask the user (headless/cron/API). "
                                      "Save an authenticator key for this login so codes can be generated automatically.")})
-    code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
+    try:
+        code = (prompt(site, "") or "").strip().replace(" ", "").replace("-", "")
+    except VaultPromptUnavailable:
+        return _prompt_unavailable("one-time-code", "enter the code on the page themselves, or save an "
+                                                    "authenticator key for this login")
     if not code:
         return json.dumps({"success": False, "error_type": "code_declined",
                            "error": "The user did not enter a code. Do not ask again this turn."})
@@ -728,7 +756,7 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     except UnlockRequired:
         return json.dumps({"success": False, "error_type": "unlock_required",
                            "error": f"{backend.display_name} locked again; call browser_vault action=unlock."})
-    if meta is None:
+    if backend is None or meta is None:
         return json.dumps(
             {
                 "success": False,
@@ -1265,7 +1293,7 @@ def _confirm_payment_fill(label: str, origin: str) -> bool:
 # Schemas + registration
 # ---------------------------------------------------------------------------
 
-BROWSER_VAULT_SCHEMA = {
+BROWSER_VAULT_SCHEMA: dict[str, Any] = {
     "name": "browser_vault",
     "description": (
         "Fill saved logins, 2FA codes, cards and addresses on the CURRENT browser page. Secrets never "
@@ -1345,13 +1373,11 @@ def _handle_vault(args: dict[str, Any], **kwargs) -> str:
 
 from tools.registry import no_cache_check_fn, registry
 
-_check_vault_available = no_cache_check_fn(_check_vault_available)
-
 registry.register(
     name="browser_vault",
     toolset="browser",
     schema=BROWSER_VAULT_SCHEMA,
     handler=_handle_vault,
-    check_fn=_check_vault_available,
+    check_fn=no_cache_check_fn(_check_vault_available),
     emoji="🔐",
 )

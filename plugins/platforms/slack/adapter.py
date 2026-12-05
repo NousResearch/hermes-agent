@@ -25,9 +25,9 @@ try:
     SLACK_AVAILABLE = True
 except ImportError:
     SLACK_AVAILABLE = False
-    AsyncApp = Any
-    AsyncSocketModeHandler = Any
-    AsyncWebClient = Any
+    AsyncApp: Any = None
+    AsyncSocketModeHandler: Any = None
+    AsyncWebClient: Any = None
 
 import sys
 from pathlib import Path as _Path
@@ -1682,7 +1682,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("[Slack] Could not load plugin action handlers: %s", e)
             _plugin_handlers = []
-        if self._plugin_actions_app is not self._app:
+        if self._plugin_actions_app is not self._app or self._plugin_actions_wired is None:
             self._plugin_actions_app, self._plugin_actions_wired = self._app, set()
         _plugin_handlers = [(a, cb, n) for a, cb, n in _plugin_handlers
                             if (repr(a), n) not in self._plugin_actions_wired]
@@ -1714,7 +1714,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     # ``(repr(action_id), plugin)`` pairs registered on ``_plugin_actions_app``; reset per AsyncApp.
     _plugin_actions_app: Any = None
-    _plugin_actions_wired: set = frozenset()
+    _plugin_actions_wired: Optional[set[Any]] = None
 
     def rewire_plugin_handlers(self) -> None:
         """Late plugin loads carry both registries: action handlers and ``register_platform_handler``
@@ -4544,9 +4544,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 (_bot_profile.get("name") if isinstance(_bot_profile, dict) else "") or "",
                 event.get("channel", ""), event.get("ts", ""), event.get("thread_ts", ""))
         if event.get("subtype") == "message_changed":
-            event = self._normalize_changed_message(event)
-            if event is None:
+            normalized = self._normalize_changed_message(event)
+            if normalized is None:
                 return None
+            event = normalized
         # Socket Mode redelivers after reconnects. Scope by workspace: ts is only unique per team.
         # Dedup: Slack Socket Mode can redeliver events after reconnects (#4777) Scope the dedup id by
         # workspace: Slack event ts values are only unique within one workspace, so two teams' events with
@@ -5178,7 +5179,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         options = []
         for idx, model_id in enumerate(models):
             short = model_id.split("/")[-1] if "/" in model_id else model_id
-            # Window plans: "Large" / "Free" rides on the option; others unchanged.
+            # Window plans: "3×" / "Free" rides on the option; others unchanged.
             suffix = picker_row_suffix(provider, model_id)
             text = f"{short[:75 - len(suffix) - 3]} · {suffix}" if suffix else short[:75]
             options.append({

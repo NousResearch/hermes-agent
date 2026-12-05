@@ -1173,7 +1173,7 @@ class GatewayStartupMixin:
             if Path(profile_home).resolve() == launch_home:
                 continue
             try:
-                with _profile_runtime_scope(Path(profile_home), {}):
+                with _profile_runtime_scope(Path(profile_home)):
                     recovered += process_registry.recover_from_checkpoint()
             except Exception:
                 logger.warning("Process checkpoint recovery for profile %r failed", profile_name, exc_info=True)
@@ -1347,7 +1347,8 @@ class GatewayStartupMixin:
                 # connect() may return True on a degraded (unconfirmed) receive path; don't stamp "connected".
                 _degraded = adapter.send_path_degraded
                 self._update_platform_runtime_status(
-                    platform.value, platform_state="retrying" if _degraded else "connected", error_code=None,
+                    platform.value, platform_state="retrying" if _degraded else "connected",
+                    error_code=adapter.DEGRADED_STATUS_CODE if _degraded else None,
                     error_message=adapter.DEGRADED_STATUS_MESSAGE if _degraded else None,
                 )
                 logger.info("\u2713 %s connected%s", platform.value, " (degraded)" if _degraded else "")
@@ -1601,7 +1602,8 @@ class GatewayStartupMixin:
     # Long-lived supervised watchers spawned at the end of start(), in order; supervised name = method
     # name minus the leading underscore.
     _PRE_RECONNECT_WATCHERS = (
-        "_session_housekeeping_watcher", "_model_catalog_refresh_watcher", "_session_stall_watcher",
+        "_session_housekeeping_watcher", "_cache_edge_watcher", "_model_catalog_refresh_watcher",
+        "_session_stall_watcher",
         "_kanban_notifier_watcher", "_kanban_dispatcher_watcher",
     )
     _POST_RECONNECT_WATCHERS = (
@@ -1626,6 +1628,8 @@ class GatewayStartupMixin:
             self._spawn_supervised(getattr(self, method), method[1:])
         from gateway.runtime_downgrade_exit import runtime_downgrade_watcher
         self._spawn_supervised(lambda: runtime_downgrade_watcher(self), "runtime_downgrade_watcher")
+        from gateway.dependency_generation_exit import arm_dependency_generation_watcher
+        arm_dependency_generation_watcher(self)  # s6 slots: restart when idle off a superseded dependency generation
         # Scale-to-zero watcher ONLY when opted in, messaging is relay-only/absent, and a wakeUrl exists.
         try:
             if self._scale_to_zero_should_arm():

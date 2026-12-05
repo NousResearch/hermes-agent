@@ -1,10 +1,11 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { pageStorage } from '@/test/page-storage'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
-import { createBrowserZoom } from './browser-zoom'
+import { browserUiScale, createBrowserZoom } from './browser-zoom'
 
 const win = window
 
@@ -79,5 +80,17 @@ describe('browser UI scale', () => {
     zoom.setPercent(-10)
     expect((await zoom.get()).percent).toBe(100)
     vi.restoreAllMocks()
+  })
+
+  it('prefers element.currentCSSZoom over --browser-ui-scale and falls back when absent', () => {
+    document.documentElement.style.setProperty('--browser-ui-scale', '1.5')
+    const element = document.createElement('div')
+    expect(browserUiScale(element)).toBe(1.5)
+
+    Object.defineProperty(element, 'currentCSSZoom', { configurable: true, value: 1 })
+    expect(browserUiScale(element)).toBe(1)
+
+    Object.defineProperty(element, 'currentCSSZoom', { configurable: true, value: 1.25 })
+    expect(browserUiScale(element)).toBe(1.25)
   })
 })

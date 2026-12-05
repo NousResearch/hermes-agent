@@ -52,10 +52,10 @@ MANAGE_CONNECTIONS_SCHEMA = {
     "name": "manage_connections",
     "description": (
         "Connect the user's app accounts and install MCP servers. Two kinds: a hosted connector account (Gmail, Notion, ...) "
-        "served through the tool gateway, and a local MCP server from the bundled catalog. Many names exist on "
+        "served through the tool gateway, and an MCP server already configured in mcp_servers. Many names exist on "
         "both sides, so the user's own words decide: a target is MCP only when the user asks for "
-        "an MCP server, a local server or an install, or when the name exists only as a catalog "
-        "entry; otherwise it is hosted. A target the other side owns is refused with the call "
+        "an MCP server or a local server, or when the name exists only in mcp_servers; "
+        "otherwise it is hosted. A target the other side owns is refused with the call "
         "that does work. "
         "Hosted: 'status' lists connectors, their accounts and whether each is connected. "
         "'display' (desktop only; elsewhere returns status) shows every connector and waits for "
@@ -70,8 +70,8 @@ MANAGE_CONNECTIONS_SCHEMA = {
         "exists (a one-shot run, a scheduled job, a messaging platform) the result carries a "
         "connect_url per app for the USER to open in a browser (never open it yourself); ask them "
         "to say when they are done, then use 'status'. "
-        "MCP: 'install' adds a catalog entry, 'enable' re-enables a disabled configured server, "
-        "'authorize' runs its OAuth. They show the user an approval card and block until it "
+        "MCP: 'enable' re-enables a disabled configured server, 'authorize' runs its OAuth. A new MCP "
+        "server is added by the user with `hermes mcp add`. They show the user an approval card and block until it "
         "settles; where no card exists the target runs at once and the result says what happened, "
         "with a link for the user to open when one is needed. A connected server's tools are "
         "named in the result and are callable at once through tool_describe/tool_call. Never "
@@ -89,7 +89,7 @@ MANAGE_CONNECTIONS_SCHEMA = {
                 "enum": list(ALL_ACTIONS),
                 "description": (
                     "connect, reconnect and rename take hosted connector slugs only; "
-                    "install, enable and authorize take mcp:true targets only."
+                    "enable and authorize take mcp:true targets only."
                 ),
                 "default": "status",
             },
@@ -105,7 +105,7 @@ MANAGE_CONNECTIONS_SCHEMA = {
                                 "mcp": {
                                     "type": "boolean",
                                     "description": (
-                                        "true = a local MCP server from the catalog; absent, false or a "
+                                        "true = an MCP server configured in mcp_servers; absent, false or a "
                                         "bare slug = a hosted connector account."
                                     ),
                                 },

@@ -34,10 +34,26 @@ async function fetchTrackingRef(gitBin, root, remote, branch): Promise<boolean> 
   return gitOk(gitBin, ['fetch', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], root)
 }
 
+function errorCode(err: unknown): unknown {
+  return err instanceof Object && 'code' in err ? err.code : undefined
+}
+
+function errorStderr<T>(err: T): string {
+  return err instanceof Object && 'stderr' in err ? String(err.stderr || '') : ''
+}
+
+interface ParsedWorktree {
+  path: string
+  branch: string | null
+  detached: boolean
+  bare: boolean
+  locked: boolean
+}
+
 // Parse `git worktree list --porcelain`. The first record is the main worktree.
 function parseWorktrees(out) {
-  const trees = []
-  let cur = null
+  const trees: ParsedWorktree[] = []
+  let cur: ParsedWorktree | null = null
 
   for (const line of out.split('\n')) {
     if (line.startsWith('worktree ')) {
@@ -253,7 +269,7 @@ function reserveWorktreeDir(base: string) {
 
       return dir
     } catch (err) {
-      if (err.code !== 'EEXIST') {
+      if (errorCode(err) !== 'EEXIST') {
         throw err
       }
     }
@@ -326,8 +342,10 @@ async function checkoutWorktree(gitBin, root, baseDir, branch, flags: string[], 
   } catch (err) {
     // Git may already have rolled back and another window reused the name.
     if (isReservedDirectory(dir, reservation)) {
+      const code = errorCode(err)
+
       if (
-        (err.code === 'ETIMEDOUT' || err.code === null) &&
+        (code === 'ETIMEDOUT' || code === null) &&
         (await removeInterruptedCheckout(gitBin, root, reservation, branch, flags.includes('-b')))
       ) {
         throw err
@@ -338,7 +356,9 @@ async function checkoutWorktree(gitBin, root, baseDir, branch, flags: string[], 
       try {
         fs.rmdirSync(dir)
       } catch (cleanupError) {
-        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(cleanupError.code)) {
+        const code = errorCode(cleanupError)
+
+        if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST') {
           throw cleanupError
         }
       }
@@ -402,7 +422,7 @@ async function addExistingBranchWorktree(gitBin, root, name) {
     try {
       dir = await checkoutWorktree(gitBin, root, baseDir, branch, ['--track', '-b', branch], [requested])
     } catch (err) {
-      if (typeof err.code !== 'number') {
+      if (typeof errorCode(err) !== 'number') {
         throw err
       }
 
@@ -485,7 +505,7 @@ async function addWorktree(repoPath, options, gitBin) {
   } catch (err) {
     // Branch name may already exist — retry checking out the existing branch
     // into a fresh worktree dir instead of failing the whole flow.
-    if (typeof err.code === 'number' && /already exists/i.test(err.stderr || '')) {
+    if (typeof errorCode(err) === 'number' && /already exists/i.test(errorStderr(err))) {
       dir = await checkoutWorktree(gitBin, root, baseDir, branch, [], [branch])
     } else {
       throw err

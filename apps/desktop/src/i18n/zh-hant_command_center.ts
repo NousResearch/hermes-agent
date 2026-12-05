@@ -14,6 +14,15 @@ export const zhHantCommandCenter = {
     commandCenter: '命令中心',
     appearance: '外觀',
     settings: '設定',
+    allAgents: '所有智慧體',
+    agentLabel: '智慧體',
+    portalBilling: '帳單與額度在入口網站中管理',
+    status: '狀態',
+    troubleshooting: '疑難排解',
+    logs: '記錄',
+    thisDevice: '此裝置',
+    activeChats: '使用中的對話',
+    versionLabel: '版本',
     changeTheme: '變更主題',
     changeColorMode: '變更色彩模式…',
     pets: {
@@ -85,7 +94,7 @@ export const zhHantCommandCenter = {
     },
     sectionEntries: {
       sessions: { title: '工作階段面板', detail: '搜尋、釘選和管理工作階段' },
-      system: { title: '系統面板', detail: '閘道狀態、記錄、重新啟動/更新' },
+      system: { title: '系統面板', detail: '閘道狀態、記錄與診斷' },
       usage: { title: '使用量面板', detail: '詞元、費用和技能活動' }
     },
     providerNavigate: '導覽',
@@ -211,7 +220,8 @@ export const zhHantCommandCenter = {
       managedNote: (platform: string) => `此執行個體的訊息由 Team Gateway 承載，因此閘道每次啟動都會關閉 ${platform} 的直接連線。若要與中繼同時使用，請在閘道環境中設定 GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true（直接連線會使執行個體無法縮減到零，並可能重複傳遞訊息）。`,
       managedIntro: '此代理的帳號在 Nous Portal 中連結。',
       openPortal: '在 Nous Portal 中連結帳號',
-      noNewAccount: (platform: string) => `此代碼已失效，且沒有出現新帳號。如果你的 ${platform} 帳號不在清單中，請取得新代碼後再試一次。`
+      noNewAccount: (platform: string) =>
+        `此代碼已失效，且沒有出現新帳號。如果你的 ${platform} 帳號不在清單中，請取得新代碼後再試一次。`
     },
     telegramQr: {
       title: '選擇連接 Telegram 機器人的方式',

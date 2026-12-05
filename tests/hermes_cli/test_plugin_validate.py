@@ -157,6 +157,22 @@ class TestCapabilityProbe:
         assert report.ok  # warn, not fail
         assert any("phantom_tool" in w for w in report.warnings)
 
+    def test_memory_provider_schema_tools_satisfy_provides_tools(self, tmp_path):
+        """A memory provider exposes its tools through get_tool_schemas(), never ctx.register_tool."""
+        manifest = dict(BASE_MANIFEST, provides_tools=["recall_search", "phantom_tool"])
+        init = (
+            "class Provider:\n"
+            "    def get_tool_schemas(self):\n"
+            "        return [{'name': 'recall_search', 'description': 'x', 'parameters': {}}]\n"
+            "def register(ctx):\n"
+            "    ctx.register_memory_provider(Provider())\n"
+        )
+        d = _make_plugin(tmp_path, manifest=manifest, init_py=init)
+        report = validate_plugin_dir(d)
+        assert report.ok, report.failures
+        [warning] = [w for w in report.warnings if "did not register" in w]
+        assert "phantom_tool" in warning and "recall_search" not in warning
+
     def test_undeclared_hook_registration_fails(self, tmp_path):
         init = (
             "def register(ctx):\n"

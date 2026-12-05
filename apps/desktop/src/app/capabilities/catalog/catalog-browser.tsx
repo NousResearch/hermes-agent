@@ -1,20 +1,43 @@
 import { useStore } from '@nanostores/react'
-import { memo, type ReactNode, useDeferredValue, useEffect, useRef, useState } from 'react'
+import { memo, type ReactNode, useCallback, useDeferredValue, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
 
+import { agentCapabilityHref } from '@/app/agent-settings/settings-routes'
+import { settingsOwnerElsewhere, useSettingsOwner } from '@/app/settings/profile-scope'
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { ErrorState } from '@/components/ui/error-state'
 import { Masonry } from '@/components/ui/masonry'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Tip } from '@/components/ui/tooltip'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
+import { memoArgs } from '@/lib/memo-args'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { DetailColumn, ListColumn, MasterDetail } from '../../master-detail'
 import { PanelEmpty } from '../../overlays/panel'
+import { PageStickyControls, PageStickySecondaryControls, usePageStickySecondary } from '../../page-search-shell'
+import {
+  AgentCapabilityBanner,
+  AgentCapabilityMore,
+  AgentCapabilityRow,
+  AgentCapabilitySection,
+  AgentCapabilitySkeleton
+} from '../ui/agent-capability'
+import { useAgentCapabilityCopy } from '../ui/agent-capability-copy'
 import { CapabilitySearch } from '../ui/capability-search'
 
+import { agentCatalogSections, agentCatalogTags, AVAILABLE_PREVIEW } from './agent-catalog-sections'
 import { CatalogAddButton } from './catalog-add-button'
 import { CatalogAlert } from './catalog-alert'
 import { CatalogCard, type CatalogCardVariant } from './catalog-card'
@@ -33,12 +56,16 @@ import {
   catalogSources,
   catalogTags,
   filterCatalog,
-  relatedEntries, sortCatalog } from './catalog-query'
+  relatedEntries,
+  sortCatalog
+} from './catalog-query'
+import { CatalogSkeleton } from './catalog-skeleton'
 import { $catalogCardView } from './store'
 import { useCatalogFilters } from './use-catalog-filters'
 
 interface CatalogBrowserProps {
   kind: CatalogKind
+  agentLayout?: boolean
   query?: string
   onQueryChange?: (value: string) => void
   /** Data-derived "Try …" placeholder nudges for the search field. */
@@ -54,13 +81,49 @@ interface CatalogBrowserProps {
   actions?: ReactNode
   headerActions?: ReactNode
   installedPending?: boolean
+  /** True when the installed list itself failed to load (distinct from an informational `notice`). */
+  installedFailed?: boolean
   notice?: ReactNode
   renderInstalledDetail?: (entry: CatalogEntry) => ReactNode
   renderInstalledAction?: (entry: CatalogEntry) => ReactNode
   selectedEntryId?: string | null
+  /** List what is installed and nothing else: no library section, and no library fetch. Installing
+   *  happens on the page the banner links to. */
+  installedOnly?: boolean
 }
 
-const PAGE_SIZE = 60
+const PAGE_SIZE = 24
+
+/** The deferred feed's first value: a distinct empty list, so the frame renders as loading. */
+const NO_ROWS: CatalogEntry[] = []
+
+/** Deriving the page from the ~100k-row feed is the costly render. Deferred, the page frame
+ *  commits in the click's own frame and the shelves follow in an interruptible render; until
+ *  then the page reads as loading (or keeps its previous rows on a refetch). */
+function useDeferredCatalog(kind: CatalogKind, installedEntries: CatalogEntry[] | undefined, installedOnly: boolean) {
+  const feed = useCatalog(kind, !installedOnly)
+  // Installed only: the library is neither fetched nor read, even where another page has cached it.
+  const fetched = installedOnly ? undefined : feed.data
+  const isPending = !installedOnly && feed.isPending
+  // Nor is its failure this page's: a library that failed to load elsewhere is not an error here.
+  const error = installedOnly ? null : feed.error
+  const { refetch } = feed
+  const data = useDeferredValue(fetched, NO_ROWS)
+  // Until the deferred feed lands, the installed rows alone would render a throwaway page of cards
+  // (about a thousand nodes in the click's frame) that the feed replaces a moment later: the page
+  // holds its skeleton instead.
+  const feedPending = data === NO_ROWS && fetched !== undefined
+
+  return {
+    data,
+    fetched,
+    installed: feedPending ? NO_ROWS : (installedEntries ?? NO_ROWS),
+    isPending: isPending || data !== fetched,
+    error,
+    refetch
+  }
+}
+
 /** Related entries listed under a detail. */
 const RELATED_COUNT = 3
 // The skills hub carries ~10k distinct tags; the rail is for browsing, search covers the tail.
@@ -110,6 +173,40 @@ function mergeInstalled(
   return [...catalog, ...remaining.values()]
 }
 
+/** The feed as the browser lists it. Every visit used to redo this over ~100k rows (the merge alone
+ *  ran `matchInstalled` per row): memoized on the inputs' identities, a revisit with the same cached
+ *  feed and installed set is free. */
+const catalogRows = memoArgs(
+  (
+    data: CatalogEntry[],
+    installedEntries: CatalogEntry[],
+    matchInstalled: ((entry: CatalogEntry) => CatalogEntry | undefined) | undefined,
+    isSuperseded: ((entry: CatalogEntry) => boolean) | undefined
+  ) => {
+    const entries = mergeInstalled(data, installedEntries, matchInstalled)
+    const visible = isSuperseded ? entries.filter(entry => !isSuperseded(entry)) : entries
+
+    return { entries, visible, updateCount: visible.filter(entry => entry.updateAvailable).length }
+  }
+)
+
+const catalogResults = memoArgs(
+  (
+    visible: CatalogEntry[],
+    facets: CatalogFacets,
+    query: string,
+    isInstalled: (entry: CatalogEntry) => boolean,
+    kind: CatalogKind,
+    sort: CatalogSort
+  ) => sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
+)
+
+const memoCatalogById = memoArgs((visible: CatalogEntry[]) => new Map(visible.map(entry => [entry.id, entry])))
+const memoCatalogCategories = memoArgs((visible: CatalogEntry[]) => catalogCategories(visible))
+const memoCatalogSources = memoArgs((visible: CatalogEntry[], kind: CatalogKind) => catalogSources(visible, kind))
+const memoCatalogTags = memoArgs((visible: CatalogEntry[], selected: string[], limit: number) =>
+  catalogTags(visible, selected, limit)
+)
 function CatalogEntryInstall({
   entry,
   installed,
@@ -139,6 +236,18 @@ function CatalogEntryInstall({
   )
 }
 
+/** The one sort vocabulary, shared by the Filters-popover select and row 2's standalone menu. */
+function catalogSortLabels(c: Translations['catalog']): Record<CatalogSort, string> {
+  return {
+    discover: c.featured,
+    usage: c.mostUsed,
+    stars: c.mostStarred,
+    newest: c.newest,
+    updated: c.recentlyUpdated,
+    name: c.alphabetical
+  }
+}
+
 function CatalogSortSelect({
   entries,
   kind,
@@ -153,22 +262,13 @@ function CatalogSortSelect({
   const { t } = useI18n()
   const c = t.catalog
 
-  const sortLabels: Record<CatalogSort, string> = {
-    discover: c.featured,
-    usage: c.mostUsed,
-    stars: c.mostStarred,
-    newest: c.newest,
-    updated: c.recentlyUpdated,
-    name: c.alphabetical
-  }
-
   return (
     <Select onValueChange={next => onChange(next as CatalogSort)} value={value}>
       <SelectTrigger aria-label={c.sortBy} className="w-full" size="sm">
         <SelectValue placeholder={c.sortBy} />
       </SelectTrigger>
       <SelectContent>
-        {catalogSortOptions(entries, kind, sortLabels).map(({ value: option, label }) => (
+        {catalogSortOptions(entries, kind, catalogSortLabels(c)).map(({ value: option, label }) => (
           <SelectItem key={option} value={option}>
             {label}
           </SelectItem>
@@ -178,41 +278,97 @@ function CatalogSortSelect({
   )
 }
 
-/** Search owns the header; kind-specific setup actions and the view toggle share the end slot. */
+/** Row 2's Sort, standing beside Filters instead of inside its popover (HADESK-336). Renders
+ *  nothing when the catalog has no sort options of its own. */
+function CatalogSortMenu({
+  entries,
+  kind,
+  value,
+  onChange
+}: {
+  entries: CatalogEntry[]
+  kind: CatalogKind
+  value: CatalogSort
+  onChange: (value: CatalogSort) => void
+}) {
+  const { t } = useI18n()
+  const c = t.catalog
+  const options = catalogSortOptions(entries, kind, catalogSortLabels(c))
+
+  if (options.length === 0) {
+    return null
+  }
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          aria-label={c.sortBy}
+          className="catalog-filter-btn catalog-sort-btn"
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          <Codicon name="sort-precedence" />
+          <span className="catalog-filter-btn-label">{c.sortBy}</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuRadioGroup onValueChange={next => onChange(next as CatalogSort)} value={value}>
+          {options.map(({ value: option, label }) => (
+            <DropdownMenuRadioItem key={option} value={option}>
+              {label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/** Classic's card/list switch. The redesigned catalog is cards-only, so it never renders there. */
+function CatalogViewToggle({ cardView, onToggleView }: { cardView: boolean; onToggleView: () => void }) {
+  const { t } = useI18n()
+  const label = cardView ? t.catalog.listView : t.catalog.cardView
+
+  return (
+    <Tip label={label}>
+      <Button aria-label={label} onClick={onToggleView} size="icon-xs" variant="ghost">
+        <Codicon name={cardView ? 'list-unordered' : 'extensions'} />
+      </Button>
+    </Tip>
+  )
+}
+
+/** Search owns the tab's tools row; the caller supplies the actions and view toggle it carries. */
 function CatalogSearchHeader({
   actions,
-  cardView,
   hints,
   kind,
   query,
   onQueryChange,
-  onToggleView
+  viewToggle
 }: {
-  actions: ReactNode
-  cardView: boolean
+  actions?: ReactNode
   hints: CatalogBrowserProps['searchHints']
   kind: CatalogKind
   query: CatalogBrowserProps['query']
   onQueryChange: CatalogBrowserProps['onQueryChange']
-  onToggleView: () => void
+  viewToggle?: ReactNode
 }) {
   const { t } = useI18n()
   const c = t.catalog
-  const viewToggleLabel = cardView ? c.listView : c.cardView
+  const trailing = actions || viewToggle ? (
+    <>
+      {actions}
+      {viewToggle}
+    </>
+  ) : undefined
 
   return (
     <header className="catalog-search-header shrink-0" data-catalog-header>
       <CapabilitySearch
-        actions={
-          <>
-            {actions}
-            <Tip label={viewToggleLabel}>
-              <Button aria-label={viewToggleLabel} onClick={onToggleView} size="icon-xs" variant="ghost">
-                <Codicon name={cardView ? 'list-unordered' : 'extensions'} />
-              </Button>
-            </Tip>
-          </>
-        }
+        actions={trailing}
         hints={hints}
         onChange={value => onQueryChange?.(value)}
         placeholder={kind === 'plugins' ? c.searchPlugins : c.searchSkills}
@@ -220,6 +376,111 @@ function CatalogSearchHeader({
         value={query ?? ''}
       />
     </header>
+  )
+}
+
+/** Row 2's Sort: standalone and skills-only on the redesigned page; classic keeps the popover
+ *  select for both catalogs (HADESK-336). */
+function catalogSortControl(
+  twoRow: boolean,
+  kind: CatalogKind,
+  entries: CatalogEntry[],
+  value: CatalogSort,
+  onChange: (value: CatalogSort) => void
+) {
+  if (!twoRow) {
+    return <CatalogSortSelect entries={entries} kind={kind} onChange={onChange} value={value} />
+  }
+
+  return kind === 'skills' ? <CatalogSortMenu entries={entries} kind={kind} onChange={onChange} value={value} /> : null
+}
+
+interface CatalogControlRowsProps {
+  actions: ReactNode
+  categories: React.ComponentProps<typeof CatalogFilterBar>['categories']
+  facets: CatalogFacets
+  filters: ReturnType<typeof useCatalogFilters>
+  headerActions?: ReactNode
+  kind: CatalogKind
+  onClear: () => void
+  onQueryChange?: (value: string) => void
+  query?: string
+  resultCount: number
+  searchHints?: string[]
+  sortControl: ReactNode
+  sources: string[]
+  tags: React.ComponentProps<typeof CatalogFilterBar>['tags']
+  twoRow: boolean
+  updateCount: number
+  cardView: boolean
+  onToggleView: () => void
+}
+
+/** The catalog's controls in the page header: one inline row in classic, and on the redesigned page
+ *  this tab's own tools row under the tab row (HADESK-336). */
+function CatalogControlRows({
+  actions,
+  categories,
+  facets,
+  filters,
+  headerActions,
+  kind,
+  onClear,
+  onQueryChange,
+  query,
+  resultCount,
+  searchHints,
+  sortControl,
+  sources,
+  tags,
+  twoRow,
+  updateCount,
+  cardView,
+  onToggleView
+}: CatalogControlRowsProps) {
+  const filterBar = (
+    <CatalogFilterBar
+      actions={actions}
+      categories={categories}
+      facets={facets}
+      kind={kind}
+      onCategory={filters.toggleCategory}
+      onClear={onClear}
+      onInstalled={filters.toggleInstalled}
+      onSource={filters.toggleSource}
+      onTag={filters.toggleTag}
+      onUpdates={filters.toggleUpdates}
+      resultCount={resultCount}
+      sortControl={sortControl}
+      sortInline={twoRow}
+      sources={sources}
+      tags={tags}
+      updateCount={updateCount}
+    />
+  )
+
+  if (!twoRow) {
+    return (
+      <PageStickyControls>
+        <CatalogSearchHeader
+          actions={headerActions}
+          hints={searchHints}
+          kind={kind}
+          onQueryChange={onQueryChange}
+          query={query}
+          viewToggle={<CatalogViewToggle cardView={cardView} onToggleView={onToggleView} />}
+        />
+        {filterBar}
+      </PageStickyControls>
+    )
+  }
+
+  return (
+    <PageStickySecondaryControls>
+      <CatalogSearchHeader hints={searchHints} kind={kind} onQueryChange={onQueryChange} query={query} />
+      {filterBar}
+      {headerActions ? <div className="catalog-row-actions">{headerActions}</div> : null}
+    </PageStickySecondaryControls>
   )
 }
 
@@ -240,11 +501,11 @@ function CatalogFilteredCards({
   onMore
 }: {
   entries: CatalogEntry[]
-  card: (entry: CatalogEntry, accentIndex: number) => ReactNode
+  card: React.ComponentProps<typeof CatalogDiscovery>['card']
   more: boolean
   onMore: () => void
 }) {
-  const cards = entries.map((entry, index) => card(entry, index))
+  const cards = entries.map((entry, index) => card(entry, index, 'default'))
 
   return (
     <div className="catalog-filtered-results pt-(--capabilities-gap-lead) pb-2">
@@ -260,6 +521,55 @@ function CatalogFilteredCards({
   )
 }
 
+const CatalogCards = memo(function CatalogCards({
+  actions,
+  card,
+  discover,
+  entries,
+  facets,
+  kind,
+  limit,
+  onCategory,
+  onMore,
+  scrollKey
+}: {
+  actions?: ReactNode
+  card: React.ComponentProps<typeof CatalogDiscovery>['card']
+  discover: boolean
+  entries: CatalogEntry[]
+  facets: CatalogFacets
+  kind: CatalogKind
+  limit: number
+  onCategory: (category: string) => void
+  onMore: () => void
+  scrollKey: string
+}) {
+  return (
+    <div className="flex h-full min-h-0 flex-col" data-catalog-cards={kind}>
+      <div className="capabilities-scroll" data-catalog-scroll key={scrollKey}>
+        {discover ? (
+          <CatalogDiscovery
+            actions={actions}
+            byCategory={facets.categories.length > 1}
+            card={card}
+            entries={entries}
+            kind={kind}
+            narrowed={facets.sources.length > 0 || facets.categories.length > 1}
+            onCategory={onCategory}
+          />
+        ) : (
+          <CatalogFilteredCards
+            card={card}
+            entries={entries.slice(0, limit)}
+            more={entries.length > limit}
+            onMore={onMore}
+          />
+        )}
+      </div>
+    </div>
+  )
+})
+
 /** Related picks are only worth computing while a detail is on screen. */
 const detailRelated = (entries: CatalogEntry[], selected: CatalogEntry | undefined, shown: boolean) =>
   selected && shown ? relatedEntries(entries, selected, RELATED_COUNT) : []
@@ -270,14 +580,21 @@ const detailRelated = (entries: CatalogEntry[], selected: CatalogEntry | undefin
  *  stay their own shelves, Community and multi-category picks keep their
  *  category shelves. One category is a drill-in, so it stays a flat grid. */
 const isDiscoverView = (facets: CatalogFacets, query: string, kind: CatalogKind, sort: CatalogSort) =>
-  sort !== 'usage' && (kind === 'plugins' || !facets.sources.length) && facets.categories.length !== 1 && !facets.tags.length && !query && !facets.installedOnly && !facets.updatesOnly
+  sort !== 'usage' &&
+  (kind === 'plugins' || !facets.sources.length) &&
+  facets.categories.length !== 1 &&
+  !facets.tags.length &&
+  !query &&
+  !facets.installedOnly &&
+  !facets.updatesOnly
 
-function CatalogLoadState({ error, onRetry }: { error: Error | null; onRetry: () => void }) {
+function CatalogLoadState({ error, kind, onRetry }: { error: Error | null; kind: CatalogKind; onRetry: () => void }) {
   const { t } = useI18n()
   const c = t.catalog
+  const redesign = usePortalShell()
 
   if (!error) {
-    return <PageLoader label={t.skills.loading} />
+    return redesign ? <CatalogSkeleton kind={kind} /> : <PageLoader label={t.skills.loading} />
   }
 
   return (
@@ -309,9 +626,275 @@ function CatalogNoResults({ onClear }: { onClear: () => void }) {
   )
 }
 
+interface AgentCatalogProps extends Pick<
+  CatalogBrowserProps,
+  | 'kind'
+  | 'query'
+  | 'onQueryChange'
+  | 'searchHints'
+  | 'isInstalled'
+  | 'actions'
+  | 'headerActions'
+  | 'installedFailed'
+  | 'notice'
+  | 'installedOnly'
+> {
+  entries: CatalogEntry[]
+  /** Every entry the library offers, for the banner's count; undefined while it loads. */
+  libraryCount?: number
+  facets: CatalogFacets
+  onClear: () => void
+  limit: number
+  onMore: () => void
+  pending: boolean
+  error: Error | null
+  onRetry: () => void
+  renderAction: (entry: CatalogEntry) => ReactNode
+  selected: CatalogEntry | undefined
+  detailOpen: boolean
+  onDetailOpenChange: (open: boolean) => void
+  onSelect: (id: string) => void
+  details: ReactNode
+  installedPending: boolean
+}
+
+/** The library for a kind, opened on the agent whose page this is: the Capabilities page reads the
+ *  agent a link names. */
+function useLibraryHref(kind: CatalogKind): string {
+  const owner = useSettingsOwner()
+
+  return owner ? agentCapabilityHref(kind, owner) : `/capabilities?tab=${kind}`
+}
+
+/** An installed list ends with the one way to more; it has no library to advertise above it. */
+function InstalledListLibraryLink({ shown, to, label }: { shown: boolean; to: string; label: string }) {
+  // The library page reaches only the open machine's agents: for an agent elsewhere it is no way out.
+  const elsewhere = settingsOwnerElsewhere(useSettingsOwner())
+
+  return shown && !elsewhere ? (
+    <Button asChild className="justify-self-start" size="inline" variant="text">
+      <Link to={to}>{label}</Link>
+    </Button>
+  ) : null
+}
+
+/** Nothing to list: an installed-only page with nothing installed says so under its section's head
+ *  (the link out follows the list); anything else is a search or filter that matched nothing. */
+function AgentCatalogEmpty({
+  installedOnly,
+  pending,
+  failed,
+  searching,
+  onClear
+}: {
+  installedOnly: boolean
+  pending: boolean
+  /** The installed list failed and says so in its notice: that is not loading. */
+  failed: boolean
+  searching: boolean
+  onClear: () => void
+}) {
+  const { t } = useI18n()
+  const copy = useAgentCapabilityCopy()
+  const installed = installedOnly && !searching
+
+  // The installed list failed: its notice above already says so, and an empty-state line (or a
+  // skeleton) underneath an error contradicts it.
+  if (installedOnly && failed) {
+    return null
+  }
+
+  // The installed list has not answered yet: its place, not "no results".
+  if (installedOnly && pending) {
+    return <AgentCapabilitySkeleton />
+  }
+
+  return installed ? (
+    <section className="agent-capability-section">
+      <header>
+        <h3>{copy.plugins.onAgent}</h3>
+        <p>{t.skills.plugins.emptyAll}</p>
+      </header>
+    </section>
+  ) : (
+    <CatalogNoResults onClear={onClear} />
+  )
+}
+
+/** One agent's Skills or Plugins (Figma 895:14967, 895:16810): the library banner, then the
+ *  agent's own sections, each row with its switch and ⋯ (or + Add for what it has not got). */
+function AgentCatalog({
+  kind,
+  query,
+  onQueryChange,
+  searchHints,
+  isInstalled,
+  actions,
+  headerActions,
+  installedFailed,
+  notice,
+  installedOnly,
+  entries,
+  libraryCount,
+  facets,
+  onClear,
+  limit,
+  onMore,
+  pending,
+  error,
+  onRetry,
+  renderAction,
+  selected,
+  detailOpen,
+  onDetailOpenChange,
+  onSelect,
+  details,
+  installedPending
+}: AgentCatalogProps) {
+  const { t, locale } = useI18n()
+  const c = t.catalog
+  const copy = useAgentCapabilityCopy()
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const banner = kind === 'skills' ? copy.skills : copy.plugins
+
+  const activeFacetCount =
+    facets.sources.length +
+    facets.categories.length +
+    facets.tags.length +
+    Number(facets.installedOnly) +
+    Number(facets.updatesOnly)
+
+  const sections = agentCatalogSections({ kind, entries, isInstalled, copy })
+  const browse = useLibraryHref(kind)
+
+  const open = (entry: CatalogEntry) => {
+    onSelect(entry.id)
+    onDetailOpenChange(true)
+  }
+
+  return (
+    <div className="agent-capability-list">
+      {installedOnly ? null : (
+      <AgentCapabilityBanner
+        action={
+          <Button asChild variant="outline">
+            <Link to={browse}>{banner.browse}</Link>
+          </Button>
+        }
+        // The count line is held while the feed loads, so the sections below never move down.
+        description={
+          libraryCount ? (
+            banner.bannerBody(libraryCount.toLocaleString(locale))
+          ) : pending ? (
+            <Skeleton className="agent-capability-skeleton-line" />
+          ) : undefined
+        }
+        title={banner.bannerTitle}
+      />
+      )}
+      <CapabilitySearch
+        actions={
+          <>
+            {headerActions}
+            {actions}
+          </>
+        }
+        hints={searchHints}
+        onChange={value => onQueryChange?.(value)}
+        placeholder={kind === 'skills' ? c.searchSkills : c.searchPlugins}
+        scope={kind === 'skills' ? t.skills.tabSkills : t.skills.tabPlugins}
+        value={query ?? ''}
+      />
+      {activeFacetCount > 0 && (
+        <Button className="justify-self-start" onClick={onClear} size="sm" variant="outline">
+          {c.clearFilters}
+        </Button>
+      )}
+      {notice}
+      {error && (
+        <CatalogAlert onRetry={onRetry} retryLabel={c.retry} title={c.loadFailed}>
+          {error.message}
+        </CatalogAlert>
+      )}
+      {!entries.length && pending ? <AgentCapabilitySkeleton /> : null}
+      {/* Until the installed list answers, the agent's own section holds its place above the library. */}
+      {entries.length > 0 && installedPending ? <AgentCapabilitySkeleton /> : null}
+      {sections.map(section => {
+        if (installedPending && section.id !== 'available') {
+          return null
+        }
+
+        const all = expanded.has(section.id) || Boolean(query)
+        // The library can hold ~100k entries: it opens on a preview, then pages, never "all".
+        const cap = section.id === 'available' ? (all ? limit : AVAILABLE_PREVIEW) : all ? undefined : section.preview
+        const shown = cap === undefined ? section.entries : section.entries.slice(0, cap)
+        const total = section.entries.length
+        const expand = () => setExpanded(current => new Set(current).add(section.id))
+
+        const footer =
+          shown.length >= total ? null : section.id === 'available' ? (
+            <AgentCapabilityMore label={c.more} onClick={all ? onMore : expand} />
+          ) : (
+            <AgentCapabilityMore label={copy.showAll(total)} onClick={expand} />
+          )
+
+        return (
+          <AgentCapabilitySection
+            description={section.describe(shown.length, total)}
+            footer={footer}
+            key={section.id}
+            title={section.title}
+          >
+            {shown.map(entry => (
+              <AgentCapabilityRow
+                controls={renderAction(entry)}
+                description={entry.description}
+                entryId={entry.id}
+                key={entry.id}
+                name={entry.name}
+                onOpen={() => open(entry)}
+                tags={agentCatalogTags(kind, entry)}
+              />
+            ))}
+          </AgentCapabilitySection>
+        )
+      })}
+      {entries.length === 0 && !pending && !error && (
+        <AgentCatalogEmpty
+          failed={installedFailed ?? Boolean(notice)}
+          installedOnly={Boolean(installedOnly)}
+          onClear={onClear}
+          pending={installedPending}
+          searching={Boolean(query)}
+        />
+      )}
+      <InstalledListLibraryLink label={banner.browse} shown={Boolean(installedOnly)} to={browse} />
+      {selected && (
+        <CatalogDetailDialog
+          onOpenChange={onDetailOpenChange}
+          onSelect={onSelect}
+          open={detailOpen}
+          order={entries}
+          selectedId={selected.id}
+        >
+          {details}
+        </CatalogDetailDialog>
+      )}
+    </div>
+  )
+}
+
+/** The redesigned catalog is cards-only; classic keeps the list/card choice it persisted. */
+function useCatalogCardView(twoRow: boolean) {
+  const saved = useStore($catalogCardView)
+
+  return { cardView: twoRow || saved, savedCardView: saved }
+}
+
 // Props take no destructuring defaults: React Compiler 1.0 skips components that have them.
 export const CatalogBrowser = memo(function CatalogBrowser({
   kind,
+  agentLayout,
   isInstalled,
   onInstall,
   isInstalling,
@@ -320,10 +903,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   matchInstalled,
   actions,
   headerActions,
+  installedFailed,
   installedPending,
   notice,
   renderInstalledDetail,
   renderInstalledAction,
+  installedOnly,
   selectedEntryId,
   query,
   onQueryChange,
@@ -331,9 +916,23 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 }: CatalogBrowserProps) {
   const { t } = useI18n()
   const c = t.catalog
-  const cardView = useStore($catalogCardView)
-  const { data, isPending, error, refetch } = useCatalog(kind)
-  const deferredQuery = useDeferredValue((query ?? '').trim().toLowerCase())
+  const redesign = usePortalShell()
+  // The redesigned page gives this tab its own tools row under the tab row (HADESK-336); classic,
+  // embedded and headerless surfaces keep the one-row header they have always had.
+  const twoRow = usePageStickySecondary()
+  // The redesigned catalog is cards/discovery only, even if classic saved a list preference;
+  // classic keeps that stored choice for itself.
+  const { cardView, savedCardView } = useCatalogCardView(twoRow)
+
+  const { data, fetched, installed, isPending, error, refetch } = useDeferredCatalog(
+    kind,
+    installedEntries,
+    Boolean(installedOnly)
+  )
+
+  const normalizedQuery = (query ?? '').trim().toLowerCase()
+  const deferredRawQuery = useDeferredValue(normalizedQuery)
+  const deferredQuery = normalizedQuery ? deferredRawQuery : ''
   const [selectedId, setSelectedId] = useState<string | null>(selectedEntryId ?? null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [limit, setLimit] = useState(PAGE_SIZE)
@@ -367,73 +966,96 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   }, [selectedEntryId])
 
   const root = useRef<HTMLDivElement>(null)
-  useEffect(() => (CATALOG_POINTER_ENABLED && root.current ? trackCatalogPointer(root.current) : undefined), [])
+  useEffect(
+    () => (CATALOG_POINTER_ENABLED && !redesign && root.current ? trackCatalogPointer(root.current) : undefined),
+    [redesign]
+  )
 
-  const entries = mergeInstalled(data ?? [], installedEntries ?? [], matchInstalled)
-  const visible = isSuperseded ? entries.filter(entry => !isSuperseded(entry)) : entries
-  const filtered = sortCatalog(filterCatalog(visible, facets, deferredQuery, isInstalled, kind), sort, kind)
+  const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded)
+
+  const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort)
+  const visibleById = memoCatalogById(visible)
+  const categories = memoCatalogCategories(visible)
+  const sources = memoCatalogSources(visible, kind)
+  const tags = memoCatalogTags(visible, facets.tags, TAG_LIMIT)
 
   const discover = isDiscoverView(facets, deferredQuery, kind, sort)
   const pageOrder = filtered
 
-  const selected = visible.find(entry => entry.id === selectedId) ?? filtered[0]
+  const selected = (selectedId ? visibleById.get(selectedId) : undefined) ?? filtered[0]
   const related = detailRelated(filtered, selected, !cardView || detailOpen)
 
-  const searchFor = (value: string) => {
-    onQueryChange?.(value)
-    resetSelection()
-  }
+  const searchFor = useCallback(
+    (value: string) => {
+      onQueryChange?.(value)
+      setLimit(PAGE_SIZE)
+      setSelectedId(null)
+      setDetailOpen(false)
+    },
+    [onQueryChange]
+  )
 
   const clearFilters = () => {
     onQueryChange?.('')
     filters.clear()
   }
 
-  const openEntry = (entry: CatalogEntry) => {
+  const openEntry = useCallback((entry: CatalogEntry) => {
     setSelectedId(entry.id)
     setDetailOpen(true)
-  }
+  }, [])
 
+  const loadMore = useCallback(() => setLimit(value => value + PAGE_SIZE), [])
   // Installed entries get the owner's switch + ⋯ menu; the rest get a one-way +.
   // Hero cards and the detail have room to spell it out: "+ Install".
-  const entryAction = (entry: CatalogEntry, labeled?: boolean) =>
-    renderInstalledAction?.(entry) || (
-      <CatalogEntryInstall
-        entry={entry}
-        installed={isInstalled(entry)}
-        installedPending={Boolean(installedPending)}
-        installing={isInstalling?.(entry) ?? false}
-        kind={kind}
-        labeled={labeled}
-        onInstall={() => {
-          if (kind === 'plugins') {
-            setDetailOpen(false)
-          }
+  const entryAction = useCallback(
+    (entry: CatalogEntry, labeled?: boolean) =>
+      renderInstalledAction?.(entry) || (
+        <CatalogEntryInstall
+          entry={entry}
+          installed={isInstalled(entry)}
+          installedPending={Boolean(installedPending)}
+          installing={isInstalling?.(entry) ?? false}
+          kind={kind}
+          labeled={labeled}
+          onInstall={() => {
+            if (kind === 'plugins') {
+              setDetailOpen(false)
+            }
 
-          onInstall(entry)
-        }}
-      />
-    )
-
-  const card = (entry: CatalogEntry, accentIndex: number, variant: CatalogCardVariant = 'default', placement?: React.CSSProperties) => (
-    <CatalogCard
-      accentIndex={accentIndex}
-      action={entryAction(entry, variant === 'hero')}
-      entry={entry}
-      key={entry.id}
-      onCategory={filters.chooseCategory}
-      onOpen={openEntry}
-      onSearch={searchFor}
-      onTag={filters.toggleTag}
-      style={placement}
-      variant={variant}
-    />
+            onInstall(entry)
+          }}
+        />
+      ),
+    [installedPending, isInstalled, isInstalling, kind, onInstall, renderInstalledAction]
   )
 
+  const card = useCallback(
+    (
+      entry: CatalogEntry,
+      accentIndex: number,
+      variant: CatalogCardVariant = 'default',
+      placement?: React.CSSProperties
+    ) => (
+      <CatalogCard
+        accentIndex={accentIndex}
+        action={entryAction(entry, variant === 'hero')}
+        entry={entry}
+        key={entry.id}
+        onCategory={filters.chooseCategory}
+        onOpen={openEntry}
+        onSearch={searchFor}
+        onTag={filters.toggleTag}
+        style={placement}
+        variant={variant}
+      />
+    ),
+    [entryAction, filters.chooseCategory, filters.toggleTag, openEntry, searchFor]
+  )
   const details = selected ? (
     <CatalogDetail
       action={entryAction(selected, true)}
-      dialog={cardView}
+      dialog={agentLayout || cardView}
       entry={selected}
       kind={kind}
       management={renderInstalledDetail?.(selected)}
@@ -445,43 +1067,74 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     />
   ) : null
 
-  const sortControl = <CatalogSortSelect entries={visible} kind={kind} onChange={filters.setSort} value={sort} />
+  const toggleView = () => {
+    setDetailOpen(false)
+    $catalogCardView.set(!savedCardView)
+  }
+  // Row 2's Sort is standalone (after Filters) and skills-only; classic keeps its popover select.
+  const sortControl = catalogSortControl(twoRow, kind, visible, sort, filters.setSort)
 
   const filterKey = [facets.sources, facets.categories, facets.tags].map(list => list.join(',')).join(':')
+
+  if (agentLayout) {
+    return (
+      <AgentCatalog
+        actions={actions}
+        detailOpen={detailOpen}
+        details={details}
+        entries={filtered}
+        error={error}
+        facets={facets}
+        headerActions={headerActions}
+        installedFailed={installedFailed}
+        installedOnly={installedOnly}
+        installedPending={Boolean(installedPending)}
+        isInstalled={isInstalled}
+        kind={kind}
+        libraryCount={fetched?.length}
+        limit={limit}
+        notice={notice}
+        onClear={clearFilters}
+        onDetailOpenChange={setDetailOpen}
+        onMore={() => setLimit(value => value + PAGE_SIZE)}
+        onQueryChange={onQueryChange}
+        onRetry={() => void refetch()}
+        onSelect={setSelectedId}
+        pending={isPending}
+        query={query}
+        renderAction={entryAction}
+        searchHints={searchHints}
+        selected={selected}
+      />
+    )
+  }
 
   return (
     <div className="@container/catalog flex h-full min-h-0 min-w-0" data-catalog={kind} ref={root}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-catalog-results>
-          {/* Search owns the header; kind-specific setup actions and the view toggle share the end slot. */}
-          <CatalogSearchHeader
-            actions={headerActions}
-            cardView={cardView}
-            hints={searchHints}
-            kind={kind}
-            onQueryChange={onQueryChange}
-            onToggleView={() => {
-              setDetailOpen(false)
-              $catalogCardView.set(!cardView)
-            }}
-            query={query}
-          />
-          <CatalogFilterBar
+          {/* HADESK-336: the tab row is tabs only; this tab's search, filters, Sort and setup
+              actions own the tools row beneath it. Classic keeps one inline row with its view
+              toggle. */}
+          <CatalogControlRows
             actions={actions}
-            categories={catalogCategories(visible)}
+            cardView={cardView}
+            categories={categories}
             facets={facets}
+            filters={filters}
+            headerActions={headerActions}
             kind={kind}
-            onCategory={filters.toggleCategory}
             onClear={clearFilters}
-            onInstalled={filters.toggleInstalled}
-            onSource={filters.toggleSource}
-            onTag={filters.toggleTag}
-            onUpdates={filters.toggleUpdates}
+            onQueryChange={onQueryChange}
+            onToggleView={toggleView}
+            query={query}
             resultCount={filtered.length}
+            searchHints={searchHints}
             sortControl={sortControl}
-            sources={catalogSources(visible, kind)}
-            tags={catalogTags(visible, facets.tags, TAG_LIMIT)}
-            updateCount={visible.filter(entry => entry.updateAvailable).length}
+            sources={sources}
+            tags={tags}
+            twoRow={twoRow}
+            updateCount={updateCount}
           />
           {notice}
           {error && entries.length > 0 && (
@@ -491,24 +1144,23 @@ export const CatalogBrowser = memo(function CatalogBrowser({
           )}
           <div className="min-h-0 flex-1">
             {!entries.length && (isPending || error) ? (
-              <CatalogLoadState error={error} onRetry={() => void refetch()} />
+              <CatalogLoadState error={error} kind={kind} onRetry={() => void refetch()} />
             ) : !selected ? (
               <CatalogNoResults onClear={clearFilters} />
             ) : cardView ? (
               <>
-                <div className="flex h-full min-h-0 flex-col" data-catalog-cards={kind}>
-                  <div
-                    className="capabilities-scroll"
-                    data-catalog-scroll
-                    key={`${filterKey}:${sort}:${deferredQuery}:${facets.installedOnly}:${facets.updatesOnly}`}
-                  >
-                    {discover ? (
-                      <CatalogDiscovery actions={actions} byCategory={facets.categories.length > 1} card={card} entries={filtered} kind={kind} narrowed={facets.sources.length > 0 || facets.categories.length > 1} onCategory={filters.chooseCategory} />
-                    ) : (
-                      <CatalogFilteredCards card={card} entries={filtered.slice(0, limit)} more={filtered.length > limit} onMore={() => setLimit(value => value + PAGE_SIZE)} />
-                    )}
-                  </div>
-                </div>
+                <CatalogCards
+                  actions={actions}
+                  card={card}
+                  discover={discover}
+                  entries={filtered}
+                  facets={facets}
+                  kind={kind}
+                  limit={limit}
+                  onCategory={filters.chooseCategory}
+                  onMore={loadMore}
+                  scrollKey={`${filterKey}:${sort}:${deferredQuery}:${facets.installedOnly}:${facets.updatesOnly}`}
+                />
                 <CatalogDetailDialog
                   onOpenChange={setDetailOpen}
                   onSelect={setSelectedId}
@@ -539,7 +1191,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                         selected={entry.id === selected.id}
                       />
                     ))}
-                    {filtered.length > limit && <CatalogMoreButton onMore={() => setLimit(value => value + PAGE_SIZE)} />}
+                    {filtered.length > limit && (
+                      <CatalogMoreButton onMore={() => setLimit(value => value + PAGE_SIZE)} />
+                    )}
                   </ListColumn>
                   <DetailColumn footer={c.snapshotHint}>
                     <div className="sm:hidden">

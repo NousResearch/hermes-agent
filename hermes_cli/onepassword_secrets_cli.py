@@ -18,6 +18,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 from agent.secret_sources import onepassword as op_src
+from agent.secret_sources.registry import preserve_existing_names
 from hermes_cli._secrets_common import (
     arg,
     cfg_str,
@@ -297,7 +298,9 @@ def cmd_token(args: argparse.Namespace) -> int:
 
 def cmd_sync(args: argparse.Namespace) -> int:
     console = Console()
-    op_cfg = _op_cfg()
+    cfg = load_config()
+    op_cfg = section_cfg(cfg, "onepassword")
+    preserve = preserve_existing_names(cfg.get("secrets"))
     if not require_enabled(console, op_cfg, "1Password", "onepassword"):
         return 1
 
@@ -323,6 +326,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
             binary_path=binary_path,
             override_existing=bool(op_cfg.get("override_existing", True)),
             cache_ttl_seconds=0,  # an explicit sync always resolves fresh
+            preserve=preserve,
         )
         if result.error:
             console.print(f"[red]{console_safe(result.error)}[/red]")
@@ -336,30 +340,34 @@ def cmd_sync(args: argparse.Namespace) -> int:
         console.print(f"\n  [green]Exported {len(result.applied)} secret(s) into current process.[/green]")
         return 0
 
-    # Dry-run: resolve fresh (no cache) and preview, mutating nothing.
-    try:
-        secrets, warnings = op_src.fetch_onepassword_secrets(
-            references=references,
-            account=account,
-            token_env=token_env,
-            binary_path=binary_path,
-            use_cache=False,
-        )
-    except RuntimeError as exc:
-        console.print(f"[red]{console_safe(str(exc))}[/red]")
-        return 1
-
+    # Dry-run: resolve fresh (no cache) and preview, mutating nothing. Only the refs --apply
+    # would fetch are resolved, so a preserved value never runs op and both exit alike.
     override = bool(op_cfg.get("override_existing", True))
+    skips = {name: op_src.skip_reason(name, token_env=token_env, override_existing=override,
+                                      preserve=preserve) for name in references}
+    valid, warnings = op_src._validate_references(references)
+    secrets: dict = {}
+    to_fetch = {name: ref for name, ref in valid.items() if not skips[name]}
+    if to_fetch:
+        try:
+            secrets, fetch_warnings = op_src.fetch_onepassword_secrets(
+                references=to_fetch,
+                account=account,
+                token_env=token_env,
+                binary_path=binary_path,
+                use_cache=False,
+            )
+        except RuntimeError as exc:
+            console.print(f"[red]{console_safe(str(exc))}[/red]")
+            return 1
+        warnings += fetch_warnings
 
     def action(name: str) -> str:
-        if name == token_env:
-            return "[dim]skip (token var)[/dim]"
+        if skips[name]:
+            return f"[dim]skip ({skips[name]})[/dim]"
         if name not in secrets:
             return "[red]unresolved (see warnings)[/red]"
-        already = bool(os.environ.get(name))
-        if already and not override:
-            return "[dim]skip (already set)[/dim]"
-        return "[green]would export[/green]" + (" (overrides)" if already else "")
+        return "[green]would export[/green]" + (" (overrides)" if os.environ.get(name) else "")
 
     print_table(console, (("Env var", {"style": "cyan"}), "Action"),
                 ((name, action(name)) for name in sorted(references)), warnings)

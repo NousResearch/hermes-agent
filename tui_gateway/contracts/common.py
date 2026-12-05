@@ -130,6 +130,7 @@ class StoredSessionRow(OpenModel):
     cwd: str | None = None
     git_branch: str | None = None
     git_repo_root: str | None = None
+    project_id: str | None = None
     parent_session_id: str | None = None
     pinned: bool | None = None
     unread: bool | None = None
@@ -305,9 +306,7 @@ class PlanUsage(Result):
     kind: str
     plan: str | None = None
     gauges: list[PlanUsageGauge] = Field(default_factory=list)
-    # Ids the gateway labels ``top_tier`` (Large).
-    top_tier_model_ids: list[str] = Field(default_factory=list)
-    # Ids billed to a subscription the account holds: ``free`` in ``usage_levels`` (never dimmed), no "Free" tag.
+    # Ids billed to a subscription the account holds: in ``usage_free_models`` (never dimmed), no "Free" chip.
     subscription_model_ids: list[str] = Field(default_factory=list)
     featured_model_ids: list[str] = Field(default_factory=list)
     paused_reason: str | None = None

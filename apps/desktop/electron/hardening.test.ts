@@ -531,7 +531,8 @@ test('writeSecretFileAtomic cannot be redirected through a symlink planted at th
     try {
       fs.symlinkSync(victim, `${target}.tmp`, 'file')
     } catch (error: any) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         context.skip('creating a file symlink requires host permission')
       }
 
@@ -637,7 +638,8 @@ test('tightenSecretFileMode never changes a symlink target', context => {
     try {
       fs.symlinkSync(victim, target, 'file')
     } catch (error: any) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         context.skip('creating a file symlink requires host permission')
       }
 
@@ -702,7 +704,7 @@ test('tightenSecretFileMode leaves Windows alone rather than flipping the read-o
   } as any
 
   assert.equal(tightenSecretFileMode('C:\\Users\\me\\connection.json', { fs: fakeFs, platform: 'win32' }), true)
-  assert.deepEqual(chmods, [], 'no chmod on win32')
+  assert.equal(chmods.length, 0, 'no chmod on win32')
 
   // Same fs, POSIX: the chmod does happen, proving the platform gate is what
   // suppressed it above.
@@ -975,7 +977,8 @@ function trySymlink(target: string, link: string, type?: 'dir' | 'file' | 'junct
 
     return true
   } catch (error) {
-    if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+    const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
       return false
     }
 
@@ -1106,7 +1109,8 @@ test('resolveReadableFileForIpc blocks symlinks whose realpath is sensitive', as
     try {
       fs.symlinkSync(envPath, linkPath, 'file')
     } catch (error) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         // symlink creation is not permitted on this platform — skip
         return
       }
@@ -1152,7 +1156,8 @@ test('resolveDirectoryForIpc accepts directory symlinks or junctions', async () 
     try {
       fs.symlinkSync(directory, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
     } catch (error) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         // directory symlink creation is not permitted on this platform — skip
         return
       }

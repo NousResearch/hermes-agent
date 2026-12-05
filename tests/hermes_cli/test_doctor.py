@@ -18,7 +18,6 @@ import hermes_constants
 from hermes_cli import config as config_mod
 import hermes_cli.gateway as gateway_cli
 from hermes_cli import doctor as doctor_mod
-from hermes_cli.doctor_config import _has_provider_env_config
 from hermes_cli.doctor_report import Finding
 import shutil
 from hermes_cli import doctor_tools
@@ -111,17 +110,6 @@ class TestDoctorPlatformHints:
         assert guidance in hint
         assert f"run `{guidance}`" not in hint
         assert "hermes update" not in hint
-
-
-class TestProviderEnvDetection:
-    def test_detects_openai_api_key(self):
-        content = "OPENAI_BASE_URL=http://localhost:1234/v1\nOPENAI_API_KEY=***"
-        assert _has_provider_env_config(content)
-
-
-    def test_returns_false_when_no_provider_settings(self):
-        content = "TERMINAL_ENV=local\n"
-        assert not _has_provider_env_config(content)
 
 
 class TestDoctorToolAvailabilitySummary:
@@ -1661,3 +1649,152 @@ def test_profile_alias_status_follows_the_wrapper_the_profile_really_has(monkeyp
     assert "no alias" in status["ops"]  # a foreign ops.bat is not ops's alias
     old = next(p for p in profiles.list_profiles() if p.name == "old")
     assert old.alias_path == tmp_path / ".local" / "bin" / "old"  # never the foreign old.bat (uninstall unlinks it)
+
+
+# ---------------------------------------------------------------------------
+# Named custom providers: key_env must actually be set
+# ---------------------------------------------------------------------------
+
+def _doctor_output_for_config(monkeypatch, tmp_path, config_text: str) -> str:
+    home = tmp_path / ".hermes"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(config_text, encoding="utf-8")
+    monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+    monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", tmp_path / "project")
+    monkeypatch.setattr(doctor_mod, "_DHH", str(home))
+    (tmp_path / "project").mkdir(exist_ok=True)
+    fake_model_tools = types.SimpleNamespace(
+        check_tool_availability=lambda *a, **kw: ([], []),
+        TOOLSET_REQUIREMENTS={},
+    )
+    monkeypatch.setitem(sys.modules, "model_tools", fake_model_tools)
+    try:
+        from hermes_cli import auth as _auth_mod
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_minimax_oauth_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_gemini_oauth_auth_status", dict)
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
+    except Exception:
+        pass
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        doctor_mod.run_doctor(Namespace(fix=False))
+    return buf.getvalue()
+
+
+_KEY_ENV_CONFIG = (
+    "model:\n"
+    "  provider: mylocal\n"
+    "  default: gemma-4-e4b-it-mlx\n"
+    "providers:\n"
+    "  mylocal:\n"
+    "    base_url: http://127.0.0.1:1234/v1\n"
+    "    key_env: MYLOCAL_API_KEY\n"
+)
+_KEY_ENV_MESSAGE = "model.provider 'mylocal' reads its API key from MYLOCAL_API_KEY, which is not set"
+
+
+_LEGACY_KEY_ENV_CONFIG = (
+    "model:\n"
+    "  provider: mylocal\n"
+    "  default: gemma-4-e4b-it-mlx\n"
+    "custom_providers:\n"
+    "  - name: mylocal\n"
+    "    base_url: http://127.0.0.1:1234/v1\n"
+    "    key_env: MYLOCAL_API_KEY\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("config_text", "env_value", "flagged"),
+    [
+        (_KEY_ENV_CONFIG, None, True),
+        (_LEGACY_KEY_ENV_CONFIG, None, True),
+        (_KEY_ENV_CONFIG, "lm-secret", False),
+        (_KEY_ENV_CONFIG + "    api_key: inline-secret\n", None, False),
+        (_KEY_ENV_CONFIG + "    key_cmd: print-my-token\n", None, False),
+        (_KEY_ENV_CONFIG.replace("provider: mylocal", "provider: nous"), None, False),
+    ],
+    ids=["unset", "legacy-list", "variable-set", "inline-api-key", "key-cmd", "not-the-active-provider"],
+)
+def test_run_doctor_flags_an_unset_key_env_only_when_nothing_else_supplies_the_key(
+    monkeypatch, tmp_path, config_text, env_value, flagged,
+):
+    """The registry credential check skips named custom providers, and the runtime resolves their
+    key as key_env, then inline api_key, then key_cmd: an unset key_env with neither fallback passed
+    doctor and failed every request with an auth error."""
+    if env_value is None:
+        monkeypatch.delenv("MYLOCAL_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("MYLOCAL_API_KEY", env_value)
+
+    out = _doctor_output_for_config(monkeypatch, tmp_path, config_text)
+
+    assert ("MYLOCAL_API_KEY, which is not set" in out) is flagged
+    if flagged:
+        assert _KEY_ENV_MESSAGE in out and "declares key_env: MYLOCAL_API_KEY" in out
+
+
+_TEMPLATE_ENV = "# OPENROUTER_API_KEY=\nSTT_OPENAI_BASE_URL=https://stt.example/v1\nTERMINAL_TIMEOUT=60\n"
+_INLINE_KEY_CONFIG = (
+    '{"model": {"provider": "custom:mylocal", "default": "m1"},'
+    ' "providers": {"mylocal": {"base_url": "https://my.example/v1", "api_key": "inline-secret"}}}'
+)
+
+
+@pytest.mark.parametrize(
+    ("config_text", "env_text", "nous_logged_in", "configured"),
+    [
+        ('{"model": {"provider": "auto", "base_url": "https://openrouter.ai/api/v1"}}', _TEMPLATE_ENV, False, False),
+        (_INLINE_KEY_CONFIG, "TERMINAL_TIMEOUT=60\n", False, True),
+        ('{"model": {"provider": "nous"}}', "TELEGRAM_BOT_TOKEN=1:a\n", True, True),
+        ('{"model": {"provider": "openrouter"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, True),
+        ('{"model": {"provider": "gemini"}}', "GEMINI_API_KEY=AIza-real\n", False, True),
+        ('{"model": {"provider": "gemini"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
+        ('{"model": {"provider": "openrouter"}}', _TEMPLATE_ENV, False, "pool"),
+        ('{"model": {"provider": "custom", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "ollama", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "lmstudio", "base_url": "http://127.0.0.1:1234/v1"}}', _TEMPLATE_ENV, False, True),
+        ('{"model": {"provider": "openai", "default": "gpt-5"}}', "OPENAI_API_KEY=sk-test-x\n", False, True),
+        ('{"model": {"provider": "openai", "default": "gpt-5"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
+    ],
+    ids=["commented-template-and-base-url-only", "inline-config-key", "oauth-login", "env-key",
+         "registry-key-outside-the-old-name-list", "another-providers-key", "pool-only-key", "keyless-local-endpoint",
+         "keyless-local-server-alias", "keyless-lmstudio", "direct-openai-alias", "direct-openai-alias-other-key"],
+)
+def test_env_check_reports_a_credential_exactly_where_a_turn_finds_one(
+    monkeypatch, tmp_path, config_text, env_text, nous_logged_in, configured,
+):
+    """The credential row substring-scanned the .env text: commented template keys passed it, while
+    a key in config.yaml or an OAuth login was reported missing and sent to 'hermes setup'. The
+    row asks the runtime's resolution, so a key for any registry provider, a `hermes auth add`
+    pool key and a keyless local endpoint all count, and another provider's key does not."""
+    import json
+    from hermes_cli import auth as auth_mod
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text(config_text, encoding="utf-8")
+    (home / ".env").write_text(env_text, encoding="utf-8")
+    if configured == "pool":
+        (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openrouter": [
+            {"id": "a1", "label": "k", "auth_type": "api_key", "priority": 0, "source": "manual",
+             "access_token": "sk-or-v1-" + "a" * 40}]}}), encoding="utf-8")
+        configured = True
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    for line in env_text.splitlines():  # `hermes doctor` loads the .env into the process at import
+        if line and not line.startswith("#"):
+            monkeypatch.setenv(*line.split("=", 1))
+    monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+    for getter in ("get_codex_auth_status", "get_minimax_oauth_auth_status", "get_xai_oauth_auth_status"):
+        monkeypatch.setattr(auth_mod, getter, dict)
+    monkeypatch.setattr(auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": nous_logged_in})
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        finding = doctor_config._check_env_file(False)
+
+    assert ("API key or custom endpoint configured" in buf.getvalue()) is configured
+    assert ("Run 'hermes setup' to configure API keys" in finding.issues) is not configured

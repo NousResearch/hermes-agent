@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import traceback
 from contextlib import suppress
@@ -30,6 +31,10 @@ logger = logging.getLogger(__name__)
 # different ``timeout_seconds`` overrides in one region need two clients (None = botocore default).
 _bedrock_runtime_client_cache: dict[tuple[str, Optional[float]], Any] = {}
 _bedrock_control_client_cache: dict[tuple[str, Optional[float]], Any] = {}
+# Mantle SigV4: one boto3 Session per profile home, reused while its credential inputs are unchanged.
+_bedrock_openai_session_cache: dict[str, tuple[tuple[tuple[str, str], ...], tuple, Any]] = {}
+_bedrock_openai_session_lock = threading.Lock()  # guards the per-home lock table only
+_bedrock_openai_session_locks: dict[str, threading.Lock] = {}
 # Routed multiplex profiles: one client per (profile home, service, region, read_timeout). boto3 freezes
 # the credential chain into the client too, so a region-only slot would sign profile B's calls with A's keys.
 _bedrock_clients_by_home: dict[tuple[str, str, str, Optional[float]], Any] = {}
@@ -203,6 +208,7 @@ def reset_client_cache():
     """Clear cached boto3 clients. Used in tests and profile switches."""
     _bedrock_runtime_client_cache.clear()
     _bedrock_control_client_cache.clear()
+    _bedrock_openai_session_cache.clear()
     _bedrock_clients_by_home.clear()
     _inference_profile_model_cache.clear()
     _DEFAULT_WINDOW_WARNED.clear()
@@ -295,6 +301,54 @@ def resolve_bedrock_bearer_token(env: Optional[dict[str, str]] = None) -> str:
     return (os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "") or "").strip()
 
 
+def _aws_ambient_env() -> tuple[tuple[str, str], ...]:
+    """Every ``AWS_*`` var boto3.Session() may read when the scoped kwargs leave the chain open.
+    The whole prefix, not a list: botocore's chain picks identity from many of them (web identity
+    ``AWS_ROLE_ARN`` / ``AWS_WEB_IDENTITY_TOKEN_FILE`` / ``AWS_ROLE_SESSION_NAME``, container
+    ``AWS_CONTAINER_*``, ``AWS_SECURITY_TOKEN``, ``AWS_ENDPOINT_URL_STS``, ...), and a missed one
+    keeps signing with the old identity."""
+    return tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("AWS_")))
+
+
+def _bedrock_openai_session():
+    """The Mantle signer's boto3 Session, reused across requests like the cached Converse client's.
+
+    A fresh Session per request has a fresh credential resolver, so SSO / credential_process users
+    paid one role-credential fetch per model call and lost botocore's refresh grace (#129720).
+    The slot is per profile home and is rebuilt when the scoped kwargs or the ambient AWS env change,
+    so a multiplexed profile never signs with another profile's Session."""
+    from hermes_constants import get_hermes_home_override, hermes_home_key
+    kwargs = scoped_aws_session_kwargs()
+    home_key = hermes_home_key() if get_hermes_home_override() is not None else ""
+    inputs = tuple(sorted(kwargs.items())) + _aws_ambient_env()
+    boto3 = _require_boto3()
+    with _bedrock_openai_session_lock:
+        home_lock = _bedrock_openai_session_locks.setdefault(home_key, threading.Lock())
+    with home_lock:  # per home: one profile's slow first fetch never stalls another's requests
+        cached = _bedrock_openai_session_cache.get(home_key)
+        if cached is None or cached[0] != inputs or cached[1] != _aws_files_identity(cached[2]):
+            session = boto3.Session(**kwargs)
+            identity = _aws_files_identity(session)  # before the fetch: a rotation mid-fetch rebuilds next time
+            session.get_credentials()  # first resolve under the lock: overlapping first requests fetch once
+            cached = (inputs, identity, session)
+            _bedrock_openai_session_cache[home_key] = cached
+    return cached[2]
+
+
+def _aws_files_identity(session) -> tuple:
+    """Identity of the shared credentials/config files *session* read. Static keys from them are
+    non-refreshing Credentials a reused Session keeps forever, so a rotation in place rebuilds it;
+    SSO / credential_process sessions keep their reuse while those files are unchanged."""
+    identity = []
+    for var in ("credentials_file", "config_file"):
+        try:
+            st = os.stat(os.path.expanduser(str(session._session.get_config_variable(var) or "")))
+            identity.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except OSError:
+            identity.append(None)
+    return tuple(identity)
+
+
 class BedrockOpenAISigV4Auth(httpx.Auth):
     """httpx auth hook that SigV4-signs Bedrock Mantle OpenAI requests."""
 
@@ -304,11 +358,10 @@ class BedrockOpenAISigV4Auth(httpx.Auth):
         self.region = (region or "").strip() or resolve_bedrock_runtime_region()
         self.service = service
 
-    def auth_flow(self, request):  # pragma: no cover - exercised by live call
+    def auth_flow(self, request):
         from botocore.auth import SigV4Auth
         from botocore.awsrequest import AWSRequest
-        kwargs = scoped_aws_session_kwargs()
-        credentials = _require_boto3().Session(**kwargs).get_credentials()
+        credentials = _bedrock_openai_session().get_credentials()
         if credentials is None:
             raise RuntimeError(
                 "No AWS credentials available for Bedrock OpenAI Responses. "
@@ -459,8 +512,8 @@ def has_aws_credentials(env: Optional[dict[str, str]] = None, *, instance_metada
 
 def resolve_bedrock_region(env: Optional[dict[str, str]] = None) -> str:
     """AWS_REGION → AWS_DEFAULT_REGION → botocore configured region (~/.aws/config profiles) → us-east-1."""
-    env = env if env is not None else os.environ
-    explicit = env.get("AWS_REGION", "").strip() or env.get("AWS_DEFAULT_REGION", "").strip()
+    env_map = env if env is not None else os.environ
+    explicit = env_map.get("AWS_REGION", "").strip() or env_map.get("AWS_DEFAULT_REGION", "").strip()
     if explicit:
         return explicit
     with suppress(Exception):
@@ -1647,6 +1700,16 @@ def bedrock_static_context_length(model_id: str) -> Optional[int]:
     from agent.model_metadata import DEFAULT_CONTEXT_LENGTHS, _longest_key_match
     hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, family.group(1))
     return hit[1] if hit else None
+
+
+def bedrock_table_context_length(model_id: str) -> int:
+    """The static window, else the marked default, with no AWS call (an application-profile ARN stays
+    unresolved) and no warning: for a reader that must not reach AWS (an idle status-bar meter)."""
+    if known := bedrock_static_context_length(model_id):
+        return known
+    from agent.context_default_record import mark_context_defaulted
+    mark_context_defaulted()
+    return BEDROCK_DEFAULT_CONTEXT_LENGTH
 
 
 def get_bedrock_context_length(model_id: str, region: str = "", probe: bool = True) -> int:

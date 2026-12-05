@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.compaction_events import publish_micro
 from agent.context_compressor_telemetry import _safe_int
+from agent.conversation_compression_scaffolding import is_user_role_scaffolding
 from session_rules.turns import _content_text_for_contains, record_absorbed_message
 from agent.message_metadata import typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
@@ -186,13 +187,22 @@ class MicroCompactionMixin:
         skill body are not the user's words, so they never fill the sample (``_typed_user_text``)."""
         cc = _cc()
         for message in reversed(messages):
-            if not (isinstance(message, dict) and message.get("role") == "user"
-                    and not self._is_synthetic_compression_user_turn(message)):
+            # The summary input's own test: notices, background results, nudges and snapshots are not the user.
+            if not (self._is_real_user_turn(message) and not is_user_role_scaffolding(message)):
                 continue
             typed = typed_ask_text(message) or cc._typed_user_text(_content_text_for_contains(message.get("content")))
             if typed.strip():
                 return cc._redact_compaction_text(typed.strip())[:_LANGUAGE_REFERENCE_CHARS]
         return ""
+
+    def _summary_language_anchor(self, turns: list[dict[str, Any]]) -> str:
+        """The language rule again, with the user's latest typed message as its reference, for the
+        END of a batch summary request; "" when *turns* hold no user message. The opening rule alone
+        loses to what the model reads last: an English previous summary, English tool output and the
+        English section template (#135470)."""
+        reference = self._micro_language_reference(turns)
+        return (f"\n\n{_cc()._SECTION_INSTRUCTIONS[True]['language']}The user's latest message, for its "
+                f"language only:\n{reference}") if reference else ""
 
     def _defrag_rolling_summary(self, messages: list[dict[str, Any]]) -> bool:
         """Re-summarize the rolling summary text and rewrite the marker in place.
@@ -430,6 +440,7 @@ class MicroCompactionMixin:
             if store is not None:
                 watermark = int(store.messages.active_watermark(session_id).last_active or 0)
             else:
+                assert callable(watermark_of)
                 watermark = watermark_of(session_id)
             _cc()._archive_watermark_for(session_db, session_id, held, watermark, persistence=store)
         except _cc().StaleHeldHistory as exc:
@@ -546,7 +557,7 @@ class MicroCompactionMixin:
         merged: list[dict[str, Any]] = []
         for msg in result:
             prev = merged[-1] if merged else None
-            if _plain_user(msg) and _plain_user(prev):
+            if prev is not None and _plain_user(msg) and _plain_user(prev):
                 prev["content"] = "\n\n".join(c for c in (prev["content"], msg["content"]) if c)
                 drop_stale_api_content(prev)  # merged content invalidates the api_content sidecar
                 # The originals stay in display history as compacted rows; showing the join too

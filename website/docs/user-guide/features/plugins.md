@@ -372,7 +372,11 @@ Authentication is never implicit. With `token_env` set, that bearer token is
 required: if the secret cannot be read in the execution context — for example
 where no profile secret scope is bound, as can happen on worker threads of a
 multiplexed gateway — the transport fails explicitly instead of silently
-calling the service unauthenticated. Where no credential can be bound, use
+calling the service unauthenticated. Where the scope is bound on the
+presenting thread (a standalone CLI or gateway process) the token resolves
+with this plugin alone; the multiplexed-gateway case additionally needs
+the host to run presentation under the caller's context (a companion core
+change, proposed separately). Where no credential can be bound, use
 the explicit tokenless configuration instead: omit `token_env`, set
 `allow_unauthenticated: true` in the plugin settings, and use a loopback
 endpoint (the transport enforces both). Loopback is reachability, not caller
@@ -394,13 +398,19 @@ The protocol is deliberately small. Hermes POSTs the request to
 }
 ```
 
-The service stores it as pending (reply `202` — the body may be empty — or
-`200` with an immediate decision) and answers polls of
+The service stores it as pending (reply `202` — the body may be empty or a
+bound `pending` payload — or `200` with an immediate decision) and answers
+polls of
 `GET {endpoint}/v1/approval-requests/{request_id}` with `{"request_id",
 "request_digest", "status": "pending" | "decided" | "expired", "choice",
-"decided_by"}`. The pending state lives in the service, so a decision may
-arrive minutes later — the transport long-polls inside the host-enforced
-deadline. Every response body, including a `pending` one, must echo the
+"decided_by"}`. The (status, body) pairing is enforced: a decided body on
+a `202`, or a pending or empty body on a `200`, fails the transport. The
+pending state lives in the service, so a decision may arrive minutes
+later — the transport long-polls until just short of the request
+deadline, and the host rejects a decision that completes after its
+deadline; neither statement means the host kills the transport's worker
+thread at the deadline. Every response body, including a `pending` one,
+must echo the
 request's `request_id` and `request_digest` exactly, and a decision is
 accepted only when `choice` is one of the request's `allowed_choices`. Any
 mismatch, malformed body, HTTP error, expiry or deadline overrun fails the
@@ -415,8 +425,10 @@ capped. A minimal example service ships in the plugin's README.
 What leaves the machine is exactly the request JSON above — the redacted
 command/description display text, the pattern keys, the surface, the allowed
 choices and the timeout — sent to the endpoint the operator configured, and
-nowhere else. How long the service retains requests and decisions is the
-operator's responsibility. The plugin keeps no copy of its own; what the
+nowhere else. Retention of, and access to, what the service receives is
+the service operator's responsibility: the plugin cannot govern how long
+the service keeps a request or a decision, nor who it shows them to. The
+plugin keeps no copy of its own; what the
 host retains is what it retains for any approval on any surface — the
 observer-hook records described below and its ordinary approval and
 session logging, which already contain the command.

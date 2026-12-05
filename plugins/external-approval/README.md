@@ -33,7 +33,15 @@ holding the bearer token; it is sent as `Authorization: Bearer …`. A
 configured token is required: if the secret cannot be read in the execution
 context — for example where no profile secret scope is bound, as can happen
 on worker threads of a multiplexed gateway — or is not set, the transport
-fails explicitly and never falls back to an unauthenticated call. Where no
+fails explicitly and never falls back to an unauthenticated call. The
+distinction is the topology: where the scope is bound on the presenting
+thread (a standalone CLI or gateway process) the token resolves with this
+plugin alone; the multiplexed-gateway case additionally needs the host to
+run presentation under the caller's context. The credential read itself
+is coupled to `agent.secret_scope`'s current surface (`get_secret`,
+`UnscopedSecretError`) — the path the plugin house rules prescribe; if
+that surface changes, this plugin changes with it. The coupling is
+confined to a single import in `client.py`. Where no
 credential can be bound, tokenless operation is available as an explicit
 opt-in: omit `token_env`, set `allow_unauthenticated: true`, and use a
 loopback endpoint — the transport enforces both conditions. Loopback is
@@ -45,8 +53,10 @@ local approval service on the same host).
 ## Protocol (v1)
 
 Hermes is the client; the pending state lives in your service, so a decision
-may arrive minutes after the request (the transport long-polls inside the
-host-enforced deadline).
+may arrive minutes after the request. The transport long-polls until just
+short of the request deadline, and the host rejects a decision that
+completes after its deadline — two separate statements: neither means the
+host kills the transport's worker thread at the deadline.
 
 ```
 POST {endpoint}/v1/approval-requests
@@ -60,8 +70,10 @@ Authorization: Bearer <token>
   "allowed_choices": ["once", "session", "always", "deny"],
   "timeout_seconds": 300
 }
-→ 202 Accepted (stored as pending; the body may be empty), or 200 with an
-  immediate decision body
+→ 202 Accepted (stored as pending; the body may be empty or a bound
+  pending payload), or 200 with an immediate decision body. The pairing
+  is enforced: a decided body on a 202, or a pending or empty body on a
+  200, fails the transport.
 
 GET {endpoint}/v1/approval-requests/{request_id}
 → { "request_id": "…", "request_digest": "…",
@@ -84,8 +96,9 @@ authority's self-declared identity string (a user id, a queue name, a
 ticket id) — not an authenticated one; this plugin logs it with control
 characters stripped and the length capped. What the service receives is the
 request JSON above (redacted display text, pattern keys, surface, allowed
-choices, timeout); how long it retains requests and decisions is the
-service operator's responsibility.
+choices, timeout); retention of, and access to, what the service receives
+is the service operator's responsibility — the plugin cannot govern how
+long the service keeps a request or a decision, nor who it shows them to.
 
 ## Minimal example service
 

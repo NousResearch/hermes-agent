@@ -53,6 +53,9 @@ _SESSION_VARS = (
 # (steer, redirect) clears its user in place (``absorb_turn_input``); the worker's copied ACTOR vars
 # cannot change from outside, so ``get_session_env`` re-reads the actor through it.
 _SESSION_TURN_EVENT: ContextVar[Any] = ContextVar("HERMES_SESSION_TURN_EVENT", default=None)
+# The SessionSource the running gateway turn is bound to; ``gateway.access_groups.current_access``
+# resolves the turn's access group from it. In-process only, never exported to a child env.
+_SESSION_ACCESS_SOURCE: ContextVar[Any] = ContextVar("HERMES_SESSION_ACCESS_SOURCE", default=None)
 _ACTOR_VAR_NAMES = frozenset({"HERMES_SESSION_ACTOR_ID", "HERMES_SESSION_ACTOR_NAME"})
 
 # Whether this channel can route an ASYNC completion back AFTER the turn ends (see
@@ -163,7 +166,7 @@ def set_session_vars(
     message_id: str = "", profile: str = "", cwd: str = "", async_delivery: bool = True,
     ui_session_id: str = "", cron_session: Any = _UNSET, parent_chat_id: str = "",
     session_history_delivery: str | None = None, actor_id: str | None = None, actor_name: str | None = None,
-    turn_event: Any = None,
+    turn_event: Any = None, access_source: Any = None,
 ) -> list:
     """Set all session context variables and return reset tokens.  Call
     ``clear_session_vars(tokens)`` in a ``finally``; not nestable, clearing resets every var
@@ -185,6 +188,7 @@ def set_session_vars(
     tokens.append(_SESSION_ASYNC_DELIVERY.set(bool(async_delivery)))
     tokens.append(_SESSION_HISTORY_DELIVERY.set(_UNSET if session_history_delivery is None else session_history_delivery))
     tokens.append(_SESSION_TURN_EVENT.set(turn_event))
+    tokens.append(_SESSION_ACCESS_SOURCE.set(access_source))
     _runtime_cwd("set_session_cwd", cwd)
     return tokens
 
@@ -200,6 +204,7 @@ def clear_session_vars(tokens: list) -> None:
     _SESSION_ASYNC_DELIVERY.set(_UNSET)
     _SESSION_HISTORY_DELIVERY.set(_UNSET)
     _SESSION_TURN_EVENT.set(None)
+    _SESSION_ACCESS_SOURCE.set(None)
     _runtime_cwd("clear_session_cwd")
 
 
@@ -214,6 +219,7 @@ def reset_session_vars() -> None:
     _SESSION_ASYNC_DELIVERY.set(_UNSET)
     _SESSION_HISTORY_DELIVERY.set(_UNSET)
     _SESSION_TURN_EVENT.set(None)
+    _SESSION_ACCESS_SOURCE.set(None)
     _runtime_cwd("clear_session_cwd")
 
 
@@ -225,6 +231,22 @@ def _bound_session_value(name: str) -> Any:
         return ""  # another sender's input joined the running turn: it has no single actor any more
     var = _VAR_MAP.get(name)
     return _UNSET if var is None else var.get()
+
+
+def session_access_source() -> Any:
+    """The source the running gateway turn is bound to (``set_session_vars(access_source=)``), else ``None``."""
+    return _SESSION_ACCESS_SOURCE.get()
+
+
+@contextmanager
+def access_source_scope(source: Any) -> Iterator[None]:
+    """Bind *source* as the turn's access source for work started outside the turn wiring
+    (``/background``), restoring the previous binding after."""
+    token = _SESSION_ACCESS_SOURCE.set(source)
+    try:
+        yield
+    finally:
+        _SESSION_ACCESS_SOURCE.reset(token)
 
 
 def bound_turn_origin() -> str | None:

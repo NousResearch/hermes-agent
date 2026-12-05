@@ -118,7 +118,9 @@ class GatewayBackgroundMixin:
                 finally:
                     self._cleanup_agent_resources(agent)
 
-            result = await self._run_in_executor_with_context(run_sync)
+            from gateway.session_context import access_source_scope
+            with access_source_scope(source):  # the agent's provider and hooks see the chat's access group
+                result = await self._run_in_executor_with_context(run_sync)
 
             response = result.get("final_response", "") if result else ""
             if not response and result and result.get("error"):

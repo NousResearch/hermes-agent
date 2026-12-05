@@ -7044,5 +7044,5 @@ def register(ctx) -> None:
         # "-# " subtext reads as metadata.
         display_overrides={"reasoning_style": "subtext"},
         env_overrides=gateway_env.ENV_OVERRIDES,
-        env_enable_credentials=gateway_env.ENV_ENABLE_CREDENTIALS, **gateway_env.AUTHZ,
+        env_enable_credentials=gateway_env.ENV_ENABLE_CREDENTIALS, **gateway_env.AUTHZ, access_groups=True,
     )

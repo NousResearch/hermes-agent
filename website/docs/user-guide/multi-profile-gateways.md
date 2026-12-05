@@ -1023,6 +1023,87 @@ reaction target (`telegram:<chat>:<topic>`). A plugin's
 `ctx.platform_actions.add_reaction` names no thread; when it targets the turn's
 own message, the turn's topic or thread is used.
 
+### Access groups per server (`gateway.access_groups`)
+
+`profile_routes` choose a profile; they admit nobody. Access groups do both for
+one server (a Discord guild): its messages run in the profile of the first group
+that matches the sender, or not at all. A server listed here is **governed**.
+Servers that are not listed, direct messages, other platforms and messages a
+secondary profile's own bot receives keep the behaviour described above.
+
+The key lives in the same `config.yaml` as `profile_routes` (the default root's
+under multiplexing, otherwise the gateway's own home):
+
+```yaml
+gateway:
+  access_groups:
+    discord:
+      "111111111111111111":            # server (guild) id
+        paused: false                  # true: only admin groups pass
+        enforce_checks: true           # false: a restricted profile failing its check only warns
+        groups:                        # 1 to 32, first match wins
+          - name: operators
+            users: ["222222222222222222"]
+            profile: default
+            restricted: false
+            admin: true
+          - name: members
+            roles: ["111111111111111111"]   # the server id is @everyone
+            profile: members
+            prompt: "You answer members of this server."
+```
+
+| Group field | Form | Default | Rule |
+|---|---|---|---|
+| `name` | `a-z`, `0-9`, `_`, `-`, up to 32 characters | required | unique in the server |
+| `users` | list of user ids | `[]` | |
+| `roles` | list of role ids in this server | `[]` | a group with roles is restricted |
+| `users_from` | `[allow_admin_from]` | `[]` | counts the ids in the root `<platform>:` block's `allow_admin_from` of the same file as `users` (the bot's owners, without repeating them per server); a list written with a `${VAR}` names nobody here |
+| `profile` | profile name | required | must be served by this gateway |
+| `restricted` | bool | `true` | `false` only for a group without roles |
+| `admin` | bool | `false` | `true` only without roles and with `restricted: false` |
+| `prompt` | text, up to 4,000 characters | `""` | |
+| `fields` | plugin id → field → value | `{}` | checked against the fields the plugin registers |
+
+A group must list `users`, `roles` or `users_from`. Two groups of one server that
+run in the same profile carry the same `prompt` and `fields` (sessions are keyed
+by profile, not group). `${VAR}` references are not allowed anywhere in an entry,
+because the table is re-read only when the file changes.
+
+Rules for a governed server:
+
+- **Groups are the whole admission.** `allow_from`, `DISCORD_ALLOWED_USERS`,
+  `DISCORD_ALLOWED_ROLES`, `GATEWAY_ALLOW_ALL_USERS`, pairing, chat allowlists and
+  `allow_bots` admit nobody there. A bot or webhook passes only a group that names
+  its id under `users`; a message that arrived over a relay connector is refused.
+- **Refused means dropped.** No matching group, a paused server (except admin
+  groups), an invalid entry, a profile this gateway does not serve, or a
+  restricted group whose profile fails its check: the message is dropped
+  silently, never run in the bot's profile. The gateway logs each sender's and
+  each group's refusal once per change.
+- **A restricted group runs only in a profile that passes the baseline check**
+  of restricted profiles; until it does, that group is refused and the server's
+  other groups keep running.
+- **An admitted message runs only in its group's profile.** A queued message or
+  an internal event (auto-resume, heartbeat, plugin injection) whose group, pause
+  state or profile changed in the meantime is refused. A follow-up already waiting
+  inside a running turn still runs as it was admitted.
+- **Live.** A change to the file applies without a restart, to messages that
+  arrive from about a second later on (the file is checked at most once a
+  second). If the file stops parsing, cannot be read or disappears, every server it
+  governed refuses every message until it is back (the last good copy is not used
+  here). A gateway that starts without a readable file governs nothing.
+- **Without multiplexing** only a group whose profile is the gateway's own runs;
+  every other group is refused.
+- **The platform must support it.** A listed server of a platform whose adapter
+  does not declare access-group support (Discord does) refuses every message.
+
+| Server state | Entry | Effect |
+|---|---|---|
+| not governed | none | as without access groups |
+| governed, paused | `paused: true` | only admin groups pass |
+| governed, active | `paused: false` | the rules above |
+
 ## Start, stop, or restart all gateways at once
 
 The CLI ships with single-profile lifecycle commands. To act across every

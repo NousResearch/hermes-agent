@@ -20,6 +20,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from agent.i18n import t
+from gateway import access_groups
 from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
@@ -212,8 +213,8 @@ class GatewayInboundMixin(
             self._queue_startup_restore_event(event)
             return None
 
-        if is_internal:
-            return event, source, True
+        if is_internal:  # a governed server's pause or withdrawn group also stops its internal events
+            return (event, source, True) if access_groups.admits_internal(self, source) else None
         if getattr(event, "_fifo_only", False):  # a slash command's queued turn: its command passed ingress
             return event, source, False
 

@@ -2129,6 +2129,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # [{profile, platform, chat_id|user_id|guild_id|...}]; most-specific match wins; multiplexing only.
         "profile_routes": [],
         "require_profile_route": [],  # platforms (["discord"]) whose unrouted messages are refused
+        "access_groups": {},  # per-server access groups, {<platform>: {<server id>: {...}}} (gateway/access_groups.py)
         # Scale-to-zero idle TIMEOUT only. When an instance is opted in via the NAS "Labs" toggle
         # (HERMES_SCALE_TO_ZERO env stamp) AND messaging is relay-only/absent AND a wakeUrl is
         # registered, the relay transport goes dormant so the platform (e.g. Fly autostop) can
@@ -2158,8 +2159,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Let adapters read HTTP_PROXY/HTTPS_PROXY/NO_PROXY/SSL_CERT_FILE from the environment and
         # auto-detect generic/macOS system proxies. False when the gateway inherits a proxy it must
         # not use (e.g. a scheduled task picking up a Clash/V2Ray HTTP_PROXY -> "Cannot connect to
-        # host 127.0.0.1:7890"). Per-platform vars (DISCORD_PROXY, TELEGRAM_PROXY, ...) are still
-        # honored.
+        # host 127.0.0.1:7890"). Per-platform vars (DISCORD_PROXY, TELEGRAM_PROXY, ...) are still honored.
         "trust_env": True,
         # Media delivery. False: any emitted file path is delivered natively unless under the
         # credential/system denylist (/etc, /proc, ~/.ssh, ~/.aws, ~/.hermes/.env, auth.json). True:

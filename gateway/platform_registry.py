@@ -156,6 +156,10 @@ class PlatformEntry:
     # True: a configured env allowlist turns the unauthorized-DM default from "pair" into "ignore"
     # (the owner restricted access; unknown senders get no pairing code).
     allowlist_suppresses_pairing: bool = False
+    # True: this platform's servers can be governed by ``gateway.access_groups`` (the adapter passes
+    # the sender's roles to ``build_source``). A platform without it whose servers are listed there
+    # refuses every message from them.
+    access_groups: bool = False
     # --- send ---
     # send_message native target syntax, see ``gateway.platforms.send_targets``. A hint, not an
     # authority like ``parse_target_ref_fn``: None / NOT_EXPLICIT fall back to core's generic id

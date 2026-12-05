@@ -3761,7 +3761,7 @@ class GatewayRunner(
             # (and a command it yields to the background) must still see its own session.
             session_id=context.session_id or "",
             message_id=str(source.message_id) if source.message_id else "",
-            profile=getattr(source, "profile", "") or "",
+            profile=getattr(source, "profile", "") or "", access_source=context.source,
             async_delivery=_async_delivery, cron_session="", session_history_delivery=_history_delivery)
 
     def _clear_session_env(self, tokens: list) -> None:
@@ -3926,22 +3926,22 @@ class GatewayRunner(
         stamps it). Gated on ``multiplex_profiles``, since the scoped run only activates under
         multiplexing; otherwise keys would be profile-namespaced while the agent ran in ``agent:main``.
         ``adapter_profile`` is the profile owning the receiving bot; only routes declaring it as
-        ``bot_profile`` apply (#104933). On a platform in ``gateway.require_profile_route`` the default
-        bot refuses (``ProfileRouteRejected``) what would run unrouted, failures included."""
+        ``bot_profile`` apply (#104933). A governed server's access groups decide first, with or without
+        multiplexing; on a platform in ``gateway.require_profile_route`` the default bot refuses what would
+        run unrouted, failures included. Both refusals raise ``ProfileRouteRejected``."""
+        from gateway import access_groups
         from gateway.profile_routing import (
             ProfileRouteRejected, match_profile_route, refuse_unresolved, served_route_profile, unrouted)
         config = getattr(self, "config", None)
         try:
+            if (access := access_groups.route(self, source, adapter_profile=adapter_profile)) is not None:
+                return access.profile
             if not getattr(config, "multiplex_profiles", False):
                 return unrouted(config, source, adapter_profile, "gateway.multiplex_profiles is off")
             routes = getattr(config, "profile_routes", None)
             if not routes:
                 return unrouted(config, source, adapter_profile, "no profile_routes are configured")
-            if adapter_profile is None:
-                # Sources built outside ``build_source`` may still carry the receiving adapter as provenance.
-                owner = self._transport_owner(source) if callable(getattr(source, "_transport_adapter_ref", None)) else None
-                if isinstance(owner, tuple):
-                    adapter_profile = owner[1]
+            adapter_profile = access_groups.receiving_profile(self, source, adapter_profile)
             try:
                 matched = match_profile_route(
                     routes, platform=source.platform.value, guild_id=getattr(source, "guild_id", None),

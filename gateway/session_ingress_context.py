@@ -104,6 +104,10 @@ _PREFIX_PRODUCERS = ('webhook', 'api_server', 'msgraph_webhook')
 
 def _runtime_profile(runner, source, profile, owner_name, homes, relay):
     """The multiplexed runtime profile *source* routes to; ``_binding`` checks it is served."""
+    # A governed server's access groups decide, not routes (gateway.access_groups).
+    from gateway.access_groups import ingress_profile
+    if (governed := ingress_profile(runner, source, adapter_profile=profile, owner_name=owner_name)) is not None:
+        return governed
     # Same matcher as ingress stamping, ``user_id`` included: a ``user_id`` route stamps the
     # source upstream, so it must resolve here too. A route applies only to its bot_profile's
     # bot (#104933), so the receiving adapter's owner is part of the match.

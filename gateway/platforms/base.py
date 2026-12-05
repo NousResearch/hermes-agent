@@ -4560,8 +4560,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         scope_id: Optional[str] = None, guild_id: Optional[str] = None,
         parent_chat_id: Optional[str] = None, message_id: Optional[str] = None,
         role_authorized: bool = False, auto_thread_created: bool = False,
-        auto_thread_initial_name: Optional[str] = None) -> SessionSource:
-        """Build a SessionSource (``gateway.profile_routes`` stamps the matching ``source.profile``)."""
+        auto_thread_initial_name: Optional[str] = None, sender_role_ids: Optional[frozenset] = None) -> SessionSource:
+        """Build a SessionSource (``gateway.profile_routes``, or a governed server's access groups, stamp ``source.profile``)."""
         from gateway.bot_loop_guard import configured_bot_user
         def _opt(value) -> Optional[str]:
             return str(value) if value else None
@@ -4581,13 +4581,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             from gateway.profile_routing import ProfileRouteRejected
             try:
                 profile = self.gateway_runner._profile_name_for_source(
-                    SessionSource(**fields), adapter_profile=owner_profile) or owner_profile
+                    SessionSource(**fields, sender_role_ids=sender_role_ids), adapter_profile=owner_profile) or owner_profile
             except ProfileRouteRejected as exc:
                 profile_route_rejected, rejected_profile = True, exc.profile
             except Exception:
                 logger.warning("Profile resolution failed for %s/%s, defaulting to active profile",
                                self.platform, chat_id, exc_info=True)
-        source = SessionSource(**fields, profile=profile, role_authorized=role_authorized,
+        source = SessionSource(**fields, sender_role_ids=sender_role_ids, profile=profile, role_authorized=role_authorized,
                                auto_thread_created=auto_thread_created,
                                auto_thread_initial_name=auto_thread_initial_name)
         # Transport-only, kept out of to_dict(): the receiving adapter is authoritative this turn

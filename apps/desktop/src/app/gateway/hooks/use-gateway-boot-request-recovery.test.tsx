@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { HermesGateway } from '@/hermes'
 import { $desktopBoot } from '@/store/boot'
-import { closeSecondaryGateways } from '@/store/gateway'
+import { $gateway, closeSecondaryGateways, setPrimaryGateway } from '@/store/gateway'
 import { endGatewaySwitch } from '@/store/gateway-switch'
 import { clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
@@ -138,6 +138,24 @@ function mountBootWithRequesters(options: MountFixtureOptions = {}) {
   }
 }
 
+function resetGatewayFixtureState() {
+  const survivor = takeGatewaySurvivor()
+
+  if (survivor) {
+    try {
+      survivor.gateway.close()
+    } catch {
+      // ignore
+    }
+  }
+
+  closeSecondaryGateways()
+  setPrimaryGateway(null)
+  $gateway.set(null)
+  endGatewaySwitch()
+  clearNotifications()
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   vi.spyOn(Math, 'random').mockReturnValue(1)
@@ -145,10 +163,7 @@ beforeEach(() => {
   FakeWebSocket.instances = []
   FakeWebSocket.pingMode = 'pong'
   globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
-  takeGatewaySurvivor()
-  closeSecondaryGateways()
-  endGatewaySwitch()
-  clearNotifications()
+  resetGatewayFixtureState()
   $activeGatewayProfile.set('default')
   $profiles.set([])
   $connection.set(null)
@@ -168,10 +183,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  takeGatewaySurvivor()
-  closeSecondaryGateways()
-  endGatewaySwitch()
-  clearNotifications()
+  resetGatewayFixtureState()
   globalThis.WebSocket = originalWebSocket
 
   if (originalVisibilityDescriptor) {
@@ -423,6 +435,71 @@ describe('useGatewayBoot primary request recovery', () => {
 
     await act(async () => {
       heldReconnectRefresh.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  })
+
+  it('skips competing dials before the initial boot socket connects, then allows shared recovery during post-connect startup refreshes', async () => {
+    const initialBootMint = deferred<string>()
+    const heldStartupRefresh = deferred<void>()
+    let configCalls = 0
+
+    const fixture = mountBootWithRequesters({
+      onMint: callNumber => (callNumber === 1 ? initialBootMint.promise : Promise.resolve(oauthConn.wsUrl)),
+      refreshHermesConfig: async () => {
+        configCalls += 1
+
+        if (configCalls === 1) {
+          await heldStartupRefresh.promise
+        }
+      }
+    })
+
+    await flushAsync()
+    expect(fixture.getMintCalls()).toBe(1)
+
+    const preConnectCall = fixture.requestA('session.active_list').catch(err => err)
+    await flushAsync()
+    await expect(preConnectCall).resolves.toBeInstanceOf(Error)
+    expect(fixture.getMintCalls()).toBe(1)
+
+    const originalRequest = HermesGateway.prototype.request
+
+    vi.spyOn(HermesGateway.prototype, 'request').mockImplementation(function (
+      this: HermesGateway,
+      method: string,
+      params?: Record<string, unknown>,
+      timeoutMs?: number
+    ) {
+      if ((method === 'session.active_list' || method === 'pet.info') && this.connectionState === 'open') {
+        return Promise.resolve({ ok: method })
+      }
+
+      return originalRequest.call(this, method, params, timeoutMs)
+    })
+
+    initialBootMint.resolve(oauthConn.wsUrl)
+    await flushAsync()
+    await flushAsync()
+
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(configCalls).toBe(1)
+    expect($desktopBoot.get().running).toBe(true)
+
+    act(() => FakeWebSocket.instances[0].drop())
+
+    const callA = fixture.requestA('session.active_list')
+    const callB = fixture.requestB('pet.info')
+    await flushAsync()
+
+    await expect(callA).resolves.toEqual({ ok: 'session.active_list' })
+    await expect(callB).resolves.toEqual({ ok: 'pet.info' })
+    expect(fixture.getMintCalls()).toBe(2)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    expect($gatewayState.get()).toBe('open')
+
+    await act(async () => {
+      heldStartupRefresh.resolve()
       await vi.advanceTimersByTimeAsync(0)
     })
   })

@@ -44,7 +44,6 @@ import { getNested } from '../settings/helpers'
 import { settingsScopeLabel } from '../settings/profile-scope'
 
 import { type AgentChoiceSheet, agentPageHref } from './agent-page-route'
-import { AgentChannelWarnings } from './channel-warning'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
 import { useIsDefaultAgent } from './default-agent'
@@ -211,11 +210,10 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
         }
       />
       <PageHeaderSentinel />
-      <AgentChannelWarnings messaging={messaging.data} />
 
       <div className="agent-overview-stack">
         {attention.length > 0 && (
-          <Section title={copy.needsAttention}>
+          <Section alert title={copy.needsAttention}>
             {attention.map(item => (
               <OverviewRow
                 description={item.description}
@@ -234,8 +232,8 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
           ) : shownChats.length ? (
             shownChats.map(session => (
               <RowButton
-                className="agent-overview-row agent-overview-chat-row"
-                data-unread={session.unread ? '' : undefined}
+                className="agent-overview-row agent-overview-chat-row portal-row-bleed-hover"
+                data-unread={session.unread && (session.source === 'cron' || session.scheduler_owned) ? '' : undefined}
                 key={session.id}
                 onClick={() => {
                   onClose()
@@ -246,7 +244,9 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
                 }}
               >
                 <span className="agent-overview-chat-body">
-                  {session.unread && <span aria-hidden className="agent-overview-unread-dot" />}
+                  {session.unread && (session.source === 'cron' || session.scheduler_owned) && (
+                    <span aria-hidden className="agent-overview-unread-dot" />
+                  )}
                   <span className="agent-overview-row-title">{sessionTitle(session)}</span>
                 </span>
                 <span className="agent-overview-chat-meta">
@@ -377,9 +377,9 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   )
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ alert, title, children }: { alert?: boolean; title: string; children: ReactNode }) {
   return (
-    <PageSection className="agent-overview-section" title={title}>
+    <PageSection className="agent-overview-section" role={alert ? 'alert' : undefined} title={title}>
       <PageCard className="agent-overview-card">{children}</PageCard>
     </PageSection>
   )
@@ -477,7 +477,7 @@ function attentionRows({
       continue
     }
 
-    if (platformStatusTone(platform) === 'bad' || platform.state === 'disconnected') {
+    if (platformStatusTone(platform) !== 'good' || platform.state === 'disconnected') {
       items.push({
         description: copy.attentionChatApp(platform.name),
         id: `chat-app:${platform.id}`,

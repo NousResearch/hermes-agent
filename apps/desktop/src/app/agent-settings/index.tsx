@@ -33,6 +33,12 @@ import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
 import { AgentHistory } from './history'
 import { LeaveInstructionsDialog } from './instructions-dialog'
+import {
+  discardInstructionsNavigation,
+  pendingInstructionsNavigation,
+  setInstructionsDirtyUrl,
+  subscribeInstructionsGuard
+} from './instructions-guard'
 import type { AgentSettingsLabels } from './labels'
 import { agentMachine, rememberViewedAgent } from './landing'
 import { AgentOverview } from './overview'
@@ -194,7 +200,7 @@ function AgentSettingsContent({
   const instructions = useContext(AgentInstructionsDraftContext)
   const dirty = Boolean(instructions?.[0].text !== null)
   const [leaveTarget, setLeaveTarget] = useState<null | string>(null)
-  const discarding = useRef(false)
+  const [blockedNavigation, setBlockedNavigation] = useState(0)
   const instructionsUrl = useRef<null | string>(null)
   const here = location.pathname + search
 
@@ -205,17 +211,29 @@ function AgentSettingsContent({
     }
   }, [here, route.kind])
 
-  // Any navigation that does not pass through our own buttons (the rail, Back) still lands here:
-  // while a draft is dirty, pull the page back to Instructions and offer the choice.
+  // The router's own navigation runs through window.history; the guard module stops it before
+  // React Router renders the next route and tells this page to ask. The draft never unmounts.
   useEffect(() => {
-    if (!dirty || route.kind === 'instructions' || !instructionsUrl.current || discarding.current) {
+    if (!dirty) {
+      setInstructionsDirtyUrl(null)
+
       return
     }
 
-    const target = here
-    void navigate(instructionsUrl.current, { replace: true })
-    setLeaveTarget(target)
-  }, [dirty, here, navigate, route.kind])
+    setInstructionsDirtyUrl(window.location.href)
+
+    return () => setInstructionsDirtyUrl(null)
+  }, [dirty, here])
+
+  useEffect(
+    () =>
+      subscribeInstructionsGuard(() => {
+        if (pendingInstructionsNavigation()) {
+          setBlockedNavigation(value => value + 1)
+        }
+      }),
+    []
+  )
 
   useEffect(() => {
     if (!dirty) {
@@ -243,14 +261,17 @@ function AgentSettingsContent({
   }
 
   function discardAndGo() {
-    discarding.current = true
     instructions?.[1](current => ({ ...current, error: '', revision: current.revision, saving: false, text: null }))
-    const target = leaveTarget
-    setLeaveTarget(null)
-    void navigate(target ?? agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: false }))
-    window.setTimeout(() => {
-      discarding.current = false
-    }, 0)
+    setInstructionsDirtyUrl(null)
+
+    if (pendingInstructionsNavigation()) {
+      setLeaveTarget(null)
+      discardInstructionsNavigation()
+    } else {
+      const target = leaveTarget
+      setLeaveTarget(null)
+      void navigate(target ?? agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: false }))
+    }
   }
 
   const { connectionId } = owner
@@ -305,7 +326,9 @@ function AgentSettingsContent({
             )}
             {route.choice === 'style' && <ConversationStyleSheet onClose={closeSheet} owner={owner} />}
             {route.choice === 'voice' && <VoiceSheet onClose={closeSheet} owner={owner} />}
-            {route.choice === 'model' && <ModelSheet onClose={closeSheet} owner={owner} />}
+            {route.choice === 'model' && (
+              <ModelSheet onClose={closeSheet} onMainModelChanged={props.onMainModelChanged} owner={owner} />
+            )}
             {route.choice === 'approvals' && <AskBeforeActingSheet onClose={closeSheet} owner={owner} />}
             {route.routineSheet && <RoutinesSheet onClose={closeSheet} owner={owner} />}
           </>
@@ -336,8 +359,11 @@ function AgentSettingsContent({
       </div>
       <LeaveInstructionsDialog
         onDiscard={discardAndGo}
-        onKeepEditing={() => setLeaveTarget(null)}
-        open={leaveTarget !== null}
+        onKeepEditing={() => {
+          setLeaveTarget(null)
+          setBlockedNavigation(0)
+        }}
+        open={leaveTarget !== null || blockedNavigation > 0}
       />
     </Panel>
   )

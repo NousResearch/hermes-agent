@@ -19,7 +19,7 @@ describe('agent page routing (HADESK-380)', () => {
     expect(page('panel=settings&tab=agent:providers')).toEqual({ kind: 'legacy', section: 'providers' })
     expect(page('panel=settings&tab=agent:workspace')).toEqual({ kind: 'legacy', section: 'workspace' })
     expect(page('panel=settings&tab=agent:limits')).toEqual({ kind: 'legacy', section: 'limits' })
-    expect(page('tab=keys')).toEqual({ kind: 'collection', collection: 'actions' })
+    expect(page('tab=keys')).toEqual({ kind: 'legacy', section: 'tools-advanced' })
   })
 
   it('opens the matching choice sheet for a choice section link', () => {

@@ -1,3 +1,5 @@
+@import '../capabilities/connectors/redesign/connections.css';
+
 /* The column is the page stage contract's (portal-pages.css). No bottom padding: the scrollers run
    to the stage's edge and keep their own end space. */
 [data-page-surface] .management-panel.agent-management {
@@ -320,11 +322,6 @@
 .agent-overview-row:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-inset);
-}
-
-.agent-overview-row > span:nth-child(2) {
-  font-size: var(--portal-type-ui-size);
-  font-weight: var(--portal-weight-regular);
 }
 
 .agent-overview-row > .codicon {
@@ -895,6 +892,7 @@
 }
 
 .agent-sheet-card {
+  overflow: clip;
   border-radius: var(--portal-radius-frame);
   background: var(--portal-settings-card);
 }
@@ -1100,6 +1098,7 @@
 .agent-collection-toolbar {
   display: flex;
   min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 20px;
 }
@@ -1192,4 +1191,24 @@
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-offset);
   border-radius: var(--portal-radius-chip);
+}
+
+@media (max-width: 640px) {
+  :root[data-shell='portal'] .agent-sheet {
+    inset-inline-end: 0;
+    width: 100vw;
+    max-width: 100vw;
+    padding: 1.25rem 1rem;
+  }
+
+  .agent-sheet-header {
+    padding-inline: 0;
+  }
+}
+
+.agent-app-row {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: start;
 }

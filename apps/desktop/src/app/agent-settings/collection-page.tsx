@@ -9,6 +9,7 @@ import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/
 import { Switch } from '@/components/ui/switch'
 import { setSkillEnabled, setToolsetEnabled } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { getServers, serverEnabled } from '@/lib/mcp-servers'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 import {
@@ -23,9 +24,15 @@ import {
 import { notify } from '@/store/notifications'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
+import { joinLocalServers } from '../capabilities/connectors/data/join'
+import { useConnectorsListQuery, usePluginServers } from '../capabilities/connectors/data/queries'
+import { deriveCards } from '../capabilities/connectors/derive'
+import { isConnectedCard } from '../capabilities/connectors/redesign/taxonomy'
+import type { HostedConnectorInput, LocalServerInput } from '../capabilities/connectors/types'
 import { skillsQueryKey, useSkillsQuery } from '../capabilities/skills/skills-data'
 import { ToolsetDetail } from '../capabilities/toolsets/toolset-detail'
 import { toolsetsQueryKey, useToolsetsQuery } from '../capabilities/toolsets/toolsets-data'
+import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
 import { CONNECTIONS_ROUTE } from '../routes'
@@ -37,6 +44,7 @@ import type { AgentCollection } from './agent-page-route'
 import type { AgentRouteOwner } from './data'
 import { useAgentOverviewCopy } from './overview-copy'
 import { SheetError } from './overview-sheets'
+import { agentCapabilityHref } from './settings-routes'
 import { useConfigFieldSave } from './use-config-field-save'
 
 interface CollectionPageProps {
@@ -68,7 +76,7 @@ export function AgentCollectionPage({ collection, owner }: CollectionPageProps) 
   }
 }
 
-interface CollectionItem {
+export interface CollectionItem {
   id: string
   name: string
   description?: string
@@ -76,7 +84,7 @@ interface CollectionItem {
   needsSetup?: string
 }
 
-interface SwitchCollectionProps {
+export interface SwitchCollectionProps {
   bulkNoun: string
   failed: boolean
   findMore?: () => void
@@ -91,7 +99,7 @@ interface SwitchCollectionProps {
 
 /** The shared switch list: search when the list is long, On then Off, and a bulk action whose
  *  result carries Undo. */
-function SwitchCollection({
+export function SwitchCollection({
   bulkNoun,
   failed,
   findMore,
@@ -140,7 +148,7 @@ function SwitchCollection({
   }
 
   async function bulk(enabled: boolean) {
-    if (bulkBusy) {
+    if (bulkBusy || !items.some(item => !item.needsSetup)) {
       return
     }
 
@@ -182,7 +190,22 @@ function SwitchCollection({
   )
 
   if (loading) {
-    return <p className="agent-collection-empty">{copy.loadFailed}</p>
+    return (
+      <div aria-busy="true" className="agent-collection">
+        <PageSection heading="h3" title={copy.on}>
+          <PageCard className="agent-overview-card">
+            {Array.from({ length: 3 }, (_, index) => (
+              <div aria-hidden className="agent-collection-row" key={index}>
+                <span className="agent-collection-row-text">
+                  <span className="agent-overview-skeleton" style={{ width: '9rem' }} />
+                  <span className="agent-overview-skeleton mt-2" style={{ width: '6rem' }} />
+                </span>
+              </div>
+            ))}
+          </PageCard>
+        </PageSection>
+      </div>
+    )
   }
 
   if (failed) {
@@ -222,12 +245,12 @@ function SwitchCollection({
           />
         )}
         <Button
-          disabled={bulkBusy || !items.length}
-          onClick={() => void bulk(!items.every(item => item.enabled))}
+          disabled={bulkBusy || !items.some(item => !item.needsSetup)}
+          onClick={() => void bulk(!items.filter(item => !item.needsSetup).every(item => item.enabled))}
           size="sm"
           variant="secondary"
         >
-          {items.every(item => item.enabled) ? copy.turnAllOff : copy.turnAllOn}
+          {items.filter(item => !item.needsSetup).every(item => item.enabled) ? copy.turnAllOff : copy.turnAllOn}
         </Button>
         {findMore && (
           <Button onClick={findMore} size="sm" variant="textStrong">
@@ -252,6 +275,10 @@ function SwitchCollection({
   )
 }
 
+export function bulkDelta(items: readonly CollectionItem[], enabled: boolean): CollectionItem[] {
+  return items.filter(item => !item.needsSetup && item.enabled !== enabled)
+}
+
 /** Optimistic enable state in the shared cache, undone on a failed write. */
 function setEnabledInCache<T extends { name: string; enabled: boolean }>(
   key: readonly unknown[],
@@ -274,13 +301,17 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
     const names = new Set(targets.map(skill => skill.name))
     await sharedQueryClient.cancelQueries({ queryKey: key, exact: true })
     setEnabledInCache<SkillInfo>(key, names, enabled)
+    let succeeded = 0
 
     try {
-      for (const skill of targets) {
+      for (const [index, skill] of targets.entries()) {
         await setSkillEnabled(skill.name, enabled, owner)
+        succeeded = index + 1
       }
     } catch (error) {
-      setEnabledInCache<SkillInfo>(key, names, !enabled)
+      // Only the item that failed and the ones never attempted go back; the server already has
+      // the succeeded prefix, and Undo must not claim it did not.
+      setEnabledInCache<SkillInfo>(key, new Set(targets.slice(succeeded).map(skill => skill.name)), !enabled)
       throw error
     } finally {
       invalidateSlashCompletions()
@@ -299,7 +330,7 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
     <SwitchCollection
       bulkNoun={copy.skills}
       failed={skills.isError}
-      findMore={() => navigate(`/capabilities?tab=skills&agentProfile=${encodeURIComponent(owner.profile)}`)}
+      findMore={() => navigate(agentCapabilityHref('skills', owner))}
       items={items}
       loading={skills.isPending}
       onRetry={() => void skills.refetch()}
@@ -315,15 +346,27 @@ function SkillsCollection({ owner }: { owner: AgentRouteOwner }) {
           return
         }
 
+        const changed = (skills.data ?? []).filter(skill => skill.enabled !== enabled)
+
+        if (!changed.length) {
+          return
+        }
+
         setBusy(true)
-        const previous = items.filter(item => item.enabled !== enabled)
 
         try {
-          await setMany(skills.data ?? [], enabled)
+          await setMany(changed, enabled)
           notify({
-            action: { label: copy.undo, onClick: () => void setMany(previous.map(item => skills.data!.find(r => r.name === item.id)!), !enabled) },
+            action: {
+              label: copy.undo,
+              onClick: () =>
+                void setMany(
+                  changed.filter(skill => skills.data?.some(row => row.name === skill.name)),
+                  !enabled
+                )
+            },
             kind: 'success',
-            message: copy.bulkDone(items.length, enabled),
+            message: copy.bulkDone(changed.length, enabled),
             title: copy.skills
           })
         } finally {
@@ -348,13 +391,19 @@ function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
     const names = new Set(targets.map(toolset => toolset.name))
     await sharedQueryClient.cancelQueries({ queryKey: key, exact: true })
     setEnabledInCache<ToolsetInfo>(key, names, enabled)
+    let succeeded = 0
 
     try {
-      for (const toolset of targets) {
+      for (const [index, toolset] of targets.entries()) {
         await setToolsetEnabled(toolset.name, enabled, owner)
+        succeeded = index + 1
       }
     } catch (error) {
-      setEnabledInCache<ToolsetInfo>(key, names, !enabled)
+      setEnabledInCache<ToolsetInfo>(
+        key,
+        new Set(targets.slice(succeeded).map(toolset => toolset.name)),
+        !enabled
+      )
       throw error
     } finally {
       invalidateSlashCompletions()
@@ -375,7 +424,7 @@ function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
       <SwitchCollection
         bulkNoun={copy.actions}
         failed={tools.isError}
-        findMore={() => navigate(`/capabilities?tab=toolsets&agentProfile=${encodeURIComponent(owner.profile)}`)}
+        findMore={() => navigate(agentCapabilityHref('toolsets', owner))}
         items={items}
         loading={tools.isPending}
         onRetry={() => void tools.refetch()}
@@ -465,8 +514,6 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
   }))
 
   async function setMany(targets: CollectionItem[], enabled: boolean) {
-    const previous = rows.map(row => ({ ...row }))
-
     try {
       for (const item of targets) {
         const row = rows.find(candidate => (candidate.key ?? candidate.name) === item.id)
@@ -477,10 +524,8 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
 
         await toggleAgentPlugin(request, row.key ?? row.name, enabled, copy.saveFailed, owner.profile)
       }
-    } catch (error) {
-      $agentPlugins.set(previous)
-      throw error
     } finally {
+      // The store patches each successful toggle itself; the reload settles the ones that failed.
       void loadAgentPlugins(request, owner.profile)
     }
   }
@@ -489,7 +534,7 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
     <SwitchCollection
       bulkNoun={copy.addons}
       failed={status === 'error'}
-      findMore={() => navigate(`/capabilities?tab=plugins&agentProfile=${encodeURIComponent(owner.profile)}`)}
+      findMore={() => navigate(agentCapabilityHref('plugins', owner))}
       items={items}
       loading={!owned}
       onRetry={() => void loadAgentPlugins(request, owner.profile)}
@@ -499,14 +544,23 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
           return
         }
 
+        const changed = items.filter(item => item.enabled !== enabled)
+
+        if (!changed.length) {
+          return
+        }
+
         setBusy(true)
 
         try {
-          await setMany(items, enabled)
+          await setMany(changed, enabled)
           notify({
-            action: { label: copy.undo, onClick: () => void setMany(items, !enabled) },
+            action: {
+              label: copy.undo,
+              onClick: () => void setMany(changed.filter(item => items.some(row => row.id === item.id)), !enabled)
+            },
             kind: 'success',
-            message: copy.bulkDone(items.length, enabled),
+            message: copy.bulkDone(changed.length, enabled),
             title: copy.addons
           })
         } finally {
@@ -518,11 +572,11 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
   )
 }
 
-function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
+export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
   const { config, saveFields, get } = useConfigFieldSave(owner)
   const [pending, setPending] = useState<null | string>(null)
-  const [banner, setBanner] = useState(false)
+  const [banner, setBanner] = useState<null | { key: string; next: boolean }>(null)
   const enabled = (key: string) => get(key) !== false
 
   const items = [
@@ -540,12 +594,12 @@ function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
 
   async function flip(key: string, next: boolean) {
     setPending(key)
-    setBanner(false)
+    setBanner(null)
 
     try {
       await saveFields([{ key, value: next }])
     } catch {
-      setBanner(true)
+      setBanner({ key, next })
     } finally {
       setPending(null)
     }
@@ -556,7 +610,11 @@ function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
       {banner && (
         <SheetError
           message={copy.saveFailed}
-          onRetry={() => undefined}
+          onRetry={() => {
+            if (banner) {
+              void flip(banner.key, banner.next)
+            }
+          }}
           retryLabel={copy.retry}
         />
       )}
@@ -585,15 +643,80 @@ function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
 function AppsCollection({ owner }: { owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
   const navigate = useNavigate()
+  const list = useConnectorsListQuery(owner)
+  const config = useHermesConfigRecord(owner)
+  const pluginServers = usePluginServers(owner)
+
+  const hosted: HostedConnectorInput[] =
+    !list.data || list.data.available === false
+      ? []
+      : list.data.connectors.map((row, index) => ({
+          connected: row.connected,
+          enabled: row.enabled !== false,
+          slug: row.connector || `hosted-${index}`
+        }))
+  const raw = getServers(config.data ?? {})
+  const localStatus: Record<string, 'ok' | 'off'> = {}
+
+  for (const [name, entry] of Object.entries(raw)) {
+    localStatus[name] = serverEnabled(entry) ? 'ok' : 'off'
+  }
+
+  const local: LocalServerInput[] = joinLocalServers({ servers: raw, status: localStatus })
+  const cards = deriveCards({ hosted, local: [...local, ...pluginServers] })
+  const connected = cards.filter(isConnectedCard)
+  const failed = list.isError || config.isError
+  const findMore = () =>
+    navigate(
+      `${CONNECTIONS_ROUTE}?agentProfile=${encodeURIComponent(owner.profile)}&connection=${encodeURIComponent(owner.connectionId)}`
+    )
 
   return (
     <div className="agent-collection">
-      <p className="agent-collection-note">{copy.connectedAppsDescription}</p>
-      <Button
-        onClick={() => navigate(`${CONNECTIONS_ROUTE}?agentProfile=${encodeURIComponent(owner.profile)}`)}
-        variant="secondary"
-      >
-        {copy.connectedApps}
+      {failed ? (
+        <>
+          <p className="agent-collection-empty" role="alert">
+            {copy.loadFailed}
+          </p>
+          <Button
+            onClick={() => {
+              void list.refetch()
+              void config.refetch()
+            }}
+            variant="secondary"
+          >
+            {copy.retry}
+          </Button>
+        </>
+      ) : list.isPending || config.isPending ? (
+        <PageCard className="agent-overview-card">
+          {Array.from({ length: 3 }, (_, index) => (
+            <div aria-hidden className="agent-collection-row" key={index}>
+              <span className="agent-collection-row-text">
+                <span className="agent-overview-skeleton" style={{ width: '9rem' }} />
+              </span>
+            </div>
+          ))}
+        </PageCard>
+      ) : connected.length ? (
+        <PageSection heading="h3" title={copy.connectedApps}>
+          <PageCard className="agent-overview-card">
+            {connected.map(card => (
+              <button className="agent-collection-row portal-row-bleed-hover agent-app-row" key={card.slug} onClick={findMore} type="button">
+                <span className="agent-collection-row-text">
+                  <span className="agent-collection-row-title">{card.name}</span>
+                  {card.description && <span className="agent-collection-row-description">{card.description}</span>}
+                </span>
+                <Codicon aria-hidden name="chevron-right" />
+              </button>
+            ))}
+          </PageCard>
+        </PageSection>
+      ) : (
+        <p className="agent-collection-empty">{copy.appsEmpty}</p>
+      )}
+      <Button onClick={findMore} size="sm" variant="textStrong">
+        {copy.findMore}
         <Codicon aria-hidden name="chevron-right" />
       </Button>
     </div>

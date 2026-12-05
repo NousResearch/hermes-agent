@@ -291,6 +291,20 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
 
   return (
     <section aria-label={c.title} className="agent-chats">
+      {outcome && (
+        <div className="conn-banner conn-banner-error agent-chats-banner" role="status">
+          <div className="conn-banner-text">
+            <strong>
+              {c.deleted}: {outcome.deleted.length}
+              {outcome.changed.length ? ` · ${c.changed}: ${outcome.changed.length}` : ''}
+              {outcome.errors.length ? ` · ${c.errors}: ${outcome.errors.length}` : ''}
+            </strong>
+          </div>
+          <button className="conn-retry" onClick={() => setOutcome(null)} type="button">
+            {c.dismiss}
+          </button>
+        </div>
+      )}
       {deletedBanner !== null && (
         <div aria-live="polite" className="conn-banner conn-banner-success agent-chats-banner" role="status">
           <div className="conn-banner-text">
@@ -301,6 +315,7 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
           </button>
         </div>
       )}
+      {empty > 0 && (
       <p className="agent-chats-cleanup">
         <span>{c.emptyLine(empty)}</span>
         <button
@@ -314,6 +329,7 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
           {c.deleteThem}
         </button>
       </p>
+      )}
 
       <div className="agent-chats-toolbar">
         <SearchField
@@ -504,11 +520,11 @@ function ChatRow({
   const c = useHistoryCopy()
   const source = useHistorySourceName()
   const { locale } = useI18n()
-  const unread = row.unread && row.source === 'cron'
+  const unread = row.unread && (row.source === 'cron' || row.scheduler_owned)
   const { label, absolute } = historyLastActive(row.last_active, locale)
 
   return (
-    <div className="agent-chat-row" data-selected={selected ? '' : undefined} data-unread={unread ? '' : undefined}>
+    <div className="agent-chat-row portal-row-bleed-hover" data-selected={selected ? '' : undefined} data-unread={unread ? '' : undefined}>
       {selecting && (
         <span className="agent-chat-check">
           <Checkbox
@@ -519,7 +535,7 @@ function ChatRow({
           />
         </span>
       )}
-      <button className="agent-chat-main" onClick={onOpen} type="button">
+      <button className="agent-chat-main" onClick={() => (selecting ? onToggle() : onOpen())} type="button">
         <span className="agent-chat-title-line">
           {unread && <span aria-hidden className="agent-chat-unread-dot" />}
           {row.pinned && <Pin aria-label={c.pinned} className="agent-chat-pin" role="img" />}

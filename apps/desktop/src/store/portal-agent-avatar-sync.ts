@@ -417,7 +417,8 @@ async function syncServerAvatarAsset(
  */
 export async function persistPortalAgentAppearance(
   owner: PortalAgentOwner,
-  patch: PortalAgentAppearancePatch
+  patch: PortalAgentAppearancePatch,
+  options: { throwOnFailure?: boolean } = {}
 ): Promise<void> {
   const profile = ownerProfile(owner)
   const connectionId = ownerConnection(owner)
@@ -438,11 +439,19 @@ export async function persistPortalAgentAppearance(
 
   try {
     row = await readServerRow(owner)
-  } catch {
+  } catch (error) {
+    if (options.throwOnFailure) {
+      throw error
+    }
+
     return
   }
 
   if (!row) {
+    if (options.throwOnFailure) {
+      throw new Error('The agent appearance could not be saved.')
+    }
+
     return
   }
 
@@ -450,6 +459,10 @@ export async function persistPortalAgentAppearance(
   const reconciledRow = await configureServerUiMeta(owner, profile, fields, row)
 
   if (!reconciledRow) {
+    if (options.throwOnFailure) {
+      throw new Error('The agent appearance could not be saved.')
+    }
+
     return
   }
 

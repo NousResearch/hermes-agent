@@ -3,10 +3,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { _resetCoveredSessionRowsForTests } from '@/store/covered-session-rows'
-import { $messagingSessions, $sessions, setConnection, setMessagingSessions, setSessions } from '@/store/session'
+import { $cronSessions, $messagingSessions, $sessions, setConnection, setCronSessions, setMessagingSessions, setSessions } from '@/store/session'
+import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { _resetSidebarSnapshotForTests } from '@/store/sidebar-snapshot'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { dropListedSession } from './use-session-actions/utils'
 import { useSessionListActions } from './use-session-list-actions'
 
 // A device whose gateway did not answer (not connected, or its read failed) keeps its chats in the
@@ -18,12 +20,13 @@ type Win = Window & { hermesDesktop?: Window['hermesDesktop'] }
 const row = (id: string, connection_id: string | undefined, source = 'desktop') =>
   makeSessionInfo({ connection_id, id, last_active: 1000, message_count: 2, profile: 'default', source, title: id })
 
-let answer: { rows: ReturnType<typeof row>[]; uncovered?: string[] }
+let answer: { cron?: ReturnType<typeof row>[]; rows: ReturnType<typeof row>[]; uncovered?: string[] }
 const requests: string[] = []
 
 beforeEach(() => {
   requests.length = 0
   setSessions([])
+  setCronSessions([])
   setMessagingSessions([])
   ;(window as Win).hermesDesktop = {
     api: vi.fn(async (request: HermesApiRequest) => {
@@ -33,7 +36,7 @@ beforeEach(() => {
 
       if (request.path.startsWith('/api/profiles/sessions/sidebar')) {
         return {
-          cron: { sessions: [], ...uncovered },
+          cron: { sessions: answer.cron ?? [], ...uncovered },
           messaging: { sessions: pick(true), ...uncovered },
           recents: { sessions: pick(false), ...uncovered }
         }
@@ -50,6 +53,7 @@ beforeEach(() => {
 
 afterEach(() => {
   Reflect.deleteProperty(window as Win, 'hermesDesktop')
+  untombstoneSessions(['office-cron'])
   setConnection(null)
   _resetSidebarSnapshotForTests()
   _resetCoveredSessionRowsForTests()
@@ -154,4 +158,20 @@ it('keeps the base behavior for an answer that names no coverage (single device,
   answer = { rows: [row('local-chat', undefined)] }
   await act(() => result.current.refreshSessions())
   expect(ids($sessions.get())).toEqual(['local-chat'])
+})
+
+it('keeps an archived cron run off screen while its archive is in flight and its device is not answering', async () => {
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+
+  answer = { cron: [row('office-cron', 'office', 'cron')], rows: [], uncovered: [] }
+  await act(() => result.current.refreshSessions())
+  expect(ids($cronSessions.get())).toEqual(['office-cron'])
+
+  // What archiving does before its request settles: drop the row, tombstone it.
+  dropListedSession('office-cron')
+  tombstoneSessions(['office-cron'])
+
+  answer = { cron: [], rows: [], uncovered: ['office'] }
+  await act(() => result.current.refreshSessions())
+  expect(ids($cronSessions.get())).toEqual([])
 })

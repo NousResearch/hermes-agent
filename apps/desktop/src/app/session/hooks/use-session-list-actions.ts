@@ -691,12 +691,13 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // a cron run whose delete/archive RPC is still in flight (#50928).
           setCronSessions(prev => {
             const page = dropRemovalRaced(dropTombstoned(result.cron.sessions ?? []), removalSnapshot)
-            const incoming = carryForwardFailedProfileSessions(
+            // Filter the carried rows too: the remembered rows can hold a run whose removal is in flight.
+            const incoming = dropRemovalRaced(dropTombstoned(carryForwardFailedProfileSessions(
               latestCoveredRows('cron', prev, page, result.cron.uncovered_connections),
               carryForwardFailedProfileSessions(prev, page, result.cron.errors ?? result.errors),
               null,
               result.cron.uncovered_connections
-            )
+            )), removalSnapshot)
 
             return sameCronSignature(prev, incoming) ? prev : incoming
           })

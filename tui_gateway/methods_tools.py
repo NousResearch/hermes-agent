@@ -914,9 +914,9 @@ def _cmd_compress(rid, params, session, name, arg):
 # MEMORY.md/USER.md and its memory char limits (see the scope note on `_session_home_scope`,
 # #110695).
 _MEMORY_USAGE = ("Unknown /memory subcommand. "
-                 "Use: pending, approve <id>, reject <id>, approval <on|off>.")
+                 "Use: pending, approve <id>, reject <id>, approval <on|off|background>.")
 _SKILLS_USAGE = ("Unknown /skills subcommand here. "
-                 "Use: pending, approve <id>, reject <id>, diff <id>, approval <on|off>. "
+                 "Use: pending, approve <id>, reject <id>, diff <id>, approval <on|off|background>. "
                  "(Search/install/browse are terminal-side.)")
 
 
@@ -936,9 +936,15 @@ def _pending_subcommand_store(session):
 
 
 def _write_approval_mode_setter(subsystem: str):
-    """Persist ``<subsystem>.write_approval`` into the SESSION's profile config (this runs inside
-    ``_session_home_scope``, so ``_write_config_key`` writes the right profile's config.yaml)."""
-    return lambda enabled: _write_config_key(f"{subsystem}.write_approval", bool(enabled))
+    """Persist the ``<subsystem>.write_approval*`` settings into the SESSION's profile config (this
+    runs inside ``_session_home_scope``, so get_config_path() is that profile's config.yaml) as ONE
+    exact keyed write, the same writer as the CLI and the gateway: a file layout that would spread
+    the write to another section or miss the nested entry is refused, nothing written."""
+    def _set(settings: dict) -> None:
+        from hermes_cli.config import get_config_path
+        from hermes_cli.config_backend import write_config_keys
+        write_config_keys(get_config_path(), {f"{subsystem}.{key}": value for key, value in settings.items()}, exact=True)
+    return _set
 
 
 def _run_pending_review(rid, subsystem: str, arg: str, session, *, unknown: str):

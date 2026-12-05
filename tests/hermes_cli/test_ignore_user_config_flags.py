@@ -347,11 +347,11 @@ class TestIgnoreUserConfigInSharedLoaders:
         assert (home / "config.yaml").read_text(encoding="utf-8") == _USER_FILE
 
     def test_a_classic_approval_toggle_says_it_was_not_changed(self, home, capsys):
-        from cli import save_config_value
-        from hermes_cli.write_approval_commands import handle_pending_subcommand
+        from cli import save_config_values
+        from hermes_cli.write_approval_commands import handle_pending_subcommand, settings_saver
 
         out = handle_pending_subcommand("skills", ["approval", "on"],
-                                        set_mode_fn=lambda on: save_config_value("skills.write_approval", on))
+                                        set_mode_fn=settings_saver(save_config_values, "skills"))
         assert out == "skills.write_approval was not changed."
         assert "--ignore-user-config" in capsys.readouterr().out
 

@@ -97,6 +97,9 @@ async def test_oversized_rich_final_edit_updates_preview_and_sends_rich_continua
         assert rendered.count("<details") == rendered.count("</details>")
     continuation_ids = tuple(str(201 + i) for i in range(len(calls) - 1))
     assert result.continuation_message_ids == continuation_ids
+    message = SimpleNamespace(reply_to_message=SimpleNamespace(message_id=100), chat=SimpleNamespace(id=12345))
+    _, context = adapter._reply_context(message)
+    assert "row 0-0:" in context and "row 7-519:" in context
     assert result.message_id == continuation_ids[-1]
     adapter._bot.edit_message_text.assert_not_called()
     adapter._bot.send_message.assert_not_called()

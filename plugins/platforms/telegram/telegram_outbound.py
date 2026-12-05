@@ -46,12 +46,12 @@ def notification_kwargs(mode: str, notify: bool | None) -> dict:
     return {} if mode != "important" or notify else {"disable_notification": True}
 
 
-def _standalone_adapter(bot, extra: dict):
+def _standalone_adapter(bot, extra: dict, *, token=None):
     """An unconnected ``TelegramAdapter`` over the standalone ``bot`` (no polling, no lock), so an
     out-of-process send reuses the gateway's gates, routing and fallbacks verbatim."""
     from gateway.config import PlatformConfig
     from plugins.platforms.telegram.adapter import TelegramAdapter
-    adapter = TelegramAdapter(PlatformConfig(enabled=True, extra=dict(extra or {})))
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token=token or getattr(bot, "token", None), extra=dict(extra or {})))
     adapter._bot = bot
     adapter._notifications_mode = resolve_notifications_mode()
     return adapter

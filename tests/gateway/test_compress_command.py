@@ -569,7 +569,7 @@ def test_rotated_compress_keeps_atomically_published_foreign_tail(tmp_path, monk
 
     runner = SimpleNamespace(
         async_session_store=AsyncSessionStore(store),
-        _sync_telegram_topic_binding=MagicMock(),
+        _bind_telegram_topic_if_route_holds=MagicMock(),
     )
     agent = SimpleNamespace(session_id=child)
     try:

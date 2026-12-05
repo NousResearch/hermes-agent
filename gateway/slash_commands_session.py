@@ -979,7 +979,9 @@ class GatewaySessionCommandsMixin:
                 return
             session_entry.session_id = new_session_id
             await self.async_session_store._save()
-            await asyncio.to_thread(self._sync_telegram_topic_binding, source, session_entry,
+            # A /resume landing during the save owns the topic: bind under the same lock its own bind
+            # takes, and only while the route still names the child.
+            await asyncio.to_thread(self._bind_telegram_topic_if_route_holds, source, session_entry,
                                     reason="compress-command")
         elif not getattr(tmp_agent, "_last_compaction_in_place", False):
             logger.warning(

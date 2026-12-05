@@ -2828,6 +2828,8 @@ export const jaOverrides = {
     versionDetailsClient: 'このデバイス',
     versionDetailsBackend: '接続中のバックエンド',
     latestBodyBackend: 'バックエンドは最新バージョンを実行しています。',
+    latestBodyBackendTrack: track => `バックエンドは最新バージョンを実行しています（${track}）。`,
+    latestBodyBackendAhead: track => `バックエンドは最新リリースより先行しています（${track}）。`,
     allSetTitle: '準備完了',
     availableTitle: '新しい更新が利用可能',
     availableBody: '新しいバージョンの Hermes をインストールする準備ができています。',

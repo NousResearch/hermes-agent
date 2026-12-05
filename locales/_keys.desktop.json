@@ -5726,6 +5726,8 @@
     "updates.lastChecked",
     "updates.latestBody",
     "updates.latestBodyBackend",
+    "updates.latestBodyBackendAhead",
+    "updates.latestBodyBackendTrack",
     "updates.localPreview",
     "updates.manualBody",
     "updates.manualBodyBackend",

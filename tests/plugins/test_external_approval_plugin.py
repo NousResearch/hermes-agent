@@ -91,6 +91,41 @@ def _make_handler(state):
                     "request_digest": body.get("request_digest"),
                     "status": "pending",
                 })
+            elif mode == "unbound_202":
+                # 202 with a pending body that is not bound to the request
+                # (wrong digest): the binding check applies to the create
+                # answer too, not only to poll answers.
+                self._send_json(202, {
+                    "request_id": body.get("request_id"),
+                    "request_digest": "f" * 64,
+                    "status": "pending",
+                })
+            elif mode == "expired_202":
+                # 202 means pending; an expired body is a non-pending body
+                # and breaks the pair the same way a decided body does.
+                self._send_json(202, {
+                    "request_id": body.get("request_id"),
+                    "request_digest": body.get("request_digest"),
+                    "status": "expired",
+                })
+            elif mode == "expired_200":
+                # 200 promises a decision; an expired body is not one.
+                # (The fixture's GET would decide "once", so a rejection
+                # here proves the create answer itself was refused.)
+                self._send_json(200, {
+                    "request_id": body.get("request_id"),
+                    "request_digest": body.get("request_digest"),
+                    "status": "expired",
+                })
+            elif mode == "decided_201":
+                # Only 200 and 202 are create answers in the protocol; a
+                # decided body on any other status is not a decision.
+                self._send_json(201, {
+                    "request_id": body.get("request_id"),
+                    "request_digest": body.get("request_digest"),
+                    "status": "decided", "choice": "once",
+                    "decided_by": "test-authority",
+                })
             elif mode == "empty_200":
                 self._send_empty(200)
             elif mode == "empty_202":
@@ -437,6 +472,59 @@ def test_empty_body_on_200_is_rejected(service, plugin_home):
     # the same pair violation as a pending body.
     state, endpoint = service
     state.mode = "empty_200"
+    registered = _load_transport(plugin_home, _settings(endpoint))
+    result = invoke_approval_transport(
+        registered.present, _request(), timeout_seconds=5
+    )
+    assert result.choice == "deny"
+    assert result.failure is not None
+    assert state.get_counts == {}
+
+
+def test_unbound_body_on_202_is_rejected(service, plugin_home):
+    # A 202's body, when present, must still be bound to the request: an
+    # unbound "pending" could park the gate on a request the service
+    # never stored.
+    state, endpoint = service
+    state.mode = "unbound_202"
+    registered = _load_transport(plugin_home, _settings(endpoint))
+    result = invoke_approval_transport(
+        registered.present, _request(), timeout_seconds=5
+    )
+    assert result.choice == "deny"
+    assert result.failure is not None
+    assert state.get_counts == {}
+
+
+def test_expired_body_on_202_is_rejected(service, plugin_home):
+    state, endpoint = service
+    state.mode = "expired_202"
+    registered = _load_transport(plugin_home, _settings(endpoint))
+    result = invoke_approval_transport(
+        registered.present, _request(), timeout_seconds=5
+    )
+    assert result.choice == "deny"
+    assert result.failure is not None
+    assert state.get_counts == {}
+
+
+def test_expired_body_on_200_is_rejected(service, plugin_home):
+    state, endpoint = service
+    state.mode = "expired_200"
+    registered = _load_transport(plugin_home, _settings(endpoint))
+    result = invoke_approval_transport(
+        registered.present, _request(), timeout_seconds=5
+    )
+    assert result.choice == "deny"
+    assert result.failure is not None
+    assert state.get_counts == {}
+
+
+def test_decision_on_201_is_rejected(service, plugin_home):
+    # The protocol's create answers are 200 and 202 only; a decided body
+    # on a 201 is an unexpected status, not a decision.
+    state, endpoint = service
+    state.mode = "decided_201"
     registered = _load_transport(plugin_home, _settings(endpoint))
     result = invoke_approval_transport(
         registered.present, _request(), timeout_seconds=5

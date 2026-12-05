@@ -214,3 +214,105 @@ async def test_oversized_file_reference_reaches_gateway_as_tool_readable_path(
     assert "too large to inline safely" in result
     assert "FULL-CONTENT-MARKER" not in result
     assert "context injection refused" not in result
+
+
+def _profile_home(root, name, config, workspace):
+    """A profile whose terminal cwd is *workspace* (the scope binds its terminal policy)."""
+    home = root / "profiles" / name
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text(f"terminal:\n  cwd: {workspace}\n{config}", encoding="utf-8")
+    return home
+
+
+def _workspace(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "notes.txt").write_text("NOTES-MARKER\n", encoding="utf-8")
+    return workspace
+
+
+@pytest.mark.asyncio
+async def test_routed_profile_with_references_disabled_keeps_message_literal(tmp_path, monkeypatch):
+    """Multiplexed A -> B -> A: the profile a message runs in decides, read under its own scope."""
+    runner = _make_runner()
+    runner.config.multiplex_profiles = True
+    _patch_runtime_resolution(monkeypatch)
+    workspace = _workspace(tmp_path)
+    homes = {
+        "alice": _profile_home(tmp_path, "a", "", workspace),
+        "bob": _profile_home(tmp_path, "b", "context_references:\n  enabled: false\n", workspace),
+    }
+    monkeypatch.setattr(runner, "_resolve_profile_home_for_source", lambda source: homes[source.user_id])
+
+    async def prepare(user_id):
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id="123", chat_type="private", user_id=user_id)
+        return await runner._prepare_profile_scoped_inbound_message_text(
+            event=MessageEvent(text="read @file:notes.txt", source=source), source=source, history=[])
+
+    assert "NOTES-MARKER" in await prepare("alice")
+    literal = await prepare("bob")
+    assert "read @file:notes.txt" in literal and "NOTES-MARKER" not in literal
+    assert "NOTES-MARKER" in await prepare("alice")
+
+
+@pytest.mark.asyncio
+async def test_queued_follow_up_keeps_references_literal_when_the_profile_disables_them(tmp_path, monkeypatch):
+    from hermes_constants import get_hermes_home
+    from tests.gateway.test_run_progress_topics import _run_with_agent
+
+    workspace = _workspace(tmp_path)
+    (get_hermes_home() / "config.yaml").write_text("context_references:\n  enabled: false\n", encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_CWD", str(workspace))
+
+    async def _context_length(self, source, session_key):
+        return 128000
+
+    monkeypatch.setattr(GatewayRunner, "_inbound_model_context_length", _context_length)
+    seen = []
+
+    class _Agent:
+        def __init__(self, **kwargs):
+            self.tools = []
+
+        def run_conversation(self, message, conversation_history=None, task_id=None, **kwargs):
+            seen.append(message)
+            return {"final_response": f"answer {len(seen)}", "messages": [], "api_calls": 1}
+
+    await _run_with_agent(monkeypatch, tmp_path, _Agent, session_id="sess-literal-follow-up",
+                          pending_text="read @file:notes.txt")
+
+    assert len(seen) == 2
+    assert "read @file:notes.txt" in seen[1] and "NOTES-MARKER" not in seen[1]
+
+
+_DISABLED = {"context_references": {"enabled": False}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bypass, session_config, ambient, expands", [
+    (True, {}, "context_references:\n  enabled: false\n", True),
+    (False, {}, "context_references:\n  enabled: false\n", True),
+    (False, _DISABLED, "", False),
+], ids=["ignore-user-config", "managed-unset", "managed-disabled"])
+async def test_managed_worker_text_follows_its_session_config_not_the_profile_in_scope(
+        tmp_path, bypass, session_config, ambient, expands):
+    """A managed session's own policy config (what its worker reads) decides, never the profile the
+    owner's drain happens to run in; a bypass session (code defaults) expands as before."""
+    from types import SimpleNamespace
+
+    from agent.runtime_scope import bind_profile_scope
+    from gateway.session_context_refs import managed_turn_text
+
+    workspace = _workspace(tmp_path)
+    policy = SimpleNamespace(
+        config=lambda authority: {"model": {"context_length": 128000}, **session_config},
+        current_model=lambda authority: "m", base_url="", provider="", cwd=str(workspace),
+        ignore_user_config=bypass)
+    row = {"payload": {"text": "read @file:notes.txt"}}
+
+    with bind_profile_scope(_profile_home(tmp_path, "ambient", ambient, workspace), hydrate_secrets=False):
+        text, refusal = await managed_turn_text(None, row, policy)
+
+    assert refusal is None
+    # ``None`` is the admitted text as committed.
+    assert ("NOTES-MARKER" in (text or row["payload"]["text"])) is expands

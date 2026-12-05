@@ -227,10 +227,25 @@ def preprocess_context_references(
         return pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
 
 
+def context_references_enabled(config: dict | None = None) -> bool:
+    """``context_references.enabled`` of *config*, by default the profile in scope. A config.yaml Hermes
+    could not read keeps the value of its last good copy; with no good copy, or a value that does not
+    read as true, references stay literal."""
+    from hermes_cli.config import FailedConfigRead, load_config_readonly
+    from utils.env import is_truthy_value
+    if config is None:
+        config = load_config_readonly()
+    section = config.get("context_references", {})
+    return (not (isinstance(config, FailedConfigRead) and not config.last_known_good)
+            and isinstance(section, dict) and is_truthy_value(section.get("enabled", True)))
+
+
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
-    allowed_root: str | Path | None = None, plugins: bool = True,
+    allowed_root: str | Path | None = None, plugins: bool = True, honor_profile_config: bool = True,
 ) -> ContextReferenceResult:
+    """``honor_profile_config=False``: the caller applied ``context_references.enabled`` from the session's
+    own config (a managed session), so the config.yaml of the profile in scope is not read."""
     refs = parse_context_references(message, plugins=plugins)
     if not refs:
         return ContextReferenceResult(message=message, original_message=message)
@@ -238,6 +253,8 @@ async def preprocess_context_references_async(
     if refusal := host_feature_refusal("context_references", "@-references"):
         return ContextReferenceResult(message=message, original_message=message, references=refs,
                                       warnings=[refusal], blocked=True)
+    if honor_profile_config and not await asyncio.to_thread(context_references_enabled):
+        return ContextReferenceResult(message=message, original_message=message)
     cwd_path = Path(cwd).expanduser().resolve()
     # Default root = cwd so @ references cannot escape the workspace unless a caller widens it.
     allowed_root_path = Path(allowed_root).expanduser().resolve() if allowed_root is not None else cwd_path

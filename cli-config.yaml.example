@@ -64,6 +64,14 @@ attachments:
   storage: "hermes-home"
 
 # =============================================================================
+# Context References
+# =============================================================================
+# false keeps @file:, @url:, ... references literal text in this profile, on every
+# surface (CLI, TUI/Desktop, gateway). Default: true.
+# context_references:
+#   enabled: false
+
+# =============================================================================
 # Plugin Installation
 # =============================================================================
 plugins:

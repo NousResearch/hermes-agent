@@ -204,6 +204,7 @@ _CATEGORY_MERGE: dict[str, str] = {
     "network": "agent",
     "models_dev": "agent",
     "checkpoints": "agent",
+    "context_references": "agent",
     "approvals": "security",
     "human_delay": "display",
     "dashboard": "display",

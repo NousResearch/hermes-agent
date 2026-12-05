@@ -14,6 +14,7 @@ from tests.gateway.fixtures.storage_handles import storage_handle
 import sys
 import threading
 import types
+import pytest
 from tests.tui_gateway import test_tui_gateway_server as _base
 
 _neuter_agent_prewarm_timer = _base._neuter_agent_prewarm_timer
@@ -449,6 +450,49 @@ def test_prompt_submit_expands_context_refs(monkeypatch):
     )
 
     assert captured["prompt"] == "expanded prompt"
+
+
+@pytest.mark.parametrize("config, expands", [("", True), ("context_references:\n  enabled: false\n", False)],
+                         ids=["setting-unset", "disabled"])
+def test_prompt_submit_reads_context_refs_setting_of_the_session_profile(monkeypatch, tmp_path, config, expands):
+    """The session's own profile decides: its scope is bound before the references are read."""
+    from agent import model_metadata
+    from tests.waiting import wait_until
+
+    captured = {}
+
+    class _Agent:
+        model = "test/model"
+        base_url = ""
+        api_key = ""
+
+        def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+            captured["prompt"] = prompt
+            return {"final_response": "ok", "messages": [{"role": "assistant", "content": "ok"}]}
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "notes.txt").write_text("NOTES-MARKER\n", encoding="utf-8")
+    home = tmp_path / "profiles" / "members"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+
+    server._sessions["sid"] = _session(agent=_Agent(), profile_home=str(home), cwd=str(workspace))
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(server, "make_stream_renderer", lambda cols: None)
+    monkeypatch.setattr(server, "render_message", lambda raw, cols: None)
+    monkeypatch.setattr(model_metadata, "get_model_context_length", lambda *args, **kwargs: 100000)
+
+    try:
+        # Real turn threads: the expansion reads the setting off its event loop.
+        server.handle_request(
+            {"id": "1", "method": "prompt.submit", "params": {"session_id": "sid", "text": "read @file:notes.txt"}})
+        wait_until(lambda: "prompt" in captured, what="the turn's prompt")
+    finally:
+        server._sessions.pop("sid", None)
+
+    assert "read @file:notes.txt" in captured["prompt"]
+    assert ("NOTES-MARKER" in captured["prompt"]) is expands
 
 
 def test_image_attach_appends_local_image(monkeypatch):

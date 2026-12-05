@@ -131,6 +131,7 @@ import {
   workspaceTabActions,
   WorkspaceTabMenu
 } from '../chat/session-tile'
+import { SideChatPrompt } from '../chat/side-chat-prompt'
 import { AppContextMenu } from '../context-menu/app-context-menu'
 import { usePresenceRoute } from '../hooks/use-presence-route'
 import { HudShell } from '../hud/hud-shell'
@@ -874,6 +875,7 @@ export function ContribController() {
 
   usePresenceRoute()
 
+
   // HUD mode is the SAME app with its frame removed: the wiring (gateway,
   // sessions, streams, submit) mounts identically, and only the shell around
   // the chat surface differs. Branching here rather than at the window entry
@@ -912,6 +914,7 @@ export function ContribController() {
             run in every window kind, so each shell mounts it. */}
         <PluginPreviewConsentDialog />
         <AppPromptOverlays />
+        <SideChatPrompt />
         <div
           className="flex h-full min-h-0 w-screen flex-col bg-(--ui-bg-chrome) text-(--ui-text-primary)"
           // Window-glass hook: this div and the sidebar-wrapper above it are

@@ -30,7 +30,6 @@ const CHOICE_SECTIONS: Partial<Record<AgentSettingsSection, AgentChoiceSheet>> =
 const COLLECTION_SECTIONS: Partial<Record<AgentSettingsSection, AgentCollection>> = {
   memory: 'memory',
   tools: 'actions',
-  'tools-advanced': 'actions',
   skills: 'skills',
   plugins: 'addons',
   browser: 'browser'
@@ -79,15 +78,17 @@ export function agentSettingsPage(params: URLSearchParams): AgentPageRoute {
     return { kind: 'overview', choice: null, routineSheet: true }
   }
 
+  const deepLink = ['page', 'field', 'aux'].some(key => params.get(key))
+  const legacyAgentTab = tab.startsWith('agent:')
   const choice = CHOICE_SECTIONS[section]
 
-  if (choice) {
+  if (choice && !deepLink && !legacyAgentTab) {
     return { kind: 'overview', choice, routineSheet: false }
   }
 
   const collection = COLLECTION_SECTIONS[section]
 
-  if (collection) {
+  if (collection && !deepLink) {
     return { kind: 'collection', collection }
   }
 
@@ -138,7 +139,7 @@ export function agentPageHref(owner: AgentRouteOwner, route: AgentPageRoute): st
         actions: ['capabilities', 'toolsets'],
         addons: ['capabilities', 'plugins'],
         apps: ['settings', 'agent:apps'],
-        browser: ['settings', 'agent:browser'],
+        browser: ['settings', 'config:browser'],
         memory: ['settings', 'config:memory'],
         skills: ['capabilities', 'skills']
       }[route.collection] as [string, string]

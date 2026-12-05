@@ -39,8 +39,14 @@ describe('agent page routing (HADESK-380)', () => {
     expect(page('panel=capabilities&tab=toolsets')).toEqual({ collection: 'actions', kind: 'collection' })
     expect(page('panel=capabilities&tab=plugins')).toEqual({ collection: 'addons', kind: 'collection' })
     expect(page('panel=settings&tab=config:memory')).toEqual({ collection: 'memory', kind: 'collection' })
-    expect(page('panel=settings&tab=agent:browser')).toEqual({ collection: 'browser', kind: 'collection' })
+    expect(page('panel=settings&tab=config:browser')).toEqual({ collection: 'browser', kind: 'collection' })
     expect(page('panel=settings&tab=agent:apps')).toEqual({ collection: 'apps', kind: 'collection' })
+  })
+
+  it('keeps a deep link to a config field on the editor page', () => {
+    expect(page('panel=settings&tab=config:model&page=delegation')).toEqual({ kind: 'legacy', section: 'model' })
+    expect(page('panel=settings&tab=agent:chat')).toEqual({ kind: 'legacy', section: 'chat' })
+    expect(page('panel=settings&tab=agent:tools-advanced')).toEqual({ kind: 'legacy', section: 'tools-advanced' })
   })
 
   it('opens the routines summary sheet for its old section link', () => {

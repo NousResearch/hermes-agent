@@ -242,10 +242,10 @@ const write = (method: string, path: string) =>
 
 it('shows another agent on this machine without opening it, and starts a routine for it', async () => {
   mount('')
-  await screen.findByText('Owner instructions')
+  await screen.findByRole('heading', { name: 'Who it is' })
   expect(await screen.findByText('Research notes')).toBeTruthy()
 
-  for (const path of ['/api/config', '/api/skills', '/api/tools/toolsets', '/api/profiles/research/soul']) {
+  for (const path of ['/api/config', '/api/skills', '/api/tools/toolsets']) {
     expect(restCalls().some(request => request.path === path)).toBe(true)
   }
 
@@ -253,7 +253,8 @@ it('shows another agent on this machine without opening it, and starts a routine
   expectOwnerOnly()
 
   // The Overview's New routine starts one on the Routines page for the viewed agent, not the active one.
-  fireEvent.click(screen.getByRole('button', { name: en.cron.newCron }))
+  fireEvent.click(await screen.findByRole('button', { name: /^Routines/ }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Go to Routines' }))
   expect($routineSheet.get()).toEqual({ mode: 'create', profile: OWNER.profile })
   expect(restCalls().some(request => request.method === 'POST')).toBe(false)
   expect($activeGatewayProfile.get()).toBe(AMBIENT.profile)
@@ -261,11 +262,12 @@ it('shows another agent on this machine without opening it, and starts a routine
 
 it('reads and edits the viewed agent history while another agent is active', async () => {
   mount('&panel=history')
+  fireEvent.click(await screen.findByRole('button', { name: 'Select' }))
   fireEvent.click(await screen.findByRole('checkbox', { name: 'Selected: Research notes' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Pin' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Archive' }))
   const pin = await write('PATCH', `/api/sessions/${session.id}`)
 
-  expect(pin.body).toMatchObject({ pinned: true, profile: 'research' })
+  expect(pin.body).toMatchObject({ archived: true, profile: 'research' })
   expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'research', 'session.active_list', {
     profile: 'research'
   })
@@ -357,9 +359,9 @@ it('switches real-profile browsing on the viewed agent', async () => {
 it('keeps an agent on another machine behind Open agent', async () => {
   mount('', 'remote')
   expect(await screen.findByRole('button', { name: 'Open agent' })).toBeTruthy()
-  expect(screen.queryByText('Owner instructions')).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'Who it is' })).toBeNull()
   expect(api).not.toHaveBeenCalled()
   act(() => $apiRequestScope.setKey('connectionId', 'remote'))
-  expect(await screen.findByText('Owner instructions')).toBeTruthy()
+  expect(await screen.findByRole('heading', { name: 'Who it is' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Open agent' })).toBeNull()
 })

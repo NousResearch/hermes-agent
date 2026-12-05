@@ -126,7 +126,7 @@ it('shows and copies the real profile path, and starts deleting from the menu it
   expect(copy.textContent).toBe('Copy agent folder path')
   expect(copy.getAttribute('title')).toBe(profile.path)
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: /^Delete agent/ })))
-  expect(screen.getByRole('dialog', { name: en.profiles.deleteTitle })).toBeTruthy()
+  expect(screen.getByRole('dialog', { name: 'Delete Research agent?' })).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: en.common.cancel }))
   openMenu()
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: /Copy agent folder path/ })))

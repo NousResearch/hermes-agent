@@ -276,8 +276,187 @@ class TestSignOut:
             web_session_sockets.close_all()
             assert _close_code(viewer) == 4401
 
-    def test_a_tab_that_signed_out_opens_no_relayed_viewer(self, monkeypatch, observed, boundary, resolves):
+    def test_a_tab_that_signed_out_opens_no_relayed_viewer_on_any_retry(self, monkeypatch, observed, boundary,
+                                                                          gateway, resolves):
         monkeypatch.setattr(boundary, "_SESSION_TOKEN", "b" * 43)
+        for _attempt in range(2):  # the gateway's ticket is still unspent after the first refusal
+            with observed.websocket_connect(_viewer_url("tab-ticket")) as viewer:
+                assert _close_code(viewer) == 4401
+        assert resolves.calls == []
+        assert not any(path.startswith("/api/display/ws") for path in gateway.requests)
+
+    def test_a_retry_after_a_gateway_miss_is_still_tracked(self, monkeypatch, observed, boundary, resolves):
+        from hermes_cli import web_session_sockets
+        ready = resolves.state["found"]
+        resolves.state["found"] = GatewayDiscovery("absent", reason_code="not_running")
         with observed.websocket_connect(_viewer_url("tab-ticket")) as viewer:
             assert _close_code(viewer) == 4401
-        assert resolves.calls == []
+        resolves.state["found"] = ready
+        with observed.websocket_connect(_viewer_url("tab-ticket")) as viewer:
+            assert viewer.receive_bytes() == _FRAME
+            monkeypatch.setattr(boundary, "_SESSION_TOKEN", "b" * 43)
+            assert web_session_sockets.close_all() >= 1
+            assert _close_code(viewer) == 4401
+
+
+def test_a_cancelled_relay_drops_the_gateway_leg_instead_of_closing_it_cleanly(boundary, gateway, resolves,
+                                                                                tmp_path):
+    """``serve`` shutting down mid-pipe is not the viewer closing the window: the gateway must not
+    see a clean 1000, which would hand the human's screen back to the agent."""
+    import asyncio
+
+    from hermes_cli.web_server_display_relay import relay_display
+
+    piping = asyncio.Event()
+
+    class _Viewer:
+        query_params: dict = {}
+
+        async def receive(self):
+            piping.set()  # the pipe is reading the viewer: the gateway leg is open
+            await asyncio.Event().wait()
+
+        async def send_bytes(self, data):
+            pass
+
+        async def close(self, code=1000, reason=""):
+            pass
+
+    async def scenario():
+        task = asyncio.create_task(relay_display(relay_mod.SessionRelay(tmp_path), _Viewer(), "gw-ticket"))
+        await asyncio.wait_for(piping.wait(), 5.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    _wait(gateway.done)
+    assert gateway.peer_close == [1006]
+
+
+class TestLeaseOverRealSockets:
+    """Real uvicorn listeners for serve and the gateway, the gateway running the real RFB bridge over a
+    fake Xvnc and the real lease: only a viewer's clean close hands the screen back. uvicorn reports a
+    viewer's TCP drop as 1005, never 1006."""
+
+    @staticmethod
+    def _run(monkeypatch, action, *, streaming: bool) -> tuple[list, str]:
+        import asyncio
+        import contextlib
+        import socket
+        import tempfile
+        from pathlib import Path
+
+        import uvicorn
+        from websockets.asyncio.client import connect
+
+        from bots.desktop import lease
+        from tests.bot_desktop_lease import reset_lease
+
+        def free_port() -> int:
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                return sock.getsockname()[1]
+
+        async def start(app: FastAPI, port: int):
+            server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error",
+                                                   lifespan="off"))
+            task = asyncio.create_task(server.serve())
+            for _ in range(250):
+                if server.started:
+                    break
+                await asyncio.sleep(0.02)
+            assert server.started
+            return server, task
+
+        async def scenario(home: str):
+            async def xvnc(reader, writer):
+                with contextlib.suppress(OSError, asyncio.CancelledError):
+                    writer.write(b"RFB 003.008\n")
+                    await writer.drain()
+                    if streaming:
+                        for _ in range(500):
+                            writer.write(b"\xab" * 65536)
+                            await writer.drain()  # the bridge's backpressure paces the stream
+                    await reader.read()  # until the bridge hangs up
+                with contextlib.suppress(Exception):
+                    writer.close()
+
+            (Path(home) / "bot-desktop").mkdir()
+            xvnc_server = await asyncio.start_unix_server(xvnc, path=str(Path(home) / "bot-desktop" / "rfb.sock"))
+            seen: list = []
+            bridged = asyncio.Event()
+            gw_app = FastAPI()
+
+            @gw_app.websocket("/api/display/ws")
+            async def gw_display(ws: WebSocket) -> None:
+                await ws.accept()
+                receive = ws.receive
+
+                async def spy():
+                    message = await receive()
+                    if message.get("type") == "websocket.disconnect":
+                        seen.append(message.get("code"))
+                    return message
+
+                ws.receive = spy  # type: ignore[method-assign]
+                try:
+                    await display._bridge(ws, {"hermes_home": home, "viewer_id": "desk-1"})
+                finally:
+                    bridged.set()
+
+            gw_port, serve_port = free_port(), free_port()
+            monkeypatch.setattr(relay_mod, "_resolve_gateway", lambda h, settle_s=None, *, start=True: GatewayDiscovery(
+                "ready", endpoint=SimpleNamespace(api_origin=f"http://127.0.0.1:{gw_port}")))
+            serve_app, _ = _serve_app(Path(home))
+            gw = await start(gw_app, gw_port)
+            srv = await start(serve_app, serve_port)
+            try:
+                lease.acquire("desk-1", profile_key=home)
+                viewer = await connect(f"ws://127.0.0.1:{serve_port}/api/display/ws?display_ticket=gw-t",
+                                       open_timeout=5, proxy=None, max_size=None, compression=None)
+                assert (await viewer.recv()).startswith(b"RFB")
+                await action(viewer)
+                await asyncio.wait_for(bridged.wait(), 10.0)
+                return seen, lease.get(profile_key=home).holder
+            finally:
+                for server, task in (srv, gw):
+                    server.should_exit = True
+                    await asyncio.gather(task, return_exceptions=True)
+                xvnc_server.close()
+
+        reset_lease()
+        try:
+            with tempfile.TemporaryDirectory() as home:
+                return asyncio.run(scenario(home))
+        finally:
+            reset_lease()
+
+    def test_a_dropped_idle_viewer_keeps_the_humans_lease(self, monkeypatch, boundary):
+        async def drop(viewer):
+            viewer.transport.abort()
+
+        seen, holder = self._run(monkeypatch, drop, streaming=False)
+        assert 1000 not in seen and holder == "human", (seen, holder)
+
+    def test_a_viewer_dropped_mid_stream_keeps_the_humans_lease(self, monkeypatch, boundary):
+        async def drop(viewer):
+            await viewer.recv()
+            viewer.transport.abort()
+
+        seen, holder = self._run(monkeypatch, drop, streaming=True)
+        assert 1000 not in seen and holder == "human", (seen, holder)
+
+    def test_a_code_less_close_keeps_the_humans_lease(self, monkeypatch, boundary):
+        async def codeless(viewer):
+            await viewer.close(code=None)
+
+        seen, holder = self._run(monkeypatch, codeless, streaming=False)
+        assert 1000 not in seen and holder == "human", (seen, holder)
+
+    def test_a_clean_close_hands_the_screen_back(self, monkeypatch, boundary):
+        async def clean(viewer):
+            await viewer.close(code=1000)
+
+        seen, holder = self._run(monkeypatch, clean, streaming=False)
+        assert seen == [1000] and holder == "agent", (seen, holder)

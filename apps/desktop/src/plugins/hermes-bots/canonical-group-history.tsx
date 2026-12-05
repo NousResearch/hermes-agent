@@ -7,6 +7,7 @@ import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { ASSIGNMENT_EVENT_KIND, CanonicalGroupAssignmentRow } from './canonical-group-lead'
 import { CanonicalGroupContinuedRow, CanonicalGroupPausedRow, type CanonicalGroupPausedRowProps, CanonicalGroupRoutedRow, CONTINUED_EVENT_KIND, isBoundedActivity, pausedDiscussions, ROUTED_EVENT_KIND } from './canonical-group-routed'
 import type { CanonicalGroupBinding, CanonicalRoomMember } from './canonical-groups'
+import { groupMentionText } from './group-mention-text'
 import type { GroupReasonMessages } from './group-reason-locales'
 import { groupReasonText } from './group-reason-text'
 import { type RoomHandoff, roomHandoffs, type RoomLogEvent } from './group-room-status'
@@ -67,7 +68,9 @@ function eventTimeMs(timestamp?: number) {
   return Number.isFinite(new Date(at).getTime()) ? at : undefined
 }
 
-function EventBody({ event, labels, notice }: { event: CanonicalGroupEvent; labels: GroupReasonMessages & { turnNoAnswer: string }; notice?: string }) {
+function EventBody({ decorateText, event, labels, notice }: {
+  decorateText?: (children: ReactNode) => ReactNode; event: CanonicalGroupEvent; labels: GroupReasonMessages & { turnNoAnswer: string }; notice?: string
+}) {
   if (notice) {
     const reason = event.payload.error || event.payload.reason || event.payload.reason_code
     const detail = reason === 'member_unavailable' ? labels.turnNoAnswer : groupReasonText(event.payload.error, labels) ||
@@ -82,7 +85,7 @@ function EventBody({ event, labels, notice }: { event: CanonicalGroupEvent; labe
 
   // Remote room text cannot resolve local files, images, directives or rich fences.
   // The shared preview renderer permits only explicit public web links, opened on a click.
-  return MessageTextContent ? <MessageTextContent media={false} previewOnly text={text} /> : <>{text}</>
+  return MessageTextContent ? <MessageTextContent decorateText={decorateText} media={false} previewOnly text={text} /> : <>{text}</>
 }
 
 // Previews download the whole file over RPC; larger or unsized images keep only Download.
@@ -175,15 +178,29 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
 export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause }: CanonicalGroupHistoryProps) {
   const labels = useCanonicalGroupLabels()
   const roster = new Map(members.map(member => [member.member_id, member]))
+  const mentionText = useMemo(() => {
+    if (!members.length) {return undefined}
+
+    return groupMentionText(
+      members.map(member => ({ name: member.handle || member.profile || member.member_id })),
+      { mentionBot: 'Bot', mentionEveryone: 'Everyone', mentionUser: labels.you }
+    )
+  }, [labels.you, members])
   const maxContinues = pause?.maxContinues
   const pauses = useMemo(() => typeof maxContinues === 'number' ? pausedDiscussions(events, maxContinues) : undefined, [events, maxContinues])
-  const handoffsAfter = new Map<number, RoomHandoff[]>()
 
-  for (const handoff of roomHandoffs(events as RoomLogEvent[], members)) {
-    const after = handoffsAfter.get(handoff.afterSeq)
+  // One members × events scan per log or roster change, not per render.
+  const handoffsAfter = useMemo(() => {
+    const byEvent = new Map<number, RoomHandoff[]>()
 
-    if (after) {after.push(handoff)} else {handoffsAfter.set(handoff.afterSeq, [handoff])}
-  }
+    for (const handoff of roomHandoffs(events as RoomLogEvent[], members)) {
+      const after = byEvent.get(handoff.afterSeq)
+
+      if (after) {after.push(handoff)} else {byEvent.set(handoff.afterSeq, [handoff])}
+    }
+
+    return byEvent
+  }, [events, members])
 
   const nameOf = (id: string) => { const member = roster.get(id);
 
@@ -205,20 +222,21 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
         : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
           : pause && pauses && isBoundedActivity(event)
             ? <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop} paused={pauses.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
-            : <HistoryRow avatarFor={avatarFor} binding={binding} disabled={disabled || !downloads} event={event} notices={notices} onReply={onReply} roster={roster} />}
+            : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText} disabled={disabled || !downloads} event={event} notices={notices} onReply={onReply} roster={roster} />}
     {handoffsAfter.get(event.seq)?.map(handoff =>
       <RoomActivityRow key={`handoff:${event.seq}:${handoff.to}`}>{fill(labels.handoff, { from: nameOf(handoff.from), to: nameOf(handoff.to) })}</RoomActivityRow>)}
   </Fragment>)}</>
 }
 
 interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' | 'binding' | 'onReply'> {
+  decorateText?: (children: ReactNode) => ReactNode
   disabled: boolean
   event: CanonicalGroupEvent
   notices: Map<string, string>
   roster: Map<string, CanonicalRoomMember>
 }
 
-function HistoryRow({ avatarFor, binding, disabled, event, notices, onReply, roster }: HistoryRowProps) {
+function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices, onReply, roster }: HistoryRowProps) {
   const labels = useCanonicalGroupLabels()
   const notice = event.kind === 'room.activity' && event.payload.status === 'bounded' ? labels.workLimitReached : notices.get(event.kind)
   const isMessage = MESSAGE_KINDS.has(event.kind)
@@ -235,12 +253,12 @@ function HistoryRow({ avatarFor, binding, disabled, event, notices, onReply, ros
     </RoomNoticeRow>
   }
 
-  return <MessageRow author={author} avatarFor={avatarFor} binding={binding} disabled={disabled} event={event} member={member} memberId={memberId} onReply={onReply} />
+  return <MessageRow author={author} avatarFor={avatarFor} binding={binding} decorateText={decorateText} disabled={disabled} event={event} member={member} memberId={memberId} onReply={onReply} />
 }
 
 const MESSAGE_KINDS = new Set(['message', 'message.user', 'message.member'])
 
-function MessageRow({ author, avatarFor, binding, disabled, event, member, memberId, onReply }: Omit<HistoryRowProps, 'notices' | 'roster'> & {
+function MessageRow({ author, avatarFor, binding, decorateText, disabled, event, member, memberId, onReply }: Omit<HistoryRowProps, 'notices' | 'roster'> & {
   author?: string; member?: CanonicalRoomMember; memberId?: string
 }) {
   const labels = useCanonicalGroupLabels()
@@ -254,8 +272,8 @@ function MessageRow({ author, avatarFor, binding, disabled, event, member, membe
     : undefined
 
   return <RoomMessage actions={canReply ? <ReplyAction author={author ?? ''} event={event} member={isUser ? undefined : member} onReply={onReply!} text={text} /> : undefined}
-    author={author} avatar={face} badge={badge} isUser={isUser} timestampMs={eventTimeMs(event.created_at)}>
-    <EventBody event={event} labels={labels} />
+    author={author} avatar={face} badge={badge} handle={isUser ? undefined : member?.handle} isUser={isUser} timestampMs={eventTimeMs(event.created_at)}>
+    <EventBody decorateText={decorateText} event={event} labels={labels} />
     <EventFiles binding={binding} disabled={disabled} event={event} />
   </RoomMessage>
 }

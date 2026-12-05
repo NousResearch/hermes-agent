@@ -128,11 +128,6 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/boot_bootstrap.py",
-    "symbol": "_git_binary",
-    "kind": "bare_which"
-  },
-  {
     "path": "hermes_cli/cli_session_mixin.py",
     "symbol": "CLISessionMixin._clear_terminal_on_exit",
     "kind": "bare_which"
@@ -205,11 +200,6 @@
   {
     "path": "hermes_cli/gateway_windows.py",
     "symbol": "_exec_schtasks",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/git_credentials.py",
-    "symbol": "_credential_fill",
     "kind": "bare_which"
   },
   {
@@ -289,32 +279,12 @@
   },
   {
     "path": "hermes_cli/main_tui_launch.py",
-    "symbol": "_apply_tui_python_env",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_tui_launch.py",
     "symbol": "_make_tui_argv",
     "kind": "bare_which"
   },
   {
     "path": "hermes_cli/main_tui_launch.py",
-    "symbol": "_restore_tui_workspace",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/main_tui_launch.py",
     "symbol": "_tui_node_bin",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/mcp_catalog.py",
-    "symbol": "_do_git_install",
-    "kind": "bare_which"
-  },
-  {
-    "path": "hermes_cli/plugins_cmd.py",
-    "symbol": "_resolve_git_executable",
     "kind": "bare_which"
   },
   {
@@ -328,9 +298,10 @@
     "kind": "bare_which"
   },
   {
-    "path": "hermes_cli/session_lost_and_found.py",
+    "path": "persistence/sqlite/admin/_lost_and_found.py",
     "symbol": "find_sqlite3_cli",
-    "kind": "bare_which"
+    "kind": "bare_which",
+    "reason": "the SQLite backend's salvage resolves the sqlite3 CLI the way hermes_cli/session_lost_and_found.py::find_sqlite3_cli does"
   },
   {
     "path": "hermes_cli/setup_tts.py",
@@ -449,23 +420,8 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/browser_lightpanda.py",
+    "path": "browser/lightpanda.py",
     "symbol": "find_lightpanda_binary",
-    "kind": "bare_which"
-  },
-  {
-    "path": "tools/checkpoint_manager.py",
-    "symbol": "_init_store",
-    "kind": "bare_which"
-  },
-  {
-    "path": "tools/checkpoint_manager.py",
-    "symbol": "_run_git",
-    "kind": "bare_which"
-  },
-  {
-    "path": "tools/checkpoint_manager_profile_rename.py",
-    "symbol": "migrate_profile_checkpoint_projects",
     "kind": "bare_which"
   },
   {
@@ -484,12 +440,12 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/env_probe.py",
+    "path": "agent/environment_probe.py",
     "symbol": "_build_probe_line",
     "kind": "bare_which"
   },
   {
-    "path": "tools/env_probe.py",
+    "path": "agent/environment_probe.py",
     "symbol": "_py_out",
     "kind": "bare_which"
   },
@@ -501,6 +457,11 @@
   {
     "path": "tools/environments/local.py",
     "symbol": "_resolve_hermes_bin_dir",
+    "kind": "bare_which"
+  },
+  {
+    "path": "tools/environments/local.py",
+    "symbol": "LocalEnvironment._force_kill_process",
     "kind": "bare_which"
   },
   {
@@ -529,18 +490,23 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_build_systemd_scope_argv",
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_stop_systemd_unit",
     "kind": "bare_which"
   },
   {
-    "path": "tools/process_registry.py",
+    "path": "gateway/systemd_scope.py",
     "symbol": "_systemd_run_user_scope_available",
+    "kind": "bare_which"
+  },
+  {
+    "path": "gateway/systemd_scope.py",
+    "symbol": "list_systemd_user_scope_units",
     "kind": "bare_which"
   },
   {
@@ -554,27 +520,27 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/transcription_audio.py",
+    "path": "speech/transcription/audio.py",
     "symbol": "_convert_caf_to_wav",
     "kind": "bare_which"
   },
   {
-    "path": "tools/transcription_audio.py",
+    "path": "speech/transcription/audio.py",
     "symbol": "_find_binary",
     "kind": "bare_which"
   },
   {
-    "path": "tools/tts_tool_delivery.py",
+    "path": "speech/synthesis/delivery.py",
     "symbol": "_concat_audio_files",
     "kind": "bare_which"
   },
   {
-    "path": "tools/tts_tool_delivery.py",
+    "path": "speech/synthesis/delivery.py",
     "symbol": "_finalize_wav_output",
     "kind": "bare_which"
   },
   {
-    "path": "tools/tts_tool_delivery.py",
+    "path": "speech/synthesis/delivery.py",
     "symbol": "_write_wav_bytes_as",
     "kind": "bare_which"
   },
@@ -606,11 +572,6 @@
   {
     "path": "tools/voice_mode.py",
     "symbol": "_wsl_powershell_tts_available",
-    "kind": "bare_which"
-  },
-  {
-    "path": "tools/working_diff.py",
-    "symbol": "_run",
     "kind": "bare_which"
   },
   {

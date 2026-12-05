@@ -1,11 +1,9 @@
 """Central registry for all hermes-agent tools: each tool file calls ``registry.register()``
 at import to declare schema, handler, toolset membership and availability check;
-``model_tools.py`` queries the registry instead of keeping parallel data structures.
-Cycle-safe import chain: this module imports nothing from model_tools or tool files;
-tools/*.py import it at module level; model_tools.py imports both; run_agent/cli import
-model_tools."""
+``tools/schemas.py`` and ``tools/calls.py`` query the registry instead of keeping parallel data
+structures. Cycle-safe import chain: this module imports no tool file and none of the files above it;
+tool files import it at module level; tools/schemas.py imports both."""
 
-import ast
 import functools
 import importlib
 import inspect
@@ -16,11 +14,12 @@ import threading
 import time
 from dataclasses import dataclass
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set
+from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
+from tools.context import hosted_tool_refusal, run_async
 
 logger = logging.getLogger(__name__)
 
@@ -81,135 +80,72 @@ def _bound_json_error_result(result: str) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _is_registry_register_call(node: ast.AST) -> bool:
-    """True when *node* is a ``registry.register(...)`` call expression."""
-    if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
-        return False
-    func = node.value.func
-    return (
-        isinstance(func, ast.Attribute) and func.attr == "register"
-        and isinstance(func.value, ast.Name) and func.value.id == "registry")
+# Every built-in module that registers a tool when it is imported, in import order: ``register()`` lets
+# a same-name, same-toolset duplicate overwrite silently, so the order is fixed here. A tool that is a
+# package registers from ``<pkg>/tool.py``. ``scripts/check_tool_discovery.py`` (in ``just check``) fails
+# when a module under ``tools/`` registers a tool and is not listed.
+_TOOL_MODULES: tuple[str, ...] = (
+    "tools.annotate_preview_tool",
+    "tools.browser_cdp_tool",
+    "tools.browser_dialog_tool",
+    "tools.browser_use_cli",
+    "tools.browser_vault_tool",
+    "tools.clarify_tool",
+    "tools.close_terminal_tool",
+    "tools.code_execution_tool",
+    "tools.computer_use_tool",
+    "tools.connectors.tool",
+    "tools.cronjob_tools",
+    "tools.delegate_task_tool",
+    "tools.discord_tool",
+    "tools.drive_preview_tool",
+    "tools.file_tools",
+    "tools.focus_pane_tool",
+    "tools.image_generation_tool",
+    "tools.kanban_tools",
+    "tools.memory_tool",
+    "tools.preview_tool",
+    "tools.process_manage_tool",
+    "tools.project_tools",
+    "tools.react_to_message_tool",
+    "tools.read_terminal_tool",
+    "tools.read_window_tool",
+    "tools.session_search_tool",
+    "tools.set_theme_tool",
+    "tools.setup_beat_tool",
+    "tools.skill_manager_tool",
+    "tools.skills_tool",
+    "tools.terminal_tool",
+    "tools.tip_tool",
+    "tools.todo_tool",
+    "tools.tour_tool",
+    "tools.tts_tool",
+    "tools.video_generation_tool",
+    "tools.vision_tools",
+    "tools.web_tools",
+)
 
 
-def _module_registers_tools(module_path: Path) -> bool:
-    """True when the module body (or a module-level ``for``) calls ``registry.register(...)``.
-    Only module-body statements count, so helpers registering inside a function are skipped;
-    a text prefilter avoids ``ast.parse`` for files lacking both words."""
-    try:
-        source = module_path.read_text(encoding="utf-8-sig")
-        if "registry" not in source or "register" not in source:
-            return False
-        tree = ast.parse(source, filename=str(module_path))
-    except (OSError, SyntaxError):
-        return False
-    # Table-driven modules register several tools from one loop, still at import time.
-    return any(
-        _is_registry_register_call(stmt)
-        or (isinstance(stmt, ast.For) and any(_is_registry_register_call(s) for s in stmt.body))
-        for stmt in tree.body)
-
-
-def _tool_module_candidates(tools_path: Path) -> list[Path]:
-    """Flat ``tools/*.py`` modules plus the package entry point ``tools/<pkg>/tool.py``, in one
-    sorted list. Only ``tool.py`` is scanned in a package, so every other file in it is a library
-    by construction. Sorted after merging: ``register()`` lets a same-name, same-toolset duplicate
-    overwrite silently, so the import order must not depend on file depth."""
-    candidates = list(tools_path.glob("*.py")) + list(tools_path.glob("*/tool.py"))
-    return sorted(candidates)
-
-
-def discover_builtin_tools(tools_dir: Optional[Path] = None) -> list[str]:
-    """Import built-in self-registering tool modules and return their module names. The
-    per-file AST scan costs ~145 ms over ~100 files, so verdicts are memoized on disk keyed
-    by ``(mtime_ns, size)``; a mismatch or corrupt cache re-scans that file. The write is
-    best-effort and atomic, so concurrent processes race harmlessly."""
+def discover_builtin_tools() -> list[str]:
+    """Import the built-in tool modules and return the names of those that imported. A module that
+    fails to import is logged and skipped, so the rest still register."""
     from agent.safe_worker_policy import safe_worker_enabled
     if safe_worker_enabled():
         # Toolset filtering happens AFTER import. Keep the troubleshooting worker's
-        # import graph closed over reviewed core tools, not plugin-backed wrappers
-        # or a profile-writable discovery cache. Core approval/redaction stay intact.
-        module_names = ["tools.file_tools", "tools.terminal_tool", "tools.process_registry"]
+        # import graph closed over reviewed core tools, not plugin-backed wrappers.
+        # Core approval/redaction stay intact.
+        module_names = ["tools.file_tools", "tools.terminal_tool", "tools.process_manage_tool"]
         for module_name in module_names:
             importlib.import_module(module_name)
         return module_names
-    tools_path = (Path(tools_dir) if tools_dir is not None else Path(__file__).resolve().parent).resolve()
-    cache = _load_discovery_cache()
-    fresh_cache: dict[str, list] = {}
-    cache_dirty = False
-    module_names: list[str] = []
-    for path in _tool_module_candidates(tools_path):
-        if path.name in {"__init__.py", "registry.py", "mcp_tool.py"}:
-            continue
-        rel_parts = path.relative_to(tools_path).with_suffix("").parts
-        if len(rel_parts) > 1 and not (path.parent / "__init__.py").exists():
-            # setuptools' package finder drops a directory without __init__.py, so this tool would
-            # register from a checkout and vanish from an installed wheel.
-            logger.warning("Skipping %s: package %s has no __init__.py", path, path.parent.name)
-            continue
-        abs_path = str(path.resolve())
-        try:
-            st = path.stat()
-            stat_key = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            continue
-        cached = cache.get(abs_path)
-        if isinstance(cached, (list, tuple)) and len(cached) == 3 and tuple(cached[:2]) == stat_key:
-            registers = bool(cached[2])
-        else:
-            registers = _module_registers_tools(path)
-            cache_dirty = True
-        fresh_cache[abs_path] = [stat_key[0], stat_key[1], registers]
-        if registers:
-            module_names.append(".".join(("tools", *rel_parts)))
-
-    # Drop entries for files that no longer exist; rewrite only when changed.
-    if cache_dirty or set(fresh_cache) != set(cache):
-        _save_discovery_cache(fresh_cache)
     imported: list[str] = []
-    for mod_name in module_names:
+    for mod_name in _TOOL_MODULES:
         try:
             importlib.import_module(mod_name)
             imported.append(mod_name)
         except Exception as e:
             logger.warning("Could not import tool module %s: %s", mod_name, e)
     return imported
-
-
-def _discovery_cache_path() -> Optional[Path]:
-    """Path of the tool-discovery verdict cache, or None if unresolvable."""
-    try:
-        # Deferred import keeps tools/registry.py a no-deps leaf at import time.
-        from hermes_constants import get_hermes_home
-        return Path(get_hermes_home()) / "cache" / "tool_discovery_cache.json"
-    except Exception:
-        return None
-
-
-def _load_discovery_cache() -> dict[str, list]:
-    """Read the discovery cache; any error → empty dict (full scan)."""
-    path = _discovery_cache_path()
-    if path is None:
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8-sig") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _save_discovery_cache(cache: dict[str, list]) -> None:
-    """Best-effort atomic write of the discovery cache. Never raises."""
-    path = _discovery_cache_path()
-    if path is None:
-        return
-    try:
-        from utils import atomic_json_write  # stdlib+yaml only; no cycle
-        from hermes_constants import mkdir_under_hermes_home
-        mkdir_under_hermes_home(path.parent)
-        atomic_json_write(path, cache, indent=0)
-    except Exception as e:
-        logger.debug("Could not write tool discovery cache %s: %s", path, e)
 
 
 @dataclass(eq=False, slots=True)
@@ -230,6 +166,20 @@ class ToolEntry:
     # — for fields tracking runtime config (delegate_task's description reflects limits).
     dynamic_schema_overrides: Optional[Callable] = None
     execution_timeout: float | None = None
+    # Argument names the handler accepts that the schema does not advertise (legacy call
+    # shapes, wrong-tool guards). tools/arg_validation.py never flags them, and a call that
+    # carries one is left for the handler to judge instead of the required-argument check.
+    compat_args: frozenset = frozenset()
+    # Required arguments whose absence the handler answers with its own guidance; the generic
+    # refusal leaves those to it.
+    self_checked_args: frozenset = frozenset()
+    # ``fn(args) -> seconds | None``: how long ONE call may legitimately block, derived from
+    # its own arguments and config. The executor floors its generic tool deadline by this so a
+    # tool's own timeout is the one that fires — see get_deadline_floor.
+    deadline_floor: Optional[Callable] = None
+    # Platforms a plugin tool's toolset defaults on for (empty: every platform). On the entry so the
+    # restore path brings it back with the handler it was registered with.
+    default_platforms: frozenset = frozenset()
 
 
 class _PluginOverridePolicy:
@@ -343,11 +293,104 @@ def check_fn_cache_scope() -> Optional[str]:
         return CHECK_FN_CACHE_BYPASS
 
 
+# A probe that never answers held its caller forever: the boot warm-up never finished and the first
+# inbound turn stopped before its provider request, silently (#131145). A probe gets this budget
+# (the environment probe's) and then counts as unavailable; its thread stays parked, and later
+# calls in the same profile answer False at once instead of waiting or spawning another thread.
+# Callers that arrive while a probe is still running wait on that same worker.
+_CHECK_FN_PROBE_TIMEOUT_SECONDS = 10.0
+# Bound at import: callers that swap ``threading.Thread`` for their own worker type must not turn
+# the probe's bounded wait into an unstarted (or inline) one.
+_ProbeThread = threading.Thread
+
+
+class _Probe:
+    """One in-flight ``check_fn`` run, shared by every caller that asks for the same key meanwhile."""
+
+    __slots__ = ("before", "ctx", "done", "outcome", "timed_out")
+
+    def __init__(self) -> None:
+        self.ctx, self.done, self.outcome, self.timed_out = copy_context(), threading.Event(), {}, False
+        # What the starter's context held: only the probe's OWN writes are published, so a caller
+        # that joined this run never adopts the starter's session-bound values.
+        self.before = dict(self.ctx.items())
+
+
+_check_fn_inflight: dict[tuple[Callable, str], _Probe] = {}
+_check_fn_inflight_lock = threading.Lock()
+_UNSET = object()
+
+
+class CheckFnTimeout(Exception):
+    """A ``check_fn`` did not answer within ``_CHECK_FN_PROBE_TIMEOUT_SECONDS``."""
+
+
+def _call_check_fn(fn: Callable, *, shared: bool = True) -> bool:
+    """``bool(fn())`` on a daemon worker under the caller's contextvars, bounded. The probe's
+    contextvar writes are published back (``memory_tool`` hands its availability snapshot to the
+    schema build that follows). ``shared`` callers for one key (cached probes: profile-invariant by
+    contract) join a single worker, reserved under the lock before it starts; an unshared probe
+    (``no_cache_check_fn`` or an unresolved cache scope) answers for its own caller's context only,
+    and is recorded only once it times out. Raises what the probe raised, or ``CheckFnTimeout``."""
+    key = (fn, hermes_home_key())
+    with _check_fn_inflight_lock:
+        current = _check_fn_inflight.get(key)
+        if current is not None and current.timed_out:
+            raise CheckFnTimeout("is still not answering")
+        if shared and current is not None:
+            probe, start = current, False
+        else:
+            probe, start = _Probe(), True
+            if shared:
+                _check_fn_inflight[key] = probe
+
+    def _settle() -> None:
+        # A settled probe leaves the table (MCP refreshes register a fresh check_fn each time, so a
+        # kept record would never be replaced); callers already waiting keep their reference.
+        # ``done`` flips under the lock so a timed-out caller cannot park an already-settled probe.
+        with _check_fn_inflight_lock:
+            if _check_fn_inflight.get(key) is probe:
+                del _check_fn_inflight[key]
+            probe.done.set()
+
+    if start:
+        def _probe() -> None:
+            try:
+                probe.outcome["value"] = bool(fn())
+            except BaseException as exc:  # health: allow BLE001 -- re-raised on the calling thread
+                probe.outcome["error"] = exc
+            finally:
+                _settle()
+
+        try:
+            _ProbeThread(target=probe.ctx.run, args=(_probe,), name="check-fn-probe", daemon=True).start()
+        except BaseException as exc:  # health: allow BLE001 -- re-raised to every waiter, then here
+            probe.outcome["error"] = exc
+            _settle()
+            raise
+    if not probe.done.wait(_CHECK_FN_PROBE_TIMEOUT_SECONDS):
+        with _check_fn_inflight_lock:
+            probe.timed_out = True
+            if not probe.done.is_set():
+                # Park it so later calls answer at once instead of starting another worker.
+                _check_fn_inflight.setdefault(key, probe)
+        raise CheckFnTimeout(f"did not answer within {_CHECK_FN_PROBE_TIMEOUT_SECONDS:.0f}s")
+    caller = copy_context()
+    for var, value in probe.ctx.items():
+        if probe.before.get(var, _UNSET) is not value and caller.get(var, _UNSET) is not value:
+            var.set(value)
+    if "error" in probe.outcome:
+        raise probe.outcome["error"]
+    return probe.outcome["value"]
+
+
 def _run_check_fn_uncached(fn: Callable) -> bool:
     """Run an availability check without cache/grace handling."""
     from agent.secret_scope import UnscopedSecretError, current_secret_scope
     try:
-        return bool(fn())
+        return _call_check_fn(fn, shared=False)
+    except CheckFnTimeout as exc:
+        logger.warning("check_fn %s %s; dependent tools will be unavailable this turn", _fn_label(fn), exc)
     except UnscopedSecretError:
         # The verdict comes from the LIVE scope at the catch site, not from which registry branch
         # ran the probe: ``no_cache_check_fn`` probes skip the cache-scope lookup entirely, so a
@@ -390,8 +433,11 @@ def _check_fn_cached(fn: Callable) -> bool:
             _note_verdict_expiry(cached[0] + _CHECK_FN_TTL_SECONDS)
             return cached[1]
     exc_info = None
+    timed_out = False
     try:
-        value, outcome = bool(fn()), "returned False"
+        value, outcome = _call_check_fn(fn), "returned False"
+    except CheckFnTimeout as exc:
+        value, outcome, timed_out = False, str(exc), True
     except Exception as exc:
         # Keep the exception for the verdict log below (emitted outside this block, where
         # ``exc_info=True`` would resolve to nothing): a check_fn that raises is a bug in the probe
@@ -435,7 +481,8 @@ def _check_fn_cached(fn: Callable) -> bool:
                 "so not searchable either); dependent tools will be unavailable this turn",
                 _fn_label(fn), outcome, ", ".join(core_dropped), exc_info=exc_info)
         else:
-            log = logger.warning if exc_info else logger.info
+            # A probe that never answers is a bug in the probe, not a missing backend: WARNING.
+            log = logger.warning if exc_info or timed_out else logger.info
             log(
                 "check_fn %s %s; dependent tools will be unavailable this turn", _fn_label(fn), outcome,
                 exc_info=exc_info)
@@ -445,12 +492,8 @@ def _check_fn_cached(fn: Callable) -> bool:
 
 
 def _core_tools_gated_by(fn: Callable) -> set[str]:
-    """Names of ``_HERMES_CORE_TOOLS`` members whose registered ``check_fn`` is *fn*."""
-    try:
-        from toolsets import _HERMES_CORE_TOOLS
-        core = frozenset(_HERMES_CORE_TOOLS)
-    except Exception:
-        return set()
+    """Names of the core tools whose registered ``check_fn`` is *fn*."""
+    core = registry.core_tool_names
     return {e.name for e in registry._snapshot_entries() if e.check_fn is fn and e.name in core}
 
 
@@ -497,12 +540,14 @@ class ToolRegistry:
         # remain confined to the profile that loaded them.
         self._plugin_override_policy: dict[tuple[Optional[str], str], _PluginOverridePolicy] = {}
         self._plugin_module_scopes: dict[str, set[Optional[str]]] = {}
-        self._toolset_checks: dict[str, Callable] = {}
         self._toolset_aliases: dict[str, str] = {}
         # MCP refresh mutates while other threads read: serialize writes, snapshot reads.
         self._lock = threading.RLock()
         # Bumped on every mutation; get_tool_definitions memoizes against it.
         self._generation: int = 0
+        # The tools every platform's base toolset carries; ``tools/toolsets.py`` assigns them when it is
+        # imported. A check that drops one is logged as a warning, since a core tool is never searchable.
+        self.core_tool_names: frozenset[str] = frozenset()
 
     @staticmethod
     def current_scope_key() -> str:
@@ -537,19 +582,11 @@ class ToolRegistry:
         return entries
 
     def _toolset_entries(self, toolset: str, scope: Optional[str]) -> list[ToolEntry]:
-        return self._grouped(self._merged_tools(scope).values()).get(toolset, [])
-
-    def _snapshot_state(
-        self, scope: Optional[str] = None) -> tuple[list[ToolEntry], dict[str, Callable]]:
-        """Return a coherent snapshot of registry entries and toolset checks."""
-        with self._lock:
-            entries = list(self._merged_tools(scope).values())
-            checks = dict(self._toolset_checks)
-            checks.update({e.toolset: e.check_fn for e in entries if e.check_fn is not None})
-            return entries, checks
+        return self._grouped(list(self._merged_tools(scope).values())).get(toolset, [])
 
     def _snapshot_entries(self) -> list[ToolEntry]:
-        return self._snapshot_state()[0]
+        with self._lock:
+            return list(self._merged_tools(None).values())
 
     def _toolset_has_exposable_tools(self, toolset: str, entries: list[ToolEntry]) -> bool:
         """True when at least one tool in *toolset* would be exposed. Mirrors
@@ -662,6 +699,12 @@ class ToolRegistry:
         mod = self._callable_module(handler)
         return self._plugin_namespace_of_module(mod) if mod else None
 
+    def is_builtin(self, entry: ToolEntry) -> bool:
+        """True for a tool Hermes ships: handler defined in the ``tools`` package, and not an
+        MCP server's tool (those handlers live in ``tools`` too, under an ``mcp-*`` toolset)."""
+        return (not entry.toolset.startswith("mcp-")
+                and self._callable_module(entry.handler).partition(".")[0] == "tools")
+
     @staticmethod
     def _callable_module(handler: Callable) -> str:
         """Resolve defining module through wrappers, partials, and objects."""
@@ -672,12 +715,12 @@ class ToolRegistry:
             globals_dict = getattr(current, "__globals__", None)
             if isinstance(current, functools.partial):
                 current = current.func
-            elif getattr(current, "__func__", None) is not None:
-                current = current.__func__
+            elif (underlying_func := getattr(current, "__func__", None)) is not None:
+                current = underlying_func
             elif isinstance(globals_dict, dict) and globals_dict.get("__name__", ""):
                 return str(globals_dict["__name__"])
-            elif getattr(current, "__wrapped__", None) is not None:
-                current = current.__wrapped__
+            elif (wrapped := getattr(current, "__wrapped__", None)) is not None:
+                current = wrapped
             else:
                 break
         module_name = getattr(current, "__module__", "")
@@ -737,7 +780,9 @@ class ToolRegistry:
         check_fn: Callable | None = None, requires_env: list | None = None, is_async: bool = False,
         description: str = "", emoji: str = "", max_result_size_chars: float | None = None,
         dynamic_schema_overrides: Callable | None = None, override: bool = False,
-        scope: Optional[str] = None, execution_timeout: float | None = None):
+        scope: Optional[str] = None, execution_timeout: float | None = None,
+        compat_args: Iterable[str] = (), self_checked_args: Iterable[str] = (),
+        deadline_floor: Callable | None = None, default_platforms: Iterable[str] = ()):
         """Register a tool (called at import time by each tool file). ``override=True`` is an
         explicit opt-in for plugins replacing a built-in implementation (e.g. a headed-Chrome
         browser backend); without it, cross-toolset shadowing is rejected."""
@@ -802,13 +847,9 @@ class ToolRegistry:
                 requires_env=requires_env or [], is_async=is_async,
                 description=description or schema.get("description", ""), emoji=emoji,
                 max_result_size_chars=max_result_size_chars, execution_timeout=execution_timeout,
-                dynamic_schema_overrides=dynamic_schema_overrides)
-            # Availability is derived per-tool (_toolset_has_exposable_tools), so this map no
-            # longer gates a toolset; it still feeds get_toolset_requirements ->
-            # TOOLSET_REQUIREMENTS["check_fn"], which banner.py reads (presence only,
-            # never called) to classify an unavailable toolset as lazy-init vs disabled.
-            if scope is None and check_fn and toolset not in self._toolset_checks:
-                self._toolset_checks[toolset] = check_fn
+                dynamic_schema_overrides=dynamic_schema_overrides, compat_args=frozenset(compat_args),
+                self_checked_args=frozenset(self_checked_args),
+                deadline_floor=deadline_floor, default_platforms=frozenset(map(str, default_platforms)))
             self._generation += 1
 
     def deregister(self, name: str, *, scope: Optional[str] = None) -> None:
@@ -864,7 +905,6 @@ class ToolRegistry:
             if scope is not None and not target:
                 self._scoped_tools.pop(scope, None)
             if not self._toolset_entries(entry.toolset, scope):
-                self._toolset_checks.pop(entry.toolset, None)
                 self._drop_toolset_aliases(entry.toolset)
             self._generation += 1
         logger.debug("Deregistered tool: %s", name)
@@ -872,11 +912,11 @@ class ToolRegistry:
     def move_to_scope(self, names, scope: str) -> None:
         """Move process-global registrations into *scope*'s overlay (a single-profile process that
         starts multiplexing hands its launch profile's MCP tools to that profile's own scope)."""
-        scope = normalize_scope(scope)
+        norm_scope = normalize_scope(scope)
         with self._lock:
             moved = {name: self._tools.pop(name) for name in names if name in self._tools}
             if moved:
-                self._slot(scope, create=True).update(moved)
+                self._slot(norm_scope, create=True).update(moved)
                 self._generation += 1
 
     def restore_registration(
@@ -897,19 +937,11 @@ class ToolRegistry:
             if scope is not None and not target:
                 self._scoped_tools.pop(scope, None)
 
-            # Rebuild affected toolset checks from survivors: a plugin may have replaced an
-            # entry in the same toolset, so its check_fn would otherwise linger after restore.
             affected_toolsets = {current.toolset}
             if previous is not None:
                 affected_toolsets.add(previous.toolset)
             for toolset in affected_toolsets:
                 surviving = self._toolset_entries(toolset, scope)
-                check_fn = next((entry.check_fn for entry in surviving if entry.check_fn), None)
-                if scope is None:
-                    if check_fn is None:
-                        self._toolset_checks.pop(toolset, None)
-                    else:
-                        self._toolset_checks[toolset] = check_fn
                 in_overlays = (e for m in self._scoped_tools.values() for e in m.values())
                 if not surviving and not any(e.toolset == toolset for e in in_overlays):
                     self._drop_toolset_aliases(toolset)
@@ -933,21 +965,31 @@ class ToolRegistry:
                 if not quiet:
                     logger.debug("Tool %s unavailable (check failed)", name)
                 continue
-            schema_with_name = {**entry.schema, "name": entry.name}
-            # Runtime-dynamic overrides (e.g. delegate_task limits); the caller's memo is
-            # keyed on config.yaml mtime+size, so config changes invalidate it automatically.
-            if entry.dynamic_schema_overrides is not None:
-                try:
-                    overrides = entry.dynamic_schema_overrides()
-                except Exception as exc:
-                    overrides = None
-                    logger.warning(
-                        "dynamic_schema_overrides for tool %s raised %s; using static schema",
-                        name, exc)
-                if isinstance(overrides, dict):
-                    schema_with_name.update(overrides)
-            result.append({"type": "function", "function": schema_with_name})
+            result.append(self._definition(entry))
         return result
+
+    def definition_for(self, name: str) -> Optional[dict]:
+        """``name``'s definition as ``get_definitions`` builds it (runtime overrides applied), without the
+        ``check_fn`` gate: for a tool a session already carries whose probe fails in this process."""
+        entry = self.get_entry(name)
+        return self._definition(entry) if entry else None
+
+    @staticmethod
+    def _definition(entry) -> dict:
+        schema_with_name = {**entry.schema, "name": entry.name}
+        # Runtime-dynamic overrides (e.g. delegate_task limits); the caller's memo is
+        # keyed on config.yaml mtime+size, so config changes invalidate it automatically.
+        if entry.dynamic_schema_overrides is not None:
+            try:
+                overrides = entry.dynamic_schema_overrides()
+            except Exception as exc:
+                overrides = None
+                logger.warning(
+                    "dynamic_schema_overrides for tool %s raised %s; using static schema",
+                    entry.name, exc, exc_info=True)
+            if isinstance(overrides, dict):
+                schema_with_name.update(overrides)
+        return {"type": "function", "function": schema_with_name}
 
     # ---- Dispatch ----------------------------------------------------
 
@@ -971,29 +1013,35 @@ class ToolRegistry:
 
     def dispatch(
         self, name: str, args: dict, *, scope: Optional[str] = None, **kwargs) -> str | dict:
-        """Execute a tool handler by name: async handlers bridged via ``_run_async()``,
+        """Execute a tool handler by name: async handlers bridged via ``run_async()``,
         results normalized, every exception returned as ``{"error": ...}``."""
+        if refusal := hosted_tool_refusal(name):  # deny-by-default in a hosted scope, before any handler
+            return tool_error(refusal)
         entry = self.get_entry(name, scope=scope)
         if not entry:
             return tool_error(f"Unknown tool: {name}")
+        from tools.arg_validation import check_tool_args, flag_unknown_args
+        refusal, unknown, valid = check_tool_args(entry, args)
+        if refusal is not None:
+            return refusal
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``
             # plugin handler is not broken by every field the dispatcher injects (#68318).
             kwargs = _kwargs_accepted_by(entry.handler, kwargs)
             if entry.is_async:
-                from model_tools import _run_async
-                result = _run_async(entry.handler(args, **kwargs))
+                result = run_async(entry.handler(args, **kwargs))
             else:
                 result = entry.handler(args, **kwargs)
-            return self._normalize_handler_result(name, result)
+            return flag_unknown_args(self._normalize_handler_result(name, result), name, unknown, valid)
         except Exception as e:
             # exc_info already renders the exception, so keep the message copy bounded.
             logger.exception("Tool %s dispatch error: %s", name, _bound_error_text(str(e)))
             # Sanitize so framing tokens/CDATA/fences in exception text aren't structural noise.
-            raw = f"Tool execution failed: {type(e).__name__}: {e}"
+            from storage_user_copy import error_type_name
+            raw = f"Tool execution failed: {error_type_name(e)}: {e}"
             try:
-                from model_tools import _sanitize_tool_error
+                from tools.results import _sanitize_tool_error
                 sanitized = _sanitize_tool_error(raw)
             except Exception:
                 sanitized = raw  # defensive: never let the sanitizer block error propagation
@@ -1004,15 +1052,27 @@ class ToolRegistry:
     def _attr(self, name: str, attr: str):
         return getattr(self.get_entry(name), attr, None)
 
-    def get_max_result_size(self, name: str, default: float | None = None) -> int | float:
-        """Return per-tool max result size, or *default* (or global default)."""
+    def get_max_result_size(self, name: str, default: float) -> int | float:
+        """Return per-tool max result size, or *default* when the tool declares none."""
         size = self._attr(name, "max_result_size_chars")
-        if size is not None:
-            return size
-        if default is not None:
-            return default
-        from tools.budget_config import DEFAULT_RESULT_SIZE_CHARS
-        return DEFAULT_RESULT_SIZE_CHARS
+        return default if size is None else size
+
+    def get_deadline_floor(self, name: str, args: dict) -> Optional[float]:
+        """Seconds this call may legitimately block for, as the tool itself declares it, or
+        ``None`` when it declares nothing. Callers raise their generic deadline to it.
+
+        Plugin tools can declare one too, so a declaration that raises or returns junk degrades
+        to "no floor" instead of taking tool dispatch down.
+        """
+        declare = self._attr(name, "deadline_floor")
+        if declare is None:
+            return None
+        try:
+            value = float(declare(args if isinstance(args, dict) else {}) or 0)
+        except Exception:
+            logger.warning("Tool %s: deadline_floor() failed; ignoring", name, exc_info=True)
+            return None
+        return value if 0 < value < float("inf") else None
 
     def get_all_tool_names(self) -> list[str]:
         return sorted(entry.name for entry in self._snapshot_entries())
@@ -1056,7 +1116,8 @@ class ToolRegistry:
 
     def get_toolset_requirements(self) -> dict[str, dict]:
         """Build a TOOLSET_REQUIREMENTS-compatible dict for backward compat."""
-        entries, toolset_checks = self._snapshot_state()
+        entries = self._snapshot_entries()
+        toolset_checks = {e.toolset: e.check_fn for e in entries if e.check_fn is not None}
         result: dict[str, dict] = {}
         for toolset, members in self._grouped(entries).items():
             result[toolset] = {

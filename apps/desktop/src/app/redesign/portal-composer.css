@@ -1,0 +1,1495 @@
+/* The redesigned composer (Figma 906:19843 / card 906:19844 / edge 906:19872).
+   A 480 (landing) or 640 (conversation) card: no border, 9px top corners,
+   16px padding and 16px rhythm between a model row, a two-line editor and an
+   action row, then a 2px spectrum edge flush under it. Width and position
+   live in app/chat/stage.css with the shared conversation column. */
+:root[data-shell='portal'] [data-redesigned-composer] {
+  /* The editor's cap where room is scarce (a phone, or a window shorter than 30rem): ~150px. */
+  --composer-input-max-height-tight: min(9.375rem, 25dvh);
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-root'] {
+  /* Opaque: the transcript scrolls underneath the docked card. */
+  --composer-fill: var(--portal-composer-fill);
+}
+
+/* The chat scroller already ends `dock - surface` above the stage floor
+   (--thread-viewport-height), and the dock's measured surface overlaps that
+   last `surface` run. The clearance spacer only has to clear the surface; a
+   full-dock clearance here counts the dock's strips/status rows a second time
+   and strands exactly that much dead space above the compact 54px card
+   (HADESK-378 live report: ~160px between the last reply and the composer).
+   HUD keeps its own 0.25rem (styles.css [data-hud-shell] [data-chat-surface]);
+   Classic never matches this rule. */
+:root[data-shell='portal'] [data-chat-surface]:not([data-hud-shell] *) {
+  --thread-last-message-clearance: calc(var(--composer-surface-measured-height) + 2rem);
+}
+
+/* The jump-to-bottom pill mounts in `composer-bounds`, a sibling of the dock
+   rather than a child of the composer root, so it never inherited that fill and
+   fell back to classic's translucent card mix. Give the button the opaque portal
+   fill itself. Its shared offset clears the whole dock, but the dock's top 1rem is
+   the transparent fade (stage.css), so the pill floated ~2rem over the transcript;
+   trimming 2px leaves a 14px gap to the card's visible top edge in the portal
+   shell. `!important` overrides the shared inline offset; classic stays untouched. */
+:root[data-shell='portal'] [data-chat-surface] .thread-jump-button {
+  --composer-fill: var(--portal-composer-fill);
+  /* max() keeps the popped-out composer (metrics publish 0) at the shared 1rem
+     seat instead of dropping the pill under the surface edge. */
+  bottom: max(1rem, calc(var(--composer-measured-height) - 0.125rem)) !important;
+}
+
+/* Floating Composer, still docked: a 6px transparent grab band along the card's top edge. Without
+   it the only draggable target is the 5px margin around the card, which reads as part of the card
+   and is a graze to hit; the band gives the drag-out gesture a real target, and hovering it lights
+   the grab hatch (styles.css paints it at .33 — docked states the affordance louder, at .55).
+   Floating Composer off (no drag region to :has) and popped out: neither rule matches, the card is
+   byte-for-byte what it was. */
+:root[data-shell='portal']
+  [data-redesigned-composer]
+  [data-slot='composer-root']:not([data-popped-out]):has(> [data-slot='composer-drag-region']) {
+  padding-block-start: 0.375rem;
+}
+
+:root[data-shell='portal']
+  [data-redesigned-composer]
+  [data-slot='composer-root']:not([data-popped-out]):has(> [data-slot='composer-drag-region'])
+  [data-slot='composer-drag-region']:is(:hover, [data-dragging]) {
+  opacity: 0.55;
+}
+
+/* The resting prompt is the card's heading line (16292:15681), in an ink a step back from typed
+   text so it never reads as entered. The shared composer pins its hint's ink with !important
+   (styles.css), so the redesign's line must too. */
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-rich-input']:is(:empty, [data-empty])::before {
+  color: var(--portal-composer-prompt-ink) !important;
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-surface'] {
+  container: portal-composer / inline-size;
+  --composer-surface-pad-x: var(--portal-composer-inset);
+  --composer-surface-pad-y: 1rem;
+  /* Starts at two lines (min-height: 2lh) and grows with the draft: a multi-paragraph prompt on a
+     spacious window reaches 288px, capped at 40% of the window's height. */
+  --composer-input-max-height: min(18rem, 40dvh);
+  --composer-row-gap: var(--portal-composer-gap);
+  border-width: 0;
+  border-radius: var(--portal-radius-panel) var(--portal-radius-panel) 0 0;
+}
+
+/* The spectrum edge sits under the card, not over its fill. */
+:root[data-shell='portal'] [data-slot='composer-surface']:has(> .portal-composer-edge) {
+  padding-bottom: 2px;
+}
+
+:root[data-shell='portal'] .portal-composer-edge + [aria-hidden] {
+  bottom: 2px;
+}
+
+:root.dark[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-surface'] {
+  box-shadow: var(--portal-shadow-composer);
+}
+
+/* The dark card's shadow is invisible on the light stage, leaving a white card on #f5f5f5 with
+   no perceivable boundary (WCAG 1.4.11). IG-60 is ~5:1 on both, so the edge reads as a card. */
+:root[data-shell='portal']:not(.dark) [data-redesigned-composer] [data-slot='composer-surface'] {
+  box-shadow: 0 0 0 1px var(--portal-raw-ink-60);
+}
+
+/* 16 + 18 + 16 + 46 + 16 + 18 + 16 = 146 above the 2px edge. */
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-fade'] {
+  min-height: 9.125rem;
+}
+
+/* Static spectrum edge. It is the composer's focus signal too: Figma's own
+   strength (906:19872 paints it at .8) while the composer holds focus (its
+   resting landing state), dimmed to half that once focus leaves, so no ring
+   outlines the autofocused card. */
+:where(:root[data-shell='portal']) .portal-composer-edge {
+  position: absolute;
+  z-index: var(--portal-layer-dock);
+  inset: auto 0 0;
+  height: 2px;
+  pointer-events: none;
+  opacity: 0.4;
+  background: linear-gradient(
+    to right,
+    var(--portal-surface-brand),
+    var(--portal-spectrum-red) 84.135%,
+    var(--portal-spectrum-yellow)
+  );
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='portal'] .portal-composer-edge {
+    transition: opacity var(--portal-motion-fast) var(--portal-ease);
+  }
+}
+
+:root[data-shell='portal'] [data-slot='composer-root']:focus-within .portal-composer-edge {
+  opacity: 0.8;
+}
+
+:root[data-shell='portal'] [data-slot='composer-root'][data-drag-active] .portal-composer-edge {
+  opacity: 1;
+}
+
+/* Model row (906:19845): message glyph, then the model and effort as quiet
+   right-aligned text; the menus stay behind them. */
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-model-row'] {
+  min-height: var(--portal-composer-row);
+  flex-wrap: nowrap;
+  gap: 0.3125rem;
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-model-row'] button {
+  min-width: 0;
+  max-width: 100%;
+  height: var(--composer-control-size);
+  margin-block: calc((var(--portal-composer-row) - var(--composer-control-size)) / 2);
+  padding-inline: 0.25rem;
+  margin-inline: -0.25rem;
+  gap: 0.25rem;
+  border-radius: var(--portal-radius-control);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.4;
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-model-row'] button[data-testid='model-pill'] {
+  color: var(--ui-text-primary);
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-model-row'] button[data-testid='composer-approval-pill'] {
+  min-width: max-content;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-model-row'] button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-model-row'] button[data-state='open'] {
+  background: var(--chrome-action-hover);
+  color: var(--ui-text-primary);
+}
+
+/* Editor (906:19854): 14/1.6, two lines tall at rest. */
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-rich-input'] {
+  --conversation-text-base-size: 0.875rem;
+  min-height: 2lh;
+  padding: 0;
+  line-height: 1.6;
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] .composer-input-row {
+  flex: 1;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  grid-template-areas: 'input input' 'menu controls';
+  gap: var(--portal-composer-gap) 0.875rem;
+}
+
+/* Action row (906:19857): plus 20 and mic 18 at a 38px pitch, then Send. */
+:root[data-shell='portal']
+  [data-redesigned-composer]
+  :is([data-slot='composer-leading-actions'], [data-slot='composer-trailing-actions']) {
+  flex-wrap: wrap;
+  align-self: center;
+  min-height: var(--portal-composer-row);
+}
+
+:root[data-shell='portal']
+  [data-redesigned-composer]
+  :is([data-slot='composer-leading-actions'], [data-slot='composer-trailing-actions'])
+  button {
+  margin-block: calc((var(--portal-composer-row) - var(--composer-control-size)) / 2);
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-leading-actions'] button {
+  margin-inline-start: -0.125rem;
+  color: var(--ui-text-secondary);
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-leading-actions'] .codicon-add {
+  scale: calc(20 / 14);
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-trailing-actions'] .codicon-mic {
+  scale: calc(18 / 14);
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-footer-controls'] {
+  min-width: 0;
+  flex-shrink: 1;
+  flex-wrap: wrap;
+}
+
+/* Send is a label plus the return glyph, tertiary until there is something
+   to send. */
+:root[data-shell='portal'] [data-redesigned-composer] .composer-send-label {
+  min-width: 0;
+  max-width: 100%;
+  height: var(--composer-control-size);
+  padding-inline: 0.25rem;
+  margin-inline-end: -0.25rem;
+  gap: 0.3125rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.4;
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] .composer-send-label:disabled {
+  color: var(--ui-text-tertiary);
+  opacity: 1;
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] .composer-send-label .codicon {
+  color: var(--ui-text-tertiary);
+}
+
+/* Touch keeps its finger-sized lane, so the rows grow to fit it. */
+@media (hover: none), (pointer: coarse) {
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] [data-redesigned-composer] {
+    --portal-composer-row: var(--composer-control-size);
+  }
+}
+
+/* Below two targets, keep every control reachable rather than clipping it. */
+@container portal-composer (max-width: 12rem) {
+  :root[data-shell='portal'] [data-redesigned-composer] .composer-input-row {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'input' 'menu' 'controls';
+  }
+}
+
+@container portal-composer (max-width: 20rem) {
+  :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-fade'] {
+    --composer-surface-pad-x: 0.5rem;
+  }
+}
+
+/* Compact (breakpoints.ts: max-width 639.98px): a tighter card. On touch, there and on a short window,
+   the rows stay short and the 44px controls overlap the padding (their hit area exceeds the visual),
+   so a phone keeps the room. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-surface'] {
+    --composer-surface-pad-y: var(--portal-space-compact);
+    --portal-composer-gap: var(--portal-space-compact);
+    /* A phone keeps the short editor: the card is the screen's whole width and every line it takes
+       is transcript the user cannot see. */
+    --composer-input-max-height: var(--composer-input-max-height-tight);
+  }
+
+  /* The card takes its content's height, not Figma's 146px desktop card. */
+  :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-fade'] {
+    min-height: 0;
+  }
+}
+
+@media (max-width: 639.98px) and (hover: none),
+  (max-width: 639.98px) and (pointer: coarse),
+  (max-height: 30rem) and (hover: none),
+  (max-height: 30rem) and (pointer: coarse) {
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] [data-redesigned-composer] {
+    --portal-composer-row: var(--portal-composer-row-touch);
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  html[data-hermes-desktop-host='browser'][data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+    [data-redesigned-composer] {
+    --portal-composer-row: var(--portal-composer-row-touch);
+  }
+}
+
+/* Short (landscape phone, or a software keyboard up: max-height 30rem or browser-viewport signals):
+   one row, the attach menu, the editor and the send controls side by side; the model row steps
+   aside until there is room again. */
+@media (max-height: 30rem) {
+  :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-surface'] {
+    --composer-surface-pad-y: var(--portal-space-tight);
+    --portal-composer-gap: var(--portal-space-tight);
+    --composer-input-max-height: var(--composer-input-max-height-tight);
+  }
+
+  /* An open menu keeps its row, as in the browser-signal rule below. */
+  :root[data-shell='portal']
+    [data-redesigned-composer]
+    [data-slot='composer-model-row']:not(:has([aria-expanded='true'])) {
+    display: none;
+  }
+
+  :root[data-shell='portal'] [data-redesigned-composer] .composer-input-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto;
+    grid-template-areas: 'menu input controls';
+    align-items: center;
+  }
+
+  :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-rich-input'] {
+    min-height: 1lh;
+  }
+
+  :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-fade'] {
+    min-height: 0;
+  }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer]
+  [data-slot='composer-surface'] {
+  --composer-surface-pad-y: var(--portal-space-tight);
+  --portal-composer-gap: var(--portal-space-tight);
+  --composer-input-max-height: var(--composer-input-max-height-tight);
+}
+
+/* The simplified card owns zero padding at every viewport: the short/virtual-keyboard rules above
+   outrank the base declaration, so restate it at their specificity. */
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer]
+  [data-slot='composer-surface'] {
+  --composer-surface-pad-y: 0;
+}
+
+/* Not while one of its menus is open: the model menu's search field takes focus and can raise the
+   keyboard itself, and hiding the row would pull the menu's anchor out from under it. The pill's
+   tooltip owns its data-state, so the open menu shows only in aria-expanded. */
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer]
+  [data-slot='composer-model-row']:not(:has([aria-expanded='true'])) {
+  display: none;
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer]
+  .composer-input-row {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto;
+  grid-template-areas: 'menu input controls';
+  align-items: center;
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer]
+  [data-slot='composer-rich-input'] {
+  min-height: 1lh;
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer]
+  [data-slot='composer-fade'] {
+  min-height: 0;
+}
+
+/* The status/queue stack docked above the card shares its fill and corners. */
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-status-stack'] > div {
+  border-color: transparent;
+  border-radius: var(--portal-radius-panel) var(--portal-radius-panel) 0 0;
+  backdrop-filter: none;
+}
+
+/* Attachments (file chip 491:40665): brand-blue 6px chips with the glyph
+   inline; images keep their thumbnail on the card's neutral fill. The list keeps
+   an 8px lip on the top and end edges: the remove badge rides at `-top-1 -right-1`
+   on a 14px chip, and the shared list clips (`overflow: hidden`), so zeroing the
+   padding cut that badge off on the first row and the rightmost chip. */
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-attachments'] {
+  gap: 0.375rem;
+  padding: 0.5rem 0.5rem 0 0;
+}
+
+/* Touch has no hover, so the remove badge would never appear. Keep it visible and
+   give it a 28px hit target (the 14px visual plus a 7px ring) while its desktop
+   size stays the hover-clean one. The extra 12px lip on the list keeps that ring
+   inside the clipping box on the first row and the rightmost chip. */
+@media (hover: none), (pointer: coarse) {
+  :root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-attachments'] {
+    padding-block-start: 0.75rem;
+    padding-inline-end: 0.75rem;
+  }
+
+  :root[data-shell='portal']
+    [data-redesigned-composer]
+    [data-slot='composer-attachments']
+    [data-slot='composer-attachment-remove'] {
+    opacity: 1;
+  }
+
+  :root[data-shell='portal']
+    [data-redesigned-composer]
+    [data-slot='composer-attachments']
+    [data-slot='composer-attachment-remove']::before {
+    content: '';
+    position: absolute;
+    inset: -0.4375rem;
+  }
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-attachment'] {
+  gap: 0.375rem;
+  padding: 0.375rem 0.5rem;
+  border-color: var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-surface);
+  background: var(--portal-raw-ink-5);
+  color: var(--portal-text-primary);
+  box-shadow: none;
+  letter-spacing: var(--portal-tracking-ui);
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-attachment'][data-upload-error] {
+  border-color: var(--ui-red);
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-attachment']:hover:not(:disabled) {
+  background: var(--portal-raw-ink-10);
+}
+
+:root[data-shell='portal']
+  [data-redesigned-composer]
+  [data-slot='composer-attachment']:not([data-kind='image'])
+  > span:first-child {
+  width: auto;
+  height: auto;
+  border: 0;
+  background: none;
+  color: var(--portal-text-secondary);
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-attachment'] > span:last-child > span {
+  color: inherit;
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.4;
+}
+
+:root[data-shell='portal']
+  [data-redesigned-composer]
+  [data-slot='composer-attachment']
+  > span:last-child
+  > span
+  + span {
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-micro-size);
+  opacity: 1;
+}
+
+/* Until the draft's model resolves, the row holds a still bar of label height
+   instead of a braille spinner frame. An effort that is still unknown (a cold
+   resume in flight, or an older runtime that never reports one) shows nothing:
+   there is no effort to show yet. */
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-model-row'] [role='status'] {
+  width: 4.5rem;
+  height: 0.5rem;
+  border-radius: var(--portal-radius-chip);
+  background: var(--portal-raw-ink-10);
+}
+
+:root[data-shell='portal'] [data-redesigned-composer] [data-slot='composer-model-row'] [role='status'] > * {
+  visibility: hidden;
+}
+
+:root[data-shell='portal']
+  [data-redesigned-composer]
+  [data-slot='composer-model-row']
+  [data-testid='reasoning-pill']:has([role='status']) {
+  display: none;
+}
+
+/* Classic's fade behind the composer runs from clear to its flat chat ground, 5px proud of the card
+   on each side. Over the redesign's art that is a dark rounded box behind the card (plain on a new
+   chat, where no dock floor covers it). The redesign's own floor does this job (app/chat/stage.css). */
+:root[data-shell='portal'] [data-slot='composer-backdrop-fade'] {
+  display: none;
+}
+
+/* ── Bot Mode group chat composer parity ──────────────────────────────────
+   Same card fill, 9px top corners, 2px spectrum edge, 20px/16px padding,
+   two-line prompt editor and labeled Send control as [data-redesigned-composer],
+   keeping only the group-supported controls (attach + reply chip + Send). */
+:root[data-shell='portal'] [data-room-composer] {
+  padding-top: var(--portal-space-tight);
+  padding-bottom: var(--portal-composer-dock-floor);
+}
+
+:root[data-shell='portal'] [data-room-composer] [data-room-cycle] {
+  padding-inline: var(--portal-conversation-inset);
+  padding-bottom: var(--portal-space-tight);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.4;
+}
+
+:root[data-shell='portal'] [data-room-composer] [data-room-cycle='working'] > span:first-child {
+  color: var(--portal-text-brand);
+}
+
+:root[data-shell='portal'] [data-room-composer-surface] {
+  --composer-fill: var(--portal-composer-fill);
+  --composer-surface-pad-x: var(--portal-composer-inset);
+  --composer-surface-pad-y: 1rem;
+  border-width: 0;
+  border-radius: var(--portal-radius-panel) var(--portal-radius-panel) 0 0;
+  background-color: var(--portal-composer-fill);
+  box-shadow: var(--portal-shadow-composer);
+}
+
+:root[data-shell='portal']:not(.dark) [data-room-composer-surface] {
+  box-shadow: 0 0 0 1px var(--portal-stroke-hairline);
+}
+
+:root[data-shell='portal'] [data-room-composer-surface]:has(> [data-room-composer-edge]) {
+  padding-bottom: 2px;
+}
+
+:root[data-shell='portal'] [data-room-composer-surface] > [data-room-composer-edge] {
+  display: block;
+}
+
+:root[data-shell='portal'] [data-room-composer]:focus-within [data-room-composer-edge] {
+  opacity: 0.8;
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'input input input'
+    'attach . send';
+  align-items: center;
+  row-gap: var(--portal-composer-gap);
+  column-gap: var(--portal-space-tight);
+}
+
+:root[data-shell='portal'] [data-room-composer-grid]:has(> [data-room-reply-slot]) {
+  grid-template-areas:
+    'reply reply reply'
+    'input input input'
+    'attach . send';
+}
+
+:root[data-shell='portal'] [data-room-composer-grid]:has([data-room-files]) {
+  grid-template-areas:
+    'files files files'
+    'input input input'
+    'attach . send';
+}
+
+:root[data-shell='portal'] [data-room-composer-grid]:has(> [data-room-reply-slot]):has([data-room-files]) {
+  grid-template-areas:
+    'reply reply reply'
+    'files files files'
+    'input input input'
+    'attach . send';
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] [data-room-reply] {
+  border: 1px solid var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-surface);
+  background-color: var(--portal-raw-ink-5);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.4;
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] textarea {
+  --conversation-text-base-size: 0.875rem;
+  min-height: 2lh;
+  padding: 0;
+  border: 0;
+  line-height: 1.6;
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] textarea::placeholder {
+  color: var(--portal-composer-prompt-ink);
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] [class*='[grid-area:attach]'] {
+  margin-bottom: 0;
+  margin-inline-start: -0.125rem;
+  margin-block: calc((var(--portal-composer-row) - var(--composer-control-size)) / 2);
+  border-radius: var(--portal-radius-control);
+  color: var(--ui-text-secondary);
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] [class*='[grid-area:attach]'] .codicon-add {
+  scale: calc(20 / 14);
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] .room-composer-send {
+  width: max-content;
+  min-width: max-content;
+  height: var(--composer-control-size);
+  margin-bottom: 0;
+  margin-block: calc((var(--portal-composer-row) - var(--composer-control-size)) / 2);
+  margin-inline-end: -0.25rem;
+  padding-inline: 0.375rem;
+  gap: 0.3125rem;
+  border-radius: var(--portal-radius-control);
+  background-color: transparent;
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] .room-composer-send:hover:not(:disabled) {
+  background-color: var(--chrome-action-hover);
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] .room-composer-send:disabled {
+  background-color: transparent;
+  color: var(--ui-text-tertiary);
+  opacity: 1;
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] .room-composer-send-label {
+  display: inline;
+  overflow: visible;
+}
+:root:not([data-shell='portal']) [data-room-composer-grid] .room-composer-send-icon-portal {
+  display: none;
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] .room-composer-send-icon-classic {
+  display: none;
+}
+
+:root[data-shell='portal'] [data-room-composer-grid] .room-composer-send-icon-portal {
+  display: inline-flex;
+  color: var(--ui-text-tertiary);
+}
+@media (max-width: 639.98px), (max-height: 30rem) {
+  :root[data-shell='portal'] [data-room-composer] {
+    padding-bottom: var(--portal-space-compact);
+  }
+
+  :root[data-shell='portal'] [data-room-composer-surface] {
+    --composer-surface-pad-y: var(--portal-space-compact);
+  }
+
+  :root[data-shell='portal'] [data-room-composer-grid] {
+    row-gap: var(--portal-space-compact);
+  }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open']) [data-room-composer] {
+  padding-bottom: var(--portal-space-compact);
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open']) [data-room-composer-surface] {
+  --composer-surface-pad-y: var(--portal-space-compact);
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open']) [data-room-composer-grid] {
+  row-gap: var(--portal-space-compact);
+}
+
+/* ── Simplified composer (HADESK-378) — Yuna prototype pixel parity ────────────
+   ONE sleek card: `+` · field · model · mic ▾ · primary. Everything the personas
+   add (Engineer's folder · approvals line, Simple's amber `Approvals off` chip)
+   lives OUTSIDE the card, in `.portal-composer-meta` below it, so the card itself
+   is always a single 52–54px bar.
+
+   Yuna's card grid:
+     single   "q q q" / "chips chips chips" / "add field tools"
+     grown    "q q q" / "chips chips chips" / "field field field" / "add . tools"
+   Classic never mounts this body: every rule below is gated on [data-portal-composer]. */
+:root[data-shell='portal'] [data-portal-composer] {
+  /* 36px icon buttons (`+`, mic, ×, ■, Mute, …). */
+  --composer-control-size: 2.25rem;
+}
+
+/* The shell is the prototype's `.cmp`: it owns the stacking context the voice glow
+   needs, so the card can keep `overflow: hidden` and its crisp 12px corners. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-shell {
+  position: relative;
+  isolation: isolate;
+}
+
+/* ── The card ─────────────────────────────────────────────────────────────── */
+:root[data-shell='portal'] [data-portal-composer] [data-slot='composer-surface'] {
+  --composer-surface-pad-x: 0;
+  --composer-surface-pad-y: 0;
+  --composer-row-gap: 0;
+  /* One 36px line at rest; the editor caps at 240px and scrolls inside. */
+  --composer-input-min-height: 2.25rem;
+  --composer-input-max-height: min(15rem, 40dvh);
+  position: relative;
+  overflow: hidden;
+  /* 36 + 7 + 9 + the 2px ring = a 54px resting card. */
+  padding: 7px 7px 9px;
+  border: 1px solid var(--portal-stroke-control) !important;
+  border-radius: var(--portal-radius-composer);
+  box-shadow: 0 1px 2px var(--portal-raw-shadow-4) !important;
+}
+
+:root[data-shell='portal'].dark [data-portal-composer] [data-slot='composer-surface'] {
+  border-color: var(--portal-stroke-hairline) !important;
+  box-shadow: none !important;
+}
+
+/* Focus is a stronger hairline, never a second ring: the editor already owns it. */
+:root[data-shell='portal'] [data-portal-composer] [data-slot='composer-surface']:focus-within {
+  border-color: var(--portal-stroke-field) !important;
+}
+
+:root[data-shell='portal'] [data-portal-composer] [data-slot='composer-fade'] {
+  min-height: 0;
+}
+
+/* The editor's own placeholder stands down: the cycling headline is a separate, aria-hidden
+   overlay (the textbox keeps its aria-label and aria-placeholder). */
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-body
+  [data-slot='composer-rich-input']:is(:empty, [data-empty])::before {
+  content: none !important;
+}
+
+/* Open state for EVERY menu trigger in the row: a 10% fill and full ink, not a glyph change. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body [aria-expanded='true'] {
+  background: var(--portal-nav-fill-selected);
+  color: var(--ui-text-primary);
+}
+
+/* A menu trigger's trailing chevron points down while closed and up while its menu is open. */
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-body
+  [aria-expanded='true']
+  > .codicon-chevron-down,
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body [aria-expanded='true'] > svg:last-child {
+  transform: rotate(180deg);
+  transition: transform var(--portal-motion-fast) var(--portal-ease);
+}
+
+/* ── Card contents (Yuna's grid) ──────────────────────────────────────────── */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body {
+  display: grid;
+  width: 100%;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    'q q q'
+    'chips chips chips'
+    'add field tools';
+  align-items: end;
+  column-gap: 4px;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-expanded] {
+  grid-template-areas:
+    'q q q'
+    'chips chips chips'
+    'field field field'
+    'add . tools';
+  row-gap: 2px;
+}
+
+/* While dictating the strip IS the card: a flex column, so the waveform always spans the full
+   width. `+` and the tool lane stand down (Yuna's prototype hides `.add` and `.tools` in both
+   dictating modes), and a draft keeps its field on top above the strip. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-dictating] {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+/* Nothing typed: the field folds away and the card stays one crisp 54px strip. */
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-body[data-dictating][data-empty]
+  .portal-composer-field {
+  display: none;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-voice-active] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'strip';
+  align-items: center;
+}
+
+/* The queued line: the head of the card, so a parked turn reads before the draft. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-queued {
+  grid-area: q;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 2px 6px;
+  padding: 6px 8px 6px 10px;
+  border-radius: var(--portal-radius-composer);
+  background: var(--portal-raw-ink-5);
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-compact-size);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-queued-label {
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] [data-portal-composer] [data-slot='composer-attachments'] {
+  grid-area: chips;
+}
+
+/* `+` and its contribution seam: the card's first column. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-add {
+  grid-area: add;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-attach .codicon-add {
+  scale: calc(20 / 14);
+}
+
+/* The editor: one clean 36px line, aligned with every control beside it. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-field {
+  grid-area: field;
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 2.25rem;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-expanded] .portal-composer-field {
+  padding: 4px 6px 2px;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-expanded] {
+  --composer-input-min-height: 1.375rem;
+}
+
+:root[data-shell='portal'] [data-portal-composer] [data-slot='composer-rich-input'] {
+  min-height: var(--composer-input-min-height, 2.25rem);
+  padding: 7px 4px;
+  font-size: var(--portal-type-composer-size);
+  line-height: var(--portal-type-composer-line);
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-expanded] [data-slot='composer-rich-input'] {
+  padding: 4px 2px;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-tools {
+  grid-area: tools;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-model {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-voice {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  border-radius: var(--portal-radius-composer-control);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-more-slot {
+  display: none;
+  align-items: center;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-trail {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* !important throughout this section: the shared control rule in portal-controls.css
+   (`:is(button, a)[data-size][data-variant]` → 3px) out-specifies a single-class selector, and it
+   would square off every composer circle, pill and icon button. */
+
+/* ── Icon buttons (`+` · mic · × · ■ · Mute · …): 36×36 at a 10px radius ──── */
+:root[data-shell='portal']
+  [data-portal-composer]
+  :is(.portal-composer-attach, .portal-composer-mic, .portal-composer-more, .portal-composer-queue) {
+  border-radius: var(--portal-radius-composer-control) !important;
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  :is(.portal-dictation-strip, .portal-voice-strip)
+  button:not(.portal-composer-send):not(.portal-voice-end) {
+  border-radius: var(--portal-radius-composer-control) !important;
+}
+
+/* The split `▾` beside the mic tucks under it. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-voice-toggle {
+  width: 1.25rem;
+  margin-inline-start: -4px;
+  padding: 0;
+  border-radius: var(--portal-radius-floating) !important;
+  color: var(--portal-text-tertiary);
+}
+
+/* Model + effort pills: 32px tall inside the 36px row. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-tools :is([data-testid='model-pill'], [data-testid='reasoning-pill']) {
+  height: 2rem;
+  padding: 0 6px 0 10px;
+  gap: 6px;
+  border-radius: var(--portal-radius-floating) !important;
+}
+
+/* ── Primary circles: Send (brand) · Talk / Stop (high contrast) ──────────── */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-send {
+  width: var(--composer-control-size);
+  height: var(--composer-control-size);
+  padding: 0;
+  border-radius: var(--portal-radius-round) !important;
+  background: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-send:hover:not(:disabled) {
+  background: var(--portal-surface-brand-hover);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-send:disabled {
+  background: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+  opacity: var(--portal-opacity-disabled);
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  :is(.portal-composer-talk, .portal-composer-stop) {
+  width: var(--composer-control-size);
+  height: var(--composer-control-size);
+  padding: 0;
+  border-radius: var(--portal-radius-round) !important;
+  background: var(--portal-composer-cta-fill);
+  color: var(--portal-composer-cta-ink);
+}
+
+/* The cycling headline: whole-phrase exit, word-by-word entry. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-placeholder {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  top: 50%;
+  display: flex;
+  height: 22px;
+  align-items: center;
+  margin-top: -11px;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--portal-composer-prompt-ink) !important;
+  font-size: var(--portal-type-composer-size);
+  line-height: var(--portal-type-composer-line);
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-expanded] .portal-composer-placeholder {
+  left: 8px;
+  right: 8px;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-placeholder-phrase {
+  position: absolute;
+  inset-inline-start: 0;
+  display: inline-flex;
+  /* Flex items strip a trailing collapsible space; `pre` keeps the word's own space. */
+  white-space: pre;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-placeholder-word {
+  white-space: pre;
+  opacity: 1;
+}
+
+/* Only a real cycle animates: the first static phrase must paint settled, and a touched composer
+   must not replay the stagger. */
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-placeholder[data-animated]
+  .portal-composer-placeholder-word {
+  opacity: 0;
+  animation: portal-composer-placeholder-in var(--portal-motion-placeholder-in) var(--portal-ease-type-in) both;
+  animation-delay: calc(
+    var(--portal-motion-placeholder-delay) + var(--word-index, 0) * var(--portal-motion-placeholder-stagger)
+  );
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-placeholder-phrase.is-leaving {
+  animation: portal-composer-placeholder-out var(--portal-motion-placeholder-exit) var(--portal-ease-type-fade) forwards;
+}
+
+@keyframes portal-composer-placeholder-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes portal-composer-placeholder-out {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-5px);
+  }
+}
+
+/* ── The sub-row, OUTSIDE the card (Engineer: folder · approvals; Simple: amber) ── */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 4px 0;
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-meta
+  :is([data-testid='composer-project-pill'], [data-testid='composer-approval-pill']) {
+  height: 26px;
+  padding: 0 4px 0 6px;
+  gap: 5px;
+  border-radius: var(--portal-radius-floating);
+  font-size: var(--portal-type-compact-size);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-approvals-off {
+  color: var(--portal-status-attention);
+  background: color-mix(in srgb, var(--portal-status-attention) 12%, transparent);
+  font-weight: var(--portal-weight-medium);
+}
+
+/* ── The voice options tray (`▾`): Yuna's toggle switch rows ─────────────────
+   The tray portals out of the composer, so it anchors on the shell root, not on
+   [data-portal-composer]. */
+:root[data-shell='portal'] .portal-composer-voice-row {
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: var(--portal-radius-floating);
+}
+
+:root[data-shell='portal'] .portal-composer-switch.sw {
+  position: relative;
+  width: 30px;
+  height: 18px;
+  flex: 0 0 auto;
+  border: 1.5px solid var(--portal-raw-ink-50);
+  border-radius: var(--portal-radius-round);
+  transition:
+    background var(--portal-motion-fast) var(--portal-ease),
+    border-color var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal'] .portal-composer-switch.sw::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--portal-raw-ink-50);
+  transition:
+    transform var(--portal-motion-fast) var(--portal-ease),
+    background var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal'] [aria-checked='true'] > .portal-composer-switch.sw {
+  background: var(--portal-surface-brand);
+  border-color: var(--portal-surface-brand);
+}
+
+:root[data-shell='portal'] [aria-checked='true'] > .portal-composer-switch.sw::after {
+  transform: translateX(12px);
+  background: var(--portal-text-on-brand);
+}
+
+/* The wake-word hint under its label: one micro step, quiet ink. */
+:root[data-shell='portal'] .portal-composer-voice-hint {
+  display: block;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-micro-size);
+  line-height: 1.35;
+}
+
+/* ── Dictation strip (yuna-proto-3-dictating) ─────────────────────────────── */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-strip {
+  grid-area: strip;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  min-height: 2.25rem;
+}
+
+/* The middle lane is one box in both states: the live waveform while recording, the
+   transcription spinner afterwards. It stays `flex: 1`, so the timer and the two
+   trailing 36px actions never move as only the lane's CONTENT swaps. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-lane {
+  flex: 1;
+  height: 28px;
+  min-width: 0;
+}
+
+/* Dense, retrograde waveform: 76 fixed 3px bars hugging the right edge, the
+   oldest scrolling out of the left. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-waveform {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  overflow: hidden;
+  padding: 0 6px;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-processing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 6px;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-wave-bar {
+  flex: 0 0 auto;
+  width: 3px;
+  height: calc(3px + var(--wave-level, 0) * 25px);
+  border-radius: var(--portal-radius-chip);
+  background: var(--portal-raw-ink-60);
+  transition: height var(--portal-motion-dictation-bar) var(--portal-ease);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-wave-bar[data-hot] {
+  background: var(--portal-raw-ink-85);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-timer {
+  flex-shrink: 0;
+  min-width: 34px;
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-meta-size);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Talk to Hermes (yuna-proto-4-talk) ───────────────────────────────────── */
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-strip {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar {
+  position: relative;
+  display: block;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  margin-inline-start: 4px;
+}
+
+/* The soft pink halo, blooming past the face. */
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar::before {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--portal-raw-voice-halo), transparent 68%);
+  filter: blur(3px);
+  animation: portal-voice-halo var(--portal-motion-breath) ease-in-out infinite;
+}
+
+/* The face: breathing + organic morph, with a crisp hairline rim. */
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar > .portal-agent-orb {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  animation:
+    portal-voice-morph var(--portal-motion-morph) ease-in-out infinite,
+    portal-voice-breathe var(--portal-motion-breath) ease-in-out infinite;
+  box-shadow: 0 0 0 1px var(--portal-stroke-hairline);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar > .portal-agent-orb > :is(.portal-agent-orb-art, .portal-agent-orb-photo) {
+  animation: portal-voice-drift var(--portal-motion-drift) ease-in-out infinite;
+  transform: scale(1.18);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar > .portal-agent-orb > .portal-agent-orb-tint {
+  animation: none;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-status {
+  flex: 1;
+  padding-inline-start: 4px;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  min-width: 0;
+}
+
+/* End: the one dark pill on the strip. */
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-end {
+  display: inline-flex;
+  height: 2.25rem;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px;
+  border-radius: var(--portal-radius-round) !important;
+  background: var(--portal-composer-cta-fill);
+  color: var(--portal-composer-cta-ink);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  white-space: nowrap;
+}
+
+/* Talking speeds the breath and halo up. */
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-strip[data-speaking] .portal-voice-avatar::before {
+  animation-duration: var(--portal-motion-breath-talking);
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-voice-strip[data-speaking]
+  .portal-voice-avatar
+  > .portal-agent-orb {
+  animation-duration: var(--portal-motion-morph-talking), var(--portal-motion-breath-talking);
+}
+
+/* Muted: still, grayscale, halo gone. */
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-strip[data-muted] .portal-voice-avatar > .portal-agent-orb {
+  filter: grayscale(1);
+  opacity: 0.55;
+  animation: none;
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-strip[data-muted] .portal-voice-avatar::before {
+  opacity: 0;
+  animation: none;
+}
+
+/* ── The voice-level glow: a sibling RIGHT UNDER the card ─────────────────── */
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-glow {
+  position: absolute;
+  z-index: -1;
+  left: 3%;
+  right: 3%;
+  height: 24px;
+  margin-top: -12px;
+  pointer-events: none;
+  border-radius: 50%;
+  background: linear-gradient(
+    90deg,
+    var(--portal-surface-brand),
+    var(--portal-spectrum-red) 70%,
+    var(--portal-spectrum-yellow)
+  );
+  filter: blur(var(--voice-glow-blur, 6px));
+  opacity: var(--voice-glow-opacity, 0);
+  transform: scaleY(var(--voice-glow-scale, 0.25));
+  transform-origin: center;
+  transition:
+    opacity var(--portal-motion-fast) var(--portal-ease),
+    transform var(--portal-motion-fast) var(--portal-ease),
+    filter var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal'] [data-portal-composer] .portal-voice-glow[data-speaking] {
+  animation: portal-voice-glow-speak var(--portal-motion-breath-talking) var(--portal-ease) infinite;
+}
+
+@keyframes portal-voice-glow-speak {
+  0%,
+  100% {
+    opacity: calc(var(--voice-glow-opacity, 0) * 0.75);
+    transform: scaleY(calc(var(--voice-glow-scale, 0.25) * 0.9));
+  }
+  50% {
+    opacity: var(--voice-glow-opacity, 0);
+    transform: scaleY(var(--voice-glow-scale, 0.25));
+  }
+}
+
+@keyframes portal-voice-breathe {
+  50% {
+    transform: scale(1.05);
+  }
+}
+
+@keyframes portal-voice-halo {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 0.9;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes portal-voice-morph {
+  0%,
+  100% {
+    border-radius: 50%;
+  }
+  25% {
+    border-radius: 53% 47% 51% 49% / 48% 54% 46% 52%;
+  }
+  50% {
+    border-radius: 47% 53% 48% 52% / 53% 47%;
+  }
+  75% {
+    border-radius: 51% 49% 54% 46% / 49% 51%;
+  }
+}
+
+@keyframes portal-voice-drift {
+  0%,
+  100% {
+    transform: rotate(0deg) scale(1.18);
+  }
+  50% {
+    transform: rotate(7deg) scale(1.22);
+  }
+}
+
+/* ── Narrow widths: the label drops, then model + split ▾ fold into `…` ───── */
+@container portal-composer (max-width: 520px) {
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-model-name {
+    display: none;
+  }
+
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-tools [data-testid='model-pill'] {
+    padding-inline: 4px;
+  }
+}
+
+@container portal-composer (max-width: 380px) {
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-model,
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-voice-toggle {
+    display: none;
+  }
+
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-more-slot {
+    display: flex;
+  }
+}
+
+/* Coarse pointers get 44px targets; the row grows with them, it never wraps. */
+@media (hover: none), (pointer: coarse) {
+  :root[data-shell='portal'] [data-portal-composer] {
+    --composer-control-size: var(--portal-touch-target);
+  }
+}
+
+/* ── Motion off ───────────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  :root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar::before,
+  :root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar > .portal-agent-orb,
+  :root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar > .portal-agent-orb > .portal-agent-orb-art,
+  :root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar > .portal-agent-orb > .portal-agent-orb-photo,
+  :root[data-shell='portal'] [data-portal-composer] .portal-dictation-wave-bar,
+  :root[data-shell='portal'] [data-portal-composer] .portal-voice-glow {
+    animation: none;
+    transition: none;
+  }
+
+  :root[data-shell='portal'] [data-portal-composer] .portal-voice-glow {
+    opacity: 0 !important;
+  }
+
+  :root[data-shell='portal']
+    [data-portal-composer]
+    .portal-composer-placeholder[data-animated]
+    .portal-composer-placeholder-word,
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-placeholder-phrase.is-leaving {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+:root[data-shell='portal'][data-renderer-animations-paused]
+  [data-portal-composer]
+  .portal-voice-avatar::before,
+:root[data-shell='portal'][data-renderer-animations-paused]
+  [data-portal-composer]
+  .portal-voice-avatar
+  > .portal-agent-orb,
+:root[data-shell='portal'][data-renderer-animations-paused]
+  [data-portal-composer]
+  .portal-voice-avatar
+  > .portal-agent-orb
+  > .portal-agent-orb-art,
+:root[data-shell='portal'][data-renderer-animations-paused]
+  [data-portal-composer]
+  .portal-voice-avatar
+  > .portal-agent-orb
+  > .portal-agent-orb-photo,
+:root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-dictation-wave-bar,
+:root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-voice-glow {
+  animation: none;
+  transition: none;
+}
+
+:root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-voice-glow {
+  opacity: 0 !important;
+}
+
+:root[data-shell='portal'][data-renderer-animations-paused]
+  [data-portal-composer]
+  .portal-composer-placeholder[data-animated]
+  .portal-composer-placeholder-word,
+:root[data-shell='portal'][data-renderer-animations-paused]
+  [data-portal-composer]
+  .portal-composer-placeholder-phrase.is-leaving {
+  animation: none;
+  opacity: 1;
+  transform: none;
+}
+
+/* Compact/short phones keep the short editor: the base simplified declaration above outranks the
+   earlier compact/short rules, so restate the tight cap at this file's end. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] [data-portal-composer] [data-slot='composer-surface'] {
+    --composer-input-max-height: var(--composer-input-max-height-tight);
+  }
+}
+
+@media (max-height: 30rem) {
+  :root[data-shell='portal'] [data-portal-composer] [data-slot='composer-surface'] {
+    --composer-input-max-height: var(--composer-input-max-height-tight);
+  }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-portal-composer]
+  [data-slot='composer-surface'] {
+  --composer-input-max-height: var(--composer-input-max-height-tight);
+}

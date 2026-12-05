@@ -1,0 +1,848 @@
+"""Standalone serve/dashboard ``/api/ws`` relayed to the gateway (``hermes_cli.web_server_session_relay``).
+
+The pipe runs against a real WebSocket server standing in for the gateway's ticketed ``/api/ws``:
+frames both ways, close codes in both directions, and the named refusal when no gateway answers.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import threading
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI, WebSocket
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+from websockets.sync.server import serve
+
+from hermes_cli import web_server_session_relay as relay_mod
+
+
+class _FakeGateway:
+    """A ticketed-socket stand-in: sends a ready frame, then echoes; ``close:<code>`` closes with that
+    code, ``drop`` aborts the TCP stream (no close frame). Records frames and the client's close code."""
+
+    def __init__(self) -> None:
+        self.received: list[object] = []
+        self.client_close: list[int | None] = []
+        self.done = threading.Event()
+        self.conns: list = []
+        self._server = serve(self._handler, "127.0.0.1", 0)
+        self.port = self._server.socket.getsockname()[1]
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def kick(self, code: int = 1012) -> None:
+        for conn in list(self.conns):
+            conn.close(code=code)
+
+    def _handler(self, conn) -> None:
+        self.conns.append(conn)
+        conn.send(json.dumps({"jsonrpc": "2.0", "method": "event",
+                              "params": {"type": "gateway.ready", "payload": {"session_authority": True}}}))
+        try:
+            for frame in conn:
+                self.received.append(frame)
+                if frame == "drop":
+                    conn.socket.shutdown(socket.SHUT_RDWR)
+                    conn.socket.close()
+                    return
+                if isinstance(frame, str) and frame.startswith("close:"):
+                    conn.close(code=int(frame.split(":", 1)[1]), reason="bye")
+                    return
+                conn.send(frame)
+        finally:
+            self.client_close.append(conn.close_code)
+            self.done.set()
+
+    def stop(self) -> None:
+        self._server.shutdown()
+
+
+@pytest.fixture
+def gateway():
+    fake = _FakeGateway()
+    yield fake
+    fake.stop()
+
+
+def _app(relay: relay_mod.SessionRelay) -> FastAPI:
+    app = FastAPI()
+
+    @app.websocket("/api/ws")
+    async def ws_route(ws: WebSocket) -> None:
+        await relay.relay(ws, None, None)
+
+    return app
+
+
+@pytest.fixture
+def piped(monkeypatch, gateway, tmp_path):
+    """A relay whose dial reaches the fake gateway; records each dial's (home, subject)."""
+    from websockets.asyncio.client import connect
+    dials: list[tuple] = []
+
+    async def dial(home, subject):
+        dials.append((home, subject))
+        return await connect(f"ws://127.0.0.1:{gateway.port}", max_size=None)
+
+    monkeypatch.setattr(relay_mod, "dial_gateway", dial)
+    relay = relay_mod.SessionRelay(tmp_path)
+    return TestClient(_app(relay)), dials
+
+
+class TestGatewayLifecycle:
+    def test_keeper_holds_one_socket_and_redials_after_the_gateway_closes_it(self, monkeypatch, gateway, tmp_path):
+        import asyncio
+
+        from websockets.asyncio.client import connect
+        dials = []
+
+        async def dial(home, subject, *, start=True):
+            dials.append((subject, start))
+            return await connect(f"ws://127.0.0.1:{gateway.port}", max_size=None)
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", dial)
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            relay.start()
+            for _ in range(100):
+                if relay.snapshot()["state"] == "ready":
+                    break
+                await asyncio.sleep(0.05)
+            assert relay.snapshot()["state"] == "ready" and dials == [(None, True)]
+            await asyncio.to_thread(gateway.kick, 1012)  # a gateway restart: the keeper redials
+            for _ in range(100):
+                if len(dials) >= 2:
+                    break
+                await asyncio.sleep(0.05)
+            await relay.stop()
+            return relay
+
+        relay = asyncio.run(scenario())
+        # Ensured once at startup; the redial only attaches (a gateway the user stopped stays stopped).
+        assert dials == [(None, True), (None, False)]
+        assert relay._keeper.done()
+
+    def test_keeper_never_restarts_a_gateway_the_user_stopped(self, monkeypatch, tmp_path):
+        """Review finding: with no client connected, a stopped gateway is not started again by the
+        keeper; a client's own socket still ensures one (``relay`` dials with the default start)."""
+        import asyncio
+
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        starts = []
+
+        def resolve(home, settle_s=None, *, start=True):
+            starts.append(start)
+            return GatewayDiscovery("absent", reason_code="not_running")
+
+        monkeypatch.setattr(relay_mod, "_resolve_gateway", resolve)
+
+        async def scenario():
+            relay = relay_mod.SessionRelay(tmp_path)
+            relay.start()
+            for _ in range(100):  # the keeper retries after 1 s
+                if len(starts) >= 2:
+                    break
+                await asyncio.sleep(0.05)
+            await relay.stop()
+
+        asyncio.run(scenario())
+        assert starts[:2] == [True, False]
+
+    def test_a_discovery_only_resolve_never_ensures(self, monkeypatch, tmp_path):
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda *a, **k: pytest.fail("the keeper's redial started a gateway"))
+        monkeypatch.setattr(gateway_runtime, "discover_gateway_endpoint",
+                            lambda home, timeout: GatewayDiscovery("absent", reason_code="not_running"))
+        found = relay_mod._resolve_gateway(tmp_path, settle_s=0, start=False)
+        assert found.state == "absent" and found.reason_code == "not_running"
+
+    def test_an_unreachable_gateway_is_named_on_status_and_recovers(self, monkeypatch, tmp_path):
+        import asyncio
+        outcomes = [relay_mod.GatewayUnavailable("gateway_inaccessible:service_masked", "/path/hint")]
+
+        async def dial(home, subject, *, start=True):
+            if outcomes:
+                raise outcomes.pop()
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", dial)
+        relay = relay_mod.SessionRelay(tmp_path)
+
+        async def first_attempt():
+            relay.start()
+            for _ in range(200):  # bounded poll: the keeper's first dial fails at once
+                if relay.snapshot()["state"] == "unavailable":
+                    break
+                await asyncio.sleep(0)
+            snap = relay.snapshot()
+            await relay.stop()
+            return snap
+
+        snap = asyncio.run(first_attempt())
+        assert snap["state"] == "unavailable" and snap["reason"] == "gateway_inaccessible:service_masked"
+        assert "detail" not in snap  # paths and remedies stay in the log
+        relay._note(None)
+        assert relay.snapshot()["state"] == "ready" and relay.snapshot()["reason"] is None
+
+    @pytest.mark.parametrize("why", ["windows_service_session", "managed_install"])
+    def test_attach_only_hosts_never_start_a_gateway(self, monkeypatch, tmp_path, why):
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: why)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda *a, **k: pytest.fail("an attach-only host started a gateway"))
+        monkeypatch.setattr(gateway_runtime, "discover_gateway_endpoint", lambda home, timeout: GatewayDiscovery("absent"))
+        found = relay_mod._resolve_gateway(tmp_path, settle_s=0)
+        assert found.state == "absent" and found.reason_code == f"attach_only_{why}"
+
+    def test_a_gateway_restarting_under_a_client_is_waited_out(self, monkeypatch, tmp_path):
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery, GatewayEndpoint
+        endpoint = GatewayEndpoint("p", "i", 1, 1, "http://127.0.0.1:1", "none", frozenset())
+        verdicts = [GatewayDiscovery("draining", reason_code="shutdown"), GatewayDiscovery("starting"),
+                    GatewayDiscovery("ready", endpoint)]
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+        monkeypatch.setattr(relay_mod.time, "sleep", lambda s: None)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", lambda home, **k: verdicts.pop(0))
+        assert relay_mod._resolve_gateway(tmp_path).state == "ready" and not verdicts
+        # A refusal that is not transient answers at once.
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda home, **k: GatewayDiscovery("inaccessible", reason_code="service_masked"))
+        assert relay_mod._resolve_gateway(tmp_path).reason_code == "service_masked"
+
+    def test_other_hosts_ensure_with_idle_exit(self, monkeypatch, tmp_path):
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        calls = []
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda home, **k: calls.append(k) or GatewayDiscovery("ready"))
+        assert relay_mod._resolve_gateway(tmp_path).state == "ready"
+        assert [k["idle_exit"] for k in calls] == [True] and 0 < calls[0]["timeout"] <= relay_mod._SETTLE_S
+
+    def test_a_profile_run_elsewhere_is_refused_before_any_start(self, monkeypatch, tmp_path):
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        elsewhere = GatewayDiscovery("inaccessible", reason_code="profile_runs_elsewhere")
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: elsewhere)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda *a, **k: pytest.fail("started a profile that runs elsewhere"))
+        assert relay_mod._resolve_gateway(tmp_path) is elsewhere
+
+    def test_managed_install_is_read_from_the_dialed_home_and_its_root(self, monkeypatch, tmp_path):
+        """Review finding: a profile-launched serve dialing a NixOS-managed root must only attach."""
+        from hermes_cli import gateway_runtime, gateway_runtime_attach
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        root = tmp_path / "root"
+        work = root / "profiles" / "work"
+        work.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(work))  # the launch home is not managed
+        monkeypatch.delenv("HERMES_MANAGED", raising=False)
+        monkeypatch.setattr(gateway_runtime_attach, "windows_service_session", lambda: False)
+        (root / ".managed").write_text("nixos")
+        assert relay_mod.attach_only_reason(root) == "managed_install"
+        assert relay_mod.attach_only_reason(work) == "managed_install"  # a profile of a managed root
+        calls = []
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda *a, **k: calls.append("ensure") or GatewayDiscovery("absent"))
+        monkeypatch.setattr(gateway_runtime, "discover_gateway_endpoint",
+                            lambda *a, **k: calls.append("discover") or GatewayDiscovery("absent"))
+        assert relay_mod._resolve_gateway(root).reason_code == "attach_only_managed_install"
+        assert calls == ["discover"]
+        (root / ".managed").unlink()
+        (work / ".managed").write_text("nixos")  # only the launch home is managed: the root is not
+        assert relay_mod.attach_only_reason(root) is None
+
+    def test_the_whole_wait_is_bounded_by_one_deadline(self, monkeypatch, tmp_path):
+        """Review finding: each ensure gets the time left, so a gateway that stays starting is answered
+        within ``_SETTLE_S`` in total, not that plus ensure's own timeout."""
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        clock = [0.0]
+        timeouts = []
+
+        def ensure(home, *, timeout=None, idle_exit=False):
+            timeouts.append(timeout)
+            clock[0] += timeout if timeout is not None else 60.0
+            return GatewayDiscovery("starting")
+
+        monkeypatch.setattr(relay_mod.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(relay_mod.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", ensure)
+        assert relay_mod._resolve_gateway(tmp_path).state == "starting"
+        assert clock[0] <= relay_mod._SETTLE_S + 0.5 and all(t is not None for t in timeouts)
+
+    def test_attach_only_reason_reads_the_host(self, monkeypatch):
+        import hermes_constants
+        from hermes_cli import gateway_runtime_attach
+        monkeypatch.setattr(gateway_runtime_attach, "windows_service_session", lambda: False)
+        monkeypatch.setattr(hermes_constants, "get_managed_system", lambda home=None: None)
+        assert relay_mod.attach_only_reason() is None
+        monkeypatch.setattr(hermes_constants, "get_managed_system", lambda home=None: "nixos")
+        assert relay_mod.attach_only_reason() == "managed_install"
+        monkeypatch.setattr(hermes_constants, "get_managed_system", lambda home=None: "docker")
+        assert relay_mod.attach_only_reason() is None
+        monkeypatch.setattr(gateway_runtime_attach, "windows_service_session", lambda: True)
+        assert relay_mod.attach_only_reason() == "windows_service_session"
+
+
+def test_frames_pass_both_ways_and_the_client_close_reaches_the_gateway(piped, gateway):
+    client, dials = piped
+    with client.websocket_connect("/api/ws") as ws:
+        assert json.loads(ws.receive_text())["params"]["payload"]["session_authority"] is True
+        ws.send_text('{"jsonrpc":"2.0","id":1,"method":"ping"}')
+        assert ws.receive_text() == '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+        ws.send_bytes(b"\x00binary")
+        assert ws.receive_bytes() == b"\x00binary"
+        ws.close(code=4100)
+        # Inside the block: leaving it tears down the test client's event loop under the relay.
+        assert gateway.done.wait(10)
+    assert gateway.received == ['{"jsonrpc":"2.0","id":1,"method":"ping"}', b"\x00binary"]
+    assert gateway.client_close == [4100]
+    assert dials == [(dials[0][0], None)]
+
+
+@pytest.mark.parametrize("code", [1012, 4001, 1000])
+def test_the_gateways_close_code_reaches_the_client(piped, code):
+    client, _ = piped
+    with client.websocket_connect("/api/ws") as ws:
+        ws.receive_text()
+        ws.send_text(f"close:{code}")
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert closed.value.code == code
+
+
+def test_a_gateway_that_drops_without_a_close_frame_closes_the_client_with_gateway_lost(piped):
+    client, _ = piped
+    with client.websocket_connect("/api/ws") as ws:
+        ws.receive_text()
+        ws.send_text("drop")
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert closed.value.code == relay_mod.CLOSE_GATEWAY_LOST
+
+
+def test_no_gateway_refuses_the_socket_with_a_named_reason_and_runs_nothing(monkeypatch, tmp_path):
+    async def dial(home, subject):
+        raise relay_mod.GatewayUnavailable("gateway_inaccessible:service_masked", "unit masked")
+
+    monkeypatch.setattr(relay_mod, "dial_gateway", dial)
+    client = TestClient(_app(relay_mod.SessionRelay(tmp_path)))
+    with client.websocket_connect("/api/ws") as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert closed.value.code == relay_mod.CLOSE_GATEWAY_UNAVAILABLE
+    assert closed.value.reason == "gateway_unavailable: gateway_inaccessible:service_masked"
+
+
+def test_profile_query_selects_that_profiles_home_and_an_unknown_one_is_refused(piped, monkeypatch, tmp_path):
+    from fastapi import HTTPException
+
+    from hermes_cli import web_server_profiles
+    other = tmp_path / "profiles" / "work"
+
+    def resolve(name):
+        if name == "work":
+            return other
+        raise HTTPException(status_code=404, detail=f"Profile '{name}' does not exist.")
+
+    monkeypatch.setattr(web_server_profiles, "_resolve_profile_dir", resolve)
+    client, dials = piped
+    for query in ("?profile=work", "?profile=current"):
+        with client.websocket_connect("/api/ws" + query) as ws:
+            ws.receive_text()
+            ws.close()
+    assert [home for home, _ in dials] == [other, tmp_path]
+    with client.websocket_connect("/api/ws?profile=nosuch") as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert closed.value.code == relay_mod.CLOSE_GATEWAY_UNAVAILABLE
+    assert "profile_unknown" in closed.value.reason
+
+
+def test_ticket_subject_follows_the_session_mutation_forward_rule(monkeypatch):
+    from gateway import owner_identity
+    monkeypatch.setattr(owner_identity, "host_owner_subject", lambda: "uid:1000")
+    assert relay_mod.ticket_subject(None) is None
+    assert relay_mod.ticket_subject({"user_id": None, "provider": "basic"}) is None
+    # Every bundled sign-in acts as the machine owner: the same-user socket mints natively.
+    assert relay_mod.ticket_subject({"user_id": "alice", "provider": "basic"}) is None
+    assert relay_mod.ticket_subject({"user_id": "uid:1000", "provider": "local"}) is None
+    # A native grant for someone else keeps its own subject.
+    assert relay_mod.ticket_subject({"user_id": "uid:2000", "provider": "local"}) == "uid:2000"
+
+
+class TestSwitch:
+    def test_config_then_legacy(self, monkeypatch):
+        from hermes_cli import config
+        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": " GATEWAY "}})
+        assert relay_mod.sessions_mode() == "gateway"
+        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": "sideways"}})
+        assert relay_mod.sessions_mode() == "legacy"
+        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {}})
+        assert relay_mod.sessions_mode() == "legacy"
+
+    def test_the_switch_is_config_only(self, monkeypatch):
+        """A non-secret behaviour setting lives in config.yaml alone: no env var overrides it."""
+        from hermes_cli import config
+        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": "legacy"}})
+        monkeypatch.setenv("HERMES_SERVE_SESSIONS", "gateway")
+        assert relay_mod.sessions_mode() == "legacy"
+
+    @pytest.mark.parametrize("error", [ValueError("bad yaml"), "backend"])
+    def test_an_unreadable_config_is_legacy(self, monkeypatch, error):
+        from hermes_cli import config
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+
+        def broken():
+            raise ConfigBackendUnavailable("plane unreachable") if error == "backend" else error
+
+        monkeypatch.setattr(config, "load_config", broken)
+        assert relay_mod.sessions_mode() == "legacy"
+
+    @pytest.mark.parametrize("state, env, argv, mode, built", [
+        ({}, {}, [], "gateway", True),
+        ({}, {}, [], "legacy", False),
+        # An old Desktop shell's own pool backend keeps today's path.
+        ({}, {"HERMES_DESKTOP": "1", "HERMES_DASHBOARD_SESSION_TOKEN": "t"}, [], "gateway", False),
+        # Desktop SSH mode's backend is the case the relay exists for.
+        ({}, {"HERMES_DESKTOP": "1"}, ["serve", "--isolated", "--ssh-session-token-file", "/x"], "gateway", True),
+        # A plain serve with a provisioned token (nix, scripts) is relayed too.
+        ({}, {"HERMES_DASHBOARD_SESSION_TOKEN": "t"}, [], "gateway", True),
+        ({"session_authority": object()}, {}, [], "gateway", False),
+        ({"gateway_runner": object()}, {}, [], "gateway", False),
+    ])
+    def test_only_a_standalone_non_pool_process_with_the_switch_on_relays(self, monkeypatch, state, env, argv,
+                                                                          mode, built):
+        for key in ("HERMES_DESKTOP", "HERMES_DASHBOARD_SESSION_TOKEN"):
+            monkeypatch.delenv(key, raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.setattr("sys.argv", ["hermes", *argv])
+        monkeypatch.setattr(relay_mod, "sessions_mode", lambda: mode)
+        monkeypatch.setattr(relay_mod.SessionRelay, "start", lambda self: None, raising=False)
+        app = SimpleNamespace(state=SimpleNamespace(**state))
+        relay = relay_mod.start_session_relay(app)
+        assert (relay is not None) is built
+        assert (getattr(app.state, "session_relay", None) is relay) if built else not hasattr(app.state, "session_relay")
+
+
+class TestRouteHook:
+    """``/api/ws`` on the real dashboard app hands the gated socket to the relay, or keeps main's path."""
+
+    @pytest.fixture
+    def app(self, monkeypatch):
+        from hermes_cli import web_server as server
+        monkeypatch.setattr(server, "_SESSION_TOKEN", "t" * 43)
+        monkeypatch.setattr(server, "_DASHBOARD_EMBEDDED_CHAT_ENABLED", True)
+        monkeypatch.setattr(server.app.state, "auth_required", False, raising=False)
+        monkeypatch.setattr(server.app.state, "bound_host", "127.0.0.1", raising=False)
+        monkeypatch.setattr(server.app.state, "session_authority", None, raising=False)
+        return server.app
+
+    def test_with_a_relay_the_socket_goes_to_it_with_the_gate_identity(self, app, monkeypatch):
+        calls = []
+
+        class Relay:
+            async def relay(self, ws, identity, subprotocol, local=None):
+                calls.append((identity, subprotocol, local is not None))
+                await ws.accept()
+                await ws.close(code=4999)
+
+        monkeypatch.setattr(app.state, "session_relay", Relay(), raising=False)
+        client = TestClient(app, base_url="http://127.0.0.1")
+        with client.websocket_connect(f"/api/ws?token={'t' * 43}", headers={"host": "127.0.0.1"}) as ws:
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+        assert closed.value.code == 4999
+        assert calls == [(None, None, True)]
+
+    def test_without_a_relay_main_dispatcher_answers(self, app, monkeypatch):
+        monkeypatch.setattr(app.state, "session_relay", None, raising=False)
+        client = TestClient(app, base_url="http://127.0.0.1")
+        with client.websocket_connect(f"/api/ws?token={'t' * 43}", headers={"host": "127.0.0.1"}) as ws:
+            ready = ws.receive_json()
+        assert ready["params"]["type"] == "gateway.ready"
+        assert "session_authority" not in ready["params"]["payload"]
+
+
+class TestOldShapes:
+    """Requests the in-process dispatcher accepted and the gateway refuses, rewritten in the relay only."""
+
+    @staticmethod
+    def _fix(method, params):
+        return json.loads(relay_mod.fix_up_old_shape(json.dumps({"jsonrpc": "2.0", "id": 7, "method": method,
+                                                                  "params": params})))
+
+    def test_a_prompt_without_an_id_gets_one_and_one_with_an_id_is_untouched(self):
+        fixed = self._fix("prompt.submit", {"session_id": "s", "text": "hi"})
+        assert fixed["id"] == 7 and fixed["params"]["submission_id"].startswith("relay-")
+        assert fixed["params"]["text"] == "hi"
+        for key in ("submission_id", "input_id"):
+            frame = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                                "params": {"session_id": "s", "text": "x", key: "mine"}})
+            assert relay_mod.fix_up_old_shape(frame) == frame
+
+    def test_the_web_sidebar_create_drops_close_on_disconnect(self):
+        assert self._fix("session.create", {"close_on_disconnect": True, "source": "tool"})["params"] == {
+            "source": "tool"}
+
+    def test_an_old_desktop_create_maps_like_the_desktop_canonical_adapter(self):
+        params = {"cols": 96, "source": "desktop", "cwd": "/w", "cwd_explicit": True, "profile": "default",
+                  "model": "m", "provider": "p", "reasoning_effort": "high", "fast": True}
+        assert self._fix("session.create", params)["params"] == {
+            "source": "gui", "cwd": "/w", "cwd_explicit": True, "profile": "default", "model": "m",
+            "provider": "p", "reasoning": "high", "service_tier": "priority"}
+        assert self._fix("session.create", {"fast": False, "service_tier": "ultrafast"})["params"] == {
+            "service_tier": "ultrafast"}
+        assert self._fix("session.create", {"room_plumbing": True, "idempotency_key": "k"})["params"] == {
+            "follow_profile_config": True, "request_id": "k"}
+
+    def test_a_legacy_activate_is_a_resume(self):
+        fixed = self._fix("session.activate", {"session_id": "s", "profile": "default", "cols": 96})
+        assert fixed["method"] == "session.resume" and fixed["params"] == {"session_id": "s", "profile": "default"}
+
+    def test_a_lazy_resume_returns_the_transcript(self):
+        assert self._fix("session.resume", {"session_id": "s", "lazy": True})["params"] == {
+            "session_id": "s", "omit_messages": False}
+
+    @pytest.mark.parametrize("frame", [
+        '{"jsonrpc":"2.0","id":1,"method":"session.create","params":{"source":"gui","request_id":"r"}}'
+        .replace('"source":"gui","request_id":"r"', '"request_id":"r","source":"gui"'),
+        '{"jsonrpc":"2.0","id":1,"method":"ping"}',
+        'not json but names "prompt.submit"',
+        '{"jsonrpc":"2.0","id":1,"method":"prompt.submit","params":["positional"]}',
+    ])
+    def test_everything_else_passes_byte_for_byte(self, frame):
+        assert relay_mod.fix_up_old_shape(frame) is frame
+
+    def test_the_pipe_applies_them(self, piped, gateway):
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()
+            ws.send_text(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session.create",
+                                     "params": {"close_on_disconnect": True}}))
+            assert json.loads(ws.receive_text())["params"] == {}
+            ws.close()
+            assert gateway.done.wait(10)
+
+
+def test_dashboard_sessions_is_a_known_config_key():
+    from hermes_cli.config import _validate_config_key
+    assert _validate_config_key("dashboard.sessions") == (True, None)
+
+
+class TestAttachOnlyHostsKeepChatting:
+    """An attach-only host (Windows service session, managed install) with no gateway running: the old
+    process is the only session owner, so the socket keeps main's in-process path. Anything else refuses."""
+
+    @staticmethod
+    def _client(relay, calls):
+        app = FastAPI()
+
+        @app.websocket("/api/ws")
+        async def ws_route(ws: WebSocket) -> None:
+            async def local():
+                calls.append("local")
+                calls.append(relay.snapshot()["local_sockets"])
+                await ws.accept()
+                await ws.send_text("in-process")
+                await ws.close(code=1000)
+
+            await relay.relay(ws, None, None, local=local)
+
+        return TestClient(app)
+
+    @pytest.fixture
+    def host(self, monkeypatch):
+        from hermes_cli import gateway_runtime
+        verdict = {}
+        monkeypatch.setattr(relay_mod, "_SETTLE_S", 0.0)
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: "windows_service_session")
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime",
+                            lambda *a, **k: pytest.fail("an attach-only host started a gateway"))
+        monkeypatch.setattr(gateway_runtime, "discover_gateway_endpoint", lambda home, timeout: verdict["found"])
+        return verdict
+
+    def test_no_gateway_running_takes_the_in_process_path_and_says_so(self, host, tmp_path):
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        host["found"] = GatewayDiscovery("absent")
+        relay, calls = relay_mod.SessionRelay(tmp_path), []
+        with self._client(relay, calls).websocket_connect("/api/ws") as ws:
+            assert ws.receive_text() == "in-process"
+        assert calls == ["local", 1]  # counted while it runs
+        snap = relay.snapshot()
+        assert snap["state"] == "local" and snap["reason"] == "gateway_absent:attach_only_windows_service_session"
+        assert snap["local_sockets"] == 0  # and released once it closed
+
+    def test_a_named_profiles_fallback_leaves_the_launch_homes_status_alone(self, host, tmp_path, monkeypatch):
+        from hermes_cli import web_server_profiles
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        host["found"] = GatewayDiscovery("absent")
+        monkeypatch.setattr(web_server_profiles, "_resolve_profile_dir", lambda name: tmp_path / "profiles" / name)
+        relay, calls = relay_mod.SessionRelay(tmp_path), []
+        relay._note(None)  # the launch home's gateway is connected
+        with self._client(relay, calls).websocket_connect("/api/ws?profile=sibling") as ws:
+            assert ws.receive_text() == "in-process"
+        assert calls == ["local", 1]
+        snap = relay.snapshot()
+        assert (snap["state"], snap["reason"], snap["local_sockets"]) == ("ready", None, 0)
+
+    @pytest.mark.parametrize("found", [
+        dict(state="inaccessible", reason_code="gateway_other_session"),  # a gateway runs but refuses this session
+        dict(state="starting"),
+    ])
+    def test_a_gateway_present_but_unusable_is_refused(self, host, tmp_path, found):
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        host["found"] = GatewayDiscovery(**found)
+        relay, calls = relay_mod.SessionRelay(tmp_path), []
+        with self._client(relay, calls).websocket_connect("/api/ws") as ws:
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+        assert calls == [] and closed.value.code == relay_mod.CLOSE_GATEWAY_UNAVAILABLE
+
+    def test_an_unknown_profile_is_still_refused(self, host, tmp_path, monkeypatch):
+        from fastapi import HTTPException
+
+        from hermes_cli import web_server_profiles
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        host["found"] = GatewayDiscovery("absent")
+
+        def resolve(name):
+            raise HTTPException(status_code=404, detail="nope")
+
+        monkeypatch.setattr(web_server_profiles, "_resolve_profile_dir", resolve)
+        calls = []
+        relay = relay_mod.SessionRelay(tmp_path)
+        with self._client(relay, calls).websocket_connect("/api/ws?profile=x") as ws:
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+        assert calls == [] and "profile_unknown" in closed.value.reason
+
+    def test_a_normal_host_never_takes_the_local_path(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+
+        async def dial(home, subject):
+            raise relay_mod.GatewayUnavailable("gateway_inaccessible:runtime_start_failed")
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", dial)
+        calls, relay = [], relay_mod.SessionRelay(tmp_path)
+        with self._client(relay, calls).websocket_connect("/api/ws") as ws:
+            with pytest.raises(WebSocketDisconnect) as closed:
+                ws.receive_text()
+        assert calls == [] and closed.value.code == relay_mod.CLOSE_GATEWAY_UNAVAILABLE
+
+    def test_local_owner_is_only_absent_plus_an_attach_only_rule(self):
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        assert relay_mod._local_owner(GatewayDiscovery("absent", reason_code="attach_only_managed_install"))
+        assert not relay_mod._local_owner(GatewayDiscovery("absent"))
+        assert not relay_mod._local_owner(GatewayDiscovery("inaccessible", reason_code="attach_only_managed_install"))
+        assert not relay_mod._local_owner(GatewayDiscovery("absent", reason_code="profile_runs_elsewhere"))
+
+
+class TestHostedRoomsStayWithTheGateway:
+    """With the relay on, hosted Bot rooms over ``/api/ws`` reach the gateway, which runs its own
+    ``HostedRoomService``: serve must not start a second one beside it. An attach-only host keeps it,
+    since there serve may be the only owner while no gateway runs."""
+
+    @staticmethod
+    def _boot(monkeypatch, *, mode: str, attach_only: str | None) -> list[str]:
+        import hermes_cli.web_server as web_server_mod
+        from tui_gateway import methods_groups
+        started: list[str] = []
+        monkeypatch.setattr(web_server_mod, "_warm_gateway_module", lambda: None)
+        monkeypatch.setattr(web_server_mod, "_eager_reconcile_own_session_db", lambda: None)
+        monkeypatch.setattr(methods_groups, "start_hosted_room_service", lambda *a, **k: started.append("rooms"))
+        monkeypatch.setattr(methods_groups, "stop_hosted_room_service", lambda **_kwargs: True)
+        monkeypatch.setattr(relay_mod, "sessions_mode", lambda: mode)
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: attach_only)
+        monkeypatch.setattr(relay_mod.SessionRelay, "start", lambda self: None)
+        for key in ("HERMES_DESKTOP", "HERMES_DASHBOARD_SESSION_TOKEN"):
+            monkeypatch.delenv(key, raising=False)
+        with TestClient(web_server_mod.app, raise_server_exceptions=False):
+            pass
+        return started
+
+    def test_the_relay_leaves_hosted_rooms_to_the_gateway(self, monkeypatch):
+        assert self._boot(monkeypatch, mode="gateway", attach_only=None) == []
+
+    @pytest.mark.parametrize("mode, attach_only", [("legacy", None), ("gateway", "managed_install")])
+    def test_without_the_relay_or_on_an_attach_only_host_serve_runs_them(self, monkeypatch, mode, attach_only):
+        assert self._boot(monkeypatch, mode=mode, attach_only=attach_only) == ["rooms"]
+
+
+class TestOlderClientsPrompts:
+    """An older client answers only server-to-client ``approval`` / ``clarify`` requests (or sends
+    ``approval.respond`` with just ``request_id``); the gateway opens prompts as events and takes
+    answers with ``prompt_id`` + ``execution_generation``. The relay translates for that client."""
+
+    SID = "s1"
+
+    @classmethod
+    def _event(cls, kind: str, payload: dict) -> str:
+        return json.dumps({"jsonrpc": "2.0", "method": "event", "params": {
+            "type": kind, "session_id": cls.SID, "execution_generation": 7, "payload": payload}})
+
+    @classmethod
+    def _approval(cls, prompt_id: str = "p1") -> str:
+        return cls._event("approval.request", {"kind": "approval", "prompt_id": prompt_id, "execution_generation": 7,
+                                                "command": "rm -rf x", "description": "delete", "choices": ["once", "deny"]})
+
+    @classmethod
+    def _clarify(cls, prompt_id: str = "c1") -> str:
+        return cls._event("clarify.request", {"kind": "clarify", "prompt_id": prompt_id, "execution_generation": 7,
+                                               "question": "colour?", "choices": ["red", "blue"], "multi_select": False})
+
+    @staticmethod
+    def _old_wire():
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        wire = OldPromptWire()
+        wire.mark_old()
+        return wire
+
+    def test_an_old_client_gets_an_approval_request_and_its_answer_reaches_the_gateway(self):
+        wire = self._old_wire()
+        request = json.loads(wire.to_client(self._approval()))
+        assert request == {"jsonrpc": "2.0", "id": "relay-prompt-p1", "method": "approval", "params": {
+            "session_id": self.SID, "request_id": "p1", "command": "rm -rf x", "description": "delete",
+            "choices": ["once", "deny"]}}
+        sent, reply = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-p1",
+                                                  "result": {"choice": "once", "all": False}}))
+        assert reply is None
+        call = json.loads(sent)
+        assert call["method"] == "approval.respond" and call["id"].startswith("relay-answer-")
+        assert call["params"] == {"session_id": self.SID, "execution_generation": 7, "prompt_id": "p1", "choice": "once"}
+        # The gateway's reply to the relay's own call never reaches the client; the settle is quiet.
+        assert wire.to_client(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": {"status": "resolved"}})) is None
+        assert wire.to_client(self._event("approval.settled", {"prompt_id": "p1"})) is None
+
+    def test_an_old_clients_clarify_lock_answers_once(self):
+        wire = self._old_wire()
+        request = json.loads(wire.to_client(self._clarify()))
+        assert request["method"] == "clarify" and request["params"] == {"session_id": self.SID, "questions": [
+            {"qid": "c1", "question": "colour?", "choices": ["red", "blue"], "multi_select": False}]}
+        sent, reply = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": 9, "method": "clarify.lock", "params": {
+            "request_id": "relay-prompt-c1", "question_id": "c1", "answer": "blue"}}))
+        assert json.loads(reply) == {"jsonrpc": "2.0", "id": 9, "result": {"status": "ok", "remaining": []}}
+        assert json.loads(sent)["params"] == {"session_id": self.SID, "execution_generation": 7, "prompt_id": "c1",
+                                              "answer": "blue"}
+        # The panel's closing response repeats the locked answer: nothing more goes to the gateway.
+        assert wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-c1",
+                                           "result": {"answers": {"c1": "blue"}}})) == (None, None)
+
+    def test_a_prompt_settled_elsewhere_is_withdrawn_from_the_old_client(self):
+        wire = self._old_wire()
+        wire.to_client(self._clarify())
+        cancel = json.loads(wire.to_client(self._event("clarify.settled", {"prompt_id": "c1"})))
+        assert cancel["params"]["type"] == "request.cancel"
+        assert cancel["params"]["payload"] == {"id": "relay-prompt-c1", "method": "clarify", "reason": "resolved"}
+        # A late answer to the withdrawn request is dropped.
+        assert wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-c1",
+                                           "result": {"answers": {"c1": "red"}}})) == (None, None)
+
+    def test_an_answer_naming_only_request_id_gets_the_canonical_fields(self):
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        wire = OldPromptWire()  # any socket: the fields come from the prompt event it saw
+        assert wire.to_client(self._approval()) == self._approval()
+        sent, _ = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": 4, "method": "approval.respond", "params": {
+            "session_id": self.SID, "request_id": "p1", "choice": "session", "all": True}}))
+        assert json.loads(sent) == {"jsonrpc": "2.0", "id": 4, "method": "approval.respond", "params": {
+            "session_id": self.SID, "execution_generation": 7, "prompt_id": "p1", "choice": "session"}}
+
+    def test_a_current_client_gets_every_frame_unchanged(self):
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        wire = OldPromptWire()
+        for frame in (self._approval(), self._clarify(), self._event("clarify.settled", {"prompt_id": "c1"})):
+            assert wire.to_client(frame) == frame
+        canonical = json.dumps({"jsonrpc": "2.0", "id": 5, "method": "approval.respond", "params": {
+            "session_id": self.SID, "execution_generation": 7, "prompt_id": "p1", "choice": "once"}})
+        assert wire.to_gateway(canonical) == (canonical, None)
+
+    def test_the_pipe_translates_for_a_client_that_sent_an_old_shape(self, piped, gateway):
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()  # ready
+            ws.send_text(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                                     "params": {"session_id": self.SID, "text": "hi"}}))
+            ws.receive_text()  # the echo
+            ws.send_text(self._approval())  # the echo gateway sends it back: a prompt opening
+            request = json.loads(ws.receive_text())
+            assert (request["method"], request["id"]) == ("approval", "relay-prompt-p1")
+            ws.send_text(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-p1", "result": {"choice": "deny"}}))
+            answered = json.loads(ws.receive_text())  # echoed back: the call the gateway received
+            assert answered["method"] == "approval.respond"
+            assert answered["params"] == {"session_id": self.SID, "execution_generation": 7, "prompt_id": "p1",
+                                          "choice": "deny"}
+            ws.close()
+            assert gateway.done.wait(10)
+
+    def test_the_pipe_leaves_a_current_client_alone(self, piped, gateway):
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()
+            ws.send_text(self._approval())
+            assert ws.receive_text() == self._approval()
+            ws.close()
+            assert gateway.done.wait(10)
+
+    # Compact, as a browser's JSON.stringify sends it.
+    CANONICAL_CREATE = ('{"jsonrpc":"2.0","id":1,"method":"session.create","params":{"source":"gui","cwd":"/w",'
+                        '"profile":"default","reasoning":"high","request_id":"r"}}')
+
+    def test_a_canonical_create_passes_byte_for_byte_and_is_the_same_frame(self):
+        """Review finding: a current client's create was re-serialized, which read as an old shape."""
+        assert relay_mod.fix_up_old_shape(self.CANONICAL_CREATE) is self.CANONICAL_CREATE
+
+    def test_the_pipe_forwards_a_canonical_create_unchanged(self, piped, gateway):
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()
+            ws.send_text(self.CANONICAL_CREATE)
+            assert ws.receive_text() == self.CANONICAL_CREATE
+            ws.close()
+            assert gateway.done.wait(10)
+        assert gateway.received == [self.CANONICAL_CREATE]
+
+    def test_a_current_client_that_creates_a_session_still_gets_its_prompts_unchanged(self, piped, gateway):
+        """Review finding: Desktop, the Webapp and the mobile apps all send a canonical create; their
+        socket must stay unmarked, so approval and clarify events reach them as events."""
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()
+            ws.send_text(self.CANONICAL_CREATE)
+            ws.receive_text()  # the echo
+            for event in (self._approval(), self._clarify()):
+                ws.send_text(event)  # echoed back: a prompt opening
+                assert ws.receive_text() == event
+            ws.close()
+            assert gateway.done.wait(10)
+
+    def test_a_legacy_create_still_marks_the_socket_old(self, piped, gateway):
+        client, _ = piped
+        with client.websocket_connect("/api/ws") as ws:
+            ws.receive_text()
+            ws.send_text(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "session.create",
+                                     "params": {"source": "desktop", "cols": 96}}))
+            assert json.loads(ws.receive_text())["params"] == {"source": "gui"}
+            ws.send_text(self._approval())
+            assert json.loads(ws.receive_text())["method"] == "approval"
+            ws.send_text(self._clarify())
+            assert json.loads(ws.receive_text())["method"] == "clarify"
+            ws.close()
+            assert gateway.done.wait(10)

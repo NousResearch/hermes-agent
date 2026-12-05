@@ -1,3 +1,5 @@
+import { externalUrlTarget } from '@hermes/shared'
+
 // Structured turn-error descriptor forwarded by the gateway (see
 // agent/error_surface.py). Names WHICH layer of the stack failed and the
 // classifier's failure code so the error card can say what happened in plain
@@ -116,6 +118,9 @@ export interface ErrorSurface {
    *  `resets_at` body field on a 429). Rendered as "Limit resets at HH:mm" next
    *  to Retry. Absent when the provider named no reset or on older backends. */
   resetsAt?: number
+  /** free_plan_limit: the affected subscription's org and its external Manage Subscription page. */
+  orgId?: string
+  billingUrl?: string
   /** usage_window only: the plan's recommended models that still work past the
    *  limit (best first) and the credits option — the card's one-click buttons
    *  (agent/plan_limits.py). Absent on older backends. */
@@ -167,6 +172,19 @@ function parseUsageLimit(value: unknown): UsageLimitSurface | undefined {
   return suggestions.length || credits ? { suggestions, ...(credits ? { credits } : {}) } : undefined
 }
 
+function freePlanFields(raw: { billing_url?: unknown; code?: unknown; org_id?: unknown }): Partial<ErrorSurface> {
+  if (raw.code !== 'free_plan_limit') {
+    return {}
+  }
+
+  const target = typeof raw.billing_url === 'string' ? externalUrlTarget(raw.billing_url) : null
+
+  return {
+    ...(typeof raw.org_id === 'string' && raw.org_id ? { orgId: raw.org_id } : {}),
+    ...(target?.kind === 'web' && /^https?:/i.test(target.url) ? { billingUrl: target.url } : {})
+  }
+}
+
 /** Validate a wire payload into an ErrorSurface, or null when absent/garbled. */
 // health: allow CC -- usage-window: one branch for the optional usageLimit payload (parsed in parseUsageLimit); over target on main
 export function parseErrorSurface(value: unknown): ErrorSurface | null {
@@ -177,10 +195,12 @@ export function parseErrorSurface(value: unknown): ErrorSurface | null {
   const raw = value as {
     api_key_env?: unknown
     auth_kind?: unknown
+    billing_url?: unknown
     code?: unknown
     layer?: unknown
     message?: unknown
     model?: unknown
+    org_id?: unknown
     provider?: unknown
     provider_label?: unknown
     resets_at?: unknown
@@ -200,6 +220,7 @@ export function parseErrorSurface(value: unknown): ErrorSurface | null {
     layer,
     code: typeof raw.code === 'string' && raw.code ? raw.code : 'unknown',
     retryable: raw.retryable !== false,
+    ...freePlanFields(raw),
     ...(typeof raw.provider === 'string' && raw.provider ? { provider: raw.provider } : {}),
     ...(typeof raw.model === 'string' && raw.model ? { model: raw.model } : {}),
     ...(raw.auth_kind === 'oauth' || raw.auth_kind === 'api_key' ? { authKind: raw.auth_kind } : {}),
@@ -295,6 +316,46 @@ export function errorCardKey(surface: ErrorSurface | null | undefined): ErrorCar
 
 // Layers where another provider can be the fix (the provider side failed, not the gateway or disk).
 const SWITCH_PROVIDER_LAYERS: readonly ErrorSurfaceLayer[] = ['auth', 'billing', 'endpoint', 'provider']
+
+/** The provider/model a session currently runs on, as its session state reports them. */
+export interface SessionRoute {
+  model: string
+  provider: string
+}
+
+// Bare `custom` is the transport class every named endpoint shares, not a route
+// (hermes_cli/runtime_provider_custom.py::is_routable_provider), so it names no
+// provider to compare: the session reports the named endpoint instead.
+const comparableProvider = (provider: string | undefined): string => {
+  const value = provider?.trim().toLowerCase() ?? ''
+
+  return value === 'custom' ? '' : value
+}
+
+/**
+ * True when a provider-side failure was about a route the session has since left: the
+ * user switched model or provider, so the card's diagnosis and its fixes (update this
+ * provider's key, retry on it) describe a route nothing will send to again.
+ * A failure with no captured route (older backends) or a non-provider layer never
+ * retires this way.
+ */
+export function errorSurfaceRouteLeft(surface: ErrorSurface | null | undefined, route: SessionRoute): boolean {
+  if (!surface || !SWITCH_PROVIDER_LAYERS.includes(surface.layer)) {
+    return false
+  }
+
+  const failedModel = surface.model?.trim() ?? ''
+  const currentModel = route.model.trim()
+
+  if (failedModel && currentModel && failedModel !== currentModel) {
+    return true
+  }
+
+  const failedProvider = comparableProvider(surface.provider)
+  const currentProvider = comparableProvider(route.provider)
+
+  return Boolean(failedProvider && currentProvider && failedProvider !== currentProvider)
+}
 
 /** Open logs / Send diagnostics / Copy details. Off for a plan limit: it is not a fault,
  *  and those links would bury the actions that fix it. */

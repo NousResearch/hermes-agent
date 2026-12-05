@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfirmHost } from '@/components/confirm-host'
 import { $confirmRequest } from '@/store/confirm'
-import type { EnvVarInfo, OAuthProvider } from '@/types/hermes'
+import { $shellChoice } from '@/store/shell-variant'
+import type { EnvVarInfo, OAuthProvider, ProfileInfo } from '@/types/hermes'
 
 const listOAuthProviders = vi.fn()
 const disconnectOAuthProvider = vi.fn()
+const deleteEnvVar = vi.fn()
 const getEnvVars = vi.fn()
 const revealEnvVar = vi.fn()
 const setEnvVar = vi.fn()
@@ -16,22 +18,23 @@ const startManualProviderOAuth = vi.fn()
 const startManualLocalEndpoint = vi.fn()
 const onboarding = atom({ manual: false })
 
-vi.mock('@/store/profile', () => ({
+vi.mock(import('@/store/profile'), async importOriginal => ({
+  ...(await importOriginal()),
   $activeGatewayProfile: atom('alpha'),
-  $profiles: atom([]),
-  refreshProfiles: async () => {},
-  normalizeProfileKey: (p: string | null) => p || 'default',
-  profileLabel: (p: { display_name?: string; name: string }) => p.display_name || p.name
+  $profiles: atom<ProfileInfo[]>([]),
+  refreshProfiles: async () => []
 }))
 
-vi.mock('@/hermes', () => ({
+vi.mock(import('@/hermes'), async importOriginal => ({
+  ...(await importOriginal()),
   setApiRequestProfile: vi.fn(),
   getProfiles: async () => ({ profiles: (await import('@/store/profile')).$profiles.get() }),
+  deleteEnvVar: (...args: unknown[]) => deleteEnvVar(...args),
   disconnectOAuthProvider: (...args: unknown[]) => disconnectOAuthProvider(...args),
   getEnvVars: (...args: unknown[]) => getEnvVars(...args),
   listOAuthProviders: (...args: unknown[]) => listOAuthProviders(...args),
-  revealEnvVar: (key: string, profile?: string) => revealEnvVar(key, profile),
-  setEnvVar: (key: string, value: string, profile?: string) => setEnvVar(key, value, profile)
+  revealEnvVar: (...args: unknown[]) => revealEnvVar(...args),
+  setEnvVar: (...args: unknown[]) => setEnvVar(...args)
 }))
 
 vi.mock('@/store/onboarding', () => ({
@@ -40,10 +43,18 @@ vi.mock('@/store/onboarding', () => ({
   startManualLocalEndpoint: (reason: null | string) => startManualLocalEndpoint(reason)
 }))
 
+// Local Models has its own pane and store coverage; here it only has to prove the tab reaches it
+// instead of falling back to the API-keys view.
+vi.mock('./local-models-settings', () => ({
+  LocalModelsSettings: () => <div data-testid="local-models-pane" />
+}))
+
 // Load once at module scope so no test's 15s budget pays the heavy transform
 // + import (the first-test timeout flake under CI load).
 const { ProvidersSettings } = await import('./providers-settings')
 const { $settingsScopeOverride } = await import('@/store/settings-scope')
+const { $localModelsEnabled } = await import('@/store/local-models-flag')
+const { SettingsOwnerContext } = await import('./profile-scope')
 const { $activeGatewayProfile, $profiles } = await import('@/store/profile')
 
 function provider(id: string, loggedIn: boolean, patch: Partial<OAuthProvider> = {}): OAuthProvider {
@@ -81,8 +92,11 @@ function keyVar(patch: Partial<EnvVarInfo> = {}): EnvVarInfo {
 }
 
 beforeEach(() => {
+  // The classic page; the redesign's key list is covered in its own test.
+  $shellChoice.set(false)
   onboarding.set({ manual: false })
   getEnvVars.mockResolvedValue({})
+  deleteEnvVar.mockResolvedValue({ ok: true })
   disconnectOAuthProvider.mockResolvedValue({ ok: true, provider: 'nous' })
   revealEnvVar.mockResolvedValue({ value: 'old-secret' })
   setEnvVar.mockResolvedValue({ ok: true })
@@ -93,6 +107,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   $confirmRequest.set(null)
   vi.restoreAllMocks()
   vi.clearAllMocks()
@@ -170,6 +185,166 @@ describe('ProvidersSettings', () => {
     }
   })
 
+  it('keeps an agent-owned provider read, sign-in and removal on that agent', async () => {
+    $shellChoice.set(true)
+    const owner = { connectionId: 'local', profile: 'research' }
+
+    await act(async () => {
+      render(
+        <SettingsOwnerContext.Provider value={owner}>
+          <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+          <ConfirmHost />
+        </SettingsOwnerContext.Provider>
+      )
+    })
+
+    expect(getEnvVars).toHaveBeenCalledWith(owner)
+    expect(listOAuthProviders).toHaveBeenCalledWith(owner)
+
+    fireEvent.click(await screen.findByText('Nous Portal'))
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', owner)
+    // The agent page draws the same account rows on the redesign's card as global Settings.
+    expect(screen.getByText('Nous Portal').closest('.global-settings-card')).toBeTruthy()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Nous Portal' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
+    await waitFor(() => expect(disconnectOAuthProvider).toHaveBeenCalledWith('nous', owner))
+  })
+
+  it('opens a provider key card configured only on a non-default profile and removes that key there', async () => {
+    $settingsScopeOverride.set('beta')
+    getEnvVars.mockResolvedValue({
+      WIDGET_API_KEY: keyVar({ is_set: true, provider: 'widget', provider_label: 'Widget', redacted_value: '...1234' })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    try {
+      await act(async () => {
+        render(
+          <>
+            <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
+            <ConfirmHost />
+          </>
+        )
+      })
+
+      const label = await screen.findByText('Widget')
+      const card = label.closest('[role="button"]')!
+      // The row is a real configuration target even without catalog description/
+      // docs metadata — the inert case on a non-default profile.
+      fireEvent.click(label)
+      expect(card.getAttribute('aria-expanded')).toBe('true')
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove Widget' }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm' }))
+      await waitFor(() => expect(deleteEnvVar).toHaveBeenCalledWith('WIDGET_API_KEY', 'beta'))
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  it('says an inherited login belongs to the default profile and signs in here instead of deleting it', async () => {
+    $settingsScopeOverride.set('beta')
+    const hint = 'Signed in through the default profile; disconnect it there.'
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        provider('nous', true, {
+          disconnect_hint: hint,
+          disconnectable: false,
+          status: { inherited: true, logged_in: true }
+        })
+      ]
+    })
+
+    try {
+      await renderProvidersSettings()
+
+      expect((await screen.findAllByText(hint)).length).toBeGreaterThan(0)
+      // The default profile owns that login: no destructive action may be offered here.
+      expect(screen.queryByRole('button', { name: 'Remove Nous Portal' })).toBeNull()
+
+      fireEvent.click(screen.getByText('Nous Portal'))
+      expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', 'beta')
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  it('cards the accounts and offers every provider sub-view on the standalone redesign page', async () => {
+    $shellChoice.set(true)
+    $localModelsEnabled.set(true)
+    const onViewChange = vi.fn()
+
+    try {
+      const { container } = await act(async () =>
+        render(
+          <ProvidersSettings
+            onClose={vi.fn()}
+            onViewChange={onViewChange}
+            showViewSwitcher
+            view="accounts"
+          />
+        )
+      )
+
+      expect(await screen.findByText('Nous Portal')).toBeTruthy()
+      const card = container.querySelector('.global-settings-card')!
+      expect(card.textContent).toContain('Nous Portal')
+
+      const tabs = screen.getAllByRole('tab').map(tab => tab.textContent)
+      expect(tabs).toEqual(['Accounts', 'API keys', 'Custom Endpoints', 'Local Models'])
+      fireEvent.click(screen.getByRole('tab', { name: 'API keys' }))
+      expect(onViewChange).toHaveBeenCalledWith('keys')
+    } finally {
+      $localModelsEnabled.set(false)
+    }
+  })
+
+  it('keeps the Local Models tab out of the API-keys fallback when no OAuth providers exist', async () => {
+    $shellChoice.set(true)
+    $localModelsEnabled.set(true)
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+    getEnvVars.mockResolvedValue({})
+
+    try {
+      const { container } = render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="local" />)
+
+      expect(await screen.findByTestId('local-models-pane')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Add key' })).toBeNull()
+      expect(container.querySelector('.provider-keys-card')).toBeNull()
+    } finally {
+      $localModelsEnabled.set(false)
+    }
+  })
+
+  it('opens the Keys view for an API-key-configured account instead of starting sign-in', async () => {
+    $settingsScopeOverride.set('beta')
+    const onViewChange = vi.fn()
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        provider('anthropic', true, {
+          disconnect_hint: 'Remove the API key from Settings → Keys instead.',
+          disconnectable: false,
+          flow: 'external',
+          name: 'Anthropic Account',
+          status: { logged_in: true, source: 'env_var' }
+        })
+      ]
+    })
+
+    try {
+      await act(async () => {
+        render(<ProvidersSettings onClose={vi.fn()} onViewChange={onViewChange} view="accounts" />)
+      })
+
+      fireEvent.click(await screen.findByText('Anthropic Account'))
+      expect(onViewChange).toHaveBeenCalledWith('keys')
+      expect(startManualProviderOAuth).not.toHaveBeenCalled()
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
   it('disconnects a connected provider account and refreshes the accounts list', async () => {
     await renderProvidersSettings()
 
@@ -208,8 +383,8 @@ describe('ProvidersSettings', () => {
     listOAuthProviders.mockResolvedValue({
       providers: [
         provider('qwen-oauth', true, {
-          cli_command: 'hermes auth add qwen-oauth',
-          disconnect_hint: "Use `hermes auth add qwen-oauth` or that provider's CLI to remove it.",
+          cli_command: 'hermes model',
+          disconnect_hint: "Managed by that provider's CLI; remove it there.",
           disconnectable: false,
           flow: 'external',
           name: 'Qwen (via Qwen CLI)'
@@ -428,6 +603,27 @@ describe('ProvidersSettings', () => {
     expect(await screen.findByText('No providers match your search.')).toBeTruthy()
   })
 
+  it('lists only providers with a key in the redesign; Add key opens the searchable rest', async () => {
+    $shellChoice.set(true)
+    getEnvVars.mockResolvedValue({
+      ACME_API_KEY: keyVar({ is_set: true, provider: 'acme', provider_label: 'Acme', redacted_value: '...1234' }),
+      ZEBRA_API_KEY: keyVar({ provider: 'zebra', provider_label: 'Zebra' })
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
+
+    await screen.findByText('Acme')
+    expect(screen.queryByText('Zebra')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add key' }))
+    expect(await screen.findByText('Zebra')).toBeTruthy()
+    await act(async () => {
+      fireEvent.change(screen.getByPlaceholderText('Search providers…'), { target: { value: 'nonesuch-xyz' } })
+    })
+    expect(await screen.findByText('No providers match your search.')).toBeTruthy()
+  })
+
   it('expands and scrolls to the provider named by a ?key= deep link', async () => {
     Element.prototype.scrollIntoView = vi.fn()
     getEnvVars.mockResolvedValue({
@@ -462,5 +658,179 @@ describe('ProvidersSettings', () => {
     fireEvent.click(row)
 
     await waitFor(() => expect(startManualLocalEndpoint).toHaveBeenCalledWith(null))
+  })
+
+  function splitAccount(patch: Partial<OAuthProvider> = {}): OAuthProvider {
+    return provider('example-account', true, {
+      connections_label: 'Example connected apps',
+      connections_url: 'https://accounts.example/connections',
+      disconnect_label: 'Disconnect Example account',
+      flow: 'pkce',
+      links: [
+        { label: 'Example plans', url: 'https://accounts.example/plans' },
+        { label: 'Learn more', url: 'https://docs.example/guide' }
+      ],
+      name: 'Example Account',
+      sign_out_label: 'Sign out here',
+      split_sign_out: true,
+      status: { email: 'user@example.com', has_refresh_token: true, logged_in: true },
+      subtitle: 'Using your Example plan',
+      ...patch
+    })
+  }
+
+  it('drives split sign-out vs disconnect controls and footer links from provider metadata', async () => {
+    getEnvVars.mockResolvedValue({})
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
+
+    await renderProvidersSettings()
+
+    expect(await screen.findByText('user@example.com')).toBeTruthy()
+    expect(screen.getByText('Using your Example plan')).toBeTruthy()
+    expect((screen.getByRole('link', { name: 'Example plans' }) as HTMLAnchorElement).href).toBe(
+      'https://accounts.example/plans'
+    )
+    expect((screen.getByRole('link', { name: 'Learn more' }) as HTMLAnchorElement).href).toBe(
+      'https://docs.example/guide'
+    )
+    // Split providers replace the single trash button with the two labelled actions.
+    expect(screen.queryByRole('button', { name: 'Remove Example Account' })).toBeNull()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out here' }))
+    })
+    await act(async () => {
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Sign out here' }))
+    })
+    await waitFor(() =>
+      expect(disconnectOAuthProvider).toHaveBeenCalledWith('example-account', 'default', { mode: 'sign_out' })
+    )
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Disconnect Example account' }))
+    })
+    await act(async () => {
+      fireEvent.click(
+        within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect Example account' })
+      )
+    })
+    await waitFor(() =>
+      expect(disconnectOAuthProvider).toHaveBeenCalledWith('example-account', 'default', { mode: 'disconnect' })
+    )
+  })
+
+  it('falls back to generic localized split labels when the provider declares none', async () => {
+    getEnvVars.mockResolvedValue({})
+    listOAuthProviders.mockResolvedValue({
+      providers: [splitAccount({ disconnect_label: undefined, links: undefined, sign_out_label: undefined })]
+    })
+
+    await renderProvidersSettings()
+
+    expect(await screen.findByRole('button', { name: 'Sign out on this device' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Disconnect account' })).toBeTruthy()
+    expect(screen.queryAllByRole('link')).toHaveLength(0)
+  })
+
+  it('uses the provider connections URL and label when remote revocation fails', async () => {
+    const { $notifications } = await import('@/store/notifications')
+    $notifications.set([])
+    $activeGatewayProfile.set('default')
+    $settingsScopeOverride.set(null)
+    disconnectOAuthProvider.mockResolvedValue({
+      mode: 'disconnect',
+      ok: true,
+      provider: 'example-account',
+      revoke_error: 'temporarily unavailable',
+      revoked: false
+    })
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
+
+    await renderProvidersSettings()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Example account' }))
+    fireEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect Example account' })
+    )
+
+    await waitFor(() => expect($notifications.get().length).toBeGreaterThan(0))
+    const note = $notifications.get()[0]
+    expect(note.kind).toBe('warning')
+    expect(note.detail).toBe('temporarily unavailable')
+    expect(note.message).toContain('https://accounts.example/connections')
+    expect(note.action?.label).toBe('Example connected apps')
+    expect(note.title).toBe('Local credentials removed — remote revocation failed')
+  })
+
+  async function disconnectMiniMax(result: Record<string, unknown>) {
+    const { $notifications } = await import('@/store/notifications')
+    $notifications.set([])
+    $activeGatewayProfile.set('default')
+    $settingsScopeOverride.set(null)
+    disconnectOAuthProvider.mockResolvedValue({ ok: true, provider: 'minimax-oauth', ...result })
+    listOAuthProviders.mockResolvedValue({ providers: [provider('minimax-oauth', true, { flow: 'pkce' })] })
+
+    await renderProvidersSettings()
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove MiniMax' }))
+    })
+    await act(async () => {
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Disconnect' }))
+    })
+
+    await waitFor(() => expect($notifications.get().length).toBeGreaterThan(0))
+
+    return $notifications.get()[0]
+  }
+
+  it('surfaces the revocation-failure warning with a recovery link for a single-button PKCE provider', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+
+    const note = await disconnectMiniMax({
+      connections_url: 'https://example.com/connected-apps',
+      mode: 'disconnect',
+      revoke_error: 'revocation endpoint unavailable',
+      revoked: false
+    })
+
+    expect(disconnectOAuthProvider).toHaveBeenCalledWith('minimax-oauth', 'default')
+    expect(note.kind).toBe('warning')
+    expect(note.title).toBe('Local credentials removed — remote revocation failed')
+    expect(note.detail).toBe('revocation endpoint unavailable')
+    expect(note.message).toContain('MiniMax')
+    expect(note.message).toContain('https://example.com/connected-apps')
+    expect(note.action?.label).toBe('Manage connected apps')
+    note.action?.onClick()
+    expect(open).toHaveBeenCalledWith('https://example.com/connected-apps', '_blank', 'noopener,noreferrer')
+  })
+
+  it('omits the recovery action for a provider that returns no connections URL', async () => {
+    const note = await disconnectMiniMax({ mode: 'disconnect', revoked: false })
+
+    expect(note.kind).toBe('warning')
+    expect(note.message).toBe('Local sign-in for MiniMax was removed, but remote revocation failed.')
+    expect(note.action).toBeUndefined()
+  })
+
+  it('keeps the normal success notice when a sign-out result reports revoked: false', async () => {
+    const note = await disconnectMiniMax({ mode: 'sign_out', revoked: false })
+
+    expect(note.kind).toBe('success')
+    expect(note.title).toBe('Account removed')
+  })
+
+  it('lets the shared inline button size own the split account footer button layout', async () => {
+    listOAuthProviders.mockResolvedValue({ providers: [splitAccount()] })
+
+    await renderProvidersSettings()
+
+    for (const name of ['Sign out here', 'Disconnect Example account']) {
+      const button = await screen.findByRole('button', { name })
+      const classes = button.className.split(/\s+/)
+      // size="inline" already contributes h-auto/p-0; no local copies on top.
+      expect(classes.filter(c => c === 'h-auto')).toHaveLength(1)
+      expect(classes).not.toContain('px-0')
+      expect(classes).not.toContain('py-0')
+    }
   })
 })

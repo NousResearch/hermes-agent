@@ -4,7 +4,6 @@
 (no I/O).
 """
 
-import contextlib
 import os
 import posixpath
 import re
@@ -14,10 +13,10 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
-from tools import interrupt as tool_interrupt
+from tools import context as tool_interrupt
 from tools.file_operations_common import ExecuteResult, SearchMatch, SearchResult
 
 _MACOS_TCC_PROTECTED_HOME_DIRS = (
@@ -61,8 +60,8 @@ _FILENAME_SEARCH_WAIT_SECONDS = 0.05
 
 def _normalized_filename_search_root(env: Any, root: str, fallback_cwd: str) -> str:
     """Normalize a filename-walk root without resolving remote paths locally."""
-    from tools.environments.base import env_uses_host_filesystem
-    from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+    from terminal_backends.environment import env_uses_host_filesystem
+    from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
 
     cwd = getattr(env, "cwd", None) or fallback_cwd
     if env_uses_host_filesystem(env):
@@ -137,19 +136,33 @@ def _bundled_rg() -> Optional[str]:
 # ("rg: ...", indented carets) never match.
 _SEARCH_OUTPUT_RE = re.compile(r'^([A-Za-z]:)?[^\s:][^\n]*?[:\-]\d|^[^\s:][^\s]*$')
 
+# Prefixed to every STDOUT line of a files_only search (before stderr joins it), so a
+# file name of any shape is told apart from a diagnostic or banner without guessing.
+_FILE_ROW_MARK = "@hermes-file@ "
 
-def _split_tool_diagnostics(output: str) -> tuple[str, str]:
+
+def _mark_rows(row_mark: str) -> str:
+    """Shell pipe stage that prefixes ``row_mark`` to every stdout line (stderr bypasses it).
+    Shell builtins only, so no backend needs sed; the rows are already bounded by ``head``."""
+    return (f" | while IFS= read -r row || [ -n \"$row\" ]; do printf '%s%s\\n' '{row_mark}' \"$row\"; done"
+            if row_mark else "")
+
+
+def _split_tool_diagnostics(output: str, *, row_mark: str = "") -> tuple[str, str]:
     """Separate rg/grep diagnostic lines from real match output → ``(diagnostics, payload)``.
     ``_exec`` merges stderr into stdout; classifying by SHAPE lets the exit-2 guard
     tell a pure failure (no payload) from a partial one (one unreadable file, others
-    matched) and guarantees error text is never parsed as a match."""
+    matched) and guarantees error text is never parsed as a match. With ``row_mark``
+    only marked lines are payload (mark removed): file names may hold spaces."""
     diagnostics: list[str] = []
     payload: list[str] = []
     for line in output.split('\n'):
         if not line.strip():
             continue
+        if row_mark:
+            (payload.append(line[len(row_mark):]) if line.startswith(row_mark) else diagnostics.append(line))
         # Prefix check first: a match path can contain "-<digit>" (".../pytest-686/...").
-        if line.lstrip().startswith(("rg: ", "grep: ", "find: ")):
+        elif line.lstrip().startswith(("rg: ", "grep: ", "find: ")):
             diagnostics.append(line)
         elif line == "--" or _SEARCH_OUTPUT_RE.match(line):
             payload.append(line)
@@ -425,7 +438,8 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
     errors (one unreadable file), so an error is surfaced only when exit==2 AND no
     usable payload remains. ``warning`` is attached to files_only/content results."""
     stdout, limit_reason = _search_stdout_and_limit(result)
-    diagnostics, payload = _split_tool_diagnostics(stdout)
+    diagnostics, payload = _split_tool_diagnostics(
+        stdout, row_mark=_FILE_ROW_MARK if output_mode == "files_only" else "")
     if result.exit_code in _SHELL_EXEC_FAILURE_CODES:
         # The shell could not run the engine at all (126 not executable, 127 not found).
         return SearchResult(error=f"Search failed: {result.stdout.strip() or 'Search error'}",
@@ -457,14 +471,18 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
         skipped_warning = f"{error_warning} {skipped_warning}" if skipped_warning else error_warning
     if skipped_warning:
         warning = skipped_warning if not warning else f"{skipped_warning} {warning}"
-    lines = [ln for ln in payload.strip().split('\n') if ln]
+    # A files_only row is a whole file name ("report.txt " is not "report.txt"): never trim it.
+    rows = payload if output_mode == "files_only" else payload.strip()
+    lines = [ln for ln in rows.split('\n') if ln]
+    # The pipeline fetches one row past the page, so a longer list means more exist.
     if output_mode == "files_only":
         return SearchResult(
             files=lines[offset:offset + limit], total_count=len(lines),
-            truncated=bool(limit_reason), limit_reason=limit_reason, warning=warning, **skip)
+            truncated=len(lines) > offset + limit or bool(limit_reason), limit_reason=limit_reason,
+            warning=warning, **skip)
     if output_mode == "count":
         counts = {}
-        for line in lines:
+        for line in lines[:offset + limit]:
             if ':' in line:
                 path, n = line.rsplit(':', 1)
                 try:
@@ -472,8 +490,9 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
                 except ValueError:
                     pass
         return SearchResult(
-            counts=counts, total_count=sum(counts.values()),
-            truncated=bool(limit_reason), limit_reason=limit_reason, warning=warning, **skip)
+            counts=dict(list(counts.items())[offset:]), total_count=sum(counts.values()),
+            truncated=len(lines) > offset + limit or bool(limit_reason), limit_reason=limit_reason,
+            warning=warning, **skip)
     matches = []
     for line in lines:
         if line == "--":
@@ -520,6 +539,20 @@ class SearchMixin:
     ``_escape_native_tool_arg``, ``env``, ``cwd``, ``_command_cache``,
     ``_rg_resolution_cache`` and ``_rg_modified_capability`` from the host class."""
 
+    if TYPE_CHECKING:
+        env: Any
+        cwd: str
+        _rg_resolution_cache: dict[str, str]
+        _rg_modified_capability: dict[str, Optional[str]]
+
+        def _exec(self, command: str, cwd: Optional[str] = None, timeout: Optional[int] = None,
+                  stdin_data: Optional[str] = None) -> ExecuteResult: ...
+        def _has_command(self, cmd: str) -> bool: ...
+        def _expand_path(self, path: str) -> str: ...
+        def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
+        def _escape_native_tool_arg(self, arg: str) -> str: ...
+        def _native_read_enabled(self) -> bool: ...
+
     # --- rg resolution --------------------------------------------------------
 
     def _resolve_command(self, cmd: str) -> Optional[str]:
@@ -532,8 +565,8 @@ class SearchMixin:
         cached = self._rg_resolution_cache.get(cmd)
         if cached:
             return cached
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS
 
         # A host search is Hermes's own work, so it runs the pinned ripgrep, never the
         # first rg on the terminal PATH, where the user's tools come first.
@@ -593,7 +626,7 @@ class SearchMixin:
     # --- native rg transport (local POSIX) --------------------------------------
 
     def _run_rg_native(self, argv: list[str], fetch_limit: int, timeout: int,
-                       merge_stderr: bool = False) -> ExecuteResult:
+                       merge_stderr: bool = False, row_mark: str = "") -> ExecuteResult:
         """Run ``argv`` (shell-quoted rg words) natively and stop reading after
         ``fetch_limit`` lines — the ``| head -n`` of the shell pipeline without the
         two bash spawns. ``shlex.split`` undoes the escaping the builders apply for
@@ -605,8 +638,9 @@ class SearchMixin:
         searches (diagnostics name unreadable paths or the error), discarded
         (``2>/dev/null``) for probes. Like the shell's ``2>&1``-free ``| head``, kept
         stderr is drained on its own pipe so diagnostics never use up the
-        ``fetch_limit`` lines meant for results; it is prepended to stdout."""
-        from tools.environments.local import _kill_process_group_posix, _make_run_env
+        ``fetch_limit`` lines meant for results; it is prepended to stdout. ``row_mark``
+        prefixes each stdout line, like the shell path's ``| sed``."""
+        from terminal_backends.local import _kill_process_group_posix, _make_run_env
         cwd = getattr(self.env, "cwd", None) or self.cwd
         args = shlex.split(" ".join(argv))
         try:
@@ -618,19 +652,24 @@ class SearchMixin:
         except OSError as exc:
             return ExecuteResult(stdout=f"rg: {exc}", exit_code=2)
         # Record the group at spawn, as LocalEnvironment._run_bash does: rg can exit between the
-        # poll and the kill below, and on macOS a not-yet-reaped child has no pgid any more.
-        with contextlib.suppress(ProcessLookupError):
-            proc._hermes_pgid = os.getpgid(proc.pid)
-            from gateway.status import get_process_start_time
-            proc._hermes_pgid_start = get_process_start_time(proc.pid)
+        # poll and the kill below, and on macOS a not-yet-reaped child has no pgid any more. It is
+        # rg's pid by construction (start_new_session), never a getpgid read-back that same race loses.
+        from gateway.status import get_process_start_time
+        proc._hermes_pgid = proc.pid  # ty: ignore[missing-attribute]  # dynamic pgid metadata read by _kill_process_group_posix
+        proc._hermes_pgid_start = get_process_start_time(proc.pid)  # ty: ignore[missing-attribute]  # dynamic pgid start time read by _kill_process_group_posix
 
         # Drain on a thread so a silent rg (huge tree, no hits yet) cannot pin the
         # caller past the deadline or past a /stop; the waiter below owns both.
+        stdout_pipe = proc.stdout
+        if stdout_pipe is None:
+            _kill_process_group_posix(proc)
+            proc.wait(timeout=5)
+            return ExecuteResult(stdout="rg: stdout pipe unavailable", exit_code=2)
         lines: list[bytes] = []
         bounded = threading.Event()
 
         def _drain() -> None:
-            for raw in proc.stdout:
+            for raw in stdout_pipe:
                 lines.append(raw)
                 if len(lines) >= fetch_limit:
                     bounded.set()
@@ -662,8 +701,8 @@ class SearchMixin:
             _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
         proc.wait()
         drainer.join()
-        proc.stdout.close()
-        stdout = b"".join(lines).decode("utf-8", errors="replace")
+        stdout_pipe.close()
+        stdout = "".join(row_mark + raw.decode("utf-8", errors="replace") for raw in lines)
         if err_drainer is not None:
             err_drainer.join()
             if proc.stderr is not None:
@@ -682,21 +721,22 @@ class SearchMixin:
 
     def _run_rg_bounded(self, words: list[str], fetch_limit: int, timeout: int, *,
                         merge_stderr: bool = False, native_ok: bool = True,
-                        shell_prefix: str = "") -> ExecuteResult:
+                        shell_prefix: str = "", row_mark: str = "") -> ExecuteResult:
         """Run an rg command (shell-quoted words) and keep the first ``fetch_limit``
         lines: natively on a local POSIX host, else through the backend shell as
         ``<prefix><words> | head -n N``. ``native_ok=False`` keeps a form the native
  lane cannot express (the multi-root ``cd`` prefix); ``shell_prefix`` is shell-only."""
         if native_ok and self._native_read_enabled():
-            return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr)
+            return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
         stderr = "" if merge_stderr else " 2>/dev/null"
-        return self._exec(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}", timeout=timeout)
+        return self._exec(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
+                          timeout=timeout)
 
     def _quote_executable(self, executable: str) -> str:
         """Quote an executable without leaking controller path semantics."""
         if re.fullmatch(r"[A-Za-z0-9_.-]+", executable):
             return executable
-        from tools.environments.base import env_uses_host_filesystem
+        from terminal_backends.environment import env_uses_host_filesystem
 
         if env_uses_host_filesystem(self.env):
             return self._escape_native_tool_arg(executable)
@@ -801,7 +841,7 @@ class SearchMixin:
         hint_parts = [f"Path not found: {path}"]
         parent_check = self._exec(f"test -d {self._escape_shell_arg(parent)} && echo yes || echo no")
         if "yes" in parent_check.stdout and basename_query:
-            ls_result = self._exec(f"ls -1 {self._escape_shell_arg(parent)} 2>/dev/null | head -20")
+            ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(parent)} 2>/dev/null | head -20")
             if ls_result.exit_code == 0 and ls_result.stdout.strip():
                 lq = basename_query.lower()
                 candidates = [
@@ -908,7 +948,7 @@ class SearchMixin:
             else:
                 glob_expr_probe = glob_expr
             probe_words = [rg, flags, "--count-matches", glob_expr_probe,
-                           self._escape_shell_arg(pattern, translate_path=False), self._escape_native_tool_arg(path)]
+                           "-e", self._escape_shell_arg(pattern, translate_path=False), "--", self._escape_native_tool_arg(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
             total, per_file = 0, []
             for line in (probe.stdout or "").strip().splitlines():
@@ -922,11 +962,36 @@ class SearchMixin:
                 return template.format(total=total, n=len(per_file), paths=paths)
         return None
 
+    def hidden_match_counts(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[dict[str, int]]:
+        """Matching-line count per file with hidden and gitignored files included (heavyweight
+        trees still pruned), from one bounded count-only rg run; None without rg or past the bound.
+        A complete result compares it with its own files to say whether the default skip hid
+        anything, the question models otherwise answer by re-running the search with grep."""
+        rg_executable = self._resolve_command('rg')
+        if not rg_executable:
+            return None
+        path = self._expand_path(path)  # the same backend root the primary search used (~ included)
+        glob_expr = f" --glob {self._escape_shell_arg(file_glob)}" if file_glob else ""
+        words = [self._quote_executable(rg_executable), "--hidden --no-ignore --count --with-filename",
+                 f"{glob_expr} {self._search_prune_glob_args()}",
+                 "-e", self._escape_shell_arg(pattern, translate_path=False), "--", self._escape_native_tool_arg(path)]
+        bound = 1000
+        probe = self._run_rg_bounded(words, bound, timeout=30, shell_prefix="set -o pipefail; ")
+        lines = (probe.stdout or "").splitlines()  # no strip: a name may begin with a space
+        if probe.exit_code not in (0, 1) or len(lines) >= bound:
+            return None
+        counts = {}
+        for line in lines:
+            p, _sep, n = line.rpartition(":")
+            if n.isdigit():
+                counts[p] = int(n)
+        return counts
+
     def _is_broad_local_search_root(self, path: str) -> bool:
         """Whether a no-rg LOCAL root (filesystem root, $HOME or an ancestor of it) is
         unsafe for recursive find. Controller paths never classify remotes."""
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
 
         if not env_uses_host_filesystem(self.env):
             return False
@@ -970,20 +1035,24 @@ class SearchMixin:
         return filtered
 
     def _filter_gitignored_paths(self, paths: list[str], root: str) -> list[str]:
-        """Drop paths ignored by git when *root* is inside a git worktree."""
+        """Drop paths ignored by git when *root* is inside a git worktree.
+
+        ``-c core.fsmonitor=false`` is a security override, not a preference: git runs
+        the program named by the searched repo's own ``core.fsmonitor`` config, and a
+        command-line ``-c`` outranks the repo config (#137582)."""
         if not paths:
             return paths
 
         escaped_root = self._escape_shell_arg(root)
         probe = self._exec(
-            f"git -C {escaped_root} rev-parse --is-inside-work-tree >/dev/null 2>&1",
+            f"git -c core.fsmonitor=false -C {escaped_root} rev-parse --is-inside-work-tree >/dev/null 2>&1",
             timeout=10,
         )
         if probe.exit_code != 0:
             return paths
 
         result = self._exec(
-            f"git -C {escaped_root} check-ignore --stdin",
+            f"git -c core.fsmonitor=false -C {escaped_root} check-ignore --stdin",
             timeout=10,
             stdin_data="\n".join(paths),
         )
@@ -1166,8 +1235,8 @@ class SearchMixin:
         if failure is not None:
             return failure
 
-        from tools.environments.base import env_uses_host_filesystem
-        from tools.environments.local import _IS_WINDOWS, _msys_to_windows_path
+        from terminal_backends.environment import env_uses_host_filesystem
+        from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
         if _IS_WINDOWS and env_uses_host_filesystem(self.env):
             raw_files = [_msys_to_windows_path(file_path) for file_path in raw_files]
         return SearchResult(
@@ -1320,15 +1389,16 @@ class SearchMixin:
         ``line_cap`` appends ``| cut -c1-2000`` for engines without --max-columns
         (grep): bounds giant single-line matches at the pipe layer; skipped for
         files_only/count where lines are paths/counts."""
-        fetch_limit = limit + offset + (200 if context > 0 else 0)
+        fetch_limit = limit + offset + 1 + (200 if context > 0 else 0)
+        row_mark = _FILE_ROW_MARK if output_mode == "files_only" else ""
         if line_cap:  # grep/find pipelines: shell only, with the column cap
             parts = cmd_parts + ["|", "head", "-n", str(fetch_limit)]
             if output_mode not in ("files_only", "count"):
                 parts += ["|", "cut", "-c1-2000"]
-            result = self._exec("set -o pipefail; " + " ".join(parts), timeout=60)
+            result = self._exec("set -o pipefail; " + " ".join(parts) + _mark_rows(row_mark), timeout=60)
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
-                                          shell_prefix="set -o pipefail; ")
+                                          shell_prefix="set -o pipefail; ", row_mark=row_mark)
         return _parse_search_output(result, output_mode, limit, offset, context, warning=warning)
 
     def _search_with_rg(self, pattern: str, path: str, file_glob: Optional[str],
@@ -1357,7 +1427,8 @@ class SearchMixin:
             cmd_parts.extend(["--glob", self._escape_shell_arg(file_glob)])
         if output_mode in _OUTPUT_MODE_FLAGS:
             cmd_parts.append(_OUTPUT_MODE_FLAGS[output_mode])
-        cmd_parts.append(self._escape_shell_arg(pattern, translate_path=False))
+        # Quoting protects shell syntax, not rg's option parser (also on native argv).
+        cmd_parts.extend(["-e", self._escape_shell_arg(pattern, translate_path=False), "--"])
         # rg is a native Windows binary (winget/cargo/choco): needs C:/... not MSYS /c/...
         cmd_parts.append(self._escape_native_tool_arg(path))
         ml_note = (
@@ -1370,13 +1441,19 @@ class SearchMixin:
                   file_glob: Optional[str] = None) -> list[str]:
         """``head`` + context/include/mode flags + quoted pattern (argument order is fixed)."""
         parts = list(head)
+        # rg honours an inline ``(?i)``; POSIX ERE has no inline flags (grep warns and
+        # matches nothing), so the documented case-insensitive prefix becomes ``-i``.
+        if pattern.startswith("(?i)"):
+            pattern = pattern[len("(?i)"):]
+            parts.append("-i")
         if context > 0:
             parts.extend(["-C", str(context)])
         if file_glob:
             parts.extend(["--include", self._escape_shell_arg(file_glob)])
         if output_mode in _OUTPUT_MODE_FLAGS:
             parts.append(_OUTPUT_MODE_FLAGS[output_mode])
-        parts.append(self._escape_shell_arg(pattern, translate_path=False))
+        # Shared by ordinary recursion and find -exec's pruned search.
+        parts.extend(["-e", self._escape_shell_arg(pattern, translate_path=False), "--"])
         return parts
 
     def _search_with_grep(self, pattern: str, path: str, file_glob: Optional[str],

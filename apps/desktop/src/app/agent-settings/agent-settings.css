@@ -652,7 +652,7 @@
 
 .agent-directory-model-pill-caret {
   flex-shrink: 0;
-  font-size: 0.75rem;
+  font-size: var(--portal-type-micro-size);
 }
 
 /* A tight card (two columns in a narrow window) would squeeze the pill to one letter: there the

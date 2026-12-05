@@ -1505,6 +1505,75 @@ class TestActiveAgentsTurnBoundaryWrite:
         assert "desired_state" not in status.read_runtime_status()
 
 
+class TestPublishActiveAgents:
+    """Turn boundaries publish the in-flight count many times per turn, mostly unchanged: only a
+    change reaches the writer, and the persisted count always ends at the last value published."""
+
+    def test_unchanged_count_is_not_republished_and_final_count_is_exact(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        status.write_runtime_status(gateway_state="running", active_agents=0, reload_existing=True)
+        published = []
+        real_publish = status.publish_runtime_status
+        monkeypatch.setattr(status, "publish_runtime_status",
+                            lambda **fields: published.append(fields) or real_publish(**fields))
+
+        for count in (0, 0, 1, 1, 1, 2, 2, 1, 0, 0, "0"):
+            status.publish_active_agents(count)
+
+        assert [fields["active_agents"] for fields in published] == [1, 2, 1, 0]
+        assert status._get_runtime_status_writer().flush(timeout=5.0)
+        record = status.read_runtime_status()
+        assert record["active_agents"] == 0
+        assert record["gateway_state"] == "running"
+
+    def test_count_is_published_again_after_another_writer_changed_it(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        status.write_runtime_status(gateway_state="running", active_agents=0, reload_existing=True)
+        status.publish_active_agents(3)
+        status.publish_runtime_status(active_agents=0)  # e.g. a shutdown path writing directly
+        status.publish_active_agents(3)
+
+        assert status._get_runtime_status_writer().flush(timeout=5.0)
+        assert status.read_runtime_status()["active_agents"] == 3
+
+    def test_a_new_status_home_is_published_even_with_the_same_count(self, tmp_path, monkeypatch):
+        first, second = tmp_path / "first", tmp_path / "second"
+        first.mkdir()
+        second.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(first))
+        status.write_runtime_status(gateway_state="running", active_agents=1, reload_existing=True)
+        monkeypatch.setenv("HERMES_HOME", str(second))
+        status.publish_active_agents(1)
+
+        assert status._get_runtime_status_writer().flush(timeout=5.0)
+        assert status.read_runtime_status(second / "gateway_state.json")["active_agents"] == 1
+
+
+class TestStatusProcessStartTime:
+    """Each publish re-stamps this process's start time (the PID-reuse guard). It is measured once
+    per pid by this process, never inherited from a record on disk that a previous process with the
+    same pid (a restarted container) left behind."""
+
+    def test_start_time_is_read_once_per_pid_and_never_taken_from_disk(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "gateway_state.json").write_text(json.dumps(
+            {"pid": os.getpid(), "start_time": 1, "kind": "hermes-gateway", "gateway_state": "running"}))
+        reads = []
+        monkeypatch.setattr(status, "_own_start_time", (0, None))
+        monkeypatch.setattr(status, "_get_process_start_time", lambda pid: reads.append(pid) or 777)
+
+        status.write_runtime_status(active_agents=1, reload_existing=True)
+        status.publish_runtime_status(active_agents=2)
+        assert status._get_runtime_status_writer().flush(timeout=5.0)
+        assert status.read_runtime_status()["start_time"] == 777
+        own_reads = len(reads)
+
+        monkeypatch.setattr(status.os, "getpid", lambda: 4242)  # a forked child
+        status.publish_runtime_status(active_agents=3)
+        assert reads[own_reads:] == [4242]
+        assert own_reads == 1
+
+
 class TestGatewayBusyDerivation:
     """Pure contract for derive_gateway_busy / derive_gateway_drainable — the
     single shared definition both /api/status and /health/detailed consume."""

@@ -9,6 +9,7 @@ resolved against some other directory.
 import json
 import shlex
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -35,7 +36,10 @@ def deleted_session_cwd(tmp_path, monkeypatch):
     kept = tmp_path / "kept"
     kept.mkdir()
     (kept / "needle.txt").write_text("NEEDLE kept\n")
-    (kept / "notes.txt").mkdir()  # a filename search also lists matching directories
+    (kept / "notes.txt").mkdir()  # a filename search also lists matching directories,
+    (kept / "ignored.txt").mkdir()  # minus the ones git ignores
+    (kept / ".gitignore").write_text("ignored.txt/\n")
+    subprocess.run(["git", "init", "-q", str(kept)], check=True)
     gone = tmp_path / "proj" / "gone"
     gone.mkdir(parents=True)
     (tmp_path / "proj" / "needle.txt").write_text("NEEDLE one level up\n")

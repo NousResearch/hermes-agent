@@ -883,9 +883,10 @@ class SearchMixin:
         parent = os.path.dirname(path) or "."
         basename_query = os.path.basename(path)
         hint_parts = [f"Path not found: {path}"]
-        parent_check = self._exec(f"test -d {self._escape_shell_arg(parent)} && echo yes || echo no")
+        lookup_cwd = self._lookup_cwd()  # a missing absolute root: its parent listing needs no session directory
+        parent_check = self._exec(f"test -d {self._escape_shell_arg(parent)} && echo yes || echo no", cwd=lookup_cwd)
         if "yes" in parent_check.stdout and basename_query:
-            ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(parent)} 2>/dev/null | head -20")
+            ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(parent)} 2>/dev/null | head -20", cwd=lookup_cwd)
             if ls_result.exit_code == 0 and ls_result.stdout.strip():
                 lq = basename_query.lower()
                 candidates = [
@@ -1088,16 +1089,17 @@ class SearchMixin:
             return paths
 
         escaped_root = self._escape_shell_arg(root)
+        lookup_cwd = self._lookup_cwd()  # ``git -C <root>``: the answer does not depend on the session directory
         probe = self._exec(
             f"git -c core.fsmonitor=false -C {escaped_root} rev-parse --is-inside-work-tree >/dev/null 2>&1",
-            timeout=10,
+            cwd=lookup_cwd, timeout=10,
         )
         if probe.exit_code != 0:
             return paths
 
         result = self._exec(
             f"git -c core.fsmonitor=false -C {escaped_root} check-ignore --stdin",
-            timeout=10,
+            cwd=lookup_cwd, timeout=10,
             stdin_data="\n".join(paths),
         )
         ignored = set(result.stdout.splitlines())

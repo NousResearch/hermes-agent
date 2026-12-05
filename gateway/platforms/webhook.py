@@ -534,12 +534,10 @@ class WebhookAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _profile_scope(profile: Optional[str]):
-        """Runtime scope for a resolved ``/p/<profile>/`` prefix; bare routes get a no-op."""
-        if not profile or not isinstance(profile, str):
-            return nullcontext()
+        """Runtime scope for a resolved route; bare webhook URLs bind to default."""
         from gateway.run import _profile_runtime_scope
         from hermes_cli.profiles import get_profile_dir
-        return _profile_runtime_scope(get_profile_dir(profile))
+        return _profile_runtime_scope(get_profile_dir(profile or "default"))
 
     async def _read_authenticated_body(self, request: web.Request, route_name: str,
                                        route_config: dict) -> tuple[Optional[bytes], Optional[web.Response]]:

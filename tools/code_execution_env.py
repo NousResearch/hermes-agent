@@ -301,31 +301,35 @@ def _child_cwd_ladder(mode: str, staging_dir: str, task_id: str = "") -> tuple[s
     registered ``session.cwd.set`` override → TERMINAL_CWD → process cwd → staging dir (never
     Popen on a missing cwd).
 
-    The second item is ``""`` when the script runs where the session expects. It names the
-    session's recorded directory (or override) when that is no longer a directory and a later
-    rung was used, and what the ladder would have used when the process directory itself is
-    gone, so the result can tell the model its relative paths resolved somewhere else.
+    The second item is ``""`` when the script runs where the session expects. Otherwise it is
+    the first rung that names a directory which no longer exists (the session's record, its
+    override, TERMINAL_CWD), or the launch directory when only that is gone, so the result can
+    tell the model its relative paths resolved somewhere else.
 
     (#56047)
     """
     if mode != "project":
         return staging_dir, ""
-    missing = ""
+    missing = ""  # the first rung that names a directory which is gone
     if task_id:
         recorded = get_session_cwd(task_id)
         if recorded and os.path.isdir(recorded):
             return recorded, ""
+        missing = str(recorded or "")
         session_cwd = _registered_task_cwd_override(task_id)
-        missing = str(recorded or session_cwd or "")
         if session_cwd and os.path.isdir(session_cwd):
-            return session_cwd, missing if recorded else ""
+            return session_cwd, missing
+        missing = missing or str(session_cwd or "")
     raw = scope_terminal_cwd().strip()
     configured = os.path.expanduser(raw) if raw else ""
+    if configured and os.path.isdir(configured):
+        return configured, missing
+    missing = missing or configured
     # process_cwd(): a deleted process cwd (removed worktree) is skipped, not raised.
-    for candidate in (configured, process_cwd()):
-        if candidate and os.path.isdir(candidate):
-            return candidate, missing
-    return staging_dir, missing or configured or _LAUNCH_DIR_LABEL
+    launch = process_cwd()
+    if launch and os.path.isdir(launch):
+        return launch, missing
+    return staging_dir, missing or _LAUNCH_DIR_LABEL
 
 
 def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:

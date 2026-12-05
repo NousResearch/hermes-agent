@@ -87,6 +87,17 @@ DEFAULT_ACTUAL_BASE_URL = "https://api.actual.inc/v1"
 DEFAULT_ACTUAL_LOCAL_BASE_URL = "http://127.0.0.1:8080/v1"
 STEPFUN_STEP_PLAN_INTL_BASE_URL = "https://api.stepfun.ai/step_plan/v1"
 STEPFUN_STEP_PLAN_CN_BASE_URL = "https://api.stepfun.com/step_plan/v1"
+STEPFUN_STD_INTL_BASE_URL = "https://api.stepfun.ai/v1"
+STEPFUN_STD_CN_BASE_URL = "https://api.stepfun.com/v1"
+# The four StepFun ids, one per (region x endpoint family): StepFun accounts are regional, so the
+# key variable differs too. Rows are (id, label, base URL, key env vars, base-URL override env var)
+# in the shape ``auth._REGISTRY_ROWS`` takes; they live here to keep the auth facade under its cap.
+STEPFUN_REGISTRY_ROWS: tuple[tuple[str, str, str, tuple[str, ...], str], ...] = (
+    ("stepfun", "StepFun", STEPFUN_STD_INTL_BASE_URL, ("STEPFUN_API_KEY",), "STEPFUN_BASE_URL"),
+    ("stepfun-cn", "StepFun (China)", STEPFUN_STD_CN_BASE_URL, ("STEPFUN_CN_API_KEY",), "STEPFUN_CN_BASE_URL"),
+    ("stepfun-plan", "StepFun Step Plan", STEPFUN_STEP_PLAN_INTL_BASE_URL, ("STEPFUN_API_KEY",), "STEPFUN_STEP_PLAN_BASE_URL"),
+    ("stepfun-plan-cn", "StepFun Step Plan (China)", STEPFUN_STEP_PLAN_CN_BASE_URL, ("STEPFUN_CN_API_KEY",), "STEPFUN_CN_STEP_PLAN_BASE_URL"),
+)
 CODEX_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 CODEX_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120

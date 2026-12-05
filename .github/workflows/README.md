@@ -354,6 +354,8 @@ branch protection.
 | Workflow | Trigger | What it does / skip conditions |
 |---|---|---|
 | `ci-review-comment.yml`, **CI review comment** | `workflow_run` of `CI`, `types: [in_progress]` | Polls the CI run and the sibling Docker run for up to ~50 min. Keeps one live review comment on the PR up to date. Always runs scripts from the default branch. **Skips** non-PR runs and PRs from forks. A first-time contributor's run starts it only after a maintainer approves it, because `in_progress` fires then. One poller per head repo+branch; a newer CI run cancels the old poller. |
+| `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `pull_request_target`; `workflow_run` of the review relay | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified` or moves one onto those tiers without an approval from teknium1 or unsupportedpastels, success otherwise. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. |
+| `plugin-catalog-review-relay.yml`, **Plugin catalog review relay** | `pull_request_review` (submitted, edited, dismissed) | No logic, no permissions: its completion wakes the trusted-tier gate so a review re-evaluates the status. |
 | `label-rerun.yml`, **Label rerun** | `pull_request: labeled` | Only for the `run-e2e` label. Cancels the head commit's `ci.yaml`, `docker.yml` and `nix.yml` runs if they are still going, then reruns them. Their `detect` reads the live labels, so Docker and Nix build. Exits if the PR head moved. The E2E suites stay off. |
 
 ---
@@ -611,6 +613,8 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `nix.yml` | Nix flake check | PR, main, call | stable |
 | `osv-scanner.yml` | OSV-Scanner | cron Mon 09:00, dispatch | none |
 | `plugin-catalog-ci.yml` | Plugin Catalog CI | PR (paths) | none |
+| `plugin-catalog-review-relay.yml` | Plugin catalog review relay | PR review | none |
+| `plugin-catalog-trusted-tier.yml` | Plugin catalog trusted tier | pull_request_target, workflow_run(review relay) | none |
 | `pm-bundle.yml` | PM Bundle | PR (paths), dispatch, call | stable |
 | `remote-backends.yml` | Remote terminal backends | R | ci |
 | `repo-guards.yml` | Repository guards | R | ci |

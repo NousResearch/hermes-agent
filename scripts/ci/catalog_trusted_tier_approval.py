@@ -5,67 +5,114 @@
 only tiers that may set ``default: true``, which installs an entry in every home), so only Nous
 may grant them. A PR needs an approval from one of ``APPROVERS`` when it adds an entry at a
 trusted tier or changes an existing entry's tier to one; pin bumps and edits of an entry already
-at that tier do not. A rename counts as a new entry, so renaming a verified file needs the same
-approval as adding one.
+at that tier do not. A rename counts as a new entry. An entry that cannot be read is gated (fail
+closed); the structural job reports why it is invalid.
 
-Runs on the ``pull_request`` / ``pull_request_review`` merge commit: HEAD^1 is the base, HEAD is
-what the PR lands. An entry this script cannot read is gated (fail closed); the structural job
-reports why it is invalid.
+The verdict is a commit status (``CONTEXT``) on the PR head, posted by
+plugin-catalog-trusted-tier.yml, which runs from the default branch (``pull_request_target`` and
+``workflow_run``): everything here reads the PR through the API and never checks out or runs PR
+code, so a PR cannot rewrite the gate judging it.
 
-Env: ``GITHUB_REPOSITORY``, ``PR_NUMBER``, ``GH_TOKEN``. Exit 0 = nothing gated or approved,
-1 = gated and not approved.
+    catalog_trusted_tier_approval.py --pr N
+    catalog_trusted_tier_approval.py --head OWNER:BRANCH --sha SHA   # the PR a review landed on
+
+Env: ``GITHUB_REPOSITORY``, ``GH_TOKEN`` (statuses: write), optional ``RUN_URL``.
 """
 
 from __future__ import annotations
 
+import argparse
+import base64
 import json
 import os
-import subprocess
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Callable
+from typing import Any
 
 from ruamel.yaml import YAML, YAMLError
 
+CONTEXT = "Plugin catalog trusted-tier approval"
 TRUSTED_TIERS = ("official", "verified")
 # Keyed by account id, not login: a login can be renamed and then claimed by someone else.
 APPROVERS = {127238744: "teknium1", 274530371: "unsupportedpastels"}
 # The review states that set a reviewer's standing verdict; COMMENTED leaves it unchanged, as on GitHub.
 _DECISIVE = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
 _UNREADABLE = "<unreadable>"
-_GIT_SECONDS = 300
+
+# (method, api path, json body) -> (http status, parsed json)
+Fetch = Callable[[str, str, dict | None], tuple[int, Any]]
 
 
-def _git(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          encoding="utf-8", check=False, timeout=_GIT_SECONDS)
+def github_fetch(token: str) -> Fetch:
+    def fetch(method: str, path: str, body: dict | None) -> tuple[int, Any]:
+        request = urllib.request.Request(
+            f"https://api.github.com{path}", method=method,
+            data=None if body is None else json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return 404, None
+            raise
+    return fetch
 
 
-def _tier(rev: str, path: str) -> str | None:
-    """The entry's tier at ``rev``; None when the file does not exist there."""
-    shown = _git("show", f"{rev}:{path}")
-    if shown.returncode != 0:
+def _get(fetch: Fetch, path: str) -> Any:
+    status, data = fetch("GET", path, None)
+    if status != 200:
+        raise RuntimeError(f"GET {path}: HTTP {status}")
+    return data
+
+
+def _pages(fetch: Fetch, path: str) -> list[dict]:
+    items: list[dict] = []
+    page = 1
+    while True:
+        batch = _get(fetch, f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
+        items.extend(batch)
+        if len(batch) < 100:
+            return items
+        page += 1
+
+
+def _tier(fetch: Fetch, repo: str, path: str, ref: str) -> str | None:
+    """The entry's tier at ``ref``; None when the file does not exist there."""
+    status, data = fetch("GET", f"/repos/{repo}/contents/{urllib.parse.quote(path)}?ref={ref}", None)
+    if status == 404:
         return None
+    if status != 200 or not isinstance(data, dict) or data.get("encoding") != "base64":
+        return _UNREADABLE
     try:
-        data = YAML(typ="safe").load(shown.stdout)
-    except YAMLError:
+        entry = YAML(typ="safe").load(base64.b64decode(data["content"]).decode("utf-8"))
+    except (YAMLError, UnicodeDecodeError, ValueError):
         return _UNREADABLE
-    if not isinstance(data, dict):
+    if not isinstance(entry, dict):
         return _UNREADABLE
-    return str(data.get("tier", "community"))
+    return str(entry.get("tier", "community"))
 
 
-def gated_entries(base: str = "HEAD^1", head: str = "HEAD") -> list[str]:
+def _is_entry(path: str) -> bool:
+    return (path.startswith("plugin-catalog/") and path.count("/") == 1
+            and path.endswith((".yaml", ".yml")) and path != "plugin-catalog/removed.yaml")
+
+
+def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
     """``path: old -> new`` for each entry the PR moves onto a trusted tier."""
-    diff = _git("diff", "--name-only", "--no-renames", "--diff-filter=AMT", base, head,
-                "--", "plugin-catalog/*.yaml", "plugin-catalog/*.yml")
-    if diff.returncode != 0:
-        raise RuntimeError(f"git diff {base} {head} failed")
+    head = pr["head"]["sha"]
+    compare = _get(fetch, f"/repos/{repo}/compare/{pr['base']['sha']}...{head}")
+    base = compare["merge_base_commit"]["sha"]
     gated = []
-    for path in diff.stdout.split("\n"):
-        if not path or path.endswith("/removed.yaml"):
+    for changed in _pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/files"):
+        path = changed["filename"]
+        if changed["status"] == "removed" or not _is_entry(path):
             continue
-        new = _tier(head, path)
-        old = _tier(base, path)
+        new = _tier(fetch, repo, path, head)
+        old = _tier(fetch, repo, path, base)
         if new != old and new in (*TRUSTED_TIERS, _UNREADABLE):
             gated.append(f"{path}: {old or 'new entry'} -> {new}")
     return gated
@@ -81,40 +128,55 @@ def approved_by(reviews: list[dict]) -> list[str]:
     return [APPROVERS[user_id] for user_id, state in verdict.items() if state == "APPROVED"]
 
 
-def fetch_reviews(repo: str, pr: str, token: str) -> list[dict]:
-    reviews: list[dict] = []
-    page = 1
-    while True:
-        request = urllib.request.Request(
-            f"https://api.github.com/repos/{repo}/pulls/{pr}/reviews?per_page=100&page={page}",
-            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            batch = json.load(response)
-        reviews.extend(batch)
-        if len(batch) < 100:
-            return reviews
-        page += 1
-
-
-def main() -> int:
-    gated = gated_entries()
-    if not gated:
-        print("No catalog entry moves onto the official or verified tier.")
-        return 0
-    print("Entries moving onto a trusted tier:")
+def verdict(fetch: Fetch, repo: str, pr: dict) -> tuple[str, str]:
+    """(commit status state, description) for the PR's current head."""
+    gated = gated_entries(fetch, repo, pr)
     for line in gated:
-        # Paths are PR-controlled; print them plainly, never inside a workflow command.
-        print(f"  {line}")
-    reviews = fetch_reviews(os.environ["GITHUB_REPOSITORY"], os.environ["PR_NUMBER"],
-                            os.environ["GH_TOKEN"])
-    approvers = approved_by(reviews)
+        # Paths are PR-controlled; printed plainly, never inside a workflow command.
+        print(f"trusted tier: {line}")
+    if not gated:
+        return "success", "No catalog entry moves onto the official or verified tier"
+    approvers = approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"))
     if approvers:
-        print(f"Approved by {', '.join(approvers)}.")
-        return 0
-    names = " or ".join(f"@{login}" for login in APPROVERS.values())
-    print(f"::error::official and verified catalog tiers need an approval from {names}; "
-          "this check re-runs when a review is submitted")
-    return 1
+        return "success", f"Trusted tier approved by {', '.join(approvers)}"
+    names = " or ".join(APPROVERS.values())
+    return "failure", f"{len(gated)} entry(s) at official/verified tier need approval from {names}"
+
+
+def find_pr(fetch: Fetch, repo: str, head: str, sha: str) -> dict | None:
+    """The open PR from ``owner:branch`` whose head is ``sha``; None once the head has moved."""
+    query = urllib.parse.urlencode({"state": "open", "head": head})
+    for pr in _pages(fetch, f"/repos/{repo}/pulls?{query}"):
+        if pr["head"]["sha"] == sha:
+            return pr
+    return None
+
+
+def main(argv: list[str] | None = None, fetch: Fetch | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Post the trusted-tier approval status.")
+    parser.add_argument("--pr", type=int)
+    parser.add_argument("--head", help="OWNER:BRANCH of the PR head")
+    parser.add_argument("--sha", help="the head commit the review was submitted on")
+    args = parser.parse_args(argv)
+    repo = os.environ["GITHUB_REPOSITORY"]
+    fetch = fetch or github_fetch(os.environ["GH_TOKEN"])
+
+    if args.pr is not None:
+        pr = _get(fetch, f"/repos/{repo}/pulls/{args.pr}")
+    else:
+        pr = find_pr(fetch, repo, args.head, args.sha)
+        if pr is None:
+            print("No open PR has that head any more; the newer head's own run sets the status.")
+            return 0
+    state, description = verdict(fetch, repo, pr)
+    print(f"PR #{pr['number']} @ {pr['head']['sha']}: {state}: {description}")
+    status = {"state": state, "context": CONTEXT, "description": description[:140]}
+    if os.environ.get("RUN_URL"):
+        status["target_url"] = os.environ["RUN_URL"]
+    code, _ = fetch("POST", f"/repos/{repo}/statuses/{pr['head']['sha']}", status)
+    if code != 201:
+        raise RuntimeError(f"posting the commit status: HTTP {code}")
+    return 0
 
 
 if __name__ == "__main__":

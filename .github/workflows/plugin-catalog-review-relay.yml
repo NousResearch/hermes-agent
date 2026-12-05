@@ -1,0 +1,20 @@
+name: Plugin catalog review relay
+
+# Wakes plugin-catalog-trusted-tier.yml (workflow_run) when a review lands, so an approval from
+# teknium1 or unsupportedpastels flips the trusted-tier status. pull_request_review runs from the
+# PR's merge ref, so this file carries no logic and no permissions; the decision runs from the
+# default branch.
+
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  relay:
+    name: Relay review to the trusted-tier gate
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 2
+    steps:
+      - run: echo "relayed"

@@ -479,8 +479,6 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.delenv("GMI_BASE_URL", raising=False)
 
 
-# Backward-compat alias — old tests reference this fixture name. Keep it
-# as a no-op wrapper so imports don't break.
 @pytest.fixture(autouse=True)
 def _standalone_serve_keeps_legacy_sessions(request, monkeypatch):
     """``dashboard.sessions`` defaults to ``gateway``: a standalone app's lifespan (``with
@@ -494,6 +492,8 @@ def _standalone_serve_keeps_legacy_sessions(request, monkeypatch):
     monkeypatch.setattr(web_server_session_relay, "sessions_mode", lambda: web_server_session_relay.LEGACY)
 
 
+# Backward-compat alias — old tests reference this fixture name. Keep it
+# as a no-op wrapper so imports don't break.
 @pytest.fixture(autouse=True)
 def _isolate_hermes_home(_hermetic_environment):
     """Alias preserved for any test that yields this name explicitly."""

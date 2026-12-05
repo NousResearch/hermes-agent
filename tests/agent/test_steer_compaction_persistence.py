@@ -2,9 +2,12 @@
 
 from unittest.mock import patch
 
-from agent.prompt_builder import steer_user_row
+from agent.prompt_builder import STEER_DISPLAY_KIND, steer_user_row
+from agent.turn_context import reanchor_current_turn_user_idx
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
 from run_agent import AIAgent
+from session_rules.results import compact_result, reanchor_current_turn_user_idx as results_reanchor
+from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, _SUMMARY_END_MARKER
 from tests.fixtures.storage_read import transcript_rows
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
@@ -101,3 +104,38 @@ def test_steer_after_model_switch_keeps_correction_through_repair_and_flush(tmp_
     assert len(steer_rows) == 1
     assert "focus on the persistence failure" in steer_rows[0]["content"]
     assert prompt not in steer_rows[0]["content"]
+
+
+def test_compact_result_skips_steer_when_reanchoring_turn_suffix():
+    """Stored turn results keep pre-steer tool work even when the opening prompt is not verbatim."""
+    prompt = "the opening prompt"
+    merged_opening = {"role": "user", "content": "[System: model changed]\n\n" + prompt}
+    handoff = {
+        "role": "user",
+        "content": f"{SUMMARY_PREFIX}\n## Goal\nwork\n\n{_SUMMARY_END_MARKER}",
+        COMPRESSED_SUMMARY_METADATA_KEY: True,
+        "display_kind": "hidden",
+    }
+    tool_call = {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "t", "arguments": "{}"}}]}
+    tool_out = {"role": "tool", "tool_call_id": "c1", "content": "out"}
+    steer = steer_user_row("keep going")
+    reply = {"role": "assistant", "content": "done"}
+
+    merged_stored = compact_result(
+        {"result": {"messages": [merged_opening, tool_call, tool_out, steer, reply], "final_response": "done"}},
+        user_message=prompt,
+    )["result"]["messages"]
+    assert [m["role"] for m in merged_stored] == ["assistant", "tool", "user", "assistant"]
+
+    handoff_stored = compact_result(
+        {"result": {"messages": [handoff, tool_call, tool_out, steer, reply], "final_response": "done"}},
+        user_message=prompt,
+    )["result"]["messages"]
+    assert [m["role"] for m in handoff_stored] == ["user", "assistant", "tool", "user", "assistant"]
+
+    # Even a steer whose raw content equals user_message verbatim never steals the anchor.
+    exact_steer = {"role": "user", "content": prompt, "display_kind": STEER_DISPLAY_KIND}
+    exact_msgs = [{"role": "user", "content": prompt}, tool_call, tool_out, exact_steer]
+    assert reanchor_current_turn_user_idx(exact_msgs, prompt) == 0
+    assert results_reanchor(exact_msgs, prompt) == 0

@@ -473,12 +473,13 @@ def _check_plugin_structure(plugin_dir: Path) -> list[Finding]:
 def _split_reviewed(findings: list[Finding], reviewed: Iterable[ReviewedScanFinding]
                     ) -> tuple[list[Finding], list[dict]]:
     """``(counted, reviewed hits)``: a finding is reviewed only when a maintainer entry names its exact
-    ``pattern_id`` AND ``file``; each hit is a JSON-ready row carrying the maintainer's reason."""
-    reasons = {(r.pattern_id, r.file): r.reason for r in reviewed}
-    counted = [f for f in findings if (f.pattern_id, f.file) not in reasons]
+    ``pattern_id``, ``file`` AND ``line``, so a broadened pattern or a new occurrence elsewhere in a
+    reviewed file keeps its severity; each hit is a JSON-ready row carrying the maintainer's reason."""
+    reasons = {(r.pattern_id, r.file, line): r.reason for r in reviewed for line in r.lines}
+    counted = [f for f in findings if (f.pattern_id, f.file, f.line) not in reasons]
     hits = [{"pattern_id": f.pattern_id, "file": f.file, "line": f.line, "severity": f.severity,
-             "reason": reasons[(f.pattern_id, f.file)]}
-            for f in findings if (f.pattern_id, f.file) in reasons]
+             "reason": reasons[(f.pattern_id, f.file, f.line)]}
+            for f in findings if (f.pattern_id, f.file, f.line) in reasons]
     return counted, hits
 
 

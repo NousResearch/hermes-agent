@@ -176,7 +176,7 @@ def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch)
 def test_reviewed_scan_findings_need_a_named_approval_when_added_changed_or_carried_to_a_new_pin():
     """The list lets a scanner finding through at a pin: adding it, editing it or bumping the pin under
     it is a maintainer's review of that commit, never an author's own call."""
-    review = [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "reason": "vendor key to vendor API"}]
+    review = [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "lines": [4], "reason": "vendor key to vendor API"}]
     old = {"name": "p", "sha": "a" * 40}
     assert gate._grant(old, {**old, "reviewed_scan_findings": review}) == "reviewed_scan_findings applied at this pin"
     reviewed = {**old, "reviewed_scan_findings": review}
@@ -197,5 +197,5 @@ def test_a_reviewed_entry_needs_approval_for_any_change_beyond_display_keys(chan
     """The exemption covers one plugin's content: re-pointing the entry at another directory or repo at
     the same sha (or any key not known to be display-only) reuses it for content no maintainer read."""
     reviewed = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "subdir": "plugins/p",
-                "reviewed_scan_findings": [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "reason": "r"}]}
+                "reviewed_scan_findings": [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "lines": [4], "reason": "r"}]}
     assert (gate._grant(reviewed, {**reviewed, **change}) is not None) is gated

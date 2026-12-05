@@ -778,10 +778,11 @@ def _check_security_scan(report: ValidationReport, plugin_dir: Path,
     result = scan_plugin(plugin_dir, reviewed=reviewed)
     for line in reviewed_finding_lines(result):
         report.warn(f"security scan reviewed: {line}")
-    hit = {(h["pattern_id"], h["file"]) for h in result.scan_provenance["reviewed_findings"]}
-    for stale in (r for r in reviewed if (r.pattern_id, r.file) not in hit):
-        report.warn(f"stale reviewed_scan_findings item: {stale.pattern_id} in {stale.file} no longer "
-                    "occurs at this pin; remove it from the entry")
+    hit = {(h["pattern_id"], h["file"], h["line"]) for h in result.scan_provenance["reviewed_findings"]}
+    for r in reviewed:
+        for line in (n for n in r.lines if (r.pattern_id, r.file, n) not in hit):
+            report.warn(f"stale reviewed_scan_findings line: {r.pattern_id} at {r.file}:{line} no longer "
+                        "occurs at this pin; remove the line from the entry")
     flagged = [f for f in result.findings if f.severity in ("critical", "high")]
     summary = ", ".join(sorted({f"{f.pattern_id} ({Path(f.file).name}:{f.line})" for f in flagged})) or "no findings"
     if result.verdict == "dangerous":

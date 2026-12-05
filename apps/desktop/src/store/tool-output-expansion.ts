@@ -17,6 +17,8 @@ const MAX_EXPANDED_ENTRIES = 64
 const $toolOutputExpansions = atom<Record<string, ToolOutputExpansionEntry>>({})
 const inFlight = new Map<string, Promise<unknown>>()
 const keyOrder: string[] = []
+// Bumped by every clear, so a request that started before it never writes into the reset cache.
+let cacheGeneration = 0
 
 /** Resolve the owning connection/profile scope for a stored session's on-demand tool read. */
 export function resolveToolOutputScope(storedSessionId: string): ProfileScope | undefined {
@@ -91,21 +93,30 @@ export async function loadFullToolOutput(
   }
 
   recordExpansionEntry(key, { status: 'loading' })
+  const generation = cacheGeneration
 
-  const request = getSessionMessage(sessionId, rowId, scope)
+  const request: Promise<unknown> = getSessionMessage(sessionId, rowId, scope)
     .then(response => {
       const parsed = parseStoredToolResult(response.message.content)
-      recordExpansionEntry(key, { result: parsed, status: 'loaded' })
+
+      if (generation === cacheGeneration) {
+        recordExpansionEntry(key, { result: parsed, status: 'loaded' })
+      }
 
       return parsed
     })
     .catch((err: unknown) => {
-      const message = err instanceof Error ? err.message : String(err || 'Failed to load output')
-      recordExpansionEntry(key, { error: message, status: 'error' })
+      if (generation === cacheGeneration) {
+        const message = err instanceof Error ? err.message : String(err || 'Failed to load output')
+        recordExpansionEntry(key, { error: message, status: 'error' })
+      }
+
       throw err
     })
     .finally(() => {
-      inFlight.delete(key)
+      if (inFlight.get(key) === request) {
+        inFlight.delete(key)
+      }
     })
 
   inFlight.set(key, request)
@@ -115,6 +126,7 @@ export async function loadFullToolOutput(
 
 /** Drop cached full tool outputs on gateway switch or test teardown. */
 export function clearToolOutputExpansions() {
+  cacheGeneration += 1
   inFlight.clear()
   keyOrder.length = 0
   $toolOutputExpansions.set({})

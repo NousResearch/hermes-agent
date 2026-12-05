@@ -14,6 +14,8 @@ from outliving a teardown.
 
 import asyncio
 import sys
+import time
+from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -341,3 +343,159 @@ class TestSocketModeRestart:
         await adapter._socket_watchdog_loop()
 
         assert reasons == ["transport disconnected"]
+
+
+class _Task:
+    """Stand-in for one of SocketModeClient's background task attributes."""
+
+    def __init__(self, done: bool = False) -> None:
+        self._done = done
+
+    def done(self) -> bool:
+        return self._done
+
+
+class _HealthClient:
+    """The SocketModeClient surface the watchdog probes for liveness."""
+
+    def __init__(
+        self,
+        *,
+        processor_done: bool,
+        connected: bool = True,
+        last_ping_pong_time: Optional[float] = None,
+        ping_interval: float = 600.0,
+    ) -> None:
+        self.message_processor = _Task(processor_done)
+        self.message_receiver = _Task(False)
+        self.current_session_monitor = _Task(False)
+        # High enough that ping/pong staleness cannot fire inside a test: these
+        # cases are about the event pipeline, not the wire.
+        self.ping_interval = ping_interval
+        self.last_ping_pong_time = (
+            time.time() if last_ping_pong_time is None else last_ping_pong_time
+        )
+        self._connected = connected
+
+    async def is_connected(self) -> bool:
+        return self._connected
+
+
+class _HealthHandler:
+    def __init__(self, client: _HealthClient) -> None:
+        self.client = client
+
+
+class TestSocketModeDegraded:
+    """Deafness the transport probes cannot see (DEV-1605).
+
+    slack_sdk builds ``message_processor`` once in ``SocketModeClient.__init__``
+    and ``connect()`` only rebinds ``message_receiver`` and
+    ``current_session_monitor``. When the consumer dies, ``receive_messages``
+    keeps answering Slack's pings, so ``last_ping_pong_time`` stays fresh and
+    ``is_connected()`` stays True while every inbound event sits unprocessed in
+    ``message_queue``. The gateway then looks connected and hears nothing.
+    """
+
+    @pytest.mark.asyncio
+    async def test_watchdog_reconnects_when_event_pipeline_died(self, adapter):
+        adapter._socket_mode_task = _Task(False)
+        adapter._handler = _HealthHandler(_HealthClient(processor_done=True))
+        adapter._socket_watchdog_interval_s = 0.01
+
+        reasons: list[str] = []
+
+        async def _fake_restart(reason: str) -> None:
+            reasons.append(reason)
+            adapter._running = False
+
+        adapter._restart_socket_mode = _fake_restart
+
+        await asyncio.wait_for(adapter._socket_watchdog_loop(), timeout=5)
+
+        assert reasons == ["message_processor task stopped"]
+
+    @pytest.mark.asyncio
+    async def test_needs_attention_after_repeated_failed_reconnects(self, adapter):
+        adapter._socket_mode_task = _Task(False)
+        adapter._handler = _HealthHandler(_HealthClient(processor_done=True))
+        adapter._socket_watchdog_interval_s = 0.01
+
+        attempts: list[str] = []
+        writes: list[dict] = []
+
+        async def _fake_restart(reason: str) -> None:
+            attempts.append(reason)
+            if len(attempts) >= 3:
+                adapter._running = False
+
+        adapter._restart_socket_mode = _fake_restart
+        adapter._write_runtime_status_safe = lambda *a, **k: writes.append(k)
+
+        await asyncio.wait_for(adapter._socket_watchdog_loop(), timeout=5)
+
+        assert len(attempts) == 3
+        assert [w.get("needs_attention") for w in writes] == [True]
+        assert writes[0]["error_code"] == "slack_socket_unresponsive"
+        assert writes[0]["error_message"] == "message_processor task stopped"
+
+    @pytest.mark.asyncio
+    async def test_silent_socket_escalates_before_thousand_reconnects(self, adapter):
+        """Ten minutes without a ping/pong is an alert, not just a reconnect.
+
+        The pipeline can be alive while the wire is a blackhole: nothing
+        arrives, so nothing is ponged. Waiting for the attempt limit alone
+        would keep reporting "connected" through a long deaf spell.
+        """
+        adapter._socket_mode_task = _Task(False)
+        adapter._handler = _HealthHandler(
+            _HealthClient(
+                processor_done=False,
+                ping_interval=5,
+                last_ping_pong_time=time.time() - 700,
+            )
+        )
+        adapter._socket_watchdog_interval_s = 0.01
+
+        writes: list[dict] = []
+
+        async def _fake_restart(reason: str) -> None:
+            adapter._running = False
+
+        adapter._restart_socket_mode = _fake_restart
+        adapter._write_runtime_status_safe = lambda *a, **k: writes.append(k)
+
+        await asyncio.wait_for(adapter._socket_watchdog_loop(), timeout=5)
+
+        assert [w.get("needs_attention") for w in writes] == [True]
+        assert writes[0]["error_message"] == "ping/pong stale"
+
+    @pytest.mark.asyncio
+    async def test_recovery_clears_needs_attention(self, adapter):
+        adapter._socket_mode_task = _Task(False)
+        adapter._handler = _HealthHandler(_HealthClient(processor_done=True))
+        adapter._socket_watchdog_interval_s = 0.01
+
+        writes: list[dict] = []
+        attempts: list[str] = []
+
+        async def _fake_restart(reason: str) -> None:
+            attempts.append(reason)
+            # Three failed rebuilds, then one that comes back healthy: the flag
+            # raised during the outage must not outlive the recovery.
+            if len(attempts) >= 3:
+                adapter._handler = _HealthHandler(_HealthClient(processor_done=False))
+            if len(attempts) >= 5:
+                adapter._running = False
+
+        def _record(*_a, **kwargs) -> None:
+            writes.append(kwargs)
+            if kwargs.get("needs_attention") is False:
+                adapter._running = False
+
+        adapter._restart_socket_mode = _fake_restart
+        adapter._write_runtime_status_safe = _record
+
+        await asyncio.wait_for(adapter._socket_watchdog_loop(), timeout=5)
+
+        assert [w.get("needs_attention") for w in writes] == [True, False]

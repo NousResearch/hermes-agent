@@ -409,6 +409,33 @@ def test_payload_builder_error_keeps_watcher_alive_and_retries(multi_profile_wat
     assert sess_events[0]["changes"][0]["session_ids"] == ["s1"]
 
 
+def test_mixed_full_refresh_and_scoped_delta_keeps_scoped_profile_targeted(multi_profile_watcher):
+    from tui_gateway.change_notice_log import MAX_DELTA_SESSION_IDS
+
+    homes, events = multi_profile_watcher
+    default_db = homes["default"] / "state.db"
+    coder_db = homes["coder"] / "state.db"
+    _init_minimal_sessions_db(default_db, [("d1", "Default Chat", 1, "/repo/a", None)])
+    _init_minimal_sessions_db(
+        coder_db,
+        [(f"c{i}", f"Coder {i}", 1, "/repo/b", None) for i in range(MAX_DELTA_SESSION_IDS + 5)],
+    )
+    server._broadcast_watched_changes(now=0.0)
+
+    # Same tick: default has 1 steady-state rename, coder exceeds MAX_DELTA_SESSION_IDS.
+    _exec_sql(default_db, "UPDATE sessions SET title = 'Default Renamed' WHERE id = 'd1'", bump=1)
+    _exec_sql(coder_db, "UPDATE sessions SET message_count = message_count + 1", bump=1)
+
+    server._broadcast_watched_changes(now=10.0)
+    emitted = _events_of(events, "sessions.changed")[-1]
+    assert emitted.get("full_refresh") is not True
+    by_profile = {entry["profile"]: entry for entry in emitted["changes"]}
+    assert by_profile["coder"]["full_refresh"] is True
+    assert by_profile["default"]["full_refresh"] is False
+    assert by_profile["default"]["tree_changed"] is False
+    assert by_profile["default"]["session_ids"] == ["d1"]
+
+
 def test_read_session_fingerprints_handles_untrackable_connection_error(tmp_path, monkeypatch):
     from hermes_cli.sqlite_safe_read import UntrackableConnectionError
     from tui_gateway import change_notice_log

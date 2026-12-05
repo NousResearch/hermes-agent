@@ -405,7 +405,7 @@ def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
         "changes": changes,
         "broadcast_id": f"{replay_epoch()}:{next(_sessions_broadcast_count)}",
     }
-    if any(entry["full_refresh"] for entry in changes):
+    if all(entry["full_refresh"] for entry in changes):
         payload["full_refresh"] = True
     return payload
 

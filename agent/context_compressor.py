@@ -62,6 +62,9 @@ from tools.patch_parser import patch_shape
 from tools.results import strip_archive_list
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, user_originated_turn_view
 from session_rules.turns import (
+    COMPRESSION_CONVERGENCE_DIRECTIVE,
+    COMPRESSION_LOOP_LIMIT,
+    COMPRESSION_LOOP_WINDOW_SECONDS,
     _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
     _DB_PERSISTED_MARKER,
     _HANDOFF_MARKER_PREFIX,
@@ -2749,6 +2752,8 @@ class ContextCompressor(
         self._resolved_context_length: int | None = None
         self._threshold_tokens = self._tail_token_budget = self._max_summary_tokens = None
         self.compression_count = 0
+        # Monotonic timestamps of recent compaction commits (in-turn loop detector).
+        self._compression_event_times: list[float] = []
         # The init log reports resolved budgets; emit it on first resolution to keep construction non-blocking.
         # The "initialized" log reports resolved token budgets, which would force the deferred
         # get_model_context_length() probe to run inside __init__ and re-introduce the exact synchronous
@@ -4892,6 +4897,43 @@ Write only the summary body. Do not include any preamble or prefix."""
         # The converters replay native sidecars instead of content: carry the added text into them.
         carry_summary_into_replay_sidecars(msg, prefix=prefix, suffix=suffix)
 
+    def _note_compression_event(self) -> None:
+        """Record this compaction for the in-turn loop detector (monotonic, window-bounded)."""
+        now = time.monotonic()
+        self._compression_event_times.append(now)
+        cutoff = now - COMPRESSION_LOOP_WINDOW_SECONDS
+        self._compression_event_times = [t for t in self._compression_event_times if t >= cutoff]
+
+    def _compression_loop_count(self) -> int:
+        """Compressions committed inside the loop window (0 when the turn is not looping)."""
+        return len(self._compression_event_times)
+
+    def _inject_convergence_directive(self, compressed: list[dict[str, Any]]) -> int:
+        """Tell the model to converge when this turn keeps getting compacted.
+
+        The directive lands on the handoff carrier AFTER the end marker, so it sits in the live
+        region the model is told to obey; the summary above stays reference-only. Returns 1 when
+        the directive was attached, 0 otherwise.
+        """
+        count = self._compression_loop_count()
+        if count < COMPRESSION_LOOP_LIMIT:
+            return 0
+        directive = COMPRESSION_CONVERGENCE_DIRECTIVE.format(
+            count=count, window_minutes=COMPRESSION_LOOP_WINDOW_SECONDS // 60,
+        )
+        for msg in reversed(compressed):
+            if not isinstance(msg, dict):
+                continue
+            text = _content_text_for_contains(msg.get("content"))
+            if _SUMMARY_END_MARKER not in text:
+                continue
+            if "[CONVERGENCE REQUIRED]" in text:
+                return 0
+            msg["content"] = _append_text_to_content(msg.get("content"), "\n\n" + directive, prepend=False)
+            carry_summary_into_replay_sidecars(msg, suffix="\n\n" + directive)
+            return 1
+        return 0
+
     def _finalize_compressed(
         self, compressed: list[dict[str, Any]], messages: list[dict[str, Any]], n_messages: int,
         spare_pending_images: bool, pruned_count: int = 0,
@@ -4905,6 +4947,12 @@ Write only the summary body. Do not include any preamble or prefix."""
         spared = _pending_tool_round(compressed) if spare_pending_images else range(0)
         compressed = self._reappend_inflight_user_task(compressed, self._find_inflight_user_task(messages))
         self.compression_count += 1
+        self._note_compression_event()
+        if self._inject_convergence_directive(compressed):
+            logger.warning(
+                "Compression loop detected (%d compactions within %ds): convergence directive attached",
+                self._compression_loop_count(), COMPRESSION_LOOP_WINDOW_SECONDS,
+            )
         # Replace historical image payloads with placeholders; multi-MB base64 blobs otherwise
         # exceed body limits.
         # Replace image parts in all compressed messages before the newest image-bearing user turn with a

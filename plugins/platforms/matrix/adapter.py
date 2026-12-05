@@ -325,6 +325,22 @@ _STARTUP_GRACE_SECONDS = 5  # ignore messages older than this many seconds befor
 
 _OUTBOUND_MENTION_RE = re.compile(r"(?<![\w/])(@[0-9A-Za-z._=/-]+:[0-9A-Za-z.-]+(?::\d+)?)")
 
+
+def _is_matrix_event_id(value: Any) -> bool:
+    """True when ``value`` is a Matrix room event ID (``$...``).
+
+    Relations may only name room events. The gateway also carries session-store
+    message IDs (bare 32-hex digests) for messages that have no Matrix event
+    behind them, for example a conversation started on Matrix and continued in
+    the desktop app. Writing one of those into
+    ``m.relates_to.m.in_reply_to.event_id`` names an event no client can
+    resolve: Sable rendered 23 such events as "Could not read event:
+    m.room.encrypted" and Haven hid them entirely. Callers pass whatever anchor
+    they hold, so the relation is validated where it is written.
+    """
+    return isinstance(value, str) and value.startswith("$") and len(value) > 1
+
+
 _E2EE_INSTALL_HINT = ("Install with: hermes pm install --extra matrix-e2ee (python-olm builds libolm: needs cmake + a C++ "
                       "compiler; a venv Hermes does not manage: pip install 'mautrix[encryption]' asyncpg aiosqlite)")
 
@@ -2760,6 +2776,21 @@ class MatrixAdapter(BasePlatformAdapter):
         metadata: Optional[dict[str, Any]] = None) -> None:
         """Apply Matrix reply/thread relation metadata to an outbound payload."""
         thread_id = str((metadata or {}).get("thread_id") or "")
+        # Only room event IDs are legal relation targets. A session-store
+        # message ID here would name an event no client can resolve, and some
+        # clients render such a message as unreadable instead of showing it.
+        if reply_to and not _is_matrix_event_id(reply_to):
+            logger.warning(
+                "Matrix: dropping reply target %r that is not a Matrix event ID",
+                str(reply_to)[:48],
+            )
+            reply_to = None
+        if thread_id and not _is_matrix_event_id(thread_id):
+            logger.warning(
+                "Matrix: dropping thread root %r that is not a Matrix event ID",
+                thread_id[:48],
+            )
+            thread_id = ""
         if reply_to:
             msg_content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
         if thread_id:
@@ -2768,7 +2799,7 @@ class MatrixAdapter(BasePlatformAdapter):
             relates_to["event_id"] = thread_id
             relates_to["is_falling_back"] = True
             # Non-thread clients render the reply fallback; default it to the thread root.
-            relates_to.setdefault("m.in_reply_to", {"event_id": reply_to or thread_id})
+            relates_to.setdefault("m.in_reply_to", {"event_id": thread_id})
             msg_content["m.relates_to"] = relates_to
 
     def _extract_outbound_mentions(self, text: str) -> list[str]:

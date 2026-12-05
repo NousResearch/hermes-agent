@@ -18,7 +18,6 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import threading
-from collections import OrderedDict
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,7 +28,6 @@ from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
 
 MAX_TRACKED_ROWS = 10_000
 MAX_DELTA_SESSION_IDS = 64
-MAX_TRACKED_PROFILES = 128
 
 _PLACEMENT_FIELDS = frozenset({
     "archived", "cwd", "git_branch", "git_repo_root", "hidden", "parent_session_id", "project_id", "source",
@@ -174,21 +172,22 @@ def _has_lineage_transition(
 
 
 class ChangeNoticeLog:
-    """Thread-safe per-profile monotonic sequence counters and full-refresh hints."""
+    """Thread-safe per-profile monotonic sequence counters and full-refresh hints.
 
-    def __init__(self, *, profile_cap: int = MAX_TRACKED_PROFILES) -> None:
+    Watermarks are retained for the lifetime of the current replay epoch so a
+    returning profile never resets back to ``seq=1`` while connected clients
+    still hold a higher watermark for the same epoch.
+    """
+
+    def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._profile_cap = profile_cap
-        self._sessions_seq: OrderedDict[str, int] = OrderedDict()
-        self._projects_seq: OrderedDict[str, int] = OrderedDict()
-        self._forced_full_refresh: OrderedDict[str, int] = OrderedDict()
+        self._sessions_seq: dict[str, int] = {}
+        self._projects_seq: dict[str, int] = {}
+        self._forced_full_refresh: dict[str, int] = {}
 
-    def _bump_counter(self, table: OrderedDict[str, int], key: str) -> int:
+    def _bump_counter(self, table: dict[str, int], key: str) -> int:
         seq = table.get(key, 0) + 1
         table[key] = seq
-        table.move_to_end(key)
-        while len(table) > self._profile_cap:
-            table.popitem(last=False)
         return seq
 
     def next_sessions_seq(self, profile: str) -> int:

@@ -351,13 +351,16 @@ def test_explicit_full_refresh_and_monotonic_profile_sequences(multi_profile_wat
     emitted_all = _events_of(events, "sessions.changed")
     assert [item["changes"][0]["seq"] for item in emitted_all] == list(range(1, 12))
 
-    # Per-profile counter tables stay bounded at profile_cap (LRU eviction).
-    bounded = ChangeNoticeLog(profile_cap=3)
-    for name in ("p1", "p2", "p3", "p4"):
-        assert bounded.next_sessions_seq(name) == 1
-    assert len(bounded._sessions_seq) == 3
-    assert "p1" not in bounded._sessions_seq
-    assert bounded.next_sessions_seq("p2") == 2
+    # Per-profile sequence watermarks are retained for the lifetime of the epoch
+    # so a returning profile never resets to seq=1 and gets dropped as stale by clients.
+    log = ChangeNoticeLog()
+    assert log.next_sessions_seq("returning") == 1
+    assert log.next_projects_seq("returning") == 1
+    for idx in range(150):
+        assert log.next_sessions_seq(f"p-{idx}") == 1
+        assert log.next_projects_seq(f"p-{idx}") == 1
+    assert log.next_sessions_seq("returning") == 2
+    assert log.next_projects_seq("returning") == 2
 
 
 def test_legacy_empty_payload_remains_valid_in_contract():

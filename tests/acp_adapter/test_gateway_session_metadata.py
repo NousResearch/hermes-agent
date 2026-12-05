@@ -17,10 +17,11 @@ def _updates(acp, sid, kind, start=0):
             and frame['params']['update'].get('sessionUpdate') == kind]
 
 
-async def _reply(acp, sid, text):
+async def _reply(acp, sid, text, *context):
     """The agent text a prompt produced before its response (a command's reply)."""
     start = len(acp.frames)
-    response = await acp.rpc('session/prompt', sessionId=sid, prompt=[{'type': 'text', 'text': text}])
+    response = await acp.rpc('session/prompt', sessionId=sid,
+                             prompt=[{'type': 'text', 'text': block} for block in (text, *context)])
     assert response.get('result', {}).get('stopReason') == 'end_turn', (text, response)
     return ''.join(update['content']['text'] for update in _updates(acp, sid, 'agent_message_chunk', start))
 
@@ -82,6 +83,19 @@ async def test_editor_commands_reply_and_turns_report_usage_and_title(daemon, tm
         assert 'Conversation history cleared' in reset
         async with viewer(daemon) as ws:
             assert 'WS_SHARED usage' not in json.dumps((await ws.rpc('session.resume', session_id=sid))['messages'])
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.asyncio
+async def test_command_arguments_end_at_the_first_text_block(daemon, tmp_path):
+    context = '<context>Conversation metadata</context>'
+    async with editor(daemon, tmp_path) as acp:
+        await acp.rpc('initialize', protocolVersion=1, clientCapabilities={})
+        sid = (await acp.rpc('session/new', cwd=str(tmp_path), mcpServers=[]))['result']['sessionId']
+        assert 'Current model: local-wire-stub\n' in await _reply(acp, sid, '/model', context)
+        assert 'Model switched to: another-model\n' in await _reply(acp, sid, '/model another-model', context)
+        async with viewer(daemon) as ws:
+            assert (await ws.rpc('session.info', session_id=sid))['model'] == 'another-model'
 
 
 @pytest.mark.platforms('linux')

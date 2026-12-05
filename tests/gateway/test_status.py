@@ -1505,6 +1505,31 @@ class TestActiveAgentsTurnBoundaryWrite:
         assert "desired_state" not in status.read_runtime_status()
 
 
+class TestStatusProcessStartTime:
+    """Each publish re-stamps this process's start time (the PID-reuse guard). It is measured once
+    per pid by this process, never inherited from a record on disk that a previous process with the
+    same pid (a restarted container) left behind."""
+
+    def test_start_time_is_read_once_per_pid_and_never_taken_from_disk(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "gateway_state.json").write_text(json.dumps(
+            {"pid": os.getpid(), "start_time": 1, "kind": "hermes-gateway", "gateway_state": "running"}))
+        reads = []
+        monkeypatch.setattr(status, "_own_start_time", (0, None))
+        monkeypatch.setattr(status, "_get_process_start_time", lambda pid: reads.append(pid) or 777)
+
+        status.write_runtime_status(active_agents=1, reload_existing=True)
+        status.publish_runtime_status(active_agents=2)
+        assert status._get_runtime_status_writer().flush(timeout=5.0)
+        assert status.read_runtime_status()["start_time"] == 777
+        own_reads = len(reads)
+
+        monkeypatch.setattr(status.os, "getpid", lambda: 4242)  # a forked child
+        status.publish_runtime_status(active_agents=3)
+        assert reads[own_reads:] == [4242]
+        assert own_reads == 1
+
+
 class TestGatewayBusyDerivation:
     """Pure contract for derive_gateway_busy / derive_gateway_drainable — the
     single shared definition both /api/status and /health/detailed consume."""

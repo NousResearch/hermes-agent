@@ -12,6 +12,7 @@ Resolution order:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tomllib
 from dataclasses import dataclass
@@ -69,15 +70,33 @@ def _git_unusable(cwd: Path | None = None) -> bool:
 def _run_git(repo_dir: Path, *args: str) -> str | None:
     if _git_unusable(repo_dir):
         return None
+    # ``subprocess.run(capture_output=True, timeout=…)`` does not reliably return on Windows: after it
+    # kills git it calls ``communicate()`` again, and a grandchild that inherited the pipe handles keeps
+    # that read open past the deadline. Every managed worker resolves the version stamp at startup, so
+    # one such leak freezes the worker before it reaches the model. Popen plus an explicit pipe close
+    # keeps the deadline real.
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
     try:
-        result = subprocess.run(
-            ["git", *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-            timeout=3, cwd=str(repo_dir), check=False,
+        proc = subprocess.Popen(
+            ["git", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", cwd=str(repo_dir), env=env,
         )
-    except (OSError, subprocess.SubprocessError):
+    except OSError:
         return None
-    value = (result.stdout or "").strip()
-    return value if result.returncode == 0 and value else None
+    try:
+        stdout, _ = proc.communicate(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        for stream in (proc.stdout, proc.stderr):
+            if stream is None:
+                continue
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+        return None
+    value = (stdout or "").strip()
+    return value if proc.returncode == 0 and value else None
 
 
 def _resolve_repo_dir() -> Path | None:

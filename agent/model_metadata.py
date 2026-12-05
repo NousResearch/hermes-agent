@@ -1672,35 +1672,24 @@ _CODEX_OAUTH_CONTEXT_FALLBACK: dict[str, int] = {
 # Codex OAuth advertises 272K for these families but ACCEPTS ~900K+ (verified live; gpt-5.5 and
 # gpt-5.4-mini genuinely reject >272K). 900K keeps ≥11K margin. OPT-IN ONLY via explicit ``-900k``
 # picker variants (a 900K default burned subscription usage); the suffix is stripped before the wire.
-# The bump fires when the resolved value sits in the stale band: at or above the legacy 272K floor
-# and below the live-verified cap. A raise inside that band (OpenAI moved gpt-6.1-sol to 500K) is
-# still far under what the backend accepts, so trusting it hands the subscriber the smallest window
-# of the set; a value BELOW the floor is a genuine downgrade and is trusted verbatim. ``gpt-5.6`` and
-# the gpt-6 tiers are FAMILY PREFIXES so dated snapshots (``gpt-6-sol-2026-09-22``) inherit the bump
-# (``-pro`` slugs aren't routable on Codex); ``gpt-5.4`` is EXACT because gpt-5.4-mini enforces 272K.
-# The gpt-6 tiers carry the 5.6 verdict forward: they replace Sol/Terra/Luna on the same Codex route,
-# and the live catalog's ``max_context_window`` still caps the bump (#105443) if it publishes a lower
-# ceiling.
+# The bump fires for an advertisement in the stale band, >= 272K and below the verified cap (6.1/6.2 Sol
+# now advertise 500K); below 272K is a real downgrade, trusted verbatim. ``gpt-5.6`` and the gpt-6 tiers
+# are FAMILY PREFIXES so dated snapshots inherit it (``-pro`` isn't routable on Codex); ``gpt-5.4`` is
+# EXACT (gpt-5.4-mini enforces 272K). The catalog's ``max_context_window`` caps the bump (#105443).
 _CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_PREFIXES: dict[str, int] = {
     "gpt-5.6": 900_000, "gpt-6-sol": 900_000, "gpt-6-luna": 900_000,
 }
-_CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_EXACT: dict[str, int] = {
-    "gpt-5.4": 900_000, "gpt-daybreak-blue-latest": 900_000,
-    "gpt-6-astra": 900_000,  # advertised 272K; 920,043 input OK, 1,000,043 rejected (live 2026-09-04)
-    # advertised 272K; 918,137 input OK, ~931K rejected (live 2026-09-29), consistent with the 922K left by
-    # the model page's 1.05M context minus 128K max output (derived, not a published input cap).
-    # EXACT, not a prefix: the dotted slug is its own line and ``-pro`` is not routable.
-    "gpt-6.1-sol": 900_000,
-    # Terra publishes the same 500K/872K pair as Sol on the Codex catalog, so the same opt-in applies
-    # (``max_context_window`` still clamps whatever the account advertises).
-    "gpt-6.1-terra": 900_000,
-}
+# EXACT: each dotted slug is its own line. Live: gpt-6-astra 920,043 OK / 1,000,043 rejected (2026-09-04);
+# gpt-6.1-sol 918,137 OK / ~931K rejected (2026-09-29); 6.1-terra, 6.2-sol, 6.2-astra 860,021 OK / ~1M
+# rejected, catalog max 872K (2026-12-04).
+_CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_EXACT: dict[str, int] = dict.fromkeys(
+    ("gpt-5.4", "gpt-daybreak-blue-latest", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"), 900_000)
 _CODEX_OAUTH_STALE_ADVERTISED_FLOOR = 272_000  # lowest advertisement the bump may override
 CODEX_CONTEXT_VARIANT_SUFFIX = "-900k"  # picker-only opt-in suffix; never sent on the wire
 # The ONLY bases eligible for ``-900k``: routable, live-verified. No family prefixing (it would synthesize
 # dead ``-pro`` variants); dated snapshots of the 5.6 / gpt-6 tier bases are allowed. gpt-daybreak-blue-latest is a verified Sol alias.
 _CODEX_900K_SNAPSHOT_BASES = ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna")
-_CODEX_900K_ELIGIBLE_BASES = frozenset({*_CODEX_900K_SNAPSHOT_BASES, "gpt-5.4", "gpt-daybreak-blue-latest", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra"})
+_CODEX_900K_ELIGIBLE_BASES = frozenset({*_CODEX_900K_SNAPSHOT_BASES, *_CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_EXACT})
 _CODEX_900K_SNAPSHOT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 

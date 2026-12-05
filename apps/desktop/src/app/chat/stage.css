@@ -33,20 +33,12 @@
   padding-bottom: var(--portal-composer-dock-floor);
 }
 
-/* The simplified composer (HADESK-378) sits closer to the floor, and when its
-   outside `.portal-composer-meta` sub-row is present (Engineer folder/approvals
-   or Simple's Approvals-off chip), that 32px row already buffers the card from
-   the window bottom so the old 30px floor becomes redundant dead space. */
+/* The simplified composer (HADESK-378) sits closer to the floor: its 54px card
+   is the dock's only content, so a compact 12px floor anchors it near the window
+   bottom without leaving the old 30px of dead space under it. */
 :root[data-shell='portal']
   [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]):has([data-portal-composer]) {
   --portal-composer-dock-floor: var(--portal-space-compact);
-}
-
-:root[data-shell='portal']
-  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]):has(
-    [data-portal-composer] .portal-composer-meta
-  ) {
-  --portal-composer-dock-floor: var(--portal-space-tight);
 }
 
 :root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {

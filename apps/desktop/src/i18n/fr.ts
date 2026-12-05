@@ -5372,6 +5372,7 @@ export const frOverrides = {
       copyFile: 'Copier le fichier',
       copyPath: 'Copier le chemin',
       failedCalls: count => `${count} appel${count === 1 ? '' : 's'} d'outil en échec`,
+      notRecordedCalls: (count: number) => `${count} autre${count === 1 ? '' : 's'} appel${count === 1 ? '' : 's'} d'outil non enregistré${count === 1 ? '' : 's'}`,
       skillActivity: {
         loading: 'Chargement du skill',
         loaded: 'Skill chargé',

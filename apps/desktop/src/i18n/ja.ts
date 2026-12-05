@@ -3628,6 +3628,7 @@ export const jaOverrides = {
       copyFile: 'ファイルをコピー',
       copyPath: 'パスをコピー',
       failedCalls: (count: number) => `失敗したツール呼び出し: ${count}`,
+      notRecordedCalls: (count: number) => `記録されていない追加のツール呼び出し: ${count}`,
       skillActivity: {
         loading: 'スキルを読み込み中',
         loaded: 'スキルを読み込みました',

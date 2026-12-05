@@ -79,10 +79,10 @@ def _finalize_codex_models(model_ids: list[str]) -> list[str]:
 
 def codex_model_requires_account_discovery(model: str) -> bool:
     """Whether a Codex model is only advertised after account discovery."""
-    from agent.reasoning_effort import GPT62_MODEL_IDS, is_astra_model
+    from agent.reasoning_effort import is_astra_model, is_gpt62_model
     from hermes_cli.model_normalize import normalize_model_for_provider
 
-    return is_astra_model(model) or normalize_model_for_provider(model, "openai-codex") in GPT62_MODEL_IDS
+    return is_astra_model(model) or is_gpt62_model(normalize_model_for_provider(model, "openai-codex"))
 
 
 def codex_catalog_credential_identity() -> str:

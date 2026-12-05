@@ -3676,7 +3676,6 @@ export const en: Translations = {
     link: 'Link',
     attachTipSimple: paste => `Drag files or paste (${paste})`,
     attachTipAdvanced: '@ for files, / for commands',
-    approvalsOff: 'Approvals off',
     moreOptions: 'More options',
     changeModel: 'Change model',
     queuedForRun: 'Queued · sends when this run finishes',
@@ -4774,6 +4773,7 @@ export const en: Translations = {
       copyFile: 'Copy file',
       copyPath: 'Copy path',
       failedCalls: (count: number) => `${count} tool call${count === 1 ? '' : 's'} failed`,
+      notRecordedCalls: (count: number) => `${count} more tool call${count === 1 ? '' : 's'} not recorded`,
       skillActivity: {
         loading: 'Loading skill',
         loaded: 'Loaded skill',

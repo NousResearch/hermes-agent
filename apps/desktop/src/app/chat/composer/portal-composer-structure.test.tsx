@@ -71,18 +71,16 @@ afterEach(() => {
 })
 
 describe('portal composer card structure (HADESK-378)', () => {
-  it('keeps the Engineer sub-row OUTSIDE the card, as the shell’s next sibling', () => {
+  it('renders no sub-row under the card in Engineer mode', () => {
     const { container } = renderPortal()
     const card = container.querySelector<HTMLElement>("[data-slot='composer-surface']")
-    const meta = container.querySelector<HTMLElement>("[data-slot='portal-composer-engineer-row']")
 
     expect(card).toBeTruthy()
-    expect(meta).toBeTruthy()
-    // Not a descendant of the card — the card is a single 52–54px bar.
-    expect(card!.contains(meta)).toBe(false)
-    // A sibling in the card's shell, painted after it (the 6px meta gap below the card).
-    expect(meta!.parentElement).toBe(card!.parentElement)
-    expect(card!.compareDocumentPosition(meta!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Engineer's folder and approval mode live in the bottom status bar, so nothing is
+    // duplicated under the card: it stays a single 52–54px bar in the shell.
+    expect(container.querySelector("[data-slot='portal-composer-engineer-row']")).toBeNull()
+    expect(container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
+    expect(container.querySelector('.portal-composer-meta')).toBeNull()
   })
 
   it('keeps the card to the queued line, chips and one add · field · tools lane', () => {
@@ -103,18 +101,31 @@ describe('portal composer card structure (HADESK-378)', () => {
     expect(card!.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
   })
 
-  it('keeps Simple’s amber approvals chip outside the card too', () => {
+  it('renders nothing under the card in Simple mode, even with approvals off', () => {
     setInterfaceMode('simple')
     $approvalModes.set({ default: 'off' })
 
     const { container } = renderPortal()
     const card = container.querySelector<HTMLElement>("[data-slot='composer-surface']")
-    const meta = container.querySelector<HTMLElement>("[data-slot='portal-composer-simple-row']")
 
-    expect(meta).toBeTruthy()
-    expect(meta!.querySelector('.portal-approvals-off')).toBeTruthy()
-    expect(card!.contains(meta)).toBe(false)
-    expect(meta!.parentElement).toBe(card!.parentElement)
+    expect(card).toBeTruthy()
+    // The card is the whole composer in both interface modes: no approvals chip,
+    // no meta strip, no engineer row.
+    expect(container.querySelector("[data-slot='portal-composer-engineer-row']")).toBeNull()
+    expect(container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
+    expect(container.querySelector('.portal-composer-meta')).toBeNull()
+    expect(container.querySelector('.portal-approvals-off')).toBeNull()
+  })
+
+  it('renders nothing under the card in Simple mode while approvals are on', () => {
+    setInterfaceMode('simple')
+    $approvalModes.set({ default: 'smart' })
+
+    const { container } = renderPortal()
+
+    expect(container.querySelector("[data-slot='portal-composer-engineer-row']")).toBeNull()
+    expect(container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
+    expect(container.querySelector('.portal-composer-meta')).toBeNull()
   })
 })
 

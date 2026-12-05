@@ -687,10 +687,9 @@
 }
 
 /* ── Simplified composer (HADESK-378) — Yuna prototype pixel parity ────────────
-   ONE sleek card: `+` · field · model · mic ▾ · primary. Everything the personas
-   add (Engineer's folder · approvals line, Simple's amber `Approvals off` chip)
-   lives OUTSIDE the card, in `.portal-composer-meta` below it, so the card itself
-   is always a single 52–54px bar.
+   ONE sleek card: `+` · field · model · mic ▾ · primary. Nothing renders below
+   it: Engineer's folder and approval mode already live in the bottom status bar,
+   and Simple adds no sub-row, so the card is always a single 52–54px bar.
 
    Yuna's card grid:
      single   "q q q" / "chips chips chips" / "add field tools"
@@ -1053,31 +1052,6 @@
     opacity: 0;
     transform: translateY(-5px);
   }
-}
-
-/* ── The sub-row, OUTSIDE the card (Engineer: folder · approvals; Simple: amber) ── */
-:root[data-shell='portal'] [data-portal-composer] .portal-composer-meta {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 4px 0;
-}
-
-:root[data-shell='portal']
-  [data-portal-composer]
-  .portal-composer-meta
-  :is([data-testid='composer-project-pill'], [data-testid='composer-approval-pill']) {
-  height: 26px;
-  padding: 0 4px 0 6px;
-  gap: 5px;
-  border-radius: var(--portal-radius-floating);
-  font-size: var(--portal-type-compact-size);
-}
-
-:root[data-shell='portal'] [data-portal-composer] .portal-approvals-off {
-  color: var(--portal-status-attention);
-  background: color-mix(in srgb, var(--portal-status-attention) 12%, transparent);
-  font-weight: var(--portal-weight-medium);
 }
 
 /* ── The voice options tray (`▾`): Yuna's toggle switch rows ─────────────────

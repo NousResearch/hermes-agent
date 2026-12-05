@@ -11,6 +11,7 @@ import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord } from '@/store/wake-word'
 
 import { PortalAttachMenu } from './portal-attach-menu'
+import { PortalComposerBelowCard } from './portal-composer-below-card'
 import { PortalComposerHost } from './portal-composer-host'
 import { PortalDictationStrip } from './portal-dictation-strip'
 import { PortalPlaceholder } from './portal-placeholder'
@@ -134,6 +135,31 @@ describe('simplified composer (HADESK-378)', () => {
     expect(screen.getByRole('menuitemcheckbox', { name: /Read replies aloud/ })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /Voice settings/ })).toBeTruthy()
     expect(screen.queryByText(/GPT-Live/)).toBeNull()
+  })
+
+  it('mounts the voice glow outside the card during Talk and nothing below it', () => {
+    const view = wrap(
+      <div data-slot="composer-shell">
+        <div data-slot="composer-surface" />
+        <PortalComposerBelowCard
+          conversation={{ levelStore: atom(0.4), muted: false, status: 'listening' }}
+          conversationActive
+          guidedChat={false}
+          portal
+        />
+      </div>
+    )
+
+    const card = view.container.querySelector<HTMLElement>("[data-slot='composer-surface']")
+    const glow = view.container.querySelector<HTMLElement>("[data-slot='portal-voice-glow']")
+
+    expect(glow).toBeTruthy()
+    // The glow is a sibling of the card, never clipped by its overflow; nothing
+    // else renders below the card.
+    expect(card!.contains(glow)).toBe(false)
+    expect(glow!.previousElementSibling).toBe(card)
+    expect(view.container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
+    expect(view.container.querySelector('.portal-composer-meta')).toBeNull()
   })
 
   it('End stops the voice conversation through its own callback, and Mute reflects the state', () => {

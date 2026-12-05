@@ -1001,6 +1001,7 @@ gateway:
   loop:
     unavailable: "Loops unavailable."
     no_session: "Loops unavailable (no active session)."
+    file_usage: "Usage: /loop file <interval> [path] — the file's CURRENT contents are injected as your standing orders on every wakeup. Default path: HEARTBEAT.md in hermes home; relative paths anchor to hermes home."
     goal_defers_note: "\nNote: an active /goal is driving this session — loop wakeups defer until the goal finishes, pauses, or parks."
 
   save:

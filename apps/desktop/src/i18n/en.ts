@@ -3329,6 +3329,7 @@ export const en: Translations = {
     noMatch: query => `No sessions match “${query}”.`,
     results: 'Results',
     pinned: 'Pinned',
+    resizePinned: 'Resize Pinned (double-click to reset)',
     sessions: 'Sessions',
     terminal: 'Terminal',
     files: 'Files',

@@ -3762,6 +3762,7 @@ export const esOverrides = {
     noMatch: query => `Ninguna sesión coincide con “${query}”.`,
     results: 'Resultados',
     pinned: 'Fijadas',
+    resizePinned: 'Redimensionar Fijadas (doble clic para restablecer)',
     sessions: 'Sesiones',
     terminal: 'Terminal',
     files: 'Archivos',

@@ -2910,6 +2910,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     noMatch: (query: string) => string
     results: string
     pinned: string
+    resizePinned: string
     sessions: string
     terminal: string
     files: string

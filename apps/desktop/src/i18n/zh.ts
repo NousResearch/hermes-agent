@@ -3244,6 +3244,7 @@ export const zhOverrides = {
     noMatch: query => `没有会话匹配"${query}"。`,
     results: '结果',
     pinned: '已置顶',
+    resizePinned: '调整置顶区域大小（双击重置）',
     sessions: '会话',
     terminal: '终端',
     files: '文件',

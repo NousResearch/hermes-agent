@@ -896,8 +896,8 @@ class _KanbanNotification:
                 for self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
                     await self.wake()
                 self.clear_failures()
-            except WakeNotAccepted as wna:
-                if getattr(wna, "permanent", False):
+            except WakeNotAccepted as exc:
+                if getattr(exc, "permanent", False):
                     # Proven-dead wake destination (e.g. a desktop-created chat with no local
                     # receipt: local_receipt proves the row absent, wake.py marks it permanent).
                     # The ping half still lands (last_ping_event_id dedup), so do NOT unsub —
@@ -908,7 +908,7 @@ class _KanbanNotification:
                         "kanban notifier: wake permanently refused for %s on %s/%s (%s); "
                         "advancing past %d claimed event(s) without waking (wake half "
                         "dead-lettered — destination has no local receipt; pings still land)",
-                        self.task_id, self.platform_str, self.sub["chat_id"], wna.reason,
+                        self.task_id, self.platform_str, self.sub["chat_id"], exc.reason,
                         len(original_events))
                     await self.advance()
                     self._clear_wake_rewinds()
@@ -924,12 +924,42 @@ class _KanbanNotification:
                         "last reason=%s); advancing past %d claimed event(s) without waking — "
                         "destination looks permanently unwakeable (no local receipt?)",
                         self.task_id, self.platform_str, self.sub["chat_id"], count,
-                        wna.reason, len(original_events))
+                        exc.reason, len(original_events))
                     await self.advance()
                     self._clear_wake_rewinds()
                     return
                 # Startup / full queue is not a dead destination. Keep the durable
                 # subscription alive regardless of how long admission takes.
+                # t_85e419ce: the dominant permanent-refusal class on local is the
+                # pre-adoption legacy row — a webapp/side-pane chat with no gateway
+                # receipt. The durable retry is right (the event must survive until the
+                # session is adoptable) but was silent, so a 5s refusal storm read as an
+                # unexplained deadlock. Name the remedy ONCE per sub; stay silent on
+                # everything else (transient catch-up keeps its quiet backoff).
+                if exc.reason == "storage_unavailable":
+                    from gateway.config import Platform
+                    if self.plat is Platform.LOCAL:
+                        from gateway.wake import local_wake_receipt_gap
+                        gap = local_wake_receipt_gap(
+                            getattr(self.runner, "config", None),
+                            self.sub.get("profile") or None,
+                            self.sub.get("chat_id"),
+                        )
+                        if gap == "unadopted":
+                            _warn_unroutable_sub_once(
+                                self.sub, self.plat,
+                                "kanban notifier: wake for %s on %s/%s refused: the chat has "
+                                "no gateway receipt (created by a browser surface, never claimed "
+                                "natively). The wake lands automatically once the host runs "
+                                "`hermes sessions adopt`; the subscription keeps retrying until then.",
+                            )
+                        elif gap == "gone":
+                            _warn_unroutable_sub_once(
+                                self.sub, self.plat,
+                                "kanban notifier: wake for %s on %s/%s refused: no session row "
+                                "exists for this chat id — the sub targets a deleted or "
+                                "never-created session and will retry until renewed or removed.",
+                            )
                 await self.rewind()
                 return
             except Exception as _wk_err:

@@ -909,3 +909,180 @@ def test_wake_kinds_opt_in_metadata_is_inert_but_harmless(tmp_path, monkeypatch)
     assert tid in _wake_text(adapter), (
         "unparseable wake_kinds opt-in metadata must not suppress the global completed wake"
     )
+
+
+# ---------------------------------------------------------------------------
+# t_85e419ce — the v0.23.6 local-wake refusal storm: a local wake refused with
+# storage_unavailable because the target is a pre-adoption legacy row (browser
+# surface created the chat; no gateway receipt) retried every tick forever with
+# zero actionable signal. The notifier now names the owner-side remedy
+# (`hermes sessions adopt`) ONCE per sub and keeps the durable retry.
+# ---------------------------------------------------------------------------
+
+def _local_wake_only_task(*, then=None):
+    """Card + a local-platform wake-only sub on a webapp-style session id."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(
+            conn,
+            title="side-pane origin card",
+            assignee="worker",
+            session_id="agent:main:local:dm:20261205_132211_45efaa",
+        )
+        kbn.add_notify_sub(
+            conn,
+            task_id=tid,
+            platform="local",
+            chat_id="20261205_132211_45efaa",
+            chat_type="dm",
+            delivery_mode="wake",
+        )
+        if then is not None:
+            then(conn, tid)
+        return tid
+    finally:
+        conn.close()
+
+
+def _stub_wake_refusal(monkeypatch, gap):
+    from gateway.wake import WakeNotAccepted
+
+    async def _refuse(*args, **kwargs):
+        raise WakeNotAccepted("local session receipt refused", reason="storage_unavailable")
+
+    monkeypatch.setattr("gateway.wake.deliver_wake", _refuse)
+    monkeypatch.setattr("gateway.wake.local_wake_receipt_gap",
+                        lambda config, profile, session_id: gap)
+
+
+def _local_runner(adapter):
+    """Runner whose adapters include the local platform (the gateway hosts a
+    local adapter under multiplex; _make_runner models telegram only)."""
+    runner = _make_runner(adapter)
+    runner.adapters[Platform.LOCAL] = adapter
+    return runner
+
+
+def _subs_for(tid):
+    conn = kbc.connect()
+    try:
+        return conn.execute(
+            "select task_id, last_event_id from kanban_notify_subs where task_id = ?",
+            (tid,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def test_local_storage_unavailable_wake_names_adopt_remedy_once(tmp_path, monkeypatch, caplog):
+    """Unadopted-legacy class: exactly one WARNING naming `hermes sessions adopt`,
+    the sub survives with its cursor un-advanced (durable retry, never dropped)."""
+    import logging
+
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "gap-adopt.db"))
+    kb.init_db()
+    tid = _local_wake_only_task(then=lambda conn, t: kb.complete_task(conn, t, summary="done"))
+    _stub_wake_refusal(monkeypatch, "unadopted")
+
+    adapter = RecordingAdapter()
+    runner = _local_runner(adapter)
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+        asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    remedy = [r for r in caplog.records if "hermes sessions adopt" in r.getMessage()]
+    assert len(remedy) == 1, f"expected exactly one adopt-remedy warning, got {len(remedy)}"
+    assert "20261205_132211_45efaa" in remedy[0].getMessage()
+    assert adapter.sent == [], "a refused wake must not send"
+    subs = _subs_for(tid)
+    assert subs, "a transient-queued refusal must not drop the subscription"
+
+
+def test_local_transient_storage_unavailable_stays_silent(tmp_path, monkeypatch, caplog):
+    """Catch-up-pending / unreadable-store refusals classify as transient (gap
+    None): the quiet backoff is preserved — no WARNING, sub kept."""
+    import logging
+
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "gap-silent.db"))
+    kb.init_db()
+    tid = _local_wake_only_task(then=lambda conn, t: kb.complete_task(conn, t, summary="done"))
+    _stub_wake_refusal(monkeypatch, None)
+
+    adapter = RecordingAdapter()
+    runner = _local_runner(adapter)
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert not [r for r in caplog.records
+                if "hermes sessions adopt" in r.getMessage()
+                or "no session row" in r.getMessage()], \
+        "a transient refusal must not raise the actionable warning"
+    assert _subs_for(tid), "transient refusals keep the durable subscription"
+
+
+def test_local_gone_session_wake_warns_gone_once(tmp_path, monkeypatch, caplog):
+    """Row-missing class: one WARNING saying the session row does not exist,
+    and the sub still rewinds (bookkeeping removal stays a human call)."""
+    import logging
+
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "gap-gone.db"))
+    kb.init_db()
+    tid = _local_wake_only_task(then=lambda conn, t: kb.complete_task(conn, t, summary="done"))
+    _stub_wake_refusal(monkeypatch, "gone")
+
+    adapter = RecordingAdapter()
+    runner = _local_runner(adapter)
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+        asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    gone = [r for r in caplog.records if "no session row" in r.getMessage()]
+    assert len(gone) == 1, f"expected exactly one gone-session warning, got {len(gone)}"
+    assert _subs_for(tid)
+
+
+def test_local_wake_receipt_gap_classifies_from_store(tmp_path, monkeypatch):
+    """Classifier unit matrix over a stub read-only store: gone / transient
+    (receipt present, foreign profile, non-legacy source, store error) /
+    unadopted (legacy source without either binding mark)."""
+    from types import SimpleNamespace
+    import contextlib
+    import persistence_assembly
+
+    rows, marks = {}, {}
+
+    class _FakeStore:
+        sessions = SimpleNamespace(get=lambda sid: rows.get(sid))
+        bindings = SimpleNamespace(binding_marks=lambda sid: marks.get(
+            sid, SimpleNamespace(policy=False, legacy=False)))
+
+    @contextlib.contextmanager
+    def _reader(path, **kwargs):
+        yield _FakeStore()
+
+    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", _reader)
+    from gateway.wake import local_wake_receipt_gap
+
+    cfg = object()
+    assert local_wake_receipt_gap(cfg, "default", None) is None
+    assert local_wake_receipt_gap(cfg, "default", "missing") == "gone"
+
+    rows["legacy"] = SimpleNamespace(source="desktop", profile_name="default")
+    assert local_wake_receipt_gap(cfg, "default", "legacy") == "unadopted"
+    marks["legacy"] = SimpleNamespace(policy=True, legacy=False)
+    assert local_wake_receipt_gap(cfg, "default", "legacy") is None
+    marks["legacy"] = SimpleNamespace(policy=False, legacy=True)
+    assert local_wake_receipt_gap(cfg, "default", "legacy") is None
+    del marks["legacy"]
+
+    rows["foreign"] = SimpleNamespace(source="desktop", profile_name="ops")
+    assert local_wake_receipt_gap(cfg, "default", "foreign") is None
+    rows["messaging"] = SimpleNamespace(source="telegram", profile_name="default")
+    assert local_wake_receipt_gap(cfg, "default", "messaging") is None
+
+    def _boom(path, **kwargs):
+        raise RuntimeError("store contention")
+
+    monkeypatch.setattr(persistence_assembly, "open_persistence_reader", _boom)
+    assert local_wake_receipt_gap(cfg, "default", "legacy") is None, \
+        "an unreadable store must read as transient, never warn"

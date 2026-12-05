@@ -258,8 +258,8 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
         "anthropic/claude-sonnet-4.6", "openai/gpt-5.4",
     ],
     # Synced against opencode.ai/docs/zen + live GET /zen/v1/models. Zen/Go are
-    # _LIVE_FIRST_PICKER_PROVIDERS, so this is a discovery floor: live entries lead in the picker
-    # and stale curated names never pollute the top. "x-preview-f-free" = "Ox Alpha" stealth model.
+    # account-scoped, so these rows are offline fallback only when the keyed live probe is unavailable.
+    # "x-preview-f-free" = "Ox Alpha" stealth model.
     "opencode-zen": [
         "x-preview-f-free", "kimi-k3", "kimi-k2.5", "kimi-k2.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
         "gpt-5.5", "gpt-5.5-pro", "gpt-5.4-pro", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.3-codex",
@@ -678,10 +678,9 @@ sync_plugin_provider_catalog()  # every table it extends is defined above
 _BORROWED_MODEL_PROVIDERS: frozenset[str] = frozenset()
 
 
-# Providers whose live /v1/models is the authoritative catalog: the picker merges live-first (live
-# entries lead, curated-only append). Every OTHER provider keeps curated-first so a deliberately
-# surfaced newest model stays on top when the live API lags. Zen/Go re-expose dozens of vendors
-# and rotate them often, so their stale curated entries must not pollute the top.
+# Providers whose live /v1/models takes precedence. OpenCode Zen/Go use the keyed live list alone
+# because it is account-scoped; meta-ai keeps live-first merging. Every OTHER provider keeps
+# curated-first so a deliberately surfaced newest model stays on top when the live API lags.
 _LIVE_FIRST_PICKER_PROVIDERS: frozenset[str] = frozenset({"opencode-zen", "opencode-go", "meta-ai"})
 
 

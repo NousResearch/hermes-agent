@@ -71,6 +71,28 @@ def _make_handler(state):
                     "status": "decided", "choice": "once",
                     "decided_by": "test-authority",
                 })
+            elif mode == "decided_202":
+                # 202 means "stored as pending": a decided body contradicts
+                # the status line. The pair is the contract — the transport
+                # must fail, not believe the body.
+                self._send_json(202, {
+                    "request_id": body.get("request_id"),
+                    "request_digest": body.get("request_digest"),
+                    "status": "decided", "choice": "once",
+                    "decided_by": "test-authority",
+                })
+            elif mode == "pending_200":
+                # 200 promises an immediate decision; a pending body breaks
+                # the pair. (The fixture's GET would decide "once", so a
+                # rejection here proves the create answer itself was refused
+                # rather than the request silently dropping into polling.)
+                self._send_json(200, {
+                    "request_id": body.get("request_id"),
+                    "request_digest": body.get("request_digest"),
+                    "status": "pending",
+                })
+            elif mode == "empty_200":
+                self._send_empty(200)
             elif mode == "empty_202":
                 self._send_empty(202)
             elif mode == "redirect":
@@ -377,6 +399,51 @@ def test_empty_202_body_means_pending_then_poll_decides(service, plugin_home):
     assert result.choice == "once"
     assert result.failure is None
     assert state.get_counts  # the decision came from polling
+
+
+def test_decided_body_on_202_is_rejected(service, plugin_home):
+    # The create contract pairs status and body: 202 = stored as pending.
+    # A decided body on a 202 is a protocol violation — the transport fails
+    # instead of acting on a decision the status line says does not exist,
+    # and it does not fall through to polling either.
+    state, endpoint = service
+    state.mode = "decided_202"
+    registered = _load_transport(plugin_home, _settings(endpoint))
+    result = invoke_approval_transport(
+        registered.present, _request(), timeout_seconds=5
+    )
+    assert result.choice == "deny"
+    assert result.failure is not None
+    assert state.get_counts == {}
+
+
+def test_pending_body_on_200_is_rejected(service, plugin_home):
+    # 200 = an immediate decision. A pending body on a 200 breaks the pair;
+    # the transport must fail at the create answer rather than silently
+    # dropping into the poll loop (where this fixture would approve).
+    state, endpoint = service
+    state.mode = "pending_200"
+    registered = _load_transport(plugin_home, _settings(endpoint))
+    result = invoke_approval_transport(
+        registered.present, _request(), timeout_seconds=5
+    )
+    assert result.choice == "deny"
+    assert result.failure is not None
+    assert state.get_counts == {}
+
+
+def test_empty_body_on_200_is_rejected(service, plugin_home):
+    # 200 with no body at all: the promised decision is absent, which is
+    # the same pair violation as a pending body.
+    state, endpoint = service
+    state.mode = "empty_200"
+    registered = _load_transport(plugin_home, _settings(endpoint))
+    result = invoke_approval_transport(
+        registered.present, _request(), timeout_seconds=5
+    )
+    assert result.choice == "deny"
+    assert result.failure is not None
+    assert state.get_counts == {}
 
 
 def test_redirect_is_refused_and_token_never_forwarded(service, plugin_home, monkeypatch):

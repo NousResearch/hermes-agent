@@ -1,12 +1,12 @@
 /**
- * Contract on the real desktop board:
+ * On the real desktop board:
  * a hover changes only the dimming and the edge layer; the pin button stays mounted.
  *
  * Fixture: the board (X>A, A>C, B>C, C>D, D>G, B>F, E alone) with 12 unlinked fillers, so N = 20 cards.
  * Only the kanban REST layer is mocked. Layout reads go through a live stub, as in board-dependency-frames.test.tsx.
  * requestAnimationFrame is simulated: a callback waits until nextFrame() runs the callbacks queued so far.
  *
- * Decisions of this file (the contract, not the implementation):
+ * Decisions of this file (the behaviour, not the implementation):
  * - Criterion 4 counting: a pin-button redraw is a DOM mutation that inserts, removes or changes a node of
  *   `[data-kanban-edges-pin]`, observed with a MutationObserver on document.body and attributed to its card (`data-task-id`).
  * - Criterion 5 band: the `.overflow-x-auto` lane of the cards (board.tsx). The layer is `svg[data-kanban-edges]`.

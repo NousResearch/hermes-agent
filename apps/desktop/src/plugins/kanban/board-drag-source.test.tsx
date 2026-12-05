@@ -1,5 +1,5 @@
 /**
- * Contract on the real desktop board: the card dragged by the user is marked by the
+ * On the real desktop board: the card dragged by the user is marked by the
  * data-dragging attribute, and no opacity utility class is used on it.
  *
  * Fixture: two cards in the ready column, no edge. Only the kanban REST layer is mocked, as in board-dependency-layout.test.tsx.

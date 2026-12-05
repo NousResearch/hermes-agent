@@ -4,14 +4,14 @@ import { describe, expect, it } from 'vitest'
 import { dependencyCluster } from './dependency-cluster'
 import type { KanbanEdge } from './types'
 
-// Contract. Pure: no DOM, no React.
-// The classification of an edge has no function name in the contract yet:
+// Pure: no DOM, no React.
+// The classification of an edge has no function name yet:
 // it is fixed at board level in board-dependency-cluster.test.tsx instead.
 
 const edge = (parent: string, child: string): KanbanEdge => ({ parent, child })
 const sortedOf = (set: Set<string>) => [...set].sort()
 
-// Board of the contract: X→A, A→C, B→C, C→D, D→G, B→F. E is linked to nothing.
+// Board used here: X→A, A→C, B→C, C→D, D→G, B→F. E is linked to nothing.
 const FIXTURE: KanbanEdge[] = [edge('X', 'A'), edge('A', 'C'), edge('B', 'C'), edge('C', 'D'), edge('D', 'G'), edge('B', 'F')]
 
 describe('dependencyCluster: group, ancestors and descendants', () => {

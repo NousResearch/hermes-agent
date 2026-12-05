@@ -1,5 +1,6 @@
 import { isDefinitiveSessionMutationRejection, randomUuid } from '@hermes/shared'
 
+import { ambientOwnerConnectionId } from '@/api/client'
 import {
   getSessionMutationSnapshot,
   isInvalidProjectError,
@@ -45,6 +46,7 @@ import {
   projectInfoToPortalProject,
   recordPortalBackendProjectSupport,
   renamePortalProject,
+  setPortalNonExplicitShelfSessions,
   setPortalOptimisticSessionProject,
   setPortalProjectExpanded,
   setPortalProjectSessionsFailed,
@@ -63,7 +65,7 @@ import {
 } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile } from '@/store/profile'
 import { PROJECT_SESSIONS_PAGE_SIZE, refreshProjects, refreshProjectTree } from '@/store/projects'
-import { $sessions, sessionMatchesStoredId } from '@/store/session'
+import { $connection, $sessions, sessionMatchesStoredId } from '@/store/session'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -606,7 +608,34 @@ async function agentSupportsProjectSessionsPaging(connectionId: null | string, p
   return gateway.projectSessionsPaging === true
 }
 
-function portalPinnedIds(): string[] {
+function pinHintScopeConnectionId(): null | string {
+  const normalize = (id: null | string | undefined) => (!id || id === 'local' ? 'local' : id.trim())
+  const descriptor = $connection.get()
+
+  // `$pinnedSessionIds` follows `$connection` (connection-scoped storage). When the descriptor
+  // is null (e.g. reconnect retaining the previous storage scope) or disagrees with the active
+  // socket (retained-primary switch), omit local pin hints rather than cross-leaking.
+  if (!descriptor) {
+    return null
+  }
+
+  const activeSocket = normalize(activeGatewayConnectionId())
+  const descriptorOwner = normalize(
+    descriptor.connectionId?.trim() ||
+      (descriptor.mode === 'remote' ? descriptor.baseUrl : ambientOwnerConnectionId())
+  )
+
+  return descriptorOwner === activeSocket ? descriptorOwner : null
+}
+
+function portalPinnedIds(owner: AgentSidebarOwner): string[] {
+  const normalize = (id: null | string | undefined) => (!id || id === 'local' ? 'local' : id.trim())
+  const pinOwner = pinHintScopeConnectionId()
+
+  if (!pinOwner || normalize(owner.connectionId) !== pinOwner) {
+    return []
+  }
+
   const raw = $pinnedSessionIds.get()
 
   return Array.isArray(raw) ? Array.from(new Set(raw.filter(id => typeof id === 'string' && id.trim()))) : []
@@ -649,7 +678,7 @@ export function fetchPortalProjectSessions(
 
   const job = (async () => {
     const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
-    const pinnedIds = paged ? portalPinnedIds() : []
+    const pinnedIds = paged ? portalPinnedIds(owner) : []
     const params = paged
       ? {
           limit: PROJECT_SESSIONS_PAGE_SIZE,
@@ -751,14 +780,18 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
           : cached.sessionCount
 
       observePortalBackendSessionsSupport(owner, pageRows)
-      appendPortalProjectSessionsPage(owner, projectId, pageRows, {
+      const applied = appendPortalProjectSessionsPage(owner, projectId, pageRows, {
+        expectedCursor: cursor,
         hasMore: Boolean(node?.hasMore),
         nextCursor: node?.nextCursor ?? null,
         removalSnapshot,
         sessionCount,
         sessionIds
       })
-      reconcilePortalCarriedSessions(owner, pageRows, requestedAt)
+
+      if (applied) {
+        reconcilePortalCarriedSessions(owner, pageRows, requestedAt)
+      }
     })
     .catch(() => {
       setPortalProjectSessionsLoadingMore(owner, projectId, false)
@@ -785,7 +818,7 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
   const job = (async () => {
     const removalSnapshot = captureSessionTombstoneGenerations()
     const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
-    const pinnedIds = paged ? portalPinnedIds() : []
+    const pinnedIds = paged ? portalPinnedIds(owner) : []
     const treeParams = paged
       ? {
           per_project_limit: PROJECT_SESSIONS_PAGE_SIZE,
@@ -820,6 +853,11 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       const previewRows = allNodes.flatMap(node => [...(node.previewSessions ?? []), ...(node.shelfSessions ?? [])])
       observePortalBackendSessionsSupport(owner, previewRows)
       const explicit = allNodes.filter(node => !node.isAuto && !node.isNoProject)
+      const nonExplicitShelf = dropTombstonedPortalRows(
+        allNodes.filter(node => node.isAuto || node.isNoProject).flatMap(node => node.shelfSessions ?? []),
+        removalSnapshot
+      )
+      setPortalNonExplicitShelfSessions(owner, nonExplicitShelf)
       const changedHydratedIds = applyBackendProjectTreeCounts(owner, explicit, removalSnapshot)
       const expanded = $portalProjectExpanded.get()
 

@@ -14,7 +14,7 @@ import {
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
-import { $portalProjectSessions } from '@/store/portal-projects'
+import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
   sidebarPortalCarriedRows,
@@ -69,6 +69,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const removed = useStore($removedSessionIds)
   const carried = useStore($portalCarriedSessions)
   const portalProjectSessions = useStore($portalProjectSessions)
+  const portalNonExplicitShelf = useStore($portalNonExplicitShelfSessions)
   const pinIds = useStore($pinnedSessionIds)
   const unconfirmed = useStore($unconfirmedPinWrites)
   const activeSessionId = useStore($focusedStoredSessionId)
@@ -129,6 +130,12 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       }
     }
 
+    for (const rows of Object.values(portalNonExplicitShelf)) {
+      if (rows.length) {
+        shelfRows.push(...rows)
+      }
+    }
+
     // Older chats this window moved or pinned/running shelf rows come first, so a loaded row for the same chat replaces them.
     const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)
 
@@ -139,7 +146,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     ]
       .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
       .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
-  }, [carried, portalProjectSessions, owner, sessions, messaging, cron, removed, pinWrites.rows])
+  }, [carried, portalNonExplicitShelf, portalProjectSessions, owner, sessions, messaging, cron, removed, pinWrites.rows])
 
   const all = useMemo(() => allCandidates.filter(row => !row.archived), [allCandidates])
 

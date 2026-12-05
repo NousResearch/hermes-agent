@@ -77,6 +77,60 @@ describe('createWakeRecovery', () => {
     expect(onReprobeForceClose).toHaveBeenCalledTimes(1)
   })
 
+  it('never lets passive focus or visibility timeouts close an idle socket', async () => {
+    const probes: Array<ReturnType<typeof deferred<unknown>>> = []
+    const onReprobeForceClose = vi.fn()
+
+    const recovery = createWakeRecovery({
+      canProbe: () => true,
+      canReconnect: () => false,
+      getWorkingSessionCount: () => 0,
+      onReprobeForceClose,
+      probe: () => {
+        const next = deferred<unknown>()
+        probes.push(next)
+
+        return next.promise
+      }
+    })
+
+    const focus = recovery.probeLiveness('focus')
+    const visibility = recovery.probeLiveness('visibility')
+    expect(probes).toHaveLength(1)
+    probes[0].reject(new Error('renderer refresh delayed ping'))
+    expect((await focus).status).toBe('deferred')
+    expect((await visibility).status).toBe('deferred')
+
+    await vi.advanceTimersByTimeAsync(LIVENESS_REPROBE_DELAY_MS)
+    expect(probes).toHaveLength(1)
+    expect(onReprobeForceClose).not.toHaveBeenCalled()
+
+    const laterFocus = recovery.probeLiveness('focus')
+    probes[1].reject(new Error('another passive timeout'))
+    expect((await laterFocus).status).toBe('deferred')
+  })
+
+  it('upgrades a shared passive probe when a strong wake signal joins it', async () => {
+    const probe = deferred<unknown>()
+
+    const recovery = createWakeRecovery({
+      canProbe: () => true,
+      canReconnect: () => false,
+      getWorkingSessionCount: () => 0,
+      onReprobeForceClose: vi.fn(),
+      probe: () => probe.promise
+    })
+
+    const focus = recovery.probeLiveness('focus')
+    const online = recovery.probeLiveness('online')
+    probe.reject(new Error('transport dead'))
+    const [focusOutcome, onlineOutcome] = await Promise.all([focus, online])
+
+    expect(focusOutcome.status).toBe('dead')
+    expect(onlineOutcome.status).toBe('dead')
+    expect(recovery.consumeForceClose(focusOutcome.token)).toBe(true)
+  })
+
   it('treats -32601 as alive and resets the failure streak after recovery', async () => {
     const probes: Array<ReturnType<typeof deferred<unknown>>> = []
     const onReprobeForceClose = vi.fn()

@@ -191,6 +191,7 @@ _MEDIA_KIND_KEYS = {
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from plugins.platforms.telegram.telegram_audio_meta import (
     _coerce_duration_seconds, _probe_video_geometry, _probe_voice_duration_seconds, _video_thumbnail_jpeg, audio_player_fields)
+from plugins.platforms.telegram.telegram_batching import join_burst, lead_burst
 from plugins.platforms.telegram.telegram_dm_topic_send import dead_topic_may_reroute, dead_topic_retry_kwargs, private_chat, topic_gone
 from plugins.platforms.telegram.telegram_entities import (
     addressing_sources, addressing_text, expand_link_entities, expand_quote_link_entities, rich_message_filter, rich_message_text)
@@ -5987,10 +5988,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             # Committed: leave the per-key slot so a newer chunk re-arms without cancelling this
             # dispatch mid-flight (e.g. during a root-DM createForumTopic, whose ID would be lost).
             tasks.pop(key, None)
-            prior = committed.get((where, key))
-            committed[(where, key)] = current_task
-            if prior is not None and not prior.done():
-                await asyncio.wait({prior})  # dispatch in order, after the earlier batch settles
+            if join_burst(self, event):  # folded into the burst its sender is leading (a comment plus forwards)
+                return
+            event = await lead_burst(self, event, committed, (where, key))  # in order, then the whole burst
             if self._should_drop_delayed_delivery():
                 self._hold_inbound_event(event, where=f"{where}-flush")
                 event = None

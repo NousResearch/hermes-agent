@@ -94,6 +94,8 @@ def _make_adapter(
     adapter._message_handler = AsyncMock()
     adapter._pending_text_batches = {}
     adapter._pending_text_batch_tasks = {}
+    adapter._pending_photo_batches = {}
+    adapter._media_group_events = {}
     adapter._text_batch_delay_seconds = 0.01
     adapter._text_batch_split_delay_seconds = 0.01
     adapter._mention_patterns = adapter._compile_mention_patterns()

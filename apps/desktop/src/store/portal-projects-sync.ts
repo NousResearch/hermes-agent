@@ -10,6 +10,7 @@ import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-g
 import type { ProjectMembershipEdit, SessionInfo } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/live-sync'
 import { notifyError } from '@/store/notifications'
 import {
   $portalAgentProjects,
@@ -599,6 +600,7 @@ export function fetchPortalProjectSessions(
 
   setPortalProjectSessionsLoading(owner, projectId, true)
   const requestedAt = portalCarryClock()
+  const fetchStartedAt = nextDeltaFenceTick()
 
   const job = requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
     owner.connectionId,
@@ -618,6 +620,14 @@ export function fetchPortalProjectSessions(
 
       observePortalBackendSessionsSupport(owner, rows)
       setPortalProjectSessionsLoaded(owner, projectId, rows, sessionIds, sessionCount)
+      recordDeltaRefreshCommit({
+        connectionId: owner.connectionId,
+        kind: 'owner',
+        profile: owner.profile,
+        projectId,
+        startedAt: fetchStartedAt,
+        target: 'portalProjects'
+      })
       reconcilePortalCarriedSessions(owner, rows, requestedAt)
     })
     .catch(() => {

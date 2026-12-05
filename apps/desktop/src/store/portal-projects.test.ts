@@ -29,6 +29,7 @@ vi.mock('@/store/projects', async importOriginal => ({
   refreshProjectTree: () => refreshProjectTree()
 }))
 
+import { isDeltaTargetCurrent, nextDeltaFenceTick, resetLiveSync } from '@/store/live-sync'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
@@ -676,5 +677,46 @@ describe('portal-projects store', () => {
       { spawnPriority: 'foreground' }
     )
     expect(setSessionProjectMembershipRemote).not.toHaveBeenCalled()
+  })
+
+  it('commits a per-project portalProjects watermark only when fetchPortalProjectSessions publishes rows', async () => {
+    resetLiveSync()
+    const olderTick = nextDeltaFenceTick()
+
+    // syncPortalAgentProjects with unchanged/empty counts must NOT advance the watermark for proj-a.
+    requestGatewayForAgent.mockImplementation(async (_conn: unknown, _profile: unknown, method: string) => {
+      if (method === 'projects.list') {
+        return { projects: [{ id: 'proj-a', name: 'A', primary_path: '/a' }] }
+      }
+
+      if (method === 'projects.tree') {
+        return { projects: [{ id: 'proj-a', name: 'A', repos: [], sessionCount: 0, sessionIds: [] }] }
+      }
+
+      return {}
+    })
+    await syncPortalAgentProjects(owner)
+
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-a')).toBe(true)
+
+    // Fetching proj-a's project_sessions commits a watermark ONLY for proj-a (not proj-b).
+    requestGatewayForAgent.mockResolvedValueOnce({
+      project: {
+        id: 'proj-a',
+        name: 'A',
+        repos: [
+          {
+            groups: [{ sessions: [makeSessionInfo({ id: 's-pa-1', title: 'Fresh A' })] }],
+            name: 'repo'
+          }
+        ],
+        sessionCount: 1,
+        sessionIds: ['s-pa-1']
+      }
+    })
+    await fetchPortalProjectSessions(owner, 'proj-a', { force: true })
+
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-a')).toBe(false)
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-b')).toBe(true)
   })
 })

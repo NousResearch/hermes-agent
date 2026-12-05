@@ -112,8 +112,8 @@ function isCoreDeltaWriteCurrent(
 interface AllowedDeltaTargets {
   archived: boolean
   cron: boolean
+  isPortalProjectCurrent: (projectId: string) => boolean
   messaging: boolean
-  portalProjects: boolean
   projectTree: boolean
   recents: boolean
 }
@@ -121,8 +121,8 @@ interface AllowedDeltaTargets {
 const ALL_DELTA_TARGETS: AllowedDeltaTargets = {
   archived: true,
   cron: true,
+  isPortalProjectCurrent: () => true,
   messaging: true,
-  portalProjects: true,
   projectTree: true,
   recents: true
 }
@@ -134,8 +134,8 @@ function allowedTargetsFor(
   return {
     archived: isDeltaTargetCurrent('archived', owner, stamp.startedAt),
     cron: isDeltaTargetCurrent('cron', owner, stamp.startedAt),
+    isPortalProjectCurrent: projectId => isDeltaTargetCurrent('portalProjects', owner, stamp.startedAt, projectId),
     messaging: isDeltaTargetCurrent('messaging', owner, stamp.startedAt),
-    portalProjects: isDeltaTargetCurrent('portalProjects', owner, stamp.startedAt),
     projectTree: isDeltaTargetCurrent('projectTree', owner, stamp.startedAt),
     recents: isDeltaTargetCurrent('recents', owner, stamp.startedAt)
   }
@@ -386,9 +386,7 @@ function removeSessionEverywhere(
     removeProjectTreeSessionRow(owner, sessionId)
   }
 
-  if (allow.portalProjects) {
-    removePortalProjectSessionRow(owner, sessionId)
-  }
+  removePortalProjectSessionRow(owner, sessionId, allow.isPortalProjectCurrent)
 
   if (!includeArchived || !allow.archived) {
     return false
@@ -632,9 +630,7 @@ function routePatchedSessionRow(
       upsertInSlice(setSessions, owner, row)
     }
 
-    if (allow.portalProjects) {
-      patchPortalProjectSessionRow(owner, row)
-    }
+    patchPortalProjectSessionRow(owner, row, allow.isPortalProjectCurrent)
 
     if (allow.projectTree) {
       patchProjectTreeSessionRow(owner, row)

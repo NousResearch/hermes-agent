@@ -6,11 +6,9 @@ import {
   $projectsChangeTick,
   $sessionsChangeTick,
   changeNoticeOwnerKey,
-  nextDeltaFenceTick,
   normalizeChangeConnectionId,
   type ProjectsChangeNotice,
   projectsChangeNoticeForTick,
-  recordDeltaRefreshCommit,
   type SessionsChangeNotice,
   sessionsChangeNoticeForTick
 } from '@/store/live-sync'
@@ -131,20 +129,6 @@ export function selectPortalOwnersForSyncQueue(
   return targets
 }
 
-function syncOwnerProjectsWithFence(owner: AgentSidebarOwner): void {
-  const startedAt = nextDeltaFenceTick()
-
-  void syncPortalAgentProjects(owner).then(() => {
-    recordDeltaRefreshCommit({
-      connectionId: owner.connectionId,
-      kind: 'owner',
-      profile: owner.profile,
-      startedAt,
-      target: 'portalProjects'
-    })
-  })
-}
-
 /** Sync backend `projects.db` records into `$portalAgentProjects` for every visible agent and
  *  re-sync on coalesced live `sessions.changed` / `projects.changed` ticks — scoped to ONLY
  *  the affected `(connectionId, profile)` owners when S5 metadata is present. */
@@ -184,7 +168,7 @@ export function useSyncPortalBackendProjects(
 
       if (!seen.has(key)) {
         seen.add(key)
-        syncOwnerProjectsWithFence(owner)
+        void syncPortalAgentProjects(owner)
       }
     }
   }, [agentSyncKeys, gatewayState])
@@ -203,7 +187,7 @@ export function useSyncPortalBackendProjects(
       pendingQueue = createPortalProjectSyncQueue()
 
       for (const owner of selectPortalOwnersForSyncQueue(agentsRef.current, queue)) {
-        syncOwnerProjectsWithFence(owner)
+        void syncPortalAgentProjects(owner)
       }
     }
 
@@ -254,6 +238,6 @@ export function useSyncPortalBackendProjects(
       return
     }
 
-    syncOwnerProjectsWithFence({ connectionId: activeConnection ?? null, profile: activeProfile || 'default' })
+    void syncPortalAgentProjects({ connectionId: activeConnection ?? null, profile: activeProfile || 'default' })
   }, [activeBackendProjects, activeConnection, activeProfile, gatewayState])
 }

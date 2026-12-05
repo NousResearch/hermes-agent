@@ -621,7 +621,11 @@ export function dropPortalProjectSessions(owner: AgentSidebarOwner, projectId: s
 
 /** Patch one updated session row across `owner`'s hydrated `$portalProjectSessions` lists
  *  in place for steady-state S5 deltas without refetching `projects.project_sessions`. */
-export function patchPortalProjectSessionRow(owner: AgentSidebarOwner, updated: SessionInfo): boolean {
+export function patchPortalProjectSessionRow(
+  owner: AgentSidebarOwner,
+  updated: SessionInfo,
+  isProjectCurrent?: (projectId: string) => boolean
+): boolean {
   const prefix = portalProjectCacheKey(owner, '')
   const current = $portalProjectSessions.get()
   let patched = false
@@ -629,6 +633,10 @@ export function patchPortalProjectSessionRow(owner: AgentSidebarOwner, updated: 
 
   for (const [key, entry] of Object.entries(current)) {
     if (!key.startsWith(prefix) || !entry.sessions?.length) {
+      continue
+    }
+
+    if (isProjectCurrent && !isProjectCurrent(key.slice(prefix.length))) {
       continue
     }
 
@@ -657,7 +665,11 @@ export function patchPortalProjectSessionRow(owner: AgentSidebarOwner, updated: 
 }
 
 /** Remove one deleted/archived session row from `owner`'s hydrated `$portalProjectSessions` lists. */
-export function removePortalProjectSessionRow(owner: AgentSidebarOwner, sessionId: string): boolean {
+export function removePortalProjectSessionRow(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  isProjectCurrent?: (projectId: string) => boolean
+): boolean {
   const prefix = portalProjectCacheKey(owner, '')
   const current = $portalProjectSessions.get()
   let removed = false
@@ -665,6 +677,10 @@ export function removePortalProjectSessionRow(owner: AgentSidebarOwner, sessionI
 
   for (const [key, entry] of Object.entries(current)) {
     if (!key.startsWith(prefix)) {
+      continue
+    }
+
+    if (isProjectCurrent && !isProjectCurrent(key.slice(prefix.length))) {
       continue
     }
 

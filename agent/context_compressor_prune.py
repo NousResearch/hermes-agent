@@ -18,6 +18,28 @@ from typing import Any, Optional
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 
 logger = logging.getLogger("agent.context_compressor")
+
+# Sentinel for "this session holds no latched stale verdict", so the fast path can compare against a plain
+# dict.get() without a second membership test.
+_NO_LATCH = object()
+
+
+def _held_tip_row_id(messages: list[dict[str, Any]]) -> Optional[int]:
+    """The newest exact row id in the held history, or None when it carries none.
+
+    Names the generation the prune is evaluating: it changes only when the held dicts are restamped with
+    fresh live ids (a commit this process performed) or reloaded (a rebind), which is exactly when a stale
+    verdict must be re-derived. A pure dict scan, no store access — that is the whole point of the latch.
+    """
+    for message in reversed(messages):
+        if not isinstance(message, dict):
+            continue
+        row_id = message.get("_row_id")
+        if isinstance(row_id, int) and not isinstance(row_id, bool):
+            return row_id
+    return None
+
+
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
 _COLD_CACHE_MIN_RECLAIM_TOKENS = 16_000
 
@@ -153,6 +175,23 @@ class ProactivePruneMixin:
             current_tokens is None or current_tokens >= self.proactive_prune_tokens
         )
 
+    def _prune_stale_latch(self) -> dict[str, Optional[int]]:
+        """session id -> the held tip row id whose stale verdict this process already paid for.
+
+        ``StaleHeldHistory`` is re-derived against the same in-memory list on every post-tool iteration, and
+        the derivation compares every exact persisted held row against its stored payload — a per-row store
+        round trip that reclaims nothing. The verdict cannot change until the held set changes, which happens
+        in exactly two places: this process's own commit restamps the held dicts with fresh live ids
+        (``stamp_live`` at the end of a commit), or a reset/rebind reloads the transcript. Keying on the held
+        tip makes both cases self-clearing — a restamp changes the tip — without a hook on either path, and
+        ``_reset_proactive_prune_rearm`` still drops the map outright.
+        """
+        latched = getattr(self, "_prune_stale_generations", None)
+        if latched is None:
+            latched = {}
+            self._prune_stale_generations = latched
+        return latched
+
     def prune_tool_results_only(
         self, messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
         turn_start: int | None = None,
@@ -257,6 +296,13 @@ class ProactivePruneMixin:
             StaleHeldHistory = _cc_.StaleHeldHistory
             _DB_PERSISTED_MARKER = _cc_._DB_PERSISTED_MARKER
             rewritten = None
+            held_tip = _held_tip_row_id(messages)
+            latch = self._prune_stale_latch()
+            if latch.get(session_id, _NO_LATCH) == held_tip:
+                # This generation already paid for the store compare and refused: nothing can change until
+                # this process restamps the held rows (its own commit) or rebinds the session, so skip
+                # BEFORE the per-row compare instead of re-deriving the same verdict every iteration.
+                return messages, 0
             try:
                 # Raises StaleHeldHistory when another compaction already won, for both commit paths.
                 store = self._store_interface()
@@ -273,17 +319,30 @@ class ProactivePruneMixin:
                         watermark=watermark,
                         covered_ids=covered_ids, unresolved_held=unresolved_held,
                         held_for_cas=messages)
-            except StaleHeldHistory:
-                # Another compaction already committed this session's history; a lease-less prune of the
-                # generation this process holds would publish beside the winner. Leave the input alone.
-                logger.info("Proactive tool-result prune skipped: another compaction already committed this session")
+            except StaleHeldHistory as exc:
+                # Correct refusal, wrong trace. held_archive_watermark raises on three distinct conditions
+                # with three different meanings -- an archived held tip, a held body rewritten in place, or
+                # the PruneRowStale the in-place writer re-raises -- and the fixed string collapsed them, so a
+                # log reader could not tell an own-process in-place commit from another surface's compaction.
+                # The reason carries which one, and the held tip names the generation it belongs to.
+                reason = str(exc).strip() or type(exc).__name__
+                latch = self._prune_stale_latch()
+                if latch.get(session_id, _NO_LATCH) != held_tip:
+                    latch[session_id] = held_tip
+                    logger.info(
+                        "Proactive tool-result prune is off for session=%s at held tip row %s until this "
+                        "process commits or rebinds (%s); later iterations skip before the store compare "
+                        "and reclamation waits for compaction", session_id, held_tip, reason)
                 discard_archives(archives)
                 self._warn_reclamation_no_op("prune:stale_generation", current_tokens, before=before)
                 return messages, 0
-            except HeldRowRewritten:
+            except HeldRowRewritten as exc:
                 # The full writer's in-transaction CAS fence tripped: a held row changed between the
-                # precheck and the commit. Same disposition as StaleHeldHistory — nothing was written.
-                logger.info("Proactive tool-result prune skipped: a held row was rewritten in place before the commit")
+                # precheck and the commit. Same disposition as StaleHeldHistory — nothing was written —
+                # but a CAS race can clear on its own, so this one is not latched.
+                logger.info(
+                    "Proactive tool-result prune skipped: a held row was rewritten in place before the "
+                    "commit (session=%s): %s", session_id, str(exc).strip() or type(exc).__name__)
                 discard_archives(archives)
                 self._warn_reclamation_no_op("prune:stale_generation", current_tokens, before=before)
                 return messages, 0
@@ -303,8 +362,10 @@ class ProactivePruneMixin:
                     replacement for original, replacement in zip(messages, pruned_msgs)
                     if original.get(_DB_PERSISTED_MARKER)])
         self._proactive_prune_rearm_tokens, self._proactive_prune_cold_credit = next_rearm_tokens, cold_credit
-        # Reclamation just ran: let a future lockout warn again.
+        # Reclamation just ran: let a future lockout warn again. The commit also restamped the held rows with
+        # live ids, so a stale verdict latched against the old generation must not survive it.
         self._last_reclaim_block_warn = None
+        self._prune_stale_latch().pop(session_id or "", None)
         return pruned_msgs, pruned_count
 
     def _rewrite_pruned_rows_in_place(

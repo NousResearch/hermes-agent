@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 from pathlib import Path
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.context_compressor import _estimate_msg_budget_tokens
+from agent import context_compressor as compressor_module
 from agent.conversation_compression_archive import held_message
 from persistence.conversation.messages import (
     ConversationRequest,
@@ -662,3 +664,75 @@ def test_a_user_edit_landing_after_the_precheck_stays_active_in_the_commit(store
     assert live.count("edited inside the window") == 1  # the newer edit keeps its single active row
     assert "start" not in live  # the stale pre-edit body was never republished
     other.close()
+
+
+def test_a_stale_generation_stops_retrying_and_says_why_once(store, caplog) -> None:
+    """A stale held generation is refused once per generation, not once per tool iteration.
+
+    The refusal is correct: a lease-less prune would publish beside the winner. What it cost was the
+    re-derivation — every exact persisted held row compared against its stored payload, on every post-tool
+    iteration — and what it said: one fixed sentence for three different dispositions, with no session and
+    no generation. The latch is keyed by the held tip, so a restamp (this process's commit) or a reload
+    (rebind) clears it without a hook on either path.
+    """
+    session_id = "PRUNE_STALE_LATCH_ONCE"
+    seed_session(store, session_id, "telegram")
+    seed_messages(store, session_id, *_history())
+    agent = _build_agent(store, session_id)
+    _configure_pruning(agent)
+    messages = conversation(store, session_id, _WITH_ROW_IDS)
+    user_row = next(m for m in messages if m.get("role") == "user")
+    # Another view rewrites a held durable row: the same lost race as the test above.
+    assert store.messages.set_user_message_content(
+        session_id, user_row["_row_id"], "edited by the user elsewhere") is True
+    splice = next(i for i, m in enumerate(messages)
+                  if m.get("_row_id") and m["_row_id"] > user_row["_row_id"])
+    held = messages[:splice] + [{"role": "user", "content": "live turn not yet flushed"}] + messages[splice:]
+
+    tip = next(m["_row_id"] for m in reversed(held) if isinstance(m.get("_row_id"), int))
+    with patch.object(compressor_module, "_archive_watermark_for",
+                      wraps=compressor_module._archive_watermark_for) as compare:
+        with caplog.at_level(logging.INFO, logger="agent.context_compressor"):
+            first = agent.context_compressor.prune_tool_results_only(held, current_tokens=120_000)
+            second = agent.context_compressor.prune_tool_results_only(held, current_tokens=120_000)
+
+    assert first == (held, 0) and second == (held, 0)  # both attempts are true no-ops
+    # The cost the latch exists for: the second iteration must not re-run the per-row store compare.
+    assert compare.call_count == 1
+    told = [r for r in caplog.records if "is off for session=" in r.getMessage()]
+    assert len(told) == 1  # one line per generation, not one per tool iteration
+    message = told[0].getMessage()
+    assert session_id in message
+    assert str(tip) in message  # names the generation it belongs to
+    # The payload compare is one of the three dispositions the old fixed string collapsed (#164627).
+    assert "rewritten in place" in message
+
+
+def test_the_stale_latch_clears_when_the_prune_rearms(store, caplog) -> None:
+    """A rebind/reset rearms the prune, so the latch must not outlive it.
+
+    The latch is keyed by the verdict, and the verdict belongs to the generation this process holds.
+    ``_reset_proactive_prune_rearm`` runs on session reset/end/rebind, after which the transcript may
+    have been reloaded: keeping the latch would silence the next genuine stale generation, so the
+    second attempt after a reset must warn again.
+    """
+    session_id = "PRUNE_STALE_LATCH_CLEARED"
+    seed_session(store, session_id, "telegram")
+    seed_messages(store, session_id, *_history())
+    agent = _build_agent(store, session_id)
+    _configure_pruning(agent)
+    messages = conversation(store, session_id, _WITH_ROW_IDS)
+    user_row = next(m for m in messages if m.get("role") == "user")
+    assert store.messages.set_user_message_content(
+        session_id, user_row["_row_id"], "edited by the user elsewhere") is True
+    splice = next(i for i, m in enumerate(messages)
+                  if m.get("_row_id") and m["_row_id"] > user_row["_row_id"])
+    held = messages[:splice] + [{"role": "user", "content": "live turn not yet flushed"}] + messages[splice:]
+
+    with caplog.at_level(logging.INFO, logger="agent.context_compressor"):
+        agent.context_compressor.prune_tool_results_only(held, current_tokens=120_000)
+        agent.context_compressor._reset_proactive_prune_rearm()
+        agent.context_compressor.prune_tool_results_only(held, current_tokens=120_000)
+
+    latch = [r for r in caplog.records if "is off for session=" in r.getMessage()]
+    assert len(latch) == 2  # one per generation: the reset cleared the first

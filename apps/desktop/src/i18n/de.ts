@@ -2440,6 +2440,8 @@ export const deOverrides = {
       browserRealProfile: {
         unavailable:
           'Nicht verfügbar: Auf dem Rechner, auf dem Hermes läuft, ist weder Chrome, Edge, Brave noch Chromium als Standardbrowser eingestellt, daher gibt es kein Profil zum Kopieren. Cloud-Agenten haben nie eines.',
+        unavailableNoProfile:
+          'Noch nicht verfügbar: Der Standardbrowser auf dem Rechner, auf dem Hermes läuft, wurde noch nie geöffnet und hat daher kein Profil zum Kopieren. Öffnen Sie ihn einmal, um eines anzulegen, und kommen Sie dann zurück.',
         label: 'Mein echtes Browser-Profil verwenden',
         description:
           'Kopiert die Anmeldungen und Cookies Ihres Standardbrowsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Sessions.',

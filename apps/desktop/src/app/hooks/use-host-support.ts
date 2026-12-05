@@ -11,8 +11,10 @@ import type { StatusResponse } from '@/types/hermes'
 export interface HostSupport {
   /** Backup, restore and transfer copy config.yaml; false on a backend that has none. */
   configFile: boolean
-  /** `browser.use_real_profile` finds a supported default Chromium on that machine. */
+  /** `browser.use_real_profile` finds a supported default Chromium, with a profile, on that machine. */
   realBrowserProfile: boolean
+  /** Why it does not, when the backend says. */
+  realBrowserProfileBlocker?: StatusResponse['real_browser_profile_blocker']
 }
 
 /** Only an explicit `false` turns a feature off: an older backend that does not report a field keeps
@@ -20,7 +22,8 @@ export interface HostSupport {
 export function hostSupportFromStatus(status: null | Partial<StatusResponse> | undefined): HostSupport {
   return {
     configFile: status?.config_file_tooling !== false,
-    realBrowserProfile: status?.real_browser_profile !== false
+    realBrowserProfile: status?.real_browser_profile !== false,
+    realBrowserProfileBlocker: status?.real_browser_profile_blocker
   }
 }
 

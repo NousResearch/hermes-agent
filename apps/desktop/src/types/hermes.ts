@@ -1460,6 +1460,9 @@ export interface StatusResponse {
   /** Whether `browser.use_real_profile` can work on the machine running Hermes (a supported default
    *  Chromium is installed there). Signed-in callers only; absent on an older backend. */
   real_browser_profile?: boolean
+  /** Why `real_browser_profile` is false: no supported default Chromium, or one that has never been
+   *  launched and so has no profile to copy yet. Absent when it is true. */
+  real_browser_profile_blocker?: 'no_default_browser' | 'no_profile'
   release_date: string
   version: string
 }

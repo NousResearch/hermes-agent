@@ -1023,14 +1023,17 @@ class CLIModalMixin:
 
     def _clarify_batch_enter(self, state) -> None:
         """Enter in batch choice mode: lock the active selection. Multi-select locks a JSON array of
-        checked labels (parsed by the tool core); "Other" switches to freetext, prefilled with an
-        earlier typed answer so Enter on an answered Other edits instead of retyping."""
+        checked labels (parsed by the tool core), or the highlighted row when nothing is checked;
+        "Other" switches to freetext, prefilled with an earlier typed answer so Enter on an
+        answered Other edits instead of retyping."""
         choices = state.get("choices") or []
         selected = state.get("selected", 0)
         entry = state["questions"][state["active"]]
         meta = (state.get("answer_meta") or {}).get(entry["qid"]) or {}
         if state.get("multi_select"):
-            sorted_idx = sorted(state.get("selected_indices") or set())
+            # Nothing checked: lock the highlighted row, as the Ink TUI does; an empty array
+            # would reach the agent as a skipped question.
+            sorted_idx = sorted(state.get("selected_indices") or set()) or [selected]
             selected_choices = [choices[i] for i in sorted_idx if i < len(choices)]
             if len(choices) in sorted_idx:
                 # Stash the checked real choices so the freetext submit appends the typed answer.

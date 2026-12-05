@@ -150,6 +150,20 @@ class TestMemoryFileLockPermissions:
 
 
 class TestMemoryStoreAdd:
+    def test_failed_write_keeps_last_persisted_inventory(self, store, tmp_path, monkeypatch):
+        store.add("memory", "Use Python 3.14")
+
+        def fail_write(*args, **kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr("tools.memory_tool_store.atomic_write_text", fail_write)
+        with pytest.raises(RuntimeError, match="disk full"):
+            store.add("memory", "Use Rust for the CLI")
+
+        assert (tmp_path / "MEMORY.md").read_text(encoding="utf-8") == "Use Python 3.14"
+        retry = json.loads(memory_tool(action="remove", target="memory", store=store))
+        assert retry["current_entries"] == ["Use Python 3.14"]
+
     def test_add_entry(self, store):
         result = store.add("memory", "Python 3.12 project")
         assert result["success"] is True

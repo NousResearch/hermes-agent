@@ -164,6 +164,18 @@ describe('resolveGatewayWsUrl', () => {
       await expect(resolveGatewayWsUrl({ getGatewayWsUrl }, tokenConn)).resolves.toBe(tokenConn.wsUrl)
     })
 
+    // A rejected credential cannot heal by retrying, so it parks the socket like an OAuth sign-in.
+    it('surfaces a rejected credential instead of falling back', async () => {
+      const getGatewayWsUrl = vi.fn().mockResolvedValue({ error: 'Mini no longer accepts it', needsOauthLogin: true, ok: false })
+      await expect(resolveGatewayWsUrl({ getGatewayWsUrl }, tokenConn)).rejects.toBeInstanceOf(GatewayReauthRequiredError)
+    })
+
+    it('rethrows a thrown reauth error instead of falling back', async () => {
+      const cause = new GatewayReauthRequiredError('Mini no longer accepts it')
+      const getGatewayWsUrl = vi.fn().mockRejectedValue(cause)
+      await expect(resolveGatewayWsUrl({ getGatewayWsUrl }, tokenConn)).rejects.toBe(cause)
+    })
+
     it('falls back to the cached URL when the preload method is absent', async () => {
       await expect(resolveGatewayWsUrl({}, tokenConn)).resolves.toBe(tokenConn.wsUrl)
     })

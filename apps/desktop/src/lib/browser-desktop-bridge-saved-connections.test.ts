@@ -62,11 +62,14 @@ const json = (body: unknown, status = 200) =>
 function servingGateway({
   mini = { own: 'default', row: MINI },
   miniProfiles = ['default', 'research'],
+  miniRefusal,
   miniServes,
   miniStalled = false
 }: {
   mini?: { own: string; row: DesktopRegistryConnection }
   miniProfiles?: string[]
+  /** The relay's refusal for every request to Mini, as the serving gateway sends it. */
+  miniRefusal?: { error: string; status: number }
   miniServes?: string[]
   miniStalled?: boolean
 } = {}) {
@@ -91,6 +94,10 @@ function servingGateway({
       saved.rows = []
 
       return json({ ok: true, registry: registryWith(saved.rows) })
+    }
+
+    if (miniRefusal && path.startsWith('/hermes/api/relay/mini/')) {
+      return json({ connection_id: 'mini', detail: 'Mini no longer accepts the saved credential.', error: miniRefusal.error }, miniRefusal.status)
     }
 
     if (path === '/hermes/api/relay/mini/api/profiles') {
@@ -249,6 +256,29 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     const connection = await desktop.getConnectionFor!({ connectionId: 'mini', profile: 'research' })
     expect(connection.connectionId).toBe('mini')
     expect(new URL(connection.wsUrl).searchParams.has('ticket')).toBe(false)
+  })
+
+  // The relay refuses the socket before opening it, so the browser could only redial; the REST
+  // refusal names the cause, and the dial reports it as a sign-in, which parks the socket.
+  it('reports a saved credential the gateway no longer accepts as a sign-in, minting no ticket', async () => {
+    const requests = servingGateway({ miniRefusal: { error: 'relay_reconnect', status: 409 } })
+    const desktop = install()
+    await desktop.connections!.list()
+
+    const dial = await desktop.getGatewayWsUrlFor!({ connectionId: 'mini' })
+
+    expect(dial).toMatchObject({ error: 'Mini no longer accepts the saved credential.', needsOauthLogin: true, ok: false })
+    expect(requests.some(request => request.path.endsWith('/api/webapp/socket-ticket'))).toBe(false)
+  })
+
+  it('still dials when the saved gateway is only unreachable, leaving retries to the reconnect loop', async () => {
+    servingGateway({ miniRefusal: { error: 'relay_unreachable', status: 502 } })
+    const desktop = install()
+    await desktop.connections!.list()
+
+    const dial = await desktop.getGatewayWsUrlFor!({ connectionId: 'mini' })
+
+    expect(dial).toMatchObject({ ok: true })
   })
 
   it('follows the window onto a saved gateway for its host terminal and files', async () => {

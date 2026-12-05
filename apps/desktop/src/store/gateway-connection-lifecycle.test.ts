@@ -1056,6 +1056,35 @@ describe('rejected secondary authentication', () => {
   })
 })
 
+// A saved token connection relayed by the Webapp: its descriptor URL dials without a ticket, so a
+// failed mint used to fall back to it and redial forever. A rejected credential parks it instead.
+it('parks a token source whose credential was rejected, across nudges, until an explicit open', async () => {
+  vi.useFakeTimers()
+
+  const getConnectionFor = vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) =>
+    descriptorFor(connectionId, profile)
+  )
+
+  const getGatewayWsUrlFor = vi.fn(async () => ({ ok: true, wsUrl: 'wss://mini.invalid/api/ws?relay_ticket=fresh' }))
+  installDesktop({ getConnectionFor, getGatewayWsUrlFor })
+  await ensureGatewayForAgent('mini', 'default')
+  gatewayMocks.instances[0].connectionState = 'closed'
+  getGatewayWsUrlFor.mockResolvedValue({ error: 'Mini no longer accepts it', needsOauthLogin: true, ok: false } as never)
+  const rejected = ensureActiveGatewayOpen()
+  await vi.advanceTimersByTimeAsync(8_000)
+  expect(await rejected).toBeNull()
+  const calls = getGatewayWsUrlFor.mock.calls.length
+  reconnectSecondaryGateways({ forceOpenSockets: true })
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(getGatewayWsUrlFor).toHaveBeenCalledTimes(calls)
+
+  getGatewayWsUrlFor.mockResolvedValue({ ok: true, wsUrl: 'wss://mini.invalid/api/ws?relay_ticket=new' })
+  const recovered = ensureActiveGatewayOpen({ explicit: true })
+  await vi.advanceTimersByTimeAsync(8_000)
+  expect((await recovered)?.connectionState).toBe('open')
+  expect(getGatewayWsUrlFor).toHaveBeenCalledTimes(calls + 1)
+})
+
 it('keeps background auth rejection after socket disposal until recovery or connection removal', async () => {
   const { requestGatewayForAgent } = await import('./gateway')
 

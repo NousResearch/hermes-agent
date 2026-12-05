@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { isGatewayReauthRequired, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { DesktopOauthLoginOptions, HermesApiRequest, HermesConnection } from '@/global'
 import { webappSignInRequired } from '@/lib/browser-launch-session'
@@ -238,7 +238,11 @@ export function createBrowserConnectionBridge({
     try {
       return { ok: true as const, wsUrl: await relays!.socketUrl(connectionId, '/api/ws', profile) }
     } catch (error) {
-      return { error: error instanceof Error ? error.message : String(error), ok: false as const }
+      return {
+        error: error instanceof Error ? error.message : String(error),
+        ...(isGatewayReauthRequired(error) ? { needsOauthLogin: true as const } : {}),
+        ok: false as const
+      }
     }
   }
 

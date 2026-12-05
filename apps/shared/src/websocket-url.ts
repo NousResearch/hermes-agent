@@ -80,12 +80,14 @@ export async function resolveGatewayWsUrl(deps: ResolveGatewayWsUrlDeps, conn: G
 
   // The Webapp's descriptor URL carries no credential of its own, so a failed mint IS the answer
   // (a gateway that cannot attach says why); falling back to that URL only fails later, nameless.
-  // Every other descriptor falls back to its cached URL and leaves the retry to the reconnect loop.
+  // Every other descriptor falls back to its cached URL and leaves the retry to the reconnect loop,
+  // except a rejected credential: no retry can succeed until it is replaced, so it parks the socket
+  // like an OAuth sign-in does.
   const mintRequired = nativeDialOf(conn.wsUrl) === BROWSER_NATIVE_DIAL
 
   if (mint) {
     const fresh = await mint(profile).catch((error: unknown) => {
-      if (mintRequired) {
+      if (mintRequired || isGatewayReauthRequired(error)) {
         throw error
       }
 
@@ -98,6 +100,10 @@ export async function resolveGatewayWsUrl(deps: ResolveGatewayWsUrlDeps, conn: G
 
     if (fresh?.ok) {
       return fresh.wsUrl
+    }
+
+    if (fresh?.needsOauthLogin && !mintRequired) {
+      throw new GatewayReauthRequiredError(fresh.error, { cause: new Error(fresh.error) })
     }
 
     if (fresh && mintRequired) {

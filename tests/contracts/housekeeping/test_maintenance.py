@@ -338,6 +338,66 @@ def test_stale_open_empty_prune_two_contenders_disjoint(backend, scope_a):
     assert all(store_a.sessions.get(SessionId(sid)) is None for sid in ids)
 
 
+def _cron_ended(session_id: str, started_at: float, **kw: Any) -> dict[str, Any]:
+    """An ended, empty cron row: the shape a zero-message run leaves behind — created by the run's
+    agent, then ended without a single persisted message, sometimes untitled because its
+    finalizer never ran."""
+    return _payload(session_id, source="cron", messages=[], started_at=started_at,
+                    ended_at=started_at + 60, end_reason="agent_close", **kw)
+
+
+def test_stale_closed_empty_prune_reaps_only_ended_empty_old_rows(backend, scope_a):
+    store_a = backend.open(scope_a)
+    now = time.time()
+    _seed(
+        backend, scope_a,
+        _cron_ended("sce-cron", now - 3 * _DAY),
+        _cron_ended("sce-titled", now - 3 * _DAY, title="GUIA resposta publica (12min) · Dec 05 14:25"),
+        _cron_ended("sce-young", now - _HOUR),
+        _cron_ended("sce-archived", now - 3 * _DAY),
+        _payload("sce-open", source="cron", messages=[], started_at=now - 3 * _DAY),
+        _payload("sce-tui", source="tui", messages=[], started_at=now - 3 * _DAY, ended_at=_BASE + 60, end_reason="done"),
+        _payload("sce-cli", source="cli", messages=[], started_at=now - 3 * _DAY, ended_at=_BASE + 60, end_reason="done"),
+        _payload("sce-msgs", source="cron", started_at=now - 3 * _DAY, ended_at=_BASE + 60, end_reason="done"),
+        _cron_ended("sce-pinned", now - 3 * _DAY),
+    )
+    assert store_a.sessions.set_archived(SessionId("sce-archived"), True)
+    assert store_a.sessions.set_pinned(SessionId("sce-pinned"), True)
+    # CONTRACT: only ended, unarchived, message-less rows of the fire-driven sources past the age floor are deleted, and their ids are returned. The title carries no weight for an ended run: the scheduler itself titles zero-message runs it finalizes, so a titled empty row is the same noise, not a deliberate creation. Open empty rows belong to the open-empty prune, a cli/tui source keeps its own lifecycle, a row with messages holds transcript value, and archived/pinned rows are keep-flagged.
+    assert set(store_a.maintenance.prune_stale_closed_empty_sessions(media_root=MEDIA_ROOT)) == {SessionId("sce-cron"), SessionId("sce-titled")}
+    for sid in ("sce-cron", "sce-titled"):
+        assert store_a.sessions.get(SessionId(sid)) is None, sid
+    # CONTRACT: a pruned id is retired like a deleted one.
+    with pytest.raises(RetiredSessionError):
+        store_a.sessions.create(NewSession(SessionId("sce-cron"), "cron"))
+    for sid in ("sce-young", "sce-open", "sce-tui", "sce-cli", "sce-msgs", "sce-archived", "sce-pinned"):
+        assert store_a.sessions.get(SessionId(sid)) is not None, sid
+    # CONTRACT: a second run finds nothing.
+    assert store_a.maintenance.prune_stale_closed_empty_sessions(media_root=MEDIA_ROOT) == ()
+
+
+def test_stale_closed_empty_prune_spares_a_live_turn_lease(backend, scope_a):
+    store_a = backend.open(scope_a)
+    now = time.time()
+    _seed(backend, scope_a, _cron_ended("sce-lease", now - 3 * _DAY))
+    store_a.coordination.try_acquire_turn_lease(session_id=SessionId("sce-lease"), holder="opaque", ttl_seconds=3600)
+    # CONTRACT: a row a live turn lease guards is acting right now; it survives the prune.
+    assert store_a.maintenance.prune_stale_closed_empty_sessions(media_root=MEDIA_ROOT) == ()
+    assert store_a.sessions.get(SessionId("sce-lease")) is not None
+
+
+def test_stale_closed_empty_prune_two_contenders_disjoint(backend, scope_a):
+    store_a = backend.open(scope_a)
+    ids = [f"sce-race-{i}" for i in range(5)]
+    now = time.time()
+    _seed(backend, scope_a, *(_cron_ended(sid, now - 3 * _DAY) for sid in ids))
+    prune = partial(store_a.maintenance.prune_stale_closed_empty_sessions, media_root=MEDIA_ROOT)
+    a, b = _race(prune, prune)
+    # RACE OUTCOME: each stale empty row is deleted exactly once; the two id sets are disjoint and cover the rows.
+    assert set(a).isdisjoint(b) and set(a) | set(b) == {SessionId(sid) for sid in ids}
+    assert all(store_a.sessions.get(SessionId(sid)) is None for sid in ids)
+
+
 def test_stale_open_empty_prune_detaches_a_child(backend, scope_a):
     store_a = backend.open(scope_a)
     now = time.time()

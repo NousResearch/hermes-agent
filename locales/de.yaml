@@ -162,6 +162,7 @@ gateway:
     codex_incomplete: "⚠️ Die Komprimierung im Codex-App-Server wurde nicht abgeschlossen — der Thread ist unverändert. Prüfen Sie die App-Server-Logs, wiederholen Sie /compress oder verwenden Sie /reset für eine saubere Sitzung."
   debug:
     upload_failed: "✗ Debug-Bericht konnte nicht hochgeladen werden: {error}"
+    upload_failed_hint: "Führen Sie `hermes debug share --nous` in einem Terminal auf dem Rechner aus, auf dem Hermes läuft, um stattdessen die vollständigen Logs privat zu senden (Nous-interner Speicher, nur für Nous-Mitarbeiter und freigegebene Discord-Moderatoren sichtbar), oder nutzen Sie Send diagnostics in der Desktop-App. Führen Sie dort `hermes debug share --local` aus, um den Bericht ohne Upload auszugeben."
     header: "**Debug-Bericht hochgeladen:**"
     auto_delete: "⏱ Pastes werden in 6 Stunden automatisch gelöscht."
     full_logs_hint: "Für vollständige Log-Uploads verwenden Sie `hermes debug share --nous` aus der CLI."

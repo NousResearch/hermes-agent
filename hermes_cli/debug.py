@@ -545,7 +545,7 @@ def run_debug_share(args):
         result = build_debug_share(log_lines=log_lines, expiry=expiry, redact=redact)
     except RuntimeError as exc:
         print(f"\nUpload failed: {redact_debug_support_text(exc)}", file=sys.stderr)
-        print("\nRun `hermes debug share --local` to print the report instead.\n")
+        print(_UPLOAD_FAILED_HINT)
         sys.exit(1)
     label_width = max(len(k) for k in result.urls)
     print("\nDebug summary uploaded:")
@@ -571,6 +571,13 @@ def run_debug_share(args):
 
 _FULL_LOGS_HINT = ("If support needs the full logs, run `hermes debug share --nous` "
                    "(private Nous storage, not a public paste).")
+
+
+_UPLOAD_FAILED_HINT = (
+    "\nRun `hermes debug share --nous` to send it privately instead. It uploads the full\n"
+    "debug bundle, logs included, to Nous-internal storage viewable only by\n"
+    "Nous staff (and allowlisted Discord mods), and shows its privacy notice first.\n"
+    "Run `hermes debug share --local` to print the report here without uploading.\n")
 
 
 _NOUS_PRIVACY_NOTICE = """\

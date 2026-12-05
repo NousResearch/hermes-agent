@@ -165,6 +165,7 @@ gateway:
     codex_incomplete: "⚠️ Codex app-server compaction did not complete — the thread is unchanged. Check the app-server logs, retry /compress, or /reset for a clean session."
   debug:
     upload_failed: "✗ Failed to upload debug report: {error}"
+    upload_failed_hint: "Run `hermes debug share --nous` in a terminal on the machine running Hermes to send the full logs privately instead (Nous-internal storage, viewable only by Nous staff and allowlisted Discord mods), or use Send diagnostics in the desktop app. Run `hermes debug share --local` there to print the report without uploading."
     header: "**Debug report uploaded:**"
     auto_delete: "⏱ Pastes will auto-delete in 6 hours."
     full_logs_hint: "This summary has no log lines. If support needs full logs, run `hermes debug share --nous` from the CLI (private storage)."

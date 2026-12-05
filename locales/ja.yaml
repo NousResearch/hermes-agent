@@ -162,6 +162,7 @@ gateway:
     codex_incomplete: "⚠️ Codex app-server の圧縮が完了しなかったため、スレッドは変更されていません。app-server のログを確認し、/compress を再試行するか、/reset でクリーンなセッションを始めてください。"
   debug:
     upload_failed: "✗ デバッグレポートのアップロードに失敗しました: {error}"
+    upload_failed_hint: "代わりに完全なログを非公開で送るには、Hermes が動いているマシンのターミナルで `hermes debug share --nous` を実行してください（Nous 内部ストレージで、Nous スタッフと許可された Discord モデレーターだけが閲覧できます）。デスクトップアプリの Send diagnostics も使えます。アップロードせずにレポートを表示するには、そこで `hermes debug share --local` を実行してください。"
     header: "**デバッグレポートをアップロードしました:**"
     auto_delete: "⏱ ペーストは 6 時間後に自動削除されます。"
     full_logs_hint: "完全なログのアップロードには、CLI から `hermes debug share --nous` を使用してください。"

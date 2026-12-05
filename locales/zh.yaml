@@ -162,6 +162,7 @@ gateway:
     codex_incomplete: "⚠️ Codex app-server 压缩未完成——线程保持不变。请检查 app-server 日志、重试 /compress，或用 /reset 开始一个干净的会话。"
   debug:
     upload_failed: "✗ 无法上传调试报告：{error}"
+    upload_failed_hint: "请在运行 Hermes 的机器上的终端运行 `hermes debug share --nous`，改为私下发送完整日志（Nous 内部存储，仅 Nous 员工和获准的 Discord 管理员可查看），或使用桌面应用中的 Send diagnostics。在那里运行 `hermes debug share --local` 可打印报告而不上传。"
     header: "**调试报告已上传：**"
     auto_delete: "⏱ 粘贴内容将在 6 小时后自动删除。"
     full_logs_hint: "如需上传完整日志，请在 CLI 中使用 `hermes debug share --nous`。"

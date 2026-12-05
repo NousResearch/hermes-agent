@@ -162,6 +162,7 @@ gateway:
     codex_incomplete: "⚠️ La compattazione dell'app-server Codex non è stata completata — il thread è invariato. Controlla i log dell'app-server, riprova /compress oppure usa /reset per una sessione pulita."
   debug:
     upload_failed: "✗ Caricamento del report di debug non riuscito: {error}"
+    upload_failed_hint: "Esegui `hermes debug share --nous` in un terminale sulla macchina che esegue Hermes per inviare invece i log completi in privato (archivio interno di Nous, visibile solo al personale di Nous e ai moderatori Discord autorizzati), oppure usa Send diagnostics nell'app desktop. Esegui `hermes debug share --local` lì per stampare il report senza caricarlo."
     header: "**Report di debug caricato:**"
     auto_delete: "⏱ I paste verranno eliminati automaticamente tra 6 ore."
     full_logs_hint: "Per il caricamento dei log completi, usa `hermes debug share --nous` dalla CLI."

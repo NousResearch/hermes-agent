@@ -162,6 +162,7 @@ gateway:
     codex_incomplete: "⚠️ Codex app-server-saampersing is nie voltooi nie — die draad is onveranderd. Kyk na die app-server-logs, probeer /compress weer, of /reset vir 'n skoon sessie."
   debug:
     upload_failed: "✗ Kon nie ontfoutverslag oplaai nie: {error}"
+    upload_failed_hint: "Voer `hermes debug share --nous` in 'n terminaal op die rekenaar waar Hermes loop uit om die volledige logs eerder privaat te stuur (Nous-interne berging, slegs sigbaar vir Nous-personeel en goedgekeurde Discord-moderators), of gebruik Send diagnostics in die rekenaartoepassing. Voer `hermes debug share --local` daar uit om die verslag te druk sonder om dit op te laai."
     header: "**Ontfoutverslag opgelaai:**"
     auto_delete: "⏱ Plakke sal outomaties oor 6 uur uitgevee word."
     full_logs_hint: "Vir volledige loglae, gebruik `hermes debug share --nous` vanaf die CLI."

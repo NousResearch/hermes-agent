@@ -1439,7 +1439,8 @@ class GatewaySlashCommandsMixin(
             try:
                 urls = {t("gateway.debug.report_label"): upload_to_pastebin(report)}
             except Exception as exc:
-                return t("gateway.debug.upload_failed", error=redact_debug_support_text(exc))
+                return "\n\n".join((t("gateway.debug.upload_failed", error=redact_debug_support_text(exc)),
+                                    t("gateway.debug.upload_failed_hint")))
             _schedule_auto_delete(list(urls.values()))  # paste.rs only; dpaste.com has no delete
             label_width = max(len(k) for k in urls)
             # The 6-hour line is only true for paste.rs; the privacy notice above already states

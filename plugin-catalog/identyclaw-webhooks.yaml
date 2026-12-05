@@ -1,7 +1,7 @@
 name: identyclaw-webhooks
 title: IdentyClaw Webhooks
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: c670f74b7a2d0213b9f72bf777f803483e9af627
+sha: 3a45ad1bcc11a2ac791f3cb7820eed41b8abbd1a
 subdir: packages/webhooks
 version: "0.2.2"
 description: >-

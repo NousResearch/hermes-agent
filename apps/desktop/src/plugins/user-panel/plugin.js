@@ -21,6 +21,7 @@ import {
   GlyphSpinner,
   host,
   Input,
+  OrganizationMark,
   TITLEBAR_AREAS,
   unitalkBrandIcon,
   usePortalShell,
@@ -80,11 +81,14 @@ function AccountAvatar({ className, imageUrl, label }) {
       })
 }
 
-/** The trigger's face: the plain account avatar in the titlebar, or the Unitalk mark when the
- *  redesigned global nav hosts the panel in its brand slot. */
+/** The trigger's face: the plain account avatar in the titlebar, or the active organization's
+ *  logo/initials when the redesigned global nav hosts the panel in its brand slot. Signed out
+ *  keeps the Unitalk mark. */
 function TriggerMark({ imageUrl, label, trigger }) {
   if (trigger === 'brand') {
-    return jsx('img', { alt: '', className: 'size-7 shrink-0 object-contain', src: unitalkBrandIcon })
+    return imageUrl || label
+      ? jsx(OrganizationMark, { className: 'size-7', imageUrl, name: label })
+      : jsx('img', { alt: '', className: 'size-7 shrink-0 object-contain', src: unitalkBrandIcon })
   }
 
   return imageUrl

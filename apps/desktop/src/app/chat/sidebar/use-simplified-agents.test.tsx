@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { $botMeta } from '@/plugins/hermes-bots/data'
@@ -11,6 +11,10 @@ import { makeSessionInfo } from '@/test/session-info'
 
 import { agentKey, useSimplifiedAgents } from './use-simplified-agents'
 
+const unitalkAgentName = vi.hoisted(() => ({ value: null as null | string }))
+
+vi.mock('@/hooks/use-unitalk-agent-name', () => ({ useUnitalkAgentName: () => unitalkAgentName.value }))
+
 const roster = (sources: { connectionId: string; label: string }[]) =>
   ({
     primaryConnectionId: 'local',
@@ -20,6 +24,7 @@ const roster = (sources: { connectionId: string; label: string }[]) =>
 
 beforeEach(() => {
   window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  unitalkAgentName.value = null
   $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
   $connectionsRegistry.set(null)
   $fleetRoster.set(null)
@@ -171,6 +176,7 @@ it('falls back to another machine’s display name, then the profile name', () =
   } as unknown as NonNullable<typeof $fleetRoster.value>)
 
   const { result } = renderHook(() => useSimplifiedAgents([]))
+
   const labels = result.current.agents
     .filter(agent => agent.connectionId === 'remote-1')
     .map(agent => [agent.profile, agent.label])
@@ -198,4 +204,28 @@ it('still shows the backend’s title when this window has no local record', () 
   const { result } = renderHook(() => useSimplifiedAgents([]))
 
   expect(result.current.agents[0].label).toBe('Concierge')
+})
+
+it('shows the Unitalk agent name for the default agent ahead of its title and display name', () => {
+  unitalkAgentName.value = 'med-inc'
+  $profiles.set([
+    { bot_title: 'Concierge', display_name: 'Home', is_default: true, name: 'default' }
+  ] as typeof $profiles.value)
+
+  const { result } = renderHook(() => useSimplifiedAgents([]))
+
+  expect(result.current.agents[0].label).toBe('med-inc')
+})
+
+it('leaves a non-default agent named by its own label while the default uses the Unitalk agent name', () => {
+  unitalkAgentName.value = 'med-inc'
+  $profiles.set([{ is_default: true, name: 'default' }, { name: 'research' }] as typeof $profiles.value)
+
+  const { result } = renderHook(() => useSimplifiedAgents([]))
+  const labels = result.current.agents.map(agent => [agent.profile, agent.label])
+
+  expect(labels).toEqual([
+    ['default', 'med-inc'],
+    ['research', 'research']
+  ])
 })

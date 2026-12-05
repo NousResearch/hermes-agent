@@ -13,15 +13,16 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
+import { OrganizationMark } from '@/components/ui/organization-mark'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { Slot } from '@/contrib/react/slot'
 import { useContributions } from '@/contrib/react/use-contributions'
-import { useUnitalkAgentName } from '@/hooks/use-unitalk-agent-name'
 import { useI18n } from '@/i18n'
 import { Search } from '@/lib/icons'
 import { isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { GLOBAL_NAV_BRAND_AREA } from '@/sdk/areas'
+import { $clerkSession } from '@/store/clerk-session'
 import { openCommandPalette } from '@/store/command-palette'
 import { $cronJobs } from '@/store/cron'
 import {
@@ -225,14 +226,24 @@ function RailButton({
   )
 }
 
-/** Keep the fork's mark in the redesigned global navigation. A plugin may claim the badge slot
- *  (`GLOBAL_NAV_BRAND_AREA`) — the user panel turns the mark into the account menu; the static
- *  mark is the fallback when no render contribution is registered. */
+/** The active organization's mark in the redesigned global navigation. A plugin may claim the badge
+ *  slot (`GLOBAL_NAV_BRAND_AREA`) — the user panel turns the mark into the account menu; otherwise
+ *  the active Clerk organization (logo or initials) is the fallback, and the fork's mark when there
+ *  is no organization. */
 function GlobalNavBrandBadge() {
   const items = useContributions(GLOBAL_NAV_BRAND_AREA)
+  const organization = useStore($clerkSession).activeOrganization
 
   if (items.some(item => item.render)) {
     return <Slot area={GLOBAL_NAV_BRAND_AREA} />
+  }
+
+  if (organization) {
+    return (
+      <span className="contents" data-slot="global-nav-badge">
+        <OrganizationMark className="size-7" imageUrl={organization.imageUrl} name={organization.name} />
+      </span>
+    )
   }
 
   return (
@@ -446,7 +457,7 @@ function useGlobalNavResize() {
  *  sidebar that resizes (200–320px) and collapses to a 74px icon strip. */
 export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()
-  const agentName = useUnitalkAgentName()
+  const activeOrganization = useStore($clerkSession).activeOrganization
   const { pathname, search } = useLocation()
   const sessionId = useStore($focusedStoredSessionId)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
@@ -640,7 +651,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
         <GlobalNavBrandBadge />
         {!collapsed && (
           <>
-            <span className="portal-nav-brand">{agentName ?? t.updates.appName}</span>
+            <span className="portal-nav-brand">{activeOrganization?.name ?? t.updates.appName}</span>
             <Tip label={t.titlebar.search}>
               <Button
                 aria-label={t.titlebar.search}

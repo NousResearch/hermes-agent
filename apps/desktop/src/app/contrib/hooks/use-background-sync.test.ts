@@ -26,6 +26,14 @@ import {
   publishSessionState,
   SESSION_WATCHDOG_TIMEOUT_MS
 } from '@/store/session-states'
+import {
+  claimTranscriptTailCapture,
+  clearTranscriptTailPaging,
+  recordTranscriptBackfillPage,
+  recordTranscriptTail,
+  rewindTranscriptTail,
+  transcriptTailState
+} from '@/store/transcript-tail'
 import { makeSessionInfo } from '@/test/session-info'
 
 import {
@@ -1521,5 +1529,109 @@ describe('an empty persisted page over a populated runtime', () => {
         .get(ACTIVE_RUNTIME_ID)
         ?.messages.flatMap(message => message.parts.map(part => ('text' in part ? part.text : '')))
     ).toContain('a newer answer')
+  })
+
+  it('seeds an LRU-evicted paging entry on signature-matched active and tile refreshes without clobbering existing boundaries', async () => {
+    clearTranscriptTailPaging()
+    const owner = { connectionId: 'local', profile: 'default' }
+    const latestPage = (sessionId: string) => ({
+      messages: [
+        { content: 'q', id: 181, role: 'user' as const, timestamp: 1 },
+        { content: 'a', id: 182, role: 'assistant' as const, timestamp: 2 }
+      ],
+      pagination: {
+        has_more: true,
+        limit: 120,
+        next_cursor: 'cursor-181',
+        offset: 0,
+        order: 'latest' as const,
+        returned: 2
+      },
+      profile: 'default',
+      session_id: sessionId
+    })
+
+    // Simulate real getLatestSessionMessages claiming the refresh capture sink synchronously.
+    vi.mocked(getLatestSessionMessages).mockImplementation(async (id: string) => {
+      const sink = claimTranscriptTailCapture()
+      const page = latestPage(id)
+
+      if (sink) {
+        sink.capture(id, page, owner, owner)
+      } else {
+        recordTranscriptTail(id, page, owner, owner)
+      }
+
+      return page as never
+    })
+
+    // 1. Active pane: first refresh populates signature; clearTranscriptTailPaging simulates LRU eviction.
+    const fixture = makeRefresh(() => owner)
+    await fixture.refresh()
+    expect(fixture.updateSessionState).toHaveBeenCalledTimes(1)
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)?.nextCursor).toBe('cursor-181')
+
+    clearTranscriptTailPaging()
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)).toBeUndefined()
+
+    // Signature now matches so updateSessionState is skipped, yet the missing tail entry must be restored.
+    await fixture.refresh()
+    expect(fixture.updateSessionState).toHaveBeenCalledTimes(1)
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)).toMatchObject({
+      cursorBacked: true,
+      nextCursor: 'cursor-181',
+      possiblyTruncated: true
+    })
+
+    // Existing deeper backfill boundary on the active session stays untouched on a signature-matched refresh.
+    recordTranscriptBackfillPage(
+      ACTIVE_STORED_ID,
+      {
+        messages: [{ content: 'older', id: 61, role: 'user' as const }],
+        pagination: { has_more: true, limit: 120, next_cursor: 'cursor-61', offset: 0, order: 'latest', returned: 1 }
+      },
+      owner,
+      { usedCursor: true }
+    )
+    await fixture.refresh()
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)?.nextCursor).toBe('cursor-61')
+
+    // 2. Inactive tile: signature already matches, but tail LRU evicted TILE_STORED_ID.
+    const TILE_STORED_ID = 'stored-tile-evicted'
+    const TILE_RUNTIME_ID = 'runtime-tile-evicted'
+    const tileSignatureRef = { current: new Map<string, string>() }
+    const tilePage = latestPage(TILE_STORED_ID)
+    tileSignatureRef.current.set(`tile:${TILE_STORED_ID}`, sessionMessagesSignature(tilePage.messages))
+    expect(transcriptTailState(TILE_STORED_ID, owner)).toBeUndefined()
+
+    const tileUpdate = vi.fn()
+    await act(async () => {
+      await reconcileTileTranscriptsForTest({
+        requestSequenceRef: { current: 0 },
+        signatureRef: tileSignatureRef,
+        tiles: [{ runtimeId: TILE_RUNTIME_ID, storedSessionId: TILE_STORED_ID }],
+        updateSessionState: tileUpdate
+      })
+    })
+    expect(tileUpdate).not.toHaveBeenCalled()
+    expect(transcriptTailState(TILE_STORED_ID, owner)).toMatchObject({
+      cursorBacked: true,
+      nextCursor: 'cursor-181',
+      possiblyTruncated: true
+    })
+
+    // Existing rewound offset boundary on the tile stays untouched on a signature-matched refresh.
+    expect(rewindTranscriptTail(TILE_STORED_ID, 1, owner)).toBe(true)
+    expect(transcriptTailState(TILE_STORED_ID, owner)?.nextCursor).toBeUndefined()
+    await act(async () => {
+      await reconcileTileTranscriptsForTest({
+        requestSequenceRef: { current: 0 },
+        signatureRef: tileSignatureRef,
+        tiles: [{ runtimeId: TILE_RUNTIME_ID, storedSessionId: TILE_STORED_ID }],
+        updateSessionState: tileUpdate
+      })
+    })
+    expect(transcriptTailState(TILE_STORED_ID, owner)?.nextCursor).toBeUndefined()
+    expect(transcriptTailState(TILE_STORED_ID, owner)?.nextOffset).toBe(1)
   })
 })

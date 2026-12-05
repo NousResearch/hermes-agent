@@ -142,13 +142,15 @@ class _FakeStore:
     def __init__(self, row):
         from types import SimpleNamespace
 
-        from persistence.conversation.messages import PromptPage
+        from persistence.conversation.messages import PromptPage, TranscriptPage
 
         page = PromptPage(messages=(_WireRow(row),), row_id=1, limit=120, returned=1, offset=0, total=1,
                           has_older=False, has_newer=False)
+        transcript_page = TranscriptPage(rows=(_WireRow(row),), has_more=False, next_cursor=None)
         self.sessions = SimpleNamespace(resolve_id=lambda sid: sid)
         self.lineage = SimpleNamespace(resolve_resume_target=lambda sid: sid)
         self.messages = SimpleNamespace(read_transcript=lambda *args, **kwargs: (_WireRow(row),),
+                                        read_transcript_page=lambda *args, **kwargs: transcript_page,
                                         read_prompt_page=lambda *args, **kwargs: page)
 
 

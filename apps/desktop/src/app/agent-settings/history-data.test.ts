@@ -13,7 +13,7 @@ const plugin = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/legacy-session-owner-backfill', () => ({ maybeBackfillLegacySessionOwners: vi.fn() }))
-vi.mock('@/store/transcript-tail', () => ({ recordTranscriptTail: vi.fn() }))
+vi.mock('@/store/transcript-tail', () => ({ claimTranscriptTailCapture: () => null, recordTranscriptTail: vi.fn() }))
 vi.mock('@/api/client', async importOriginal => ({ ...(await importOriginal<typeof ClientApi>()), hermesApi: vi.fn() }))
 vi.mock('@/store/gateway', () => ({ requestGatewayForAgent: vi.fn() }))
 vi.mock('@/plugins/hermes-bots/group-chat', () => ({ $groupChats: { get: () => plugin.rooms } }))

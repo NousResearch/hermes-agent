@@ -1,7 +1,7 @@
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
-import { pageHonorsLatestOrder, recordTranscriptTail } from '@/store/transcript-tail'
+import { claimTranscriptTailCapture, pageHonorsLatestOrder, recordTranscriptTail } from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
   ProjectMembershipEdit,
@@ -628,6 +628,7 @@ export function getSessionMessages(
   id: string,
   profile?: ProfileScope,
   page: {
+    beforeCursor?: string
     limit?: number
     offset?: number
     order?: 'latest' | 'oldest'
@@ -649,7 +650,7 @@ export function getSessionMessages(
     query.set('limit', String(page.limit))
   }
 
-  if (page.offset !== undefined) {
+  if (page.offset !== undefined && !page.beforeCursor) {
     query.set('offset', String(page.offset))
   }
 
@@ -663,6 +664,10 @@ export function getSessionMessages(
 
   if (page.toolPreviewChars !== undefined && page.toolPreviewChars > 0) {
     query.set('tool_preview_chars', String(page.toolPreviewChars))
+  }
+
+  if (page.beforeCursor) {
+    query.set('before_cursor', page.beforeCursor)
   }
 
   const suffix = query.size ? `?${query.toString()}` : ''
@@ -727,6 +732,9 @@ export function getLatestSessionMessages(
   // Only the lookup key is normalized — backfill replays `route` verbatim.
   const ambientConnectionId = route.connectionId || ambientOwnerConnectionId()
   const ambientProfile = getApiRequestProfile() || 'default'
+  // Synchronously claim any enclosing background-refresh capture sink so only
+  // this request defers tail mutation; foreground hydrations get null.
+  const tailCapture = claimTranscriptTailCapture?.() ?? null
 
   // includeCompacted: durable display history must include rows preserved by
   // in-place compaction (active=0, compacted=1); without them the transcript
@@ -766,10 +774,18 @@ export function getLatestSessionMessages(
       profile: route.profile || page.profile || ambientProfile
     }
 
-    recordTranscriptTail(id, authoritativePage, route, owner)
+    if (tailCapture) {
+      tailCapture.capture(id, authoritativePage, route, owner)
 
-    if (authoritativePage.session_id && authoritativePage.session_id !== id) {
-      recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, owner)
+      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
+        tailCapture.capture(authoritativePage.session_id, authoritativePage, route, owner)
+      }
+    } else {
+      recordTranscriptTail(id, authoritativePage, route, owner)
+
+      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
+        recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, owner)
+      }
     }
 
     return authoritativePage
@@ -859,12 +875,13 @@ export function getOlderSessionMessages(
   id: string,
   profile: ProfileScope,
   offset: number,
-  limit: number = LATEST_SESSION_MESSAGES_LIMIT
+  limit: number = LATEST_SESSION_MESSAGES_LIMIT,
+  beforeCursor?: string
 ): Promise<SessionMessagesResponse> {
   return getSessionMessages(id, profile, {
     includeCompacted: true,
     limit,
-    offset,
+    ...(beforeCursor ? { beforeCursor } : { offset }),
     order: 'latest',
     toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
   })

@@ -197,6 +197,8 @@ def test_room_log_keeps_a_members_tools_under_its_reply_and_out_of_the_next_prom
         reply = next(e for e in log if e["kind"] == "message.member" and e["actor"]["id"] == "scout")
         record = next(e for e in log if e["kind"] == "turn.tools")
         assert record["payload"]["message_event_id"] == reply["event_id"] and record["payload"]["member_id"] == "scout"
+        # No task_id: lead routing counts a turn.* event carrying its task_id as that turn's terminal receipt.
+        assert "task_id" not in record["payload"]
         assert record["payload"]["tools"] == [{"name": "read_file", "status": "ok", "duration_s": 0.2},
                                               {"name": "web_search", "status": "error", "duration_s": 1.5}]
         # Nothing argument-derived in the log or in the page a member's gateway replicates.

@@ -12,7 +12,10 @@ import subprocess
 import sys
 from typing import Dict
 
+from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.turn_lineage import mark_turn_child_env
+from terminal_backends.workspace_paths import _registered_task_cwd_override
+from tools.terminal_tool import get_session_cwd
 
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
@@ -309,23 +312,13 @@ def _child_cwd_ladder(mode: str, staging_dir: str, task_id: str = "") -> tuple[s
         return staging_dir, ""
     missing = ""
     if task_id:
-        try:
-            from tools.terminal_tool import get_session_cwd
-            recorded = get_session_cwd(task_id)
-        except Exception:
-            recorded = None
+        recorded = get_session_cwd(task_id)
         if recorded and os.path.isdir(recorded):
             return recorded, ""
-        missing = str(recorded or "")
-        try:
-            from terminal_backends.workspace_paths import _registered_task_cwd_override
-            session_cwd = _registered_task_cwd_override(task_id)
-        except Exception:
-            session_cwd = None
+        session_cwd = _registered_task_cwd_override(task_id)
+        missing = str(recorded or session_cwd or "")
         if session_cwd and os.path.isdir(session_cwd):
-            return session_cwd, missing
-        missing = missing or str(session_cwd or "")
-    from agent.runtime_cwd import process_cwd, scope_terminal_cwd
+            return session_cwd, missing if recorded else ""
     raw = scope_terminal_cwd().strip()
     configured = os.path.expanduser(raw) if raw else ""
     # process_cwd(): a deleted process cwd (removed worktree) is skipped, not raised.

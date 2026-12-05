@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path, PurePosixPath
 
+from agent.runtime_cwd import process_cwd
 from agent.runtime_self_protection import split_entry
 from terminal_backends.config import _is_container_backend
 
@@ -328,8 +329,6 @@ def _resolve_base_dir(
         return _anchor(text, os.getcwd, container_paths)
     # A backend's relative cwd is anchored to the process cwd once, here; a deleted process
     # cwd (removed worktree) falls back to home, like the terminal tool's _safe_getcwd.
-    from agent.runtime_cwd import process_cwd
-
     def _cwd() -> str:
         return process_cwd() or os.path.expanduser("~")
     return _anchor(_host_text(root or _cwd(), container_paths, task_id), _cwd, container_paths)

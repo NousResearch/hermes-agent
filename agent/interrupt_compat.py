@@ -46,6 +46,11 @@ def request_hard_interrupt(
     exposed in model-visible tool cancellation output, forwarded only when the callable
     explicitly supports it. Returns ``False`` only when neither callable is available.
     """
+    if not isinstance(getattr(agent, "_delegate_stop_cause", None), str):  # why a resumable child stopped; the first wins
+        try:
+            agent._delegate_stop_cause = tool_reason or "explicit stop requested"
+        except AttributeError:
+            pass
     # Static lookup first: a dynamic ``__getattr__`` proxy (unspecced MagicMock, RPC
     # facade) must not be treated as genuinely implementing the new ABI.
     try:

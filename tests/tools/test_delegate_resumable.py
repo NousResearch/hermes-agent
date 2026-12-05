@@ -81,7 +81,7 @@ def test_a_limit_stopped_child_is_continued_after_a_restart_on_its_own_transcrip
     assert _db_rows(parent)[sid][0] == "completed"
 
 
-@pytest.mark.parametrize("cause", ["gateway", "user"])
+@pytest.mark.parametrize("cause", ["gateway", "user", "unrecorded", "system"])
 def test_a_gateway_shutdown_leaves_a_resumable_record_and_a_user_stop_does_not(cause):
     import threading
 
@@ -92,8 +92,11 @@ def test_a_gateway_shutdown_leaves_a_resumable_record_and_a_user_stop_does_not(c
     started, release = threading.Event(), threading.Event()
     model = _ScriptedModel()
 
+    parent_child = []
+
     def build(**kw):
         child = model(**kw)
+        parent_child.append(child)
         ok = child.run_conversation.side_effect
 
         def run_conversation(user_message, **rest):
@@ -111,6 +114,11 @@ def test_a_gateway_shutdown_leaves_a_resumable_record_and_a_user_stop_does_not(c
         assert started.wait(10)
         if cause == "gateway":
             interrupt_all(reason="gateway shutdown (test)", resumable=True)  # gateway/run_shutdown.py's call
+        elif cause == "system":  # a producer that is not a person (watchdog, lease loss) stops it
+            from agent.subagents.child_run import _signal_child_stop
+            _signal_child_stop(parent_child[0], "stopped", tool_reason="lease lost")
+        elif cause == "unrecorded":  # the child is killed and nothing recorded why
+            pass
         else:
             with _active_subagents_lock:
                 assert sid in _active_subagents
@@ -121,6 +129,8 @@ def test_a_gateway_shutdown_leaves_a_resumable_record_and_a_user_stop_does_not(c
     state, pinned, record = _db_rows(parent)[sid]
     if cause == "gateway":
         assert (state, record["resume_mode"], record["stop_cause"]) == ("resumable", "AUTO_ON_BOOT", "gateway_shutdown")
+    elif cause in ("unrecorded", "system"):  # #164344: an unknown cause is not a deliberate stop
+        assert (state, record["resume_mode"]) == ("resumable", "AUTO_AT") and record["next_attempt_at"] <= time.time()
     else:
         assert (state, pinned) == ("stopped", 0)
 

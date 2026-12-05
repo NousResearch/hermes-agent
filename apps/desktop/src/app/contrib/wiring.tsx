@@ -28,6 +28,7 @@ import { SendDiagnosticsHost } from '@/components/send-diagnostics-dialog'
 import { TipHost } from '@/components/tips'
 import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
 import { emitGatewayEvent } from '@/contrib/events'
+import { getLatestSessionMessages } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isMessagingSource } from '@/lib/session-source'
@@ -145,6 +146,8 @@ import { usePreviewRouting } from '../session/hooks/use-preview-routing'
 import { usePromptActions } from '../session/hooks/use-prompt-actions'
 import { useRouteResume } from '../session/hooks/use-route-resume'
 import { useSessionActions } from '../session/hooks/use-session-actions'
+import { transcriptRestScope } from '../session/hooks/use-session-actions/provisional-transcript'
+import { ambientResumeConnectionId } from '../session/hooks/use-session-actions/resume-owner'
 import { useSessionListActions } from '../session/hooks/use-session-list-actions'
 import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
@@ -1096,6 +1099,17 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // "session not found".
   const openStoredSession = (sessionId: string, session?: SessionInfo) => {
     const ownerRoute = sessionOwnerRouteFromRow(session)
+
+    // Dispatch the newest-page read at click time, before React commits the
+    // route transition (HADESK-427): the browser is already waiting on REST
+    // when the chat surface mounts, so the 250ms "dispatch after commit" gap
+    // disappears. `resumeSession` reuses this in-flight read when its resolved
+    // scope matches.
+    void Promise.resolve()
+      .then(() =>
+        getLatestSessionMessages(sessionId, transcriptRestScope(ownerRoute, session, ambientResumeConnectionId()))
+      )
+      .catch(() => undefined)
 
     if (ownerRoute) {
       requestSessionResume(sessionId, ownerRoute)

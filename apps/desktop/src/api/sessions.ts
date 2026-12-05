@@ -723,10 +723,65 @@ export const TOOL_OUTPUT_PREVIEW_CHARS = 2048
  */
 export const LATEST_SESSION_MESSAGES_LIMIT = 120
 
+// ── Click-time / resume coalescing (HADESK-427) ─────────────────────────────
+// A session switch fires the click-time prefetch, the provisional paint path,
+// and the resume prefetch within the same tick. They all ask for the same
+// newest page. Coalesce the in-flight read AND a just-settled response for a
+// short window so the switch dispatches ONE `GET /messages` instead of two or
+// three duplicates.
+//
+// Keyed by the EXACT resolved request route (connection, profile), the stored
+// id, and passive-ness: a cross-profile probe at the same time must never
+// receive another backend's page, and a passive background read must never
+// satisfy a foreground read. `fresh` and `tailCapture` callers bypass the cache
+// entirely — a post-barrier reread must observe a just-committed turn, and a
+// tail capture must run for its own caller.
+const LATEST_MESSAGES_PREFETCH_TTL_MS = 750
+const LATEST_MESSAGES_PREFETCH_MAX = 8
+
+interface LatestMessagesPrefetchEntry {
+  at: number
+  promise: Promise<SessionMessagesResponse>
+}
+
+const latestMessagesPrefetch = new Map<string, LatestMessagesPrefetchEntry>()
+
+function latestMessagesPrefetchKey(
+  id: string,
+  route: { connectionId?: null | string; profile?: null | string },
+  passive: boolean
+): string {
+  return JSON.stringify([route.connectionId ?? '', route.profile ?? '', id, passive])
+}
+
+function pruneLatestMessagesPrefetch(now: number): void {
+  for (const [key, entry] of latestMessagesPrefetch) {
+    if (now - entry.at > LATEST_MESSAGES_PREFETCH_TTL_MS) {
+      latestMessagesPrefetch.delete(key)
+    }
+  }
+
+  while (latestMessagesPrefetch.size > LATEST_MESSAGES_PREFETCH_MAX) {
+    const oldest = latestMessagesPrefetch.keys().next().value
+
+    if (oldest === undefined) {
+      break
+    }
+
+    latestMessagesPrefetch.delete(oldest)
+  }
+}
+
+/** Test/reset seam (also usable by gateway/profile teardown): forget every
+ *  coalesced in-flight or settled newest-page read. */
+export function clearLatestSessionMessagesPrefetch(): void {
+  latestMessagesPrefetch.clear()
+}
+
 export function getLatestSessionMessages(
   id: string,
   profile?: ProfileScope,
-  options: { passive?: boolean; tailCapture?: TranscriptTailCaptureSink } = {}
+  options: { fresh?: boolean; passive?: boolean; tailCapture?: TranscriptTailCaptureSink } = {}
 ): Promise<SessionMessagesResponse> {
   // Key pagination by the effective request owner, not the caller's spelling
   // (ambient, profile string, or explicit pin). Otherwise refreshes create
@@ -736,12 +791,24 @@ export function getLatestSessionMessages(
   // Only the lookup key is normalized — backfill replays `route` verbatim.
   const ambientConnectionId = route.connectionId || ambientOwnerConnectionId()
   const ambientProfile = getApiRequestProfile() || 'default'
-  const { tailCapture, ...requestOptions } = options
+  const { fresh, tailCapture, ...requestOptions } = options
+  const coalesce = !fresh && !tailCapture
+  const prefetchKey = coalesce ? latestMessagesPrefetchKey(id, route, Boolean(options.passive)) : null
+
+  if (prefetchKey) {
+    pruneLatestMessagesPrefetch(Date.now())
+
+    const cached = latestMessagesPrefetch.get(prefetchKey)
+
+    if (cached) {
+      return cached.promise
+    }
+  }
 
   // includeCompacted: durable display history must include rows preserved by
   // in-place compaction (active=0, compacted=1); without them the transcript
   // silently ends at the compaction boundary and earlier turns are unreachable.
-  return getSessionMessages(
+  const request = getSessionMessages(
     id,
     profile,
     {
@@ -792,6 +859,31 @@ export function getLatestSessionMessages(
 
     return authoritativePage
   })
+
+  if (!prefetchKey) {
+    return request
+  }
+
+  const entry: LatestMessagesPrefetchEntry = { at: Date.now(), promise: request }
+  latestMessagesPrefetch.set(prefetchKey, entry)
+  pruneLatestMessagesPrefetch(entry.at)
+
+  request.then(
+    () => {
+      // The TTL starts when the response SETTLES, not when it was sent: a slow
+      // read must still be reusable for a beat after it lands.
+      if (latestMessagesPrefetch.get(prefetchKey)?.promise === request) {
+        entry.at = Date.now()
+      }
+    },
+    () => {
+      if (latestMessagesPrefetch.get(prefetchKey)?.promise === request) {
+        latestMessagesPrefetch.delete(prefetchKey)
+      }
+    }
+  )
+
+  return request
 }
 
 /**

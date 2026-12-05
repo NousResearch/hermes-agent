@@ -1,0 +1,116 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { deferred } from '@/test/deferred'
+
+vi.mock('@/lib/gateway-rpc', () => ({ isMissingRestEndpoint: () => false }))
+vi.mock('@/store/transcript-tail', () => ({
+  pageHonorsLatestOrder: () => true,
+  recordTranscriptTail: vi.fn()
+}))
+vi.mock('./client', () => ({
+  ambientOwnerConnectionId: vi.fn(() => 'local'),
+  capabilityScoped: vi.fn((scope: unknown) => (scope && typeof scope === 'object' ? scope : {})),
+  connectionScoped: vi.fn(() => ({ connectionId: 'local' })),
+  getApiRequestConnection: vi.fn(() => 'local'),
+  getApiRequestProfile: vi.fn(() => 'default'),
+  hermesApi: vi.fn(),
+  profileScoped: vi.fn(() => ({})),
+  sessionReadOwnerPin: vi.fn(() => ({}))
+}))
+
+const client = await import('./client')
+const { clearLatestSessionMessagesPrefetch, getLatestSessionMessages } = await import('./sessions')
+
+const hermesApi = vi.mocked(client.hermesApi)
+
+const response = (sessionId = 'sess-cache') =>
+  ({
+    messages: [{ content: 'hello', id: 1, role: 'user', timestamp: 1_000 }],
+    pagination: { has_more: false, limit: 120, next_cursor: null, offset: 0, order: 'latest', returned: 1 },
+    session_id: sessionId
+  }) as never
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: 1_000 })
+  clearLatestSessionMessagesPrefetch()
+  hermesApi.mockReset()
+})
+
+afterEach(() => {
+  clearLatestSessionMessagesPrefetch()
+  vi.useRealTimers()
+})
+
+describe('getLatestSessionMessages coalescing (HADESK-427)', () => {
+  it('joins the same in-flight read instead of dispatching a duplicate GET', async () => {
+    const pending = deferred<never>()
+    hermesApi.mockReturnValueOnce(pending.promise)
+    const first = getLatestSessionMessages('sess-cache')
+    const second = getLatestSessionMessages('sess-cache', undefined, { passive: false })
+
+    expect(hermesApi).toHaveBeenCalledTimes(1)
+    pending.resolve(response())
+    const [a, b] = await Promise.all([first, second])
+    expect(a).toBe(b)
+  })
+
+  it('reuses a just-settled response for the short TTL', async () => {
+    hermesApi.mockResolvedValueOnce(response())
+    await getLatestSessionMessages('sess-cache')
+    await getLatestSessionMessages('sess-cache')
+    expect(hermesApi).toHaveBeenCalledTimes(1)
+
+    vi.setSystemTime(1_800)
+    hermesApi.mockResolvedValueOnce(response())
+    await getLatestSessionMessages('sess-cache')
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('isolates different routes with the same stored id', async () => {
+    hermesApi.mockResolvedValue(response())
+    await getLatestSessionMessages('same-id', { connectionId: 'alpha', profile: 'work' })
+    await getLatestSessionMessages('same-id', { connectionId: 'beta', profile: 'work' })
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('never merges a passive read with a foreground read', async () => {
+    hermesApi.mockResolvedValue(response())
+    await getLatestSessionMessages('sess-cache', undefined, { passive: true })
+    await getLatestSessionMessages('sess-cache')
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('bypasses the cache for fresh reads', async () => {
+    hermesApi.mockResolvedValue(response())
+    await getLatestSessionMessages('sess-cache')
+    await getLatestSessionMessages('sess-cache', undefined, { fresh: true })
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('bypasses the cache for tail-capture reads', async () => {
+    const capture = { capture: vi.fn() }
+    hermesApi.mockResolvedValue(response())
+    await getLatestSessionMessages('sess-cache', undefined, { tailCapture: capture })
+    await getLatestSessionMessages('sess-cache', undefined, { tailCapture: capture })
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+    expect(capture.capture).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops a failed read so the next call retries', async () => {
+    hermesApi.mockRejectedValueOnce(new Error('network down'))
+    await expect(getLatestSessionMessages('sess-cache')).rejects.toThrow('network down')
+
+    hermesApi.mockResolvedValueOnce(response())
+    await expect(getLatestSessionMessages('sess-cache')).resolves.toMatchObject({ session_id: 'sess-cache' })
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears settled entries on reset', async () => {
+    hermesApi.mockResolvedValue(response())
+    await getLatestSessionMessages('sess-cache')
+    clearLatestSessionMessagesPrefetch()
+    await getLatestSessionMessages('sess-cache')
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+  })
+})

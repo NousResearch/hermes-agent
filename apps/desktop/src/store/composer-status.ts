@@ -49,6 +49,10 @@ export interface ComposerStatusItem {
   id: string
   /** background process: captured stdout/stderr tail for the inline viewer. */
   output?: string
+  /** A durable projection row standing in for roster-reported work whose live
+   *  runtime rows have not arrived yet. Placeholders are display-only: no
+   *  Stop/Output/terminal action may fire with their synthetic id. */
+  placeholder?: boolean
   /** subagent: its own stored session id — row click opens that session window
    *  (livestreamed by the gateway's child-session mirror). */
   sessionId?: string
@@ -62,6 +66,11 @@ export interface ComposerStatusItem {
 // Writable source for background work, synced from the gateway's process
 // registry (`terminal(background=true)` spawns) via `process.list`.
 export const $backgroundStatusBySession = atom<Record<string, ComposerStatusItem[]>>({})
+/** When the last `process.list` snapshot for each runtime id reported NO live
+ *  (running) process. The durable stored-id projection uses this to release a
+ *  held row after a rebind: a live snapshot is stronger than the retained
+ *  pre-rebind row. */
+export const $backgroundSettledAtByRuntime = atom<Record<string, number>>({})
 // When the backend snapshot behind each list arrived: the freshness the
 // live-work roster compares against. Local removals (dismiss, auto-clear) carry
 // the snapshot's stamp forward; they are not new backend data.
@@ -235,7 +244,8 @@ const sameStatusItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
   a.goalStatus === b.goalStatus &&
   a.todoStatus === b.todoStatus &&
   a.depth === b.depth &&
-  a.sessionId === b.sessionId
+  a.sessionId === b.sessionId &&
+  a.placeholder === b.placeholder
 
 const stabilizeItems = (prev: ComposerStatusItem[] | undefined, next: ComposerStatusItem[]): ComposerStatusItem[] => {
   if (!prev) {
@@ -414,6 +424,15 @@ export function reconcileBackgroundProcesses(sid: string, procs: GatewayProcessE
   })
 
   const next = [...kept, ...fresh.values()]
+
+  // A snapshot with no RUNNING row is authoritative proof the session has no
+  // live background process. Record when it arrived so the durable stored-id
+  // projection can release a held row from a previous runtime binding.
+  if (!next.some(item => item.state === 'running')) {
+    const settled = $backgroundSettledAtByRuntime.get()
+
+    $backgroundSettledAtByRuntime.set({ ...settled, [sid]: Date.now() })
+  }
 
   // Dismissals only need remembering while the registry still reports the id.
   if (dismissed) {

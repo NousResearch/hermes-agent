@@ -1,0 +1,176 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { ClientSessionState } from '@/app/types'
+
+import {
+  $backgroundSettledAtByRuntime,
+  $backgroundStatusBySession,
+  type ComposerStatusItem
+} from './composer-status'
+import {
+  $durableStatusItemsByStoredSession,
+  mergeStatusItems,
+  resetDurableStatusCache
+} from './composer-status-durable'
+import {
+  $liveWorkRoster,
+  $liveWorkRosterRoutes,
+  setLiveWorkRosterRoutes,
+  setLiveWorkRosterSource
+} from './live-work-roster'
+import { $portalProjectSessions } from './portal-projects'
+import { $sessions } from './session'
+import { $sessionStates } from './session-states'
+
+const running = (id: string, title = `task ${id}`): ComposerStatusItem => ({
+  id,
+  state: 'running',
+  title,
+  type: 'background'
+})
+
+const boundState = (storedSessionId: string): ClientSessionState =>
+  ({ messages: [], storedSessionId }) as unknown as ClientSessionState
+
+const durableRows = (storedId = 'stored-a') => $durableStatusItemsByStoredSession.get()[storedId] ?? []
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: 1_000 })
+  resetDurableStatusCache()
+  $backgroundStatusBySession.set({})
+  $backgroundSettledAtByRuntime.set({})
+  $sessionStates.set({})
+  $sessions.set([])
+  $portalProjectSessions.set({})
+  $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
+})
+
+afterEach(() => {
+  resetDurableStatusCache()
+  $backgroundStatusBySession.set({})
+  $backgroundSettledAtByRuntime.set({})
+  $sessionStates.set({})
+  $sessions.set([])
+  $portalProjectSessions.set({})
+  $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
+  vi.clearAllTimers()
+  vi.useRealTimers()
+})
+
+describe('$durableStatusItemsByStoredSession', () => {
+  it('projects roster background counts at 0ms before any runtime binds', () => {
+    setLiveWorkRosterSource('ambient', [{ background: 2, session_id: 'stored-a', subagents: 0 }], 1_000, ['stored-a'])
+
+    const rows = durableRows()
+
+    expect(rows.map(row => row.id)).toEqual(['roster-bg:stored-a:0', 'roster-bg:stored-a:1'])
+    expect(rows[0]).toMatchObject({ placeholder: true, state: 'running', type: 'background' })
+  })
+
+  it('holds a running row across a runtime rebind until a live snapshot settles', () => {
+    $sessionStates.set({ 'rt-old': boundState('stored-a') })
+    $backgroundStatusBySession.set({ 'rt-old': [running('p1')] })
+
+    expect(durableRows().map(row => row.id)).toEqual(['p1'])
+
+    // Resume rebinds to a fresh runtime id and the old event feed is gone.
+    $sessionStates.set({ 'rt-new': boundState('stored-a') })
+    $backgroundStatusBySession.set({})
+
+    expect(durableRows().map(row => row.id)).toEqual(['p1'])
+
+    // The new runtime's process.list reports no running process.
+    vi.setSystemTime(2_000)
+    $backgroundSettledAtByRuntime.set({ 'rt-new': 2_000 })
+
+    expect(durableRows()).toEqual([])
+  })
+
+  it('never doubles a count once live rows arrive or the bound runtime settles', () => {
+    setLiveWorkRosterSource('ambient', [{ background: 2, session_id: 'stored-a', subagents: 0 }], 1_000, ['stored-a'])
+
+    const placeholders = durableRows()
+    expect(placeholders).toHaveLength(2)
+    expect(mergeStatusItems([], placeholders, { runtimeReconciled: true, storedBound: true })).toEqual([])
+
+    $sessionStates.set({ rt: boundState('stored-a') })
+    $backgroundStatusBySession.set({ rt: [running('p1')] })
+
+    const live = durableRows()
+    expect(live.map(row => row.id)).toEqual(['p1'])
+    const merged = mergeStatusItems([running('p1')], live)
+    expect(merged.map(row => row.id)).toEqual(['p1'])
+  })
+
+  it('adds a placeholder only for the roster count not covered by live rows', () => {
+    $sessionStates.set({ rt: boundState('stored-a') })
+    $backgroundStatusBySession.set({ rt: [running('p1')] })
+
+    // A roster read NEWER than the live event says two processes exist.
+    vi.setSystemTime(2_000)
+    setLiveWorkRosterSource('ambient', [{ background: 2, session_id: 'stored-a', subagents: 0 }], 2_000, ['stored-a'])
+
+    const rows = durableRows()
+    expect(rows.map(row => row.id).sort()).toEqual(['p1', 'roster-bg:stored-a:0'])
+
+    // Runtime rows are authoritative for background rows: the placeholder
+    // disappears instead of adding a second row to the live count.
+    expect(mergeStatusItems([running('p1')], rows).map(row => row.id)).toEqual(['p1'])
+  })
+
+  it('withholds rows when current routes claim the id for two sources', () => {
+    setLiveWorkRosterRoutes({ source_a: ['shared'], source_b: ['shared'] })
+    setLiveWorkRosterSource('source-a', [{ background: 2, session_id: 'shared', subagents: 0 }], 1_000, ['shared'])
+    setLiveWorkRosterSource('source-b', [{ background: 0, session_id: 'shared', subagents: 0 }], 1_000, ['shared'])
+    $sessionStates.set({ rt: boundState('shared') })
+    $backgroundStatusBySession.set({ rt: [running('p1')] })
+
+    expect($durableStatusItemsByStoredSession.get().shared).toBeUndefined()
+  })
+
+  it('drops a held row when a route-covering roster read reports idle', () => {
+    $sessionStates.set({ rt: boundState('stored-a') })
+    $backgroundStatusBySession.set({ rt: [running('p1')] })
+    expect(durableRows()).toHaveLength(1)
+
+    vi.setSystemTime(2_000)
+    setLiveWorkRosterSource('ambient', [], 2_000, ['stored-a'])
+
+    expect(durableRows()).toEqual([])
+  })
+
+  it('expires a hold after the bounded TTL', () => {
+    $sessionStates.set({ rt: boundState('stored-a') })
+    $backgroundStatusBySession.set({ rt: [running('p1')] })
+    expect(durableRows()).toHaveLength(1)
+
+    $backgroundStatusBySession.set({})
+    vi.setSystemTime(61_001)
+    // Any store write forces the computed to observe the new clock.
+    $sessionStates.set({ rt: boundState('stored-a') })
+
+    expect(durableRows()).toEqual([])
+  })
+})
+
+describe('mergeStatusItems', () => {
+  it('lets runtime rows win by id and preserves runtime identity when nothing changes', () => {
+    const live = running('p1', 'live title')
+    const stale = running('p1', 'durable title')
+    const placeholder: ComposerStatusItem = {
+      id: 'roster-bg:stored-a:0',
+      placeholder: true,
+      state: 'running',
+      title: 'Background task',
+      type: 'background'
+    }
+
+    const merged = mergeStatusItems([live], [stale, placeholder])
+
+    expect(merged).toEqual([live])
+    expect(mergeStatusItems([live], [stale])).toEqual([live])
+  })
+})

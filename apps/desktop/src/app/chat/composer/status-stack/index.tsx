@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useMemo } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 
 import { blurComposerInput } from '@/app/chat/composer/focus'
 import { useComposerSurfaceId } from '@/app/chat/composer/scope'
@@ -12,17 +12,14 @@ import { composerDockCard } from '@/components/chat/composer-dock'
 import { StatusSection } from '@/components/chat/status-section'
 import { FreeTierNoticeStrip, useFreeTierNoticeOwner } from '@/components/free-tier/notice-strip'
 import { SharedMetricsConsentStrip, useSharedMetricsStripShown } from '@/components/shared-metrics/consent-strip'
-import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
-import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
 import { todoTree } from '@/lib/todos'
 import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $billingBlock } from '@/store/billing-block'
 import {
-  $statusItemsBySession,
   type ComposerStatusItem,
   dismissBackgroundProcess,
   groupStatusItems,
@@ -33,15 +30,17 @@ import { $freeTierRoute, $freeTierStatus, freeTierStripPending } from '@/store/f
 import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
 import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview-status'
 import { $sessionControlBySession, refreshSessionControl } from '@/store/session-control'
+import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { $threadScrolledUpBySession } from '@/store/thread-scroll'
 import { $retainedTodosBySession } from '@/store/todos'
 import { openSessionInNewWindow } from '@/store/windows'
 
+import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from './durable-status'
 import { PreviewStatusRow } from './preview-row'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
 import { StatusItemRow } from './status-row'
-import { SubagentSection } from './subagent-section'
+import { SeededSubagentSection } from './subagent-section'
 import { useBackgroundProcessSync } from './use-background-process-sync'
 import { useSubagentSnapshot } from './use-subagent-snapshot'
 
@@ -106,21 +105,25 @@ interface ComposerStatusStackProps {
 export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStatusStackProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
-  const storedSessionId = useStore(useSessionView().$storedId)
+  const location = useLocation()
+  const view = useSessionView()
+  const storedSessionId = useStore(view.$storedId)
+  const statusTarget = durableStatusTarget(view.kind, location.pathname, storedSessionId, sessionId)
+  const durableId = statusTarget.durableId
   const interfaceMode = useStore($interfaceMode)
   const shown = useMemo(() => shownInMode(interfaceMode), [interfaceMode])
   // Hydrate always (delegate cards and session dots read the same store after
   // a reload); keep POLLING only while the subagent group is on the shelf.
   useSubagentSnapshot(sessionId, shown(GROUP_TIER.subagent))
-  // Subscribe to THIS session's slice only. Both maps churn on other
-  // sessions' activity (subagent ticks, background polls, preview updates in
-  // any tile); a whole-map `useStore` re-rendered every mounted stack — one
-  // per open tile — on all of it. The per-key arrays are referentially stable
-  // across unrelated writes, so the slice hook bails out unless OUR session's
-  // items actually changed.
-  const items = useSessionSlice($statusItemsBySession, sessionId)
+  // Subscribe to THIS session's slice only; both maps churn on other
+  // sessions' activity, and the durable stored-id projection covers the
+  // rebind gap where the route names a chat whose runtime is not bound yet.
+  const { items, seededSubagents } = useDurableStatusItems(sessionId, statusTarget)
+  const subagentSummary = useStoreSelector($sessionSubagentSummaryById, map =>
+    durableId ? map[durableId] : undefined
+  )
   const retainedTodos = useSessionSlice($retainedTodosBySession, sessionId)
-  const busy = useStore(useSessionView().$busy)
+  const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, sessionId)
 
@@ -151,8 +154,14 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const hasRunningBackground = allGroups.some(g => g.type === 'background' && g.items.some(i => i.state === 'running'))
 
   const groups = useMemo(
-    () => allGroups.filter(group => shown(GROUP_TIER[group.type]) && (group.type !== 'goal' || !isStructuredSupported)),
-    [allGroups, isStructuredSupported, shown]
+    () =>
+      buildVisibleGroups(allGroups, {
+        seededSubagents,
+        shown: groupType => shown(GROUP_TIER[groupType]),
+        structuredSupported: isStructuredSupported,
+        subagentSummary
+      }),
+    [allGroups, isStructuredSupported, seededSubagents, shown, subagentSummary]
   )
 
   useBackgroundProcessSync(sessionId, hasRunningBackground, storedSessionId)
@@ -221,8 +230,19 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   }
 
   for (const group of groups) {
-    if (group.type === 'subagent' && sessionId) {
-      sections.push({ key: group.type, node: <SubagentSection key={sessionId} sessionId={sessionId} /> })
+    if (group.type === 'subagent') {
+      sections.push({
+        key: group.type,
+        node: (
+          <SeededSubagentSection
+            durableId={durableId}
+            runtimeBelongsToRoute={statusTarget.runtimeBelongsToRoute}
+            seeded={seededSubagents}
+            sessionId={sessionId}
+            summary={subagentSummary}
+          />
+        )
+      })
 
       continue
     }
@@ -231,21 +251,6 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       key: group.type,
       node: (
         <StatusSection
-          accessory={
-            group.type === 'subagent' ? (
-              <Tip label={<TipKeybindLabel actionId="nav.agents" text={t.statusStack.agents} />}>
-                <Button
-                  className="text-muted-foreground/75 hover:text-foreground/90"
-                  onClick={openAgents}
-                  size="micro"
-                  type="button"
-                  variant="text"
-                >
-                  {t.statusStack.agents}
-                </Button>
-              </Tip>
-            ) : undefined
-          }
           collapsedIndicator={
             hasRunningTodo(group) ? (
               <GlyphSpinner

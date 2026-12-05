@@ -84,6 +84,41 @@ interface StatusItemRowProps {
   onStop?: (id: string) => void
 }
 
+interface RowAffordances {
+  action: null | { label: string; onClick: () => void }
+  canOpen: boolean
+  onActivate: (() => void) | undefined
+}
+
+/** Placeholders have a synthetic id and no live runtime row: Stop/Dismiss/
+ *  terminal/open actions would fire RPCs with that fake id. */
+function rowAffordances(
+  item: ComposerStatusItem,
+  s: Translations['statusStack'],
+  handlers: { onDismiss?: (id: string) => void; onOpen?: () => void; onStop?: (id: string) => void }
+): RowAffordances {
+  if (item.placeholder) {
+    return { action: null, canOpen: false, onActivate: undefined }
+  }
+
+  if (item.type === 'background') {
+    const action =
+      item.state === 'running'
+        ? handlers.onStop && { label: s.stop, onClick: () => handlers.onStop?.(item.id) }
+        : handlers.onDismiss && { label: s.dismiss, onClick: () => handlers.onDismiss?.(item.id) }
+
+    return {
+      action: action ?? null,
+      canOpen: false,
+      onActivate: () => openAgentTerminal(item.id, item.title)
+    }
+  }
+
+  const canOpen = item.type === 'subagent' && Boolean(handlers.onOpen)
+
+  return { action: null, canOpen, onActivate: canOpen ? handlers.onOpen : undefined }
+}
+
 /**
  * Renders one {@link ComposerStatusItem} into the shared {@link StatusRow}.
  * Memoised + keyed by id so parent re-renders never remount it (the spinner
@@ -99,20 +134,7 @@ export const StatusItemRow = memo(function StatusItemRow({
   const { t } = useI18n()
   const s = t.statusStack
   const failed = item.state === 'failed'
-  const running = item.state === 'running'
-
-  const action =
-    item.type === 'background'
-      ? running
-        ? onStop && { label: s.stop, onClick: () => onStop(item.id) }
-        : onDismiss && { label: s.dismiss, onClick: () => onDismiss(item.id) }
-      : null
-
-  const canOpen = item.type === 'subagent' && !!onOpen
-
-  // Background rows link to their read-only terminal tab; subagents open their session.
-  const onActivate =
-    item.type === 'background' ? () => openAgentTerminal(item.id, item.title) : canOpen ? onOpen : undefined
+  const { action, canOpen, onActivate } = rowAffordances(item, s, { onDismiss, onOpen, onStop })
 
   return (
     <Fragment>

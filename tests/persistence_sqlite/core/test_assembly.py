@@ -236,7 +236,11 @@ def test_an_unknown_provider_raises_at_first_use_and_at_ready(monkeypatch):
     assert not (home / "state.db").exists()
     import hermes_cli.config_effective
 
-    monkeypatch.setattr(hermes_cli.config_effective, "load_user_config_effective", lambda: {"persistence": {"provider": "bogus"}})
+    def unknown_provider(*, read_only):
+        assert read_only is True
+        return {"persistence": {"provider": "bogus"}}
+
+    monkeypatch.setattr(hermes_cli.config_effective, "load_user_config_effective", unknown_provider)
     with persistence_assembly.open_persistence(persistence_assembly.profile_scope()) as current:
         with pytest.raises(ValueError, match=unknown):
             current.ready()

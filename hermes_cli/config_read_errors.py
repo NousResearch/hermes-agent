@@ -66,31 +66,34 @@ def format_config_parse_failure(config_path: Path, exc: Exception, *, fallback: 
 
 
 def _warn_config_parse_failure(
-    config_path: Path, exc: Exception, *, fallback: str = "defaults") -> None:
+    config_path: Path, exc: Exception, *, fallback: str = "defaults", read_only: bool = False) -> None:
     """Surface a config.yaml parse failure to log and stderr (once per file signature).
     Silent fallback to ``DEFAULT_CONFIG`` drops every user override, so this must be loud.
 
     ``fallback`` selects the message wording: ``"defaults"`` (fresh process, nothing else to serve) or
     ``"last-known-good"`` (in-process retention of the previously loaded config — see the codex#31188 port
     in ``hermes_cli.config._load_config_impl``).
+    ``read_only`` retains the failure record and stderr warning, without backups or file-backed log handlers.
     """
     try:
         from hermes_cli.config_backend import config_version
         sig = config_version(config_path)
-        key = (str(config_path), *sig)
+        key = (str(config_path), *sig, read_only)
         _CONFIG_PARSE_FAILURES[str(config_path)] = (*_failure_version(config_path), str(exc))
     except OSError:
-        key = (str(config_path), 0, 0, 0, 0)
+        key = (str(config_path), 0, 0, 0, 0, read_only)
     if key in _CONFIG_PARSE_WARNED:
         return
     _CONFIG_PARSE_WARNED.add(key)
     from hermes_cli.config_backups import backup_config
     # A read error leaves an intact file behind: no "corrupt" copy of a good file.
-    backup_path = None if isinstance(exc, OSError) else backup_config(config_path, "corrupt")
+    # A no-write reader must not rotate copies or suppress a later normal loader's backup.
+    backup_path = None if read_only or isinstance(exc, OSError) else backup_config(config_path, "corrupt")
     msg = format_config_parse_failure(config_path, exc, fallback=fallback)
     if backup_path is not None:
         msg += f" A copy of the broken file was saved to {backup_path}."
-    logger.warning("%s Details: %s", msg, _yaml_error_details(exc))
+    if not read_only:
+        logger.warning("%s Details: %s", msg, _yaml_error_details(exc))
     try:
         sys.stderr.write(f"⚠️  hermes config: {msg}\n    Details: {_yaml_error_details(exc)}\n")
         sys.stderr.flush()

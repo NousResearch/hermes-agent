@@ -86,7 +86,8 @@ def test_effective_is_user_plus_managed_plus_env_with_no_defaults(homes):
     }
 
 
-def test_warm_effective_reads_are_fresh_and_invalidate_after_env_or_file_change(homes):
+@pytest.mark.parametrize("read_only", [False, True])
+def test_warm_effective_reads_are_fresh_and_invalidate_after_env_or_file_change(homes, read_only):
     """The lock-free connection path keeps caller mutations private and never pins an old env value."""
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event, Thread
@@ -96,7 +97,10 @@ def test_warm_effective_reads_are_fresh_and_invalidate_after_env_or_file_change(
     home, managed = homes
     _write(home / "config.yaml", USER_YAML)
     _write(managed / "config.yaml", MANAGED_YAML)
-    expected = config_effective.load_user_config_effective()
+    from functools import partial
+
+    load = partial(config_effective.load_user_config_effective, read_only=read_only)
+    expected = load()
     entered, release = Event(), Event()
 
     def writer():
@@ -109,23 +113,23 @@ def test_warm_effective_reads_are_fresh_and_invalidate_after_env_or_file_change(
     assert entered.wait(5)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            observed = pool.submit(config_effective.load_user_config_effective).result(timeout=2)
+            observed = pool.submit(load).result(timeout=2)
             observed["model"]["api_key"] = "caller-only"
-            assert pool.submit(config_effective.load_user_config_effective).result(timeout=2) == expected
+            assert pool.submit(load).result(timeout=2) == expected
     finally:
         release.set()
         thread.join(5)
     assert not thread.is_alive()
     os.environ["FIXTURE_USER_KEY"] = "rotated-user-secret"
-    assert config_effective.load_user_config_effective()["model"]["api_key"] == "rotated-user-secret"
+    assert load()["model"]["api_key"] == "rotated-user-secret"
     os.environ["FIXTURE_MANAGED_URL"] = "https://rotated-managed.example"
-    assert config_effective.load_user_config_effective()["model"]["base_url"] == "https://rotated-managed.example"
+    assert load()["model"]["base_url"] == "https://rotated-managed.example"
     (home / "config.yaml").write_text("model:\n  default: changed/model\n", encoding="utf-8")
-    assert config_effective.load_user_config_effective()["model"]["default"] == "changed/model"
+    assert load()["model"]["default"] == "changed/model"
     (home / "config.yaml").write_text("[not, a, mapping]\n", encoding="utf-8")
-    config_effective.load_user_config_effective()
+    load()
     with pytest.raises(TypeError, match="root is not a mapping"):
-        config_effective.load_user_config_effective(fail_closed=True)
+        load(fail_closed=True)
 
 
 def test_broken_yaml_serves_last_good_and_fail_closed_raises(homes):
@@ -230,3 +234,112 @@ def test_a_managed_worker_reads_its_snapshot_as_root_only_when_the_session_runs_
 
     assert _worker_reads(root) == "https://session-snapshot.example.test/cb 0"
     assert _worker_reads(profile) == "refused 0"
+
+
+def _files_under(home):
+    return {str(p.relative_to(home)): (p.read_bytes(), p.stat().st_mtime_ns)
+            for p in home.rglob("*") if p.is_file()}
+
+
+def test_read_only_miss_does_not_consume_a_later_writers_backup(homes):
+    from hermes_cli.config_backups import list_config_backups
+    from hermes_cli.config_effective import load_user_config_effective
+
+    home, _ = homes
+    path = home / "config.yaml"
+    _write(path, USER_YAML)
+    before = _files_under(home)
+    good = load_user_config_effective(read_only=True)
+    assert _files_under(home) == before
+    assert not (home / "backups").exists()
+    assert load_user_config_effective() == good
+    backup, = list_config_backups(path, "good")
+    assert backup.read_bytes() == path.read_bytes()
+    assert not (home / "SOUL.md").exists()
+
+
+@pytest.mark.parametrize("recovery", ["memory", "backup", "none"])
+def test_read_only_corrupt_config_recovers_without_rotating_or_suppressing_writers_backup(homes, recovery):
+    from hermes_cli.config_backups import list_config_backups
+    from hermes_cli.config_effective import load_user_config_effective
+
+    home, _ = homes
+    path = home / "config.yaml"
+    good = {}
+    if recovery != "none":
+        _write(path, USER_YAML)
+        good = load_user_config_effective(read_only=recovery == "memory")
+    if recovery == "backup":
+        _reset_caches()
+    path.write_text("model: [unterminated", encoding="utf-8")
+    before = _files_under(home)
+    assert load_user_config_effective(read_only=True) == (good if recovery != "none" else {})
+    with pytest.raises(yaml.YAMLError):
+        load_user_config_effective(read_only=True, fail_closed=True)
+    assert _files_under(home) == before
+    assert load_user_config_effective() == (good if recovery != "none" else {})
+    corrupt, = list_config_backups(path, "corrupt")
+    assert corrupt.read_bytes() == path.read_bytes()
+    assert not (home / "SOUL.md").exists()
+
+
+def test_read_only_corrupt_diagnostics_do_not_write_profile_logs(homes, capsys):
+    import logging
+    from hermes_cli import config_read_errors
+    from hermes_cli.config_effective import load_user_config_effective
+
+    home, _ = homes
+    _write(home / "config.yaml", "database: [unterminated")
+    handler = logging.FileHandler(home / "config-errors.log")
+    config_read_errors.logger.addHandler(handler)
+    before = _files_under(home)
+    try:
+        assert load_user_config_effective(read_only=True) == {}
+        handler.flush()
+        assert _files_under(home) == before
+        assert config_read_errors.get_active_config_parse_failure() is not None
+        assert "settings file" in capsys.readouterr().err
+    finally:
+        config_read_errors.logger.removeHandler(handler)
+        handler.close()
+
+
+def test_read_only_missing_config_still_applies_managed_layer(homes):
+    from hermes_cli.config_effective import load_user_config_effective
+
+    home, managed = homes
+    _write(managed / "config.yaml", MANAGED_YAML)
+    before = _files_under(home)
+    assert load_user_config_effective(read_only=True) == {
+        "model": {"base_url": "https://managed.example"}, "display": {"skin": "managed-skin"},
+    }
+    assert _files_under(home) == before
+    assert not (home / "SOUL.md").exists()
+
+
+def test_read_only_profile_env_refs_do_not_borrow_launch_values_or_write(homes, monkeypatch):
+    import agent.secret_scope as ss
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    home, _ = homes
+    monkeypatch.setenv("SLACK_MCP_CLIENT_SECRET", "launch-value")
+    monkeypatch.setattr(ss, "_MULTIPLEX_ACTIVE", True)
+    monkeypatch.setattr(ss, "_AUTO_PINNED_HOME", None)
+    for name, secret in [("a", "profile-a"), ("b", "profile-b"), ("missing", None)]:
+        profile = home / "profiles" / name
+        profile.mkdir(parents=True)
+        _write(profile / "config.yaml", "model:\n  api_key: ${SLACK_MCP_CLIENT_SECRET}\n")
+        if secret:
+            (profile / ".env").write_text(f"SLACK_MCP_CLIENT_SECRET={secret}\n", encoding="utf-8")
+        token = set_hermes_home_override(str(profile))
+        before = _files_under(home)
+        try:
+            for _ in range(2):  # cold and warm use the same profile-aware expansion.
+                assert load_user_config_effective(read_only=True)["model"]["api_key"] == (
+                    secret or "${SLACK_MCP_CLIENT_SECRET}")
+        finally:
+            reset_hermes_home_override(token)
+        assert _files_under(home) == before
+        assert not (profile / "backups").exists()
+        assert not (profile / "SOUL.md").exists()

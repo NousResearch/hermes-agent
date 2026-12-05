@@ -775,7 +775,7 @@ def apply_database_pragmas(conn: sqlite3.Connection, *, db_label: str = "state.d
     try:
         from hermes_cli.config import cfg_get  # local: avoids a circular import
         from hermes_cli.config_effective import load_user_config_effective
-        cfg = load_user_config_effective()
+        cfg = load_user_config_effective(read_only=True)
     except Exception:
         return
     for pragma_name in ("cache_size", "mmap_size", "temp_store", "wal_autocheckpoint", "journal_size_limit"):

@@ -57,7 +57,7 @@ def _effective_cache_hit(path_key: str, cache_sig: Any) -> Optional[tuple[Any, .
     return cached
 
 
-def _recover_user_raw(config_path: Path, path_key: str, exc: Exception) -> dict[str, Any]:
+def _recover_user_raw(config_path: Path, path_key: str, exc: Exception, *, read_only: bool) -> dict[str, Any]:
     """Last-known-good raw user mapping after a parse failure: this process's last good parse,
     else the newest ``good`` copy in backups/config/, else ``{}`` (warned as defaults)."""
     raw = _LAST_GOOD_USER_RAW.get(path_key)
@@ -66,12 +66,14 @@ def _recover_user_raw(config_path: Path, path_key: str, exc: Exception) -> dict[
         from hermes_cli.config_backups import load_newest_good_backup
         raw = load_newest_good_backup(config_path)
         fallback = "last-known-good-backup"
-    _warn_config_parse_failure(config_path, exc, fallback=fallback if raw is not None else "defaults")
+    _warn_config_parse_failure(config_path, exc, fallback=fallback if raw is not None else "defaults", read_only=read_only)
     return copy.deepcopy(raw) if raw is not None else {}
 
 
 @one_override_scope_per_read
-def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False) -> dict[str, Any]:
+def load_user_config_effective(
+    config_path: Optional[Path] = None, *, fail_closed: bool = False, read_only: bool = False,
+) -> dict[str, Any]:
     """User ``config.yaml`` → ``${VAR}`` expansion → managed overlay → model-key canonicalization.
     NO ``DEFAULT_CONFIG`` merge: a key absent from the file (and from the managed layer) is absent
     here, so ``{}`` sentinels and presence-sensitive bridges keep working. An absent file is an
@@ -82,7 +84,11 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     user file — in-process first, then
     the newest ``backups/config/*.good.*`` copy — is served through the same pipeline, so a
     mid-edit torn write never silently drops user overrides (same contract as ``load_config``).
-    Cached on the user + managed file signatures and the values of every referenced env var."""
+    Cached on the user + managed file signatures and the values of every referenced env var.
+
+    ``read_only=True`` forbids filesystem writes, including good/corrupt backups and their
+    rotation. Recovery still reads existing backups. Its cache is separate and it never primes
+    the shared raw cache, so a reader cannot consume a normal loader's last-good backup work."""
     from agent.safe_worker_policy import worker_config_snapshot
 
     # A frozen-policy worker is detached from the profile's files: the owner-supplied
@@ -95,6 +101,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)
+    cache_key = f"{path_key}\0read-only" if read_only else path_key
     if not fail_closed:
         # Lock-free fast path for cache hits, the publication contract of ``_load_config_impl``: an entry is ONE
         # tuple replaced wholesale, so a reader sees a complete old or new entry; ``_CONFIG_LOCK`` only serializes
@@ -102,14 +109,14 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
         # hit must not queue behind ``save_config()``. A lost race or any surprise falls through to the lock.
         try:
             _, fast_sig = _config._load_config_cache_sig(config_path)
-            hit = _effective_cache_hit(path_key, fast_sig)
+            hit = _effective_cache_hit(cache_key, fast_sig)
             if hit is not None:
                 return copy.deepcopy(hit[len(fast_sig)])
         except Exception:  # health: allow BLE001 -- the locked path below is the fully defensive one
             pass
     with _config._CONFIG_LOCK:
         user_sig, cache_sig = _config._load_config_cache_sig(config_path)
-        cached = _effective_cache_hit(path_key, cache_sig)
+        cached = _effective_cache_hit(cache_key, cache_sig)
         if cached is not None:
             n = len(cache_sig) if cache_sig is not None else 0
             if fail_closed and cached[n + 2] is not True:
@@ -117,7 +124,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
                 loaded = read_config_doc(config_path)
                 if loaded is not None and not isinstance(loaded, dict):
                     raise TypeError("config.yaml root is not a mapping")
-                _EFFECTIVE_CACHE[path_key] = (*cached[:n + 2], True)
+                _EFFECTIVE_CACHE[cache_key] = (*cached[:n + 2], True)
             return copy.deepcopy(cached[n])
 
         raw: dict[str, Any] = {}
@@ -133,18 +140,19 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
             except Exception as exc:
                 if fail_closed:
                     raise
-                raw, recovered = _recover_user_raw(config_path, path_key, exc), True
+                raw, recovered = _recover_user_raw(config_path, path_key, exc, read_only=read_only), True
             else:
                 root_is_mapping = loaded is None or isinstance(loaded, dict)
                 if fail_closed and not root_is_mapping:
                     raise TypeError("config.yaml root is not a mapping")
                 raw = loaded if isinstance(loaded, dict) else {}
-                _config._raw_config_cache_store(path_key, user_sig, copy.deepcopy(raw))
+                if not read_only:
+                    _config._raw_config_cache_store(path_key, user_sig, copy.deepcopy(raw))
                 _LAST_GOOD_USER_RAW[path_key] = copy.deepcopy(raw)
                 # Same copy load_config keeps: a fresh process recovers from it (see _recover_user_raw).
                 # Only for the ACTIVE home — a read of another profile's file (doctor, TUI cwd lookup)
                 # must not create backups/ inside that profile.
-                if config_path == _config.get_config_path():
+                if not read_only and config_path == _config.get_config_path():
                     from hermes_cli.config_backups import backup_config
                     backup_config(config_path, "good")
 
@@ -163,11 +171,11 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
         # A recovered result is never cached under the corrupt file's signature: a later
         # ``fail_closed`` caller must still see the parse error, not a cache hit.
         if cache_sig is not None and not recovered:
-            _EFFECTIVE_CACHE[path_key] = (
+            _EFFECTIVE_CACHE[cache_key] = (
                 *cache_sig, copy.deepcopy(effective), env_snapshot, root_is_mapping,
             )
         else:
-            _EFFECTIVE_CACHE.pop(path_key, None)
+            _EFFECTIVE_CACHE.pop(cache_key, None)
         return effective
 
 

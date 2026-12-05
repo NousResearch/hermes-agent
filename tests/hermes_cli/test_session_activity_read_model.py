@@ -189,8 +189,72 @@ def test_unknown_content_omitted(content):
     assert routes._session_activity_message({"id": 1, "role": "user", "content": content}) is None
 
 
+def _home_fingerprint(home):
+    """Nested copies/rotations count as mutations, just like writes to the DB itself."""
+    return {str(p.relative_to(home)): (
+        hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None,
+        p.stat().st_mtime_ns,
+    ) for p in [home, *home.rglob("*")]}
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "DB"])
+@pytest.mark.parametrize("cache", ["cold", "edited"])
+def test_activity_config_edit_never_mutates_home(activity_store, method, cache):
+    from hermes_cli.config_backups import list_config_backups
+    from hermes_cli.config_effective import load_user_config_effective
+
+    _, path = activity_store
+    home = path.parent
+    # Stabilize SQLite's existing WAL reader index before measuring config-induced writes.
+    with open_persistence_reader(path) as reader:
+        assert reader.sessions.get("session-root") is not None
+    config_path = home / "config.yaml"
+    config_path.write_text("database:\n  cache_size: -1234\n", encoding="utf-8")
+    if cache == "edited":
+        assert load_user_config_effective()["database"]["cache_size"] == -1234
+        # Keep the real writer's last-good copy, but allow another backup in the same second.
+        backup, = list_config_backups(config_path, "good")
+        backup.rename(backup.with_name("config.yaml.good.20000101-000000"))
+        config_path.write_text("database:\n  cache_size: -2345\n", encoding="utf-8")
+    before = _home_fingerprint(home)
+    if method == "DB":
+        with open_persistence_reader(path) as reader:
+            assert reader.sessions.get("session-root") is not None
+            assert not reader.messages.read_activity("session-root")
+    else:
+        response = client().request(method, "/api/sessions/session-root/activity")
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+        if method == "HEAD":
+            assert response.content == b""
+    assert _home_fingerprint(home) == before
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "DB"])
+@pytest.mark.parametrize("config_state", ["missing", "corrupt", "nonmapping"])
+def test_activity_config_failure_never_mutates_home(activity_store, method, config_state):
+    _, path = activity_store
+    home = path.parent
+    with open_persistence_reader(path) as reader:
+        assert reader.sessions.get("session-root") is not None
+    if config_state != "missing":
+        (home / "config.yaml").write_text(
+            "database: [unterminated" if config_state == "corrupt" else "[not, a, mapping]\n",
+            encoding="utf-8")
+    before = _home_fingerprint(home)
+    if method == "DB":
+        with open_persistence_reader(path) as reader:
+            assert reader.sessions.get("session-root") is not None
+    else:
+        response = client().request(method, "/api/sessions/session-root/activity")
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+    assert _home_fingerprint(home) == before
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
 @pytest.mark.parametrize("state", ["missing", "empty", "corrupt", "old-schema"])
-def test_snapshot_never_bootstraps_or_heals(tmp_path, monkeypatch, state):
+def test_snapshot_never_bootstraps_or_heals(tmp_path, monkeypatch, state, method):
     home = tmp_path / "profile"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -202,13 +266,11 @@ def test_snapshot_never_bootstraps_or_heals(tmp_path, monkeypatch, state):
     elif state == "old-schema":
         with sqlite3.connect(path) as db:
             db.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
-    before = {p.name: (hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_mtime_ns)
-              for p in home.iterdir() if p.is_file()}
-    response = client().get("/api/sessions/session-root/activity")
+    (home / "config.yaml").write_text("database:\n  cache_size: -3456\n", encoding="utf-8")
+    before = _home_fingerprint(home)
+    response = client().request(method, "/api/sessions/session-root/activity")
     assert response.status_code == 503
-    after = {p.name: (hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_mtime_ns)
-             for p in home.iterdir() if p.is_file()}
-    assert before == after
+    assert _home_fingerprint(home) == before
     assert str(home) not in response.text
 
 

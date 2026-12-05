@@ -301,12 +301,48 @@
   cursor: not-allowed;
 }
 
+/* Artwork holds the 36px preview plus up to three action buttons (~440px): stay stacked and
+   start-aligned until the row can hold both columns cleanly, then lift the 16rem control cap
+   so the preview and buttons stay on one aligned row (HADESK-394). */
 .agent-avatar-setting-actions {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
-  gap: 0.75rem;
+  justify-content: flex-start;
+  gap: 0.5rem 0.75rem;
+}
+
+@container (min-width: 28rem) {
+  .agent-settings-body .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .agent-settings-body
+    .agent-avatar-setting
+    [data-slot='settings-row']:not([data-wide])
+    > div
+    > div:last-child:not(:first-child) {
+    max-width: none;
+    justify-self: stretch;
+  }
+}
+
+@container (min-width: 42rem) {
+  .agent-settings-body .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
+    grid-template-columns: minmax(12rem, 1fr) minmax(0, auto);
+    align-items: center;
+  }
+  .agent-settings-body
+    .agent-avatar-setting
+    [data-slot='settings-row']:not([data-wide])
+    > div
+    > div:last-child:not(:first-child) {
+    max-width: none;
+    justify-self: end;
+  }
+  .agent-avatar-setting-actions {
+    justify-content: flex-end;
+  }
 }
 
 .agent-avatar-picker-panel {

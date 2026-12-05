@@ -108,7 +108,9 @@ $script:MarkerClaim = 'claimed'
 $exitedDelegate = if ($Exited) { @{ Pid = [int64]$Exited.Split(' ')[0]; CtText = $Exited.Split(' ')[1] } } else { $null }
 if ($Action -eq 'release') { Invoke-MarkerRelease $exitedDelegate }
 if ($Action -eq 'update-step') {   # the hand-off around its update: name it, watch it exit, then retry or release
-    [void](Add-MarkerDelegate @($Update)); Complete-MarkerDelegate $Update
+    # Without a published delegate line the release deletes the marker on main too.
+    if ((Add-MarkerDelegate @($Update)) -ne 'published') { throw 'the update was never named as the delegate' }
+    Complete-MarkerDelegate $Update
     if ($Retry) { [void](Add-MarkerDelegate @($Retry)) } else { Invoke-MarkerRelease }
 }
 if ($Action -eq 'heartbeat') { $script:MarkerHeartbeatSeconds = 0; Update-MarkerHeartbeat }

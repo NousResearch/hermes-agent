@@ -325,7 +325,7 @@ def test_db_file_swap_triggers_full_refresh(multi_profile_watcher):
     assert emitted["changes"][0]["full_refresh"] is True
 
 
-def test_explicit_full_refresh_and_monotonic_profile_sequences(multi_profile_watcher):
+def test_monotonic_profile_sequences_and_epoch_watermark_retention(multi_profile_watcher):
     from tui_gateway.change_notice_log import ChangeNoticeLog
 
     homes, events = multi_profile_watcher
@@ -333,18 +333,8 @@ def test_explicit_full_refresh_and_monotonic_profile_sequences(multi_profile_wat
     _init_minimal_sessions_db(db, [("c1", "Chat 1", 1, "/repo", None)])
     server._broadcast_watched_changes(now=0.0)
 
-    # Explicit git/folder invalidation forces full_refresh for coder without touching state.db.
-    server.note_profile_full_refresh(homes["coder"])
-    server._broadcast_watched_changes(now=10.0)
-    emitted = _events_of(events, "sessions.changed")
-    assert len(emitted) == 1
-    assert emitted[0]["profiles"] == ["coder"]
-    assert emitted[0]["full_refresh"] is True
-    assert emitted[0]["changes"][0]["full_refresh"] is True
-    assert emitted[0]["changes"][0]["tree_changed"] is True
-
     # Consecutive steady-state updates keep strictly monotonic per-profile seqs.
-    for step in range(2, 12):
+    for step in range(1, 12):
         _exec_sql(db, "UPDATE sessions SET title = ? WHERE id = 'c1'", (f"v{step}",), bump=1)
         server._broadcast_watched_changes(now=float(step * 10))
 

@@ -326,21 +326,8 @@ def _watched_profile_homes() -> dict[str, Path]:
 
 
 def _reset_change_notice_state() -> None:
-    """Reset per-profile change-notice sequence counters and ring buffers (test isolation)."""
+    """Reset per-profile change-notice sequence counters (test isolation)."""
     _change_notice_log.reset()
-
-
-def note_profile_full_refresh(profile_or_home: str | Path | None = None) -> int:
-    """Mark one profile as requiring a ``full_refresh=True`` ``sessions.changed`` notice on
-    the next watcher pass (used for git/folder/worktree moves that touch nothing in state.db)."""
-    launch = _watcher_home()
-    if profile_or_home is None:
-        profile = _profile_name_for_watched_home(launch, launch)
-    elif isinstance(profile_or_home, Path) or os.sep in str(profile_or_home):
-        profile = _profile_name_for_watched_home(Path(profile_or_home), launch)
-    else:
-        profile = str(profile_or_home).strip() or "default"
-    return _change_notice_log.note_profile_full_refresh(profile)
 
 
 def _sessions_sig():
@@ -363,7 +350,6 @@ def _sessions_sig():
             db_path=location,
             db_identity=db_identity,
             sig=content_sig,
-            forced_full_refresh=_change_notice_log.forced_full_refresh_gen(profile),
         )
     return sigs
 

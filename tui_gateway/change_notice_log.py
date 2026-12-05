@@ -9,8 +9,7 @@ profile- and chat-scoped without adding DB writes or schema migrations:
   read its compact projection fingerprints via a tracked read-only SQLite connection (HX015), diff
   against the last-broadcast snapshot for that profile, and assign a monotonic per-profile ``seq``.
 - Unreadable/foreign DBs, file swaps/restores, bulk changes (> 64 rows), oversized stores
-  (> 10,000 rows), compression-lineage rotations, and explicit git/folder invalidations cleanly
-  fall back to ``full_refresh=True``.
+  (> 10,000 rows), and compression-lineage rotations cleanly fall back to ``full_refresh=True``.
 """
 
 from __future__ import annotations
@@ -56,7 +55,6 @@ class ProfileSessionSig:
     db_path: Path | None
     db_identity: tuple[int, int] | None
     sig: Any
-    forced_full_refresh: int = 0
     fingerprints: dict[str, RowFingerprint] | None = field(default=None, compare=False)
 
 
@@ -143,8 +141,6 @@ def _revision_cookie(sig: Any) -> int | None:
 def _requires_full_refresh(before: ProfileSessionSig | None, after: ProfileSessionSig | None) -> bool:
     if before is None or after is None:
         return True
-    if after.forced_full_refresh != before.forced_full_refresh:
-        return True
     if _is_mtime_fallback(after.sig) or after.sig is None:
         return True
     # File swap (different inode after a previously existing DB) or SQLite backup() cookie change.
@@ -172,7 +168,7 @@ def _has_lineage_transition(
 
 
 class ChangeNoticeLog:
-    """Thread-safe per-profile monotonic sequence counters and full-refresh hints.
+    """Thread-safe per-profile monotonic sequence counters.
 
     Watermarks are retained for the lifetime of the current replay epoch so a
     returning profile never resets back to ``seq=1`` while connected clients
@@ -183,7 +179,6 @@ class ChangeNoticeLog:
         self._lock = threading.Lock()
         self._sessions_seq: dict[str, int] = {}
         self._projects_seq: dict[str, int] = {}
-        self._forced_full_refresh: dict[str, int] = {}
 
     def _bump_counter(self, table: dict[str, int], key: str) -> int:
         seq = table.get(key, 0) + 1
@@ -198,21 +193,10 @@ class ChangeNoticeLog:
         with self._lock:
             return self._bump_counter(self._projects_seq, profile)
 
-    def note_profile_full_refresh(self, profile: str) -> int:
-        """Mark *profile* as needing a ``full_refresh=True`` broadcast on the next watch tick
-        (used for external git/folder/worktree moves that touch nothing in ``state.db``)."""
-        with self._lock:
-            return self._bump_counter(self._forced_full_refresh, profile)
-
-    def forced_full_refresh_gen(self, profile: str) -> int:
-        with self._lock:
-            return self._forced_full_refresh.get(profile, 0)
-
     def reset(self) -> None:
         with self._lock:
             self._sessions_seq.clear()
             self._projects_seq.clear()
-            self._forced_full_refresh.clear()
 
 
 def diff_profile_sessions(

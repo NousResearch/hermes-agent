@@ -439,6 +439,28 @@ describe('Bot Mode roster sections on the Agents page', () => {
     expect(screen.queryByRole('button', { name: 'Literature · Laptop' })).toBeNull()
   })
 
+  it('holds a folded section open while searching, so the agents in it are still found', () => {
+    // Enough agents for the page to offer its search.
+    roster.agents = [
+      ...agents,
+      ...Array.from({ length: 6 }, (_, index) => ({
+        id: `s${index}`,
+        label: `Spare ${index}`,
+        profile: `spare-${index}`,
+        connectionId: 'alpha',
+        gateway: 'Laptop'
+      }))
+    ]
+    $botSections.set([{ id: 'r', name: 'Research' }])
+    $sidebarAgentExpanded.set({ [JSON.stringify(['agents-page-section', 'r'])]: false })
+    mountDirectory()
+    expect(screen.queryByRole('button', { name: 'Literature · Laptop' })).toBeNull()
+
+    fireEvent.change(screen.getByRole('textbox', { name: en.profiles.title }), { target: { value: 'liter' } })
+
+    expect(sectionsShown()).toEqual([['Research', 'Literature · Laptop']])
+  })
+
   it('files the window machine’s agents by its own unscoped roster rows when there is no fleet union', () => {
     // A single named connection: the profile list and the roster rows come from `alpha`, unscoped.
     $apiRequestScope.set({ connectionId: 'alpha', profile: 'default' })

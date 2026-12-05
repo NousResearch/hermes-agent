@@ -8,12 +8,16 @@ session. These start the new route without the old route's verdicts: a ``/model`
 fallback activation, a credential rotation that moves the endpoint, a credential refresh that
 returns another base URL, transport recovery back to the primary's URL, and a primary restore.
 The primary's own verdicts come back with it. ``_disable_streaming`` resets to the configured
-``model.streaming`` seed, not ``False``.
+``model.streaming`` seed, not ``False`` — on a route change, and again at each new turn's start,
+so a stream rejection one turn earned does not bind the next turn on the same route (#25723).
 """
 from __future__ import annotations
 
 import copy
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 ROUTE_REJECTION_FIELDS = (
     "_reasoning_disable_rejected", "_reasoning_floor_required", "_reasoning_effort_rejected",
@@ -43,6 +47,26 @@ def reset_route_verdicts_if_moved(agent: Any, prior_base_url: Any) -> None:
     from hermes_cli.route_identity import normalize_route_base_url
     if normalize_route_base_url(prior_base_url or "") != route_endpoint(agent):
         reset_route_verdicts(agent)
+
+
+def rearm_streaming_verdict(agent: Any) -> None:
+    """Restore ``_disable_streaming`` to the configured ``model.streaming`` seed at a new turn's
+    start (#25723): the stream rejection is the route's, not the turn's, so the next turn on the
+    same route re-attempts streaming instead of inheriting the last turn's fallback forever.
+    Only a seeded agent re-arms: a configured opt-out (seed ``True``) is never lifted, and an
+    agent without the seed attribute set the flag by hand, so it keeps it. A turn without a
+    fallback logs nothing."""
+    if not getattr(agent, "_disable_streaming", False) or not hasattr(agent, "_disable_streaming_seed"):
+        return
+    seed = bool(agent._disable_streaming_seed)
+    agent._disable_streaming = seed
+    if not seed:
+        logger.info(
+            "New turn re-attempts streaming on %s/%s; the previous turn's non-streaming fallback "
+            "was scoped to that turn (set model.streaming: false to disable streaming).",
+            getattr(agent, "provider", "") or "unknown",
+            getattr(agent, "model", "") or "unknown",
+        )
 
 
 # The primary's verdicts ride in its ``_primary_runtime`` snapshot, so a ``/model`` switch (which

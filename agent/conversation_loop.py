@@ -31,6 +31,7 @@ from agent.prompt_caching import (
     strip_anthropic_tool_cache_control,
 )
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
+from agent.route_verdicts import rearm_streaming_verdict
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
@@ -1691,6 +1692,10 @@ def _run_conversation_turn(
     agent._last_compaction_in_place = agent._last_compression_attempt_recorded = False
     agent._last_compression_attempt_in_place = None
     begin_fast_mode_turn(agent, conversation_history)
+    # A stream rejection last turn earned is that turn's verdict, not this turn's (#25723):
+    # re-attempt streaming; within this turn the fallback (#24532) still holds from the request
+    # that learned it.
+    rearm_streaming_verdict(agent)
 
     # Adopt ~/.hermes/.env credential/base-url edits made since the last turn — a
     # Settings save updates .env, not this worker's client (#67821). No-op if unchanged.

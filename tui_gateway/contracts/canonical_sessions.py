@@ -175,6 +175,9 @@ class CanonicalSnapshot(Result):
     todo_state: TodoState | None = None
     # The owner's server→client requests still unanswered (``session_server_requests.open_requests``).
     open_requests: list[OpenRequestEntry] | None = None
+    # A titled ``session.create`` only: True when it minted the session, False when the title already
+    # named one (resolve-or-create under one owner lock). The owner's answer, never the transcript's.
+    created: bool | None = None
 
 
 class CanonicalListParams(ProfileParams):

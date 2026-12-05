@@ -182,6 +182,47 @@ async def _resume_latest(client, args):
                                  "or list sessions with `hermes sessions list`.") from None
 
 
+async def _create_snapshot(client, args, description, title, *, oneshot, oneshot_prompt):
+    """A fresh gateway session (``session.create``), or the existing one a ``-c <title>
+    --create-if-missing`` title names, held to its frozen policy before anything is bound or sent."""
+    create_if_missing = bool(title and getattr(args, "create_if_missing", False))
+    contract = description.get("session_create", {})
+    # Finite runs are stored as ``oneshot`` (hidden from human pickers, still CLI history);
+    # an explicit ``--source`` always wins. A remote gateway predating the label stores ``cli``.
+    sources = contract.get("sources", [])
+    from agent.session_source import create_surface
+    source = create_surface(getattr(args, "source", None) or ("oneshot" if oneshot and "oneshot" in sources else "cli"))
+    if source not in sources:
+        raise GatewayClientError(f"Gateway does not support source {source!r}")
+    parameters = contract.get("parameters", [])
+    policy = _requested_policy(args)
+    policy.pop("source", None)
+    reports_outcome = True
+    if create_if_missing:
+        reports_outcome = titled_outcome_reported(description, set(policy) - {"api_key"})
+        policy["title"] = title
+    policy.update(env_launch_flags())
+    policy.update(client_env_policy(parameters))
+    cwd = await asyncio.to_thread(_caller_cwd, args)
+    if "cwd" in parameters:
+        policy["cwd"] = cwd
+    elif getattr(args, "in_dir", None):
+        raise GatewayClientError("Gateway does not support --in / caller cwd; update the gateway")
+    else:
+        print("Warning: this gateway cannot preserve caller cwd; it uses its configured execution directory.", file=sys.stderr)
+    missing = sorted(set(policy) - set(parameters))
+    if missing:
+        raise GatewayClientError("Gateway does not support creation options: " + ", ".join(missing))
+    snapshot = await client.rpc("session.create", request_id=uuid.uuid4().hex, source=source, **policy)
+    if create_if_missing and reports_outcome and not titled_created(snapshot):
+        # The title named a session: this launch is a resume, so its flags must repeat the
+        # frozen policy. Before the breadcrumb, the stream-json bind and any prompt.
+        check_resume_policy(args, snapshot)
+    if (warning := (snapshot.get("info") or {}).get("config_warning")) and not isinstance(oneshot_prompt, str):
+        print(f"Warning: {warning}", file=sys.stderr)
+    return snapshot
+
+
 async def run_gateway_chat(args, emitter=None):
     from hermes_cli.gateway_chat_view import GatewayChatView
     query = getattr(args, "query", None) or getattr(args, "q", None)
@@ -218,34 +259,8 @@ async def run_gateway_chat(args, emitter=None):
                         "sessions, or pass -c <name> --create-if-missing to start a new session with that title.")
             check_resume_policy(args, snapshot)
         else:
-            contract = description.get("session_create", {})
-            # Finite runs are stored as ``oneshot`` (hidden from human pickers, still CLI history);
-            # an explicit ``--source`` always wins. A remote gateway predating the label stores ``cli``.
-            sources = contract.get("sources", [])
-            from agent.session_source import create_surface
-            source = create_surface(getattr(args, "source", None) or ("oneshot" if oneshot and "oneshot" in sources else "cli"))
-            if source not in sources:
-                raise GatewayClientError(f"Gateway does not support source {source!r}")
-            parameters = contract.get("parameters", [])
-            policy = _requested_policy(args)
-            policy.pop("source", None)
-            if create_if_missing:
-                policy["title"] = title
-            policy.update(env_launch_flags())
-            policy.update(client_env_policy(parameters))
-            cwd = await asyncio.to_thread(_caller_cwd, args)
-            if "cwd" in parameters:
-                policy["cwd"] = cwd
-            elif getattr(args, "in_dir", None):
-                raise GatewayClientError("Gateway does not support --in / caller cwd; update the gateway")
-            else:
-                print("Warning: this gateway cannot preserve caller cwd; it uses its configured execution directory.", file=sys.stderr)
-            missing = sorted(set(policy) - set(parameters))
-            if missing:
-                raise GatewayClientError("Gateway does not support creation options: " + ", ".join(missing))
-            snapshot = await client.rpc("session.create", request_id=uuid.uuid4().hex, source=source, **policy)
-            if (warning := (snapshot.get("info") or {}).get("config_warning")) and not isinstance(oneshot_prompt, str):
-                print(f"Warning: {warning}", file=sys.stderr)
+            snapshot = await _create_snapshot(client, args, description, title, oneshot=oneshot,
+                                              oneshot_prompt=oneshot_prompt)
         if not isinstance(oneshot_prompt, str):  # main's -z writes nothing to stderr on success
             print("Session: " + snapshot["stored_session_id"], file=sys.stderr, flush=True)
         if not oneshot:
@@ -270,6 +285,34 @@ async def run_gateway_chat(args, emitter=None):
                 if row.get("role") in {"user", "assistant"} and isinstance(row.get("content"), str) and not merged:
                     print(f"{row['role']}: {row['content']}")
         return await view.run(query, oneshot=oneshot)
+
+
+# ``runtime.describe`` capability: a titled ``session.create`` answers ``created`` (minted vs reused).
+TITLED_OUTCOME_CAPABILITY = "titled-create-outcome-v1"
+
+
+def titled_outcome_reported(description, typed_flags) -> bool:
+    """Whether the gateway answers ``created`` on a titled create. One that predates it cannot say if
+    the title named a session, so typed policy flags (which a reused session would have to match) are
+    refused BEFORE ``session.create``; without flags nothing needs checking and the launch proceeds as
+    it always did."""
+    if TITLED_OUTCOME_CAPABILITY in (description.get("capabilities") or ()):
+        return True
+    if typed_flags:
+        flags = ", ".join("--" + key.replace("_", "-") for key in sorted(typed_flags))
+        raise GatewayClientError(
+            f"This gateway cannot tell whether -c <name> --create-if-missing found an existing session, so {flags} "
+            "cannot be checked against it: update the gateway, or drop the flag(s).")
+    return False
+
+
+def titled_created(snapshot) -> bool:
+    """The owner's explicit minted-vs-reused answer. Never inferred from the transcript: a reused
+    session can be empty."""
+    created = snapshot.get("created")
+    if type(created) is not bool:
+        raise GatewayClientError("session.create did not answer created/reused for a titled create")
+    return created
 
 
 _RESUME_POLICY_MISMATCH = "Resume retains gateway session policy; creation overrides are unsupported on resume."

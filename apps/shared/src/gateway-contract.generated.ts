@@ -5377,6 +5377,7 @@ export interface CanonicalSnapshot {
   pending_connection?: ConnectionRequestPayload | null
   todo_state?: TodoState | null
   open_requests?: OpenRequestEntry[] | null
+  created?: boolean | null
 }
 export interface CanonicalPendingAdmission {
   admission_id: string

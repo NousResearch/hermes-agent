@@ -31,7 +31,10 @@ class FakeClient:
         self.calls.append((method, params))
         if method == "session.create":
             self.known.add("local-new")
-            return snapshot("local-new")
+            # The owner's contract: a titled create says whether it minted the session.
+            return {**snapshot("local-new"), **({"created": True} if "title" in params else {})}
+        if method == "runtime.describe":
+            return {"capabilities": ["titled-create-outcome-v1"]}
         if method == "session.resume":
             if params["session_id"] not in self.known:
                 raise GatewayClientError("not_found")
@@ -462,7 +465,7 @@ def test_create_if_missing_titles_a_gateway_created_session(store, monkeypatch):
     db, client = store
     from hermes_cli import gateway_session_store as gss
     monkeypatch.setattr(gss, "session_store", lambda: db)
-    assert gss.create_titled_session("Fresh Named") == "local-new"
+    assert gss.create_titled_session("Fresh Named") == ("local-new", True)
     _method, params = [c for c in client.calls if c[0] == "session.create"][-1]
     assert params["title"] == "Fresh Named" and params["source"] and params["cwd"]
 

@@ -65,6 +65,25 @@ The full set of keys:
 Setting `approvals.mode: off` disables all safety prompts. Use only in trusted environments (CI/CD, containers, etc.).
 :::
 
+### Approval transports (`security.approval.*`)
+
+By default a prompt is answered on Hermes' own surfaces (CLI/TUI panel,
+gateway chat, Desktop). `security.approval.transport` instead selects a
+plugin-provided approval transport — where the prompt is answered — while
+detection, allowed scopes, persistence and final authorization stay with
+Hermes. The bundled `external-approval` plugin registers `external-http`,
+which carries prompts to an operator-run HTTP approval service; the full
+protocol is in [Plugins](./features/plugins.md#approval-transports).
+
+| Option | Default | Effect |
+|--------|---------|--------|
+| `transport` | `builtin` | Name of the selected transport; `builtin` = Hermes' own surfaces. |
+| `transport_fallback` | `deny` | A failed transport denies. The exact value `builtin` deliberately falls back to the built-in surfaces instead. |
+| `transport_patterns` | `[]` | Pattern keys (detector descriptions, e.g. `"delete in root path"`) routed to the selected transport: in smart mode a guardian APPROVE for a listed class escalates to the transport instead of finally approving. Empty = the guardian keeps the last word. Keys are detector descriptions, not a stable API — a renamed description silently stops matching. A malformed value (or an unreadable config) fails closed: classes escalate rather than degrading to a final guardian approval. On a listed class the transport is offered only `once`/`deny`, so its decision is never persisted as a session or permanent grant. |
+| `transport_timeout` | unset | Deadline in seconds for the transport path only, replacing `approvals.timeout` there — a longer window for an external authority without lengthening interactive prompts. |
+
+The transport path covers the command and `execute_code` approval gates only. A pending request is not durable across restarts (the command is denied), and paths that never reach the gate — one-shot runs (`hermes -z`), `--yolo`, `approvals.mode: off` — are not covered. On the transport path, `post_approval_response` observers receive `decided_by="transport:<name>"` for an actual decision; a transport failure carries `transport_failure` instead, with no `decided_by`.
+
 ### YOLO Mode
 
 YOLO mode bypasses **all** dangerous command approval prompts for the current session. It can be activated three ways:

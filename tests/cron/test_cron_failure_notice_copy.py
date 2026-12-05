@@ -9,6 +9,7 @@ import re
 
 from cron import scheduler
 from cron.scheduler import _compose_run_delivery, _summarize_cron_failure_for_delivery
+from hermes_constants import display_hermes_home
 
 JOB = {"name": "Morning brief", "id": "ab12cd34"}
 _HTTP_LEAD = re.compile(r"failed: (HTTP|Error code:|provider )")
@@ -68,6 +69,78 @@ def test_cron_cause_gloss_is_the_shared_table():
 
 
 
+
+
+def test_crashed_monitor_script_is_not_a_provider_failure_and_its_output_stays_local(
+    monkeypatch, tmp_path,
+):
+    """A monitor script that dies before the agent runs is not a provider fault, and its captured
+    stderr (a traceback carrying the script's own command line) never reaches chat (#156227,
+    #99988): "timed out" read as a model timeout, a third-party "HTTP 403" as a provider sign-in."""
+    from hermes_constants import get_hermes_home
+
+    _no_chain(monkeypatch)
+    monkeypatch.setattr(scheduler, "_upsert_incident_for_failure", lambda *a, **kw: (False, None))
+    monkeypatch.setattr(scheduler, "_failure_streak_nudge", lambda job: "")
+    scripts = get_hermes_home() / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / "crash_monitor.py").write_text(
+        "import sys\n"
+        "sys.stderr.write(\"Traceback (most recent call last):\\n\"\n"
+        "                 \"subprocess.TimeoutExpired: Command ['curl', '-u', 'user:secret-token'] \"\n"
+        "                 \"timed out after 30 seconds (HTTP 403)\\n\")\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    job = {**JOB, "monitor_script": "crash_monitor.py"}
+    early, _, _ = scheduler._apply_monitor_gate(job, job["id"], job["name"], None)
+    ok, _doc, final_response, error = early
+    assert ok is False and error.startswith("Script exited with code 1"), error
+    text, *_ = _compose_run_delivery(
+        job, success=False, error=error, final_response=final_response, output_file=tmp_path / "o.md")
+    assert "No model was invoked" in text and "did not finish successfully" in text, text
+    assert "model service" not in text and "sign in" not in text.lower(), text
+    assert "secret-token" not in text and "Traceback" not in text, text
+    assert f"{display_hermes_home()}/cron/output/ab12cd34/" in text, text
+    assert "`hermes cron runs ab12cd34`" in text, text
+
+
+def test_source_shapes_stay_local_while_real_provider_failures_keep_their_notice(monkeypatch):
+    """Every runner shape takes the script notice (a script body stored as the path is never
+    echoed), while an actual provider timeout or 401 keeps the provider copy."""
+    _no_chain(monkeypatch)
+    body = '#!/usr/bin/env bash\nTOKEN=x\ncurl -H "Authorization: Bearer $TOKEN" https://ghcr.io  # HTTP 401'
+    for job in (JOB, {**JOB, "no_agent": True}):  # a no_agent script may have run partway
+        for text in (
+            f"Script not found: /h/.hermes/scripts/{body}. Cron scripts are looked up only here.",
+            f"Script execution failed: {OSError(63, 'File name too long', body)}",
+            "monitor_url fetch failed: Client error '429 Too Many Requests' for url 'https://x.test/'",
+            "Script exited with code 1\nstderr:\ncurl -u user:secret-token failed",
+        ):
+            msg = _summarize_cron_failure_for_delivery(job, text)
+            assert "No model was invoked" in msg and "never ran" not in msg, (text, msg)
+            assert "model service" not in msg, (text, msg)
+            assert "Authorization" not in msg and "429" not in msg and "secret-token" not in msg, msg
+    found = _summarize_cron_failure_for_delivery(
+        JOB, "Script not found: /h/.hermes/scripts/x.py. Cron scripts are looked up only here.")
+    assert "Script not found: /h/.hermes/scripts/x.py." in found and "looked up" not in found, found
+    assert "AI model service did not respond in time" in _summarize_cron_failure_for_delivery(
+        JOB, "Request timed out.")
+    assert "rejected the sign-in" in _summarize_cron_failure_for_delivery(
+        JOB, "RuntimeError: HTTP 401: User not found.")
+
+
+def test_script_output_quoting_the_preflight_marker_is_still_a_script_failure(monkeypatch, tmp_path):
+    """Only the preflight puts ``[blocked_config]`` at the head of the error; captured script output
+    that merely contains it must not take the preflight notice, which echoes the error text."""
+    _no_chain(monkeypatch)
+    monkeypatch.setattr(scheduler, "_upsert_incident_for_failure", lambda *a, **kw: (False, None))
+    monkeypatch.setattr(scheduler, "_failure_streak_nudge", lambda job: "")
+    error = "Script exited with code 1\nstderr:\n[blocked_config] curl -u user:secret-token failed"
+    text, blocked, *_ = _compose_run_delivery(
+        JOB, success=False, error=error, final_response="", output_file=tmp_path / "o.md")
+    assert blocked is False and "No model was invoked" in text, text
+    assert "secret-token" not in text, text
 
 
 def test_blocked_config_notice_says_it_did_not_run_and_will_self_heal():

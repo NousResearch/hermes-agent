@@ -550,6 +550,44 @@ class GatewayAuthorizationMixin:
             return None if identity.transport_profile == "default" else identity.transport_profile
         return getattr(source, "profile", None)
 
+    # --- access groups for platform adapters, which reach gateway.access_groups only through these.
+
+    def _access_group_intake(self, adapter, *, scope_id, user_id, role_ids=None, is_bot: bool = False):
+        """Access groups at *adapter*'s intake, before it builds a source: ``None`` when the server is
+        not governed (the adapter's own allowlist decides), else ``(admitted, via_role)``. *role_ids*:
+        the sender's roles in that server as the adapter read them now (``None`` = unknown). An error
+        refuses."""
+        from gateway import access_groups
+        try:
+            roles = frozenset(str(role) for role in role_ids) if role_ids is not None else None
+            probe = SessionSource(platform=adapter.platform, chat_id="", chat_type="group", user_id=str(user_id),
+                                  scope_id=str(scope_id) if scope_id else None, is_bot=is_bot, sender_role_ids=roles)
+            access = access_groups.resolve(self, probe, adapter_profile=getattr(adapter, "_owner_profile", None),
+                                           role_ids=roles)
+            return (access.admitted, access.via_role) if access.governed else None
+        except Exception:
+            logger.warning("Refusing %s sender %s: access group resolution failed", getattr(adapter, "platform", None),
+                           user_id, exc_info=True)
+            return False, False
+
+    def _access_group_recheck(self, source: SessionSource, role_ids) -> Optional[bool]:
+        """A queued admission's fresh role check (``reauthorize_native_roles``): ``None`` when the
+        server of *source* is not governed (the adapter's own role check decides), else whether a group
+        admits the sender with *role_ids*, the roles a connector reported just now, and runs it in
+        ``source.profile``. An error refuses. An admitted sender's checked roles stay on *source*, so
+        the admission's later resolutions (profile, prompt, fields) see them."""
+        from gateway import access_groups
+        try:
+            roles = frozenset(str(role) for role in role_ids)
+            verdict = access_groups.authorize(self, source, role_ids=roles)
+        except Exception:
+            logger.warning("Refusing %s sender %s: access group re-check failed", source.platform, source.user_id,
+                           exc_info=True)
+            return False
+        if verdict is True:
+            source.sender_role_ids = roles
+        return verdict if verdict is None else verdict is True
+
     def _restored_source(self, entry) -> Optional[SessionSource]:
         """``entry.origin`` with its identity re-pinned from the routing entry's persisted
         ``transport_profile`` (no live adapter: the restored row of the transport matrix). Every path

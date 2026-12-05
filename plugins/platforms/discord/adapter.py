@@ -1666,6 +1666,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 and not bot_tag_continuation
             ):
                 return False, False
+            if self._access_group_refuses_bot(message):
+                return False, False
         else:
             msg_guild = getattr(message, "guild", None)
             is_dm = isinstance(message.channel, discord.DMChannel) or msg_guild is None
@@ -1681,7 +1683,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             ):
                 self._warn_if_fail_closed_default()
                 return False, False
-            role_authorized = bool(getattr(self, "_allowed_role_ids", set()))
+            role_authorized = self._role_grant(str(message.author.id), message.author, msg_guild)
         raw_self_mention = self._self_is_explicitly_mentioned(message)
         if not isinstance(message.channel, discord.DMChannel) and (
             message.mentions or raw_self_mention
@@ -1752,7 +1754,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         return self.build_source(
             chat_id=chat_id, chat_type="thread" if thread_id else "group", user_id=user_id,
             user_name=user_name, thread_id=thread_id, guild_id=guild_id, message_id=message_id,
-        )
+            sender_role_ids=self._cached_role_ids(guild_id, user_id))
 
     async def _fire_platform_event(self, event: dict[str, Any], source) -> None:
         """Forward one envelope to the gateway boundary; no callback -> fail closed, errors never escape."""
@@ -3872,8 +3874,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         """Allow via DISCORD_ALLOWED_USERS/ROLES (OR); with no allowlists, validated channel
         context may pass on DISCORD_ALLOWED_CHANNELS (never voice). Role checks are guild-scoped:
         DMs use user IDs only unless ``discord.dm_role_auth_guild`` names one guild (no escalation).
+        In a server governed by access groups a group alone admits (none of the lists, nor pairing).
         """
         self._refresh_live_gates()
+        if (access := self._access_group_admission(user_id, author, None if is_dm else guild)) is not None:
+            return access[0]
         # getattr fallbacks: test fixtures build the adapter via object.__new__ and skip __init__.
         allowed_users = getattr(self, "_allowed_user_ids", set())
         allowed_roles = getattr(self, "_allowed_role_ids", set())
@@ -3924,19 +3929,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 return True
         # 2) Fallback: resolve Member in this guild only — NEVER scan other mutual guilds.
         return self._guild_member_has_role(guild, user_id, allowed_roles)
-
-    @staticmethod
-    def _guild_member_has_role(guild, user_id: str, allowed_roles: set) -> bool:
-        """Look ``user_id`` up as a member of ``guild`` only and test its roles."""
-        try:
-            uid_int = int(user_id)
-        except (TypeError, ValueError):
-            return False
-        m = guild.get_member(uid_int)
-        if m is None:
-            return False
-        m_roles = getattr(m, "roles", None) or []
-        return any(getattr(r, "id", None) in allowed_roles for r in m_roles)
 
     def _warn_if_fail_closed_default(self) -> None:
         """Log once when Discord is rejecting traffic with no allowlist set."""
@@ -4599,7 +4591,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             user_id=str(interaction.user.id), user_name=interaction.user.display_name,
             thread_id=thread_id, chat_topic=chat_topic,
             guild_id=self._interaction_guild_id(interaction), parent_chat_id=parent_id or None,
-            role_authorized=self._slash_role_grant(interaction),
+            role_authorized=self._slash_role_grant(interaction), sender_role_ids=self._interaction_role_ids(interaction),
         )
         msg_type = MessageType.COMMAND if text.startswith("/") else MessageType.TEXT
         channel_id = str(interaction.channel_id)
@@ -4654,7 +4646,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             user_id=str(interaction.user.id), user_name=interaction.user.display_name,
             thread_id=thread_id, chat_topic=self._get_effective_topic(thread, is_thread=True),
             guild_id=self._interaction_guild_id(interaction), parent_chat_id=_parent_id or None,
-            role_authorized=self._slash_role_grant(interaction),
+            role_authorized=self._slash_role_grant(interaction), sender_role_ids=self._interaction_role_ids(interaction),
         )
         _skills = self._resolve_channel_skills(thread_id, _parent_id or None)
         _channel_prompt = self._resolve_channel_prompt(thread_id, _parent_id or None)
@@ -5403,7 +5395,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             send_kwargs, view = build(channel)
             if view is not None:
                 view.live_auth, view.answer_extra = self._component_live_auth, getattr(self.config, "extra", None) or {}
-                view.current_gates = self._current_gate_sets
+                view.current_gates, view.access_auth = self._current_gate_sets, self._component_access
             msg = await channel.send(**send_kwargs)
             if view is not None:
                 view._message = msg
@@ -6019,6 +6011,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             chat_topic=chat_topic,
             is_bot=is_automated_message(message),
             guild_id=str(guild.id) if guild else None,
+            sender_role_ids=self._message_role_ids(message, guild),
             parent_chat_id=parent_channel_id,
             message_id=str(message.id),
             role_authorized=role_authorized,
@@ -6119,15 +6112,15 @@ def _define_discord_view_classes() -> None:
             super().__init__(timeout=timeout)
             self.allowed_user_ids = allowed_user_ids
             self.allowed_role_ids = allowed_role_ids or set()
-            # The adapter's live allowlist check and platform extra, bound in ``_send_prompt``.
-            self.live_auth, self.answer_extra, self.current_gates = None, {}, None
+            # The adapter's live allowlist and access-group checks and platform extra, bound in ``_send_prompt``.
+            self.live_auth, self.answer_extra, self.current_gates, self.access_auth = None, {}, None, None
             self.resolved = False
             self._message = None
 
         def _check_auth(self, interaction: discord.Interaction) -> bool:
             from plugins.platforms.discord.adapter_component_auth import _component_check_auth
             users, roles = self.current_gates() if self.current_gates else (self.allowed_user_ids, self.allowed_role_ids)
-            return _component_check_auth(interaction, users, roles, live_auth=self.live_auth)
+            return _component_check_auth(interaction, users, roles, live_auth=self.live_auth, access=self.access_auth)
 
         async def _gate(self, interaction: discord.Interaction, *, resolved_msg: Optional[str], unauth_msg: str, refusal=None) -> bool:
             """Reject (ephemerally) an already-resolved or unauthorized click, or one ``refusal(user_id)``

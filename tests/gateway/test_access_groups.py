@@ -584,6 +584,7 @@ def test_an_ungoverned_server_resolves_without_the_runner_whatever_the_file_does
         assert access_groups.resolve(runner, ungoverned, role_ids=frozenset({OTHER_GUILD})) is access_groups.NOT_GOVERNED
         assert access_groups.authorize(runner, ungoverned) is None
         assert access_groups.admits_internal(runner, ungoverned) is True
+    assert bare._access_group_intake(adapter, scope_id=OTHER_GUILD, user_id=OWNER, role_ids=[OTHER_GUILD]) is None
     assert access_groups.resolve(strict, governed).refusal == access_groups.INVALID  # governed before: refused
 
 

@@ -1,4 +1,6 @@
-"""Author classification and fresh membership checks for owner-held durable native inputs."""
+"""Author classification, guild-scoped role checks and fresh membership checks for owner-held durable
+native inputs, and the adapter's side of access groups (``gateway.access_groups``), which it reaches
+only through the gateway runner's ``_access_group_intake`` and ``_access_group_recheck``."""
 import asyncio
 
 
@@ -10,8 +12,127 @@ def is_automated_message(message) -> bool:
                 or isinstance(getattr(message, "webhook_id", None), int))
 
 
+def member_role_ids(author, guild, user_id=None):
+    """The role ids (``frozenset[str]``) the sender holds in *guild* (a guild, or its id when the client
+    has no guild object), as ``build_source(sender_role_ids=)`` and access groups take them: *author*'s
+    when it is that guild's member, else the guild's member cache's; ``None`` (unknown) without a
+    guild or when neither knows the sender there. Another server's roles never count."""
+    guild_id = getattr(guild, "id", guild)
+    if guild_id is None:
+        return None
+    try:
+        member = author if str(getattr(getattr(author, "guild", None), "id", None)) == str(guild_id) else None
+        if getattr(member, "roles", None) is None:
+            member = guild.get_member(int(user_id if user_id is not None else author.id))
+        roles = getattr(member, "roles", None)
+        return None if roles is None else frozenset(
+            str(role.id) for role in roles if getattr(role, "id", None) is not None)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 class DiscordAuthorizationMixin:
+    @staticmethod
+    def _guild_member_has_role(guild, user_id: str, allowed_roles: set) -> bool:
+        """Look ``user_id`` up as a member of ``guild`` only and test its roles."""
+        try:
+            uid_int = int(user_id)
+        except (TypeError, ValueError):
+            return False
+        m = guild.get_member(uid_int)
+        if m is None:
+            return False
+        m_roles = getattr(m, "roles", None) or []
+        return any(getattr(r, "id", None) in allowed_roles for r in m_roles)
+
+    def _access_group_admission(self, user_id, author=None, guild=None, *, is_bot: bool = False):
+        """Access groups at intake: ``None`` when *guild* is no governed server (or there is none), and
+        the adapter's own allowlists decide; else ``(admitted, via_role)`` for the sender with its roles
+        in *guild* (a guild, or its id; a bot or webhook: listed users only). Only the runner's answer
+        says a server is governed; anything but ``None`` or a pair (a test's mock runner) counts as not
+        governed."""
+        intake = getattr(getattr(self, "gateway_runner", None), "_access_group_intake", None)
+        scope_id = getattr(guild, "id", guild if isinstance(guild, (int, str)) else None)
+        if scope_id is None or not callable(intake):
+            return None
+        roles = None if is_bot else member_role_ids(author, guild, user_id)
+        answer = intake(self, scope_id=scope_id, user_id=user_id, role_ids=roles, is_bot=is_bot)
+        if not (isinstance(answer, tuple) and len(answer) == 2):
+            return None
+        return answer[0] is True, answer[1] is True
+
+    def _access_group_refuses_bot(self, message) -> bool:
+        """A bot or webhook message in a governed server whose author no group lists; ``allow_bots``
+        and the mention rules still drop bots there, but admit none."""
+        access = self._access_group_admission(str(message.author.id), guild=getattr(message, "guild", None), is_bot=True)
+        return access is not None and not access[0]
+
+    def _role_grant(self, user_id, author=None, guild=None) -> bool:
+        """``role_authorized`` for an admitted sender: a request to check its roles again, fresh, before
+        a queued run, never a grant. In a governed server, whether a role group admitted it; elsewhere,
+        whether a role allowlist is set."""
+        access = self._access_group_admission(user_id, author, guild)
+        return access[1] if access is not None else bool(getattr(self, "_allowed_role_ids", set()))
+
+    @staticmethod
+    def _interaction_server(interaction):
+        """*interaction*'s server: its guild, or the guild id when the client holds no guild object for it."""
+        return getattr(interaction, "guild", None) or getattr(interaction, "guild_id", None)
+
+    def _message_role_ids(self, message, guild):
+        """``build_source(sender_role_ids=)`` for a message: none for a bot or webhook, which a group
+        admits only by its user id."""
+        return None if is_automated_message(message) else member_role_ids(message.author, guild, message.author.id)
+
+    def _interaction_role_ids(self, interaction):
+        """``build_source(sender_role_ids=)`` for an event built from *interaction*."""
+        user = getattr(interaction, "user", None)
+        return member_role_ids(user, self._interaction_server(interaction), getattr(user, "id", None))
+
+    def _cached_role_ids(self, guild_id, user_id):
+        """*user_id*'s role ids in server *guild_id* from the client's member cache (``None``: unknown)."""
+        client = getattr(self, "_client", None)
+        try:
+            guild = client.get_guild(int(guild_id)) if client is not None and guild_id else None
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return member_role_ids(None, guild, user_id)
+
+    def _component_access(self, interaction):
+        """A component click's access-group verdict (``_component_check_auth``): ``None`` outside a
+        governed server, else whether a group admits the clicker with its roles in this server."""
+        user = getattr(interaction, "user", None)
+        access = self._access_group_admission(str(getattr(user, "id", "")), user, self._interaction_server(interaction))
+        return None if access is None else access[0]
+
+    async def _access_group_reauthorize(self, source):
+        """A queued admission's fresh role check in a governed server: ``None`` when *source*'s server
+        is not governed (the role allowlist decides), else whether a group admits the sender with the
+        roles Discord reports now (``fetch_member``, never the cache) and runs it in ``source.profile``."""
+        runner = getattr(self, "gateway_runner", None)
+        intake = getattr(runner, "_access_group_intake", None)
+        if runner is None or not source.scope_id or not callable(intake):
+            return None
+        if not isinstance(intake(self, scope_id=source.scope_id, user_id=source.user_id), tuple):
+            return None  # asked before any fetch: an ungoverned server keeps the path below
+        from discord import HTTPException  # ty: ignore[missing-module-member]  # discord.py exports it
+        client = getattr(self, "_client", None)
+        try:
+            guild = client.get_guild(int(source.scope_id)) if client is not None else None
+            uid = int(source.user_id)
+            member = await asyncio.wait_for(guild.fetch_member(uid), timeout=10) if guild is not None else None
+        except (HTTPException, TimeoutError, OSError, TypeError, ValueError):
+            return False
+        if member is None or guild is None or getattr(self, "_client", None) is not client:
+            return False
+        if member.id != uid or member.guild.id != guild.id:
+            return False
+        verdict = runner._access_group_recheck(source, [role.id for role in member.roles])
+        return verdict if verdict is True or verdict is False else None
+
     async def reauthorize_native_roles(self, source):
+        if (governed := await self._access_group_reauthorize(source)) is not None:
+            return governed
         from plugins.platforms.discord.adapter import _read_dm_role_auth_guild
         from gateway.config import Platform, PlatformConfig, load_gateway_config
         from discord import HTTPException

@@ -21,10 +21,13 @@ _NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
 # the snapshot below is priced from models.dev only on HTTPS:443 to that domain
 # (or with no base URL, i.e. the provider default): a proxy, relay or custom
 # endpoint serving the same model id may bill differently, and subscription
-# routes (openai-codex, xai-oauth) keep their own policy.
+# routes (openai-codex, xai-oauth) keep their own policy. Pay-per-token resellers
+# (Vercel AI Gateway, DeepInfra, Fireworks, Novita) count too: models.dev lists the
+# reseller's own price, which is what that reseller bills.
 _MODELS_DEV_DIRECT_HOSTS = {
     "openai": "openai.com", "xai": "x.ai", "anthropic": "anthropic.com", "google": "googleapis.com",
     "deepseek": "deepseek.com", "xiaomi": "xiaomimimo.com",
+    "ai-gateway": "vercel.sh", "deepinfra": "deepinfra.com", "fireworks": "fireworks.ai", "novita": "novita.ai",
 }
 
 # Below $0.01, render at 4 dp so cheap-model costs never display as $0.00.
@@ -618,8 +621,12 @@ def _pricing_entry_from_metadata(
 
 
 
-def _models_dev_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
-    """models.dev list price for a direct first-party route (see ``_MODELS_DEV_DIRECT_HOSTS``)."""
+def _models_dev_pricing_entry(route: BillingRoute, model_name: str = "") -> Optional[PricingEntry]:
+    """models.dev list price for a direct first-party route (see ``_MODELS_DEV_DIRECT_HOSTS``).
+
+    The route keys on the bare model id, but reseller catalogs key on the full
+    ``vendor/model`` id (DeepInfra ``deepseek-ai/DeepSeek-V4-Flash``, Fireworks
+    ``accounts/fireworks/models/...``), so the full ``model_name`` is tried when the bare id misses."""
     domain = _MODELS_DEV_DIRECT_HOSTS.get(route.provider)
     if not domain or not route.model:
         return None
@@ -629,8 +636,13 @@ def _models_dev_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
             return None
     from agent.models_dev import get_model_info
 
-    model_info = get_model_info(route.provider, route.model)
-    if model_info is None or not model_info.has_cost_data():
+    full_model = (model_name or "").strip()
+    candidates = [route.model] + ([full_model] if full_model and full_model != route.model else [])
+    model_info = next(
+        (info for info in (get_model_info(route.provider, m) for m in candidates) if info is not None and info.has_cost_data()),
+        None,
+    )
+    if model_info is None:
         return None
     return PricingEntry(
         input_cost_per_million=_to_decimal(model_info.cost_input),
@@ -663,7 +675,7 @@ def get_pricing_entry(
         )
         if entry:
             return entry
-    return _models_dev_pricing_entry(route)
+    return _models_dev_pricing_entry(route, model_name)
 
 
 # Usage-field candidate paths per API shape: (input/prompt total, output, cache

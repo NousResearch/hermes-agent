@@ -41,6 +41,11 @@ def test_astra_whole_request_price_tier_includes_cache_writes():
 _MODELS_DEV_REGISTRY = {
     "openai": {"models": {"gpt-5-nano": {"cost": {"input": 0.05, "output": 0.4, "cache_read": 0.005}}}},
     "xai": {"models": {"grok-4.3": {"cost": {"input": 1.25, "output": 2.5, "cache_read": 0.2}}}},
+    # Reseller catalogs key on the full vendor/model id.
+    "deepinfra": {"models": {"deepseek-ai/DeepSeek-V4-Flash": {"cost": {"input": 0.1, "output": 0.3, "cache_read": 0.02}}}},
+    "fireworks-ai": {"models": {"accounts/fireworks/models/glm-5p3": {"cost": {"input": 0.5, "output": 2.0, "cache_read": 0.05}}}},
+    "novita-ai": {"models": {"stepfun/step-3.7-flash": {"cost": {"input": 1.0, "output": 2.7, "cache_read": 0.1}}}},
+    "vercel": {"models": {"zai/glm-5.2": {"cost": {"input": 0.6, "output": 2.2, "cache_read": 0.11}}}},
 }
 _USAGE = CanonicalUsage(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_tokens=1_000_000)
 
@@ -65,6 +70,13 @@ def models_dev_registry(monkeypatch):
     ("xai", "http://api.x.ai/v1", "grok-4.3", ("unknown", None)),
     ("xai-oauth", "https://api.x.ai/v1", "grok-4.3", ("unknown", None)),
     ("custom", "https://api.x.ai/v1", "grok-4.3", ("unknown", None)),
+    # Pay-per-token resellers bill their own models.dev price; their catalogs key on
+    # the full vendor/model id, which the bare-id route lookup alone misses.
+    ("deepinfra", "https://api.deepinfra.com/v1/openai", "deepseek-ai/DeepSeek-V4-Flash", ("estimated", Decimal("0.42"))),
+    ("fireworks", "https://api.fireworks.ai/inference/v1", "accounts/fireworks/models/glm-5p3", ("estimated", Decimal("2.55"))),
+    ("novita", "https://api.novita.ai/openai/v1", "stepfun/step-3.7-flash", ("estimated", Decimal("3.8"))),
+    ("ai-gateway", "https://ai-gateway.vercel.sh/v1", "zai/glm-5.2", ("estimated", Decimal("2.91"))),
+    ("deepinfra", "https://deepinfra-relay.example.com/v1", "deepseek-ai/DeepSeek-V4-Flash", ("unknown", None)),
 ])
 def test_direct_first_party_route_prices_models_missing_from_snapshot(models_dev_registry, provider, base_url, model, expected):
     cost = estimate_usage_cost(model, _USAGE, provider=provider, base_url=base_url)

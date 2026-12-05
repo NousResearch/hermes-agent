@@ -4657,6 +4657,8 @@ export const en: Translations = {
       readAloudFullResponseHint: 'Shift-click: read the full response',
       editMessage: 'Edit message',
       expandMessage: 'Expand message',
+      pinPrompts: 'Pin prompts',
+      unpinPrompts: 'Unpin prompts',
       scrollToBottom: 'Scroll to bottom',
       stop: 'Stop',
       restorePrevious: 'Restore previous checkpoint',

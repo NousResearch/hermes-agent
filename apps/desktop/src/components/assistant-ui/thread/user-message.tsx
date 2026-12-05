@@ -29,6 +29,8 @@ import { LruCache } from '@/lib/lru-cache'
 import { $touchPointer, isTouchInteraction } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { $gateway } from '@/store/gateway'
+import { togglePromptPinned, usePromptPinActive } from '@/store/prompt-pin'
+import { usePortalShell } from '@/store/shell-variant'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
 import { isWatchWindow } from '@/store/windows'
 
@@ -48,6 +50,9 @@ export function StickyHumanMessageContainer({
   children: ReactNode
   messageId?: string
 }) {
+  // Unpinned (store/prompt-pin.ts), the prompt stays in flow and scrolls away with its turn.
+  const pinned = usePromptPinActive()
+
   return (
     // Fragment, not a wrapper: a wrapping element becomes the sticky's
     // containing block (it'd stick within its own height = never). The bubble
@@ -55,8 +60,12 @@ export function StickyHumanMessageContainer({
     // while attachments below it scroll away.
     <>
       <div
-        className="group/user-message sticky z-40 -mx-4 flex w-[calc(100%+2rem)] min-w-0 max-w-none flex-col items-stretch gap-0 self-end overflow-visible px-4 pb-(--conversation-turn-gap) pt-1"
+        className={cn(
+          pinned ? 'sticky' : 'relative',
+          'group/user-message z-40 -mx-4 flex w-[calc(100%+2rem)] min-w-0 max-w-none flex-col items-stretch gap-0 self-end overflow-visible px-4 pb-(--conversation-turn-gap) pt-1'
+        )}
         data-message-id={messageId}
+        data-prompt-unpinned={pinned ? undefined : ''}
         data-role="user"
         data-slot="aui_user-message-root"
       >
@@ -255,20 +264,23 @@ interface UserBubbleActionsProps {
   messageId: string
   onCancel?: () => Promise<void> | void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
+  pinnable: boolean
   runtimeUserOrdinal: RestoreMessageTarget['userOrdinal']
   showRestore: boolean
   showStop: boolean
   touch: boolean
 }
 
-/** Bottom-right cluster: when it was sent, then Stop or Restore. Its fill
- *  masks the last line's tail while shown. Touch has no hover, so Stop/Restore
- *  stay visible there and a cluster with neither is not rendered. */
+/** Bottom-right cluster: when it was sent, the pin where it is offered, then
+ *  Stop or Restore. Its fill masks the last line's tail while shown. Touch has
+ *  no hover, so Stop/Restore stay visible there (its pin sits in the bubble's
+ *  own row) and a cluster with neither is not rendered. */
 const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   fullText,
   messageId,
   onCancel,
   onRequestRestoreConfirm,
+  pinnable,
   runtimeUserOrdinal,
   showRestore,
   showStop,
@@ -290,7 +302,8 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
       )}
       data-slot="aui_user-bubble-tail"
     >
-      {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && 'pr-0.5')} />}
+      {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && !pinnable && 'pr-0.5')} />}
+      {!touch && pinnable && <PromptPinButton />}
       {showStop ? (
         <button
           aria-label={copy.stop}
@@ -339,6 +352,7 @@ interface TouchUserBubbleProps {
   expandable: boolean
   expanded: boolean
   onToggleExpanded: () => void
+  pinnable: boolean
   showRestore: boolean
   showStop: boolean
 }
@@ -355,6 +369,7 @@ function TouchUserBubble({
   expandable,
   expanded,
   onToggleExpanded,
+  pinnable,
   showRestore,
   showStop
 }: TouchUserBubbleProps) {
@@ -366,6 +381,7 @@ function TouchUserBubble({
         {children}
       </div>
       <div className={cn('flex justify-end', (showStop || showRestore) && 'pr-11')}>
+        {pinnable && <PromptPinButton touch />}
         {expandable && (
           <Button
             aria-expanded={expanded}
@@ -399,6 +415,58 @@ function TouchUserBubble({
   )
 }
 
+/** Where the prompt's pin is offered: in the redesigned shell (the only one that
+ *  reads the preference), at the compact width, where a pinned prompt takes the
+ *  most of the reply's room, and anywhere once prompts are unpinned, so the way
+ *  back is always on screen. */
+function usePromptPinOffered(): boolean {
+  const portal = usePortalShell()
+  const compact = useStore($widthClass) === 'compact'
+  const pinned = usePromptPinActive()
+
+  return portal && (compact || !pinned)
+}
+
+/** Pins or unpins every prompt (store/prompt-pin.ts). The name stays put and
+ *  `aria-pressed` carries the state; on a mouse the tooltip says what a click
+ *  does. */
+function PromptPinButton({ touch = false }: { touch?: boolean }) {
+  const copy = useI18n().t.assistant.thread
+  const pinned = usePromptPinActive()
+  const icon = <Codicon name={pinned ? 'pinned' : 'pin'} size={touch ? undefined : '0.875rem'} />
+
+  const toggle = () => {
+    triggerHaptic('selection')
+    togglePromptPinned()
+  }
+
+  return touch ? (
+    <Button
+      aria-label={copy.pinPrompts}
+      aria-pressed={pinned}
+      data-slot="aui_user-touch-pin"
+      onClick={toggle}
+      size="icon"
+      variant="ghost"
+    >
+      {icon}
+    </Button>
+  ) : (
+    <Tip label={pinned ? copy.unpinPrompts : copy.pinPrompts}>
+      <button
+        aria-label={copy.pinPrompts}
+        aria-pressed={pinned}
+        className={cn('pointer-events-auto size-6', USER_ACTION_ICON_BUTTON_CLASS)}
+        data-slot="aui_user-prompt-pin"
+        onClick={toggle}
+        type="button"
+      >
+        {icon}
+      </button>
+    </Tip>
+  )
+}
+
 /** Sticky human bubbles clamp with a soft fade so a long prompt doesn't
  *  dominate the viewport while the response streams underneath. On a mouse the
  *  clamp lifts only in the edit composer (see styles.css), never on hover.
@@ -414,7 +482,11 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
   const lastClampHeightRef = useRef(-1)
   const clampHeightRef = useRef(0)
   const [expanded, setExpanded] = useState(false)
-  const clampActive = !(expanded && (readOnly || touch))
+  // The clamp keeps a pinned prompt from covering the reply; an unpinned one
+  // scrolls away with its turn, so it shows whole. syncClamp still learns the
+  // limit while unpinned, so pinning again needs no new measurement.
+  const pinned = usePromptPinActive()
+  const clampActive = pinned && !(expanded && (readOnly || touch))
 
   const syncClamp = useCallback((measuredHeight?: number, force = false) => {
     const inner = clampInnerRef.current
@@ -484,7 +556,7 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
     [syncClamp]
   )
 
-  return { bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
+  return { bodyClamped: pinned && bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
 }
 
 export const UserMessage: FC<{
@@ -535,6 +607,7 @@ export const UserMessage: FC<{
   // toggles the 2-line clamp so long prompts are still fully readable.
   const readOnly = isWatchWindow()
   const { bodyClamped, clampActive, clampInnerRef, expanded, setExpanded } = useUserBubbleClamp(readOnly, touch)
+  const pinnable = usePromptPinOffered()
 
   // Injected background-process notification, not a human prompt — render the
   // compact system-style notice (after all hooks above have run).
@@ -660,6 +733,7 @@ export const UserMessage: FC<{
                     expandable={bodyClamped}
                     expanded={expanded}
                     onToggleExpanded={() => setExpanded(value => !value)}
+                    pinnable={pinnable}
                     showRestore={showRestore}
                     showStop={showStop}
                   >
@@ -722,6 +796,7 @@ export const UserMessage: FC<{
                   messageId={messageId}
                   onCancel={onCancel}
                   onRequestRestoreConfirm={onRequestRestoreConfirm}
+                  pinnable={pinnable}
                   runtimeUserOrdinal={runtimeUserOrdinal}
                   showRestore={showRestore}
                   showStop={showStop}

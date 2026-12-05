@@ -5235,6 +5235,8 @@ export const deOverrides = {
         'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
       editMessage: 'Nachricht bearbeiten',
       expandMessage: 'Nachricht aufklappen',
+      pinPrompts: 'Prompts anheften',
+      unpinPrompts: 'Prompts lösen',
       scrollToBottom: 'Nach unten scrollen',
       stop: 'Stopp',
       restorePrevious: 'Vorherigen Checkpoint wiederherstellen',

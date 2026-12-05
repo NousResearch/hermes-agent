@@ -14,6 +14,8 @@
  *    contract (4-line clamp, 2.8rem 3-stop edge fade, +2rem clearance, 1.125rem
  *    streaming turn padding) and updates touch clamp state without stale caches.
  * 4. Non-100% Webapp UI scale (125%) keeps sticky-prompt clip and edge aligned.
+ * 5. The prompt's pin unpins every prompt (in flow, unclamped, unclipped) and pins
+ *    them back.
  */
 
 import { expect, type Page, test } from '@playwright/test'
@@ -399,6 +401,54 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
       expect(scaledCompact.replyClipped).toBe(true)
       expect(scaledCompact.edgeActive).toBe(true)
       expect(scaledCompact.edgeDelta).toBeLessThanOrEqual(4)
+
+      // 6) The prompt's pin unpins every prompt: in flow, unclamped, nothing clipped, and it scrolls
+      // away with its turn. Pinning again puts the clamp and the clip back.
+      const lastPrompt = page
+        .locator('[data-slot="aui_message-group"]')
+        .last()
+        .locator('[data-slot="aui_user-message-root"]')
+      const pin = lastPrompt.locator('[data-slot="aui_user-touch-pin"]')
+      await expect(pin).toHaveAttribute('aria-pressed', 'true')
+      await pin.click()
+      await expect(pin).toHaveAttribute('aria-pressed', 'false')
+      await settleFrames(page)
+
+      const unpinned = await page.evaluate(() => {
+        const scroller = document.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+        const groups = scroller.querySelectorAll<HTMLElement>('[data-slot="aui_message-group"]')
+        const turn2 = groups[groups.length - 1]!
+        const prompt = turn2.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
+        const delta = turn2.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+        scroller.scrollTop += delta + 400
+        scroller.dispatchEvent(new Event('scroll'))
+        const style = getComputedStyle(prompt)
+
+        return {
+          clampCount: prompt.querySelectorAll('.sticky-human-clamp').length,
+          clipped: document.querySelectorAll('[data-sticky-prompt-clip]').length,
+          edgeActive: document
+            .querySelector('[data-slot="aui_sticky-prompt-edge"]')!
+            .hasAttribute('data-sticky-prompt-edge'),
+          position: style.position,
+          promptBelowTop: prompt.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top,
+          stored: localStorage.getItem('hermes.desktop.promptPinned')
+        }
+      })
+
+      expect(unpinned.position).toBe('relative')
+      expect(unpinned.clampCount).toBe(0)
+      expect(unpinned.clipped).toBe(0)
+      expect(unpinned.edgeActive).toBe(false)
+      expect(unpinned.promptBelowTop, 'an unpinned prompt scrolls out of view with its turn').toBeLessThan(0)
+      expect(unpinned.stored).toBe('false')
+
+      await lastPrompt.scrollIntoViewIfNeeded()
+      await pin.click()
+      await expect(pin).toHaveAttribute('aria-pressed', 'true')
+      await settleFrames(page)
+      await expect(lastPrompt).toHaveCSS('position', 'sticky')
+      await expect(lastPrompt.locator('.sticky-human-clamp')).toHaveAttribute('data-clamped', 'true')
     } finally {
       holdLiveTurn.open()
       await context.close()

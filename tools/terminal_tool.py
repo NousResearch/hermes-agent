@@ -282,8 +282,8 @@ def session_cwd_key(task_id: Optional[str]) -> str:
 
     Every accessor below resolves its key here, so the terminal that records a ``cd`` and the
     tools that read it cannot disagree: keyed apart, ``execute_code`` and relative file-tool
-    paths ignored a gateway chat's ``cd``. To touch another task's record (a child's start
-    directory), call from that task's scope (``delegated_child_context``).
+    paths ignored a gateway chat's ``cd``. Code that names a record from outside that session's
+    own turn (a parent seeding its child, a session move) passes ``exact=True`` to the accessor.
     """
     session_key = get_current_session_key(default="")
     if is_delegated_child_context():
@@ -291,35 +291,36 @@ def session_cwd_key(task_id: Optional[str]) -> str:
     return session_key or task_id or ""
 
 
-def _cwd_record_key(session_key: Optional[str]) -> str:
-    """:func:`session_cwd_key`, routed-profile qualified; None/empty keys collapse to ``"default"``."""
-    return _qualify_task_key(str(session_cwd_key(session_key) or "default"))
+def _cwd_record_key(session_key: Optional[str], exact: bool = False) -> str:
+    """:func:`session_cwd_key` (or, with *exact*, the key as passed), routed-profile qualified;
+    None/empty keys collapse to ``"default"``."""
+    return _qualify_task_key(str((session_key if exact else session_cwd_key(session_key)) or "default"))
 
 
-def record_session_cwd(session_key: Optional[str], cwd: Optional[str]) -> None:
+def record_session_cwd(session_key: Optional[str], cwd: Optional[str], *, exact: bool = False) -> None:
     """Record *cwd* as the session's working directory (after a completed command, or on
     workspace-override registration). Non-string / empty cwds are ignored. Keys resolve through
     :func:`session_cwd_key` and are routed-profile qualified (:func:`_qualify_task_key`); the
-    read/clear side resolves identically."""
+    read/clear side resolves identically. *exact*: *session_key* names the record itself."""
     if not isinstance(cwd, str) or not cwd.strip():
         return
-    key = _cwd_record_key(session_key)
+    key = _cwd_record_key(session_key, exact)
     with _session_cwd_lock:
         if _session_cwd.get(key) != cwd:
             _session_cwd[key] = cwd
 
 
-def get_session_cwd(session_key: Optional[str]) -> Optional[str]:
+def get_session_cwd(session_key: Optional[str], *, exact: bool = False) -> Optional[str]:
     """Recorded cwd for the session, or None. No fallback chain on purpose:
     callers decide what an absent record means. None/empty keys read ``"default"``."""
-    key = _cwd_record_key(session_key)
+    key = _cwd_record_key(session_key, exact)
     with _session_cwd_lock:
         return _session_cwd.get(key)
 
 
-def clear_session_cwd(session_key: str) -> None:
+def clear_session_cwd(session_key: str, *, exact: bool = False) -> None:
     """Drop a session's cwd record (session teardown)."""
-    key = _cwd_record_key(session_key)
+    key = _cwd_record_key(session_key, exact)
     with _session_cwd_lock:
         _session_cwd.pop(key, None)
 

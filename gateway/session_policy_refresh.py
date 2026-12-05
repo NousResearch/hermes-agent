@@ -279,7 +279,7 @@ def drop_session_terminal(authority, ref):
         for key in (route, *ids):
             # The turn's workspace binding goes with them: it wins over the new binding's cwd too.
             unbind_turn_workspace(key)
-            clear_session_cwd(key)
+            clear_session_cwd(key, exact=True)  # the records this session's keys name, whoever is bound here
         from gateway.session_terminal_cwd import forget_turn_cwd
         forget_turn_cwd(authority.runner, route)  # its saved copy too, or the next turn restores it
     for key in keys:

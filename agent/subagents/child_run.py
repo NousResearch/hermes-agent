@@ -950,7 +950,6 @@ class _ChildRun:
         # isolation keys containers by task_id; the child must share the PARENT's.
         # The parent's record is read in the parent's scope; the child's is written in the child's (cwd records
         # are keyed by the active profile and session, and a profile-routed child looks its own up as that profile).
-        from agent.delegation_context import delegated_child_context
         from agent.subagents.routes import child_profile_scope
         # action='continue': the child picks up where it stopped (its last cwd, its own worktree), not the parent's.
         resumed = getattr(self.child, "_delegate_continue_workspace", None)
@@ -958,8 +957,8 @@ class _ChildRun:
         with _quiet("Child cwd seed failed: %s"):
             from tools.terminal_tool import get_session_cwd, record_session_cwd, register_container_alias
             parent_cwd = get_session_cwd(self.parent_task_id)
-            with child_profile_scope(self.child), delegated_child_context():
-                record_session_cwd(self.child_task_id, resumed["cwd"] if resumed else parent_cwd)
+            with child_profile_scope(self.child):
+                record_session_cwd(self.child_task_id, resumed["cwd"] if resumed else parent_cwd, exact=True)
             register_container_alias(self.child_task_id, self.parent_task_id)
 
         if resumed is not None:
@@ -967,9 +966,9 @@ class _ChildRun:
         else:
             self.worktree_info = _create_isolated_worktree(self.parent_agent, self.parent_task_id, self.subagent_id)
         if self.worktree_info is not None and resumed is None:
-            with _quiet("worktree cwd seed failed: %s"), child_profile_scope(self.child), delegated_child_context():
+            with _quiet("worktree cwd seed failed: %s"), child_profile_scope(self.child):
                 from tools.terminal_tool import record_session_cwd as _rsc
-                _rsc(self.child_task_id, self.worktree_info["path"])
+                _rsc(self.child_task_id, self.worktree_info["path"], exact=True)
             # The child's context is already built; carry the isolation contract on
             # the goal message instead (same turn, no system-prompt mutation).
             from agent.subagents.worktree import build_worktree_context_note

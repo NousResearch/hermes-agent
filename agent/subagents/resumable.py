@@ -375,13 +375,12 @@ def _ancestor_sessions(child: Any) -> set[str]:
 
 
 def _child_cwd(run: Any) -> Optional[str]:
-    from agent.delegation_context import delegated_child_context
     from agent.subagents.routes import child_profile_scope
     from tools.terminal_tool import get_session_cwd
-    # Read in the child's scope: this runs in the parent's context too (start, stop), where the
-    # bound session key names the parent's record.
-    with child_profile_scope(run.child), delegated_child_context():
-        cwd = get_session_cwd(run.child_task_id)
+    # The child's record by its own id: this runs in the parent's context too (start, stop), where
+    # the bound session key names the parent's record.
+    with child_profile_scope(run.child):
+        cwd = get_session_cwd(run.child_task_id, exact=True)
     return os.path.realpath(cwd) if isinstance(cwd, str) and cwd else None
 
 

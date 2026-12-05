@@ -257,6 +257,45 @@ describe('a confirmed restart clears only the plugin restarts its gateway covere
     }
   })
 
+  // The poll that answers is the evidence: judge it by the route it was sent on, not the one active when it lands.
+  it('clears the restarted profile when its own answer lands after a switch away', async () => {
+    getActionStatus.mockImplementationOnce(async () => {
+      setApiRequestProfile('research')
+
+      return { name: 'gateway-restart', running: false, exit_code: 0, pid: null, lines: [] }
+    })
+
+    try {
+      const outcome = runGatewayRestart()
+
+      await settlePollWindow()
+      await expect(outcome).resolves.toBe(true)
+      expect(stillPending()).toEqual([false, true, true, true])
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
+  it('clears nothing when another profile’s answer lands after a switch back', async () => {
+    const outcome = runGatewayRestart()
+
+    await vi.advanceTimersByTimeAsync(0)
+    setApiRequestProfile('research')
+    getActionStatus.mockImplementationOnce(async () => {
+      setApiRequestProfile(null)
+
+      return { name: 'gateway-restart', running: false, exit_code: 0, pid: null, lines: [] }
+    })
+
+    try {
+      await settlePollWindow()
+      await expect(outcome).resolves.toBe(true)
+      expect(stillPending()).toEqual([true, true, true, true])
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
   it('clears nothing when the active profile changes while a backend-spawned restart is watched', async () => {
     const outcome = watchGatewayRestartOutcome()
 

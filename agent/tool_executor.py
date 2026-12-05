@@ -1160,7 +1160,7 @@ def _commit_tool_result(
     _record_persisted_path_for_stub(agent, tool_call_id, persisted_result)
     note_tool_result(agent, function_name, tool_call_id, function_result, persisted_result)
     if not blocked:  # which checkouts the conversation works in (the composer's branch list)
-        session_worktrees.note_tool_call(agent, function_name, function_args, effective_task_id)
+        session_worktrees.note_tool_call(agent, function_name, function_args, effective_task_id, function_result)
     release_replaced_skill_view(effective_task_id, tool_call_id, persisted_result)
 
     subdir_hints = agent._subdirectory_hints.check_tool_call(function_name, function_args)

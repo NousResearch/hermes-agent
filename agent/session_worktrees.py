@@ -5,7 +5,8 @@ same repo root: nothing follows a ``cd``, a ``workdir`` or a ``git -C``. A sessi
 twenty subagents, each in its own ``.worktrees/<lane>`` checkout, therefore looks like one branch.
 
 Each terminal / ``write_file`` / ``patch`` call names directories (the command's ``workdir`` or the
-directory the terminal's last ``cd`` left it in, ``git -C`` operands, the edited file's folder). Their
+directory the terminal's last ``cd`` left it in, the directory the command ended in, ``git -C``
+operands, the edited file's folder). Their
 git toplevel (the nearest ancestor holding a ``.git`` entry, so a linked worktree is its own row)
 is recorded once per lane on the delegation tree's ROOT session, under the ``_worktrees`` key of its
 ``model_config``: a compression rotation copies that key to the continuation, and writes land on the
@@ -17,6 +18,7 @@ touches the system prompt or tool schemas; the record is read by ``session.workt
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import shlex
@@ -121,21 +123,33 @@ def _resolve(raw: Any, base: Optional[str]) -> Optional[str]:
     return path
 
 
-def _terminal_dirs(args: dict, cwd: Optional[str]) -> list[str]:
+def _finished_in(result: Any) -> Optional[str]:
+    """The directory a terminal command ended in when it changed directory (the result's ``cwd``)."""
+    if not isinstance(result, str) or not result.startswith("{"):
+        return None
+    try:
+        moved = json.loads(result).get("cwd")
+    except (ValueError, AttributeError):
+        return None
+    return moved if isinstance(moved, str) and moved else None
+
+
+def _terminal_dirs(args: dict, cwd: Optional[str], result: Any) -> list[str]:
     base = _resolve(args.get("workdir"), cwd) or cwd
-    dirs = [base] if base else []
+    # A ``cd`` under a per-command ``workdir`` never moves the session's cwd record: the result says where it went.
+    dirs = [path for path in (base, _finished_in(result)) if path]
     command = args.get("command")
     if isinstance(command, str) and "git" in command:
         dirs.extend(filter(None, (_resolve(operand, base) for operand in _git_c_operands(command))))
     return dirs
 
 
-def _file_dirs(args: dict, cwd: Optional[str]) -> list[str]:
+def _file_dirs(args: dict, cwd: Optional[str], _result: Any) -> list[str]:
     path = _resolve(args.get("path"), cwd)
     return [os.path.dirname(path)] if path else []
 
 
-_DIRS_BY_TOOL: dict[str, Callable[[dict, Optional[str]], list[str]]] = {
+_DIRS_BY_TOOL: dict[str, Callable[[dict, Optional[str], Any], list[str]]] = {
     "terminal": _terminal_dirs, "write_file": _file_dirs, "patch": _file_dirs,
 }
 
@@ -209,7 +223,7 @@ def _record(root: Any, rows: Iterable[dict]) -> None:
         root._session_worktrees = (session_id, entries)
 
 
-def note_tool_call(agent: Any, tool_name: str, args: Any, task_id: Optional[str]) -> None:
+def note_tool_call(agent: Any, tool_name: str, args: Any, task_id: Optional[str], result: Any = None) -> None:
     """Record the checkouts a finished terminal / file-edit call worked in (see the module doc)."""
     dirs_for = _DIRS_BY_TOOL.get(tool_name)
     if dirs_for is None or not isinstance(args, dict):
@@ -219,7 +233,7 @@ def note_tool_call(agent: Any, tool_name: str, args: Any, task_id: Optional[str]
         if getattr(get_active_env(task_id or ""), "env_type", None) != "local":
             return
         from tools.terminal_tool import tool_session_cwd
-        roots = {root for root in map(git_toplevel, dirs_for(args, tool_session_cwd(task_id))) if root}
+        roots = {root for root in map(git_toplevel, dirs_for(args, tool_session_cwd(task_id), result)) if root}
         if not roots:
             return
         tree_root = _root_agent(agent)

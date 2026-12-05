@@ -1,5 +1,6 @@
-"""Chat-tab WebSocket routes: /api/console, /api/pty, the /api/ws gateway
-sidecar and /api/pub + /api/events broadcast.
+"""Chat-tab WebSocket routes: /api/console, /api/pty (plus the read-only
+``GET /api/pty/status``), the /api/ws gateway sidecar and /api/pub + /api/events
+broadcast.
 
 Helpers/state that tests monkeypatch on ``web_server`` stay there and are
 reached through the late-binding seam (cycle-safe).
@@ -13,8 +14,15 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-
+from fastapi import (
+    APIRouter,
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from agent.interrupt_scope import InterruptScope, bind_interrupt_scope
 from hermes_cli.active_sessions import ActiveSessionRegistryError, active_session_registry_snapshot
 from hermes_cli.backend_retirement import retirement
@@ -647,6 +655,39 @@ async def pty_ws(ws: WebSocket) -> None:
         # Detach only — the PTY keeps running for a reattach; the registry
         # reaper closes it after the TTL (or immediately on process exit).
         PTY_REGISTRY.detach(attach_token, ws)
+
+
+@router.get("/api/pty/status")
+async def pty_status(
+    request: Request, channel: str = Query(...), attach: str = Query(...)
+) -> dict[str, Any]:
+    """Whether ``/api/pty?attach=`` would reattach a live keep-alive PTY or spawn one.
+
+    For a client that must never respawn a terminal: the live PTY keyed ``attach``
+    (or ``attach\0profile\0resume``) has to own ``channel``'s marker. Inspection
+    only — nothing is spawned, attached, reaped or allocated here.
+
+    The answer describes this instant. ``/api/pty`` has no attach-only mode, so a
+    PTY reaped before the client's upgrade is spawned fresh there.
+    """
+    # Channel ids and attach tokens share one alphabet.
+    if not _VALID_CHANNEL_RE.match(channel) or not _VALID_CHANNEL_RE.match(attach):
+        raise HTTPException(422, "channel and attach must match ^[A-Za-z0-9._-]{1,128}$")
+    from hermes_cli.web_server import _get_pty_active_session_files
+    from hermes_cli.web_server_chat import PTY_REGISTRY
+
+    marker = _get_pty_active_session_files(request.app).get(channel)
+    if marker is None:
+        return {"retained": False}
+    session = PTY_REGISTRY.live_session(attach, active_session_file=marker)
+    if session is None:
+        return {"retained": False}
+    # The TUI rewrites the marker on /new and /resume: report what it says now.
+    return {
+        "retained": True,
+        "session_id": _read_active_session_file(marker),
+        "attach": session.key,
+    }
 
 
 # --- /api/ws: JSON-RPC sidecar for the Chat tab. Drives the same

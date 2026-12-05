@@ -765,6 +765,16 @@ class WebhookAdapter(BasePlatformAdapter):
             ).hexdigest()
             return hmac.compare_digest(gh_sig, expected)
 
+        # Foil fleet lifecycle callbacks (Stripe-style signed header):
+        #   Foil-Signature: t=<unix seconds>,v1=<lowercase hex HMAC-SHA256>
+        # Signed content is "{t}.{raw_body}". Multiple v1 values may be
+        # present while a secret is rotated; any match is accepted.
+        foil_sig = _header("foil-signature")
+        if foil_sig:
+            return self._validate_foil_signature(
+                body=body, secret=secret, signature_header=foil_sig
+            )
+
         # GitLab: X-Gitlab-Token = <plain secret>
         gl_token = request.headers.get("X-Gitlab-Token", "")
         if gl_token:
@@ -783,6 +793,39 @@ class WebhookAdapter(BasePlatformAdapter):
             "[webhook] Secret configured but no signature header found"
         )
         return False
+
+    def _validate_foil_signature(
+        self,
+        body: bytes,
+        secret: str,
+        signature_header: str,
+        tolerance_seconds: int = 300,
+    ) -> bool:
+        """Validate a Foil ``t=<unix>,v1=<hex>`` signature header.
+
+        Foil signs ``"{timestamp}.{raw_body}"`` with HMAC-SHA256 and sends
+        the lowercase hex digest.  The timestamp must be recent, so a
+        captured request cannot be replayed indefinitely.
+        """
+        timestamp = ""
+        provided: List[str] = []
+        for part in signature_header.split(","):
+            key, _, value = part.strip().partition("=")
+            if key == "t" and value.isdigit():
+                timestamp = value
+            elif key == "v1" and value:
+                provided.append(value)
+        if not timestamp or not provided:
+            return False
+        try:
+            if abs(time.time() - int(timestamp)) > tolerance_seconds:
+                return False
+        except ValueError:
+            return False
+        expected = hmac.new(
+            secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256
+        ).hexdigest()
+        return any(hmac.compare_digest(value, expected) for value in provided)
 
     def _validate_svix_signature(
         self,

@@ -811,4 +811,12 @@ export const zhHant: Translations = {
     installed: (title: string) => `${title} 已安裝。輸入其憑證以完成連線。`,
     installFailed: (title: string) => `無法安裝 ${title}`,
   },
+
+  // TODO: translate
+  chatPage: {
+    mobileOverlay: {
+      placeholder: 'Try "refactor the auth module"',
+      ariaLabel: "Chat prompt",
+    },
+  },
 };

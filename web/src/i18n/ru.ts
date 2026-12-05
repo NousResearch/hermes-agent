@@ -812,4 +812,12 @@ export const ru: Translations = {
     installed: (title: string) => `${title} установлен. Введите учётные данные, чтобы подключить его.`,
     installFailed: (title: string) => `Не удалось установить ${title}`,
   },
+
+  // TODO: translate
+  chatPage: {
+    mobileOverlay: {
+      placeholder: 'Try "refactor the auth module"',
+      ariaLabel: "Chat prompt",
+    },
+  },
 };

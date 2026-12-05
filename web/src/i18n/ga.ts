@@ -820,4 +820,12 @@ export const ga: Translations = {
     installed: (title: string) => `${title} suiteáilte. Cuir isteach a dhintiúir chun é a nascadh.`,
     installFailed: (title: string) => `Níorbh fhéidir ${title} a shuiteáil`,
   },
+
+  // TODO: translate
+  chatPage: {
+    mobileOverlay: {
+      placeholder: 'Try "refactor the auth module"',
+      ariaLabel: "Chat prompt",
+    },
+  },
 };

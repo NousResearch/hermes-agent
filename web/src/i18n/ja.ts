@@ -811,4 +811,12 @@ export const ja: Translations = {
     installed: (title: string) => `${title} をインストールしました。認証情報を入力して接続してください。`,
     installFailed: (title: string) => `${title} をインストールできませんでした`,
   },
+
+  // TODO: translate
+  chatPage: {
+    mobileOverlay: {
+      placeholder: 'Try "refactor the auth module"',
+      ariaLabel: "Chat prompt",
+    },
+  },
 };

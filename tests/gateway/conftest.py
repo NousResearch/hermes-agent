@@ -754,3 +754,23 @@ def hosted_owner(tmp_path, monkeypatch):
     thread.join()
     loop.close()
     close_stores_under(store.persistence.scope.profile_dir)
+
+
+@pytest.fixture()
+def kanban_board_home(_hermetic_environment, monkeypatch, tmp_path):
+    """Every kanban board path for this test resolves under ``tmp_path``.
+
+    ``tests/conftest.py`` already blanks the board pins for the whole session, but a fixture that
+    seeds boards must not depend on an autouse fixture three directories away: a dispatched worker
+    or delegated child exports ``HERMES_KANBAN_DB`` and the delegation fence markers, and
+    ``_board_path`` gives that pin precedence over ``HERMES_HOME`` outright. Leaning on the session
+    fixture is how the auto-decompose tests seeded placeholder cards and boards ``work`` /
+    ``clientb`` onto the live board (2026-12-05).
+
+    Clears the pins again, re-pins the kanban root at the temp home, and asserts every resolved
+    board path lands inside it (``tests/gateway/kanban_isolation.py``).
+    """
+    from tests.gateway.kanban_isolation import isolate_kanban_env
+
+    isolate_kanban_env(monkeypatch, tmp_path)
+    return tmp_path

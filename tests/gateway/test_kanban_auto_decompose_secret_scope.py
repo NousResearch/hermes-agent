@@ -20,11 +20,12 @@ def _dispatcher():
     return kwd._KanbanDispatcher(SimpleNamespace(DEFAULT_BOARD="default"), settings)
 
 
-def test_auto_decompose_tick_reads_launch_profile_secrets_under_multiplex(monkeypatch, tmp_path):
+def test_auto_decompose_tick_reads_launch_profile_secrets_under_multiplex(
+    monkeypatch, tmp_path, kanban_board_home
+):
     import hermes_cli
 
     (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=launch-profile-key\n", encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(kwd, "_board_slugs", lambda kb: ["default"])
 
     seen = {}
@@ -49,7 +50,7 @@ def test_auto_decompose_tick_reads_launch_profile_secrets_under_multiplex(monkey
     assert ss.current_secret_scope() is None
 
 
-def test_auto_decompose_board_pin_stays_inside_the_tick(monkeypatch, tmp_path):
+def test_auto_decompose_board_pin_stays_inside_the_tick(monkeypatch, tmp_path, kanban_board_home):
     """Boards are an isolation boundary: while the tick decomposes one board, every other thread
     in the gateway (turns, kanban tools, spawned subprocesses) must keep resolving its own board."""
     import threading
@@ -57,8 +58,6 @@ def test_auto_decompose_board_pin_stays_inside_the_tick(monkeypatch, tmp_path):
     import hermes_cli
     from hermes_cli import kanban_db as kb
 
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
     kb.create_board("work")
     kb.create_board("clientb")
     kb.set_current_board("work")

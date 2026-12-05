@@ -34,23 +34,16 @@ def _dispatcher():
 
 
 @pytest.fixture()
-def board(monkeypatch, tmp_path):
-    """The ``default`` board the tick sweeps (temp home under the suite's hermes_home)."""
+def board(kanban_board_home, monkeypatch):
+    """The ``default`` board the tick sweeps, isolated under the test's temp home.
+
+    ``kanban_board_home`` clears the board pins (``HERMES_KANBAN_DB`` wins over ``HERMES_HOME``
+    outright, and every dispatched worker / delegated child exports it) and asserts every resolved
+    board path lands under the temp home, so this fixture can never seed the live board.
+    """
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
 
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
-    # HERMES_KANBAN_DB overrides HERMES_HOME entirely. A suite run from inside a
-    # kanban worker shell (or any Hermes session) inherits the live board path, so
-    # without this the fixture seeds placeholder cards into the real board and the
-    # auto-decompose sweeper then specifies and spawns workers on them.
-    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
-    monkeypatch.delenv("HERMES_KANBAN_WORKSPACE", raising=False)
-    monkeypatch.delenv("HERMES_KANBAN_WORKSPACES_ROOT", raising=False)
-    # Same class of leak: a session-spawned shell carries the delegate guard, which
-    # makes every board write raise PermissionError from inside the suite.
-    monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
     monkeypatch.setattr(kwd, "_board_slugs", lambda kb_mod: ["default"])
 
     def make(title, comments=()):

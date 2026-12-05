@@ -147,3 +147,14 @@ def test_handle_image_generate_postprocesses_plugin_result(monkeypatch, tmp_path
 
     assert seen_task_ids == ["plugin-task"]
     assert result["agent_visible_image"] == "/home/remote/.hermes/cache/images/plugin.png"
+
+
+def test_postprocess_keeps_the_result_when_the_path_cannot_be_mapped(monkeypatch, tmp_path):
+    from tools import image_generation_tool
+
+    env = SimpleNamespace(_remote_home="/home/remote", _sync_manager=None)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr(image_generation_tool, "_active_terminal_env", lambda task_id: env)
+
+    raw = json.dumps({"success": True, "image": "/bad\x00path.png"})
+    assert image_generation_tool._postprocess_image_generate_result(raw, task_id="t") == raw

@@ -27,6 +27,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -176,6 +177,28 @@ def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
     return "failure", f"{len(set(gated))} trusted-tier change(s) need approval from {names}"
 
 
+SEARCH_ATTEMPTS, SEARCH_BACKOFF_S = 3, 10
+
+
+def _search(fetch: Fetch, repo: str, sha: str) -> list[int]:
+    """Open PRs whose commits include ``sha``, by issue search; empty once retries run out.
+
+    Fork PRs from different forks at one head see each other only here, and a PR the index has
+    not caught up with yet is still named by its own relay run. Missing one is safe: every PR into
+    the default branch at this head lands the same commit, so it gates exactly what the others
+    gate, and leaving it out can only drop an approval (red), never grant one.
+    """
+    query = urllib.parse.urlencode({"q": f"repo:{repo} is:pr is:open {sha}", "per_page": 100})
+    for attempt in range(SEARCH_ATTEMPTS):
+        try:  # search has its own low rate limit (30 a minute), shared by every gate run
+            return [hit["number"] for hit in _get(fetch, f"/search/issues?{query}")["items"]]
+        except (OSError, RuntimeError) as exc:
+            print(f"PR search failed (attempt {attempt + 1}): {exc}")
+            if attempt + 1 < SEARCH_ATTEMPTS:
+                time.sleep(SEARCH_BACKOFF_S * 2**attempt)
+    return []
+
+
 def find_prs(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -> list[dict]:
     """Every open PR into ``base`` whose head is ``sha``; empty once the head has moved.
 
@@ -187,11 +210,7 @@ def find_prs(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -
     candidate is re-read and filtered.
     """
     candidates = _pages(fetch, f"/repos/{repo}/commits/{sha}/pulls")
-    # Fork PRs from different forks at one head see each other only through search; a PR the
-    # index has not caught up with yet is still named by its own relay run.
-    query = urllib.parse.urlencode({"q": f"repo:{repo} is:pr is:open {sha}", "per_page": 100})
-    candidates += [_get(fetch, f"/repos/{repo}/pulls/{hit['number']}")
-                   for hit in _get(fetch, f"/search/issues?{query}")["items"]]
+    candidates += [_get(fetch, f"/repos/{repo}/pulls/{n}") for n in _search(fetch, repo, sha)]
     if number is not None:
         named = _get(fetch, f"/repos/{repo}/pulls/{number}")
         owner = (named["head"].get("repo") or {}).get("owner", {}).get("login")
@@ -227,13 +246,14 @@ def main(argv: list[str] | None = None, fetch: Fetch | None = None) -> int:
     repo = os.environ["GITHUB_REPOSITORY"]
     fetch = fetch or github_fetch(os.environ["GH_TOKEN"])
 
+    # Pending first, before any lookup: a run that dies mid-way (an API error, a relay title
+    # naming a missing PR) must leave the head blocked, never keep an older green.
+    _post(fetch, repo, args.sha, "pending", "Checking trusted-tier changes")
     named = re.fullmatch(r"Relay PR (\d+)", args.relay_title)
     prs = find_prs(fetch, repo, args.sha, args.base, int(named[1]) if named else None)
     if not prs:
-        print("No open PR has that head any more; the newer head's own run sets the status.")
+        print("No open PR into the default branch has that head; a newer head's run sets its status.")
         return 0
-    # Pending first: a run that dies mid-way must leave the head blocked, not an older green.
-    _post(fetch, repo, args.sha, "pending", "Checking trusted-tier changes")
     state, description = verdict(fetch, repo, prs)
     print(f"{args.sha}: {state}: {description}")
     _post(fetch, repo, args.sha, state, description)

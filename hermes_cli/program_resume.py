@@ -8,11 +8,13 @@ Hermes, keep the record when the terminal goes away.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from functools import lru_cache
+from pathlib import Path
 
 from hermes_cli.terminal_notify import (
     _is_valid_osc7577_argv0,
@@ -26,10 +28,23 @@ logger = logging.getLogger(__name__)
 _ENCODE_ERRORS = (TypeError, ValueError, UnicodeError)
 
 
-def _entrypoint() -> list[str]:
-    """The command that runs this install: the launcher this process came from, else this install's
-    own command for ``python -m`` and source runs (``resolve_hermes_bin`` would otherwise fall back to
-    whichever ``hermes`` is on PATH), which needs no PYTHONPATH from the old shell."""
+def _resume_entry_path() -> str:
+    """The interpreter-launch resume target. Absolute: OSC 7577 rejects a relative argv element."""
+    return str(Path(__file__).resolve().parent / "_resume_entry.py")
+
+
+def _same_program(path: str, executable: str) -> bool:
+    if not path or not executable:
+        return False
+    try:
+        return os.path.samefile(path, executable)
+    except OSError:
+        return os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(executable))
+
+
+def _direct_entrypoint() -> list[str]:
+    """The launcher this process came from, else this install's own command for ``python -m`` and
+    source runs (``resolve_hermes_bin`` would otherwise fall back to whichever ``hermes`` is on PATH)."""
     if not sys.argv[0].lower().endswith((".py", ".pyc")):
         from hermes_cli.relaunch import resolve_hermes_bin
 
@@ -39,6 +54,52 @@ def _entrypoint() -> list[str]:
     from hermes_cli.chat_launch import hermes_command
 
     return hermes_command()
+
+
+def _interpreter_resume_argv() -> list[str] | None:
+    """``<this python> -I hermes_cli/_resume_entry.py``.
+
+    Rex's ``program_differs`` check compares the reported program to the process
+    executable. A ``python -I -c`` wrapper (and a console script whose process name
+    is python) fails that check when the report names the wrapper. Naming the
+    running interpreter passes; ``-I`` plus the entry file is a stable command a
+    trust rule can match, and it does not depend on ``PYTHONPATH``.
+    """
+    exe = sys.executable
+    entry = _resume_entry_path()
+    if exe and _is_valid_osc7577_argv0(exe) and _is_valid_osc7577_argv0(entry):
+        return [exe, "-I", entry]
+    return None
+
+
+def _launcher_if_it_is_this_process() -> list[str] | None:
+    """The launcher path when it is the running executable (a frozen binary). None otherwise.
+
+    A ``.py`` argv0, a relative launcher, or a wrapper that ``exec``s python is not the process
+    Rex will compare the report to. Those must not import the install command: that import runs
+    launch-time repair, and the resume report does not need it.
+    """
+    if sys.argv and sys.argv[0].lower().endswith((".py", ".pyc")):
+        return None
+    from hermes_cli.relaunch import resolve_hermes_bin
+
+    bin_path = resolve_hermes_bin()
+    if bin_path and _is_valid_osc7577_argv0(bin_path) and _same_program(bin_path, sys.executable):
+        return [bin_path]
+    return None
+
+
+def _entrypoint() -> list[str]:
+    """The command a supporting terminal should run to bring this process back.
+
+    A launcher that *is* the running program (a frozen binary) is reported as itself.
+    Anything else is reported as the running interpreter plus ``_resume_entry.py``,
+    which is the shape Rex will accept.
+    """
+    direct = _launcher_if_it_is_this_process()
+    if direct:
+        return direct
+    return _interpreter_resume_argv() or _direct_entrypoint()
 
 
 def _profile_args() -> list[str] | None:

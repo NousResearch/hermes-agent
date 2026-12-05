@@ -56,6 +56,7 @@ def _resume_env(monkeypatch, *, profile="default", argv0="/usr/local/bin/hermes"
 
     program_resume._cached_prefix.cache_clear()
     monkeypatch.setattr("sys.argv", [argv0])
+    monkeypatch.setattr("sys.executable", bin_path)
     monkeypatch.setattr(relaunch_mod, "resolve_hermes_bin", lambda: bin_path)
     monkeypatch.setattr(profiles_mod, "get_active_profile_name", lambda: profile)
     # get_active_profile_name says "custom" for a home outside the profiles root, unless a profile has that name.
@@ -96,15 +97,39 @@ def test_bypass_launch_repeats_its_flag_and_reports_only_a_saved_session(monkeyp
     assert pr.resume_argv("s", "tui")[-3:] == ("--ignore-user-config", "--resume", "s")
 
 
-def test_resume_argv_uses_the_install_command_for_source_runs_and_bad_launchers(monkeypatch):
-    from hermes_cli.chat_launch import hermes_command
+def test_resume_argv_uses_the_interpreter_when_the_launcher_is_not_the_process(monkeypatch):
+    """A python -I -c wrapper is not the process Rex sees. Report the interpreter plus the entry file."""
+    pr = _resume_env(
+        monkeypatch,
+        argv0="/opt/hermes/.hermes/bin/hermes",
+        bin_path="/opt/hermes/.hermes/bin/hermes",
+    )
+    monkeypatch.setattr("sys.executable", "/opt/hermes/tools/bin/python3")
+    assert pr.resume_argv("sess", "tui") == (
+        "/opt/hermes/tools/bin/python3",
+        "-I",
+        pr._resume_entry_path(),
+        "-p",
+        "default",
+        "--tui",
+        "--resume",
+        "sess",
+    )
 
-    install = tuple(hermes_command())  # this install's launcher or inline bootstrap: no PYTHONPATH needed
-    assert "-m" not in install
+
+def test_resume_argv_uses_the_interpreter_for_source_runs_and_bad_launchers(monkeypatch):
+    """A .py argv0 or a relative launcher is not a program Rex can tie to this process."""
     pr = _resume_env(monkeypatch, argv0="/src/hermes/hermes_cli/main.py")
-    assert pr.resume_argv("s", "cli")[:len(install)] == install
+    monkeypatch.setattr("sys.executable", "/usr/bin/python3")
+    assert pr.resume_argv("s", "cli")[:3] == ("/usr/bin/python3", "-I", pr._resume_entry_path())
+    assert "-m" not in pr.resume_argv("s", "cli")
+    assert "-c" not in pr.resume_argv("s", "cli")
+
     pr = _resume_env(monkeypatch, bin_path="./relative-hermes")
-    assert pr.resume_argv("s", "cli")[:len(install)] == install
+    monkeypatch.setattr("sys.executable", "/usr/bin/python3")
+    argv = pr.resume_argv("s", "cli")
+    assert argv[:3] == ("/usr/bin/python3", "-I", pr._resume_entry_path())
+    assert "./relative-hermes" not in argv
 
 
 def test_resume_argv_is_none_when_no_command_reaches_this_home(monkeypatch):

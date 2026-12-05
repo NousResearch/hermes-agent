@@ -22,6 +22,7 @@ import { makeCwdSession } from '@/test/session-info'
 import type { PortalWorktreeTags } from './portal/portal-project-worktree-tags'
 import { closeSubagentPopover, PortalSubagentPopoverHost } from './portal/portal-subagent-popover'
 import { clearTypeTransitions } from './portal/portal-type-label'
+import { $sidebarRowSelection, EMPTY_ROW_SELECTION } from './selection'
 import { SimplifiedSessionList } from './simplified-session-list'
 
 const noop = () => {}
@@ -864,7 +865,6 @@ describe('active running indicators (HADESK-284)', () => {
     }
   })
 })
-
 describe('the full-title tooltip on truncated chat rows', () => {
   afterEach(() => {
     vi.useRealTimers()
@@ -1042,5 +1042,97 @@ describe('branched chat markers (HADESK-585)', () => {
     expect(
       screen.getByRole('button', { name: 'Make day 2 a beach day, branch of Plan a long weekend in Lisbon' })
     ).toBeTruthy()
+  })
+})
+
+describe('multi-selection gestures on portal rows (⇧/⌘)', () => {
+  const rowSessions = [
+    makeCwdSession('/www/app', { connection_id: 'local', id: 'ms-a', profile: 'default', title: 'Chat A' }),
+    makeCwdSession('/www/app', { connection_id: 'local', id: 'ms-b', profile: 'default', title: 'Chat B' }),
+    makeCwdSession('/www/app', { connection_id: 'local', id: 'ms-c', profile: 'default', title: 'Chat C' })
+  ]
+
+  const mountScoped = () =>
+    render(
+      <MemoryRouter><StableNavigateProvider><RootTooltipProvider>
+        <div data-sidebar-selection-scope="">
+          <SimplifiedSessionList
+            activeSessionId={null}
+            ambiguousIds={new Set()}
+            onArchiveSession={noop}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={noop}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            sessions={rowSessions}
+          />
+        </div>
+      </RootTooltipProvider></StableNavigateProvider></MemoryRouter>
+    )
+
+  const rowEls = () => Array.from(window.document.querySelectorAll<HTMLElement>('[data-session-row]'))
+
+  beforeEach(() => {
+    $sidebarRowSelection.set(EMPTY_ROW_SELECTION)
+  })
+
+  afterEach(() => {
+    $sidebarRowSelection.set(EMPTY_ROW_SELECTION)
+  })
+
+  it('extends a shift range over the rendered rows and paints membership', () => {
+    mountScoped()
+    expect(rowEls()).toHaveLength(3)
+
+    // First shift-click with no anchor selects just the clicked row.
+    fireEvent.click(rowEls()[0], { shiftKey: true })
+    expect($sidebarRowSelection.get().selected.size).toBe(1)
+
+    fireEvent.click(rowEls()[2], { shiftKey: true })
+    expect($sidebarRowSelection.get().selected.size).toBe(3)
+    expect(rowEls().filter(el => el.getAttribute('data-multi-selected') === 'true')).toHaveLength(3)
+  })
+
+  it('⌘ toggles rows in and out without disturbing the rest', () => {
+    mountScoped()
+
+    fireEvent.click(rowEls()[0], { shiftKey: true })
+    fireEvent.click(rowEls()[2], { shiftKey: true })
+    fireEvent.click(rowEls()[1], { metaKey: true })
+
+    const selected = $sidebarRowSelection.get().selected
+
+    expect(selected.size).toBe(2)
+    expect([...selected].some(key => key.includes('ms-a'))).toBe(true)
+    expect([...selected].some(key => key.includes('ms-c'))).toBe(true)
+    expect(rowEls().filter(el => el.getAttribute('data-multi-selected') === 'true')).toHaveLength(2)
+  })
+
+  it('⌥+⇧ archives through the row verb, plain gestures never select', () => {
+    const archived: string[] = []
+    const onResumeSession = vi.fn()
+
+    render(
+      <MemoryRouter><StableNavigateProvider><RootTooltipProvider>
+        <div data-sidebar-selection-scope="">
+          <SimplifiedSessionList
+            activeSessionId={null}
+            ambiguousIds={new Set()}
+            onArchiveSession={(id: string) => archived.push(id)}
+            onBranchSession={noop}
+            onDeleteSession={noop}
+            onResumeSession={onResumeSession}
+            onUpdate={noop}
+            pinnedIds={new Set()}
+            sessions={rowSessions}
+          />
+        </div>
+      </RootTooltipProvider></StableNavigateProvider></MemoryRouter>
+    )
+
+    fireEvent.click(rowEls()[1], { altKey: true, shiftKey: true })
+    expect(archived).toEqual(['ms-b'])
+    expect($sidebarRowSelection.get().selected.size).toBe(0)
   })
 })

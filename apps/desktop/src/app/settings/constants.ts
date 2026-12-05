@@ -238,6 +238,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'context.engine': ['compressor', 'default', 'custom'],
   // '' = inherit the agent's own effort; the rest is the shared scale.
   'delegation.reasoning_effort': ['', ...REASONING_EFFORTS],
+  'desktop.sidebar_grouping': ['date', 'project', 'status', 'profile'],
   // NOTE: memory.provider is intentionally NOT listed here. Its options are
   // discovery-driven and served by the backend config schema (merged
   // per-request in web_server._schema_with_dynamic_provider_options), so
@@ -430,7 +431,8 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
   desktop: {
     repoScanEnabled: 'Automatic Repository Discovery',
     repoScanRoots: 'Repository Discovery Roots',
-    repoScanExcludePaths: 'Excluded Repository Paths'
+    repoScanExcludePaths: 'Excluded Repository Paths',
+    sidebarGrouping: 'Default Sidebar Grouping'
   },
   agent: {
     maxTurns: 'Max Agent Steps',
@@ -616,7 +618,8 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   desktop: {
     repoScanEnabled: 'Scan local folders for Git repositories to show in Projects.',
     repoScanRoots: 'Folders to scan. Leave empty to scan your home directory.',
-    repoScanExcludePaths: 'Folders and their descendants to skip during repository discovery.'
+    repoScanExcludePaths: 'Folders and their descendants to skip during repository discovery.',
+    sidebarGrouping: 'How the session list is grouped on a device that has not picked a grouping itself. Project needs repositories to be discovered.'
   },
   timezone: 'IANA timezone identifier. Blank uses the system timezone.',
   browser: {
@@ -744,6 +747,9 @@ export const SECTIONS: DesktopConfigSection[] = [
       'desktop.repo_scan_enabled',
       'desktop.repo_scan_roots',
       'desktop.repo_scan_exclude_paths',
+      // Grouping last: 'project' only means anything once discovery ran, so the
+      // knobs above are what a user tunes first.
+      'desktop.sidebar_grouping',
       'code_execution.mode',
       'terminal.persistent_shell',
       'terminal.env_passthrough',

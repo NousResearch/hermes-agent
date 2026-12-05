@@ -60,6 +60,8 @@ export interface SidebarProjectTree {
   color?: null | string
   icon?: null | string
   archived?: boolean
+  // Durable "pin to top" flag (projects.db `pinned`); pinned projects lead the overview.
+  pinned?: boolean
   // A git repo root promoted automatically (not a user-created projects.db row).
   // Deletable = dismissable.
   isAuto?: boolean

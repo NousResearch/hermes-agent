@@ -2659,6 +2659,7 @@ export const ruOverrides = {
     loadMore: 'Загрузить ещё',
     loadOlder: 'Загрузить более старые',
     loadCount: step => `Загрузить ещё ${step}`,
+    selectedCount: count => `Выбрано: ${count}`,
     messageCount: count => `${count} ${RU_PLURAL(count, 'сообщение', 'сообщения', 'сообщений')}`,
     toolCallCount: count =>
       `${count} ${RU_PLURAL(count, 'вызов инструмента', 'вызова инструмента', 'вызовов инструмента')}`,
@@ -2684,6 +2685,8 @@ export const ruOverrides = {
       openInNewTabAlreadyOpen: 'Открыть в новой вкладке, недоступно, уже открыто',
       copyIdFailed: 'Не удалось скопировать ID сеанса',
       sessionActions: 'Действия с сеансом',
+      selectedCount: count => `Выбрано: ${count}`,
+      clearSelection: 'Снять выделение',
       sessionRunning: 'Сеанс выполняется',
       needsInput: 'Нужен ваш ввод',
       waitingForAnswer: 'Ждёт вашего ответа',

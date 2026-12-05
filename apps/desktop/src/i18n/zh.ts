@@ -3322,6 +3322,7 @@ export const zhOverrides = {
     loadMore: '加载更多',
     loadOlder: '加载更早对话',
     loadCount: step => `再加载 ${step} 个`,
+    selectedCount: count => `已选择 ${count} 项`,
     messageCount: count => `${count} 条消息`,
     toolCallCount: count => `${count} 次工具调用`,
     row: {
@@ -3347,6 +3348,8 @@ export const zhOverrides = {
       copyIdFailed: '无法复制会话 ID',
 
       sessionActions: '会话操作',
+      selectedCount: count => `已选择 ${count} 个`,
+      clearSelection: '清除选择',
       sessionRunning: '会话运行中',
       needsInput: '需要你输入',
       waitingForAnswer: '正在等待你的回答',

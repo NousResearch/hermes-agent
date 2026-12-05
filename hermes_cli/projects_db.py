@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS projects (
     board_slug    TEXT,
     primary_path  TEXT,
     created_at    INTEGER NOT NULL,
-    archived      INTEGER NOT NULL DEFAULT 0
+    archived      INTEGER NOT NULL DEFAULT 0,
+    pinned        INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS project_folders (
@@ -128,6 +129,9 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
         for col in _OPTIONAL_PROJECT_COLUMNS:
             if col not in cols:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
+        # INTEGER flag columns added after v1 (same idempotent in-place upgrade).
+        if "pinned" not in cols:
+            _add_column_if_missing(conn, "projects", "pinned", "pinned INTEGER NOT NULL DEFAULT 0")
         _INITIALIZED_PATHS.add(resolved)
 
     return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
@@ -168,11 +172,15 @@ class Project:
     board_slug: Optional[str] = None
     primary_path: Optional[str] = None
     archived: bool = False
+    pinned: bool = False
     folders: list[ProjectFolder] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "slug", "name", *_OPTIONAL_ROW_FIELDS)}
-        return {**d, "archived": bool(self.archived), "created_at": self.created_at, "folders": [f.to_dict() for f in self.folders]}
+        return {
+            **d, "archived": bool(self.archived), "pinned": bool(self.pinned),
+            "created_at": self.created_at, "folders": [f.to_dict() for f in self.folders],
+        }
 
 
 def _load_project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
@@ -185,6 +193,7 @@ def _load_project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
     return Project(
         id=row["id"], slug=row["slug"], name=row["name"], created_at=row["created_at"],
         archived=bool(row["archived"]) if "archived" in keys else False,
+        pinned=bool(row["pinned"]) if "pinned" in keys else False,
         folders=[ProjectFolder(r["path"], r["label"], bool(r["is_primary"]), r["added_at"]) for r in folders],
         **{f: row[f] for f in _OPTIONAL_ROW_FIELDS if f in keys},
     )
@@ -257,7 +266,8 @@ def create_project(
 
 
 def list_projects(conn: sqlite3.Connection, *, include_archived: bool = False) -> list[Project]:
-    sql = "SELECT * FROM projects" + ("" if include_archived else " WHERE archived = 0") + " ORDER BY created_at ASC"
+    # Pinned-first, then the original creation order.
+    sql = "SELECT * FROM projects" + ("" if include_archived else " WHERE archived = 0") + " ORDER BY pinned DESC, created_at ASC"
     return [_load_project(conn, r) for r in conn.execute(sql).fetchall()]
 
 
@@ -389,6 +399,11 @@ def archive_project(conn: sqlite3.Connection, project_id: str) -> bool:
 
 def restore_project(conn: sqlite3.Connection, project_id: str) -> bool:
     return _execute_rowcount(conn, "UPDATE projects SET archived = 0 WHERE id = ?", (project_id,)) > 0
+
+
+def set_pinned(conn: sqlite3.Connection, project_id: str, pinned: bool) -> bool:
+    """Pin (or unpin) a project; pinned projects lead ``list_projects``."""
+    return _execute_rowcount(conn, "UPDATE projects SET pinned = ? WHERE id = ?", (1 if pinned else 0, project_id)) > 0
 
 
 def delete_project(conn: sqlite3.Connection, project_id: str) -> bool:

@@ -1300,7 +1300,11 @@ describe('Portal sidebar', () => {
     })
     mount()
     searchFor('remote')
-    fireEvent.click(await screen.findByText('Remote search result'), { ctrlKey: true })
+    // Portal rows share the classic gesture map: middle-click opens the result in a new tab.
+    const remoteRow = await screen.findByText('Remote search result')
+    fireEvent.mouseDown(remoteRow, { button: 1 })
+    fireEvent.pointerDown(remoteRow, { button: 1 })
+    fireEvent.pointerUp(remoteRow, { button: 1 })
     expect($sessions.get().some(row => row.id === 'search-only-remote')).toBe(false)
     expect($sessionTiles.get()).toMatchObject([
       {

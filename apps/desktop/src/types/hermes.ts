@@ -555,6 +555,7 @@ export interface HermesConfig {
     repo_scan_enabled?: boolean
     repo_scan_roots?: string[]
     repo_scan_exclude_paths?: string[]
+    sidebar_grouping?: 'date' | 'project' | 'status' | 'profile'
   }
   terminal?: {
     cwd?: string
@@ -1211,6 +1212,8 @@ export interface ProjectInfo {
   board_slug: null | string
   primary_path: null | string
   archived: boolean
+  /** Durable sidebar "pin to top" flag (`projects.pinned`). */
+  pinned: boolean
   created_at: number
   folders: ProjectFolder[]
 }

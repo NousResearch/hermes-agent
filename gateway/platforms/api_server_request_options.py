@@ -1,4 +1,4 @@
-"""Per-request ``model_options`` decoding, lifted from ``platforms/api_server.py``.
+"""Decode API model selections and per-request ``model_options``.
 
 Keeps the api_server facade under its frozen line cap (root AGENTS.md god-file
 guidance: move code into a topical sibling). ``api_server.py`` re-exports
@@ -7,7 +7,25 @@ are unaffected; the helpers those two read stay in the facade and are imported
 lazily (call time) to avoid an import cycle.
 """
 
-from typing import Any, Dict, Optional
+import re
+from typing import Any, Optional
+
+
+def _clean_runtime_id(value: Any, *, max_len: int = 200) -> str:
+    text = "" if value is None else str(value).strip()
+    return "" if len(text) > max_len or re.search(r"[\r\n\x00]", text) else text
+
+
+def _split_provider_prefixed_model(model: str) -> tuple[str, str]:
+    """Split a qualified selection while preserving ordinary provider model IDs."""
+    text = _clean_runtime_id(model)
+    if text.startswith("@"):
+        provider, separator, raw = text[1:].partition(":")
+    else:
+        provider, separator, raw = text.partition("::")
+    if separator and re.fullmatch(r"[a-zA-Z0-9_.-]{2,64}", provider) and raw.strip():
+        return provider, raw.strip()
+    return "", text
 
 
 def _request_reasoning_config(model_options: Any) -> Optional[dict[str, Any]]:
@@ -53,7 +71,7 @@ def _request_agent_overrides(
 ) -> dict[str, Any]:
     """Extract per-request model/provider/options for _run_agent.
 
-    The virtual model (``hermes-agent``) means "gateway default". A bare ``model`` without
+    The virtual model (``hermes-agent``) and ``default`` mean "gateway default". A bare ``model`` without
     ``provider`` is honored only when ``allow_bare_model`` (generic clients hardcode "gpt-4o";
     OpenAI-compatible handlers pass the ``direct_model_requests`` opt-in, Hermes-native
     endpoints always allow it). An explicit ``provider`` is always honored.
@@ -63,11 +81,12 @@ def _request_agent_overrides(
     if not isinstance(body, dict):
         return {}
     overrides: dict[str, Any] = {}
-    provider = _clean_request_string(body.get("provider"))
+    model = _clean_request_string(body.get("model"))
+    prefixed_provider, model = _split_provider_prefixed_model(model or "")
+    provider = _clean_request_string(body.get("provider")) or prefixed_provider
     if provider:
         overrides["requested_provider"] = provider
-    model = _clean_request_string(body.get("model"))
-    if model and model != virtual_model and (provider or allow_bare_model):
+    if model and model not in (virtual_model, "default") and (provider or allow_bare_model):
         overrides["requested_model"] = model
     model_options = body.get("model_options")
     if isinstance(model_options, dict):

@@ -253,7 +253,8 @@ def _clean_request_string(value: Any) -> Optional[str]:
 # model_options decoding lives in the topical sibling (line-cap offset);
 # re-exported here so importers are unaffected.
 from gateway.platforms.api_server_request_options import (
-    _request_agent_overrides, _request_reasoning_config, _request_service_tier)
+    _clean_runtime_id, _request_agent_overrides, _request_reasoning_config, _request_service_tier,
+    _split_provider_prefixed_model)
 
 
 def _apply_runtime_agent_overrides(
@@ -1796,29 +1797,25 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     def _resolve_route(self, model_alias: Any) -> Optional[dict[str, Any]]:
         """Return the model_routes entry for *model_alias*, or None."""
-        return self._model_routes.get(model_alias) if isinstance(model_alias, str) else None
+        if not isinstance(model_alias, str):
+            return None
+        route = self._model_routes.get(model_alias)
+        if route is not None:
+            return route
+        _, model = _split_provider_prefixed_model(model_alias)
+        return self._model_routes.get(model)
 
     def _stored_session_model(self, session: Any) -> Optional[str]:
-        """The model persisted on a session row, minus the virtual alias (replaying
-        "hermes-agent" upstream as a provider model id 400s)."""
+        """The persisted model minus virtual aliases (provider model ids would 400).
+        A configured ``default`` route remains an alias, not a literal model."""
         stored = session.get("model") if isinstance(session, dict) else None
         if not stored or stored == self._model_name:
             return None
+        if stored == "default" and self._resolve_route(stored) is None:
+            return None
         return stored
 
-    @staticmethod
-    def _clean_runtime_id(value: Any, *, max_len: int = 200) -> str:
-        text = "" if value is None else str(value).strip()
-        return "" if len(text) > max_len or re.search(r"[\r\n\x00]", text) else text
-
-    @classmethod
-    def _split_provider_prefixed_model(cls, model: str) -> tuple[str, str]:
-        text = cls._clean_runtime_id(model)
-        if "::" in text:
-            provider, raw = text.split("::", 1)
-            if re.match(r"^[a-zA-Z0-9_.-]{2,64}$", provider) and raw.strip():
-                return provider, raw.strip()
-        return "", text
+    _clean_runtime_id = staticmethod(_clean_runtime_id)
 
     @classmethod
     def _runtime_options_from_model_options(cls, model_options: Any) -> dict[str, Any]:
@@ -1845,14 +1842,14 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     def _session_runtime_request_from_body(self, body: dict[str, Any]) -> dict[str, Any]:
         raw_model = self._clean_runtime_id(body.get("model") or body.get("model_id"))
         raw_provider = self._clean_runtime_id(body.get("provider") or body.get("provider_id"), max_len=80)
-        prefixed_provider, split_model = self._split_provider_prefixed_model(raw_model)
+        prefixed_provider, split_model = _split_provider_prefixed_model(raw_model)
         provider = raw_provider or prefixed_provider
         model = split_model or raw_model
         alias_route = self._resolve_route(raw_model) or self._resolve_route(model)
         route = dict(alias_route) if isinstance(alias_route, dict) else None
         # The virtual alias is not a provider model id: null it upstream of route-building and
         # every "requested" dict so it is never persisted or misread as a raw override.
-        if model == self._model_name:
+        if model == self._model_name or (model == "default" and not route):
             model = None
         route_source = "model_routes" if route else "global"
         if not route and model:

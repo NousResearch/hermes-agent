@@ -154,6 +154,25 @@ async def test_a_held_lock_with_no_reachable_owner_keeps_the_refusal(owned):
 
 
 @pytest.mark.asyncio
+async def test_a_hand_over_logs_a_refusal_only_when_it_is_the_answer(owned, caplog):
+    with caplog.at_level('WARNING', logger='hermes_cli.web_server'):
+        assert (await routes.delete_empty_sessions_endpoint(profile=None))['deleted'] == 1
+    assert not [r for r in caplog.records if 'refused' in r.getMessage()]
+    owned.state.endpoint = None
+    with caplog.at_level('WARNING', logger='hermes_cli.web_server'), pytest.raises(HTTPException):
+        await routes.delete_empty_sessions_endpoint(profile=None)
+    assert [r for r in caplog.records if 'session write refused' in r.getMessage()]
+
+@pytest.mark.asyncio
+async def test_a_hermes_cloud_agent_logs_the_refusal_it_answers(owned, monkeypatch, caplog):
+    monkeypatch.setenv('HERMES_HOSTING', 'nous_cloud')
+    with caplog.at_level('WARNING', logger='hermes_cli.web_server'), pytest.raises(HTTPException) as refused:
+        await routes.delete_empty_sessions_endpoint(profile=None)
+    assert refused.value.status_code == 409 and not owned.calls
+    assert [r for r in caplog.records if 'session write refused' in r.getMessage()]
+
+
+@pytest.mark.asyncio
 async def test_with_no_gateway_the_routes_run_locally_and_never_dial(home):
     assert (await routes.bulk_delete_sessions_endpoint(BulkDeleteSessions(ids=['picked'], profile=None)))['deleted'] == 1
     assert await routes.delete_empty_sessions_endpoint(profile=None) == {'ok': True, 'deleted': 1}

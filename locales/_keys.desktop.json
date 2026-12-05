@@ -4566,6 +4566,7 @@
     "settings.toolsets.browserRealProfile.signinsImportedTitle",
     "settings.toolsets.browserRealProfile.signinsRemote",
     "settings.toolsets.browserRealProfile.unavailable",
+    "settings.toolsets.browserRealProfile.unavailableNoProfile",
     "settings.toolsets.failedLoad",
     "settings.toolsets.failedRemove",
     "settings.toolsets.failedReveal",

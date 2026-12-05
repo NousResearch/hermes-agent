@@ -132,6 +132,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.toolsets.browserRealProfile.prompt.bulletLiveProfile',
     'settings.toolsets.browserRealProfile.prompt.enable',
     'settings.toolsets.browserRealProfile.unavailable',
+    'settings.toolsets.browserRealProfile.unavailableNoProfile',
     'commandCenter.maintenance.userFile',
     'commandCenter.maintenance.resetUser'
   ),
@@ -257,6 +258,7 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'settings.toolsets.postSetupHint',
     'settings.toolsets.browserRealProfile.signinsRemote',
     'settings.toolsets.browserRealProfile.unavailable',
+    'settings.toolsets.browserRealProfile.unavailableNoProfile',
     'settings.backup.unavailableHere',
     'skills.plugins.desktopHalfRemoteTip',
     'updates.versionDetailsRuntimeExternal',

@@ -26,7 +26,7 @@ from gateway.status import (
     runtime_status_heartbeat_age_s, runtime_status_is_stale)
 from gateway.status_served import local_liveness_pid
 from hermes_cli import __release_date__
-from hermes_cli.browser_connect import real_profile_available
+from hermes_cli.browser_connect import real_profile_blocker
 from hermes_cli.config import get_config_path, get_env_path
 from hermes_cli.config_backend import supports_file_tooling
 from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
@@ -700,10 +700,14 @@ async def get_status(profile: Optional[str] = None,
         if install_id:
             status["install_id"] = install_id
 
-        # Whether browser.use_real_profile can work here (a supported default Chromium is
-        # installed); false on a headless host such as a cloud agent. Host detail, so verified only.
+        # Whether browser.use_real_profile can work here (a supported default Chromium is installed
+        # and has a profile), and if not why; false on a headless host such as a cloud agent.
+        # Host detail, so verified only.
         if verified:
-            status["real_browser_profile"] = await run_in_threadpool(real_profile_available)
+            blocker = await run_in_threadpool(real_profile_blocker)
+            status["real_browser_profile"] = blocker is None
+            if blocker:
+                status["real_browser_profile_blocker"] = blocker
 
         # Advisory only. Expose no paths or process identities on this public probe.
         from hermes_cli.shared_profile_warning import shared_profile_warning

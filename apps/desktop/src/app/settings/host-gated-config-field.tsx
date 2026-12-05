@@ -4,6 +4,7 @@ import type { ComponentType } from 'react'
 
 import { getTerminalBackends, type ProfileScope, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { realProfileUnavailableText } from '@/lib/real-profile-unavailable'
 import { $activeConnectionId } from '@/store/connections'
 import type { TerminalBackendInfo } from '@/types/hermes'
 
@@ -25,12 +26,17 @@ export function blockedTerminalBackends(
 /** `browser.use_real_profile`: off and explained where Hermes runs with no default Chromium. */
 function RealProfileField({ profile, ...props }: HostGatedFieldProps) {
   const { t } = useI18n()
-  const unsupported = !useHostSupport(profile).realBrowserProfile && !props.value
+  const support = useHostSupport(profile)
+  const unsupported = !support.realBrowserProfile && !props.value
 
   return (
     <ConfigField
       {...props}
-      descriptionOverride={unsupported ? t.settings.toolsets.browserRealProfile.unavailable : props.descriptionOverride}
+      descriptionOverride={
+        unsupported
+          ? realProfileUnavailableText(t.settings.toolsets.browserRealProfile, support.realBrowserProfileBlocker)
+          : props.descriptionOverride
+      }
       disabled={unsupported}
     />
   )

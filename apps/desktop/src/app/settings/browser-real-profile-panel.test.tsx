@@ -6,6 +6,7 @@ import { BrowserRealProfilePanel } from './browser-real-profile-panel'
 
 const mocks = vi.hoisted(() => ({
   available: true,
+  blocker: undefined as 'no_default_browser' | 'no_profile' | undefined,
   cache: vi.fn(),
   loadedConfig: {} as Record<string, unknown>,
   notify: vi.fn(),
@@ -30,7 +31,8 @@ vi.mock('@/i18n', () => ({
             disabledTitle: 'Real-profile browsing off',
             disabledMessage: 'Snapshot will be deleted.',
             failedSave: 'Could not save the real-profile setting',
-            unavailable: 'Not available: no default Chromium where Hermes runs.'
+            unavailable: 'Not available: no default Chromium where Hermes runs.',
+            unavailableNoProfile: 'Not available yet: open that browser once to create its profile.'
           }
         }
       }
@@ -44,7 +46,11 @@ vi.mock('@/store/notifications', () => ({
 }))
 
 vi.mock('../hooks/use-host-support', () => ({
-  useHostSupport: () => ({ configFile: true, realBrowserProfile: mocks.available })
+  useHostSupport: () => ({
+    configFile: true,
+    realBrowserProfile: mocks.available,
+    realBrowserProfileBlocker: mocks.blocker
+  })
 }))
 
 vi.mock('../hooks/use-config-record', () => ({
@@ -62,6 +68,7 @@ describe('BrowserRealProfilePanel', () => {
     cleanup()
     vi.clearAllMocks()
     mocks.available = true
+    mocks.blocker = undefined
   })
 
   it('is off, with the reason, where Hermes runs with no default Chromium (a cloud agent)', () => {
@@ -70,6 +77,15 @@ describe('BrowserRealProfilePanel', () => {
 
     expect(screen.getByRole('switch', { name: 'Use My Real Browser Profile' })).toHaveProperty('disabled', true)
     expect(screen.getByText('Not available: no default Chromium where Hermes runs.')).toBeTruthy()
+  })
+
+  it('says to open the browser once when it is installed but has no profile yet', () => {
+    mocks.available = false
+    mocks.blocker = 'no_profile'
+    render(<BrowserRealProfilePanel />)
+
+    expect(screen.getByRole('switch', { name: 'Use My Real Browser Profile' })).toHaveProperty('disabled', true)
+    expect(screen.getByText('Not available yet: open that browser once to create its profile.')).toBeTruthy()
   })
 
   it('still lets a switch that is already on be turned off there', async () => {

@@ -25,6 +25,24 @@ _DISCORD_DEFAULT_UPLOAD_LIMIT_BYTES = 20 * 1024 * 1024
 # A long reply file stays under the smallest attachment cap Discord has had (8 MiB), so it never trips
 # the per-channel upload preflight; a bigger reply goes out as several files.
 _DISCORD_REPLY_FILE_MAX_BYTES = 7 * 1024 * 1024
+# Attempts for one attachment upload when the connection drops under the request body.
+_DISCORD_UPLOAD_ATTEMPTS = 3
+_DISCORD_UPLOAD_RETRY_DELAY_S = 1.5
+
+
+def _is_upload_connection_error(exc: BaseException) -> bool:
+    """True when the connection dropped while the upload was being written (reset, closing
+    transport, TLS record error). Discord's own HTTP refusals are ``discord.HTTPException`` and never
+    match. A timeout does not match either: Discord may already have created the message."""
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError, FileNotFoundError)):
+        return False
+    try:
+        import aiohttp
+        if isinstance(exc, aiohttp.ClientConnectionError):
+            return True
+    except ImportError:  # pragma: no cover
+        pass
+    return isinstance(exc, OSError)
 
 
 _OPUS_GRANULE_RATE = 48000  # Ogg/Opus granule positions always count 48 kHz samples (RFC 7845 §4)
@@ -454,13 +472,25 @@ class DiscordMediaMixin:
 
     async def _send_local_file(self, chat_id, path, caption, *, file_name=None, not_found: str, kind: str, metadata=None):
         """A failed attachment is a failed delivery, never a successful text notice."""
-        try:
-            return await self._send_file_attachment(chat_id, path, caption, file_name=file_name, metadata=metadata)
-        except FileNotFoundError:
-            return SendResult(success=False, error=f"{not_found}: {path}")
-        except Exception as e:  # pragma: no cover - defensive logging
-            logger.error("[%s] Failed to send %s: %s", self.name, kind, e, exc_info=True)
-            return SendResult(success=False, error=str(e))
+        # A dropped connection mid-upload (stale keep-alive closed under the multipart body, TLS record
+        # error) raises before Discord creates the message, and discord.py only retries errno 54/10054.
+        # Re-send on a fresh connection; HTTP-level refusals (413, 403) are not connection errors.
+        for attempt in range(1, _DISCORD_UPLOAD_ATTEMPTS + 1):
+            try:
+                return await self._send_file_attachment(chat_id, path, caption, file_name=file_name, metadata=metadata)
+            except FileNotFoundError:
+                return SendResult(success=False, error=f"{not_found}: {path}")
+            except Exception as e:
+                if _is_upload_connection_error(e) and attempt < _DISCORD_UPLOAD_ATTEMPTS:
+                    logger.warning(
+                        "[%s] Upload of %s dropped (%s); retrying (%d/%d)",
+                        self.name, kind, e, attempt + 1, _DISCORD_UPLOAD_ATTEMPTS,  # ty: ignore[missing-attribute]  # set by the adapter base class
+                    )
+                    await asyncio.sleep(_DISCORD_UPLOAD_RETRY_DELAY_S * attempt)
+                    continue
+                logger.error("[%s] Failed to send %s: %s", self.name, kind, e, exc_info=True)
+                return SendResult(success=False, error=str(e))
+        return SendResult(success=False, error=f"Upload of {kind} failed")  # unreachable: the last attempt returns
 
 
     async def send_image_file(

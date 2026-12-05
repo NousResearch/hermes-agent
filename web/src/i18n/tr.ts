@@ -812,4 +812,12 @@ export const tr: Translations = {
     installed: (title: string) => `${title} kuruldu. Bağlamak için kimlik bilgilerini girin.`,
     installFailed: (title: string) => `${title} kurulamadı`,
   },
+
+  // TODO: translate
+  chatPage: {
+    mobileOverlay: {
+      placeholder: 'Try "refactor the auth module"',
+      ariaLabel: "Chat prompt",
+    },
+  },
 };

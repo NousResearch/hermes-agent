@@ -807,4 +807,12 @@ export const zh: Translations = {
     installed: (title: string) => `${title} 已安装。输入其凭据以完成连接。`,
     installFailed: (title: string) => `无法安装 ${title}`,
   },
+
+  // TODO: translate
+  chatPage: {
+    mobileOverlay: {
+      placeholder: 'Try "refactor the auth module"',
+      ariaLabel: "Chat prompt",
+    },
+  },
 };

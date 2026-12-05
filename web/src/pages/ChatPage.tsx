@@ -32,6 +32,7 @@ import { useNavigate, useSearchParams } from "react-router";
 
 import { ChatSidebar } from "@/components/ChatSidebar";
 import { ChatSessionList } from "@/components/ChatSessionList";
+import { MobilePtyOverlay } from "@/components/MobilePtyOverlay";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
@@ -302,6 +303,32 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     title: string | null;
   }>({ scope: "", title: null });
   const { t } = useI18n();
+  // Mobile-shape detection: match legacy UA sniff OR a true touch
+  // device with no hover (filters out touch laptops that spoof a
+  // mobile UA and the hover-but-touch convertibles that don't).
+  const isMobileLike = useMemo(() => {
+    if (typeof navigator === "undefined") return false;
+    const ua = navigator.userAgent || "";
+    const uaHit = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+    const touchHit =
+      typeof navigator.maxTouchPoints === "number" &&
+      navigator.maxTouchPoints > 0;
+    let coarseHit = false;
+    let noHoverHit = false;
+    try {
+      if (typeof window !== "undefined" && window.matchMedia) {
+        coarseHit = window.matchMedia("(pointer: coarse)").matches;
+        noHoverHit = window.matchMedia("(hover: none)").matches;
+      }
+    } catch {
+      /* matchMedia not available */
+    }
+    return uaHit || (touchHit && coarseHit && noHoverHit);
+  }, []);
+  // The PTY byte sink. Wired by the terminal-attach effect so JSX
+  // callers (MobilePtyOverlay) see `null` during StrictMode double-
+  // mount windows and no-op instead of calling a stale closure.
+  const sendRef = useRef<((data: string) => void) | null>(null);
   const closeMobilePanel = useCallback(() => setMobilePanelOpenRaw(false), []);
   const modelToolsLabel = useMemo(
     () => `${t.app.modelToolsSheetTitle} ${t.app.modelToolsSheetSubtitle}`,
@@ -822,7 +849,13 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         e.stopPropagation();
       }
     };
-    host.addEventListener("keydown", _imeCompositionGuard, true);
+    // Desktop IME path only. On mobile the overlay owns input and the
+    // helper textarea is pointer-events: none, so nothing reaches
+    // this guard; attaching it would still fire for any synthetic
+    // devtools-emulated key and is a no-op at best.
+    if (!isMobileLike) {
+      host.addEventListener("keydown", _imeCompositionGuard, true);
+    }
 
     const textarea = term.textarea;
     if (textarea) {
@@ -831,32 +864,40 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       textarea.setAttribute("autocapitalize", "off");
       textarea.setAttribute("spellcheck", "false");
 
-      const isMobileLike =
-        typeof navigator !== "undefined" &&
-        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-      const markReplacementInput = (ev: Event) => {
-        const input = ev as InputEvent;
-        if (
-          shouldTreatInputAsMobileReplacement(
-            input.inputType,
-            input.data,
-            isMobileLike,
-          )
-        ) {
-          mobileReplacementInputUntilRef.current = Date.now() + MOBILE_REPLACEMENT_WINDOW_MS;
-        }
-      };
-      const markCompositionEnd = (ev: CompositionEvent) => {
-        mobileReplacementInputUntilRef.current = Date.now() + MOBILE_REPLACEMENT_WINDOW_MS;
-        compositionForwarder.onCompositionEnd(ev.data);
-      };
+      if (isMobileLike) {
+        // The mobile overlay (`MobilePtyOverlay`) owns input on
+        // touch devices. Neutralise the helper textarea so Gboard
+        // can't grab focus and trap composition in it.
+        textarea.setAttribute("tabindex", "-1");
+        textarea.setAttribute("aria-hidden", "true");
+        textarea.style.pointerEvents = "none";
+      } else {
+        const markReplacementInput = (ev: Event) => {
+          const input = ev as InputEvent;
+          if (
+            shouldTreatInputAsMobileReplacement(
+              input.inputType,
+              input.data,
+              isMobileLike,
+            )
+          ) {
+            mobileReplacementInputUntilRef.current =
+              Date.now() + MOBILE_REPLACEMENT_WINDOW_MS;
+          }
+        };
+        const markCompositionEnd = (ev: CompositionEvent) => {
+          mobileReplacementInputUntilRef.current =
+            Date.now() + MOBILE_REPLACEMENT_WINDOW_MS;
+          compositionForwarder.onCompositionEnd(ev.data);
+        };
 
-      textarea.addEventListener("beforeinput", markReplacementInput, true);
-      textarea.addEventListener("compositionend", markCompositionEnd, true);
-      mobileInputCleanup = () => {
-        textarea.removeEventListener("beforeinput", markReplacementInput, true);
-        textarea.removeEventListener("compositionend", markCompositionEnd, true);
-      };
+        textarea.addEventListener("beforeinput", markReplacementInput, true);
+        textarea.addEventListener("compositionend", markCompositionEnd, true);
+        mobileInputCleanup = () => {
+          textarea.removeEventListener("beforeinput", markReplacementInput, true);
+          textarea.removeEventListener("compositionend", markCompositionEnd, true);
+        };
+      }
     }
 
     // WebGL draws from a texture atlas sized with device pixels. On phones and
@@ -1465,6 +1506,10 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     // mouse reporting, so we drop SGR mouse reports entirely instead of
     // forwarding them into Hermes. Keyboard input, paste, and resize still
     // behave normally.
+    // Publish the PTY sink for the mobile overlay (bypasses the
+    // mobile-replacement window — the overlay is authoritative).
+    sendRef.current = (data: string) => forwardPtyData(data, false);
+
     const forwardPtyData = (data: string, useMobileReplacement = true) => {
         // Mouse reports (scroll wheel etc.) are not typed input — swallow
         // them before the blocked-input check so scrolling a disconnected
@@ -1570,8 +1615,11 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       // the ticket fetch resolves and ``wsRef.current`` was never assigned.
       wsRef.current?.close();
       wsRef.current = null;
+      sendRef.current = null;
       learnHandoff.onTransportTeardown();
-      host.removeEventListener("keydown", _imeCompositionGuard, true);
+      if (!isMobileLike) {
+        host.removeEventListener("keydown", _imeCompositionGuard, true);
+      }
       // Every reconnect rebuilds this terminal; the WebGL addon leaves its GL
       // context alive on dispose, so a reconnect storm hits the browser's
       // context cap and blanks the live terminal (#111909).
@@ -1888,6 +1936,18 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
             aria-label="Chat terminal"
             className="hermes-chat-xterm-host min-h-0 min-w-0 flex-1"
           />
+
+          {isMobileLike && (
+            <MobilePtyOverlay
+              sendRef={sendRef}
+              hostRef={hostRef}
+              background={terminalBg}
+              foreground={terminalFg}
+              cursor={terminalTheme.cursor ?? terminalFg}
+              fontFamily={TERMINAL_FONT_FAMILY}
+              fontSize={16}
+            />
+          )}
 
           {showReconnectOverlay && (
             <div className="absolute inset-x-3 top-3 z-20 flex justify-center sm:inset-x-auto sm:right-3 sm:justify-end">

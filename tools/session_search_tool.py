@@ -550,6 +550,38 @@ def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan
     return list(islice(merged, scan_limit))
 
 
+_BROADEN_HINT = ("FTS5 ANDs all terms by default — broaden with OR (`alpha OR beta`), exact-match with quoted "
+                 "phrases, exclude with NOT, or prefix-match with `deploy*`.")
+
+
+def _discover_outcome(has_results: bool, relaxed_from: Optional[str], hidden_rows: int,
+                      self_lineage_hits: int, search_echo_hits: int) -> dict[str, Any]:
+    """``relaxed_from`` and the explanatory message for a discover payload. Self/echo counts are
+    disclosed only on an empty result (a hidden-lineage disclosure already explains its own),
+    and the any-term retry only claims "showing sessions" when it actually has some."""
+    extra: dict[str, Any] = {} if relaxed_from is None else {"relaxed_from": relaxed_from}
+    if has_results:
+        if relaxed_from is not None:
+            extra["message"] = "No other session matched every term; showing sessions that match any term."
+        return extra
+    if hidden_rows:
+        return extra
+    no_match = "No other session matched any term." if relaxed_from is not None else (
+        "No other session matched. " + _BROADEN_HINT)
+    skipped = []
+    if self_lineage_hits:
+        extra["self_lineage_hits"] = self_lineage_hits
+        skipped.append(f"{self_lineage_hits} hit(s) in this session's own live context")
+    if search_echo_hits:
+        extra["search_echo_hits"] = search_echo_hits
+        skipped.append(f"{search_echo_hits} search echo(es) from earlier recall calls")
+    if skipped:
+        extra["message"] = f"Skipped {' and '.join(skipped)}; they are not separate history. " + no_match
+    elif relaxed_from is not None:
+        extra["message"] = no_match
+    return extra
+
+
 def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
               detail: str, current_session_id: str | None = None, link_profile: str | None = None,
               after_ts: Optional[int] = None, before_ts: Optional[int] = None,
@@ -578,10 +610,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     raw_results = sorted(raw_results, key=lambda r: (r.source or "") in _DEMOTED_SESSION_SOURCES)
     # See #19434.
     if not raw_results and not title_result:
-        return _discover_payload(persistence, query, detail, [], message=(
-            "No matching sessions found. FTS5 ANDs all terms by default — "
-            "broaden with OR (`alpha OR beta`), exact-match with quoted "
-            "phrases, exclude with NOT, or prefix-match with `deploy*`."),
+        return _discover_payload(persistence, query, detail, [], message="No matching sessions found. " + _BROADEN_HINT,
             **({"relaxed_from": relaxed_from} if relaxed_from is not None else {}))
     seen_sessions: dict[str, Optional[SearchHit]] = {}
     results = [title_result] if title_result else []
@@ -591,6 +620,10 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     # FTS row and deduped per session so the payload can disclose the hiding instead of
     # returning 0 results with no signal.
     hidden_rows, hidden_sessions = 0, {}
+    # Rows dropped because they are this session's own live context, or earlier recall calls
+    # (search echoes). Disclosed only when nothing else survives, so an empty answer is not
+    # mistaken for "never discussed" and retried verbatim.
+    self_lineage_hits = search_echo_hits = 0
     # Dedupe by lineage (lineage_root -> first surviving FTS row) up to `limit`. The raw
     # owning session_id stays on the row — only it pairs validly with the FTS match id.
     # Current-lineage hits are skipped UNLESS the transcript left live context
@@ -628,10 +661,13 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
                     hidden_sessions[raw_sid] = {"session_id": raw_sid,
                                                 "end_reason": meta.end_reason if meta else None,
                                                 "last_activity": _format_timestamp(meta.last_activity_at if meta else None)}
+            self_lineage_hits += raw_sid == current_session_id
             continue
         if current_session_id and raw_sid == current_session_id and not is_compacted_hit:
+            self_lineage_hits += 1
             continue
         if resolved_sid not in seen_sessions and _is_search_echo(persistence, r):
+            search_echo_hits += 1
             continue
         seen_sessions.setdefault(resolved_sid, r)
     # The asking session's own rows (its prompt, the query it just wrote) and earlier recall
@@ -653,10 +689,8 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
             results.append(entry)
     for entry in results:
         entry["link"] = _session_link(entry["session_id"], link_profile)
-    return _discover_payload(persistence, query, detail, results, sessions_searched=len(seen_sessions),
-        **({"relaxed_from": relaxed_from, "message": (
-            "No other session matched every term; showing sessions that match any term.")}
-           if relaxed_from is not None else {}),
+    extra = _discover_outcome(bool(results), relaxed_from, hidden_rows, self_lineage_hits, search_echo_hits)
+    return _discover_payload(persistence, query, detail, results, sessions_searched=len(seen_sessions), **extra,
         **({"hidden_same_lineage": {"count": hidden_rows, "sessions": list(hidden_sessions.values()),
             "note": f"{hidden_rows} matching message(s) in {len(hidden_sessions)} same-lineage session(s) "
             "were hidden because they are still treated as live context (unended). This can be a gateway "

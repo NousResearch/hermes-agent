@@ -1876,3 +1876,66 @@ class TestOwnEchoRetryEdges:
         result = json.loads(session_search(query=query, db=db, persistence=persistence, current_session_id="s_cur"))
         assert [r["session_id"] for r in result["results"]] == ["s_past"], result
         assert "hidden_same_lineage" not in result, result
+
+    def test_single_term_only_current_session_discloses_self_hits(self, db, persistence):
+        # A one-term query cannot be relaxed; when only the asking session matched, the empty
+        # payload must say why instead of reading as "never discussed".
+        seed_session(db, "s_live", "cli")
+        seed_messages(db, "s_live", {"role": "user", "content": "xrlonelyterm"})
+        result = json.loads(session_search(query="xrlonelyterm", db=db, persistence=persistence,
+                                           current_session_id="s_live"))
+        assert result["count"] == 0, result
+        assert result["self_lineage_hits"] >= 1, result
+        assert "OR" in result["message"] and "broaden" in result["message"], result
+        assert "relaxed_from" not in result, result
+
+    def test_explicit_or_only_current_session_discloses_self_hits(self, db, persistence):
+        seed_session(db, "s_live", "cli")
+        seed_messages(db, "s_live", {"role": "user", "content": "xrneoforge xrspawning"})
+        result = json.loads(session_search(query="xrneoforge OR xrspawning", db=db, persistence=persistence,
+                                           current_session_id="s_live"))
+        assert result["count"] == 0, result
+        assert result["self_lineage_hits"] >= 1, result
+        assert "OR" in result["message"] and "broaden" in result["message"], result
+
+    def test_retry_with_only_current_session_does_not_claim_results(self, db, persistence):
+        # The any-term retry also matched only the asking session: the payload must not say
+        # "showing sessions that match any term" over an empty result list.
+        seed_session(db, "s_live", "cli")
+        seed_messages(db, "s_live", {"role": "user", "content": "xrneoforge xrspawning"})
+        query = "xrneoforge xrspawning"
+        result = json.loads(session_search(query=query, db=db, persistence=persistence,
+                                           current_session_id="s_live"))
+        assert result["count"] == 0, result
+        assert result.get("relaxed_from") == query, result
+        assert "showing sessions" not in result["message"], result
+        assert result["self_lineage_hits"] >= 1, result
+
+    def test_non_empty_result_has_no_self_hit_keys(self, db, persistence):
+        seed_session(db, "s_past", "cli")
+        seed_messages(db, "s_past", {"role": "assistant", "content": "xrneoforge"})
+        db.sessions.end("s_past", "user_exit")
+        seed_session(db, "s_live", "cli")
+        seed_messages(db, "s_live", {"role": "user", "content": "xrneoforge"})
+        result = json.loads(session_search(query="xrneoforge", db=db, persistence=persistence,
+                                           current_session_id="s_live"))
+        assert [r["session_id"] for r in result["results"]] == ["s_past"], result
+        assert "self_lineage_hits" not in result and "search_echo_hits" not in result, result
+
+    def test_hidden_same_lineage_still_suppresses_retry(self, db, persistence):
+        # Hidden predecessor rows ARE the match: no any-term retry, no self-hit disclosure.
+        query = "xrneoforge xrspawning"
+        seed_session(db, "s_past", "cli")
+        seed_messages(db, "s_past", {"role": "assistant", "content": "xrneoforge"})
+        db.sessions.end("s_past", "user_exit")
+        seed_session(db, "s_root", "telegram", session_key="tg:user:1", end_reason="session_reset")
+        seed_session(db, "s_lost", "telegram", parent_session_id="s_root", session_key="tg:user:1",
+                     model_config={"_reset_from": "s_root"})
+        seed_messages(db, "s_lost", {"role": "user", "content": "xrneoforge xrspawning plan"})
+        seed_session(db, "s_cur", "telegram", parent_session_id="s_lost", session_key="tg:user:1",
+                     model_config={"_reset_from": "s_lost"})
+        result = json.loads(session_search(query=query, db=db, persistence=persistence, current_session_id="s_cur"))
+        assert result["count"] == 0, result
+        assert "relaxed_from" not in result, result
+        assert result["hidden_same_lineage"]["count"] >= 1, result
+        assert "self_lineage_hits" not in result, result

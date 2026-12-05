@@ -3,10 +3,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   $projectsChangeTick,
   $sessionsChangeTick,
-  createProjectsChangeBatch,
   createSessionsChangeBatch,
   isDeltaTargetCurrent,
-  mergeProjectsChangeBatch,
   mergeSessionsChangeBatch,
   nextDeltaFenceTick,
   noteChangeNoticeConnectionReady,
@@ -229,10 +227,6 @@ describe('live-sync scoped change notices (HADESK-357)', () => {
     expect(projectsNoticeMatchesOwner(pNotice, 'local', 'coder')).toBe(false)
     expect(projectsNoticeMatchesOwner(pNotice, 'homelab', 'default')).toBe(false)
     expect(projectsNoticeMatchesOwner(pNotice, 'homelab', 'coder')).toBe(true)
-
-    const pBatch = createProjectsChangeBatch()
-    mergeProjectsChangeBatch(pBatch, pNotice)
-    expect(pBatch.owners.size).toBe(1)
   })
 
   it('keeps sessionIds and deletedIds mutually exclusive in arrival order during batch merges', () => {

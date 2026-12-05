@@ -111,12 +111,6 @@ export interface MergedSessionsChangeBatch {
   unscopedConnections: Set<null | string>
 }
 
-export interface MergedProjectsChangeBatch {
-  owners: Map<string, { connectionId: null | string; profile: string }>
-  unscoped: boolean
-  unscopedConnections: Set<null | string>
-}
-
 export const $sessionsChangeNotice = atom<null | SessionsChangeNotice>(null)
 export const $projectsChangeNotice = atom<null | ProjectsChangeNotice>(null)
 
@@ -620,32 +614,6 @@ export function mergeSessionsChangeBatch(batch: MergedSessionsChangeBatch, notic
     }
 
     batch.byOwner.set(key, existing)
-  }
-}
-
-export function createProjectsChangeBatch(): MergedProjectsChangeBatch {
-  return { owners: new Map(), unscoped: false, unscopedConnections: new Set() }
-}
-
-export function mergeProjectsChangeBatch(batch: MergedProjectsChangeBatch, notice: ProjectsChangeNotice): void {
-  if (isLegacyUnscopedNotice(notice)) {
-    batch.unscoped = true
-
-    return
-  }
-
-  if (notice.profiles === null) {
-    batch.unscopedConnections.add(notice.connectionId)
-
-    return
-  }
-
-  for (const profile of notice.profiles) {
-    const key = changeNoticeOwnerKey(notice.connectionId, profile)
-
-    if (!batch.owners.has(key)) {
-      batch.owners.set(key, { connectionId: notice.connectionId, profile })
-    }
   }
 }
 

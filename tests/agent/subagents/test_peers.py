@@ -53,6 +53,7 @@ def test_off_by_default_and_on_wires_identical_schema_with_closed_roster(monkeyp
 
 def test_note_rides_running_siblings_next_tool_result_without_user_authority(monkeypatch, live):
     monkeypatch.setattr(delegate_tool_config, "_load_config", lambda: {"peer_messages": True})
+    monkeypatch.setattr(peers, "PEER_MESSAGE_BATCH_BUDGET", 2)
     batch = _batch(3)
     peers.wire_batch_peers(batch)
     sender, running, done = (c for _, _, c in batch)
@@ -71,3 +72,11 @@ def test_note_rides_running_siblings_next_tool_result_without_user_authority(mon
     again = {"role": "tool", "tool_call_id": "c2", "content": "next"}
     attach_to_tool_message(running, again)
     assert again["content"] == "next"  # delivered once
+
+    # One budget for the whole batch, whichever sibling sends: 1 delivery spent above, 1 left.
+    assert json.loads(call(running, {"to": "task-1", "message": "ack"}, InlineToolContext("t")))["queued_for"] == ["task-1"]
+    refused = json.loads(call(sender, {"to": "task-2", "message": "more"}, InlineToolContext("t")))
+    assert refused["status"] == "not_delivered" and "budget" in refused["error"]
+    tail = {"role": "tool", "tool_call_id": "c3", "content": "later"}
+    attach_to_tool_message(running, tail)
+    assert tail["content"] == "later"  # a refused note never reaches the sibling

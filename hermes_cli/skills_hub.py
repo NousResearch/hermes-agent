@@ -1029,6 +1029,27 @@ def _print_tier1_advisory(skill_dir, console) -> None:
 
 # --- list / check / update / audit ---
 
+_LIST_HEADERS = ("Name", "Category", "Source", "Trust", "Status")
+
+
+def _fits_full_table(rows, console_width: int) -> bool:
+    """True when the 5-column table can show every cell whole at this width.
+
+    Rich shrinks and ellipsizes cells to fit the console. Skill names are identifiers users
+    paste into ``skill_view``/``hermes skills enable``, so a cut name (`clint-coding-se…`)
+    is a broken address, not cosmetics — and piped output is 80 columns wide, so the cut
+    was the normal case, not the rare one.
+    """
+    if not rows:
+        return True
+    headers = _LIST_HEADERS
+    widths = []
+    for i, header in enumerate(headers):
+        widths.append(max([len(header)] + [len(str(row[i] or "")) for row in rows]))
+    # Rich: one space of padding either side of each cell, plus a border per column and one.
+    return sum(w + 2 for w in widths) + len(widths) + 1 <= console_width
+
+
 def do_list(source_filter: str = "all", enabled_only: bool = False,
             console: Optional[Console] = None) -> None:
     """List installed skills (hub / builtin / local). Enabled state comes from the active
@@ -1052,6 +1073,7 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
 
     counts = {"hub": 0, "builtin": 0, "local": 0}
     enabled_count = disabled_count = 0
+    rows = []  # plain cells: (name, category, source_display, trust, is_enabled, note)
     for skill in sorted(all_skills, key=lambda s: (s.get("category") or "", s["name"])):
         name = skill["name"]
         hub_entry = hub_installed.get(name)
@@ -1067,14 +1089,32 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
         counts[source_type] += 1
         enabled_count += is_enabled
         disabled_count += not is_enabled
-        status = "[bold green]enabled[/]" if is_enabled else "[dim red]disabled[/]"
         # Name taken by a built-in: the skill loads but has no /<name> (see agent.skill_commands).
-        if note := skill_command_collision_note(name):
-            status += f"\n[yellow]{note}[/]"
-        table.add_row(name, skill.get("category", ""), source_display,
-                      _trust_cell(trust, source_display), status)
+        note = skill_command_collision_note(name)
+        rows.append((name, str(skill.get("category") or ""), str(source_display or ""),
+                     str(trust or ""), is_enabled, note))
 
-    c.print(table)
+    if _fits_full_table([r[:4] + ("enabled" if r[4] else "disabled",) for r in rows], c.width):
+        table = _table(("Name", {"style": "bold cyan"}), "Category", "Source", "Trust", "Status",
+                       title="Installed Skills" + (" (enabled only)" if enabled_only else ""))
+        for name, category, source_display, trust, is_enabled, note in rows:
+            status = "[bold green]enabled[/]" if is_enabled else "[dim red]disabled[/]"
+            if note:
+                status += f"\n[yellow]{note}[/]"
+            table.add_row(name, category, source_display,
+                          _trust_cell(trust, source_display), status)
+        c.print(table)
+    else:
+        # Too narrow for whole cells: one plain line per skill. Unstyled and unwrapped so
+        # `hermes skills list | grep <name>` matches the full identifier, which is the
+        # reason people pipe this command in the first place.
+        c.print("[bold]Installed Skills" + (" (enabled only)" if enabled_only else "") + "[/]")
+        for name, category, source_display, trust, is_enabled, note in rows:
+            line = f"{name}  {category or '-'}  {source_display}  {'enabled' if is_enabled else 'disabled'}"
+            if note:
+                line += f"  ({note})"
+            c.print(line)
+        c.print()
     tail = (f"{enabled_count} enabled shown" if enabled_only
             else f"{enabled_count} enabled, {disabled_count} disabled")
     c.print(f"[dim]{counts['hub']} hub-installed, {counts['builtin']} builtin, "

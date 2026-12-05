@@ -385,6 +385,44 @@ def tool_image_path(tool_name: str, args: Any, result: Any, *, is_error: bool) -
     return None
 
 
+# A reply's own image embeds: ``![alt](target "title")`` and a whole ``MEDIA:<path>`` line (the
+# TUI's markdown.tsx MEDIA_LINE_RE). Fences open/close by CommonMark's char + length rule.
+# Destinations allow one level of balanced parentheses (``chart(1).png``), as the TUI's MD_URL_RE.
+_REPLY_IMAGE_RE = re.compile(r"!\[[^\]\n]*\]\(\s*<?((?:[^\s<>()]|\([^\s<>()]*\))+)>?(?:\s+\"[^\"\n]*\")?\s*\)")
+_REPLY_MEDIA_RE = re.compile(r"^\s*[`\"']?MEDIA:\s*(\S+?)[`\"']?\s*$")
+_REPLY_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_REPLY_IMAGE_LIMIT = 4
+
+
+def reply_image_paths(text: Any, cwd: str | None = None) -> list[str]:
+    """The local images a reply embeds (``![alt](path)`` or a ``MEDIA:<path>`` line), outside fenced
+    code, in order, deduplicated, at most four. A relative path is taken from *cwd* (default: this
+    process's); ``file://`` is a local path; remote URLs and missing files are skipped."""
+    if not isinstance(text, str) or ("![" not in text and "MEDIA:" not in text):
+        return []
+    found: list[str] = []
+    fence: str | None = None
+    for line in text.splitlines():
+        if mark := _REPLY_FENCE_RE.match(line):
+            if fence is None:
+                fence = mark.group(1)
+            elif mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence) and not mark.group(2).strip():
+                fence = None
+            continue
+        if fence is not None:
+            continue
+        media = _REPLY_MEDIA_RE.match(line)
+        for target in [media.group(1)] if media else _REPLY_IMAGE_RE.findall(line):
+            target = target.removeprefix("file://")
+            if not os.path.isabs(os.path.expanduser(target)):
+                target = os.path.join(cwd or os.getcwd(), target)
+            if (path := local_image_path(target)) and path not in found:
+                found.append(path)
+                if len(found) == _REPLY_IMAGE_LIMIT:
+                    return found
+    return found
+
+
 @dataclass(frozen=True)
 class InlineImage:
     """One image laid out on a ``cols``×``rows`` cell grid.

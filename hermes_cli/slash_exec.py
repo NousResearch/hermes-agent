@@ -49,18 +49,12 @@ def _exec_version(ctx: CommandContext) -> CommandReply:
     return CommandReply(format_banner_version_label())
 
 
-def _exec_egress(ctx: CommandContext) -> CommandReply:
-    """Core /egress text — Docker egress proxy status."""
-    from hermes_cli.proxy_cli import format_status_text
-    return CommandReply(format_status_text())
-
-
 def _profiles_for_display() -> list[Any]:
     """Every profile for ``/profile --list`` / ``/profile <name>``, name-only if a config won't load."""
     from hermes_cli.profiles import list_profile_names, list_profiles
     try:
         return list_profiles(lazy_skill_count=True)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- a profile whose config will not parse must still appear in /profile as a name-only row
         return [SimpleNamespace(name=name, model=None, provider=None, is_default=name == "default",
                                 path=None, display_name="") for name in list_profile_names()]
 

@@ -19,6 +19,7 @@ def build_config_parser(subparsers, *, cmd_config: Callable) -> None:
 
     config_get = config_subparsers.add_parser("get", help="Print a resolved configuration value")
     config_get.add_argument("key", nargs="?", help="Configuration key (e.g., model)")
+    config_get.add_argument("additional_keys", nargs="*", metavar="key", help="Additional keys to read with --json")
     add_json_flag(config_get, "Print value as JSON")
     config_get.add_argument(
         "--raw", action="store_true",

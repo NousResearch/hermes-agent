@@ -184,6 +184,43 @@ class TestFalsyValues:
 class TestConfigGetUnset:
     """config get/unset should mirror config set for scriptable workflows."""
 
+    def test_batch_get_returns_each_requested_path(self, _isolated_hermes_home, capsys):
+        from agent.redact import mask_secret
+        from hermes_cli.config import DEFAULT_CONFIG
+
+        (_isolated_hermes_home / "config.yaml").write_text(
+            "sample: {nullable: null}\n"
+            "providers: {example: {api_key: test-batch-credential}}\n"
+            "display: {platforms: {telegram: {streaming: false}}}\n",
+            encoding="utf-8",
+        )
+        (_isolated_hermes_home / ".env").write_text("BATCH_FIXTURE_LABEL=staging\n", encoding="utf-8")
+        config_command(argparse.Namespace(
+            config_command="get", json=True, key="terminal.backend",
+            additional_keys=["sample.absent", "sample.nullable", "BATCH_FIXTURE_LABEL",
+                             "platforms.telegram.streaming", "providers.example"],
+        ))
+
+        output = capsys.readouterr().out
+        assert "test-batch-credential" not in output
+        assert json.loads(output) == {
+            "terminal.backend": {"status": "found", "value": DEFAULT_CONFIG["terminal"]["backend"]},
+            "sample.absent": {"status": "missing"},
+            "sample.nullable": {"status": "found", "value": None},
+            "BATCH_FIXTURE_LABEL": {"status": "found", "value": "staging"},
+            "platforms.telegram.streaming": {"status": "found", "value": False},
+            "providers.example": {"status": "found", "value": {"api_key": mask_secret("test-batch-credential")}},
+        }
+
+    def test_batch_get_requires_json(self, capsys):
+        with pytest.raises(SystemExit) as exc:
+            config_command(argparse.Namespace(
+                config_command="get", key="model", additional_keys=["terminal.backend"], json=False))
+        assert exc.value.code != 0
+        captured = capsys.readouterr()
+        assert not captured.out
+        assert "--json" in captured.err
+
     def test_config_get_prints_resolved_nested_value(self, _isolated_hermes_home, capsys):
         set_config_value("terminal.timeout", "120")
         capsys.readouterr()

@@ -668,5 +668,23 @@ it('carries a local full tool result only into the turn that produced it, never 
     const earlier = assistants(reconcileLocalAssistantTimeline(stale, repeated))
     expect(toolResult(earlier[0])?.result?.output).toBe('FIRST_PREVIEW')
     expect(toolResult(earlier[0])?.resultTruncated).toBe(true)
+
+    // The other way round: the local view holds only the optimistic first turn
+    // and the refresh brings two identical prompts. Neither stored prompt is
+    // held locally, so the text alone can't say which turn is the local one.
+    const onlyFirst = toChatMessages(turn(1, 'again', narration, 'FIRST_FULL') as never).map(message =>
+      message.role === 'user'
+        ? { ...message, id: 'optimistic-user', rowId: undefined }
+        : { ...message, id: 'live-assistant', rowId: undefined }
+    )
+
+    const both = toChatMessages([
+      ...turn(1, 'again', narration, 'FIRST_PREVIEW', preview),
+      ...turn(4, 'again', narration, 'SECOND_PREVIEW', preview)
+    ] as never)
+
+    const refreshed = assistants(reconcileLocalAssistantTimeline(both, onlyFirst))
+    expect(toolResult(refreshed[1])?.result?.output).toBe('SECOND_PREVIEW')
+    expect(toolResult(refreshed[1])?.resultTruncated).toBe(true)
   }
 })

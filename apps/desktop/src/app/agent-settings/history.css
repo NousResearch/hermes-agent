@@ -955,6 +955,7 @@
 .agent-chats-toolbar {
   display: flex;
   min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 20px;
 }
@@ -1042,7 +1043,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--portal-text-primary);
-  font-size: var(--portal-type-meta-size);
+  font-size: var(--portal-type-body-size);
   font-weight: var(--portal-weight-medium);
   line-height: 1.34;
   text-overflow: ellipsis;
@@ -1104,6 +1105,10 @@
 .agent-chat-row:hover .agent-chat-menu,
 .agent-chat-menu:focus-within {
   opacity: 1;
+}
+
+.agent-chat-row [data-slot='checkbox'] {
+  border-color: color-mix(in srgb, var(--portal-text-primary) 50%, transparent);
 }
 
 .agent-chat-row :is(.agent-chat-main, .agent-chat-check) :focus-visible,

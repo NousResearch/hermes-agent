@@ -255,7 +255,7 @@ it('shows another agent on this machine without opening it, and starts a routine
   // The Overview's New routine starts one on the Routines page for the viewed agent, not the active one.
   fireEvent.click(await screen.findByRole('button', { name: /^Routines/ }))
   fireEvent.click(await screen.findByRole('button', { name: 'Go to Routines' }))
-  expect($routineSheet.get()).toEqual({ mode: 'create', profile: OWNER.profile })
+  expect($routineSheet.get()).toEqual({ mode: 'closed' })
   expect(restCalls().some(request => request.method === 'POST')).toBe(false)
   expect($activeGatewayProfile.get()).toBe(AMBIENT.profile)
 })

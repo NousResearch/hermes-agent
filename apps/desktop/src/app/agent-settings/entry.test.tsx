@@ -281,6 +281,24 @@ it('asks before leaving Instructions with an unsaved draft and keeps it on Keep 
   )
 })
 
+it('blocks router-history navigation while Instructions is dirty and keeps the draft on Keep editing', async () => {
+  mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  const editor = await screen.findByRole('textbox', { name: 'Instructions editor' })
+  fireEvent.change(editor, { target: { value: 'Unsaved via history' } })
+
+  await act(async () => {
+    window.history.pushState(null, '', '#/profiles')
+  })
+
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByText('Leave without saving?')).toBeTruthy()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }))
+
+  expect(((await screen.findByRole('textbox', { name: 'Instructions editor' })) as HTMLTextAreaElement).value).toBe(
+    'Unsaved via history'
+  )
+})
+
 it('discards Instructions only after the destructive confirmation', async () => {
   mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
   fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {

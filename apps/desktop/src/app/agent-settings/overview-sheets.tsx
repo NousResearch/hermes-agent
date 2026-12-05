@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useId, useState } from 'react'
+import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -16,6 +17,7 @@ import { persistPortalAgentAppearance } from '@/store/portal-agent-avatar-sync'
 import { $profileColors, profileLabel } from '@/store/profile'
 import type { ProfileInfo } from '@/types/hermes'
 
+import { CRON_ROUTE } from '../routes'
 import { useAgentRoutineList, useRoutinesPageLinks, useScheduleWords } from '../routines/agent-routines'
 import { routineIssue, routineTitle } from '../routines/routine-model'
 import { StatusChip } from '../routines/routine-parts'
@@ -135,7 +137,7 @@ export function ChoiceSheet({ description, onClose, onSelect, options, title, va
       {error && (
         <SheetError
           message={copy.sheetCouldNotSave}
-          onRetry={() => pending && void choose(pending)}
+          onRetry={() => pending !== null && void choose(pending)}
           retryLabel={copy.tryAgain}
         />
       )}
@@ -193,6 +195,12 @@ export function NameColorSheet({
   const [saving, setSaving] = useState(false)
   const { open, dialogs } = useAgentDialogs({ onRenamed })
 
+  useEffect(() => {
+    if (!saving) {
+      setSelected(current)
+    }
+  }, [current, saving])
+
   async function choose(color: string, id: typeof selected) {
     if (saving || id === selected) {
       return
@@ -204,7 +212,7 @@ export function NameColorSheet({
     setError(false)
 
     try {
-      await persistPortalAgentAppearance(owner, { color })
+      await persistPortalAgentAppearance(owner, { color }, { throwOnFailure: true })
     } catch {
       setSelected(previous)
       setPending(id)
@@ -338,9 +346,17 @@ export function AskBeforeActingSheet({ onClose, owner }: { onClose: () => void; 
   )
 }
 
-export function ModelSheet({ onClose, owner }: { onClose: () => void; owner: AgentRouteOwner }) {
+export function ModelSheet({
+  onClose,
+  onMainModelChanged,
+  owner
+}: {
+  onClose: () => void
+  onMainModelChanged?: (provider: string, model: string) => void
+  owner: AgentRouteOwner
+}) {
   const copy = useAgentOverviewCopy()
-  const { config, saveFields } = useConfigFieldSave(owner)
+  const { config } = useConfigFieldSave(owner)
   const models = useQuery({
     queryKey: ['agent-model-options', owner.connectionId, owner.profile],
     queryFn: () => getGlobalModelOptions({}, owner)
@@ -358,16 +374,54 @@ export function ModelSheet({ onClose, owner }: { onClose: () => void; owner: Age
 
   async function choose(value: string) {
     const [provider, model] = value.split('\u0000')
+    const row = models.data?.providers.find(candidate => candidate.slug === provider)
 
     if (!provider || !model) {
       return
     }
 
-    await setMainModelAssignment({ model, provider }, owner)
-    await saveFields([
-      { key: 'model.default', value: model },
-      { key: 'model.provider', value: provider }
-    ])
+    await setMainModelAssignment(
+      {
+        model,
+        provider,
+        ...(row?.api_url ? { base_url: row.api_url } : {})
+      },
+      owner
+    )
+    await config.refetch()
+    onMainModelChanged?.(provider, model)
+  }
+
+  if (models.isPending) {
+    return (
+      <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
+        <div className="agent-sheet-card">
+          <p className="agent-sheet-empty">{copy.noItems}</p>
+        </div>
+      </SheetFrame>
+    )
+  }
+
+  if (models.isError) {
+    return (
+      <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
+        <SheetError
+          message={copy.loadFailed}
+          onRetry={() => void models.refetch()}
+          retryLabel={copy.retry}
+        />
+      </SheetFrame>
+    )
+  }
+
+  if (!options.length) {
+    return (
+      <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
+        <div className="agent-sheet-card">
+          <p className="agent-sheet-empty">{copy.noItems}</p>
+        </div>
+      </SheetFrame>
+    )
   }
 
   return (
@@ -384,6 +438,7 @@ export function ModelSheet({ onClose, owner }: { onClose: () => void; owner: Age
 
 export function RoutinesSheet({ onClose, owner }: { onClose: () => void; owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
+  const navigate = useNavigate()
   const routines = useAgentRoutineList(owner)
   const links = useRoutinesPageLinks(owner)
   const schedule = useScheduleWords()
@@ -396,13 +451,23 @@ export function RoutinesSheet({ onClose, owner }: { onClose: () => void; owner: 
           <Codicon name="edit" />
         </span>
         <p>{copy.routinesNotice}</p>
-        <button className="agent-sheet-link" onClick={links.create} type="button">
+        <button className="agent-sheet-link" onClick={() => navigate(CRON_ROUTE)} type="button">
           {copy.goToRoutines}
         </button>
       </div>
       <div className="agent-sheet-card">
-        {routines.isPending && <p className="agent-sheet-empty">{copy.noRoutines}</p>}
-        {!routines.isPending && !jobs.length && <p className="agent-sheet-empty">{copy.noRoutines}</p>}
+        {routines.isPending && <p className="agent-sheet-empty">{copy.noItems}</p>}
+        {routines.isError && (
+          <div className="agent-sheet-empty" role="alert">
+            <p>{copy.loadFailed}</p>
+            <Button onClick={() => void routines.refetch()} size="sm" variant="secondary">
+              {copy.retry}
+            </Button>
+          </div>
+        )}
+        {!routines.isPending && !routines.isError && !jobs.length && (
+          <p className="agent-sheet-empty">{copy.noRoutines}</p>
+        )}
         {jobs.map(job => (
           <RoutineSheetRow job={job} key={job.id} onOpen={() => links.open(job)} schedule={schedule(job)} />
         ))}

@@ -7,12 +7,17 @@ import { $apiRequestScope } from '@/api/client'
 import { $activeGatewayProfile } from '@/store/profile'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { openSession } from '../open-session'
+
 import { AgentHistory } from './history'
 import type * as HistoryData from './history-data'
 import { deleteHistorySelection, mutateHistorySession, previewHistoryCleanup } from './history-data'
 import { HistoryCleanupDialog } from './history-dialogs'
 
-const { requests } = vi.hoisted(() => ({ requests: [] as { offset: number; filters: HistoryData.HistoryFilters }[] }))
+const { requests, pageMessageCount } = vi.hoisted(() => ({
+  requests: [] as { offset: number; filters: HistoryData.HistoryFilters }[],
+  pageMessageCount: { value: 0 }
+}))
 vi.mock('../open-session', () => ({ openSession: vi.fn() }))
 vi.mock('./history-data', async importOriginal => ({
   ...(await importOriginal<typeof HistoryData>()),
@@ -54,7 +59,8 @@ vi.mock('./history-data', async importOriginal => ({
         id: `history-${offset + index}`,
         title: `History entry ${offset + index}`,
         profile: 'research',
-        source: 'desktop'
+        source: 'desktop',
+        message_count: pageMessageCount.value
       })
     )
 
@@ -65,7 +71,8 @@ vi.mock('./history-data', async importOriginal => ({
           title: 'History entry 499',
           profile: 'research',
           pinned: true,
-          source: 'desktop'
+          source: 'desktop',
+          message_count: pageMessageCount.value
         })
       )
     }
@@ -81,6 +88,8 @@ afterEach(() => {
   $apiRequestScope.set({ profile: null, connectionId: null })
   $activeGatewayProfile.set('default')
   requests.length = 0
+  pageMessageCount.value = 0
+  vi.mocked(openSession).mockReset()
   vi.mocked(previewHistoryCleanup).mockReset()
   vi.mocked(deleteHistorySelection).mockReset()
   vi.mocked(mutateHistorySession).mockReset()
@@ -270,4 +279,23 @@ it('previews clean-up live as the options change and deletes only the preview of
     expect.objectContaining({ criteria: expect.objectContaining({ messages: 'empty' }) })
   )
   expect(onClose).toHaveBeenCalledOnce()
+})
+
+it('hides the empty-chats cleanup line when nothing is empty', async () => {
+  pageMessageCount.value = 4
+  renderHistory()
+  await screen.findByText('History entry 24')
+  expect(screen.queryByText(/have no messages/)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Delete them' })).toBeNull()
+})
+
+it('toggles selection instead of opening a chat while Select mode is on', async () => {
+  renderHistory()
+  await screen.findByText('History entry 24')
+  fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+  const title = await screen.findByText('History entry 0')
+  fireEvent.click(title.closest('button')!)
+
+  expect(screen.getByRole('checkbox', { name: 'Selected: History entry 0' }).getAttribute('aria-checked')).toBe('true')
+  expect(openSession).not.toHaveBeenCalled()
 })

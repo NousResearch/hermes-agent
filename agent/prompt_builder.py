@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import queue
+import re
 import sys
 import threading
 from collections import OrderedDict
@@ -1718,11 +1719,48 @@ def _project_context_suppressed(cwd: Optional[str], cwd_path: Path, allow_instal
     return cwd is None and not allow_install_tree_fallback and _is_install_tree(cwd_path)
 
 
+# A line that is exactly ``@<path>`` (no leading whitespace), Claude Code's CLAUDE.md import syntax.
+_HERMES_MD_IMPORT_RE = re.compile(r"^@(\S.*?)\s*$")
+
+
+def _expand_hermes_md_imports(content: str, base_dir: Path, root: Path) -> str:
+    """Replace each ``@<path>`` line of a HERMES.md with that file's body, ONE level deep.
+
+    *path* is relative to the HERMES.md directory, or absolute (``~`` expands). The target must
+    resolve inside the project *root* and pass the read deny-list, the same containment as every
+    other project context file (``_read_context_file``); a refused, missing or empty target becomes a
+    visible one-line notice instead of a silent hole. ``@`` lines inside an imported file stay literal
+    pointers, so the prompt is bounded by the lines written here. Each import is threat-scanned on its
+    own, so one flagged file is blocked without blocking the rest; the whole result is still scanned
+    and capped by the caller (``_context_section``).
+    """
+    out: list[str] = []
+    for line in content.splitlines():
+        match = _HERMES_MD_IMPORT_RE.match(line)
+        if not match:
+            out.append(line)
+            continue
+        target = Path(os.path.expanduser(match.group(1)))
+        if not target.is_absolute():
+            target = base_dir / target
+        body = _read_context_file(target, root)
+        if body is None:
+            out.append(f"[HERMES.md import refused (outside the project or deny-listed): {match.group(1)}]")
+        elif not body:
+            out.append(f"[HERMES.md import missing or empty: {match.group(1)}]")
+        else:
+            body = _scan_context_content(_strip_yaml_frontmatter(body), target.name)
+            out.append(f"### Imported: {match.group(1)}\n\n{body}\n")
+    return "\n".join(out)
+
+
 def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
-    """.hermes.md / HERMES.md — nearest match walking up to the git root."""
+    """.hermes.md / HERMES.md — nearest match walking up to the git root; ``@path`` lines are imported."""
     for label, path, content in _hermes_md_candidates(cwd_path):
         if content:
-            return _context_section(_strip_yaml_frontmatter(content), label, ".hermes.md", path, context_length)
+            root = _project_root(cwd_path, path.parent)
+            content = _expand_hermes_md_imports(_strip_yaml_frontmatter(content), path.parent, root)
+            return _context_section(content, label, ".hermes.md", path, context_length)
     return ""
 
 

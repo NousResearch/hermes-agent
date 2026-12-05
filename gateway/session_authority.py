@@ -112,6 +112,7 @@ class LiveSession:
     pending_ticket: int = 0
     pending_published: int = 0
     pending_retry_scheduled: bool = False
+    pending_retry_dirty: bool = False
     pending_retry_task: object = None
     # ``(execution stamp,)`` the last viewer close completed at: a drain alive then retires the closed
     # conversation at its idle exit unless a turn claimed since (gateway/session_retirement.py).
@@ -213,6 +214,7 @@ class SessionAuthority:
         self.retired = False
         self._classic_evict_at = {}  # route -> last leaked/reaped-slot eviction check (monotonic)
         self.executing = {}  # session id -> generation whose execution is in progress (publish fence)
+        self._loop = None
         # session id -> end_reason of a last-viewer close still waiting for an idle FIFO
         # (gateway/session_viewer_close); a viewer attaching again cancels it.
         self.pending_closes = {}
@@ -579,24 +581,34 @@ class SessionAuthority:
         if loop is None or loop.is_closed():
             return
         with live.event_stream.lock:
-            if live.pending_retry_scheduled:
+            if live.pending_retry_scheduled or live.pending_retry_task is not None:
+                live.pending_retry_dirty = True
                 return
             live.pending_retry_scheduled = True
 
         def retry():
             with live.event_stream.lock:
                 live.pending_retry_scheduled = False
+                live.pending_retry_dirty = False
             if self.sessions.get(ref.session_id) is not live:
                 return
             task = asyncio.create_task(asyncio.to_thread(self._publish_pending, ref))
-            live.pending_retry_task = task
+            with live.event_stream.lock:
+                live.pending_retry_task = task
 
             def _done(done_task):
-                if live.pending_retry_task is done_task:
-                    live.pending_retry_task = None
+                rerun = False
+                with live.event_stream.lock:
+                    if live.pending_retry_task is done_task:
+                        live.pending_retry_task = None
+                    if live.pending_retry_dirty and self.sessions.get(ref.session_id) is live:
+                        live.pending_retry_dirty = False
+                        rerun = True
                 if not done_task.cancelled() and done_task.exception() is not None:
                     logging.getLogger(__name__).warning(
                         'Pending snapshot retry failed for %s: %r', ref.session_id, done_task.exception())
+                if rerun:
+                    self._schedule_pending_retry(live, ref)
 
             task.add_done_callback(_done)
 
@@ -605,6 +617,7 @@ class SessionAuthority:
         except RuntimeError:
             with live.event_stream.lock:
                 live.pending_retry_scheduled = False
+                live.pending_retry_dirty = False
 
     def _schedule(self, ref):
         from gateway.session_retirement import restore_retired

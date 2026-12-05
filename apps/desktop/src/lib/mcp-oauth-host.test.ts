@@ -436,53 +436,68 @@ describe('browser-hosted MCP OAuth', () => {
     ).rejects.toBeInstanceOf(McpOAuthCancelled)
   })
 
-  it.each([
-    ['the popup', true],
-    ['openExternal', false]
-  ])(
-    'does not open %s when the user cancels while the saved-connection read is pending',
-    async (_target, popupOpens) => {
-      const remoteCallback = 'https://b.example.com/api/mcp/oauth/callback/reports'
-      const authUrl = `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent(remoteCallback)}`
-      const connections = [{ id: 'cloud-b', kind: 'cloud', label: 'Cloud B', url: 'https://b.example.com' }]
-      let cancelled = false
+  it('does not open the provider when the user cancels while the saved-connection read is pending', async () => {
+    const remoteCallback = 'https://b.example.com/api/mcp/oauth/callback/reports'
+    const authUrl = `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent(remoteCallback)}`
+    const connections = [{ id: 'cloud-b', kind: 'cloud', label: 'Cloud B', url: 'https://b.example.com' }]
+    let cancelled = false
 
-      const { api, open, openExternal, popup } = harness({
-        authorizationUrl: authUrl,
-        listConnections: async () => {
-          cancelled = true
+    const { api, openExternal, popup } = harness({
+      authorizationUrl: authUrl,
+      listConnections: async () => {
+        cancelled = true
 
-          return { connections, primary: 'local', secureTokenStorage: true, version: 2 }
-        },
-        statuses: ['approved']
+        return { connections, primary: 'local', secureTokenStorage: true, version: 2 }
+      },
+      statuses: ['approved']
+    })
+
+    await expect(
+      completeMcpOAuth({
+        cancelled: () => cancelled,
+        profile: { connectionId: 'cloud-b', profile: 'work' },
+        serverName: 'reports',
+        sleep: async () => {}
       })
+    ).rejects.toBeInstanceOf(McpOAuthCancelled)
+    expect(popup.location.href).toBe('')
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'cloud-b', method: 'DELETE', path: '/api/mcp/oauth/flows/f1' })
+    )
+  })
 
-      if (!popupOpens) {
-        open.mockReturnValue(null)
-      }
-
-      await expect(
-        completeMcpOAuth({
-          cancelled: () => cancelled,
-          profile: { connectionId: 'cloud-b', profile: 'work' },
-          serverName: 'reports',
-          sleep: async () => {}
-        })
-      ).rejects.toBeInstanceOf(McpOAuthCancelled)
-      expect(popup.location.href).toBe('')
-      expect(openExternal).not.toHaveBeenCalled()
-      expect(api).toHaveBeenCalledWith(
-        expect.objectContaining({ connectionId: 'cloud-b', method: 'DELETE', path: '/api/mcp/oauth/flows/f1' })
-      )
-    }
-  )
-
-  it('falls back to openExternal when the popup is blocked', async () => {
-    const { open, openExternal } = harness({ statuses: ['approved'] })
+  it('reports a blocked sign-in tab right away instead of starting a flow nothing can open', async () => {
+    const { api, open, openExternal } = harness({ statuses: ['approved'] })
     open.mockReturnValue(null)
 
-    await completeMcpOAuth({ serverName: 'reports', sleep: async () => {} })
+    await expect(completeMcpOAuth({ serverName: 'reports', sleep: async () => {} })).rejects.toThrow(
+      'Allow pop-ups for this site'
+    )
+    expect(api).not.toHaveBeenCalled()
+    expect(openExternal).not.toHaveBeenCalled()
+  })
 
-    expect(openExternal).toHaveBeenCalledWith(defaultAuthUrl)
+  it('treats a sign-in tab the user closed during startup as a cancel, not a reopen', async () => {
+    const { api, openExternal, popup } = harness({ statuses: ['approved'] })
+
+    api.mockImplementationOnce(async () => {
+      popup.closed = true
+
+      return {
+        authorization_url: defaultAuthUrl,
+        error: null,
+        flow_id: 'f1',
+        server_name: 'reports',
+        status: 'authorization_required'
+      }
+    })
+
+    await expect(completeMcpOAuth({ serverName: 'reports', sleep: async () => {} })).rejects.toBeInstanceOf(
+      McpOAuthCancelled
+    )
+    expect(popup.location.href).toBe('')
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({ method: 'DELETE', path: '/api/mcp/oauth/flows/f1' }))
   })
 })

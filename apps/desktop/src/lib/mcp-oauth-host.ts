@@ -318,9 +318,15 @@ async function completeMcpBrowserOAuth({
   // same-origin tab never exposes window.opener across the async start round-trip.
   const popup = window.open('', '_blank')
 
-  if (popup) {
-    popup.opener = null
+  // No tab means this site's pop-ups are blocked, and a later window.open (the browser's
+  // openExternal) without the click's activation would be too: say so before starting a flow.
+  if (!popup) {
+    throw new Error(
+      `Your browser blocked the sign-in tab for ${serverName}. Allow pop-ups for this site, then try again.`
+    )
   }
+
+  popup.opener = null
 
   let flowId: string | undefined
   let approved = false
@@ -345,11 +351,12 @@ async function completeMcpBrowserOAuth({
     // A relayed check awaits the saved-connection read; a profile switch meanwhile opens nothing.
     checkCancelled()
 
-    if (popup && !popup.closed) {
-      popup.location.href = safeAuthUrl
-    } else {
-      await window.hermesDesktop.openExternal(safeAuthUrl)
+    // The user closed the blank tab during startup: that is a cancel, not a reason to reopen it.
+    if (popup.closed) {
+      throw new McpOAuthCancelled()
     }
+
+    popup.location.href = safeAuthUrl
 
     const current = await awaitBrowserFlow(
       { api, flowId: startedFlowId, scope },
@@ -361,7 +368,7 @@ async function completeMcpBrowserOAuth({
     return { ...current, server_name: serverName, authorization_url: safeAuthUrl, error: null }
   } finally {
     if (!approved) {
-      if (popup && !popup.closed) {
+      if (!popup.closed) {
         popup.close()
       }
 

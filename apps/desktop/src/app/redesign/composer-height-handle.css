@@ -1,0 +1,91 @@
+/* Prompt height (composer-height-handle.tsx, store/composer-height.ts): the grip on the card's top edge sets how tall the editor may grow; past that it
+   scrolls inside. It writes the saved limit and the room its own stage leaves the editor on the card
+   (--composer-input-stage-max, kept current on resize and per split tile) in the same pass, so the
+   fallback only keeps the declaration valid. Where the grip is not offered (a short window or raised
+   keyboard, a phone-width one, touch) the shell's cap stands. */
+@media (height > 30rem) and (width > 639.98px) and (hover: hover) and (not (pointer: coarse)) {
+  :root[data-shell='portal']:not([data-hud-window], [data-viewport-short], [data-virtual-keyboard='open'])
+    [data-chat-surface]:not([data-chat-landing='true'])
+    [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])
+    [data-slot='composer-surface'][data-composer-input-max] {
+    --composer-input-max-height: min(
+      var(--composer-input-user-max-height),
+      var(--composer-input-stage-max, var(--composer-input-user-max-height))
+    );
+  }
+}
+
+@media (max-width: 639.98px), (max-height: 30rem), (hover: none), (pointer: coarse) {
+  :root[data-shell='portal'] [data-slot='composer-height-handle'] {
+    display: none;
+  }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-slot='composer-height-handle'] {
+  display: none;
+}
+
+/* The grip primitive's 48x16 target (components/ui/button.tsx, size `grip`) around a small ridge. */
+
+:root[data-shell='portal'] [data-slot='composer-height-handle'] {
+  position: absolute;
+  z-index: var(--portal-layer-dock);
+  top: 0;
+  left: 50%;
+  width: 3rem;
+  height: 1rem;
+  translate: -50% 0;
+  cursor: ns-resize;
+  touch-action: none;
+  color: var(--portal-composer-prompt-ink);
+  opacity: 0;
+  transition: opacity var(--portal-motion-fast) var(--portal-ease);
+}
+
+:root[data-shell='portal'] [data-slot='composer-height-handle']::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  width: 2rem;
+  height: 3px;
+  translate: -50% 0;
+  border-radius: var(--portal-radius-round);
+  background: currentColor;
+}
+
+/* The status drawer's own grip (status-stack/drawer.tsx) sits centred on the same edge whenever the
+   drawer has content (drawer.css uses this condition) and the toggle is rendered (not in guided
+   chat); step aside so both stay reachable. */
+:root[data-shell='portal']
+  [data-slot='composer-dock']:has([data-slot='composer-status-stack'], .coding-status-bar):has(
+    [data-slot='status-drawer-toggle']
+  )
+  [data-slot='composer-height-handle'] {
+  left: calc(50% + 3.5rem);
+}
+
+/* Hover paints at once; only the return eases (the resting rule's transition). The grip's own states
+   come second with the same specificity, so a pointer over the card never dims a grip in use. */
+:root[data-shell='portal'] [data-slot='composer-dock']:hover [data-slot='composer-height-handle'] {
+  opacity: 0.45;
+  transition: none;
+}
+
+:root[data-shell='portal']
+  [data-slot='composer-dock']
+  [data-slot='composer-height-handle']:is(:hover, :focus-visible, [data-dragging]) {
+  opacity: 1;
+  transition: none;
+}
+
+/* The card clips (overflow: hidden) right at the grip's edge, so the shell's focus ring sits inside. */
+:root[data-shell='portal'] [data-slot='composer-height-handle']:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+}
+
+:root[data-shell='portal'] [data-chat-landing='true'] [data-slot='composer-height-handle'] {
+  display: none;
+}

@@ -46,6 +46,8 @@ const ENTER_ACTIVATES = [
   '[role="menuitemradio"]',
   '[role="option"]',
   '[role="radio"]',
+  // A focusable splitter (WAI-ARIA window splitter): Enter collapses or resets it.
+  '[role="separator"][tabindex]',
   '[role="switch"]',
   '[role="tab"]',
   '[role="treeitem"]'

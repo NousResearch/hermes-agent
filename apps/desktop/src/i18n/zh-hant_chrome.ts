@@ -22,6 +22,8 @@ export const zhHantChrome = {
   },
 
   titlebar: {
+    resizePrompt: '提示框高度',
+    resizePromptHelp: '拖曳以設定提示框最多能長多高。方向鍵每次一行；按 Enter 或按兩下重設',
     hideSidebar: '隱藏側邊欄',
     showSidebar: '顯示側邊欄',
     search: '搜尋',

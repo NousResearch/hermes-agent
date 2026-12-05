@@ -6,6 +6,7 @@
 
 :where(:root[data-shell='portal']) .portal-page-header {
   display: grid;
+  flex-shrink: 0;
   min-width: 0;
   /* The tab row scrolls sideways on a phone; its content must not widen the column. */
   grid-template-columns: minmax(0, 1fr);
@@ -452,6 +453,7 @@
   /* token-exempt: pins above scrolling catalog/connector cards whose internal action buttons use z-10 */
   z-index: 20;
   display: block;
+  flex-shrink: 0;
   container: page-tab-bar / inline-size;
   min-height: 3rem;
   border-bottom: 1px solid var(--portal-stroke-divider);
@@ -634,6 +636,7 @@
 /* A zero-height marker where the title block ends (usePageStickyTitle): it must not add rhythm. */
 :where(:root[data-shell='portal']) .portal-page-header-sentinel {
   display: block;
+  flex-shrink: 0;
   height: 1px;
   margin-top: -1px;
   pointer-events: none;

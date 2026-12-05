@@ -119,7 +119,8 @@ def _eligibility_sql(alias: str, limit_expr: str, whole_names_sql: str, generic_
         f"AND typeof({col}) = 'text' "
         f"AND length({col}) > {limit_expr} "
         f"AND substr({col}, 1, 6) != (char(0) || 'json:') "
-        f"AND COALESCE({alias}.tool_name, '') NOT IN ({whole_names_sql}) "
+        # A row with no tool_name may be a card (a legacy patch diff), so it stays whole.
+        f"AND COALESCE({alias}.tool_name, '') NOT IN ('', {whole_names_sql}) "
         f"AND instr({col}, 'MEDIA:') = 0 "
         f"AND NOT ({alias}.tool_name = 'terminal' AND {alias}.tool_call_id IS NOT NULL AND EXISTS ("
         f"SELECT 1 FROM messages AS _ad "
@@ -227,6 +228,7 @@ def apply_tool_preview_python(
             or not isinstance(content, str)
             or len(content) <= limit
             or content.startswith(CONTENT_JSON_PREFIX)
+            or not tool_name
             or tool_name in whole_names
             or "MEDIA:" in content
         ):

@@ -544,6 +544,30 @@ def test_full_only_tool_results_are_found_by_their_turn_not_row_id_distance(prev
         assert by_call["c-late"]["content_truncated"] is True, backend
 
 
+def test_tool_results_without_a_name_stay_whole(preview_client):
+    """A row with no tool_name (written before results carried one) can't be told apart from a card such
+    as a patch diff, which a raw-text cut would break, so both backends send it whole."""
+    from persistence.sqlite.conversation._store.tool_preview import apply_tool_preview_python
+
+    db, client, _ = preview_client
+    diff = json.dumps({"success": True, "diff": "+" + "x" * 6000, "files_modified": ["a.py"]})
+    _append_batch(db, "preview-sess", [
+        {"role": "user", "content": "edit"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c-patch", "type": "function", "function": {"name": "patch", "arguments": "{}"}}]},
+        {"role": "tool", "content": diff, "tool_call_id": "c-patch"},
+    ])
+
+    resp = client.get("/api/sessions/preview-sess/messages?limit=120&order=latest&tool_preview_chars=2048")
+    assert resp.status_code == 200
+    sqlite_row = next(m for m in resp.json()["messages"] if m.get("tool_call_id") == "c-patch")
+    reference_row = next(m for m in apply_tool_preview_python(transcript_rows(db, "preview-sess"), limit=2048)
+                         if m.get("tool_call_id") == "c-patch")
+    for backend, row in (("sqlite", sqlite_row), ("reference", reference_row)):
+        assert not row.get("tool_name"), backend
+        assert row["content"] == diff and "content_truncated" not in row, backend
+
+
 def test_reference_backend_previews_every_tool_envelope_like_sqlite(preview_client):
     """The in-memory reference is the storage contract's oracle, so its preview of a row must equal the
     SQLite one: the same envelope families sliced in place, every other tool cut as raw text."""

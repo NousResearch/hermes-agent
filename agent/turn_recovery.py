@@ -1715,11 +1715,8 @@ def _eager_fallback_status(classified: Any, is_upstream: bool, is_transport_fail
     return "⚠️ Rate limited — switching to fallback provider..."
 
 
-def activate_codex_app_server_fallback(agent: Any, result: dict[str, Any]) -> bool:
-    """The codex app-server runtime reports a failed turn as ``result["error"]`` text instead of
-    raising, so the generic classify -> ``fallback_providers`` chain never saw it (#71633).
-    Classify that text; on a billing / rate-limit verdict activate the configured fallback and
-    return True so the caller re-runs the same user turn on the generic loop."""
+def activate_delegated_runtime_fallback(agent: Any, result: dict[str, Any], *, runtime_label: Optional[str] = None) -> bool:
+    """Classify a delegated runtime's ``result["error"]`` and activate fallback on billing/rate-limit verdicts."""
     error = result.get("error")
     if not error or result.get("interrupted") or not agent._has_pending_fallback():
         return False
@@ -1728,16 +1725,21 @@ def activate_codex_app_server_fallback(agent: Any, result: dict[str, Any]) -> bo
     )
     if classified.reason not in _RATE_LIMIT_REASONS:
         return False
+    original_api_mode = getattr(agent, "api_mode", None)
     agent._buffer_diagnostic_status(
         _eager_fallback_status(classified, classified.reason == FailoverReason.upstream_rate_limit, False))
     from agent.fallback_notice import record_fallback_trigger
     record_fallback_trigger(agent, classified.reason, str(error))
     if not agent._try_activate_fallback(reason=classified.reason):
         return False
-    # The status above is dropped once the fallback answers: log the trigger (#152101).
-    logger.warning("%sCodex app-server turn failed (%s: %s) — switched to fallback",
-                   agent.log_prefix, classified.reason.value, str(error)[:200])
+    label = runtime_label or ("Codex app-server" if original_api_mode == "codex_app_server" else f"Delegated runtime ({original_api_mode or 'unknown'})")
+    logger.warning("%s%s turn failed (%s: %s) — switched to fallback", agent.log_prefix, label, classified.reason.value, str(error)[:200])
     return True
+
+
+def activate_codex_app_server_fallback(agent: Any, result: dict[str, Any]) -> bool:
+    """Compatibility alias for :func:`activate_delegated_runtime_fallback`."""
+    return activate_delegated_runtime_fallback(agent, result, runtime_label="Codex app-server")
 
 
 def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context: Any, classified: Any = None) -> bool:

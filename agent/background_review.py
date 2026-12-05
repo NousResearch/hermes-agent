@@ -333,10 +333,18 @@ def _resolve_review_runtime(agent: Any, task_cfg: Optional[dict[str, Any]] = Non
     concrete model, resolve that runtime and set ``routed=True``."""
     parent_runtime = agent._current_main_runtime()
     parent_api_mode = parent_runtime.get("api_mode") or None
+    from agent.delegated_runtime import get_delegated_runtime
+
+    delegated_spec = get_delegated_runtime(parent_api_mode)
+    resolved_parent_api_mode = (
+        delegated_spec.background_review_fallback_mode
+        if delegated_spec is not None and delegated_spec.background_review_fallback_mode is not None
+        else parent_api_mode
+    )
     parent = {
         "provider": agent.provider, "model": agent.model,
         "api_key": parent_runtime.get("api_key") or None, "base_url": parent_runtime.get("base_url") or None,
-        "api_mode": "codex_responses" if parent_api_mode == "codex_app_server" else parent_api_mode,
+        "api_mode": resolved_parent_api_mode,
         "credential_pool": getattr(agent, "_credential_pool", None),
         "request_overrides": dict(getattr(agent, "request_overrides", {}) or {}),
         "max_tokens": getattr(agent, "max_tokens", None), "command": getattr(agent, "acp_command", None),
@@ -388,8 +396,14 @@ def _warn_review_routing_fallback(agent: Any, task_provider: str, task_model: st
 
 def _parent_can_emit_tool_calls(agent: Any) -> bool:
     """Whether a fork inheriting ``agent``'s runtime could act at all: an agent-as-provider client
-    shim declaring ``SUPPORTS_HERMES_TOOL_CALLS = False`` (instance or class) is skipped — the fork
-    would be a guaranteed no-op that still pays a full spawn. Silence means capable."""
+    shim declaring ``SUPPORTS_HERMES_TOOL_CALLS = False`` (instance or class), or a delegated
+    runtime with no ``background_review_fallback_mode``, is skipped — the fork would be a
+    guaranteed no-op that still pays a full spawn. Silence means capable."""
+    from agent.delegated_runtime import get_delegated_runtime
+
+    delegated_spec = get_delegated_runtime(getattr(agent, "api_mode", None))
+    if delegated_spec is not None and delegated_spec.background_review_fallback_mode is None:
+        return False
     client = getattr(agent, "client", None)
     for candidate in (client, type(client) if client is not None else None):
         supported = getattr(candidate, "SUPPORTS_HERMES_TOOL_CALLS", None)

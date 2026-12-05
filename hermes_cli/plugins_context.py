@@ -941,6 +941,75 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def register_delegation_provider(self, provider):
         return register_scoped_provider(self, "register_delegation_provider", provider)
 
+    def _delegated_runtime_allowed(self) -> bool:
+        """Whether this plugin may register a delegated-loop turn runtime: bundled plugins are
+        trusted; third-party plugins require the ``delegated_runtime`` capability grant in this
+        manager's profile home (fail closed on missing/unreadable consent state)."""
+        if self.manifest.source == "bundled":
+            return True
+        return self._granted_in_own_home("delegated_runtime")
+
+    @_serialized_replacement
+    def register_delegated_runtime(self, spec: Any) -> Optional[PluginRegistration]:
+        """Register a :class:`agent.delegated_runtime.DelegatedRuntimeSpec` for full-turn
+        delegated-loop execution (distinct from :meth:`register_delegation_provider`, which
+        registers subagent dispatch backends).
+
+        Non-``DelegatedRuntimeSpec`` input always raises ``TypeError``, including outside the
+        launch scope. Delegated runtimes are process-global and owned by the launch scope
+        (:func:`hermes_constants.get_routing_process_hermes_home`): returning ``None`` means
+        registration was skipped, either because the call came from a non-launch profile scope
+        (which logs a warning without registering or mutating launch-scope registrations) or
+        because the plugin load was abandoned. On the launch scope, registration is
+        capability-gated on ``delegated_runtime`` (bundled plugins are trusted; third-party
+        plugins must be granted the capability), built-in runtimes cannot be overwritten, and
+        the returned :class:`PluginRegistration` automatically removes the runtime on plugin
+        unload (identity-safe).
+        """
+        from agent.delegated_runtime import (
+            DelegatedRuntimeSpec,
+            is_builtin_delegated_runtime,
+            register_delegated_runtime as _register_runtime,
+            unregister_delegated_runtime as _unregister_runtime,
+        )
+
+        if not isinstance(spec, DelegatedRuntimeSpec):
+            raise TypeError(
+                f"Plugin {self.manifest.name!r} register_delegated_runtime() expects a "
+                f"DelegatedRuntimeSpec instance, got {type(spec).__name__}"
+            )
+        launch_scope = _facade().hermes_home_key(_facade().get_routing_process_hermes_home())
+        if self._manager.scope_key != launch_scope:
+            _facade().logger.warning(
+                "Plugin '%s' tried to register delegated runtime %r "
+                "from profile scope %s; ignoring it because delegated runtimes "
+                "are owned by launch scope %s.",
+                self.manifest.name,
+                spec.api_mode,
+                self._manager.scope_key,
+                launch_scope,
+            )
+            return None
+        if not self._delegated_runtime_allowed():
+            raise PermissionError(
+                f"Plugin {self.manifest.name!r} is not granted the 'delegated_runtime' capability. "
+                f"Grant it in plugins.entries.{self.plugin_id}.granted_capabilities to allow "
+                f"registering a delegated turn runtime."
+            )
+        if is_builtin_delegated_runtime(spec.api_mode):
+            raise self._refuse(f"overriding built-in delegated runtime {spec.api_mode!r}")
+        _register_runtime(spec)
+        api_mode = spec.api_mode
+
+        def _release() -> None:
+            _unregister_runtime(api_mode, expected=spec)
+
+        handle = self._track("delegated_runtime", api_mode, _release)
+        _facade().logger.info(
+            "Plugin '%s' registered delegated runtime: %s", self.manifest.name, api_mode
+        )
+        return handle
+
 
 # Every mutating entry point plugins reach through ``ctx`` during register(), mixins included.
 ignore_registrars_after_abandoned_load(PluginContext)

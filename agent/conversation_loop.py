@@ -1628,30 +1628,35 @@ def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
 def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optional[dict[str, Any]]:
     """The turn's result when it never enters the generic loop, else None. A ``pre_llm_call``
     veto finalizes with no inference request (the block message closes the transcript pair);
-    the opt-in codex app-server runtime runs the whole turn in its subprocess
-    (agent/transports/codex_app_server_session.py)."""
+    any registered delegated runtime (e.g. ``codex_app_server``) runs the whole turn externally."""
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
-    return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
+    from agent.delegated_runtime import get_delegated_runtime
+    spec = get_delegated_runtime(getattr(agent, "api_mode", None))
+    return _delegated_runtime_turn(agent, s, spec) if spec is not None else None
 
 
-def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
-    """The codex app-server's result for this turn, or None when its failure activated a fallback and the
-    generic loop retries the same user turn."""
-    codex_result = agent._run_codex_app_server_turn(
-        user_message=s.user_message, original_user_message=s.original_user_message,
+def _delegated_runtime_turn(agent: Any, s: Any, spec: Any) -> Optional[dict[str, Any]]:
+    """Run one turn via a delegated runtime spec, or None when fallback re-runs it generically."""
+    delegated_result = spec.run_turn(
+        agent, user_message=s.user_message, original_user_message=s.original_user_message,
         messages=s.messages, effective_task_id=s.effective_task_id,
         should_review_memory=s._should_review_memory, turn_id=s.turn_id,
     )
-    from agent.turn_recovery import activate_codex_app_server_fallback
-    if not activate_codex_app_server_fallback(agent, codex_result):
-        return codex_result
-    # Fallback activation rewrote provider/model/api_mode: retry this same user turn on the generic
-    # loop below, keeping codex's projected rows and its failed API call in the turn's accounting.
-    s.api_call_count = int(codex_result.get("api_calls") or 0)
+    if spec.activate_fallback is None or not spec.activate_fallback(agent, delegated_result):
+        return delegated_result
+    # Fallback rewrote provider/model/api_mode: retry this user turn generically, keeping accounting.
+    s.api_call_count = int(delegated_result.get("api_calls") or 0)
     s.active_system_prompt = _sync_failover_system_message(agent, None, s.active_system_prompt)
     return None
+
+
+def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
+    """Backwards-compatible wrapper dispatching to the registered ``codex_app_server`` runtime."""
+    from agent.delegated_runtime import get_delegated_runtime
+    spec = get_delegated_runtime("codex_app_server")
+    return _delegated_runtime_turn(agent, s, spec) if spec is not None else None
 
 
 def _run_conversation_turn(

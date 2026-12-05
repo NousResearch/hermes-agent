@@ -1,0 +1,131 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+
+import type { GatewayServiceStatus, HermesConnection } from '@/global'
+import { en } from '@/i18n/en'
+import { $connection } from '@/store/session'
+
+import { GatewayAutostartSetting, gatewayAutostartUnavailable } from './gateway-autostart-setting'
+
+const errors = vi.hoisted(() => vi.fn())
+vi.mock('@/store/notifications', () => ({ notifyError: errors }))
+vi.mock('@/lib/haptics', () => ({ triggerHaptic: vi.fn() }))
+
+const original = window.hermesDesktop
+const copy = en.gatewayAutostart
+
+const status = (overrides: Partial<GatewayServiceStatus> = {}): GatewayServiceStatus => ({
+  available: true,
+  backend: 'systemd',
+  installed: false,
+  choice: null,
+  managed: false,
+  reason: null,
+  ...overrides
+})
+
+function bridge(initial: GatewayServiceStatus) {
+  const listeners = new Set<(next: GatewayServiceStatus) => void>()
+
+  const api = {
+    get: vi.fn(async () => initial),
+    set: vi.fn(async (enabled: boolean) => {
+      const next = status({ installed: enabled, choice: enabled ? 'install' : 'decline' })
+      listeners.forEach(listener => listener(next))
+
+      return next
+    }),
+    onChanged: (listener: (next: GatewayServiceStatus) => void) => {
+      listeners.add(listener)
+
+      return () => {
+        listeners.delete(listener)
+      }
+    }
+  }
+
+  window.hermesDesktop = { ...original, gatewayService: api }
+
+  return { api, listeners }
+}
+
+const connect = (mode: 'local' | 'remote') => $connection.set({ mode } as HermesConnection)
+
+beforeEach(() => connect('local'))
+
+afterEach(() => {
+  cleanup()
+  window.hermesDesktop = original
+  $connection.set(null)
+  vi.clearAllMocks()
+})
+
+test('shows the installed state and turns it off through the native bridge', async () => {
+  const { api } = bridge(status({ installed: true, choice: 'install' }))
+  render(<GatewayAutostartSetting />)
+
+  const toggle = await screen.findByRole('switch', { name: copy.title })
+  await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+  expect(screen.getByText(copy.description)).toBeTruthy()
+
+  fireEvent.click(toggle)
+
+  await waitFor(() => expect(api.set).toHaveBeenCalledWith(false))
+  await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
+})
+
+test('rolls back and reports when the change fails', async () => {
+  const { api } = bridge(status())
+  api.set.mockRejectedValueOnce(new Error('systemd is not running'))
+  render(<GatewayAutostartSetting />)
+
+  const toggle = await screen.findByRole('switch', { name: copy.title })
+  await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false))
+
+  await act(async () => {
+    fireEvent.click(toggle)
+  })
+
+  await waitFor(() => expect(errors).toHaveBeenCalledWith(expect.any(Error), copy.saveFailed))
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+})
+
+test('explains and locks the toggle where this computer cannot install it', async () => {
+  bridge(status({ available: false, reason: 'alias_unavailable' }))
+  render(<GatewayAutostartSetting />)
+
+  expect(await screen.findByText(copy.unavailable.aliasUnavailable)).toBeTruthy()
+  expect(screen.getByRole('switch', { name: copy.title }).hasAttribute('disabled')).toBe(true)
+})
+
+test('never renders for a remote gateway, and never asks main', async () => {
+  const { api } = bridge(status())
+  connect('remote')
+  const view = render(<GatewayAutostartSetting />)
+
+  await act(async () => undefined)
+  expect(view.container.innerHTML).toBe('')
+  expect(api.get).not.toHaveBeenCalled()
+})
+
+test('maps every unavailable reason to user-facing copy', () => {
+  expect(gatewayAutostartUnavailable(status(), copy)).toBeNull()
+  expect(gatewayAutostartUnavailable(status({ available: false, managed: true, reason: 'managed' }), copy)).toBe(
+    copy.unavailable.managed
+  )
+  expect(gatewayAutostartUnavailable(status({ available: false, reason: 'container' }), copy)).toBe(
+    copy.unavailable.container
+  )
+  expect(gatewayAutostartUnavailable(status({ available: false, reason: 'unsupported' }), copy)).toBe(
+    copy.unavailable.unsupported
+  )
+  expect(gatewayAutostartUnavailable(status({ available: true, reason: 'alias_unavailable' }), copy)).toBe(
+    copy.unavailable.aliasUnavailable
+  )
+})
+
+test('copy names routines, never scheduled tasks', () => {
+  expect(copy.title).toBe('Keep Hermes running in the background')
+  expect(copy.description).toBe('Start at login so mobile, messaging, and routines stay connected.')
+  expect(JSON.stringify(copy)).not.toMatch(/scheduled (tasks|jobs)/i)
+})

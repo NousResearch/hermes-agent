@@ -275,14 +275,9 @@ import type {
   GatewaySaveDialogOptions,
   GatewaySaveDialogResult
 } from './gateway-file-download'
-import {
-  finalizeGatewayDownload,
-  gatewayFilePath,
-  gatewayFileRequestPaths,
-  resolveGatewayFileBackend,
-  saveGatewayDownload
-} from './gateway-file-download'
+import { finalizeGatewayDownload, gatewayFilePath, gatewayFileRequestPaths, resolveGatewayFileBackend, saveGatewayDownload } from './gateway-file-download'
 import { downloadViaOauthSessionToFile, downloadViaTokenToFile } from './gateway-file-download-transport'
+import { createGatewayService, gatewayServiceRunner, registerGatewayServiceIpc } from './gateway-service'
 import { stopGatewayBeforeUpdate } from './gateway-stop-before-update'
 import { resolveGatewayVersion } from './gateway-version'
 import { probeGatewayWebSocket } from './gateway-ws-probe'
@@ -11558,6 +11553,7 @@ const minimizeToTray = createMinimizeToTray({
   isQuittingForHandoff: () => isQuittingForHandoff,
   log: rememberLog
 })
+registerGatewayServiceIpc(createGatewayService({ log: rememberLog, run: gatewayServiceRunner({ resolveBackend: async args => { const backend = await resolveHermesBackend(args); return backend.bootstrap ? null : backend }, cwd: resolveHermesCwd, home: HERMES_HOME, parentEnv: () => profileBackendParentEnv({ hermesHome: HERMES_HOME, profile: 'default' }) }) }))
 
 function focusWindow(win) {
   if (!win || win.isDestroyed()) {

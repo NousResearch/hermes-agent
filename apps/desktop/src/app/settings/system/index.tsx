@@ -23,6 +23,7 @@ import { runGatewayRestart } from '@/store/system-actions'
 import { useSimplifiedAgents, useSimplifiedOwner } from '../../chat/sidebar/use-simplified-agents'
 import { MaintenancePanel } from '../../command-center/maintenance'
 import { useStatusSnapshot } from '../../shell/hooks/use-status-snapshot'
+import { GatewayAutostartSetting, useGatewayAutostartShown } from '../gateway-autostart-setting'
 import { SettingsContent } from '../primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview, SettingsPageDescription } from '../settings-card'
 
@@ -141,6 +142,7 @@ function SystemStatusSection() {
   const statusItems = useContext(SystemStatusItemsContext)
   const { inferenceStatus, statusSnapshot } = useSystemStatus()
   const [restarting, setRestarting] = useState(false)
+  const autostartShown = useGatewayAutostartShown()
 
   const machineName = agents.find(agent => agent.connectionId === owner)?.gateway ?? cc.thisDevice
   const gatewayOpen = gatewayState === 'open'
@@ -225,6 +227,11 @@ function SystemStatusSection() {
           {statusItems && <div className="border-t border-(--portal-stroke-hairline) pt-3">{statusItems}</div>}
         </div>
       </SettingsCard>
+      {autostartShown && (
+        <SettingsCard>
+          <GatewayAutostartSetting />
+        </SettingsCard>
+      )}
     </SettingsGroup>
   )
 }

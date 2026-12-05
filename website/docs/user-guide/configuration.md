@@ -44,6 +44,7 @@ hermes config migrate      # Interactively add missing options
 
 # Examples:
 hermes config get model
+hermes config get --json model.default terminal.backend
 hermes config set model anthropic/claude-opus-4
 hermes config set terminal.backend docker
 hermes config unset terminal.backend

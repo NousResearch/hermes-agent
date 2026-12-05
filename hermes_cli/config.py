@@ -23,7 +23,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager, suppress
+from functools import cache
 from pathlib import Path
 from typing import Any, Dict, List, Literal, MutableMapping, Optional, Set, Tuple
 
@@ -879,19 +881,6 @@ def _is_env_config_key(key: str) -> bool:
         key_upper in _ENV_CONFIG_KEYS
         or key_upper.endswith(('_API_KEY', '_TOKEN', '_SECRET'))
         or key_upper.startswith('TERMINAL_SSH'))
-
-
-def _format_config_get_value(value, *, as_json: bool) -> str:
-    """Format a config value for command-line output."""
-    if as_json:
-        return json.dumps(value, ensure_ascii=False)
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if value is None:
-        return "null"
-    if isinstance(value, (dict, list)):
-        return yaml.safe_dump(value, sort_keys=False).rstrip()  # config-writer: ok — renders a value for display, never written to disk
-    return str(value)
 
 
 def get_missing_config_fields() -> list[dict[str, Any]]:
@@ -3241,10 +3230,8 @@ def set_config_value(key: str, value: str, force: bool = False):
         _print_unknown_key_notice(key, suggestion)
 
 
-def get_config_value(key: str, *, as_json: bool = False, raw: bool = False):
-    """Print a resolved configuration value. Credentials are masked unless ``--raw`` or
-    ``security.redact_secrets: false``: ``print`` bypasses the log redactor, and the agent runs
-    this command from sessions whose transcripts persist (#84106, #110758)."""
+def _resolve_config_get_value(key: str, read_config: Callable[[], dict], *, raw: bool) -> tuple[str, Any]:
+    """Return the canonical path and the value that may be shown to this caller."""
     from hermes_cli.config_env_routing import is_env_setting_key, read_env_setting
 
     if _is_env_config_key(key):
@@ -3258,13 +3245,13 @@ def get_config_value(key: str, *, as_json: bool = False, raw: bool = False):
         # See #71047.
         legacy_key = _legacy_gateway_platforms_key(key)
         key, _ = _redirect_platform_display_key(key)
-        config = load_config()
+        config = read_config()
         value = _get_nested(config, key)
         if value is _MISSING and legacy_key:
             value = _get_nested(config, legacy_key)
 
     if value is _MISSING:
-        _exit_invalid(f"Config key not set: {key}")
+        return key, _MISSING
 
     from agent.redact import _redact_enabled, mask_secret
     if not raw and _redact_enabled():
@@ -3274,22 +3261,25 @@ def get_config_value(key: str, *, as_json: bool = False, raw: bool = False):
         else:
             value = redact_config_value(value)
 
-    print(_format_config_get_value(value, as_json=as_json), flush=True)
+    return key, value
 
-    # Phantom-key notice (#112348): a nested path under a KNOWN section that the schema does not
-    # define (``compression.compressor.enabled``) is echoed straight from the user's file and is
-    # usually read by nothing, so it must not look like a live setting. Unseeded live keys pass via
-    # config_runtime_keys; the wording still hedges like the set-path notice. Custom top-level keys
-    # stay exempt (bridged into os.environ for skills) and ``_validate_config_key`` already accepts
-    # open-subkey sections. stderr keeps stdout/--json parseable; the exit code stays 0.
-    if _split_key_path(key)[0] in _known_top_level_keys():
-        is_known, suggestion = _validate_config_key(key)
-        if not is_known:
-            print(color(
-                f"⚠ '{key}' is not a recognized config key — Hermes may not read it; the value "
-                "printed above comes from your config file.", Colors.YELLOW), file=sys.stderr)
-            if suggestion:
-                print(color(f"  Did you mean: {suggestion}", Colors.YELLOW), file=sys.stderr)
+
+def get_config_value(key: str, *additional_keys: str, as_json: bool = False, raw: bool = False):
+    """Print one value, or a JSON lookup result for each requested key.
+
+    Credentials are masked unless ``--raw`` or ``security.redact_secrets: false``: ``print`` bypasses
+    the log redactor, and the agent runs this command from sessions whose transcripts persist (#84106, #110758).
+    """
+    from hermes_cli.config_show import print_config_get_results
+
+    if additional_keys and not as_json:
+        _exit_invalid("Reading multiple config keys requires --json")
+    read_config = cache(load_config)
+    resolved = {
+        requested: _resolve_config_get_value(requested, read_config, raw=raw)
+        for requested in dict.fromkeys((key, *additional_keys))
+    }
+    print_config_get_results(resolved, batch=bool(additional_keys), as_json=as_json)
 
 
 def unset_config_value(key: str):
@@ -3371,9 +3361,9 @@ def _run_write_command(fn, *args) -> None:
         _exit_invalid(f"✗ {exc}")
 
 
-_USAGE_GET = ("Usage: hermes config get <key> [--json] [--raw]", [
+_USAGE_GET = ("Usage: hermes config get <key> [<key> ...] [--json] [--raw]", [
     "hermes config get model", "hermes config get terminal.backend",
-    "hermes config get skills.config --json"], None)
+    "hermes config get skills.config --json", "hermes config get --json model.default terminal.backend"], None)
 _USAGE_SET = ("Usage: hermes config set [--force] <key> <value>", [
     "hermes config set model anthropic/claude-sonnet-4", "hermes config set terminal.backend docker",
     "hermes config set OPENROUTER_API_KEY sk-or-..."], [
@@ -3388,7 +3378,8 @@ def _cmd_config_get(args):
     key = getattr(args, 'key', None)
     if not key:
         _usage_exit(*_USAGE_GET)
-    get_config_value(key, as_json=getattr(args, 'json', False), raw=bool(getattr(args, 'raw', False)))
+    get_config_value(key, *getattr(args, 'additional_keys', ()),
+                     as_json=getattr(args, 'json', False), raw=bool(getattr(args, 'raw', False)))
 
 
 def _cmd_config_set(args):

@@ -41,6 +41,11 @@ def test_config_get_unset_subcommands_parse():
     assert ns.key == "terminal.backend"
     assert ns.json is True
 
+    ns = parser.parse_args(["config", "get", "--json", "model.default", "terminal.backend"])
+    assert ns.key == "model.default"
+    assert ns.additional_keys == ["terminal.backend"]
+    assert ns.json is True
+
     ns = parser.parse_args(["config", "unset", "terminal.backend"])
     assert ns.func is handler
     assert ns.config_command == "unset"

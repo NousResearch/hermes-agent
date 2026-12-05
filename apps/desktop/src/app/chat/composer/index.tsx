@@ -1,4 +1,5 @@
 import { ComposerPrimitive } from '@assistant-ui/react'
+import { SLASH_COMMAND_RE } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef } from 'react'
 
@@ -78,7 +79,7 @@ import { useMiddlewareSubmit } from './hooks/use-middleware-submit'
 import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
-import { shouldConvertPasteToAttachment } from './large-paste'
+import { shouldAttachPaste } from './large-paste'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
 import { enterLocked, pausedReplyControls } from './paused-reply'
@@ -91,6 +92,7 @@ import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
 import { RestoredDraftNotice } from './restored-draft-notice'
 import {
   beginComposerComposition,
+  composerPlainText,
   deleteChipBeforeCaret,
   deleteSelectionInEditor,
   insertComposerContentsAtCaret,
@@ -811,13 +813,31 @@ export function ChatBar({
     }
 
     // A paste past the large-paste threshold becomes a `.txt` attachment chip
-    // instead of flooding the composer.
+    // instead of flooding the composer — except when a busy Enter would steer the
+    // live turn: a steer carries text only, so a chip there would queue it.
     // The instruction the user types stays in the input; the pasted source
     // material rides along as a file. Falls back to inline insertion if the
     // attachment can't be created (missing bridge, write failure) so the
     // paste is never lost; a paste rejected as too large is dropped after the
     // error toast rather than flooding the editor.
-    if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
+    // Mirrors the busy Enter's steer gate (deriveBusySubmitState): no chip in
+    // the composer and no slash command in the draft or the paste, or Enter
+    // would queue / run it anyway.
+    // A paused reply also queues Enter (pausedReplyControls).
+    // Read the editor itself: draftRef trails it by a frame after a paste.
+    const draftText = composerPlainText(event.currentTarget)
+
+    const pasteCanSteer =
+      busy &&
+      busyInputMode === 'steer' &&
+      !!onSteer &&
+      !blockingPrompt &&
+      attachments.length === 0 &&
+      !replyPaused &&
+      !SLASH_COMMAND_RE.test(draftText.trim()) &&
+      !SLASH_COMMAND_RE.test(pastedText)
+
+    if (onAttachPastedText && shouldAttachPaste(pastedText, pasteCanSteer, draftText.length)) {
       const editor = event.currentTarget
 
       void Promise.resolve(onAttachPastedText(pastedText)).then(attached => {

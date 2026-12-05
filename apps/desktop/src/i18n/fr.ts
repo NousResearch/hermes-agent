@@ -5261,6 +5261,11 @@ export const frOverrides = {
     terminalNew: 'Nouveau terminal',
     terminalCloseOthers: 'Fermer les autres',
     terminalCloseAll: 'Tout fermer',
+    terminalStatusWorking: 'En cours',
+    terminalStatusBlocked: 'Vous attend',
+    terminalStatusPermission: 'Attend une autorisation',
+    terminalStatusQuestion: 'Attend une réponse',
+    terminalStatusAuth: 'Attend une connexion',
     terminalNewOn: 'Nouveau terminal sur…',
     terminalGatewayRemoved: 'Passerelle supprimée',
     terminalGatewayRemovedBody:

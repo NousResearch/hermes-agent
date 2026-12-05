@@ -1,0 +1,17 @@
+name: brain-local-memory
+repo: https://github.com/dakshbhatia/hermes-brain-local-memory
+sha: d7a663cdc924f0c1a2ea5ce0ea3ae36e649640c7
+version: "0.1.0"
+description: "Save newly consented personal terminal messages locally and recall matching quotations with citations in later Hermes chats. Open individual Originals, disable capture, or erase the profile's Brain memory from the dashboard."
+maintainer: dakshbhatia
+tier: community
+category: memory
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/dakshbhatia/hermes-brain-local-memory/blob/d7a663cdc924f0c1a2ea5ce0ea3ae36e649640c7/README.md
+known_issues:
+  - "Capture supports foreground personal CLI chats on macOS and Linux. The configured model provider may receive matching quotations."
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_llm_call]
+  provides_middleware: []
+  requires_env: []

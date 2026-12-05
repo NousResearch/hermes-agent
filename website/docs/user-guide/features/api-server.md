@@ -692,6 +692,53 @@ Create a new scheduled job. Body accepts the same shape as `hermes cron` — pro
 
 Fetch a single job's definition and last-run state.
 
+### GET /api/jobs/\{job_id\}/control
+
+Inspect the state used by scheduler ownership controls. `job_id` must be the exact
+12-character lowercase hexadecimal ID; names are never resolved. The authenticated response is:
+
+```json
+{"version": "1", "jobId": "aabbccddeeff", "state": "active"}
+```
+
+### POST /api/jobs/\{job_id\}/control
+
+Atomically pause or resume one exact job while checking the state the caller observed:
+
+```json
+{
+  "action": "pause",
+  "expectedState": "active",
+  "occurrenceId": "bb719af8-ca6a-4e5a-b3ec-bcbf30c81e7c"
+}
+```
+
+`action` is only `pause` or `resume`; `expectedState` is only `active` or `paused`.
+The body accepts no other fields. Hermes commits the state change and an owner/profile-scoped
+durable receipt together under the cron store lock:
+
+```json
+{
+  "receipt": {
+    "version": "1",
+    "occurrenceId": "bb719af8-ca6a-4e5a-b3ec-bcbf30c81e7c",
+    "jobId": "aabbccddeeff",
+    "previousState": "active",
+    "currentState": "paused",
+    "action": "pause",
+    "replay": false,
+    "committedAt": "2026-12-02T12:00:00+00:00"
+  }
+}
+```
+
+Retry the same immutable request with the same UUID to receive the original receipt and timestamp
+with `replay: true`. Control receipts are retained with the profile's cron store so later retries
+cannot repeat an old transition or reuse an occurrence UUID for a different request. Reusing the
+UUID for a different request, or presenting a stale `expectedState`, returns HTTP 409 without
+mutation. Invalid IDs/bodies return 400 and an unknown exact ID returns 404. This endpoint cannot
+run a job or carry prompts, commands, paths, environment variables, or URLs.
+
 ### PATCH /api/jobs/\{job_id\}
 
 Update fields on an existing job (prompt, schedule, etc.). Partial updates are merged.

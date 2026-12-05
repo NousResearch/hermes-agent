@@ -1425,6 +1425,24 @@ export function getSessionOwnerHint(
   return matches.length === 1 ? { ...matches[0].route } : undefined
 }
 
+/** An in-place Bot chat keeps the tab's profile. Recover only a unique owner;
+ * a cached session ID must never override a known gateway. */
+export function resolveSessionOwnerRoute(
+  sessionId: string,
+  scope?: Pick<SessionOwnerRoute, 'connectionId' | 'profile'>
+): SessionOwnerRoute | undefined {
+  const exact = getSessionOwnerHint(sessionId, scope)
+
+  if (exact) {
+    return exact
+  }
+
+  const connectionId = (scope?.connectionId ?? '').trim()
+  const candidates = getSessionOwnerHints(sessionId).filter(hint => (connectionId ? hint.connectionId.trim() === connectionId : true))
+
+  return candidates.length === 1 ? candidates[0] : undefined
+}
+
 // Stored-session id whose resume has EXHAUSTED its bounded auto-retries (the
 // terminal-failure latch above kept failing through all MAX_RESUME_RETRIES
 // attempts). Distinct from $resumeFailedSessionId, which is armed *during* the

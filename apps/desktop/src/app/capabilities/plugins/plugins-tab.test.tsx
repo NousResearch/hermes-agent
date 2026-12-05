@@ -14,7 +14,9 @@ import {
   $agentPluginsError,
   $agentPluginsOwnerKey,
   $agentPluginsProfile,
-  $agentPluginsStatus
+  $agentPluginsStatus,
+  type GatewayRequest,
+  toggleAgentPlugin
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { $notifications } from '@/store/notifications'
@@ -86,6 +88,13 @@ const connectionFixture = {
 
 vi.mock('@/app/gateway/hooks/use-gateway-request', () => ({
   useGatewayRequest: () => ({ requestGateway })
+}))
+
+const runGatewayRestart = vi.fn(async (..._args: unknown[]) => true)
+
+vi.mock('@/store/system-actions', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  runGatewayRestart: (...args: unknown[]) => runGatewayRestart(...args)
 }))
 
 const uninstallDiskPlugin = vi.fn(async (_id: string) => ({ ok: true }))
@@ -1468,5 +1477,79 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
 
     await waitFor(() => expect(screen.queryByText('Restart required')).toBeNull())
     expect(rendered.container.querySelector('[data-slot="plugin-restart-banner"]')).toBeNull()
+  })
+
+  const demoRow = {
+    description: 'Demo plugin',
+    key: 'demo-plugin',
+    name: 'demo-plugin',
+    source: 'git',
+    status: 'enabled' as const,
+    version: '1.0.0'
+  }
+
+  const restartFromBanner = async (container: HTMLElement, label: string) => {
+    await waitFor(() => expect(container.querySelector('[data-slot="plugin-restart-banner"]')).not.toBeNull())
+    const banner = container.querySelector('[data-slot="plugin-restart-banner"]') as HTMLElement
+    fireEvent.click(within(banner).getByRole('button', { name: label }))
+  }
+
+  it('restarts the gateway the toggle reached, not the connection a classic scope selector names', async () => {
+    $shellChoice.set(false)
+    runGatewayRestart.mockClear()
+    requestGateway.mockImplementation(async (_method, params) =>
+      params?.action === 'toggle'
+        ? { ok: true, restart_required: true, plugin: demoRow }
+        : { plugins: [{ ...demoRow, status: 'disabled' }] }
+    )
+    $agentPlugins.set([{ ...demoRow, status: 'disabled' }])
+
+    // No embedded owner: plugins.manage rides the active socket with the profile name only.
+    const rendered = renderScopedPlugins({
+      agentControls: true,
+      profile: { connectionId: 'conn-b', profile: 'workbot' }
+    })
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'demo-plugin' }))
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith(
+        'plugins.manage',
+        expect.objectContaining({ action: 'toggle', profile: 'workbot' })
+      )
+    )
+    await restartFromBanner(rendered.container, 'Restart gateway')
+
+    expect(runGatewayRestart).toHaveBeenCalledWith('workbot')
+  })
+
+  it('restarts an embedded agent’s own gateway, on its connection', async () => {
+    const owner = { connectionId: 'homelab', profile: 'workbot' }
+    const ownerKey = JSON.stringify([owner.connectionId, owner.profile])
+    const ownerRequest = Object.assign(
+      vi.fn(async () => ({ ok: true, restart_required: true, plugin: demoRow })),
+      { ownerKey }
+    )
+
+    runGatewayRestart.mockClear()
+    await toggleAgentPlugin(ownerRequest as unknown as GatewayRequest, 'demo-plugin', true, 'Failed', 'workbot')
+    $agentPlugins.set([demoRow])
+    $agentPluginsProfile.set('workbot')
+    $agentPluginsOwnerKey.set(ownerKey)
+
+    const rendered = render(
+      <I18nProvider>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <SettingsOwnerContext.Provider value={owner}>
+              <PluginsHarness agentControls agentLayout installedOnly profile="workbot" />
+            </SettingsOwnerContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </I18nProvider>
+    )
+
+    await restartFromBanner(rendered.container, 'Restart Hermes')
+
+    expect(runGatewayRestart).toHaveBeenCalledWith(owner)
   })
 })

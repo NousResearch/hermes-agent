@@ -36,8 +36,7 @@ export const esOverrides = {
   transcriptAudio: {
     play: 'Reproducir',
     pause: 'Pausar',
-    position: 'Posición de reproducción',
-    controls: 'Controles de audio'
+    position: 'Posición de reproducción'
   },
   simplifiedAgents: simplifiedAgentsCopy['es'],
   gatewayGroupOpen: {

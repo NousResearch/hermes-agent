@@ -1,6 +1,6 @@
 'use client'
 
-import { TextMessagePartProvider, useMessagePartText } from '@assistant-ui/react'
+import { TextMessagePartProvider, useAuiState, useMessagePartText } from '@assistant-ui/react'
 import {
   type StreamdownTextComponents,
   StreamdownTextPrimitive,
@@ -33,6 +33,8 @@ import { TranscriptVideo } from '@/components/chat/transcript-video'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { useContributions } from '@/contrib'
+import { useI18n } from '@/i18n'
+import { effectiveToolCall, findProducingToolCall } from '@/lib/tool-media-renderers'
 import { useMediaImage } from '@/hooks/use-media-image'
 import { useMediaPlaybackSrc } from '@/hooks/use-media-playback-src'
 import { detectArtifact } from '@/lib/artifact-detect'
@@ -42,6 +44,7 @@ import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
+  downloadGatewayFileWithFeedback,
   downloadGatewayMediaFile,
   isFileMediaPath,
   isMarkdownDocumentPath,
@@ -175,7 +178,38 @@ function OpenMediaButton({ kind, path }: { kind: 'audio' | 'video'; path: string
   )
 }
 
-function MediaAttachment({ path }: { path: string }) {
+type AudioDelivery = 'voice' | 'file' | undefined
+
+function ScopedAudioAttachment({ path, delivery }: { path: string; delivery?: AudioDelivery }) {
+  const voice = useAuiState(state => {
+    if (delivery) return delivery === 'voice'
+    try {
+      const messages = state.thread.messages
+      const end = messages.findIndex(message => message.id === state.message.id)
+      if (end < 0 || messages[end].role !== 'assistant') return false
+      let start = end
+      while (start > 0 && messages[start].role !== 'user') start--
+      const call = findProducingToolCall(messages.slice(start, end + 1), messages[end].id, path)
+      if (!call) return false
+      const producer = effectiveToolCall(call)
+      const output = typeof producer.result === 'string' ? JSON.parse(producer.result) : producer.result
+      if (!output || output.voice_compatible === false) return false
+      if (typeof output.media_tag !== 'string') {
+        return producer.toolName === 'text_to_speech' && output.voice_compatible === true && output.file_path === path
+      }
+      const lines = output.media_tag.split(/\r?\n/).map((line: string) => line.trim())
+      return lines.includes('[[audio_as_voice]]') && !lines.includes('[[as_document]]') &&
+        lines.some((line: string) => line === 'MEDIA:' + path || line === 'MEDIA:"' + path + '"')
+    } catch {
+      // Standalone markdown and old transcripts can have no producing tool.
+      return false
+    }
+  })
+  return <MediaPlaybackAttachment path={path} voice={voice} />
+}
+
+function MediaAttachment({ path, delivery }: { path: string; delivery?: AudioDelivery }) {
+  if (mediaKind(path) === 'audio') return <ScopedAudioAttachment path={path} delivery={delivery} />
   return mediaKind(path) === 'image' ? (
     <MarkdownImage alt={mediaName(path)} src={path} />
   ) : (
@@ -183,10 +217,28 @@ function MediaAttachment({ path }: { path: string }) {
   )
 }
 
-function MediaPlaybackAttachment({ path }: { path: string }) {
-  const { failed, kind, onError, onLoadedMetadata, src } = useMediaPlaybackSrc(path)
+function MediaPlaybackAttachment({ path, voice = false }: { path: string; voice?: boolean }) {
+  const { t } = useI18n()
+  const { failed, kind, onError, onLoadedMetadata, src, owner, sessionId } = useMediaPlaybackSrc(path)
   const { open, openFailed } = useOpenMediaFile(path)
   const name = mediaName(path)
+
+  if (kind === 'audio' && !voice) {
+    const webSource = /^(https?:|blob:|data:)/i.test(path)
+    return (
+      <span className="my-2 block w-80 max-w-full rounded-xl border border-(--ui-stroke-tertiary) p-3">
+        <span className="flex items-center justify-between gap-2">
+          <span className="min-w-0 truncate text-sm" title={name}>{name}</span>
+          {webSource ? <a href={path} download={name} className="ref text-xs">{t.fileMenu.download}</a> :
+            <button type="button" className="ref shrink-0 text-xs" onClick={() =>
+              void downloadGatewayFileWithFeedback(path, { owner, sessionId, suggestedName: name })
+            }>{t.fileMenu.download}</button>}
+        </span>
+        {src && <audio className="mt-2 w-full" controls src={src} preload="metadata" onError={onError} onLoadedMetadata={onLoadedMetadata} />}
+        {failed && <OpenMediaButton kind="audio" path={path} />}
+      </span>
+    )
+  }
 
   if (kind === 'audio' && src) {
     return (
@@ -317,7 +369,7 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
       isMarkdownDocumentPath(mediaPath) || mediaKind(mediaPath) === 'file' ? (
         <PreviewAttachment target={mediaPath} />
       ) : (
-        <MediaAttachment path={mediaPath} />
+        <MediaAttachment path={mediaPath} delivery={href?.startsWith('#file-media:') ? 'file' : href?.startsWith('#voice-media:') ? 'voice' : undefined} />
       )
 
     // The plugin that owns the tool which produced this file may draw it instead.

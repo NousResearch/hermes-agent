@@ -152,7 +152,7 @@ describe('MarkdownImage media routing', () => {
   })
 
   it('seeks the attachment through its waveform and reflects playback from the media element', async () => {
-    const { container } = render(<MarkdownImage alt="note" src="file:///tmp/note.mp3" />)
+    const { container } = render(<MessageTextContent text={'[[audio_as_voice]]\nMEDIA:/tmp/note.mp3'} />)
     const slider = await screen.findByRole('slider', { name: 'Playback position' })
     const audio = container.querySelector('audio')!
     Object.defineProperty(audio, 'duration', { configurable: true, value: 20 })
@@ -229,9 +229,44 @@ describe('MessageTextContent MEDIA directives', () => {
   afterEach(cleanup)
 
   it('renders a raw audio MEDIA directive through the canonical player instead of exposing the directive', async () => {
-    const { container } = render(<MessageTextContent text="MEDIA:/tmp/group-voice.mp3" />)
+    const { container } = render(<MessageTextContent text={'[[audio_as_voice]]\nMEDIA:/tmp/group-voice.mp3'} />)
 
-    await waitFor(() => expect(container.querySelector('audio[controls]')).not.toBeNull())
+    await waitFor(() => expect(container.querySelector('audio[hidden]')).not.toBeNull())
     expect(container.textContent).not.toContain('MEDIA:')
+    expect(container.textContent).not.toContain('group-voice.mp3')
+    expect(container.querySelector('audio[controls]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Audio controls' })).toBeNull()
+  })
+
+  it('restores a legacy OGG voice note with a trailing marker and keeps unmarked OGG files downloadable', async () => {
+    const { container } = render(<MessageTextContent text={'MEDIA:/tmp/note.ogg\n\n[[audio_as_voice]]\n\nInterlude\n\nMEDIA:/tmp/music.ogg'} />)
+    await waitFor(() => expect(container.querySelectorAll('audio')).toHaveLength(2))
+    expect(container.querySelectorAll('audio[hidden]')).toHaveLength(1)
+    expect(container.querySelectorAll('audio[controls]')).toHaveLength(1)
+    expect(container.textContent).not.toContain('[[audio_as_voice]]')
+    expect(screen.getByText('music.ogg')).toBeTruthy()
+  })
+
+  it('keeps an explicitly delivered voice clip separate from downloadable MP3 files', async () => {
+    const original = window.hermesDesktop
+    const saveGatewayFile = vi.fn().mockResolvedValue({ saved: false })
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { ...original, saveGatewayFile } })
+    try {
+      const { container } = render(<MessageTextContent text={'[[audio_as_voice]]\nMEDIA:/tmp/a.mp3\nMEDIA:/tmp/music.mp3\n[[as_document]]\nMEDIA:/tmp/a.mp3'} />)
+      await waitFor(() => expect(container.querySelectorAll('audio')).toHaveLength(3))
+      expect(container.querySelectorAll('audio[hidden]')).toHaveLength(1)
+      const downloads = screen.getAllByRole('button', { name: 'Download' })
+      expect(downloads).toHaveLength(2)
+      fireEvent.click(downloads[1])
+      expect(saveGatewayFile).toHaveBeenCalledWith(expect.objectContaining({ path: '/tmp/a.mp3', suggestedName: 'a.mp3' }))
+    } finally {
+      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: original })
+    }
+  })
+
+  it('preserves the caption on a voice attachment', async () => {
+    const { container } = render(<MessageTextContent text={'Here is the recording.\n\n[[audio_as_voice]]\nMEDIA:/tmp/group-voice.mp3'} />)
+    await waitFor(() => expect(container.querySelector('audio')).not.toBeNull())
+    expect(container.textContent).toContain('Here is the recording.')
   })
 })

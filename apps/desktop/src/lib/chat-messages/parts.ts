@@ -281,6 +281,12 @@ export function renderMediaTags(text: string): string {
       return link ? `${lead}${link}${trailer}` : match
     })
     .replace(MEDIA_TAG_RE, (match, value: string) => mediaLink(value) ?? match)
+    // Carry the hint on its adjacent attachment. Later unmarked files keep the safe default.
+    .replace(/^\[\[(audio_as_voice|as_document)\]\][ \t]*(?:\r?\n[ \t]*)?(\[Audio: [^\n]*?\]\()#media:/gm,
+      (_, hint: string, label: string) => label + (hint === 'as_document' ? '#file-media:' : '#voice-media:'))
+    // Older stored replies put the hint on its own line after the attachment.
+    .replace(/^(\[Audio: (?:\\.|[^\]\\\r\n])*\]\()#media:([^\r\n]+\))[ \t]*(?:\r?\n[ \t]*)+\[\[(audio_as_voice|as_document)\]\][ \t]*(?=\r?$)/gm,
+      (_, label: string, target: string, hint: string) => label + (hint === 'as_document' ? '#file-media:' : '#voice-media:') + target)
 }
 
 /** Raw `MEDIA:` values in `text`, quotes intact — the one parser Artifacts and chat share.

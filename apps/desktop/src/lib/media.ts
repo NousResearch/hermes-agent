@@ -354,12 +354,13 @@ export function mediaStreamUrl(path: string): string {
 }
 
 export function mediaPathFromMarkdownHref(href?: string): string | null {
-  if (!href?.startsWith('#media:')) {
+  const prefix = href?.match(/^#(?:voice-media|file-media|media):/)?.[0]
+  if (!href || !prefix) {
     return null
   }
 
   try {
-    return decodeURIComponent(href.slice('#media:'.length))
+    return decodeURIComponent(href.slice(prefix.length))
   } catch {
     return null
   }

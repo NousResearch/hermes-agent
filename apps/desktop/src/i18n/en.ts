@@ -40,7 +40,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
 export const en: Translations = {
-  transcriptAudio: { play: 'Play', pause: 'Pause', position: 'Playback position', controls: 'Audio controls' },
+  transcriptAudio: { play: 'Play', pause: 'Pause', position: 'Playback position' },
   simplifiedAgents: simplifiedAgentsCopy['en'],
   externalOpenFailed: enExternalOpenFailed,
   sharedMetrics: enSharedMetrics,

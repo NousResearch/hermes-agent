@@ -1,4 +1,4 @@
-import { Ellipsis, Pause, Play } from 'lucide-react'
+import { Pause, Play } from 'lucide-react'
 import { type ComponentProps, type ReactNode, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
@@ -28,7 +28,6 @@ export function TranscriptAudio({ name, failed, children, ...source }: Props) {
   const [playing, setPlaying] = useState(false)
   const [elapsed, setElapsed] = useState(0)
   const [duration, setDuration] = useState(0)
-  const [expanded, setExpanded] = useState(false)
 
   function togglePlayback() {
     const audio = ref.current
@@ -37,8 +36,8 @@ export function TranscriptAudio({ name, failed, children, ...source }: Props) {
       audio.pause()
       return
     }
-    void audio.play().catch(error => {
-      if (error?.name !== 'AbortError' && !audio.error) setExpanded(true)
+    void audio.play().catch(() => {
+      // The media error handler owns the file fallback. A paused clip can be retried.
     })
   }
 
@@ -58,62 +57,45 @@ export function TranscriptAudio({ name, failed, children, ...source }: Props) {
             <Play aria-hidden className="size-4 fill-current" />
           )}
         </button>
-        <span className="min-w-0 flex-1">
-          <span
-            dir="ltr"
-            className="relative flex h-8 items-center gap-0.5 rounded-sm focus-within:outline-2 focus-within:outline-primary"
-          >
-            {bars.map((height, index) => (
-              <span
-                aria-hidden
-                key={index}
-                style={{ height }}
-                className={`min-w-0 flex-1 rounded-full ${index < bars.length * (elapsed / (duration || 1)) ? 'bg-primary' : 'bg-muted-foreground/45'}`}
-              />
-            ))}
-            <input
-              type="range"
-              aria-label={labels.position}
-              aria-valuetext={`${clock(elapsed)} / ${clock(duration)}`}
-              min={0}
-              max={duration || 1}
-              step="any"
-              value={Math.min(elapsed, duration)}
-              disabled={!duration || failed}
-              className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
-              onChange={event => {
-                const time = event.currentTarget.valueAsNumber
-                if (ref.current) ref.current.currentTime = time
-                setElapsed(time)
-              }}
-            />
-          </span>
-          <span className="flex items-baseline gap-2 text-xs text-muted-foreground">
-            <span dir="ltr" className="shrink-0 tabular-nums">
-              {duration ? clock(elapsed || playing ? elapsed : duration) : '–:––'}
-            </span>
-            <span className="truncate" title={name}>
-              {name}
-            </span>
-          </span>
-        </span>
-        <button
-          type="button"
-          aria-label={labels.controls}
-          aria-expanded={expanded}
-          title={labels.controls}
-          className="grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-muted"
-          onClick={() => setExpanded(!expanded)}
+        <span
+          dir="ltr"
+          className="relative flex h-8 min-w-0 flex-1 items-center gap-0.5 rounded-sm has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-primary"
         >
-          <Ellipsis aria-hidden className="size-4" />
-        </button>
+          {bars.map((height, index) => (
+            <span
+              aria-hidden
+              key={index}
+              style={{ height }}
+              className={`min-w-0 flex-1 rounded-full ${index < bars.length * (elapsed / (duration || 1)) ? 'bg-primary' : 'bg-muted-foreground/45'}`}
+            />
+          ))}
+          <input
+            type="range"
+            aria-label={labels.position}
+            aria-valuetext={`${clock(elapsed)} / ${clock(duration)}`}
+            min={0}
+            max={duration || 1}
+            step="any"
+            value={Math.min(elapsed, duration)}
+            disabled={!duration || failed}
+            className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
+            onChange={event => {
+              const time = event.currentTarget.valueAsNumber
+              if (ref.current) ref.current.currentTime = time
+              setElapsed(time)
+            }}
+          />
+        </span>
+        <span dir="ltr" className="shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+          {duration ? clock(elapsed || playing ? elapsed : duration) : '–:––'}
+        </span>
       </span>
       <audio
+        aria-label={name}
         {...source}
         ref={ref}
-        controls
+        hidden
         preload="metadata"
-        className={expanded ? 'mt-2 block w-full' : 'hidden'}
         onDurationChange={event => {
           const seconds = event.currentTarget.duration
           setDuration(Number.isFinite(seconds) ? seconds : 0)

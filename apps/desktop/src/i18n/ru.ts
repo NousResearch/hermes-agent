@@ -34,8 +34,7 @@ export const ruOverrides = {
   transcriptAudio: {
     play: 'Воспроизвести',
     pause: 'Приостановить',
-    position: 'Позиция воспроизведения',
-    controls: 'Управление звуком'
+    position: 'Позиция воспроизведения'
   },
   simplifiedAgents: simplifiedAgentsCopy['ru'],
   gatewayGroupOpen: {

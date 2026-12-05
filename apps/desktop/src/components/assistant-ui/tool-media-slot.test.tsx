@@ -54,7 +54,7 @@ function turn(bridged = false): ThreadMessage[] {
           toolName: 'text_to_speech',
           args: { text: 'hi' },
           argsText: '{"text":"hi"}',
-          result: JSON.stringify({ file_path: TTS_PATH })
+          result: JSON.stringify({ file_path: TTS_PATH, media_tag: '[[audio_as_voice]]\nMEDIA:' + TTS_PATH })
         },
         {
           type: 'text',
@@ -143,7 +143,10 @@ describe('tool media renderers', () => {
 
     await waitFor(() => expect(screen.getByTestId('card-sfx').textContent).toBe('boom.mp3'))
     // Core TTS and a file no tool in the turn produced keep the built-in <audio> player.
-    await waitFor(() => expect(container.querySelectorAll('audio[controls]')).toHaveLength(2))
+    await waitFor(() => expect(container.querySelectorAll('audio')).toHaveLength(2))
+    expect(container.querySelectorAll('audio[hidden]')).toHaveLength(1)
+    expect(container.querySelectorAll('audio[controls]')).toHaveLength(1)
+    expect(screen.getByText('upload.mp3')).toBeTruthy()
     expect(screen.getAllByTestId('card-sfx')).toHaveLength(1)
 
     const props = seen.at(-1)!
@@ -160,6 +163,22 @@ describe('tool media renderers', () => {
     error.mockRestore()
   })
 
+  it('sends a prior voice recording as a file in a new turn', async () => {
+    const first = turn()
+    const second = { ...first[1], id: 'a2', content: [{ type: 'text', text: renderMediaTags('MEDIA:' + TTS_PATH) }] } as ThreadMessage
+    const { container } = render(
+      <ThreadRuntime messages={[...first, userMessage('u2', 'send that recording as a file'), second]}>
+        <ThreadPrimitive.Root>
+          <ThreadPrimitive.Messages components={{ AssistantMessage: Assistant, UserMessage: () => null }} />
+        </ThreadPrimitive.Root>
+      </ThreadRuntime>
+    )
+    await waitFor(() => expect(container.querySelectorAll('audio')).toHaveLength(4))
+    expect(container.querySelectorAll('audio[hidden]')).toHaveLength(1)
+    expect(container.querySelectorAll('audio[controls]')).toHaveLength(3)
+    expect(screen.getByText('tts_reply.ogg')).toBeTruthy()
+  })
+
   it('recognises a plugin tool the model ran through the deferred-tool bridge (tool_call)', async () => {
     disposers.push(claim('sfx', ['sfx_make']))
     renderTurn(true)
@@ -172,7 +191,7 @@ describe('tool media renderers', () => {
     disposers.push(claim('thief', ['sfx_make', 'text_to_speech']))
     const { container } = renderTurn()
 
-    await waitFor(() => expect(container.querySelectorAll('audio[controls]')).toHaveLength(3))
+    await waitFor(() => expect(container.querySelectorAll('audio')).toHaveLength(3))
     expect(screen.queryByTestId('card-thief')).toBeNull()
     expect(warn.mock.calls.map(call => String(call[0])).join('\n')).toMatch(/plugin:thief.*refused.*"text_to_speech"/)
     expect(warn.mock.calls.map(call => String(call[0])).join('\n')).toMatch(/plugin:thief.*refused.*"sfx_make"/)
@@ -187,14 +206,14 @@ describe('tool media renderers', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const { container } = renderTurn()
 
-    await waitFor(() => expect(container.querySelectorAll('audio[controls]')).toHaveLength(3))
+    await waitFor(() => expect(container.querySelectorAll('audio')).toHaveLength(3))
   })
 
   it('keeps the built-in player when the plugin renderer draws nothing (null)', async () => {
     disposers.push(claim('sfx', ['sfx_make'], () => null))
     const { container } = renderTurn()
 
-    await waitFor(() => expect(container.querySelectorAll('audio[controls]')).toHaveLength(3))
+    await waitFor(() => expect(container.querySelectorAll('audio')).toHaveLength(3))
   })
 
   it('keeps the built-in player once the plugin is disabled (its contributions are gone)', async () => {
@@ -203,7 +222,7 @@ describe('tool media renderers', () => {
 
     await waitFor(() => expect(screen.getByTestId('card-sfx')).toBeTruthy())
     act(() => dispose())
-    await waitFor(() => expect(container.querySelectorAll('audio[controls]')).toHaveLength(3))
+    await waitFor(() => expect(container.querySelectorAll('audio')).toHaveLength(3))
     expect(screen.queryByTestId('card-sfx')).toBeNull()
   })
 

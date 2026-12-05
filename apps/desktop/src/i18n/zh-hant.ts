@@ -17,7 +17,7 @@ import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
-  transcriptAudio: { play: '播放', pause: '暫停', position: '播放進度', controls: '音訊控制項' },
+  transcriptAudio: { play: '播放', pause: '暫停', position: '播放進度' },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
   keybinds: { actions: { 'agents.new': '新增設定檔（設定檔頁面）', 'nav.back': '上一頁', 'nav.forward': '下一頁' } },
   gatewayGroupOpen: {

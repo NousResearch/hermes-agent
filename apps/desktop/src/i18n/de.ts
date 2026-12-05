@@ -36,8 +36,7 @@ export const deOverrides = {
   transcriptAudio: {
     play: 'Abspielen',
     pause: 'Pausieren',
-    position: 'Wiedergabeposition',
-    controls: 'Audiosteuerung'
+    position: 'Wiedergabeposition'
   },
   simplifiedAgents: simplifiedAgentsCopy['de'],
   gatewayGroupOpen: {

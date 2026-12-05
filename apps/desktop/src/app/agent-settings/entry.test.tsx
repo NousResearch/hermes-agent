@@ -299,6 +299,23 @@ it('blocks router-history navigation while Instructions is dirty and keeps the d
   )
 })
 
+it('reaches the intercepted destination when Discard changes is chosen', async () => {
+  mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {
+    target: { value: 'Leave this draft' }
+  })
+
+  await act(async () => {
+    window.history.pushState(null, '', '#/profiles')
+  })
+  const dialog = await screen.findByRole('dialog')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Discard changes' }))
+
+  await waitFor(() => expect(window.location.hash).toBe('#/profiles'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  window.history.replaceState(null, '', '/')
+})
+
 it('discards Instructions only after the destructive confirmation', async () => {
   mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
   fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {

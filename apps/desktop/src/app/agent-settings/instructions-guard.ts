@@ -7,13 +7,17 @@
  *  A blocked navigation is kept as a thunk, so "Discard changes" can replay it unchanged. */
 type PendingNavigation = { apply: () => void; target: string }
 
+interface HistoryPatch {
+  descriptor?: PropertyDescriptor
+}
+
 let guardedUrl: null | string = null
+let guardedHistoryState: unknown = null
 let pending: null | PendingNavigation = null
-let listener: (() => void) | null = null
+let listener: null | (() => void) = null
 let installed = false
-let restoring = false
-let originalPush: History['pushState'] | null = null
-let originalReplace: History['replaceState'] | null = null
+let pushPatch: HistoryPatch | null = null
+let replacePatch: HistoryPatch | null = null
 
 function absolute(url: null | string | undefined) {
   if (!url) {
@@ -31,26 +35,45 @@ function notify() {
   listener?.()
 }
 
-function applyNavigation(target: string) {
-  if (!originalPush) {
-    return
-  }
-
-  originalPush.call(window.history, null, '', target)
+function emitPopState() {
   window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
 }
 
+function applyNavigation(target: string, method: 'push' | 'replace' = 'push') {
+  const native = (window.history as unknown as Record<string, History['pushState']>)[
+    method === 'push' ? '__hermesNativePush' : '__hermesNativeReplace'
+  ]
+
+  if (native) {
+    native.call(window.history, null, '', target)
+  } else {
+    // The guard is already uninstalled: History.prototype is the browser's own implementation.
+    window.history[method === 'push' ? 'pushState' : 'replaceState'](null, '', target)
+  }
+
+  emitPopState()
+}
+
 function onPopState() {
-  if (restoring || !guardedUrl || !originalPush) {
+  if (!guardedUrl) {
     return
   }
 
   const target = window.location.href
-  restoring = true
-  // Put the guarded route back before React Router renders the previous entry.
-  originalPush.call(window.history, window.history.state, '', guardedUrl)
-  window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
-  restoring = false
+
+  if (target === guardedUrl) {
+    return
+  }
+
+  // Put the guarded route and HashRouter's own state/index back before React renders the previous
+  // entry. The native method is kept on the history object for exactly this replay.
+  const nativePush = (window.history as unknown as Record<string, History['pushState']>).__hermesNativePush
+
+  if (nativePush) {
+    nativePush.call(window.history, guardedHistoryState, '', guardedUrl)
+  }
+
+  emitPopState()
   pending = { apply: () => applyNavigation(target), target }
   notify()
 }
@@ -61,48 +84,69 @@ function install() {
   }
 
   installed = true
-  originalPush = window.history.pushState.bind(window.history)
-  originalReplace = window.history.replaceState.bind(window.history)
-  window.history.pushState = ((state: unknown, title: string, url?: null | string) => {
-    if (guardedUrl) {
-      const target = absolute(url)
+  const nativePush = window.history.pushState
+  const nativeReplace = window.history.replaceState
+  pushPatch = { descriptor: Object.getOwnPropertyDescriptor(window.history, 'pushState') }
+  replacePatch = { descriptor: Object.getOwnPropertyDescriptor(window.history, 'replaceState') }
+  Object.defineProperty(window.history, '__hermesNativePush', {
+    configurable: true,
+    value: nativePush,
+    writable: true
+  })
+  Object.defineProperty(window.history, '__hermesNativeReplace', {
+    configurable: true,
+    value: nativeReplace,
+    writable: true
+  })
 
-      if (target !== window.location.href) {
-        pending = {
-          apply: () => {
-            originalPush!.call(window.history, state, title, url)
-            window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
-          },
-          target
+  Object.defineProperty(window.history, 'pushState', {
+    configurable: true,
+    value(state: unknown, title: string, url?: null | string) {
+      if (guardedUrl) {
+        const target = absolute(url)
+
+        if (target !== window.location.href) {
+          pending = {
+            apply: () => {
+              nativePush.call(window.history, state, title, url)
+              emitPopState()
+            },
+            target
+          }
+          notify()
+
+          return
         }
-        notify()
-
-        return
       }
-    }
 
-    originalPush!.call(window.history, state, title, url)
-  }) as History['pushState']
-  window.history.replaceState = ((state: unknown, title: string, url?: null | string) => {
-    if (guardedUrl) {
-      const target = absolute(url)
+      nativePush.call(window.history, state, title, url)
+    },
+    writable: true
+  })
+  Object.defineProperty(window.history, 'replaceState', {
+    configurable: true,
+    value(state: unknown, title: string, url?: null | string) {
+      if (guardedUrl) {
+        const target = absolute(url)
 
-      if (target !== window.location.href) {
-        pending = {
-          apply: () => {
-            originalReplace!.call(window.history, state, title, url)
-            window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
-          },
-          target
+        if (target !== window.location.href) {
+          pending = {
+            apply: () => {
+              nativeReplace.call(window.history, state, title, url)
+              emitPopState()
+            },
+            target
+          }
+          notify()
+
+          return
         }
-        notify()
-
-        return
       }
-    }
 
-    originalReplace!.call(window.history, state, title, url)
-  }) as History['replaceState']
+      nativeReplace.call(window.history, state, title, url)
+    },
+    writable: true
+  })
   window.addEventListener('popstate', onPopState)
 }
 
@@ -114,16 +158,21 @@ function uninstall() {
   installed = false
   window.removeEventListener('popstate', onPopState)
 
-  if (originalPush) {
-    window.history.pushState = originalPush
+  for (const [key, patch] of [
+    ['pushState', pushPatch],
+    ['replaceState', replacePatch]
+  ] as const) {
+    if (patch?.descriptor) {
+      Object.defineProperty(window.history, key, patch.descriptor)
+    } else {
+      delete (window.history as unknown as Record<string, unknown>)[key]
+    }
   }
 
-  if (originalReplace) {
-    window.history.replaceState = originalReplace
-  }
-
-  originalPush = null
-  originalReplace = null
+  delete (window.history as unknown as Record<string, unknown>).__hermesNativePush
+  delete (window.history as unknown as Record<string, unknown>).__hermesNativeReplace
+  pushPatch = null
+  replacePatch = null
 }
 
 /** Mark the URL whose draft is dirty (`null` clears the guard). */
@@ -131,6 +180,7 @@ export function setInstructionsDirtyUrl(url: null | string) {
   guardedUrl = url
 
   if (url) {
+    guardedHistoryState = window.history.state
     install()
   } else {
     pending = null
@@ -152,9 +202,19 @@ export function pendingInstructionsNavigation() {
   return pending
 }
 
-/** Replay the blocked navigation; only the page's Discard action calls this. */
+/** Keep editing: forget the blocked navigation so a later breadcrumb cannot replay it. */
+export function clearPendingInstructionsNavigation() {
+  pending = null
+}
+
+/** Replay the blocked navigation; only the page's Discard action calls this. The guard is
+ *  uninstalled before replay, so the target is reached with the browser's own history method. */
 export function discardInstructionsNavigation() {
   const next = pending
   pending = null
+  guardedUrl = null
+  uninstall()
   next?.apply()
+
+  return next !== null
 }

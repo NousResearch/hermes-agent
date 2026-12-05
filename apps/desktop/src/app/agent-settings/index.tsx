@@ -34,6 +34,7 @@ import type { AgentRouteOwner } from './data'
 import { AgentHistory } from './history'
 import { LeaveInstructionsDialog } from './instructions-dialog'
 import {
+  clearPendingInstructionsNavigation,
   discardInstructionsNavigation,
   pendingInstructionsNavigation,
   setInstructionsDirtyUrl,
@@ -262,16 +263,21 @@ function AgentSettingsContent({
 
   function discardAndGo() {
     instructions?.[1](current => ({ ...current, error: '', revision: current.revision, saving: false, text: null }))
-    setInstructionsDirtyUrl(null)
 
+    // Replay the blocked navigation first: it owns its own native history call and must run before
+    // any state update tears the guarded entry down. Only a pure breadcrumb falls through here.
     if (pendingInstructionsNavigation()) {
       setLeaveTarget(null)
+      setBlockedNavigation(0)
       discardInstructionsNavigation()
-    } else {
-      const target = leaveTarget
-      setLeaveTarget(null)
-      void navigate(target ?? agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: false }))
+
+      return
     }
+
+    const target = leaveTarget
+    setLeaveTarget(null)
+    setInstructionsDirtyUrl(null)
+    void navigate(target ?? agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: false }))
   }
 
   const { connectionId } = owner
@@ -360,6 +366,7 @@ function AgentSettingsContent({
       <LeaveInstructionsDialog
         onDiscard={discardAndGo}
         onKeepEditing={() => {
+          clearPendingInstructionsNavigation()
           setLeaveTarget(null)
           setBlockedNavigation(0)
         }}

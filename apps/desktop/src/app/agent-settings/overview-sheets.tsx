@@ -59,6 +59,22 @@ function SheetFrame({ children, description, onClose, title }: SheetFrameProps) 
   )
 }
 
+/** A sheet's list while its query is in flight: same row geometry, never the empty copy. */
+function SheetSkeletonRows() {
+  return (
+    <div aria-busy="true" className="agent-sheet-card">
+      {Array.from({ length: 3 }, (_, index) => (
+        <div aria-hidden className="agent-choice-option" key={index}>
+          <span className="agent-choice-text">
+            <span className="agent-overview-skeleton" style={{ width: '9rem' }} />
+            <span className="agent-overview-skeleton mt-2" style={{ width: '6rem' }} />
+          </span>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 interface SheetErrorProps {
   message: string
   onRetry: () => void
@@ -395,9 +411,7 @@ export function ModelSheet({
   if (models.isPending) {
     return (
       <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
-        <div className="agent-sheet-card">
-          <p className="agent-sheet-empty">{copy.noItems}</p>
-        </div>
+        <SheetSkeletonRows />
       </SheetFrame>
     )
   }
@@ -417,9 +431,7 @@ export function ModelSheet({
   if (!options.length) {
     return (
       <SheetFrame description={copy.sheetModelDescription} onClose={onClose} title={copy.aiModel}>
-        <div className="agent-sheet-card">
-          <p className="agent-sheet-empty">{copy.noItems}</p>
-        </div>
+        <SheetSkeletonRows />
       </SheetFrame>
     )
   }
@@ -456,7 +468,7 @@ export function RoutinesSheet({ onClose, owner }: { onClose: () => void; owner: 
         </button>
       </div>
       <div className="agent-sheet-card">
-        {routines.isPending && <p className="agent-sheet-empty">{copy.noItems}</p>}
+        {routines.isPending && <SheetSkeletonRows />}
         {routines.isError && (
           <div className="agent-sheet-empty" role="alert">
             <p>{copy.loadFailed}</p>

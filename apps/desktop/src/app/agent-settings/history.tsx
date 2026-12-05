@@ -292,7 +292,12 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
   return (
     <section aria-label={c.title} className="agent-chats">
       {outcome && (
-        <div className="conn-banner conn-banner-error agent-chats-banner" role="status">
+        <div
+          className={`conn-banner ${
+            outcome.errors.length > 0 || outcome.changed.length > 0 ? 'conn-banner-error' : 'conn-banner-success'
+          } agent-chats-banner`}
+          role="status"
+        >
           <div className="conn-banner-text">
             <strong>
               {c.deleted}: {outcome.deleted.length}

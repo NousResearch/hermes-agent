@@ -12,6 +12,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { RowButton } from '@/components/ui/row-button'
+import { OverflowTip } from '@/components/ui/tooltip'
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
@@ -168,10 +169,12 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
           </>
         }
         badge={
-          <span className="agent-management-machine" data-connected={connected}>
-            {gateway}
-            <span className="sr-only">{connected ? c.connected : c.disconnected}</span>
-          </span>
+          <OverflowTip label={gateway}>
+            <span className="agent-management-machine" data-connected={connected} tabIndex={0}>
+              {gateway}
+              <span className="sr-only">{connected ? c.connected : c.disconnected}</span>
+            </span>
+          </OverflowTip>
         }
         breadcrumb={
           <PageBreadcrumb

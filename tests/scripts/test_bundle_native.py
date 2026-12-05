@@ -1253,3 +1253,159 @@ def test_staged_uv_cache_prune_drops_an_editable_bucket_only_its_pointer_names(t
     assert not (shipped / "archive-v0" / "EDITBUCKET123456").exists()
     assert not (shipped / "sdists-v10" / "editable").exists()
     assert (shipped / built).is_file()
+
+
+def _make_seal_payload_fixture(root: Path) -> tuple[Path, Path, Path]:
+    import shlex
+
+    lib = f"lib/python{sys.version_info.major}.{sys.version_info.minor}"
+    (root / "hermes-agent").mkdir(parents=True)
+    (root / "hermes-agent" / "mod.py").write_text("X = 1\n", encoding="utf-8")
+    (root / "pm-runtime" / lib / "site-packages").mkdir(parents=True)
+    (root / "pm-runtime" / lib / "site-packages" / "pmdep.py").write_text("Y = 2\n", encoding="utf-8")
+    stdlib = root / "tools" / "python-staged" / lib
+    stdlib.mkdir(parents=True)
+    (stdlib / "os.py").write_text("Z = 3\n", encoding="utf-8")
+    staged_python = root / "tools" / "python-staged" / "bin" / "python3"
+    staged_python.parent.mkdir(parents=True)
+    staged_python.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n", encoding="utf-8")
+    staged_python.chmod(0o755)
+    site = root / "venv" / lib / "site-packages"
+    site.mkdir(parents=True)
+    cache = root / "uv-cache"
+    cache.mkdir(parents=True)
+    return site, cache, staged_python
+
+
+@pytest.mark.platforms("posix")
+def test_seal_prepared_site_packs_hpkg_before_linking_uv_cache_on_darwin(tmp_path):
+    """On macOS, .hpkg packing removes loose pilot SDK trees before uv-cache links into site-packages
+    so uv-cache holds zero dangling symlinks while non-pilot packages still deduplicate via links."""
+    from scripts.bundles import native_prepared
+
+    darwin_payload = tmp_path / "darwin-payload"
+    site, cache, staged_python = _make_seal_payload_fixture(darwin_payload)
+    for pkg, version, bucket in (("lark_oapi", "1.7.5", "bucket-lark"), ("keep_loose", "1.0.0", "bucket-loose")):
+        src_body = f'"""Synthetic {pkg}."""\nVALUE = "{pkg}"\n'
+        meta_body = f"Metadata-Version: 2.1\nName: {pkg.replace('_', '-')}\nVersion: {version}\n"
+        for base in (site, cache / "archive-v0" / bucket):
+            (base / pkg).mkdir(parents=True)
+            (base / pkg / "__init__.py").write_text(src_body, encoding="utf-8")
+            dist = base / f"{pkg}-{version}.dist-info"
+            dist.mkdir()
+            (dist / "METADATA").write_text(meta_body, encoding="utf-8")
+
+    linux_payload = tmp_path / "linux-payload"
+    shutil.copytree(darwin_payload, linux_payload, symlinks=True)
+
+    result = native._seal_prepared_site(
+        out=darwin_payload, site=site, payload_cache=cache, python_bin=staged_python, target="darwin-arm64",
+    )
+    assert [item["package"] for item in result["packed"]] == ["lark_oapi"]
+    assert result["linked"] == 2
+    assert (site / "lark_oapi.hpkg").is_file()
+    assert ((site / "lark_oapi.hpkg").stat().st_mode & 0o777) == 0o644
+    assert not (site / "lark_oapi").exists()
+    assert not (site / "lark_oapi-1.7.5.dist-info").exists()
+
+    lark_cached = cache / "archive-v0" / "bucket-lark" / "lark_oapi" / "__init__.py"
+    loose_cached = cache / "archive-v0" / "bucket-loose" / "keep_loose" / "__init__.py"
+    assert lark_cached.is_file() and not lark_cached.is_symlink()
+    assert loose_cached.is_symlink() and loose_cached.resolve() == (site / "keep_loose" / "__init__.py").resolve()
+    native_prepared._check_links(cache, darwin_payload)
+
+    linux_lib = f"lib/python{sys.version_info.major}.{sys.version_info.minor}"
+    linux_site = linux_payload / "venv" / linux_lib / "site-packages"
+    linux_cache = linux_payload / "uv-cache"
+    linux_python = linux_payload / "tools" / "python-staged" / "bin" / "python3"
+    linux_result = native._seal_prepared_site(
+        out=linux_payload, site=linux_site, payload_cache=linux_cache, python_bin=linux_python, target="linux-x64",
+    )
+    assert linux_result["packed"] == []
+    assert not (linux_site / "lark_oapi.hpkg").exists()
+    assert (linux_cache / "archive-v0" / "bucket-lark" / "lark_oapi" / "__init__.py").is_symlink()
+
+
+@pytest.mark.platforms("posix")
+def test_darwin_hpkg_and_linked_uv_cache_seed_complete_offline_rebuild(tmp_path, monkeypatch):
+    """After macOS .hpkg packing + post-pack uv-cache linking, seeding the machine cache from the
+    payload still rebuilds both packed and unpacked packages offline with zero dangling links."""
+    from pm import packages, paths
+    from tests.pm._fixtures import _wheel
+
+    uv = shutil.which("uv")
+    assert uv, "native bundle test requires uv"
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    lark_wheel = _wheel(dist, "lark_oapi", "1.7.5", extra={"lark_oapi/core.py": "VALUE = 'lark from cache'\n"})
+    loose_wheel = _wheel(dist, "keep_loose", "1.0", extra={"keep_loose/core.py": "VALUE = 'loose from cache'\n"})
+    for slug, wheel in (("lark-oapi", lark_wheel), ("keep-loose", loose_wheel)):
+        index = dist / "simple" / slug
+        index.mkdir(parents=True)
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        (index / "index.html").write_text(f'<a href="../../{wheel.name}#sha256={digest}">{wheel.name}</a>', encoding="utf-8")
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        '[project]\nname="hpkg-cache-proof"\nversion="1.0"\nrequires-python=">=3.11"\n'
+        'dependencies=["lark-oapi==1.7.5", "keep-loose==1.0"]\n[tool.uv]\npackage=false\n',
+        encoding="utf-8",
+    )
+    build_cache = tmp_path / "build-cache"
+    env = {**os.environ, "UV_CACHE_DIR": str(build_cache), "UV_NO_CONFIG": "1", "UV_PYTHON_DOWNLOADS": "never"}
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(dist)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    index_url = f"http://127.0.0.1:{server.server_port}/simple"
+    try:
+        for command in ([uv, "lock", "--python", sys.executable, "--index-url", index_url],
+                        [uv, "sync", "--python", sys.executable, "--frozen", "--index-url", index_url]):
+            built = subprocess.run(command, env=env, cwd=project, capture_output=True, text=True, timeout=60, check=False)
+            assert built.returncode == 0, built.stderr
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    payload = tmp_path / "payload"
+    _, _, staged_python = _make_seal_payload_fixture(payload)
+    shutil.rmtree(payload / "venv")
+    shutil.copytree(project / ".venv", payload / "venv", symlinks=True)
+    for link in (payload / "venv" / "bin").iterdir():
+        if link.is_symlink() and os.path.isabs(os.readlink(link)):
+            link.unlink()
+            link.symlink_to(staged_python)
+    site = next((payload / "venv").glob("lib/python*/site-packages"))
+    shutil.rmtree(payload / "uv-cache")
+    native.stage_uv_cache(build_cache, payload / "uv-cache")
+    sealed = native._seal_prepared_site(
+        out=payload, site=site, payload_cache=payload / "uv-cache", python_bin=staged_python, target="darwin-arm64",
+    )
+    assert [item["package"] for item in sealed["packed"]] == ["lark_oapi"]
+    assert (site / "lark_oapi.hpkg").is_file()
+    assert not (site / "lark_oapi").exists()
+    loose_cached = next((payload / "uv-cache" / "archive-v0").glob("*/keep_loose/core.py"))
+    lark_cached = next((payload / "uv-cache" / "archive-v0").glob("*/lark_oapi/core.py"))
+    assert loose_cached.is_symlink() and loose_cached.resolve().is_relative_to(site.resolve())
+    assert lark_cached.is_file() and not lark_cached.is_symlink()
+
+    monkeypatch.setattr(paths, "store_root", lambda: payload / "tools")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    machine = packages.uv_cache_dir()
+    assert (machine / ".seeded").is_file()
+    for gone in (payload, build_cache, project / ".venv"):
+        shutil.rmtree(gone)
+
+    rebuilt = subprocess.run(
+        [uv, "sync", "--python", sys.executable, "--frozen", "--offline"],
+        env={**env, "UV_CACHE_DIR": str(machine)}, cwd=project,
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert rebuilt.returncode == 0, rebuilt.stderr
+    probe = subprocess.run(
+        [str(project / ".venv" / "bin" / "python"), "-I", "-c",
+         "import lark_oapi.core as a, keep_loose.core as b; print(a.VALUE); print(b.VALUE)"],
+        cwd=tmp_path, capture_output=True, text=True, check=True, timeout=30,
+    )
+    assert probe.stdout.splitlines() == ["lark from cache", "loose from cache"]

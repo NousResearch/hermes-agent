@@ -26,6 +26,7 @@ import {
   settleRemoteProfileSessions,
   shouldIncludeLocalRegistrySessionSource,
   spliceRegistrySessionRows,
+  tagPrimaryAggregateRows,
   tagPrimarySessionRows,
   tagRegistrySessionResponse,
   tagRemoteSessionRows,
@@ -947,6 +948,20 @@ test('a unified read names the saved gateways it holds no rows from, and only th
   // The batched sidebar slices carry the same answer to the renderer.
   const slice = { sessions: [], uncovered_connections: ['office'] }
   assert.deepEqual(assembleSidebarSessionSlices(slice, slice, slice).messaging.uncovered_connections, ['office'])
+})
+
+test('a gateway the primary backend serves is answered by the primary aggregate, not named uncovered', async () => {
+  // The registry primary "cloud" is a URL gateway the primary backend serves, so it is never a pooled
+  // registry source; the window is on "studio", the one registry source read.
+  const base = { sessions: [{ id: 'c1', profile: 'default' }] }
+  const owner = await tagPrimaryAggregateRows(base, async () => ({ connectionId: 'cloud', mode: 'remote' }), 'studio')
+  const answered = new Set(owner ? [owner] : [])
+  const studio = { connectionId: 'studio', kind: 'remote', backends: [{ descriptor: 'studio', profileLabel: null }] }
+
+  await fetchRegistrySessionRows([studio], new URLSearchParams({ limit: '20', offset: '0' }), async () => ({ sessions: [], total: 0 }), undefined, answered)
+
+  assert.equal((base.sessions[0] as { connection_id?: string }).connection_id, 'cloud')
+  assert.deepEqual(uncoveredRegistryConnections([{ id: 'local', kind: 'local' }, { id: 'cloud', kind: 'remote' }, { id: 'studio', kind: 'remote' }], answered), [])
 })
 
 test('the local batched sidebar answer stays whole and names a saved gateway that is not connected', () => {

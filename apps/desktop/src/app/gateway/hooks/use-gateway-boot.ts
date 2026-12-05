@@ -754,7 +754,7 @@ export function useGatewayBoot({
 
         await Promise.all([
           callbacksRef.current.refreshHermesConfig(false, shouldPublish).catch(() => undefined),
-          callbacksRef.current.refreshSessions(shouldPublish).catch(() => undefined)
+          callbacksRef.current.refreshSessions().catch(() => undefined)
         ])
       }
     }

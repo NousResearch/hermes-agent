@@ -427,7 +427,7 @@ describe('useGatewayBoot primary request recovery', () => {
     expect(FakeWebSocket.instances).toHaveLength(2)
     expect(configCalls).toBe(2)
     expect(configPublishPredicates[1]?.()).toBe(true)
-    expect(sessionPublishPredicates[1]?.()).toBe(true)
+    expect(sessionPublishPredicates[1]).toBeUndefined()
 
     act(() => FakeWebSocket.instances[1].drop())
 
@@ -442,9 +442,8 @@ describe('useGatewayBoot primary request recovery', () => {
     expect($gatewayState.get()).toBe('open')
     expect(configCalls).toBe(3)
     expect(configPublishPredicates[1]?.()).toBe(false)
-    expect(sessionPublishPredicates[1]?.()).toBe(false)
     expect(configPublishPredicates[2]?.()).toBe(true)
-    expect(sessionPublishPredicates[2]?.()).toBe(true)
+    expect(sessionPublishPredicates[2]).toBeUndefined()
 
     await act(async () => {
       heldReconnectRefresh.resolve()

@@ -1,10 +1,11 @@
-import { atom } from 'nanostores'
+import { atom, type WritableAtom } from 'nanostores'
 
 import type { SessionInfo } from '@/hermes'
 import { isUnderPath } from '@/lib/path-compare'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { dropPortalCarriedSessions, rekeyPortalCarriedSessions } from '@/store/portal-projects-carried'
+import type { SessionTombstoneGenerationSnapshot } from '@/store/session-removal'
 
 export interface BackendProjectRecord {
   id: string
@@ -226,6 +227,12 @@ export function closePortalCreateProjectDialog(): void {
   $portalCreateProjectDialog.set(null)
 }
 
+/** The projects the sidebar lists: `projects.list` also returns archived rows, which the store keeps
+ *  (flagged `archived`) so membership resolution treats them as inactive rather than deleted. */
+export function activePortalProjects(projects: readonly PortalProject[]): PortalProject[] {
+  return projects.filter(project => !project.archived)
+}
+
 export function agentPortalProjectsFor(
   all: Record<string, AgentPortalProjects>,
   owner: AgentSidebarOwner
@@ -415,6 +422,17 @@ export interface BackendProjectTreeSummary {
 }
 
 export const $portalProjectSessions = atom<Record<string, PortalProjectBackendSessions>>({})
+
+export interface PortalLocalProjectReads {
+  /** `filedId` is the id the chat is filed under, which the read row may report under a later id. */
+  rows: { filedId: string; row: SessionInfo; tombstones: SessionTombstoneGenerationSnapshot }[]
+  sessionIds: string[]
+}
+
+/** Chats filed in a local-only project that `$sessions` had not loaded when the project was opened
+ *  (read by id in `portal-projects-local`). Keyed like `$portalProjectSessions`; `sessionIds` are the
+ *  filed ids already settled. Each row keeps the tombstone generations from before its read. */
+export const $portalLocalProjectSessions = atom<Record<string, PortalLocalProjectReads>>({})
 
 export function portalProjectCacheKey(owner: AgentSidebarOwner, projectId: string): string {
   return `${agentSidebarKey(owner)}::${projectId}`
@@ -649,7 +667,7 @@ export function mergePortalProjectView(params: {
     removedIds,
     searching
   } = params
-  if (!project.backend || searching) {
+  if (searching || (!project.backend && !backendEntry?.sessions)) {
     return {
       count: loadedProjectSessions.length,
       failed: false,
@@ -1187,6 +1205,30 @@ export function setPortalProjectExpanded(projectId: string, open: boolean): void
   $portalProjectExpanded.set({ ...$portalProjectExpanded.get(), [projectId]: open })
 }
 
+/** Move one owner's `portalProjectCacheKey` entries to `toKey`, or drop them with no `toKey`. */
+function rekeyProjectCache<T>(store: WritableAtom<Record<string, T>>, fromKey: string, toKey?: string): void {
+  const fromPrefix = `${fromKey}::`
+  let changed = false
+  const next: Record<string, T> = {}
+
+  for (const [key, value] of Object.entries(store.get())) {
+    if (!key.startsWith(fromPrefix)) {
+      next[key] = value
+      continue
+    }
+
+    changed = true
+
+    if (toKey !== undefined) {
+      next[`${toKey}::${key.slice(fromPrefix.length)}`] = value
+    }
+  }
+
+  if (changed) {
+    store.set(next)
+  }
+}
+
 /** Move an agent's project state to another owner (a profile rename), or drop it with no `to`. */
 export function rekeyPortalAgentProjects(from: AgentSidebarOwner, to?: AgentSidebarOwner): void {
   const fromKey = agentSidebarKey(from)
@@ -1198,26 +1240,10 @@ export function rekeyPortalAgentProjects(from: AgentSidebarOwner, to?: AgentSide
     $portalAgentProjects.set(toKey === undefined ? rest : { ...rest, [toKey]: entry })
   }
 
-  const sessions = $portalProjectSessions.get()
-  const fromPrefix = `${fromKey}::`
-  let sessionsChanged = false
-  const nextSessions: Record<string, PortalProjectBackendSessions> = {}
-
-  for (const [key, value] of Object.entries(sessions)) {
-    if (key.startsWith(fromPrefix)) {
-      sessionsChanged = true
-
-      if (toKey !== undefined) {
-        nextSessions[`${toKey}::${key.slice(fromPrefix.length)}`] = value
-      }
-    } else {
-      nextSessions[key] = value
-    }
-  }
-
-  if (sessionsChanged) {
-    $portalProjectSessions.set(nextSessions)
-  }
+  rekeyProjectCache($portalProjectSessions, fromKey, toKey)
+  // Dropped, not moved: each read row is tagged with the old profile, so opening it would target a
+  // profile that no longer exists. The renamed owner's projects read their chats again.
+  rekeyProjectCache($portalLocalProjectSessions, fromKey)
 
   const support = $portalProjectBackendSupport.get()
 

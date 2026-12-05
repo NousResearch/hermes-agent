@@ -38,6 +38,7 @@ import path from 'node:path'
 
 import { platformDefaultHermesHome } from './data-paths'
 import { type ControlMasterHolders, sharedControlMasterHolders } from './ssh-control-master-holders'
+import { createChildLineStream, type RemoteLineStream } from './ssh-line-channel'
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_EXEC_TIMEOUT_MS = 20_000
@@ -722,6 +723,8 @@ class SshConnection {
   _tunnels: Map<string, any>
   _controlMasters: ControlMasterHolders
   _forwardedSpecs: Set<string>
+  _lineStreams: Set<RemoteLineStream>
+  _closed = false
   _controlKeepaliveTimer: ReturnType<typeof setInterval> | null
 
   constructor(cfg, opts: any = {}) {
@@ -756,6 +759,7 @@ class SshConnection {
     this._tunnels = new Map()
     this._controlMasters = opts.controlMasterHolders || sharedControlMasterHolders
     this._forwardedSpecs = new Set()
+    this._lineStreams = new Set()
 
     this._spawnFn = opts.spawnFn || spawn
     this.sshBinary = opts.sshBinary || 'ssh'
@@ -840,6 +844,8 @@ class SshConnection {
   // a live master is a no-op). No-mux: there is no master; validate auth +
   // reachability with a one-shot `ssh true` so failures classify identically.
   async open({ signal }: any = {}) {
+    this._closed = false
+
     if (!this._mux) {
       return this._open({ signal })
     }
@@ -1084,6 +1090,28 @@ class SshConnection {
     }
 
     return result.stdout
+  }
+
+  // One long-lived remote command whose stdin/stdout carry lines (`hermes gateway tickets --serve`),
+  // over the same control connection and login-shell wrapping as exec. It is not retried here: the
+  // caller's line channel reopens it. close() ends every stream still open.
+  openLines(remoteCommand: string): RemoteLineStream {
+    // A closed transport is discarded: nothing may start another remote command through it.
+    if (this._closed) {
+      throw Object.assign(new Error('SSH connection is closed'), { kind: 'closed' })
+    }
+
+    const command = this._posixRemote ? `sh -c ${loginShellQuote(remoteCommand)}` : remoteCommand
+
+    const child = this._spawnFn(this.sshBinary, buildExecArgs(this, command, this._connectTimeoutMs), {
+      stdio: ['pipe', 'pipe', 'pipe']
+    })
+
+    const stream = createChildLineStream(child)
+    this._lineStreams.add(stream)
+    stream.onClose(() => this._lineStreams.delete(stream))
+
+    return stream
   }
 
   // Spawn one persistent `ssh -N -L` child for a no-mux tunnel and wait for it
@@ -1331,8 +1359,11 @@ class SshConnection {
   // this connection's claim (#97264). No-mux: kill the tunnel children.
   // Best-effort; never throws.
   async close() {
+    this._closed = true
     this._stopControlKeepalive()
     this._forwardedSpecs.clear()
+    await Promise.allSettled([...this._lineStreams].map((stream: RemoteLineStream) => stream.close()))
+    this._lineStreams.clear()
     const action = this._mux ? this._controlMasters.release(this.controlPath, this) : 'exit-master'
 
     if (!this._opened) {

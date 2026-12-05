@@ -29,7 +29,7 @@ from __future__ import annotations
 import weakref
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Mapping, NamedTuple
+from typing import Any, Callable, Mapping, NamedTuple, cast
 
 LOCAL_TENANT = "local"
 
@@ -95,6 +95,10 @@ class Fence:
         _positive_int(self.generation, "Fence.generation")
 
 
+_UNSET_OWNER: Owner = cast(Owner, None)
+_UNSET_ADMIN: bool = cast(bool, None)
+
+
 @dataclass(frozen=True)
 class Scope:
     """Who an activity serves: ``(tenant, agent, actor)``, plus the agent's owner and whether the
@@ -110,8 +114,8 @@ class Scope:
     tenant: str
     agent: str
     actor: Actor
-    owner: Owner = field(default=None, kw_only=True)  # type: ignore[assignment]
-    can_administer: bool = field(default=None, kw_only=True)  # type: ignore[assignment]
+    owner: Owner = field(default=_UNSET_OWNER, kw_only=True)
+    can_administer: bool = field(default=_UNSET_ADMIN, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.tenant, str) or not self.tenant:

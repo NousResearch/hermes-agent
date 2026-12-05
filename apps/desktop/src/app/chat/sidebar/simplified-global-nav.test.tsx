@@ -21,9 +21,12 @@ import {
   setGlobalNavWidth
 } from '@/store/global-nav'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
+import { $selectedStoredSessionId } from '@/store/session'
 
 import { usePageSidebarOpen } from '../../overlays/page-sidebar'
 import { $widthClass } from '../../redesign/breakpoints'
+import { sessionRoute } from '../../routes'
+import { $routineSelection, selectRoutine } from '../../routines/routines-store'
 
 import { SimplifiedGlobalNav } from './simplified-global-nav'
 const CONNECTIONS = connectionsCopy('en').page.title
@@ -33,10 +36,12 @@ afterEach(() => {
   document.documentElement.removeAttribute('data-renderer-animations-paused')
   $layoutTree.set(null)
   noteActiveTreeGroup(null)
+  $selectedStoredSessionId.set(null)
   $globalNavDragWidth.set(null)
   $globalNavCollapsed.set(false)
   $globalNavWidth.set(GLOBAL_NAV_DEFAULT_WIDTH)
   $cronJobs.set([])
+  selectRoutine(null)
 })
 
 /** A page that owns a sidebar panel (Agents, Schedules, Settings) is on screen. */
@@ -70,6 +75,16 @@ it.each([
   const navigate = mount()
   fireEvent.click(screen.getByRole('button', { name: label }))
   expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route }))
+})
+
+it('lands Routines on its list, even when a routine is open on Routines already', () => {
+  selectRoutine({ id: 'job-brief', profile: 'default' })
+  const navigate = mount('/cron')
+
+  fireEvent.click(screen.getByRole('button', { name: en.cron.title }))
+
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/cron' }))
+  expect($routineSelection.get()).toBeNull()
 })
 
 it('keeps the six redesign destinations in order, each with its own glyph', () => {
@@ -172,6 +187,24 @@ it('follows the focused chat tile instead of the workspace page underneath it', 
   act(() => noteActiveTreeGroup('workspace-group'))
   expect(capabilities.getAttribute('aria-current')).toBe('page')
   expect(chats.hasAttribute('aria-current')).toBe(false)
+})
+
+it('leaves an overlay for the chat from Chats while a chat tile has focus', () => {
+  $selectedStoredSessionId.set('main-chat')
+  $layoutTree.set(
+    split('row', [
+      group(['workspace'], { id: 'workspace-group' }),
+      group(['session-tile:chat-one'], { id: 'chat-group' })
+    ])
+  )
+  noteActiveTreeGroup('chat-group')
+  const navigate = mount('/settings?tab=config:appearance')
+  const chats = screen.getByRole('button', { name: 'Chats' })
+
+  expect(screen.getByRole('button', { current: 'page' }).getAttribute('aria-label')).toBe('Settings')
+  fireEvent.click(chats)
+  // Back to the layout under Settings: the main chat's route, with the tile still beside it.
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ route: sessionRoute('main-chat') }))
 })
 
 describe('the open destination folds its own panel (Figma 1054:20985 / 1054:21668)', () => {

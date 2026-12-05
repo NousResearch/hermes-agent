@@ -118,7 +118,8 @@ jobs:
         env:
           HERMES_TEST_SLICE: ${{ matrix.slice }}/6
           HERMES_TEST_FORKSERVER: "1"
-          HERMES_TEST_WORKERS: 16
+          HERMES_TEST_POOLED: "1"
+          HERMES_TEST_WORKERS: 24
           HERMES_TEST_FILE_TIMEOUT: 600
           # Ensure tests don't accidentally call real APIs
           OPENROUTER_API_KEY: ""

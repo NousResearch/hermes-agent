@@ -1358,6 +1358,8 @@ def _on_server_started(
         from hermes_cli.url_utils import format_url_host
 
         print(f"  Hermes Web UI → http://{format_url_host(host)}:{actual_port}")
+    from hermes_cli.subcommands.dashboard import print_deprecation_notice  # after the sentinel: it stays line 1
+    print_deprecation_notice(headless=headless, isolated=isolated)
     _maybe_open_browser(host, actual_port, open_browser, initial_profile)
 
     if start_mcp_discovery_after_bind:

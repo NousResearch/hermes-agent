@@ -100,13 +100,23 @@ from hermes_agent.compat.paths import current_path, original_path
 _FRONTEND = ("ui-tui/", "web/", "apps/")  # TS typecheck-matrix packages
 # Shipped page outside those packages, exercised by the desktop Electron suite. The desktop cache
 # key owner is checked by tests-js/desktop-build-cache-inputs.test.mjs against the Node graph.
-_FRONTEND_FILES = {"scripts/desktop-update/ui.html", "scripts/ci/desktop_build_cache.py"}
+_FRONTEND_FILES = {
+    "scripts/desktop-update/ui.html",
+    "scripts/ci/desktop_build_cache.py",
+    "scripts/ci/oxlint-check.mjs",
+}
 # The WhatsApp bridge's ``node --test`` suites run in the JS & TS job, so a
 # change to the bridge or to the Python adapter that speaks its protocol
 # selects ``frontend``.
 _WHATSAPP_BRIDGE = ("scripts/whatsapp-bridge/", "plugins/platforms/whatsapp/")
-# Shift every package's tree (pnpm-workspace.yaml carries the overrides).
-_ROOT_NPM = {"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"}
+# Shift every package's tree (pnpm-workspace.yaml carries the overrides;
+# oxlint.config.shared.mts is imported by every workspace's oxlint config).
+_ROOT_NPM = {
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "oxlint.config.shared.mts",
+}
 _DOCKER_META = ("docker/", ".hadolint.yaml", "Dockerfile", ".dockerignore") # docker setup
 # The docker_meta lint step runs it; it is not an image input, so it builds no image.
 _DOCKER_LINT = "scripts/ci/lint_docker.sh"
@@ -239,6 +249,27 @@ _REMOTE_BACKEND_PATHS = (
     "scripts/run_tests.sh",
 )
 
+# Windows ARM64 tests run on PRs only when ARM64-relevant packaging, platform,
+# installer, desktop/SSH runtime, or build-dep paths change; push, dispatch, and
+# release fail open.
+_WINDOWS_ARM64_PATHS = (
+    "pm/",
+    "hermes_platform/",
+    "pyproject.toml",
+    "uv.lock",
+    "setup-hermes.ps1",
+    # install.ps1 selects native ARM64 Python; its suites check that branch on
+    # the ARM64 runner, and the upgrade E2E lane does not run on plain PRs.
+    "scripts/install.ps1",
+    "scripts/tests/test-install-ps1-",
+    "tests/scripts/install/test_install_ps1_",
+    "hermes_cli/main_desktop.py",
+    "hermes_cli/windows_ssh_runtime.py",
+    "scripts/desktop-update/",
+    "scripts/windows-build-deps.ps1",
+    "scripts/build/windows-deps.ps1",
+)
+
 # The slow lanes and the paths that start each one on a pull request. A path
 # belongs here when the lane is the only CI that exercises it for real: the
 # suite itself, its harness, and the product code the suite exists to guard.
@@ -257,6 +288,7 @@ _PY_TEST_HARNESS = (
     "scripts/run_tests_launch.py",
     "scripts/run_tests_fork_child.py",
     "scripts/run_tests/",
+    "scripts/run_tests_pooled.py",
 )
 # Both Desktop suites package the app and share this harness (the update
 # suite imports the core suite's harness and provider).
@@ -705,6 +737,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
             f.startswith(_BOOTSTRAP_PATHS) or f in _BOOTSTRAP_FILES for f in files
         ),
         "desktop_updater": any(_is_desktop_updater(f) for f in files),
+        "windows_arm64": any(f.startswith(_WINDOWS_ARM64_PATHS) for f in files),
         "rust": any(_is_rust(f) for f in files),
         "remote_backends": any(f.startswith(_REMOTE_BACKEND_PATHS) for f in files),
         "catalog": catalog,
@@ -727,6 +760,7 @@ def classify(files: list[str], run_e2e: bool = False) -> dict[str, bool]:
         ret["npm_lock"] = True
         ret["bootstrap"] = True
         ret["desktop_updater"] = True
+        ret["windows_arm64"] = True
         ret["rust"] = True
         ret["remote_backends"] = True
         ret["catalog"] = True

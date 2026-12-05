@@ -434,6 +434,10 @@ export const en: Translations = {
       methodNotAllowed:
         "Hermes' background service is out of step with the app, probably after an update. Restart it to fix this.",
       microphonePermission: 'Microphone permission was denied.',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'The server returned an error. Try again.'
+          : `The server returned an error (${status}). Try again.`,
       openaiRejectedApiKey: "OpenAI didn't accept your API key. Update it in Settings → Keys, then try again.",
       openaiTtsNeedsKey: 'Voice needs an OpenAI key. Add one in Settings → Keys.',
       codeSkewRestartRequired:
@@ -1540,7 +1544,14 @@ export const en: Translations = {
     },
     search: {
       placeholder: 'Search all settings…',
-      pill: 'Search'
+      pill: 'Search',
+      menuPlaceholder: 'Search settings…',
+      menuLabel: 'Search settings',
+      appearancePlaceholder: 'Search appearance…',
+      advancedPlaceholder: 'Search advanced…',
+      noResults: (query: string) => `No settings match “${query}”`,
+      searchAll: 'Search all settings',
+      agentPrefix: 'Agent'
     },
     profileScope: {
       appliesTo: 'Applies to',
@@ -3456,6 +3467,7 @@ export const en: Translations = {
     stopDictation: 'Stop dictation',
     transcribingDictation: 'Transcribing dictation',
     voiceControls: 'Voice',
+    sessionControls: 'Session controls',
     voiceEngine: 'Voice chat engine',
     voiceEngineChained: 'Speech-to-text + Hermes voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to Hermes)',
@@ -3467,6 +3479,8 @@ export const en: Translations = {
     speakReplies: 'Read replies aloud',
     stopSpeakingReplies: 'Stop reading replies aloud',
     wakeWord: phrase => `Wake word "${phrase}"`,
+    wakeWordLabel: 'Wake word',
+    wakeWordHint: phrase => `Say "${phrase}" to start`,
     wakeWordListening: phrase => `Wake word: "${phrase}" — listening`,
     wakeWordOff: phrase => `Wake word: "${phrase}" — off`,
     wakeWordPausedVoice: phrase => `Wake word: "${phrase}" — paused during voice chat`,
@@ -3618,6 +3632,35 @@ export const en: Translations = {
     snippetsDesc: 'Pick a starter prompt to drop into the composer.',
     dropFiles: 'Drop files to attach',
     dropSession: 'Drop to link this chat',
+    messageHermes: 'Message Hermes',
+    portalPlaceholders: ['Ask Hermes anything', 'Give Hermes a task', 'Automate something with Hermes'],
+    talkToHermes: 'Talk to Hermes',
+    dictate: 'Dictate',
+    cancelDictation: 'Cancel dictation',
+    stopAndSend: 'Stop and send',
+    dictationStarted: 'Dictation started',
+    dictationAdded: 'Dictation added to your message',
+    dictationCanceled: 'Dictation canceled',
+    hermesWorking: 'Hermes is working',
+    stopAnnouncement: 'Stopped',
+    hermesListening: agent => `${agent} is listening…`,
+    hermesTalking: agent => `${agent} is talking…`,
+    announceListening: agent => `${agent} is listening`,
+    announceTalking: agent => `${agent} is talking`,
+    hermesMuted: agent => `${agent} is muted`,
+    voiceConversationEnded: 'Voice conversation ended',
+    fileAdded: name => `${name} added`,
+    voiceOptions: 'Voice options',
+    voiceSettings: 'Voice settings',
+    addFilesOrLinks: 'Add files or links',
+    filesAndPhotos: 'Files and photos',
+    link: 'Link',
+    attachTipSimple: paste => `Drag files or paste (${paste})`,
+    attachTipAdvanced: '@ for files, / for commands',
+    approvalsOff: 'Approvals off',
+    moreOptions: 'More options',
+    changeModel: 'Change model',
+    queuedForRun: 'Queued · sends when this run finishes',
     snippets: {
       codeReview: {
         label: 'Code review',
@@ -4858,6 +4901,7 @@ export const en: Translations = {
     slashCommandIgnoredTitle: 'Command not sent',
     slashCommandIgnoredBody:
       'Slash commands cannot be combined with attachments. Remove the attachment or send the command separately.',
+    steerAttachmentsIgnoredBody: "Steer can't carry attachments; use /queue or send it after the turn.",
     desktopCommands: 'Desktop commands',
     skillCommandsAvailable: count => `${count} skill commands available.`,
     warningLine: message => `warning: ${message}`,
@@ -4994,6 +5038,17 @@ export const en: Translations = {
         text: 'Files, terminal, review and the in-app browser share the right side.'
       }
     }
+  },
+
+  pageDescriptions: {
+    library: 'Images, files and links your agents made or saved, all in one place.',
+    agent: 'What this agent can do, what it knows, and when it works on its own.',
+    providers: 'The AI services your agents run on. Sign in with an account or add a key.',
+    toolsKeys: 'Keys that let your agents use outside tools, like web search or voice.',
+    mainModel: 'The model new chats start with, and how hard it thinks.',
+    behavior: 'How your agents talk to you and what they show in a chat.',
+    projectsDiscovery:
+      'Where your agents work on this computer, and which folders Hermes checks for projects.'
   },
 
   errors: {

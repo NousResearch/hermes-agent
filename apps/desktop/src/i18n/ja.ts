@@ -29,6 +29,7 @@ import { jaProjects } from './ja_projects'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
+import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
@@ -163,6 +164,10 @@ export const jaOverrides = {
       methodNotAllowed:
         'デスクトップバックエンドがそのリクエストを拒否しました (405 Method Not Allowed)。Hermes Desktop を再起動してください。',
       microphonePermission: 'マイクのアクセス許可が拒否されました。',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'サーバーがエラーを返しました。もう一度お試しください。'
+          : `サーバーがエラーを返しました (${status})。もう一度お試しください。`,
       openaiRejectedApiKey: 'OpenAI が API キーを拒否しました。',
       openaiTtsNeedsKey: 'OpenAI TTS には VOICE_TOOLS_OPENAI_KEY または OPENAI_API_KEY が必要です。',
       codeSkewRestartRequired:
@@ -1152,7 +1157,14 @@ export const jaOverrides = {
     },
     search: {
       placeholder: 'すべての設定を検索...',
-      pill: '検索'
+      pill: '検索',
+      menuPlaceholder: '設定を検索...',
+      menuLabel: '設定を検索',
+      appearancePlaceholder: '外観を検索...',
+      advancedPlaceholder: '詳細設定を検索...',
+      noResults: query => `「${query}」に一致する設定がありません。`,
+      searchAll: 'すべての設定を検索',
+      agentPrefix: 'エージェント'
     },
     profileScope: {
       appliesTo: '適用対象',
@@ -2392,6 +2404,7 @@ export const jaOverrides = {
   },
 
   composer: {
+    ...portalComposerCopy.ja,
     message: 'メッセージ',
     switchingProfile: profile => `${profile} に切り替え中…`,
     switchingProfileSlow: 'まだ接続中です。今送信したメッセージは接続を待ってからこのエージェントに届きます。',
@@ -2439,6 +2452,7 @@ export const jaOverrides = {
     stopDictation: '口述を停止',
     transcribingDictation: '口述を文字起こし中',
     voiceControls: '音声',
+    sessionControls: 'セッション設定',
     voiceDictation: '音声口述',
     speakReplies: '返信を読み上げる',
     stopSpeakingReplies: '返信の読み上げを停止',
@@ -3768,6 +3782,7 @@ export const jaOverrides = {
     slashCommandIgnoredTitle: 'コマンドが送信されませんでした',
     slashCommandIgnoredBody:
       'スラッシュコマンドと添付ファイルを同時に使用することはできません。添付ファイルを削除するか、コマンドを別途送信してください。',
+    steerAttachmentsIgnoredBody: 'ステアには添付ファイルを含められません。/queue を使うか、ターン終了後に送信してください。',
     desktopCommands: 'デスクトップコマンド',
     skillCommandsAvailable: count => `${count} 件のスキルコマンドが利用可能です。`,
     warningLine: message => `警告: ${message}`,
@@ -3934,6 +3949,15 @@ export const jaOverrides = {
       description: 'モバイルサイドバーを表示します。',
       toggle: open => `サイドバーを${open ? '表示' : '非表示'}`
     }
+  },
+  pageDescriptions: {
+    library: 'エージェントが作成または保存した画像・ファイル・リンクを、ひとつの場所にまとめます。',
+    agent: 'このエージェントにできること、知っていること、そして自律的に動くタイミング。',
+    providers: 'エージェントが利用する AI サービスです。アカウントでサインインするか、キーを追加してください。',
+    toolsKeys: 'ウェブ検索や音声など、外部ツールをエージェントが使うためのキーです。',
+    mainModel: '新しいチャットが使うモデルと、その思考の深さ。',
+    behavior: 'エージェントの話し方と、チャットでの表示内容。',
+    projectsDiscovery: 'このコンピューター上でエージェントが作業する場所と、Hermes がプロジェクトを探すフォルダー。'
   },
   freeTier: {
     offer: {

@@ -540,7 +540,8 @@ export const arRedesign: RedesignOverlay = {
     queueDroppedBody:
       'أُسقط هذا العنصر في الخلفية لأن محادثته تعذّر استئنافها بعد محاولات متكررة. بقية قائمة الانتظار لم تتأثر.',
     dropSession: 'أفلت لربط هذه المحادثة',
-    browseAllSessions: 'تصفح كل المحادثات…'
+    browseAllSessions: 'تصفح كل المحادثات…',
+    sessionControls: 'عناصر تحكم المحادثة'
   },
   updates: {
     bundleOutOfSyncDesc:

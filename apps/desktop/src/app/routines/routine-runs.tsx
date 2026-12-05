@@ -9,6 +9,7 @@ import { useI18n } from '@/i18n'
 import { $changeEventsAvailable, $cronChangeTick } from '@/store/live-sync'
 
 import { isCronRunRow, openCronRun, reconcileCronRunVerdicts } from '../cron/open-cron-run'
+import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
 
 import { plainRunError } from './routine-error'
@@ -84,35 +85,43 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
   const loadingMore = runs.isFetching && runs.isPlaceholderData
 
   return (
-    <section aria-labelledby="routine-runs-title" className="routines-runs">
-      <h2 className="routines-section-title" id="routine-runs-title">
-        {copy.runs}
-      </h2>
+    <PageSection
+      aria-labelledby="routine-runs-title"
+      className="routines-runs"
+      headingId="routine-runs-title"
+      title={copy.runs}
+    >
       {runs.isPending ? (
         <RunsSkeleton />
       ) : list.length === 0 && !starting ? (
-        <p className="routines-runs-empty">{copy.noRuns}</p>
+        <PageCard>
+          <p className="routines-runs-empty">{copy.noRuns}</p>
+        </PageCard>
       ) : (
-        <table className="routines-runs-table">
-          <thead>
-            <tr>
-              <th scope="col">{copy.runColumns.when}</th>
-              <th scope="col">{copy.runColumns.duration}</th>
-              <th scope="col">{copy.runColumns.outcome}</th>
-              <td />
-            </tr>
-          </thead>
-          <tbody>
-            {starting && <StartingRow />}
-            {list.map(run => (
-              <RunRow job={job} key={run.id} onOpenSession={onOpenSession} run={run} />
-            ))}
-          </tbody>
-        </table>
+        <PageCard className="routines-runs-table-card">
+          <table className="routines-runs-table">
+            <thead>
+              <tr>
+                <th scope="col">{copy.runColumns.when}</th>
+                <th scope="col">{copy.runColumns.duration}</th>
+                <th scope="col">{copy.runColumns.outcome}</th>
+                <td />
+              </tr>
+            </thead>
+            <tbody>
+              {starting && <StartingRow />}
+              {list.map(run => (
+                <RunRow job={job} key={run.id} onOpenSession={onOpenSession} run={run} />
+              ))}
+            </tbody>
+          </table>
+        </PageCard>
       )}
-      {more && <MoreRuns loading={loadingMore} onReach={() => setLimit(current => Math.min(current + RUNS_BATCH, RUNS_CAP))} />}
+      {more && (
+        <MoreRuns loading={loadingMore} onReach={() => setLimit(current => Math.min(current + RUNS_BATCH, RUNS_CAP))} />
+      )}
       {!more && list.length >= RUNS_CAP && <p className="routines-runs-note">{copy.newestRuns(RUNS_CAP)}</p>}
-    </section>
+    </PageSection>
   )
 }
 
@@ -180,7 +189,10 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
   const opens = isCronRunRow(run) && Boolean(onOpenSession)
   const failed = chip === 'failed' || chip === 'delivery' || chip === 'missed'
   // A run with no chat behind it says what went wrong in place.
-  const reason = failed && !opens ? plainRunError(outputRunStatus(run)?.reason ?? run.preview ?? '', copy, agentLabel(job.profile ?? '')) : ''
+  const reason =
+    failed && !opens
+      ? plainRunError(outputRunStatus(run)?.reason ?? run.preview ?? '', copy, agentLabel(job.profile ?? ''))
+      : ''
 
   const action = opens ? (
     <Button onClick={() => onOpenSession && openCronRun(run, onOpenSession)} size="sm" variant="secondary">
@@ -218,7 +230,7 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
 /** The loaded table's geometry while the first read is out. */
 function RunsSkeleton() {
   return (
-    <div aria-hidden className="routines-runs-skeleton">
+    <PageCard aria-hidden className="routines-runs-skeleton">
       {Array.from({ length: 3 }, (_, index) => (
         <div className="routines-runs-skeleton-row" key={index}>
           <Skeleton className="h-3 w-32 max-w-full" />
@@ -226,6 +238,6 @@ function RunsSkeleton() {
           <Skeleton className="h-3 w-16 max-w-full" />
         </div>
       ))}
-    </div>
+    </PageCard>
   )
 }

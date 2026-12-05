@@ -2,6 +2,7 @@
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
+import { portalComposerCopy } from './portal-composer-copy'
 import { ruApproval } from './ru_approval'
 import { ruBoot } from './ru_boot'
 import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
@@ -150,6 +151,10 @@ export const ruOverrides = {
       methodNotAllowed:
         'Бэкенд приложения отклонил запрос (405 Method Not Allowed). Попробуйте перезапустить Hermes Desktop.',
       microphonePermission: 'Доступ к микрофону запрещён.',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'Сервер вернул ошибку. Попробуйте ещё раз.'
+          : `Сервер вернул ошибку (${status}). Попробуйте ещё раз.`,
       openaiRejectedApiKey: 'OpenAI отклонил API-ключ.',
       openaiTtsNeedsKey: 'Для TTS OpenAI нужен VOICE_TOOLS_OPENAI_KEY или OPENAI_API_KEY.'
     },
@@ -1261,7 +1266,14 @@ export const ruOverrides = {
     },
     search: {
       placeholder: 'Поиск по всем настройкам…',
-      pill: 'Поиск'
+      pill: 'Поиск',
+      menuPlaceholder: 'Поиск в настройках…',
+      menuLabel: 'Поиск настроек',
+      appearancePlaceholder: 'Поиск по внешнему виду…',
+      advancedPlaceholder: 'Поиск по дополнительным настройкам…',
+      noResults: query => `Нет настроек по запросу «${query}».`,
+      searchAll: 'Искать во всех настройках',
+      agentPrefix: 'Агент'
     },
     profileScope: {
       appliesTo: 'Применяется к',
@@ -2653,6 +2665,7 @@ export const ruOverrides = {
     markAllRead: 'Отметить все как прочитанные'
   },
   composer: {
+    ...portalComposerCopy.ru,
     message: 'Сообщение',
     switchingProfile: profile => `Переключение на ${profile}…`,
     switchingProfileSlow: 'Подключение ещё идёт. Сообщения, отправленные сейчас, дождутся его и уйдут этому агенту.',
@@ -2701,6 +2714,7 @@ export const ruOverrides = {
     stopDictation: 'Остановить диктовку',
     transcribingDictation: 'Расшифровка диктовки',
     voiceControls: 'Голос',
+    sessionControls: 'Управление сеансом',
     voiceDictation: 'Голосовая диктовка',
     speakReplies: 'Зачитывать ответы вслух',
     stopSpeakingReplies: 'Перестать зачитывать ответы вслух',
@@ -3921,6 +3935,8 @@ export const ruOverrides = {
     promptFailed: 'Промпт не удался',
     providerCredentialRequired: 'Добавьте учётные данные провайдера перед отправкой первого сообщения.',
     emptySlashCommand: 'пустая слэш-команда',
+    steerAttachmentsIgnoredBody:
+      'Направление не может содержать вложения; используйте /queue или отправьте после завершения хода.',
     desktopCommands: 'Команды desktop',
     skillCommandsAvailable: count =>
       `${count} ${RU_NOUN(count, 'команда навыка', 'команды навыка', 'команд навыка')} доступно.`,
@@ -4029,6 +4045,16 @@ export const ruOverrides = {
       description: 'Показывает мобильную боковую панель.',
       toggle: open => `${open ? 'Показать' : 'Скрыть'} боковую панель`
     }
+  },
+  pageDescriptions: {
+    library: 'Изображения, файлы и ссылки, созданные или сохранённые вашими агентами, — всё в одном месте.',
+    agent: 'Что этот агент умеет, что он знает и когда работает самостоятельно.',
+    providers: 'Сервисы ИИ, на которых работают ваши агенты. Войдите в аккаунт или добавьте ключ.',
+    toolsKeys: 'Ключи, которые позволяют агентам использовать внешние инструменты, например веб-поиск или голос.',
+    mainModel: 'Модель, с которой начинаются новые чаты, и насколько глубоко она думает.',
+    behavior: 'Как ваши агенты общаются с вами и что показывают в чате.',
+    projectsDiscovery:
+      'Где ваши агенты работают на этом компьютере и какие папки Hermes проверяет на наличие проектов.'
   },
   freeTier: {
     offer: {

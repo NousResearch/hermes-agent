@@ -80,6 +80,7 @@ class SessionSource:
     user_id_alt: Optional[str] = None  # platform-specific stable alt ID (Signal UUID, Feishu union_id)
     chat_id_alt: Optional[str] = None  # Signal group internal ID
     is_bot: bool = False  # message author is a bot/webhook (Discord)
+    _transport_adapter_ref: Any = field(default=None, init=False, repr=False, compare=False)
     # Platform-neutral SCOPE discriminator (Discord guild / Slack workspace / Matrix server) driving
     # isolation. ``guild_id`` is a deprecated alias: both written, ``scope_id`` wins on read.
     scope_id: Optional[str] = None
@@ -231,7 +232,7 @@ def _slack_tools_loaded() -> bool:
     intentionally not per-session). False on any error so a bad config never promises tools.
     """
     try:
-        from tools.mcp.discovery import get_registered_mcp_server_names
+        from tools.mcp.manager import get_registered_mcp_server_names
         if any("slack" in name.lower() for name in get_registered_mcp_server_names()):
             return True
     except Exception:
@@ -1082,9 +1083,11 @@ class SessionStore(
         finally:
             if create_kwargs:
                 self._row_settled(create_kwargs["session_id"])
-        if observed is None or decision.entry.session_id != observed.session_id:
-            self._announce_route(session_key, decision.entry)
-        return decision.entry
+        entry = decision.entry
+        assert entry is not None
+        if observed is None or entry.session_id != observed.session_id:
+            self._announce_route(session_key, entry)
+        return entry
 
     def _apply_route_checks(
         self, session_key: str, checks: Optional[_RouteChecks], force_new: bool,

@@ -1375,7 +1375,7 @@ def _replace_simple_command_substitutions(word: str) -> str:
         opener = 2 if word.startswith("$(", i) else 1 if word[i] == "`" else 0
         end = (_scan_dollar_paren_end if opener == 2 else _scan_backtick_end)(word, i) if opener else None
         replacement = _literal_command_substitution_output(word[i + opener:end - 1]) if end is not None else None
-        if replacement is None:
+        if replacement is None or end is None:
             replacement, end = word[i], i + 1
         chars.append(replacement)
         i = end

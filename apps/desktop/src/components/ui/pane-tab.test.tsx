@@ -246,3 +246,19 @@ describe('PaneTabStrip horizontal overflow & scrolling', () => {
     expect(list.hasAttribute('data-overflow-right')).toBe(false)
   })
 })
+
+describe('PaneTabStrip window drag', () => {
+  it('marks only the titlebar strip as a drag container', () => {
+    const tab = (
+      <PaneTab>
+        <PaneTabLabel>chat</PaneTabLabel>
+      </PaneTab>
+    )
+    const { container, rerender } = render(<PaneTabStrip titlebar>{tab}</PaneTabStrip>)
+
+    expect(container.firstElementChild!.getAttribute('data-window-drag')).toBe('')
+
+    rerender(<PaneTabStrip>{tab}</PaneTabStrip>)
+    expect(container.firstElementChild!.getAttribute('data-window-drag')).toBeNull()
+  })
+})

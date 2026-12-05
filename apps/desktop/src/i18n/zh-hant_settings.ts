@@ -1086,7 +1086,14 @@ export const zhHantSettings = {
     },
     search: {
       placeholder: '搜尋所有設定...',
-      pill: '搜尋'
+      pill: '搜尋',
+      menuPlaceholder: '搜尋設定...',
+      menuLabel: '搜尋設定',
+      appearancePlaceholder: '搜尋外觀...',
+      advancedPlaceholder: '搜尋進階設定...',
+      noResults: query => `沒有符合「${query}」的設定。`,
+      searchAll: '搜尋所有設定',
+      agentPrefix: '代理程式'
     },
     profileScope: {
       appliesTo: '套用至',

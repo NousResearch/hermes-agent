@@ -12,7 +12,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
-import { SheetTitle } from '@/components/ui/sheet'
+import { SheetCloseButton, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import type { McpToolAnnotations, ProfileScope } from '@/hermes'
@@ -230,19 +230,15 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
   return (
     <header className="conn-sheet-header shrink-0 px-6 pt-4 pb-5">
       <div className="flex items-center justify-between">
-        <Button
+        <SheetCloseButton
           aria-label={copy.sheet.close}
           className="conn-sheet-close size-[1.875rem]"
           onClick={onClose}
-          size="icon-xs"
-          variant="ghost"
-        >
-          <Codicon name="close" size="1rem" />
-        </Button>
+        />
         {menu}
       </div>
 
-      <div className="mt-2 flex items-center gap-4">
+      <div className="mt-2 flex items-center gap-4" data-sheet-reveal="line">
         <span className="conn-sheet-logo">
           <ConnectorLogo
             className="conn-logo-mark"
@@ -256,7 +252,10 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
         <div className="conn-sheet-heading">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <SheetTitle asChild>
-              <h2 className="conn-sheet-title [font-family:var(--portal-font-display)] leading-none [font-weight:var(--portal-weight-display)] tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)">
+              <h2
+                className="conn-sheet-title [font-family:var(--portal-font-display)] leading-none [font-weight:var(--portal-weight-display)] tracking-[var(--portal-tracking-display)] text-(--portal-text-primary)"
+                title={card.name}
+              >
                 {card.name}
               </h2>
             </SheetTitle>
@@ -333,29 +332,37 @@ export function HeaderMenu({
   )
 }
 
+// A hosted switch is a policy on the signed-in account; a local switch writes only this profile's
+// `mcp_servers.<name>.enabled`, so its copy must not claim every agent or a sign-in.
+type AvailabilityScope = 'account' | 'agent'
+
+const AVAILABILITY_COPY = {
+  account: { subtitle: 'availableSubtitle', title: 'availableToAgents' },
+  agent: { subtitle: 'availableLocalSubtitle', title: 'availableLocalTitle' }
+} as const satisfies Record<AvailabilityScope, { subtitle: string; title: string }>
+
 export function AvailabilityCard({
   checked,
   disabled,
-  onChange
+  onChange,
+  scope
 }: {
   checked: boolean
   disabled: boolean
   onChange: (next: boolean) => void
+  scope: AvailabilityScope
 }) {
   const copy = useConnectionsCopy()
+  const keys = AVAILABILITY_COPY[scope]
+  const title = copy.sheet[keys.title]
 
   return (
     <section className={cn(CARD, 'conn-card-availability flex items-center gap-4')}>
       <div className="min-w-0 flex-1">
-        <h3 className={CARD_TITLE}>{copy.sheet.availableToAgents}</h3>
-        <p className={CARD_BODY}>{copy.sheet.availableSubtitle}</p>
+        <h3 className={CARD_TITLE}>{title}</h3>
+        <p className={CARD_BODY}>{copy.sheet[keys.subtitle]}</p>
       </div>
-      <Switch
-        aria-label={copy.sheet.availableToAgents}
-        checked={checked}
-        disabled={disabled}
-        onCheckedChange={onChange}
-      />
+      <Switch aria-label={title} checked={checked} disabled={disabled} onCheckedChange={onChange} />
     </section>
   )
 }
@@ -481,17 +488,18 @@ export function AvailabilitySection({
         checked={hostedWay.state !== 'off'}
         disabled={hostedWay.offBy === 'org' || !agentControls || togglePending || !onToggleForMe}
         onChange={next => onToggleForMe?.(next)}
+        scope="account"
       />
     )
   }
 
-  // A plugin owns its server's enabled flag, so the sheet must never offer to pause it.
-  if (local !== null && plugin === undefined) {
+  if (local !== null) {
     return (
       <AvailabilityCard
         checked={local.serverEnabled === true}
         disabled={!agentControls || togglePending}
         onChange={onServerEnabledChange}
+        scope="agent"
       />
     )
   }
@@ -887,8 +895,8 @@ export function LocalServerCard({
   const plugin = card.plugin
 
   return (
-    <section className={cn(CARD, 'conn-card-local grid gap-3')}>
-      <div>
+    <section className={cn(CARD, 'conn-card-local grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3')}>
+      <div className="min-w-0">
         <h3 className={CARD_TITLE}>
           {plugin ? t.connectorsPage.dialog.providedByPlugin(plugin) : t.connectorsPage.residencyLocal}
         </h3>

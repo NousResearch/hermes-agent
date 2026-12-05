@@ -327,9 +327,10 @@ def transcript_target(authority, ref):
 
 # Seconds before each try of a resume step whose read something overtook (a frame, a route, the store
 # lock). Startup never gives up (``_REPREPARE_DELAYS``); a resume is a request, so it answers
-# storage_unavailable once the schedule or the resume's budget runs out. One budget covers every step of
-# a resume (its nested route restores included) and stays well inside the clients' 30 s RPC deadline
-# (``hermes_cli.gateway_client.DEFAULT_RPC_TIMEOUT``); a step already running is not interrupted.
+# storage_unavailable once the schedule or the resume's budget runs out. ``session.resume`` starts one budget
+# and passes it to every retrying step (selection, route restore, attach), so its retries stop well inside the
+# clients' 30 s RPC deadline (``hermes_cli.gateway_client.DEFAULT_RPC_TIMEOUT``). The budget only stops new
+# retries: a read already running finishes, and each step's first try runs.
 RESUME_RETRY_DELAYS = (0, 0, 0.05, 0.1, 0.25, 0.5, 1, 2)
 RESUME_BUDGET_S = 10.0
 
@@ -340,8 +341,8 @@ def resume_deadline():
 
 
 async def resume_attempts(deadline=None):
-    """Yield each try's index, pausing ``RESUME_RETRY_DELAYS`` before it; no try starts after *deadline*
-    (a ``resume_deadline()``; None starts a budget of its own). The first try always runs."""
+    """Yield each try's index, pausing ``RESUME_RETRY_DELAYS`` before it. The first try always runs; no
+    retry starts once *deadline* (a ``resume_deadline()``; None starts a budget of its own) has passed."""
     loop = asyncio.get_running_loop()
     deadline = resume_deadline() if deadline is None else deadline
     for attempt, delay in enumerate(RESUME_RETRY_DELAYS):
@@ -349,6 +350,8 @@ async def resume_attempts(deadline=None):
             return
         if delay:
             await asyncio.sleep(delay)
+            if loop.time() >= deadline:  # the sleep overran the budget
+                return
         yield attempt
 
 

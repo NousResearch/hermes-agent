@@ -71,7 +71,7 @@ def resolve_local_target(authority, actor, sid):
     return restore_local_session(authority, ref.session_id) if bound else ref
 
 
-async def resolve_resume_local_target(authority, actor, sid):
+async def resolve_resume_local_target(authority, actor, sid, *, deadline=None):
     """``resolve_local_target`` of physical *sid*'s lineage tip, its reads in a worker and with no
     ``authorize``: the caller authorizes the ref. A bound route not in memory is restored without
     blocking the loop (``restore_local_route``); a legacy row is adopted on the loop, as before."""
@@ -81,7 +81,7 @@ async def resolve_resume_local_target(authority, actor, sid):
         return adopt_legacy_session(authority, actor, row)
     if bound and ref.session_id not in authority.sessions and 'session:read' in actor.capabilities:
         from gateway.session_local_recovery import restore_local_route
-        await restore_local_route(authority, ref.session_id)  # else ``authorize`` restores it on the loop
+        await restore_local_route(authority, ref.session_id, deadline=deadline)  # else ``authorize`` restores it on the loop
     return ref
 
 

@@ -377,11 +377,12 @@ class SessionAuthority:
                 raise AuthorityRefusal('not_found') from None
             raise
 
-    async def attach(self, actor, ref, *, history=True, replay_from=None):
+    async def attach(self, actor, ref, *, history=True, replay_from=None, deadline=None):
         """Join *ref*'s event stream and snapshot it. ``history=False``: the snapshot carries no transcript
         (``history == ()``), only the physical ``transcript_target``, so the display-row lineage read is
         skipped; for a viewer that pages the transcript itself (Desktop over REST).
-        *replay_from*: ``(epoch, sequence)`` this connection's reconnect replay answered (SessionEvents.catch_up)."""
+        *replay_from*: ``(epoch, sequence)`` this connection's reconnect replay answered (SessionEvents.catch_up).
+        *deadline*: the resume's retry budget (``resume_deadline``) when the caller started one; else its own."""
         self.authorize(actor, ref, 'session:read')
         from gateway.session_local_recovery import (prepare_history, prepare_transcript_target, resume_attempts,
                                                     resume_deadline)
@@ -390,13 +391,13 @@ class SessionAuthority:
         from gateway.session_queued_controls import with_steering
 
         live = self.sessions[ref.session_id]
-        deadline = resume_deadline()  # one budget for every retry below, nested route restores included
+        deadline = resume_deadline() if deadline is None else deadline  # nested route restores share it
         prepared = await prepare_history(self, ref, deadline=deadline) if history else None
         prepared_target = prepared[0] if prepared is not None else None
-        # The loop never waits on the stream lock or storage here: the worker takes the lock and reads the
-        # durable facts; the loop joins only if it gets the lock at once and nothing those facts show
-        # changed meanwhile (no frame but per-token chunks, ``durable_watermark``; the same route and
-        # transfers and transcript). Else it reads again; a busy lock is waited out by the next read's worker.
+        # The durable reads and every wait on the stream lock happen in the worker; the loop takes that lock
+        # only if it is free and joins only if nothing the read shows changed meanwhile (no frame but
+        # per-token chunks, ``durable_watermark``; the same route, transfers and transcript). Else it reads
+        # again; a busy lock is waited out by the next read's worker.
         async for attempt in resume_attempts(deadline):
             if self.sessions.get(ref.session_id) is not live:
                 raise AuthorityRefusal('not_found')

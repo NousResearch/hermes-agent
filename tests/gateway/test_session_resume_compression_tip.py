@@ -37,7 +37,7 @@ async def test_session_resume_still_remaps_legacy_cli_source(monkeypatch):
     owner_ref = SessionRef('fixture', owner_id)
     resolved = []
 
-    async def resolve(authority, actor, sid):
+    async def resolve(authority, actor, sid, *, deadline=None):
         resolved.append(sid)
         return owner_ref
 

@@ -51,7 +51,7 @@ def _titled_tip(authority, name):
     return store.sessions.get(store.lineage.tip(sid)) if sid else None
 
 
-async def resolve_titled_resume(authority, actor, name):
+async def resolve_titled_resume(authority, actor, name, *, deadline=None):
     """``resolve_titled_session`` for ``session.resume``: its reads run in a worker and a local route no
     longer in memory is restored off the owner loop (``resolve_resume_local_target``), as for a resume by
     id or ``latest``. A legacy row is still adopted on the loop."""
@@ -66,7 +66,7 @@ async def resolve_titled_resume(authority, actor, name):
     if tip is None:
         raise AuthorityRefusal('not_found')
     try:
-        ref = moved or await resolve_resume_local_target(authority, actor, tip.session_id)
+        ref = moved or await resolve_resume_local_target(authority, actor, tip.session_id, deadline=deadline)
         authority.authorize(actor, ref, 'session:read')
     except AuthorityRefusal as exc:
         if exc.reason == 'permission_denied':
@@ -75,7 +75,7 @@ async def resolve_titled_resume(authority, actor, name):
     return ref
 
 
-async def resolve_latest_session(authority, actor, family, workspace=None):
+async def resolve_latest_session(authority, actor, family, workspace=None, *, deadline=None):
     """The most recently active session of a surface family (``cli`` = classic CLI incl. its finite
     one-shot runs, ``tui``), scoped to ``workspace`` (git root / cwd) first and then global: the
     classic ``hermes -c`` / ``--resume latest`` rule (``hermes_cli.main._resolve_last_session``),
@@ -99,7 +99,7 @@ async def resolve_latest_session(authority, actor, family, workspace=None):
                                        window=SessionWindow(limit=50), workspace_key=scope, skip_launch_stubs=True)
         for row in rows:
             try:
-                ref = await resolve_resume_local_target(authority, actor, row.session.session_id)
+                ref = await resolve_resume_local_target(authority, actor, row.session.session_id, deadline=deadline)
                 authority.authorize(actor, ref, 'session:read')
                 return ref
             except AuthorityRefusal as exc:

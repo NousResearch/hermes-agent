@@ -38,7 +38,7 @@ def handlers(connection):
 
 def _interactive(authority, session_id):
     """The session's frozen launch source (a local session's row records it) names a local surface.
-    Callers hold the stream lock: one plain read per session, cached (``get_session`` flushes token
+    One plain read per session (an attach's worker warms it, the join reads it under the stream lock), cached (``get_session`` flushes token
     counts, a write). Under WAL it takes the lock-free reader pool, as ``_pending_rows`` does there."""
     sources = authority.launch_sources
     source = sources.get(session_id, _UNREAD)

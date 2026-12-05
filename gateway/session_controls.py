@@ -685,14 +685,17 @@ class AuthorityConnection:
         reconnect = ref.session_id in self.reconnects
         self.reconnects.discard(ref.session_id)
         requested = ref.session_id
+        from gateway.session_local_recovery import resume_deadline
+        deadline = resume_deadline()  # one retry budget for the whole RPC: selection, restore and attach
         if 'latest' in params:
             # Bare `-c` / `--resume latest`: the most recent session of that surface family the
             # actor may read (workspace first), resolved by the owner like a title.
             from gateway.session_local_title import resolve_latest_session
-            ref = await resolve_latest_session(self.authority, self.actor, params['latest'], params.get('workspace'))
+            ref = await resolve_latest_session(self.authority, self.actor, params['latest'], params.get('workspace'),
+                                               deadline=deadline)
         elif 'title' in params:
             from gateway.session_local_title import resolve_titled_resume
-            ref = await resolve_titled_resume(self.authority, self.actor, params['title'])
+            ref = await resolve_titled_resume(self.authority, self.actor, params['title'], deadline=deadline)
         else:
             # The TUI exit hint abbreviates canonical local IDs to ``local-`` plus 16 hex
             # characters. Resolve only that family before authorization so a unique hint reaches
@@ -715,7 +718,7 @@ class AuthorityConnection:
             # after list_sessions projects the tip (#139306).
             if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
                         or await asyncio.to_thread(adopts_client_history, self.authority, self.actor, row)):
-                ref = await resolve_resume_local_target(self.authority, self.actor, ref.session_id)
+                ref = await resolve_resume_local_target(self.authority, self.actor, ref.session_id, deadline=deadline)
             elif row:
                 # A messaging compression continuation attaches to its lineage root, the session
                 # its lane's turns stream to; the reply names that root.
@@ -753,7 +756,8 @@ class AuthorityConnection:
             from gateway.session_open import open_local
             opening = open_local(self.authority, ref)
         try:
-            snapshot = await self.authority.attach(self.actor, ref, history=not omit, replay_from=replay_from)
+            snapshot = await self.authority.attach(self.actor, ref, history=not omit, replay_from=replay_from,
+                                                   deadline=deadline)
             self.subscriptions[ref.session_id] = snapshot.subscription_id
             self.handed_back.discard(ref.session_id)
             self._spawn_notice(ref)

@@ -372,6 +372,20 @@ async def test_resume_gives_up_within_one_budget_while_the_transcript_keeps_movi
 
 
 @pytest.mark.asyncio
+async def test_resume_retries_stop_when_a_pause_overruns_the_budget(monkeypatch):
+    import asyncio
+    import gateway.session_local_recovery as recovery
+    sleep = asyncio.sleep
+
+    async def overslept(delay):
+        await sleep(delay + 0.05)  # a loaded loop wakes the retry late
+    monkeypatch.setattr(recovery, 'RESUME_RETRY_DELAYS', (0, 0.001, 0.001))
+    monkeypatch.setattr(recovery.asyncio, 'sleep', overslept)
+    deadline = asyncio.get_running_loop().time() + 0.02
+    assert [attempt async for attempt in recovery.resume_attempts(deadline)] == [0]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('by_title', [False, True])
 async def test_cold_resume_restores_the_route_off_the_owner_loop(tmp_path, monkeypatch, by_title):
     """A session retired from memory is restored by the resume (by id or by title): its receipt read must not
@@ -394,7 +408,20 @@ async def test_cold_resume_restores_the_route_off_the_owner_loop(tmp_path, monke
                 stalled.set()
         return receipt(session_id)
     monkeypatch.setattr(bindings, 'receipt', contended_receipt)
+    import gateway.session_local_recovery as recovery
+    restore, attach, deadlines = recovery.restore_local_route, authority.attach, []
+
+    async def restore_with(authority_arg, sid, *, deadline=None):
+        deadlines.append(deadline)
+        return await restore(authority_arg, sid, deadline=deadline)
+
+    async def attach_with(*args, deadline=None, **kwargs):
+        deadlines.append(deadline)
+        return await attach(*args, deadline=deadline, **kwargs)
+    monkeypatch.setattr(recovery, 'restore_local_route', restore_with)
+    monkeypatch.setattr(authority, 'attach', attach_with)
     by = {'title': ref.session_id} if by_title else {}
     reply = await _resume(authority, actor, ref, omit_messages=True, **by)
+    assert len(deadlines) >= 2 and None not in deadlines and len(set(deadlines)) == 1  # one budget for the RPC
     assert sampled.is_set() and not stalled.is_set(), 'the cold restore read the receipt on the owner loop'
     assert reply['stored_session_id'] == ref.session_id and ref.session_id in authority.sessions

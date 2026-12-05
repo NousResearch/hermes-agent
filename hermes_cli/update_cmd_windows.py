@@ -1089,9 +1089,89 @@ def _record_attested_cold_start_profiles(token: dict, running_profiles: set) -> 
             token["cold_start_profiles"] = cold
 
 
+# Longer than the 6 s a direct spawn gets: Task Scheduler queues the start and wscript launches the
+# interpreter. Bounded, because with nobody signed in an InteractiveToken task has no session to
+# start in and the caller's own start is still owed.
+_LOGON_TASK_READY_TIMEOUT_S = 15.0
+
+
+def _logon_task_start(*, session_id: int | None, read_task_xml, start_task, wait_ready,
+                      old_pid: int | None = None) -> list[int]:
+    """Start the gateway through its logon Scheduled Task when this process cannot give it a desktop:
+    the ready PIDs, or ``[]`` when the route does not apply or produced no gateway (#108077).
+
+    A process the updater spawns inherits the updater's Windows session. Under an OpenSSH login or a
+    service that is session 0, where the user's credentials and the GUI helpers break, and nothing
+    moves the gateway back: the logon task's launcher runs ``gateway run`` without ``--replace``, so
+    the next logon finds the session-0 gateway and leaves it alone. A task registered with
+    ``InteractiveToken`` is started by Task Scheduler in the signed-in user's session instead.
+    ``S4U`` is excluded on purpose: that principal runs in session 0 too, so it would fix nothing.
+
+    Every other answer is ``[]`` and the caller keeps the start it had: a session that is not 0 or
+    cannot be read (``None``, also off Windows), no task, an export that does not parse or names
+    another logon type, a start that is refused or raises, and a start nothing became ready from.
+    The last one is expected, not exotic. The task is ``IgnoreNew``, so Task Scheduler swallows a
+    start requested while an instance is still up; its launcher does not replace, so a gateway
+    that is still alive makes it exit; and with nobody signed in there is no session to start in.
+    A ``schtasks /Run`` that exits 0 proves only that the start was requested, so readiness alone
+    establishes success, and *old_pid* (the gateway being replaced) never counts as the new one.
+
+    Pure function of data: the session id is passed in and the probes are injected
+    (``read_task_xml() -> str | None``, ``start_task() -> bool``, ``wait_ready(pid_filter) -> pids``),
+    so the decision is testable off Windows.
+    """
+    if session_id != 0:
+        return []
+
+    def attempt() -> list[int]:
+        from hermes_cli.gateway_windows import _TASK_LOGON_TYPE_LEAF, _task_xml_leaf_values
+        leaves = _task_xml_leaf_values(read_task_xml() or "")
+        if not leaves or leaves.get(_TASK_LOGON_TYPE_LEAF) != "InteractiveToken" or not start_task():
+            return []
+        return list(wait_ready(None if old_pid is None else lambda pids: [pid for pid in pids if int(pid) != int(old_pid)]))
+
+    return _try_call(attempt, "Could not start the Windows gateway through its Scheduled Task: %s", default=[])
+
+
+def _start_gateway_through_logon_task(home: Path | None = None, *, old_pid: int | None = None) -> list[int]:
+    """``_logon_task_start`` on the real probes, for the gateway on *home* (``None``: this process's
+    own home). Task discovery, its refusals (another account's task, a disabled or elevated one, a
+    launcher that runs another home) and the start are ``gateway_runtime_service``'s, the ones
+    client startup uses; readiness is the poll the detached spawn is held to. Prints one line when
+    the task started the gateway: it is then neither this updater's child nor in its session."""
+    from hermes_cli import gateway_windows
+    from hermes_cli.gateway_runtime_service import (
+        _windows_task_name, discover_existing_gateway_service, start_existing_gateway_service)
+    from hermes_platform.host import windows_session_id
+
+    def target() -> Path:
+        return Path(home) if home is not None else gateway_windows._hermes_home()
+
+    def start_task() -> bool:
+        deadline = _time.monotonic() + gateway_windows._SCHTASKS_TIMEOUT_S
+        service = discover_existing_gateway_service(target(), deadline=deadline)
+        if service is None:
+            return False
+        start_existing_gateway_service(service, deadline=deadline)
+        return True
+
+    ready = _logon_task_start(
+        session_id=windows_session_id(),
+        read_task_xml=lambda: gateway_windows._query_scheduled_task_xml(_windows_task_name(target())),
+        start_task=start_task,
+        wait_ready=lambda pid_filter: gateway_windows._wait_for_gateway_ready(
+            timeout_s=_LOGON_TASK_READY_TIMEOUT_S, home=home, pid_filter=pid_filter),
+        old_pid=old_pid)
+    if ready:
+        print(f"  → Started the gateway through Scheduled Task {_windows_task_name(target())} "
+              "(this update runs in Windows session 0; the task starts it in the desktop session)")
+    return ready
+
+
 def _cold_start_attested_profiles(token: dict) -> None:
     """Spawn each ``cold_start_profiles`` entry under its own HERMES_HOME and consume exactly the
-    generation that authorized it; one profile's failure never aborts the others (#110959)."""
+    generation that authorized it; one profile's failure never aborts the others (#110959).
+    From Windows session 0 the profile's logon task starts it when it can (``_logon_task_start``)."""
     from hermes_cli import gateway_windows
     from hermes_cli.profiles import get_profile_dir
     pending = dict(token.get("cold_start_profiles") or {})
@@ -1100,11 +1180,14 @@ def _cold_start_attested_profiles(token: dict) -> None:
     for name, generation in sorted(pending.items()):
         home = Path(get_profile_dir(name))
         with _best_effort(f"Could not cold-start Windows gateway profile {name} after update: %s"):
+            ready_pids: list[int] = []
             if not gateway_windows._live_gateway_pids(home=home):  # a concurrent autostart must not be doubled
-                pid = gateway_windows._spawn_detached(home=home)
-                if not pid:
-                    raise RuntimeError("cold-start did not return a process ID")
-            ready_pids = gateway_windows._wait_for_gateway_ready(home=home)
+                ready_pids = _start_gateway_through_logon_task(home)
+                if not ready_pids:
+                    pid = gateway_windows._spawn_detached(home=home)
+                    if not pid:
+                        raise RuntimeError("cold-start did not return a process ID")
+            ready_pids = ready_pids or gateway_windows._wait_for_gateway_ready(home=home)
             if not ready_pids:
                 raise RuntimeError(f"gateway profile {name} did not become ready")
             gateway_windows._consume_start_attestation(generation, home=home)
@@ -1139,6 +1222,9 @@ def _cold_start_windows_gateway_after_update(token: dict | None = None) -> bool:
     recorded on ``token``, not the marker on disk: the marker is a mutable one-shot a concurrent
     ``hermes gateway status``/``start`` consumes, which would otherwise skip this spawn and clear the
     token (#110020 review). Only that generation is consumed afterwards — never a newer marker.
+
+    From Windows session 0 the registered logon task starts the gateway when it can
+    (``_logon_task_start``, #108077); the direct spawn stays the start whenever that yields nothing.
     """
     from hermes_cli.update_cmd import _desktop_owns_gateway_lifecycle, _m
     if not _m()._is_windows():
@@ -1160,13 +1246,16 @@ def _cold_start_windows_gateway_after_update(token: dict | None = None) -> bool:
         if _desktop_owns_gateway_lifecycle() and not generation:
             logger.debug("Skipping Windows gateway cold-start: Desktop owns gateway lifecycle")
             return True
-    with _abort_on_error("Could not cold-start Windows gateway after update"):
-        pid = gateway_windows._spawn_detached()
-    if not pid:
-        raise RuntimeError("Windows gateway cold-start did not return a process ID")
-    ready_pids = gateway_windows._wait_for_gateway_ready()
+    # A direct spawn inherits this process's session: from session 0 the logon task goes first (#108077).
+    ready_pids = _start_gateway_through_logon_task()
     if not ready_pids:
-        raise RuntimeError(f"Windows gateway cold-start PID {pid} did not become ready")
+        with _abort_on_error("Could not cold-start Windows gateway after update"):
+            pid = gateway_windows._spawn_detached()
+        if not pid:
+            raise RuntimeError("Windows gateway cold-start did not return a process ID")
+        ready_pids = gateway_windows._wait_for_gateway_ready()
+        if not ready_pids:
+            raise RuntimeError(f"Windows gateway cold-start PID {pid} did not become ready")
     # The dead attestation has done its job (it authorized this spawn under Desktop ownership). Consume
     # it only now: a spawn that never became ready leaves it in place, so the registered retry still
     # holds its recovery obligation instead of seeing Desktop ownership with no marker and returning
@@ -1356,15 +1445,23 @@ def _resume_windows_services(token: dict) -> None:
 def _relaunch_paused_gateways(profiles: dict, unmapped: list) -> tuple[dict, list]:
     """Spawn the restart watcher for each paused profile gateway and unmapped argv; ``(launched
     profiles, launched unmapped entries)``. Nothing leaves the token here: a watcher only proves a
-    relaunch was scheduled, so every entry stays owed until ITS gateway is verified ready."""
+    relaunch was scheduled, so every entry stays owed until ITS gateway is verified ready.
+
+    The watcher's respawn inherits this process's Windows session, so from session 0 a profile's
+    logon task starts it first (``_logon_task_start``, #108077) and the watcher is armed only when
+    that yields no gateway. The unmapped replay always uses the watcher: its readiness check matches
+    the replayed argv, which a task launch does not reproduce."""
     with _abort_on_error("Could not load Windows gateway restart helper"):
         from hermes_cli.gateway import launch_detached_gateway_restart_by_cmdline, launch_detached_profile_gateway_restart
+        from hermes_cli.profiles import get_profile_dir
 
     # An exception from a launch (incl. bad pid/argv coercion) logs at debug and reads as a failed relaunch.
     launched = {}
     for profile, old_pid in sorted(profiles.items()):
-        if _try_call(lambda p=profile, o=old_pid: launch_detached_profile_gateway_restart(str(p), int(o)),
-                     "Could not restart Windows gateway profile %s after update: %s", profile):
+        if (_try_call(lambda p=profile, o=old_pid: _start_gateway_through_logon_task(Path(get_profile_dir(str(p))), old_pid=int(o)),
+                      "Could not start Windows gateway profile %s through its Scheduled Task: %s", profile)
+                or _try_call(lambda p=profile, o=old_pid: launch_detached_profile_gateway_restart(str(p), int(o)),
+                             "Could not restart Windows gateway profile %s after update: %s", profile)):
             launched[str(profile)] = int(old_pid)
     launched_unmapped = []
     for entry in unmapped:

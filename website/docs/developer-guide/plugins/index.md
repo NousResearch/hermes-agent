@@ -562,8 +562,17 @@ capabilities:          # privileged host surfaces you request (consent flow)
 
 If your plugin needs a privileged host surface — overriding a built-in tool,
 picking the model for `ctx.llm` calls, etc. — declare it in `capabilities:`.
-At install/enable time the user sees the list and consents once; if a later
-version adds a capability, the update flow asks again for just the addition.
+At install/enable time the user sees the list and consents once. Desktop lists the
+known capabilities with their registry risk descriptions in the Install confirmation.
+Install grants every listed capability. Cancel installs nothing. The backend binds that
+review to the exact source commit and declaration hash before publication, and records
+consent through the same writer as the CLI before activation. Unknown capability ids
+are ignored with a warning, just as on the CLI.
+
+The CLI keeps its default-No interactive prompt and grants nothing new in a
+non-interactive session. Catalog verification, enabling and dependency consent do not
+grant capabilities. If a later version adds a capability, the existing update flow asks
+again for just the addition.
 Undeclared or unconsented capabilities are simply off (fail closed), so
 **probe before using them and degrade gracefully**:
 

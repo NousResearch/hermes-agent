@@ -183,7 +183,6 @@ class TestConsentPersistence:
             {"tools.override", "llm.model_override"}
         )
 
-
     def test_declined_stays_off(self, hermes_home):
         # No record_consent call — nothing granted.
         assert plugin_capability_granted("capplug", "tools.override") is False
@@ -424,6 +423,22 @@ class TestConsentFlow:
         assert plugin_capability_granted("capplug", "tools.override") is False
         # No prompt was shown.
         console.input.assert_not_called()
+
+    def test_reconsent_prompt_keeps_earlier_grants(self, hermes_home):
+        # The prompt reviews the pending additions alone (update / enable), so accepting them must not
+        # revoke what was granted before.
+        from hermes_cli.plugins_cmd import _run_capability_consent
+
+        record_consent("capplug", ["tools.override"], ["tools.override"])
+        console = self._console(["y"])
+        with patch("sys.stdin") as stdin, patch("sys.stdout") as stdout:
+            stdin.isatty.return_value = True
+            stdout.isatty.return_value = True
+            granted = _run_capability_consent(
+                console, "capplug", ["tools.override", "llm.model_override"], context="update"
+            )
+        assert granted is True
+        assert granted_capabilities("capplug") == frozenset({"tools.override", "llm.model_override"})
 
     def test_already_granted_skips_prompt(self, hermes_home):
         from hermes_cli.plugins_cmd import _run_capability_consent

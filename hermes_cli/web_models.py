@@ -591,6 +591,11 @@ class ThemeSetBody(BaseModel):
 class FontSetBody(BaseModel):
     font: str
 
+class _PluginCapabilityConsentBody(BaseModel):
+    sha: str
+    hash: str
+
+
 class _AgentPluginInstallBody(BaseModel):
     identifier: str
     force: bool = False
@@ -599,6 +604,8 @@ class _AgentPluginInstallBody(BaseModel):
     catalog_name: Optional[str] = None
     # Pin a custom source to one full 40-hex commit SHA (same contract as ``--ref``).
     ref: Optional[str] = None
+    inspected_sha: Optional[str] = None
+    capability_consent: Optional[_PluginCapabilityConsentBody] = None
 
 class _PluginProvidersPutBody(BaseModel):
     memory_provider: Optional[str] = None

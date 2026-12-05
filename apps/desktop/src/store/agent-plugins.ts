@@ -274,6 +274,17 @@ export async function toggleAgentPlugin(
   }
 }
 
+export interface PluginCapabilityDisclosure {
+  declared: string[]
+  hash: string
+  descriptions: Record<string, string>
+}
+
+export interface PluginCapabilityConsent {
+  sha: string
+  hash: string
+}
+
 export interface AgentPluginInstallResult {
   ok: boolean
   /** The client stopped waiting; the backend may still finish the install. */
@@ -380,6 +391,7 @@ export async function installAgentPlugin(
     /** The commit the install dialog inspected: a custom source with no `ref` whose branch moved since is
      *  refused by the backend, never installed at the new tip. */
     inspectedSha?: string
+    capabilityConsent?: PluginCapabilityConsent
     /** Target profile's HERMES_HOME (null/undefined = backend launch profile). */
     profile?: string | null
   }
@@ -392,7 +404,8 @@ export async function installAgentPlugin(
       enable: opts.enable ?? true,
       ...(opts.catalogName ? { catalog_name: opts.catalogName } : {}),
       ...(opts.ref ? { ref: opts.ref } : {}),
-      ...(!opts.ref && opts.inspectedSha ? { inspected_sha: opts.inspectedSha } : {})
+      ...(!opts.ref && opts.inspectedSha ? { inspected_sha: opts.inspectedSha } : {}),
+      ...(opts.capabilityConsent ? { capability_consent: opts.capabilityConsent } : {})
     },
     opts.profile
   )
@@ -438,6 +451,7 @@ export async function installAgentPlugin(
 /** What a repository holds, the shape native Desktop's `probePluginRepo` answers. `unavailable`: the
  *  backend cannot inspect at all (it predates `plugins.manage inspect`), which no retry changes. */
 export interface AgentPluginInspection {
+  capabilities?: PluginCapabilityDisclosure
   ok: boolean
   agent: boolean
   desktop: boolean
@@ -463,7 +477,7 @@ const INSTALL_DESKTOP_UNSUPPORTED_CODES = new Set([4017, -32601])
  *  (the browser-hosted app); native Desktop inspects in Electron. Never rejects. */
 export async function inspectAgentPlugin(
   request: GatewayRequest,
-  opts: { identifier: string; catalogName?: string; profile?: string | null }
+  opts: { identifier: string; catalogName?: string; profile?: string | null; ref?: string }
 ): Promise<AgentPluginInspection> {
   try {
     const result = await request<{
@@ -475,6 +489,7 @@ export async function inspectAgentPlugin(
       sha?: string | null
       warnings?: string[]
       insecure?: boolean
+      capabilities?: PluginCapabilityDisclosure
       error?: string
     }>(
       'plugins.manage',
@@ -482,7 +497,7 @@ export async function inspectAgentPlugin(
         {
           action: 'inspect',
           identifier: opts.identifier,
-          ...(opts.catalogName ? { catalog_name: opts.catalogName } : {})
+          ...(opts.catalogName ? { catalog_name: opts.catalogName } : opts.ref ? { ref: opts.ref } : {})
         },
         opts.profile
       ),
@@ -501,6 +516,7 @@ export async function inspectAgentPlugin(
       desktopName: result?.desktop_name ?? null,
       warnings: result?.warnings ?? [],
       insecure: Boolean(result?.insecure),
+      ...(result.capabilities ? { capabilities: result.capabilities } : {}),
       ...(ok && typeof result.sha === 'string' && COMMIT_SHA_RE.test(result.sha)
         ? { sha: result.sha.toLowerCase() }
         : {}),

@@ -11,7 +11,7 @@ import logging
 import os
 import sys
 import tempfile
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -483,6 +483,7 @@ def _install_plugin_core(
     before_swap=None,
     app_title: Optional[str] = None,
     inspected_sha: Optional[str] = None,
+    capability_consent: Optional[dict] = None,
 ) -> tuple[Path, dict, str]:
     """Clone a Git plugin and atomically record its source and exact revision.
 
@@ -530,6 +531,9 @@ def _install_plugin_core(
         tmp_target = _pc()._resolve_subdir_within(tmp_clone, subdir) if subdir else tmp_clone
         _ensure_tree_readable(tmp_target, plugins_dir)
         manifest = _read_manifest_for_install(tmp_target)
+        if capability_consent is not None:
+            from hermes_cli.plugin_capabilities import validate_install_consent
+            validate_install_consent(manifest, installed_revision, capability_consent)
         plugin_name = manifest.get("name") or (
             subdir.rstrip("/").rsplit("/", 1)[-1] if subdir else _pc()._repo_name_from_url(git_url))
         if not allow_removed:  # every install surface lands here, before any dependency is resolved
@@ -955,7 +959,8 @@ def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple:
 
 
 def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assume_deps_consent: bool,
-                step: Callable[[InstallPhase], None], inspected_sha: Optional[str] = None) -> tuple | dict:
+                step: Callable[[InstallPhase], None], inspected_sha: Optional[str] = None,
+                capability_consent: Optional[dict] = None) -> tuple | dict:
     """``(target, manifest, installed_name)`` of the tree to enable, or the error result. A catalog
     entry already on disk and not enabled (an earlier enable was refused) is used as it is, unless
     an approved *ref* names another commit; a fresh install clones at *ref* when set, else the pin.
@@ -966,14 +971,23 @@ def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assu
     inspected_sha = None if ref else inspected_sha
     on_disk = _catalog_install_on_disk(entry.name, ref, inspected_sha) if entry is not None and not force else None
     if on_disk is not None:
+        if capability_consent is not None:
+            from hermes_cli.plugin_capabilities import validate_install_consent
+            try:
+                validate_install_consent(on_disk[1], _pc()._read_install_metadata()[on_disk[2]]["revision"],
+                                         capability_consent)
+            except _pc().PluginSourceMoved as exc:
+                return {"ok": False, "error": str(exc), "source_moved": True}
         return on_disk
 
     def _install() -> tuple:
+        consent_args = {"capability_consent": capability_consent} if capability_consent is not None else {}
         if entry is not None:
             return catalog.install_catalog_entry(entry, force=force, ref=ref, allow_removed=False,
-                                                 assume_deps_consent=assume_deps_consent, inspected_sha=inspected_sha)
+                                                 assume_deps_consent=assume_deps_consent, inspected_sha=inspected_sha,
+                                                 **consent_args)
         return _pc()._install_plugin_core(identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent,
-                                          inspected_sha=inspected_sha)
+                                          inspected_sha=inspected_sha, **consent_args)
 
     step(InstallPhase.downloading)
     try:
@@ -1020,7 +1034,7 @@ def dashboard_install_plugin(
     identifier: str, *, force: bool, enable: bool, catalog_name: Optional[str] = None,
     ref: Optional[str] = None, assume_deps_consent: Optional[bool] = None,
     on_step: Optional[Callable[[InstallPhase], None]] = None, inspected_sha: Optional[str] = None,
-    unattended: bool = False,
+    unattended: bool = False, capability_consent: Optional[dict] = None,
 ) -> dict[str, Any]:
     """Non-interactive install for the dashboard/TUI. *catalog_name* installs a curated entry at its
     pinned SHA (identifier may be empty); *ref* pins either source to one full commit SHA (same
@@ -1045,10 +1059,31 @@ def dashboard_install_plugin(
     if error is not None:
         return error
     placed = _place_tree(entry, identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent, step=step,
-                         inspected_sha=inspected_sha)
+                         inspected_sha=inspected_sha, capability_consent=capability_consent)
     if isinstance(placed, dict):
         return placed
+    target, _, _ = placed
+    from hermes_cli.plugins_auto_update import plugin_update_lock
+    with plugin_update_lock(target) if capability_consent is not None else nullcontext():
+        return _finish_dashboard_install(placed, entry=entry, warnings=warnings, step=step,
+                                         enable=enable, unattended=unattended, capability_consent=capability_consent)
+
+
+def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, enable: bool,
+                              unattended: bool, capability_consent: Optional[dict]) -> dict[str, Any]:
+    """Re-read the published tree under the existing update lock through consent and activation."""
     target, installed_manifest, installed_name = placed
+    if capability_consent is not None:
+        from hermes_cli.plugin_capabilities import pending_capabilities, record_consent, validate_install_consent
+        installed_manifest = _pc()._read_manifest(target)
+        git_exe = _pc()._resolve_git_executable()
+        installed_sha = _pc()._git_head_revision(target, git_exe) if git_exe else ""
+        try:
+            validate_install_consent(installed_manifest, installed_sha, capability_consent)
+        except _pc().PluginSourceMoved as exc:
+            return {"ok": False, "error": str(exc), "source_moved": True}
+        declared = _pc()._declared_capabilities_from_manifest(installed_manifest, installed_name)
+        record_consent(installed_name, pending_capabilities(installed_name, declared), declared)
     deps = _pc()._python_dependency_summary(target, warnings)
     needs_python_sync = False
     if deps:

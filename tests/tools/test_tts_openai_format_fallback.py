@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from speech.synthesis import openai_compatible as tts_tool_openai
+from speech.synthesis.delivery import _sniff_audio_container
 from tools import tts_tool
 
 
@@ -192,6 +193,75 @@ class TestSpeechCreateFallback:
         # No mp3 retry — the single failed call is the only one.
         assert [c["response_format"] for c in calls] == [requested]
 
+    def test_opus_and_mp3_rejection_retries_as_wav(self):
+        """Backends that support only wav/pcm (e.g. LiteLLM + Gemini TTS) reject
+        both opus and mp3 with 400 naming response_format; fall back to wav
+        with a fresh idempotency key on each retry (issue #161948)."""
+        calls: list = []
+
+        class _WavOnlySpeech:
+            def create(self, **kwargs):
+                calls.append(kwargs)
+                if kwargs.get("response_format") != "wav":
+                    raise _RejectResponseFormat(400)
+                return _FakeResponse(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+
+        client = _FakeClient(calls)
+        client.audio.speech = _WavOnlySpeech()
+        create_kwargs = {
+            "model": "gemini-2.5-flash-preview-tts",
+            "voice": "Kore",
+            "input": "hi",
+            "response_format": "opus",
+            "extra_headers": {"x-idempotency-key": "original"},
+        }
+
+        resp = tts_tool_openai._openai_speech_create_with_format_fallback(client, create_kwargs)
+
+        assert isinstance(resp, _FakeResponse)
+        assert [c["response_format"] for c in calls] == ["opus", "mp3", "wav"]
+        keys = [c["extra_headers"]["x-idempotency-key"] for c in calls]
+        assert len(set(keys)) == 3
+        assert calls[2]["model"] == "gemini-2.5-flash-preview-tts"
+        assert calls[2]["voice"] == "Kore"
+        assert calls[2]["input"] == "hi"
+
+    def test_opus_rejection_then_non_format_error_on_mp3_does_not_retry_wav(self):
+        calls: list = []
+
+        class _Mp3BoomSpeech:
+            def create(self, **kwargs):
+                calls.append(kwargs)
+                if kwargs.get("response_format") == "opus":
+                    raise _RejectResponseFormat(400)
+                raise RuntimeError("upstream 500")
+
+        client = _FakeClient(calls)
+        client.audio.speech = _Mp3BoomSpeech()
+
+        with pytest.raises(RuntimeError, match="upstream 500"):
+            tts_tool_openai._openai_speech_create_with_format_fallback(
+                client, {"response_format": "opus"}
+            )
+        assert [c["response_format"] for c in calls] == ["opus", "mp3"]
+
+    def test_opus_mp3_and_wav_all_rejected_propagates(self):
+        calls: list = []
+
+        class _RejectAllSpeech:
+            def create(self, **kwargs):
+                calls.append(kwargs)
+                raise _RejectResponseFormat(400)
+
+        client = _FakeClient(calls)
+        client.audio.speech = _RejectAllSpeech()
+
+        with pytest.raises(_RejectResponseFormat):
+            tts_tool_openai._openai_speech_create_with_format_fallback(
+                client, {"response_format": "opus"}
+            )
+        assert [c["response_format"] for c in calls] == ["opus", "mp3", "wav"]
+
 
 # --------------------------------------------------------------------------
 # End-to-end through _generate_openai_tts (opus .ogg target recovers to mp3)
@@ -218,4 +288,37 @@ def test_generate_openai_tts_recovers_from_opus_rejection(tmp_path, monkeypatch)
     # opus requested first (from the .ogg extension), then mp3 after rejection.
     assert [c["response_format"] for c in calls] == ["opus", "mp3"]
     assert out.read_bytes() == b"ID3mp3-bytes"
+    assert client.closed is True
+
+
+def test_generate_openai_tts_recovers_from_opus_and_mp3_rejection_via_wav(tmp_path, monkeypatch):
+    calls: list = []
+    wav_payload = b"RIFF\x24\x00\x00\x00WAVE" + b"\x00" * 64
+
+    class _WavOnlySpeech:
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            if kwargs.get("response_format") != "wav":
+                raise _RejectResponseFormat(400)
+            return _FakeResponse(wav_payload)
+
+    client = _FakeClient(calls)
+    client.audio.speech = _WavOnlySpeech()
+    monkeypatch.setattr(tts_tool, "_import_openai_client", lambda: (lambda **kw: client))
+
+    out = tmp_path / "reply.ogg"
+    result = tts_tool_openai._generate_openai_tts(
+        "testing",
+        str(out),
+        {},
+        api_key="sk-test",
+        base_url="http://litellm:4000/v1",
+        model="gemini-2.5-flash-preview-tts",
+        voice="Kore",
+    )
+
+    assert result == str(out)
+    assert [c["response_format"] for c in calls] == ["opus", "mp3", "wav"]
+    assert out.read_bytes() == wav_payload
+    assert _sniff_audio_container(result) == "wav"
     assert client.closed is True

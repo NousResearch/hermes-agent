@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import type { ChangeEvent, ReactNode } from 'react'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -42,6 +42,7 @@ import { hermesConfigCacheWriter, useHermesConfigRecord } from '../hooks/use-con
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { PanelEmpty } from '../overlays/panel'
 
+import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
 import { AgentConfigFields } from './agent-config-fields'
 import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from './config-draft'
 import { ConfigField } from './config-field'
@@ -74,9 +75,13 @@ import { QuickEntrySettings } from './quick-entry-settings'
 import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
+import { SettingsPageSearchField, SettingsPageSearchResults, useSettingsPageSearch } from './settings-page-search'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import type { SettingsSearchEntry } from './settings-search'
+import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { SharedMetricsSettings } from './shared-metrics-settings'
-import { openEnclosingDisclosures } from './use-deep-link-highlight'
+import { settingsSubpages } from './subpages'
+import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
 const VOICE_MODE_LABELS = { chained: 'Chained', 'gpt-live': 'GPT-Live' }
@@ -208,6 +213,35 @@ function agentPageShowsField(sectionId: string, key: string): boolean {
   return sectionId !== 'advanced' || AGENT_LIMIT_PAGES.has(configSubpageForField('advanced', key) ?? '')
 }
 
+/** The hidden rail's Advanced destinations, one click apart on the redesign's global page. */
+function AdvancedSubpageTabs({
+  enabled,
+  onChange,
+  subpage
+}: {
+  enabled: boolean
+  onChange: (page: string) => void
+  subpage?: string
+}) {
+  const { t } = useI18n()
+  const redesign = usePortalShell()
+
+  if (!enabled || !redesign) {
+    return null
+  }
+
+  const pages = settingsSubpages('config:advanced')
+
+  return (
+    <SettingsSubviewTabs
+      label={t.settings.sections.advanced}
+      onChange={onChange}
+      tabs={pages.map(page => ({ id: page.id, label: t.settings.subpages[page.labelKey] }))}
+      value={subpage ?? pages[0]?.id ?? 'desktop'}
+    />
+  )
+}
+
 function ConfigSettingsInner({
   activeSectionId,
   subpage,
@@ -218,7 +252,7 @@ function ConfigSettingsInner({
   importInputRef,
   scopeProfile
 }: ConfigSettingsProps & { scopeProfile: string | undefined }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const pages = useSettingsPagesCopy()
   const owner = useSettingsOwner()
   const redesign = usePortalShell()
@@ -278,7 +312,7 @@ function ConfigSettingsInner({
 
   // Keep the seed, baseline and write owner together across presentation changes.
   // Refetches must not replace unsaved fields or redirect their eventual write.
-  // eslint-disable-next-line no-restricted-syntax -- scoped editor draft, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- scoped editor draft, not an atom mirror
   useEffect(() => {
     if (loadedConfig && !draft.current) {
       draft.current = {
@@ -332,7 +366,7 @@ function ConfigSettingsInner({
     // scopeProfile is constant per mount (the inner component is keyed on it).
   }, [requestScope])
 
-  // eslint-disable-next-line no-restricted-syntax -- autosave bookkeeping refs, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- autosave bookkeeping refs, not an atom mirror
   useEffect(() => {
     const pending = draft.current
 
@@ -459,53 +493,50 @@ function ConfigSettingsInner({
   const { showModelSettings, showDesktopSettings, showAttachments, portalSafety, showSharedMetrics } =
     useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
 
-  // Deep-link target from the command palette (?field=<key>): scroll the row
-  // into view and flash it, then drop the param so it doesn't re-fire.
+  // Deep-link target from the command palette (?field=<key>): the row can be
+  // inside a folded disclosure, on another sub-page the route is switching to,
+  // or not mounted until the config record lands. The shared highlight hook
+  // polls, opens every enclosing disclosure, scrolls, flashes, then drops the
+  // param — so it no longer depends on the row existing in the first render.
   const [searchParams, setSearchParams] = useSearchParams()
-  const targetField = searchParams.get('field')
 
   useSettingDeepLink(
     `config:${activeSectionId}`,
     page => (compactAgent && activeSectionId !== 'advanced') || subpage === undefined || page === subpage
   )
 
-  useEffect(() => {
-    if (!targetField || !config || !schema) {
-      return
-    }
+  const fieldElementId = useCallback(
+    (field: string) => `setting-field-${field === DELEGATION_ROUTE_COMPANION_KEY ? 'delegation.model' : field}`,
+    []
+  )
+  const fieldReady = useCallback(
+    (field: string) => {
+      if (!config || !schema) {
+        return false
+      }
 
-    const element = document.getElementById(
-      `setting-field-${targetField === DELEGATION_ROUTE_COMPANION_KEY ? 'delegation.model' : targetField}`
-    )
+      const targetSubpage = configSubpageForField(activeSectionId, field)
 
-    if (!element) {
-      return
-    }
+      return targetSubpage === undefined || subpage === undefined || targetSubpage === subpage
+    },
+    [activeSectionId, config, schema, subpage]
+  )
+  useDeepLinkHighlight({ elementId: fieldElementId, param: 'field', ready: fieldReady })
 
-    openEnclosingDisclosures(element)
-    element.scrollIntoView({ behavior: 'smooth', block: 'center' })
-
-    if (!element.hasAttribute('tabindex')) {
-      element.tabIndex = -1
-    }
-
-    element.focus({ preventScroll: true })
-    element.classList.add('setting-field-highlight')
-
-    const timeout = window.setTimeout(() => element.classList.remove('setting-field-highlight'), 1600)
-
-    setSearchParams(
-      previous => {
-        const next = new URLSearchParams(previous)
-        next.delete('field')
-
-        return next
-      },
-      { replace: true }
-    )
-
-    return () => window.clearTimeout(timeout)
-  }, [activeSectionId, config, schema, setSearchParams, subpage, targetField])
+  const advancedSearchEntries = useMemo(
+    () =>
+      advancedSearchEntriesForPage({
+        activeSectionId,
+        agentModel,
+        compactAgent,
+        config,
+        locale,
+        portal: redesign,
+        schema,
+        t
+      }),
+    [activeSectionId, agentModel, compactAgent, config, locale, redesign, schema, t]
+  )
 
   function handleImport(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
@@ -561,6 +592,15 @@ function ConfigSettingsInner({
           />
         </div>
       )}
+      <AdvancedSubpageTabs
+        enabled={!agentLayout && !owner && activeSectionId === 'advanced'}
+        onChange={page => {
+          const next = new URLSearchParams(searchParams)
+          next.set('page', page)
+          setSearchParams(next, { replace: true })
+        }}
+        subpage={subpage}
+      />
       {/* Untitled blocks (device prefs, memory layers, the fields card) keep the page rhythm; an
           agent page lays its blocks out itself (settings-editor.css). */}
       {!agentModel && (compactAgent ? children : <SettingsOverview>{children}</SettingsOverview>)}
@@ -676,7 +716,28 @@ function ConfigSettingsInner({
     />
   )
 
-  return renderPage(
+  // The routing section ends on the "Subagent defaults" heading, so only delegation.* rows may follow
+  // it; the model section's other rows (the main model's context window) go above it.
+  const mainModelFields =
+    activeSectionId === 'model' ? visibleFields.filter(([key]) => !key.startsWith('delegation.')) : []
+
+  const trailingFields = visibleFields.filter(field => !mainModelFields.includes(field))
+
+  const renderFields = (list: [string, ConfigFieldSchema][]) =>
+    list.length === 0 ? null : compactAgent ? (
+      <AgentConfigFields
+        // The provider status card is reference, not a primary control: it files under Advanced.
+        advancedExtra={activeSectionId === 'memory' ? memoryLayers : undefined}
+        fields={list}
+        renderField={renderField}
+        sectionId={activeSectionId}
+      />
+    ) : (
+      // The redesign files a page's rows on one card (856:3439); classic keeps the plain list.
+      <SettingsCard classicClassName="grid gap-1">{list.map(renderField)}</SettingsCard>
+    )
+
+  const pageContent = (
     <>
       {/* Device-local desktop prefs (not config.yaml) — they live here since
           keeping the machine awake and the global Quick Entry chord are both
@@ -699,6 +760,7 @@ function ConfigSettingsInner({
           go through their own RPC rather than the generic field autosave. */}
       {showSharedMetrics ? <SharedMetricsSettings /> : null}
       {!(compactAgent && activeSectionId === 'memory') && memoryLayers}
+      {renderFields(mainModelFields)}
       {/* Routing picks the strategy and owns its routes; the subagent model row below is the
           Default strategy's route and goes inert while another strategy decides. */}
       <DelegationRoutingSlot
@@ -721,19 +783,64 @@ function ConfigSettingsInner({
           <ListRow description={c.voiceShortcutHintDesc} title={c.voiceShortcutHintTitle} />
         </SettingsCard>
       ) : null}
-      {showEmptyState ? (
-        <EmptyState description={c.emptyDesc} title={c.emptyTitle} />
-      ) : visibleFields.length === 0 ? null : compactAgent ? (
-        <AgentConfigFields
-          // The provider status card is reference, not a primary control: it files under Advanced.
-          advancedExtra={activeSectionId === 'memory' ? memoryLayers : undefined}
-          fields={visibleFields}
-          renderField={renderField}
-          sectionId={activeSectionId}
-        />
+      {showEmptyState ? <EmptyState description={c.emptyDesc} title={c.emptyTitle} /> : renderFields(trailingFields)}
+    </>
+  )
+
+  return renderPage(
+    <AdvancedPageSearch
+      enabled={isAdvancedSettingsPage(activeSectionId, compactAgent, agentModel)}
+      entries={advancedSearchEntries}
+      placeholder={t.settings.search.advancedPlaceholder}
+    >
+      {pageContent}
+    </AdvancedPageSearch>
+  )
+}
+
+function isAdvancedSettingsPage(
+  activeSectionId: string,
+  compactAgent: boolean | undefined,
+  agentModel: boolean | undefined
+): boolean {
+  return activeSectionId === 'advanced' && !compactAgent && !agentModel
+}
+
+/** The Advanced page's index: a top-of-page field that replaces the groups with
+ *  matching rows, grouped by the sub-page each one lives on. */
+function AdvancedPageSearch({
+  children,
+  enabled,
+  entries,
+  placeholder
+}: {
+  children: ReactNode
+  enabled: boolean
+  entries: SettingsSearchEntry[]
+  placeholder: string
+}) {
+  const search = useSettingsPageSearch(entries)
+  const { setQuery } = search
+
+  // Switching to another settings tab unmounts nothing (the panel is reused),
+  // so a stale query would filter the next advanced visit. Clear it on leave.
+  useEffect(() => {
+    if (!enabled) {
+      setQuery('')
+    }
+  }, [enabled, setQuery])
+
+  if (!enabled) {
+    return <>{children}</>
+  }
+
+  return (
+    <>
+      <SettingsPageSearchField onChange={setQuery} placeholder={placeholder} value={search.query} />
+      {search.isSearching ? (
+        <SettingsPageSearchResults entries={search.results} onSelect={() => setQuery('')} query={search.query} />
       ) : (
-        // The redesign files a page's rows on one card (856:3439); classic keeps the plain list.
-        <SettingsCard classicClassName="grid gap-1">{visibleFields.map(renderField)}</SettingsCard>
+        children
       )}
     </>
   )

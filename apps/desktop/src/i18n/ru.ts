@@ -2,6 +2,7 @@
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
+import { portalComposerCopy } from './portal-composer-copy'
 import { ruApproval } from './ru_approval'
 import { ruBoot } from './ru_boot'
 import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
@@ -150,6 +151,10 @@ export const ruOverrides = {
       methodNotAllowed:
         'Бэкенд приложения отклонил запрос (405 Method Not Allowed). Попробуйте перезапустить Hermes Desktop.',
       microphonePermission: 'Доступ к микрофону запрещён.',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'Сервер вернул ошибку. Попробуйте ещё раз.'
+          : `Сервер вернул ошибку (${status}). Попробуйте ещё раз.`,
       openaiRejectedApiKey: 'OpenAI отклонил API-ключ.',
       openaiTtsNeedsKey: 'Для TTS OpenAI нужен VOICE_TOOLS_OPENAI_KEY или OPENAI_API_KEY.'
     },
@@ -460,6 +465,8 @@ export const ruOverrides = {
       mcp: 'MCP',
       archivedChats: 'Архив чатов',
       sessions: 'Сеансы',
+      usage: 'Использование',
+      system: 'Система',
       backup: 'Резервная копия и перенос',
       backupOnly: 'Резервная копия',
       about: 'О программе',
@@ -490,7 +497,7 @@ export const ruOverrides = {
     modeOptions: {
       light: { label: 'Светлая', description: 'Яркие поверхности' },
       dark: { label: 'Тёмная', description: 'Мягкое рабочее пространство' },
-      system: { label: 'Системная', description: 'Следовать настройкам ОС' }
+      system: { label: 'Авто', description: 'Следовать настройкам ОС' }
     },
     appearance: {
       redesign: {
@@ -920,7 +927,13 @@ export const ruOverrides = {
           'Когда Hermes обновляет себя из приложения (без запроса в терминале), сохранять локальные правки исходников (stash) или выбрасывать (discard). Обновления из терминала всегда спрашивают.'
       }
     }),
-    about: { updates: 'Обновления', channel: ruUpdateChannel },
+    about: {
+      updates: 'Обновления',
+      channel: ruUpdateChannel,
+      prestageTitle: 'Подготавливать обновления в фоне',
+      prestageDesc: 'Загружать и подготавливать обновления во время работы Hermes, чтобы перезапуск занимал секунды.',
+      prestageFailed: 'Не удалось сохранить настройку фоновой подготовки'
+    },
     config: {
       minimizeToTrayTitle: 'Сворачивать в трей',
       minimizeToTrayDesc:
@@ -1255,7 +1268,14 @@ export const ruOverrides = {
     },
     search: {
       placeholder: 'Поиск по всем настройкам…',
-      pill: 'Поиск'
+      pill: 'Поиск',
+      menuPlaceholder: 'Поиск в настройках…',
+      menuLabel: 'Поиск настроек',
+      appearancePlaceholder: 'Поиск по внешнему виду…',
+      advancedPlaceholder: 'Поиск по дополнительным настройкам…',
+      noResults: query => `Нет настроек по запросу «${query}».`,
+      searchAll: 'Искать во всех настройках',
+      agentPrefix: 'Агент'
     },
     profileScope: {
       appliesTo: 'Применяется к',
@@ -1274,9 +1294,6 @@ export const ruOverrides = {
       serverJson: 'JSON сервера',
       remove: 'Удалить',
       test: 'Проверить соединение',
-      catalogLoading: 'Загрузка каталога MCP…',
-      catalogInstallFailed: name => `Не удалось установить ${name}`,
-      catalogEnvRequired: 'Заполните обязательные значения перед установкой.',
       capabilitySummary: (tools, prompts, resources) =>
         `${[`${tools} ${RU_NOUN(tools, 'инструмент', 'инструмента', 'инструментов')}`, ...(prompts ? [`${prompts} ${RU_NOUN(prompts, 'промпт', 'промпта', 'промптов')}`] : []), ...(resources ? [`${resources} ${RU_NOUN(resources, 'ресурс', 'ресурса', 'ресурсов')}`] : [])].join(', ')} включено`,
       costTokens: tokens => `~${tokens} ток/вызов`,
@@ -1685,6 +1702,15 @@ export const ruOverrides = {
     commandCenter: 'Командный центр',
     appearance: 'Внешний вид',
     settings: 'Настройки',
+    allAgents: 'Все агенты',
+    agentLabel: 'Агент',
+    portalBilling: 'Оплата и кредиты управляются в портале',
+    status: 'Состояние',
+    troubleshooting: 'Диагностика',
+    logs: 'Журналы',
+    thisDevice: 'Это устройство',
+    activeChats: 'Активные чаты',
+    versionLabel: 'Версия',
     changeTheme: 'Сменить тему',
     changeColorMode: 'Сменить цветовой режим…',
     pets: {
@@ -1757,7 +1783,7 @@ export const ruOverrides = {
     },
     sectionEntries: {
       sessions: { title: 'Панель сеансов', detail: 'Поиск, закрепление и управление сеансами' },
-      system: { title: 'Системная панель', detail: 'Статус шлюза, журналы, перезапуск/обновление' },
+      system: { title: 'Системная панель', detail: 'Статус шлюза, журналы и диагностика' },
       usage: { title: 'Панель использования', detail: 'Токены, стоимость и активность навыков' }
     },
     providerNavigate: 'Перейти',
@@ -2597,6 +2623,26 @@ export const ruOverrides = {
       finishedUnread: 'Завершён — не прочитан',
       backgroundRunning: 'Фоновая задача выполняется',
       draftSession: 'Черновик — ещё ничего не отправлено',
+      statusWorking: 'Работает',
+      statusNeedsYou: 'Ждёт вас',
+      statusNeedsInput: 'Нужен ввод',
+      statusDelegatingSimple: count => `${count} в работе`,
+      statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'субагент' : 'субагентов'}`,
+      statusBackgroundSimple: 'Выполняется',
+      statusBackgroundAdvanced: 'Фоновая задача',
+      popoverWorkingSimple: count => `Пишет ответ · ${count} ${count === 1 ? 'задача' : 'задач'} в работе`,
+      popoverWorkingAdvanced: count => `Пишет ответ · ${count} ${count === 1 ? 'субагент' : 'субагентов'} в работе`,
+      popoverDelegatingSimple: count => `Завершается · осталось ${count}`,
+      popoverDelegatingAdvanced: count => `${count} ${count === 1 ? 'субагент' : 'субагентов'} в работе`,
+      taskStatusRunning: 'Выполняется',
+      taskStatusDone: 'Готово',
+      srDelegatingSimple: count => `ответ готов, ещё выполняется задач: ${count}`,
+      srDelegatingAdvanced: count => `ответ готов, ещё работает субагентов: ${count}`,
+      srAllTasksDoneSimple: 'все задачи выполнены',
+      srAllTasksDoneAdvanced: 'все субагенты завершили работу',
+      rollupNeedsYou: count => `${count} ждёт вас`,
+      rollupWorking: count => `${count} работает`,
+      rollupRunning: count => `${count} в работе`,
       handoffOrigin: platform => `Передано из ${platform}`,
       ownedByProfile: profile => `Профиль: ${profile}`,
       renamed: 'Переименовано',
@@ -2630,6 +2676,7 @@ export const ruOverrides = {
     markAllRead: 'Отметить все как прочитанные'
   },
   composer: {
+    ...portalComposerCopy.ru,
     message: 'Сообщение',
     switchingProfile: profile => `Переключение на ${profile}…`,
     switchingProfileSlow: 'Подключение ещё идёт. Сообщения, отправленные сейчас, дождутся его и уйдут этому агенту.',
@@ -2678,6 +2725,7 @@ export const ruOverrides = {
     stopDictation: 'Остановить диктовку',
     transcribingDictation: 'Расшифровка диктовки',
     voiceControls: 'Голос',
+    sessionControls: 'Управление сеансом',
     voiceDictation: 'Голосовая диктовка',
     speakReplies: 'Зачитывать ответы вслух',
     stopSpeakingReplies: 'Перестать зачитывать ответы вслух',
@@ -3035,6 +3083,8 @@ export const ruOverrides = {
     versionDetailsClient: 'Это устройство',
     versionDetailsBackend: 'Подключённый бэкенд',
     latestBodyBackend: 'Бэкенд работает на последней версии.',
+    latestBodyBackendTrack: track => `Бэкенд работает на последней версии (${track}).`,
+    latestBodyBackendAhead: track => `Бэкенд опережает последний релиз (${track}).`,
     allSetTitle: 'Всё готово',
     availableTitle: 'Доступно новое обновление',
     availableBody: 'Новая версия Hermes готова к установке.',
@@ -3042,6 +3092,9 @@ export const ruOverrides = {
     availableBodyBackend: 'Новая версия подключённого бэкенда Hermes готова к установке.',
     availableBodyNoChangelog: 'Новая версия готова. Заметки о выпуске недоступны для этого типа установки.',
     updateNow: 'Обновить сейчас',
+    restartToUpdate: 'Перезапустить для обновления',
+    updateStagedReady: 'Обновление готово — перезапустите для применения',
+    updatePreparingBackground: 'Подготовка обновления в фоне…',
     maybeLater: 'Возможно позже',
     moreChanges: count => `+ ещё ${count} ${RU_NOUN(count, 'изменение', 'изменения', 'изменений')} включено.`,
     copyFullLog: 'Скопировать полный список изменений',
@@ -3662,6 +3715,7 @@ export const ruOverrides = {
       errorRateLimitResetBody: (provider, time) => `Вы достигли лимита запросов ${provider}. Он сбросится в ${time}.`,
       loadingSession: 'Загрузка сеанса',
       showEarlier: 'Показать ранние сообщения',
+      showNewer: 'Показать более новые сообщения',
       loadingResponse: 'Hermes загружает ответ',
       resumeWhenBackgroundDone: count =>
         count === 1
@@ -3894,6 +3948,8 @@ export const ruOverrides = {
     promptFailed: 'Промпт не удался',
     providerCredentialRequired: 'Добавьте учётные данные провайдера перед отправкой первого сообщения.',
     emptySlashCommand: 'пустая слэш-команда',
+    steerAttachmentsIgnoredBody:
+      'Направление не может содержать вложения; используйте /queue или отправьте после завершения хода.',
     desktopCommands: 'Команды desktop',
     skillCommandsAvailable: count =>
       `${count} ${RU_NOUN(count, 'команда навыка', 'команды навыка', 'команд навыка')} доступно.`,
@@ -4002,6 +4058,16 @@ export const ruOverrides = {
       description: 'Показывает мобильную боковую панель.',
       toggle: open => `${open ? 'Показать' : 'Скрыть'} боковую панель`
     }
+  },
+  pageDescriptions: {
+    library: 'Изображения, файлы и ссылки, созданные или сохранённые вашими агентами, — всё в одном месте.',
+    agent: 'Что этот агент умеет, что он знает и когда работает самостоятельно.',
+    providers: 'Сервисы ИИ, на которых работают ваши агенты. Войдите в аккаунт или добавьте ключ.',
+    toolsKeys: 'Ключи, которые позволяют агентам использовать внешние инструменты, например веб-поиск или голос.',
+    mainModel: 'Модель, с которой начинаются новые чаты, и насколько глубоко она думает.',
+    behavior: 'Как ваши агенты общаются с вами и что показывают в чате.',
+    projectsDiscovery:
+      'Где ваши агенты работают на этом компьютере и какие папки Hermes проверяет на наличие проектов.'
   },
   freeTier: {
     offer: {

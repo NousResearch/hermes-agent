@@ -29,6 +29,7 @@ import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
 import { introFr } from './intro-fr'
+import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
@@ -65,12 +66,9 @@ export const frOverrides = {
     },
     card: {
       kindManaged: 'Géré',
-      kindCatalog: 'MCP · Catalogue',
       kindCustom: 'MCP · Personnalisé',
       kindPlugin: (plugin: string) => `MCP · Plugin ${plugin}`,
       inCatalog: 'Dans le catalogue Hermes',
-      hostedTwin: 'Version gérée disponible',
-      alsoLocal: 'Fonctionne aussi sur cet appareil',
       open: (name: string) => `Ouvrir ${name}`,
       turnServerOn: (name: string) => `Activer ${name}`,
       turnServerOff: (name: string) => `Désactiver ${name}`,
@@ -99,7 +97,6 @@ export const frOverrides = {
       verb: {
         authenticate: "S'authentifier",
         connect: 'Connecter',
-        install: 'Installer',
         openLogs: 'Ouvrir les journaux',
         reconnect: 'Reconnecter',
         stopWaiting: "Arrêter l'attente",
@@ -179,11 +176,6 @@ export const frOverrides = {
       removeServerTitle: (name: string) => `Supprimer ${name} ?`,
       removeServerBody: "L'entrée est retirée de mcp.json sur cet ordinateur. Rien d'autre n'est supprimé.",
       appSwitch: (name: string) => `Hermes peut utiliser ${name}`,
-      waysTitle: (name: string) => `Où ${name} s'exécute`,
-      wayNotConnected: (name: string) => `Pas encore connecté. Connectez-vous à ${name} dans votre navigateur.`,
-      wayHosted: 'Géré',
-      bothOn: (name: string) => `Les deux sont activés : Hermes voit donc chaque outil ${name} en double.`,
-      turnOffLocal: 'Désactiver le serveur local',
       providedByPlugin: (plugin: string) => `Fourni par le plugin ${plugin}`,
       openPlugins: "Ouvrir l'onglet Plugins",
       nousLine: 'Les applications Nous suivent votre compte, pas le profil.',
@@ -204,7 +196,6 @@ export const frOverrides = {
 
     tools: {
       title: 'Outils',
-      notInstalledBody: "Installez-le sur cet appareil pour voir les outils qu'il apporte.",
       summaryTitle: (name: string) => `Ce que Hermes peut faire avec ${name}`,
       summaryPreviewTitle: (name: string) => `Ce que Hermes pourra faire avec ${name} une fois connecté`,
       summaryCount: (count: number) => `${count} outil${count > 1 ? 's' : ''}`,
@@ -457,6 +448,10 @@ export const frOverrides = {
       methodNotAllowed:
         'Le backend du desktop a rejeté cette requête (405 Method Not Allowed). Essayez de redémarrer Hermes Desktop.',
       microphonePermission: "L'autorisation du microphone a été refusée.",
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'Le serveur a renvoyé une erreur. Réessayez.'
+          : `Le serveur a renvoyé une erreur (${status}). Réessayez.`,
       openaiRejectedApiKey: 'OpenAI a rejeté la clé API.',
       openaiTtsNeedsKey: 'TTS OpenAI nécessite VOICE_TOOLS_OPENAI_KEY ou OPENAI_API_KEY.',
       codeSkewRestartRequired:
@@ -790,6 +785,8 @@ export const frOverrides = {
       mcp: 'MCP',
       archivedChats: 'Conversations archivées',
       sessions: 'Sessions',
+      usage: 'Utilisation',
+      system: 'Système',
       backup: 'Sauvegarde et transfert',
       backupOnly: 'Sauvegarde',
       about: 'À propos',
@@ -999,7 +996,7 @@ export const frOverrides = {
         description: 'Espace de travail sans éblouissement'
       },
       system: {
-        label: 'Système',
+        label: 'Automatique',
         description: "Suivre l'apparence du système"
       }
     },
@@ -1542,7 +1539,13 @@ export const frOverrides = {
       screenRecording: "Enregistrement de l'écran",
       driverHealth: 'État du pilote'
     },
-    about: { updates: 'Mises à jour', channel: frUpdateChannel },
+    about: {
+      updates: 'Mises à jour',
+      channel: frUpdateChannel,
+      prestageTitle: 'Préparer les mises à jour en arrière-plan',
+      prestageDesc: 'Télécharger et préparer les mises à jour pendant que Hermes tourne pour un redémarrage en quelques secondes.',
+      prestageFailed: 'Impossible d’enregistrer le réglage de préparation en arrière-plan'
+    },
     config: {
       minimizeToTrayTitle: 'Réduire dans la barre d’état',
       minimizeToTrayDesc:
@@ -1900,7 +1903,14 @@ export const frOverrides = {
     },
     search: {
       placeholder: 'Rechercher dans tous les paramètres…',
-      pill: 'Rechercher'
+      pill: 'Rechercher',
+      menuPlaceholder: 'Rechercher dans les paramètres…',
+      menuLabel: 'Rechercher des paramètres',
+      appearancePlaceholder: "Rechercher dans l'apparence…",
+      advancedPlaceholder: 'Rechercher dans les paramètres avancés…',
+      noResults: query => `Aucun paramètre ne correspond à « ${query} ».`,
+      searchAll: 'Rechercher dans tous les paramètres',
+      agentPrefix: 'Agent'
     },
     profileScope: {
       appliesTo: "S'applique à",
@@ -1919,9 +1929,6 @@ export const frOverrides = {
       serverJson: 'JSON du serveur',
       remove: 'Supprimer',
       test: 'Tester la connexion',
-      catalogLoading: 'Chargement du catalogue MCP...',
-      catalogInstallFailed: name => `Échec de l'installation de ${name}`,
-      catalogEnvRequired: "Remplissez les valeurs requises avant d'installer.",
       capabilitySummary: (tools, prompts, resources) =>
         `${[`${tools} outils`, ...(prompts ? [`${prompts} invites`] : []), ...(resources ? [`${resources} ressources`] : [])].join(', ')} activés`,
       costTokens: tokens => `~${tokens} jetons/appel`,
@@ -1956,7 +1963,7 @@ export const frOverrides = {
       perMonth: (amount: string) => `${amount}/mois`,
       creditsPerMonth: (amount: string) => `${amount} crédits/mois`,
       usageLabel: (label: string) => `Utilisation ${label}`,
-      freeTier: {
+  freeTier: {
         signIn: 'Se connecter',
         title: 'Vous utilisez l’offre gratuite Nous',
         message: 'Connectez-vous avec un compte Nous pour débloquer davantage de modèles et d’outils.',
@@ -2017,10 +2024,10 @@ export const frOverrides = {
         invoices: 'Factures',
         plan: 'Forfait',
         paymentAndCredits: 'Paiement et crédits',
-        usage: 'Utilisation'
+        usage: 'Limites du forfait'
       },
       usage: {
-        title: 'Utilisation'
+        title: 'Limites du forfait'
       },
       buyCredits: {
         customAmount: 'Montant de crédits personnalisé',
@@ -2761,6 +2768,15 @@ export const frOverrides = {
     commandCenter: 'Centre de commandes',
     appearance: 'Apparence',
     settings: 'Paramètres',
+    allAgents: 'Tous les agents',
+    agentLabel: 'Agent',
+    portalBilling: 'La facturation et les crédits sont gérés dans le portail',
+    status: 'État',
+    troubleshooting: 'Dépannage',
+    logs: 'Journaux',
+    thisDevice: 'Cet appareil',
+    activeChats: 'Discussions actives',
+    versionLabel: 'Version',
     changeTheme: 'Changer le thème',
     changeColorMode: 'Changer le mode couleur…',
     pets: {
@@ -3806,6 +3822,26 @@ export const frOverrides = {
       finishedUnread: 'Terminée — non lue',
       backgroundRunning: 'Tâche en arrière-plan en cours',
       draftSession: 'Brouillon — aucun message envoyé',
+      statusWorking: 'En cours',
+      statusNeedsYou: 'Vous attend',
+      statusNeedsInput: 'Saisie requise',
+      statusDelegatingSimple: count => `${count} en cours`,
+      statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'sous-agent' : 'sous-agents'}`,
+      statusBackgroundSimple: 'En cours',
+      statusBackgroundAdvanced: 'Tâche de fond',
+      popoverWorkingSimple: count => `Rédaction · ${count} ${count === 1 ? 'tâche' : 'tâches'} en cours`,
+      popoverWorkingAdvanced: count => `Rédaction · ${count} ${count === 1 ? 'sous-agent' : 'sous-agents'} en cours`,
+      popoverDelegatingSimple: count => `Finalisation · ${count} ${count === 1 ? 'tâche restante' : 'tâches restantes'}`,
+      popoverDelegatingAdvanced: count => `${count} ${count === 1 ? 'sous-agent' : 'sous-agents'} en cours`,
+      taskStatusRunning: 'En cours',
+      taskStatusDone: 'Terminé',
+      srDelegatingSimple: count => `réponse prête, ${count} ${count === 1 ? 'tâche encore' : 'tâches encore'} en cours`,
+      srDelegatingAdvanced: count => `réponse prête, ${count} ${count === 1 ? 'sous-agent encore' : 'sous-agents encore'} en cours`,
+      srAllTasksDoneSimple: 'toutes les tâches terminées',
+      srAllTasksDoneAdvanced: 'tous les sous-agents terminés',
+      rollupNeedsYou: count => `${count} vous attend`,
+      rollupWorking: count => `${count} en cours`,
+      rollupRunning: count => `${count} actif`,
       handoffOrigin: platform => `Transférée depuis ${platform}`,
       ownedByProfile: profile => `Profil : ${profile}`,
       renamed: 'Renommée',
@@ -3839,6 +3875,7 @@ export const frOverrides = {
     markAllRead: 'Tout marquer comme lu'
   },
   composer: {
+    ...portalComposerCopy.fr,
     message: 'Message',
     switchingProfile: profile => `Passage à ${profile}…`,
     switchingProfileSlow: 'Connexion en cours. Les messages envoyés maintenant attendront et iront à cet agent.',
@@ -3887,6 +3924,7 @@ export const frOverrides = {
     stopDictation: 'Arrêter la dictée',
     transcribingDictation: 'Transcription de la dictée',
     voiceControls: 'Voix',
+    sessionControls: 'Contrôles de session',
     voiceEngine: 'Moteur de conversation vocale',
     voiceEngineChained: 'Reconnaissance vocale + voix Hermes',
     voiceEngineLive: 'GPT-Live (duplex intégral, délègue à Hermes)',
@@ -4316,6 +4354,8 @@ export const frOverrides = {
     openDownloadPage: 'Ouvrir la page de téléchargement',
     latestBody: 'Vous utilisez la dernière version.',
     latestBodyBackend: 'Le backend utilise la dernière version.',
+    latestBodyBackendTrack: track => `Le backend utilise la dernière version (${track}).`,
+    latestBodyBackendAhead: track => `Le backend est en avance sur la dernière version (${track}).`,
     allSetTitle: 'Tout est prêt',
     availableTitle: 'Nouvelle mise à jour disponible',
     availableBody: 'Une nouvelle version de Hermes est prête à être installée.',
@@ -4324,6 +4364,9 @@ export const frOverrides = {
     availableBodyNoChangelog:
       "Une version plus récente est prête. Les notes de version ne sont pas disponibles pour ce type d'installation.",
     updateNow: 'Mettre à jour maintenant',
+    restartToUpdate: 'Redémarrer pour mettre à jour',
+    updateStagedReady: 'Mise à jour prête — redémarrer pour appliquer',
+    updatePreparingBackground: 'Préparation de la mise à jour en arrière-plan…',
     maybeLater: 'Peut-être plus tard',
     moreChanges: count =>
       `+ ${count} ${count === 1 ? 'changement supplémentaire inclus' : 'changements supplémentaires inclus'}.`,
@@ -4467,6 +4510,18 @@ export const frOverrides = {
     openLogs: 'Ouvrir les journaux'
   },
   onboarding: frOnboarding,
+  pageDescriptions: {
+    library: 'Images, fichiers et liens que vos agents ont créés ou enregistrés, réunis au même endroit.',
+    agent: 'Ce que cet agent sait faire, ce qu’il connaît et quand il travaille seul.',
+    providers:
+      'Les services d’IA sur lesquels s’appuient vos agents. Connectez-vous avec un compte ou ajoutez une clé.',
+    toolsKeys:
+      'Des clés qui permettent à vos agents d’utiliser des outils externes, comme la recherche web ou la voix.',
+    mainModel: 'Le modèle avec lequel commencent les nouvelles discussions, et l’intensité de sa réflexion.',
+    behavior: 'La façon dont vos agents vous parlent et ce qu’ils affichent dans une discussion.',
+    projectsDiscovery:
+      'Là où vos agents travaillent sur cet ordinateur, et les dossiers que Hermes examine pour trouver des projets.'
+  },
   freeTier: {
     providerRowTitle: 'Nous · offre gratuite',
     providerRowPitch: 'Connectez-vous avec un compte Nous pour débloquer davantage de modèles et outils.',
@@ -4992,6 +5047,7 @@ export const frOverrides = {
     thread: {
       loadingSession: 'Chargement de la session',
       showEarlier: 'Afficher les messages précédents',
+      showNewer: 'Afficher les messages plus récents',
       loadingResponse: 'Hermes charge une réponse',
       loadingLocalModel: model => `Chargement de ${model} en mémoire`,
       processingPrompt: "Traitement de l'invite",
@@ -5531,6 +5587,8 @@ export const frOverrides = {
     promptFailed: "Échec de l'invite",
     providerCredentialRequired: "Ajoutez un identifiant de fournisseur avant d'envoyer votre premier message.",
     emptySlashCommand: 'commande slash vide',
+    steerAttachmentsIgnoredBody:
+      'Le pilotage ne peut pas transporter de pièces jointes ; utilisez /queue ou envoyez-le après le tour.',
     desktopCommands: 'Commandes Desktop',
     skillCommandsAvailable: count => `${count} commandes de skill disponibles.`,
     warningLine: message => `avertissement : ${message}`,

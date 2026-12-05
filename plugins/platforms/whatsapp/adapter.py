@@ -652,6 +652,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         if WhatsAppAdapter._DEFAULT_BRIDGE_DIR is None:
             from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
             WhatsAppAdapter._DEFAULT_BRIDGE_DIR = resolve_whatsapp_bridge_dir()
+        bridge_dir = WhatsAppAdapter._DEFAULT_BRIDGE_DIR
         extra = config.extra
         from hermes_constants import get_hermes_home
         self._profile_home = get_hermes_home()
@@ -659,6 +660,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._foreign_bridge_session: Optional[str] = None  # set by _reuse_running_bridge when /health names another profile's session
         self._bridge_probe_timed_out = False  # set by _reuse_running_bridge when the port's holder gave no /health answer
         self._bridge_holder_unproven = False  # set by _reuse_running_bridge when the port's holder failed the token proof
+        self._session_desync_message: Optional[str] = None  # set while the bridge reports decrypt failures
         from .bridge_ownership import standalone_bridge_port
         try:
             # Same resolution as out-of-process sends, so a profile that recorded a port while serving as a
@@ -667,7 +669,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         except ValueError as exc:
             logger.warning("[whatsapp] %s; using port 3000", exc)
             self._bridge_port = 3000
-        self._bridge_script: str = extra.get("bridge_script", str(self._DEFAULT_BRIDGE_DIR / "bridge.js"))
+        self._bridge_script: str = extra.get("bridge_script", str(bridge_dir / "bridge.js"))
         self._session_path = _session_dir(extra)
         self._reply_prefix: Optional[str] = extra.get("reply_prefix")
         self._web_version_pin = extra.get("web_version")  # whatsapp.web_version; connect() validates it
@@ -776,6 +778,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._foreign_bridge_session = None
         self._bridge_probe_timed_out = False
         self._bridge_holder_unproven = False
+        self._session_desync_message = None  # a bridge we spawn instead starts with healthy sessions
         try:
             ok, data = await self._probe_bridge_health()
             if not ok:
@@ -802,6 +805,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             receipts_match = bool(data.get("sendReadReceipts", False)) == self._send_read_receipts
             if running_hash and disk_hash and running_hash == disk_hash and receipts_match and self._adopted_config_matches():
                 print(f"[{self.name}] Using existing bridge (status: {bridge_status}, uptime: {_fmt_uptime(data.get('uptime')) or 'unknown'})")
+                self._apply_session_health(data.get("decrypt"))  # before _mark_connected: it publishes a desync as degraded
                 self._mark_connected()
                 self._attach_to_bridge(None)  # Not managed by us
                 self._wire_plugin_handlers(None)
@@ -1339,7 +1343,13 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             try:
                 async with self._bridge_req("get", "messages", 30) as resp:
                     if resp.status == 200:
-                        for msg_data in await resp.json():
+                        batch = await resp.json()
+                        # Every poll carries the current decrypt health: apply it before any handler can raise.
+                        for health in [m for m in batch if m.get("event") == "session_health"]:
+                            self._apply_session_health(health)
+                        for msg_data in batch:
+                            if msg_data.get("event") == "session_health":
+                                continue
                             if msg_data.get("event") == "delivery_status":
                                 self._log_delivery_status(msg_data)
                                 continue
@@ -1376,6 +1386,43 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         """A group ``ptt`` the spoken-wake-word gate may transcribe (opt-in ``voice_mention_patterns``)."""
         return bool(data.get("isGroup") and str(data.get("mediaType") or "") == "ptt"
                     and voice_mention_gate_enabled(self.config.extra))
+
+    # A desynced bridge is published through base's degraded-adapter contract, which the gateway's startup and
+    # reconnect writers also read, so their "connected" stamp cannot overwrite it.
+    DEGRADED_STATUS_CODE = "whatsapp_session_desync"
+
+    @property
+    def send_path_degraded(self) -> bool:
+        return getattr(self, "_session_desync_message", None) is not None  # getattr: tests build adapters via __new__
+
+    @property
+    def DEGRADED_STATUS_MESSAGE(self) -> str:  # overrides base's class constant with the desync detail
+        return getattr(self, "_session_desync_message", None) or BasePlatformAdapter.DEGRADED_STATUS_MESSAGE
+
+    def _apply_session_health(self, health: Any) -> None:
+        """Track the bridge's decrypt health (#163178): a socket that is open but cannot decrypt
+        inbound reads as degraded with the re-pair hint, not connected; the next decrypt clears it.
+        Level-triggered: every poll repeats the state, so a repeat is a no-op."""
+        if not isinstance(health, dict) or health.get("state") not in {"failing", "ok"}:
+            return
+        was_desynced = self.send_path_degraded
+        if health["state"] == "ok":
+            self._session_desync_message = None
+            if was_desynced and self._running:
+                logger.info("[%s] WhatsApp bridge decrypts incoming messages again.", self.name)
+                self._mark_connected()
+            return
+        message = (
+            f"WhatsApp is connected but cannot decrypt incoming messages ({health.get('failedMessages')} failed, "
+            f"last: {health.get('lastError') or 'unknown'}); the paired session is out of sync. "
+            "Re-pair from the dashboard or run `hermes whatsapp`.")
+        if message == getattr(self, "_session_desync_message", None):
+            return  # the same state repeated by the next poll
+        self._session_desync_message = message
+        if not was_desynced:
+            logger.error("[%s] %s", self.name, message)
+        if self._running:
+            self._mark_degraded()
 
     def _log_delivery_status(self, data: dict[str, Any]) -> None:
         """One gateway.log line per delivery/read status change of a message Hermes sent (Baileys

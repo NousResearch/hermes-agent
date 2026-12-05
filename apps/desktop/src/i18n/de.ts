@@ -29,6 +29,7 @@ import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introDe } from './intro-de'
+import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
@@ -65,12 +66,9 @@ export const deOverrides = {
     },
     card: {
       kindManaged: 'Verwaltet',
-      kindCatalog: 'MCP · Katalog',
       kindCustom: 'MCP · Benutzerdefiniert',
       kindPlugin: (plugin: string) => `MCP · Plugin ${plugin}`,
       inCatalog: 'Im Hermes-Katalog',
-      hostedTwin: 'Verwaltete Version verfügbar',
-      alsoLocal: 'Läuft auch auf diesem Gerät',
       open: (name: string) => `${name} öffnen`,
       turnServerOn: (name: string) => `${name} einschalten`,
       turnServerOff: (name: string) => `${name} ausschalten`,
@@ -99,7 +97,6 @@ export const deOverrides = {
       verb: {
         authenticate: 'Authentifizieren',
         connect: 'Verbinden',
-        install: 'Installieren',
         openLogs: 'Logs öffnen',
         reconnect: 'Neu verbinden',
         stopWaiting: 'Warten beenden',
@@ -179,11 +176,6 @@ export const deOverrides = {
       removeServerTitle: (name: string) => `${name} entfernen?`,
       removeServerBody: 'Der Eintrag wird aus mcp.json auf diesem Computer entfernt. Sonst wird nichts gelöscht.',
       appSwitch: (name: string) => `Hermes darf ${name} verwenden`,
-      waysTitle: (name: string) => `Wo ${name} läuft`,
-      wayNotConnected: (name: string) => `Noch nicht verbunden. Melden Sie sich im Browser bei ${name} an.`,
-      wayHosted: 'Verwaltet',
-      bothOn: (name: string) => `Beide sind an, daher sieht Hermes jedes ${name}-Tool doppelt.`,
-      turnOffLocal: 'Lokalen Server ausschalten',
       providedByPlugin: (plugin: string) => `Bereitgestellt vom Plugin ${plugin}`,
       openPlugins: 'Tab „Plugins“ öffnen',
       nousLine: 'Nous-Apps folgen Ihrem Konto, nicht dem Profil.',
@@ -204,7 +196,6 @@ export const deOverrides = {
 
     tools: {
       title: 'Tools',
-      notInstalledBody: 'Installieren Sie ihn auf diesem Gerät, um seine Tools zu sehen.',
       summaryTitle: (name: string) => `Was Hermes mit ${name} tun darf`,
       summaryPreviewTitle: (name: string) => `Was Hermes mit ${name} tun könnte, sobald Sie verbunden sind`,
       summaryCount: (count: number) => `${count} Tool${count === 1 ? '' : 's'}`,
@@ -456,6 +447,10 @@ export const deOverrides = {
       methodNotAllowed:
         'Das Desktop-Backend hat diese Anfrage abgelehnt (405 Method Not Allowed). Starten Sie Hermes Desktop neu.',
       microphonePermission: 'Die Mikrofonberechtigung wurde verweigert.',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'Der Server hat einen Fehler zurückgegeben. Versuchen Sie es erneut.'
+          : `Der Server hat einen Fehler zurückgegeben (${status}). Versuchen Sie es erneut.`,
       openaiRejectedApiKey:
         'OpenAI hat Ihren API-Key abgelehnt. Aktualisieren Sie ihn unter Einstellungen → Schlüssel und versuchen Sie es erneut.',
       openaiTtsNeedsKey: 'OpenAI-TTS braucht VOICE_TOOLS_OPENAI_KEY oder OPENAI_API_KEY.',
@@ -789,6 +784,8 @@ export const deOverrides = {
       mcp: 'MCP',
       archivedChats: 'Archivierte Chats',
       sessions: 'Sessions',
+      usage: 'Nutzung',
+      system: 'System',
       backup: 'Sicherung & Übertragung',
       backupOnly: 'Sicherung',
       about: 'Über',
@@ -997,7 +994,7 @@ export const deOverrides = {
         description: 'Arbeitsbereich mit geringer Blendung'
       },
       system: {
-        label: 'System',
+        label: 'Automatisch',
         description: 'Der Darstellung des Systems folgen'
       }
     },
@@ -1533,7 +1530,13 @@ export const deOverrides = {
       screenRecording: 'Bildschirmaufnahme',
       driverHealth: 'Treiberstatus'
     },
-    about: { updates: 'Updates', channel: deUpdateChannel },
+    about: {
+      updates: 'Updates',
+      channel: deUpdateChannel,
+      prestageTitle: 'Updates im Hintergrund vorbereiten',
+      prestageDesc: 'App-Updates herunterladen und vorbereiten, während Hermes läuft, damit der Neustart nur Sekunden dauert.',
+      prestageFailed: 'Hintergrund-Update-Einstellung konnte nicht gespeichert werden'
+    },
     config: {
       minimizeToTrayTitle: 'In den Infobereich minimieren',
       minimizeToTrayDesc:
@@ -1894,7 +1897,14 @@ export const deOverrides = {
     },
     search: {
       placeholder: 'Alle Einstellungen durchsuchen…',
-      pill: 'Suchen'
+      pill: 'Suchen',
+      menuPlaceholder: 'Einstellungen durchsuchen…',
+      menuLabel: 'Einstellungen durchsuchen',
+      appearancePlaceholder: 'Darstellung durchsuchen…',
+      advancedPlaceholder: 'Erweitert durchsuchen…',
+      noResults: query => `Keine Einstellungen passen zu „${query}“.`,
+      searchAll: 'Alle Einstellungen durchsuchen',
+      agentPrefix: 'Agent'
     },
     profileScope: {
       appliesTo: 'Gilt für',
@@ -1913,9 +1923,6 @@ export const deOverrides = {
       serverJson: 'Server-JSON',
       remove: 'Entfernen',
       test: 'Verbindung testen',
-      catalogLoading: 'MCP-Katalog wird geladen…',
-      catalogInstallFailed: name => `${name} konnte nicht installiert werden`,
-      catalogEnvRequired: 'Füllen Sie die erforderlichen Werte aus, bevor Sie installieren.',
       capabilitySummary: (tools, prompts, resources) =>
         `${[`${tools} Tools`, ...(prompts ? [`${prompts} Prompts`] : []), ...(resources ? [`${resources} Ressourcen`] : [])].join(', ')} aktiviert`,
       costTokens: tokens => `~${tokens} Tok/Aufruf`,
@@ -1951,7 +1958,7 @@ export const deOverrides = {
       perMonth: (amount: string) => `${amount}/Monat`,
       creditsPerMonth: (amount: string) => `${amount} Credits/Monat`,
       usageLabel: (label: string) => `${label}-Nutzung`,
-      freeTier: {
+  freeTier: {
         signIn: 'Anmelden',
         title: 'Sie nutzen den kostenlosen Nous-Tarif',
         message: 'Melden Sie sich mit einem Nous-Konto an, um weitere Modelle und Tools freizuschalten.',
@@ -2013,10 +2020,10 @@ export const deOverrides = {
         invoices: 'Rechnungen',
         plan: 'Tarif',
         paymentAndCredits: 'Zahlung & Credits',
-        usage: 'Nutzung'
+        usage: 'Tariflimits'
       },
       usage: {
-        title: 'Nutzung'
+        title: 'Tariflimits'
       },
       buyCredits: {
         customAmount: 'Eigener Credit-Betrag',
@@ -2752,6 +2759,15 @@ export const deOverrides = {
     commandCenter: 'Command Center',
     appearance: 'Darstellung',
     settings: 'Einstellungen',
+    allAgents: 'Alle Agenten',
+    agentLabel: 'Agent',
+    portalBilling: 'Abrechnung und Guthaben werden im Portal verwaltet',
+    status: 'Status',
+    troubleshooting: 'Fehlerbehebung',
+    logs: 'Protokolle',
+    thisDevice: 'Dieses Gerät',
+    activeChats: 'Aktive Chats',
+    versionLabel: 'Version',
     changeTheme: 'Design wechseln',
     changeColorMode: 'Farbmodus wechseln…',
     pets: {
@@ -3799,6 +3815,26 @@ export const deOverrides = {
       finishedUnread: 'Abgeschlossen – ungelesen',
       backgroundRunning: 'Hintergrundaufgabe läuft',
       draftSession: 'Entwurf – noch nichts gesendet',
+      statusWorking: 'Arbeitet',
+      statusNeedsYou: 'Braucht dich',
+      statusNeedsInput: 'Eingabe nötig',
+      statusDelegatingSimple: count => `${count} aktiv`,
+      statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'Subagent' : 'Subagenten'}`,
+      statusBackgroundSimple: 'Läuft',
+      statusBackgroundAdvanced: 'Hintergrundjob',
+      popoverWorkingSimple: count => `Antwort wird geschrieben · ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'} aktiv`,
+      popoverWorkingAdvanced: count => `Antwort wird geschrieben · ${count} ${count === 1 ? 'Subagent' : 'Subagenten'} aktiv`,
+      popoverDelegatingSimple: count => `Wird abgeschlossen · noch ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'}`,
+      popoverDelegatingAdvanced: count => `${count} ${count === 1 ? 'Subagent' : 'Subagenten'} aktiv`,
+      taskStatusRunning: 'Läuft',
+      taskStatusDone: 'Fertig',
+      srDelegatingSimple: count => `Antwort bereit, ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'} laufen noch`,
+      srDelegatingAdvanced: count => `Antwort bereit, ${count} ${count === 1 ? 'Subagent' : 'Subagenten'} laufen noch`,
+      srAllTasksDoneSimple: 'alle Aufgaben fertig',
+      srAllTasksDoneAdvanced: 'alle Subagenten fertig',
+      rollupNeedsYou: count => `${count} braucht dich`,
+      rollupWorking: count => `${count} arbeitet`,
+      rollupRunning: count => `${count} aktiv`,
       handoffOrigin: platform => `Übergeben von ${platform}`,
       ownedByProfile: profile => `Profil: ${profile}`,
       renamed: 'Umbenannt',
@@ -3832,6 +3868,7 @@ export const deOverrides = {
     markAllRead: 'Alle als gelesen markieren'
   },
   composer: {
+    ...portalComposerCopy.de,
     message: 'Nachricht',
     switchingProfile: profile => `Wechsel zu ${profile}…`,
     switchingProfileSlow: 'Verbindung wird noch hergestellt. Nachrichten, die du jetzt sendest, warten und gehen an diesen Agenten.',
@@ -3880,6 +3917,7 @@ export const deOverrides = {
     stopDictation: 'Diktat stoppen',
     transcribingDictation: 'Transkribiert Diktat',
     voiceControls: 'Sprache',
+    sessionControls: 'Sitzungssteuerung',
     voiceEngine: 'Sprachchat-Engine',
     voiceEngineChained: 'Sprache-zu-Text + Hermes-Stimme',
     voiceEngineLive: 'GPT-Live (Vollduplex, delegiert an Hermes)',
@@ -4306,6 +4344,8 @@ export const deOverrides = {
     openDownloadPage: 'Download-Seite öffnen',
     latestBody: 'Sie verwenden die neueste Version.',
     latestBodyBackend: 'Das Backend läuft mit der neuesten Version.',
+    latestBodyBackendTrack: track => `Das Backend läuft mit der neuesten Version (${track}).`,
+    latestBodyBackendAhead: track => `Das Backend ist dem neuesten Release voraus (${track}).`,
     allSetTitle: 'Alles bereit',
     availableTitle: 'Neues Update verfügbar',
     availableBody: 'Eine neue Hermes-Version ist bereit zur Installation.',
@@ -4314,6 +4354,9 @@ export const deOverrides = {
     availableBodyNoChangelog:
       'Eine neuere Version ist bereit. Release-Notizen sind für diesen Installationstyp nicht verfügbar.',
     updateNow: 'Jetzt aktualisieren',
+    restartToUpdate: 'Zum Aktualisieren neu starten',
+    updateStagedReady: 'Update bereit — zum Anwenden neu starten',
+    updatePreparingBackground: 'Update wird im Hintergrund vorbereitet…',
     maybeLater: 'Später',
     moreChanges: count => `+ ${count} weitere Änderung${count === 1 ? '' : 'en'} enthalten.`,
     copyFullLog: 'Vollständiges Änderungsprotokoll kopieren',
@@ -4458,6 +4501,17 @@ export const deOverrides = {
     openLogs: 'Logs öffnen'
   },
   onboarding: deOnboarding,
+  pageDescriptions: {
+    library: 'Bilder, Dateien und Links, die deine Agenten erstellt oder gespeichert haben – alles an einem Ort.',
+    agent: 'Was dieser Agent kann, was er weiß und wann er selbstständig arbeitet.',
+    providers:
+      'Die KI-Dienste, auf denen deine Agenten laufen. Melde dich mit einem Konto an oder füge einen Schlüssel hinzu.',
+    toolsKeys: 'Schlüssel, mit denen deine Agenten externe Werkzeuge wie Websuche oder Sprache nutzen können.',
+    mainModel: 'Das Modell, mit dem neue Chats starten, und wie gründlich es nachdenkt.',
+    behavior: 'Wie deine Agenten mit dir sprechen und was sie in einem Chat anzeigen.',
+    projectsDiscovery:
+      'Wo deine Agenten auf diesem Computer arbeiten und welche Ordner Hermes nach Projekten durchsucht.'
+  },
   freeTier: {
     providerRowTitle: 'Nous · Gratis-Tarif',
     providerRowPitch: 'Melden Sie sich mit einem Nous-Konto an, um mehr Modelle und Tools freizuschalten.',
@@ -4980,6 +5034,7 @@ export const deOverrides = {
     thread: {
       loadingSession: 'Session wird geladen',
       showEarlier: 'Frühere Nachrichten anzeigen',
+      showNewer: 'Neuere Nachrichten anzeigen',
       loadingResponse: 'Hermes lädt eine Antwort',
       loadingLocalModel: model => `${model} wird in den Speicher geladen`,
       processingPrompt: 'Verarbeite Prompt',
@@ -5524,6 +5579,8 @@ export const deOverrides = {
     providerCredentialRequired:
       'Fügen Sie Anmeldedaten für einen Anbieter hinzu, bevor Sie Ihre erste Nachricht senden.',
     emptySlashCommand: 'leerer Slash-Befehl',
+    steerAttachmentsIgnoredBody:
+      'Steuern kann keine Anhänge mitnehmen; verwende /queue oder sende es nach dem Durchlauf.',
     desktopCommands: 'Desktop-Befehle',
     skillCommandsAvailable: count => `${count} Fähigkeitsbefehle verfügbar.`,
     warningLine: message => `Warnung: ${message}`,

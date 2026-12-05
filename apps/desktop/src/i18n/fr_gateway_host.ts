@@ -59,6 +59,9 @@ export const frGatewayHost: GatewayHostTranslations = {
     noLan: "Cet ordinateur n'a aucune adresse réseau accessible aux autres appareils.",
     modePublic: 'Ma propre URL',
     modePublicDetail: port =>
-      `Une adresse HTTPS que vous gérez déjà, comme Tailscale Serve ou un tunnel, redirigée vers http://127.0.0.1:${port}.`
+      `Une adresse HTTPS que vous gérez déjà, comme Tailscale Serve ou un tunnel, redirigée vers http://127.0.0.1:${port}.`,
+    multiAccount: providers =>
+      `La connexion via ${providers} peut admettre plus d'un compte. Toute personne connectée agit en votre nom, avec les mêmes discussions, la même mémoire, le même agent et le même terminal. Donnez à chacun son propre profil ou sa propre instance Hermes.`,
+    multiAccountDocs: 'Un seul propriétaire par Hermes'
   }
 }

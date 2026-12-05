@@ -1,19 +1,18 @@
-/* Safety & Approvals (895:20036): the approval modes are radio rows on a list card. The selected
-   mode takes the brand selection and a brand icon tile; the others keep a neutral tile. */
+/* Safety & Approvals (895:20036): the approval modes are radio rows on the shared bleeding card.
+   The selected mode takes the brand selection and a brand icon tile; the others keep a neutral tile. */
 .portal-safety-options {
   display: grid;
   min-width: 0;
-  margin: 0;
-  padding: 0;
 }
 
 .portal-safety-mode {
   display: grid;
-  min-height: 4rem;
+  min-height: 0;
   grid-template-columns: 2rem minmax(0, 1fr) 1rem;
   align-items: center;
   gap: 2px 1.25rem;
-  padding: 0.75rem 1rem;
+  padding-block: var(--portal-settings-row-pad);
+  padding-inline: 0;
   cursor: pointer;
 }
 

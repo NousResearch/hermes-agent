@@ -260,37 +260,47 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
   const { t } = useI18n()
   const docsUrl = group.docsUrl?.trim()
   const description = group.description?.trim()
-  const expandable = Boolean(description || docsUrl || group.advanced.length > 0)
+  const editKey = `${group.name}:${group.primary[0]}`
+  const primarySet = Boolean(group.primary[1].is_set)
+  const busy = rowProps.saving === group.primary[0]
+  // Every provider card opens its configuration: the row itself used to be
+  // inert when the catalog carried no description/docs/advanced metadata, which
+  // is common for a provider configured only in a non-default profile. Opening
+  // the card also puts its primary key into edit mode, so the remove control is
+  // reachable from the row instead of a hidden in-field state.
+  const open = () => {
+    if (!expanded) {
+      rowProps.setEdits(current => (current[editKey] === undefined ? { ...current, [editKey]: '' } : current))
+    }
+
+    onToggle()
+  }
 
   return (
     <div
+      aria-expanded={expanded}
       className={cn(
-        '@container group/card rounded-[6px] p-3 transition-colors',
-        expandable && 'cursor-pointer',
-        expandable && !expanded && 'row-hover',
+        '@container group/card cursor-pointer rounded-[6px] p-3 transition-colors',
+        !expanded && 'row-hover',
         expanded && 'bg-(--ui-bg-quaternary) ring-1 ring-(--ui-stroke-secondary)'
       )}
       data-setting=""
-      onClick={expandable ? onToggle : undefined}
-      onKeyDown={
-        expandable
-          ? e => {
-              // Only the card's own focus toggles it — ignore Enter/Space
-              // bubbling up from the inputs/buttons inside (Enter saves a key,
-              // Space types a space) so keyboard editing never collapses the card.
-              if (e.target !== e.currentTarget) {
-                return
-              }
+      onClick={open}
+      onKeyDown={e => {
+        // Only the card's own focus toggles it — ignore Enter/Space
+        // bubbling up from the inputs/buttons inside (Enter saves a key,
+        // Space types a space) so keyboard editing never collapses the card.
+        if (e.target !== e.currentTarget) {
+          return
+        }
 
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                onToggle()
-              }
-            }
-          : undefined
-      }
-      role={expandable ? 'button' : undefined}
-      tabIndex={expandable ? 0 : undefined}
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          open()
+        }
+      }}
+      role="button"
+      tabIndex={0}
     >
       {/* Same grid as CredentialKeyCard: 1 col stacked, 2 cols at @2xl, p-3 =
           gap-3, items-start, label row h-8 to line up with the input row. */}
@@ -307,13 +317,28 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
             {group.name}
           </span>
 
-          {expandable && (
-            <ChevronDown
-              className={cn(
-                'size-3.5 shrink-0 text-muted-foreground transition',
-                expanded ? 'rotate-180 opacity-100' : 'opacity-0 group-hover/card:opacity-100'
-              )}
-            />
+          <ChevronDown
+            className={cn(
+              'size-3.5 shrink-0 text-muted-foreground transition',
+              expanded ? 'rotate-180 opacity-100' : 'opacity-0 group-hover/card:opacity-100'
+            )}
+          />
+
+          {primarySet && (
+            <Button
+              aria-label={`${t.common.remove} ${group.name}`}
+              className="ms-auto shrink-0 text-muted-foreground hover:text-destructive"
+              disabled={busy}
+              onClick={e => {
+                e.stopPropagation()
+                void rowProps.onClear(group.primary[0], editKey)
+              }}
+              size="icon-xs"
+              type="button"
+              variant="ghost"
+            >
+              {busy ? <Loader2 className="size-3 animate-spin" /> : <Trash2 className="size-3" />}
+            </Button>
           )}
         </div>
 
@@ -321,7 +346,7 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
           className="min-w-0"
           onClick={e => e.stopPropagation()}
           onFocus={() => {
-            if (expandable && !expanded) {
+            if (!expanded) {
               onExpand()
             }
           }}
@@ -336,7 +361,7 @@ export function ProviderKeyRows({ expanded, group, onExpand, onToggle, rowProps 
           />
         </div>
 
-        {expandable && expanded && (
+        {expanded && (
           <div className="grid gap-3 @2xl:col-span-2" onClick={e => e.stopPropagation()}>
             {description && (
               <p className="text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">

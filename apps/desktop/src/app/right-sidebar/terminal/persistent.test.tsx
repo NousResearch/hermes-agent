@@ -78,6 +78,25 @@ function installRaf() {
   }
 }
 
+/** Fake `hermesDesktop.zoom`; `fire()` delivers one zoom change to the tracker. */
+function installZoomBridge() {
+  let zoomListener: (() => void) | null = null
+  ;(window as unknown as { hermesDesktop?: Record<string, unknown> }).hermesDesktop = {
+    ...((window as unknown as { hermesDesktop?: Record<string, unknown> }).hermesDesktop ?? {}),
+    zoom: {
+      onChanged: vi.fn((callback: () => void) => {
+        zoomListener = callback
+
+        return () => {
+          zoomListener = null
+        }
+      })
+    }
+  }
+
+  return { fire: () => zoomListener?.() }
+}
+
 function Harness() {
   return (
     <>
@@ -404,5 +423,104 @@ describe('PersistentTerminal rect tracking', () => {
     expect(overlay.style.pointerEvents).toBe('none')
     // The PTY survives — only the overlay stands down.
     expect(mount.container!.querySelector('[data-testid="terminal-workspace"]')).not.toBeNull()
+  })
+
+  it('converts slot bounds from screen px to layout px under Webapp CSS zoom and remeasures on zoom changes', () => {
+    const raf = installRaf()
+    const zoom = installZoomBridge()
+
+    let currentRect = rect(150, 375, 1125, 750)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => currentRect)
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+
+    try {
+      mount.render(<Harness />)
+
+      const overlay = mount.container!.lastElementChild as HTMLElement
+      expect(overlay.style.top).toBe('120px')
+      expect(overlay.style.left).toBe('300px')
+      expect(overlay.style.width).toBe('900px')
+      expect(overlay.style.height).toBe('600px')
+
+      act(() => {
+        raf.runNext()
+      })
+      expect(raf.pending()).toBe(0)
+
+      // Live zoom change to 110%: IEEE-754 division (110 / 1.1 = 99.99999999999999)
+      // must still snap cleanly, and zoom triggers take a settle pass even if the
+      // first frame still reports the prior scale's rect (Blink 1-frame zoom lag).
+      act(() => {
+        zoom.fire()
+      })
+      expect(raf.pending()).toBe(1)
+
+      // Frame 1 still has the pre-zoom rect; settle frame must still be scheduled.
+      act(() => {
+        raf.runNext()
+      })
+      expect(raf.pending()).toBe(1)
+
+      window.document.documentElement.style.setProperty('--browser-ui-scale', '1.1')
+      currentRect = rect(110, 330, 990, 660)
+
+      act(() => {
+        raf.runNext()
+      })
+
+      expect(overlay.style.top).toBe('100px')
+      expect(overlay.style.left).toBe('300px')
+      expect(overlay.style.width).toBe('900px')
+      expect(overlay.style.height).toBe('600px')
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+    }
+  })
+
+  it('keeps the zoom settle pass when the zoom lands behind an already queued measure', () => {
+    const raf = installRaf()
+    const zoom = installZoomBridge()
+
+    let currentRect = rect(150, 375, 1125, 750)
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => currentRect)
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+
+    try {
+      mount.render(<Harness />)
+
+      const overlay = mount.container!.lastElementChild as HTMLElement
+      act(() => {
+        raf.runNext()
+      })
+      expect(raf.pending()).toBe(0)
+
+      // A window resize queues a frame first; the zoom change arrives while it
+      // waits, and a later resize must not take the zoom's place again.
+      act(() => {
+        window.dispatchEvent(new Event('resize'))
+        zoom.fire()
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(raf.pending()).toBe(1)
+
+      // That frame still sees the pre-zoom rect, so only the zoom's settle pass
+      // can pick up the new scale.
+      act(() => {
+        raf.runNext()
+      })
+      expect(raf.pending()).toBe(1)
+
+      window.document.documentElement.style.setProperty('--browser-ui-scale', '1.1')
+      currentRect = rect(110, 330, 990, 660)
+
+      act(() => {
+        raf.runNext()
+      })
+
+      expect(overlay.style.top).toBe('100px')
+      expect(overlay.style.height).toBe('600px')
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+    }
   })
 })

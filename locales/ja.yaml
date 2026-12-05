@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ このセッションの YOLO モードは **OFF** — 危険なコマンドには承認が必要です。"
     enabled: "⚡ このセッションの YOLO モードは **ON** — すべてのコマンドが自動承認されます。注意して使用してください。"
+    admin_only: "YOLO モードを有効にできるのはゲートウェイ管理者だけです。"
+    shared_refused: "共有チャットやスレッドでは YOLO モードを有効にできません — 他のメンバーにも適用されてしまいます。DM を使ってください。"
   shared:
     fallback_model_suffix: " — 代替モデル、本来は `{primary}`"
     session_db_unavailable: "セッションデータベースが利用できません。"
@@ -3735,9 +3737,9 @@ tips:
   t181: "Camofox（検出回避 Firefox）はプラグインになりました: hermes plugins install camofox。"
   t182: "browser_exec は複数のブラウザ操作を 1 回の Python 呼び出しで実行します — 移動・抽出・クリックをまとめて。"
   t183: "browser.dialog_policy はページのネイティブダイアログの扱いを決めます: must_respond（エージェントが browser_dialog で応答）、auto_dismiss、auto_accept。"
-  t184: "hermes mcp は Nous 承認済み MCP の対話型ピッカーを開き、キー 1 つでインストールできます。"
-  t185: "hermes mcp catalog はリポジトリに同梱されている Nous 承認済みの MCP サーバーを一覧表示します。"
-  t186: "hermes mcp install <name> はカタログの項目をインストールし、認証情報の入力を求め、有効にするツールを選択させてくれます。"
+  t184: "hermes mcp add <name> --url <url> --auth oauth はリモートの MCP サーバーに接続し、OAuth でサインインします。"
+  t185: "hermes mcp configure <name> はチェックリストを開き、サーバーのどのツールをエージェントに見せるかを選べます。"
+  t186: "hermes mcp test <name> は設定済みの MCP サーバーに接続してツールを一覧表示します。追加後の簡単な確認に使えます。"
   t187: "MCP サーバーは config.yaml で設定します。stdio と HTTP の両方のトランスポートに対応しています。"
   t188: "サーバーごとのツールフィルタリング: tools.include で特定のツールをホワイトリストに、tools.exclude でブラックリストに登録します。"
   t189: "MCP サーバーは実行時にツールセットを自動生成します。hermes tools でプラットフォームごとにオン/オフを切り替えられます。"
@@ -3958,6 +3960,9 @@ plan_usage:
   then_wait: "それまでは無料モデルのみ"
   then_wait_large: "それまで大型モデルは一時停止"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "プロファイル '{profile}' にはモデルプロバイダーが設定されていません。プロバイダーはプロファイルごとに選択します: `hermes -p {profile} model` を実行するか、{config_path} で model.provider を設定してください。"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 取り消したターンで変更されたファイル: {files}。/rollback でチェックポイントを一覧表示し、1 つを復元してください。"

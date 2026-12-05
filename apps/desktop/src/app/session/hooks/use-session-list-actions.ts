@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 
+import { ambientOwnerConnectionId } from '@/api/client'
 import { getApiRequestConnection, listAllProfileSessions, listSidebarSessions, type SessionInfo } from '@/hermes'
 import { sameCronSignature } from '@/lib/session-signatures'
 import {
@@ -20,6 +21,7 @@ import {
   SIDEBAR_FILTERED_PAGE_SIZE,
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
+import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
 import {
   $messagingSessions,
@@ -46,6 +48,7 @@ import {
   setSessionsLoading,
   stampMessagingRowsWithListServer
 } from '@/store/session'
+import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -54,6 +57,13 @@ import {
   tombstoneRowIds
 } from '@/store/session-removal'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
+import {
+  ensureSidebarSnapshotForScope,
+  finishSidebarSnapshotRefresh,
+  isSidebarSnapshotPainted,
+  markSidebarSnapshotLive,
+  sidebarSnapshotScopeForProfile
+} from '@/store/sidebar-snapshot'
 
 import { refreshCronJobs as refreshCronJobsStore } from '../../cron/cron-actions'
 
@@ -134,13 +144,27 @@ function dropRemovalRaced(sessions: SessionInfo[], snapshot: SessionTombstoneGen
 // in-flight first turns (message_count 0), pinned rows aged off the page, the
 // actively-viewed chat (its "working" flag clears a beat before the aggregator
 // sees the persisted row), and sessions whose turn just settled (same race, but
-// for a chat the user has already navigated away from). Pass `scope` to only
+// for a chat the user has already navigated away from). `listProfile` is the
+// profile the page lists ('all' = the unified view). Pass `scope` to only
 // keep the active row when it belongs to the profile being paged.
-function sessionsToKeep(scope?: string): Set<string> {
+function sessionsToKeep(listProfile: string, scope?: string): Set<string> {
+  // A gateway PICK is a live activation: the outgoing backend keeps its socket
+  // and its turns stay busy in the mirror (the fleet rail reports them there).
+  // A scoped page belongs to the backend it was fetched from, so a row that is
+  // busy on another one is not "live, not listed yet" — it is that backend's
+  // conversation. Keeping it paints it into this sidebar as if it lived here;
+  // the turn itself is untouched either way, only the row is dropped. The same
+  // goes for a turn there that finished a beat before this page landed. The
+  // unified view lists every connected gateway's chats, so there every live
+  // row is this list's own. The source is the fetch's own request scope
+  // (`'local'` for the local pool), which switches ahead of `$connection`.
+  const foreign = new Set(listProfile === 'all' ? [] : sessionIdsOutsideSource(ambientOwnerConnectionId()))
+  const local = (id: string) => !foreign.has(id)
+
   const keep = new Set<string>([
-    ...$workingSessionIds.get(),
+    ...$workingSessionIds.get().filter(local),
     ...$pinnedSessionIds.get(),
-    ...getRecentlySettledSessionIds()
+    ...getRecentlySettledSessionIds().filter(local)
   ])
 
   // Open tiles are user-visible state exactly like the selected row: a branch
@@ -163,6 +187,111 @@ function sessionsToKeep(scope?: string): Set<string> {
   }
 
   return keep
+}
+
+interface RefreshSnapshot {
+  /** Rows on screen came from the cache when this refresh opened. */
+  painted: boolean
+  scope: null | string
+}
+
+/** Paint the cached page for the refresh's (machine, profile) before its RPC
+ *  leaves. No descriptor observed yet means no machine coordinate, so the
+ *  cache is a no-op until one lands. */
+function openRefreshSnapshot(sessionProfile: string): RefreshSnapshot {
+  const scope = sidebarSnapshotScopeForProfile(sessionProfile)
+
+  if (scope) {
+    ensureSidebarSnapshotForScope(scope)
+  }
+
+  return { painted: scope !== null && isSidebarSnapshotPainted(scope), scope }
+}
+
+/** Re-read the scope for the connection serving the NEXT attempt: a gateway
+ *  activation can re-point the window mid-request, and the page must be cached
+ *  under the machine that answered it. */
+function retargetRefreshSnapshot(snapshot: RefreshSnapshot, sessionProfile: string): void {
+  const scope = sidebarSnapshotScopeForProfile(sessionProfile)
+
+  if (scope === snapshot.scope) {
+    return
+  }
+
+  snapshot.scope = scope
+
+  if (scope) {
+    ensureSidebarSnapshotForScope(scope)
+  }
+
+  snapshot.painted = scope !== null && isSidebarSnapshotPainted(scope)
+}
+
+/** Cache-painted failure surface: a provisional list must still surface a hard
+ *  failure instead of silently keeping stale rows. */
+function noteSnapshotFailure(owns: boolean, showLoading: boolean, snapshot: RefreshSnapshot): void {
+  if (!owns) {
+    return
+  }
+
+  if (showLoading || snapshot.painted || (snapshot.scope !== null && isSidebarSnapshotPainted(snapshot.scope))) {
+    setSessionsLoadError(true)
+  }
+}
+
+/** Cache-written error surface: a provisional list must still surface a hard
+ *  failure instead of silently keeping stale rows. */
+function shouldSurfaceSessionsLoadError(args: {
+  loading: boolean
+  recentsErrors: Array<{ profile?: string }> | undefined
+  recentsSessions: SessionInfo[] | undefined
+  scopedRetry: boolean
+  snapshot: RefreshSnapshot
+  storage: Record<string, string> | undefined
+}): boolean {
+  const provisional =
+    args.loading ||
+    args.snapshot.painted ||
+    (args.snapshot.scope !== null && isSidebarSnapshotPainted(args.snapshot.scope))
+  const retryable =
+    Boolean(args.scopedRetry) ||
+    Boolean(
+      args.recentsErrors?.filter(error => error.profile === undefined || !args.storage?.[error.profile]).length
+    )
+
+  return provisional && retryable && (args.recentsSessions?.length ?? 0) === 0
+}
+
+/** Adopt the live page as the cache only for the scope that actually answered,
+ *  and never when the scope failed with no authoritative rows (that failure
+ *  would erase a good cache). */
+function markSnapshotIfAuthoritative(args: {
+  committed: SessionInfo[] | null
+  errors: Array<{ profile?: string }> | undefined
+  recentsSessions: SessionInfo[] | undefined
+  sessionProfile: string
+  snapshot: RefreshSnapshot
+}): void {
+  if (args.snapshot.scope === null) {
+    return
+  }
+
+  if (args.errors?.length && (args.recentsSessions?.length ?? 0) === 0) {
+    return
+  }
+
+  if (sidebarSnapshotScopeForProfile(args.sessionProfile) !== args.snapshot.scope) {
+    return
+  }
+
+  markSidebarSnapshotLive(args.snapshot.scope, args.committed)
+}
+
+/** Finish the scope that actually served the request, never an obsolete one. */
+function finishRefreshSnapshot(snapshot: RefreshSnapshot, owns: boolean): void {
+  if (owns && snapshot.scope) {
+    finishSidebarSnapshotRefresh(snapshot.scope)
+  }
 }
 
 interface UseSessionListActionsArgs {
@@ -322,7 +451,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         ...mergeSessionPage(
           prev.filter(inPlatform),
           carryForwardFailedProfileSessions(prev.filter(inPlatform), incoming, result.errors),
-          sessionsToKeep()
+          sessionsToKeep(displayProfile)
         )
       ])
 
@@ -365,6 +494,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         return
       }
 
+      // Paint the last page for this exact (machine, profile) before the RPC
+      // leaves: a cold launch or a context switch shows populated rows while
+      // the live list is still in flight. Live rows are never replaced.
+      const snapshot = openRefreshSnapshot(sessionProfile)
+
       const requestId = refreshSessionsRequestRef.current + 1
       refreshSessionsRequestRef.current = requestId
       const switchToken = currentGatewaySwitchToken()
@@ -372,7 +506,9 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       // while the list is empty). Turn-complete / reconnect refreshes over a
       // populated list used to flip it true→false anyway, churning every
       // $sessionsLoading subscriber twice per turn for no visible change.
-      const showLoading = $sessions.get().length === 0
+      // A cache-painted page is provisional: until a live page lands, a hard
+      // failure still needs the retry surface, hence the painted arm.
+      const showLoading = $sessions.get().length === 0 || snapshot.painted
 
       if (showLoading && shouldPublish()) {
         setSessionsLoadError(false)
@@ -388,6 +524,10 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       // pre-archive-commit can land post-prune, and only the generation
       // delta (not tombstone membership) still names the doomed row then.
       const removalSnapshot = captureSessionTombstoneGenerations()
+      // Same for project moves: a page read before a membership write landed still has the old
+      // `project_id`, and must not put the chat back in its old project. Re-taken per request
+      // (`fetchPage`), so a re-read page owns every move that landed before it was asked for.
+      let membershipEpoch = captureMembershipWriteEpoch()
       const recordPinCounts = captureIaPinCounts(sessionProfile)
 
       try {
@@ -409,7 +549,9 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         let listServer: MessagingListServer | null = null
 
         const fetchPage = () => {
+          retargetRefreshSnapshot(snapshot, sessionProfile)
           listServer = messagingListServerForFetch(sessionProfile, getApiRequestConnection())
+          membershipEpoch = captureMembershipWriteEpoch()
 
           return listSidebarSessions({
             recentsProfile: sessionProfile,
@@ -451,10 +593,15 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             )
 
           setCorruptSessionStores(result.storage)
-          // A damaged store already has its own notice; Retry can't repair it.
-          const retryableErrors = recentsErrors?.filter(e => !result.storage?.[e.profile])
           setSessionsLoadError(
-            Boolean(showLoading && (scopedRetry || retryableErrors?.length) && (recents.sessions?.length ?? 0) === 0)
+            shouldSurfaceSessionsLoadError({
+              loading: showLoading,
+              recentsErrors,
+              recentsSessions: recents.sessions,
+              scopedRetry,
+              snapshot,
+              storage: result.storage
+            })
           )
           setSessionProfilesFailed(recentsErrors)
 
@@ -466,17 +613,38 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // that returns content-identical rows must keep the previous array
           // identity, or every sidebar memo keyed on $sessions recomputes and the
           // whole list re-renders once per turn/broadcast for nothing.
+          let committedRecents: SessionInfo[] | null = null
           setSessions(prev => {
+            // An unverified snapshot is not a reconciliation baseline: its rows
+            // may have been deleted/archived server-side, so they must not
+            // survive through the pin/selection/tile keep set. Start from the
+            // authoritative page instead.
+            const previous = snapshot.painted ? [] : prev
             const incoming = dropTombstoned(
-              carryForwardFailedProfileSessions(prev, recents.sessions ?? [], recents.errors ?? result.errors)
+              carryForwardFailedProfileSessions(previous, recents.sessions ?? [], recents.errors ?? result.errors)
             )
 
             // Filter AFTER the merge: the guard must also catch survivors
             // (a stale previous slice can still hold the doomed row through
             // the keep set once the tombstone prune has cleared membership).
-            const next = dropRemovalRaced(mergeSessionPage(prev, incoming, sessionsToKeep()), removalSnapshot)
+            const next = keepLandedPortalMemberships(
+              dropRemovalRaced(mergeSessionPage(previous, incoming, sessionsToKeep(sessionProfile)), removalSnapshot),
+              membershipEpoch
+            )
+
+            committedRecents = next
 
             return sameCronSignature(prev, next) ? prev : next
+          })
+          // The live page is now the cache: it replaces the snapshot (pins and
+          // the selected row survive the merge) or clears it on an explicit
+          // empty page, so deleted/archived rows cannot resurrect next launch.
+          markSnapshotIfAuthoritative({
+            committed: committedRecents,
+            errors: recentsErrors,
+            recentsSessions: recents.sessions,
+            sessionProfile,
+            snapshot
           })
           // "Is there another page?" instead of an exact total: the backend
           // reports which profiles filled their window, which costs nothing on
@@ -546,12 +714,14 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           )
         }
       } catch (error) {
-        if (owns() && showLoading) {
-          setSessionsLoadError(true)
-        }
+        noteSnapshotFailure(owns(), showLoading, snapshot)
 
         throw error
       } finally {
+        // A cache-painted refresh ends here whether the page landed or failed;
+        // the quiet busy state must not outlive its request.
+        finishRefreshSnapshot(snapshot, owns())
+
         // The newest refresh may inherit discovery over a populated cache, but
         // a newer switch owns its wipe-raised barrier. Switch generation, not
         // activation epoch, preserves release after a failed source activation;

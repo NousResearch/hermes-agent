@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
 import * as metrics from '@/store/ia-metrics'
 import * as profile from '@/store/profile'
@@ -13,8 +14,12 @@ import { $shellChoice } from '@/store/shell-variant'
 import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { type NewSessionPlacement, startNewSessionDrag } from '../new-session-drag'
+
 import { SimplifiedNewSession } from './simplified-new-session'
 import { rankNewSessionAgents } from './simplified-new-session-model'
+
+vi.mock('../new-session-drag', () => ({ startNewSessionDrag: vi.fn() }))
 
 beforeEach(() => {
   $selectedStoredSessionId.set(null)
@@ -22,6 +27,7 @@ beforeEach(() => {
   $shellChoice.set(true)
   $apiRequestScope.set({ connectionId: 'alpha', profile: 'research' })
   $connectionsRegistry.set(null)
+  $defaultProfileRoute.set(null)
   $fleetRoster.set(null)
   profile.$activeGatewayProfile.set('research')
   profile.$profiles.set([
@@ -38,6 +44,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   $shellChoice.set(false)
   $apiRequestScope.set({ connectionId: null, profile: null })
+  $defaultProfileRoute.set(null)
   profile.$activeGatewayProfile.set('default')
   profile.$profiles.set([])
   $fleetRoster.set(null)
@@ -99,6 +106,33 @@ it('claims the shortcut only while the toggle is on and the picker is mounted', 
   view.unmount()
   $shellChoice.set(true)
   expect(requestSimplifiedNewSession()).toBe(false)
+})
+
+it('opens a new chat in a split with the button’s agent from the right-click menu', () => {
+  const onSplit = vi.fn()
+  render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+  fireEvent.contextMenu(screen.getByRole('button', { name: 'New session' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Open in split' }))
+  expect(onSplit).toHaveBeenCalledExactlyOnceWith('right', {
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
+  expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+})
+
+it('drags the row onto a chat zone to create the new chat where it drops', () => {
+  const onSplit = vi.fn()
+  vi.mocked(startNewSessionDrag).mockClear()
+  render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+  fireEvent.pointerDown(screen.getByRole('button', { name: 'New session' }), { button: 0 })
+  const [[create]] = vi.mocked(startNewSessionDrag).mock.calls
+  create({ anchor: 'workspace', before: null, dir: 'bottom' } satisfies NewSessionPlacement)
+  expect(onSplit).toHaveBeenCalledExactlyOnceWith('bottom', {
+    anchor: 'workspace',
+    before: null,
+    profile: 'research',
+    route: { connectionId: 'alpha', profile: 'research' }
+  })
 })
 
 it('falls back to the existing action while the roster is empty', () => {
@@ -200,7 +234,7 @@ it('starts in the current agent with multiple agents without opening the picker'
 it('opens a chat with the picked agent at once and leaves the button on its own agent', () => {
   render(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
   openPicker()
-  fireEvent.click(screen.getByRole('option', { name: /^default ·/ }))
+  fireEvent.click(screen.getByRole('option', { name: /^Hermes ·/ }))
   expect(profile.newSessionInAgent).toHaveBeenCalledExactlyOnceWith({ connectionId: 'alpha', profile: 'default' })
   expect(screen.queryByRole('listbox')).toBeNull()
   // The pick did not re-target the button or the shortcut: both still use the viewed chat's agent.
@@ -226,7 +260,7 @@ it('starts in the viewed session’s agent without moving the ambient profile', 
       sessions={[makeSessionInfo({ id: 'viewed-default', connection_id: 'alpha', profile: 'default' })]}
     />
   )
-  expect(screen.getByRole('combobox').getAttribute('aria-label')).toContain('default')
+  expect(screen.getByRole('combobox').getAttribute('aria-label')).toContain('Hermes')
   fireEvent.click(screen.getByRole('button', { name: 'New session' }))
   expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'default' })
   expect(profile.$activeGatewayProfile.get()).toBe('research')
@@ -263,7 +297,7 @@ it('uses a hidden chat’s exact tile owner and preserves its remote profile map
     targetProfile: 'default'
   })
   openPicker()
-  fireEvent.click(screen.getByRole('option', { name: /^default ·/ }))
+  fireEvent.click(screen.getByRole('option', { name: /^Hermes ·/ }))
   expect(profile.newSessionInAgent).toHaveBeenLastCalledWith({ connectionId: 'alpha', profile: 'default' })
 })
 
@@ -282,8 +316,29 @@ it('targets the agent pinned for the draft on screen, not the ambient profile', 
   profile.$newChatRoute.set({ connectionId: 'alpha', profile: 'default' })
   render(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
 
-  expect(screen.getByRole('combobox').getAttribute('aria-label')).toContain('default')
+  expect(screen.getByRole('combobox').getAttribute('aria-label')).toContain('Hermes')
   fireEvent.click(screen.getByRole('button', { name: 'New session' }))
   expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'default' })
   profile.$newChatRoute.set(null)
+})
+
+it('starts blank with the saved default agent on this machine and keeps remote defaults separate', () => {
+  $defaultProfileRoute.set({ connectionId: 'alpha', profile: 'research' })
+  const view = render(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
+  openPicker()
+  fireEvent.click(screen.getByRole('option', { name: /Start blank chat/ }))
+  expect(profile.newSessionInAgent).toHaveBeenLastCalledWith({ connectionId: 'alpha', profile: 'research' })
+
+  $defaultProfileRoute.set({ connectionId: 'beta', profile: 'research' })
+  view.rerender(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
+  openPicker()
+  fireEvent.click(screen.getByRole('option', { name: /Start blank chat/ }))
+  expect(profile.newSessionInAgent).toHaveBeenLastCalledWith({ connectionId: 'alpha', profile: 'default' })
+
+  $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+  $defaultProfileRoute.set({ connectionId: null, profile: 'research' })
+  view.rerender(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
+  openPicker()
+  fireEvent.click(screen.getByRole('option', { name: /Start blank chat/ }))
+  expect(profile.newSessionInAgent).toHaveBeenLastCalledWith({ connectionId: 'local', profile: 'research' })
 })

@@ -1136,6 +1136,17 @@ function ModelFamilyRow({
       : null
   ].filter((setting): setting is string => Boolean(setting))
 
+  // `ModelPrice` paints nothing for a payload with no rates: treat that as an
+  // absent fact so the right-hand column does not reserve an empty gap.
+  const priceShown =
+    showPricing && Boolean(pricing) && !windowPlan && Boolean(pricing?.free || pricing?.input || pricing?.output)
+
+  // The row's right-hand column exists only when it has something to say:
+  // otherwise its `gap-2` would leave a spacer between the name and the
+  // checkmark/chevron.
+  const hasSecondaryFacts =
+    limit.reset !== null || Boolean(loadProgress) || priceShown || Boolean(windowPlan && chip) || settings.length > 0
+
   // Clicking the row commits the model and closes; the edit submenu
   // (reasoning/fast) is reached by HOVER, so you can tweak those without
   // the click dismissing everything. The trailing caret is what advertises
@@ -1191,7 +1202,7 @@ function ModelFamilyRow({
             className={cn(
               '-mx-0.5 grid size-4 shrink-0 place-items-center rounded-sm transition-colors duration-100 hover:text-foreground hover:transition-none',
               favorite
-                ? 'text-(--ui-text-secondary)'
+                ? 'text-(--ui-text-primary)'
                 : 'text-(--ui-text-quaternary) group-hover/model:text-(--ui-text-tertiary) group-hover/model:transition-none group-data-[kb-active]/model:text-(--ui-text-tertiary)'
             )}
             onClick={event => {
@@ -1205,7 +1216,7 @@ function ModelFamilyRow({
             <Codicon name={favorite ? 'star-full' : 'star-empty'} size="0.75rem" />
           </button>
         </Tip>
-        <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', limit.tone)}>
+        <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)}>
           {decoration.icon !== undefined ? <ModelMenuRowIcon icon={decoration.icon} /> : null}
           <span className="min-w-0 truncate">
             <HighlightMatches foldSeparators query={search} text={name} />
@@ -1217,25 +1228,33 @@ function ModelFamilyRow({
             </Badge>
           ) : null}
         </span>
-        <ModelResetBadge time={limit.reset} />
-        {loadProgress ? (
-          <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
-            <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
-              <span
-                className="block h-full rounded-full bg-primary transition-[width] duration-500"
-                style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
-              />
-            </span>
-            <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
+        {/* Secondary facts (reset, price, effort…) may wrap inside this column
+            while the name above keeps its floor: a wide price or sale tag must
+            never squeeze the model name to a stub (#163445). The column is
+            absent when empty so it cannot push the name off the checkmark. */}
+        {hasSecondaryFacts ? (
+          <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+            <ModelResetBadge time={limit.reset} />
+            {loadProgress ? (
+              <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
+                <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
+                  <span
+                    className="block h-full rounded-full bg-primary transition-[width] duration-500"
+                    style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
+                  />
+                </span>
+                <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
+              </span>
+            ) : null}
+            {priceShown && pricing ? <ModelPrice pricing={pricing} /> : null}
+            {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
+            {settings.map((setting) => (
+              <ModelChip key={setting} setting>
+                {setting}
+              </ModelChip>
+            ))}
           </span>
         ) : null}
-        {showPricing && pricing && !windowPlan ? <ModelPrice pricing={pricing} /> : null}
-        {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
-        {settings.map(setting => (
-          <ModelChip key={setting} setting>
-            {setting}
-          </ModelChip>
-        ))}
         {isCurrent ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
       </DropdownMenuSubTrigger>
       <ModelEditSubmenu

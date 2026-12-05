@@ -65,7 +65,6 @@ export const enRedesign: RedesignOverlay = {
       disconnectBody:
         'This disconnects the account for all agents using the same Nous account, not just this agent. You can connect again at any time.',
       appSwitch: (name: string) => `The agent can use ${name}`,
-      bothOn: (name: string) => `Both are on, so the agent sees every ${name} tool twice.`,
       nousLine: 'Nous apps follow your account, not the agent.',
       rulesSignIn: 'Sign in to change what the agent may do here.'
     },
@@ -326,7 +325,9 @@ export const enRedesign: RedesignOverlay = {
         startStages: {
           restarting: 'Restarting Hermes to start the web app.'
         },
-        restartGateway: 'Restart Hermes'
+        restartGateway: 'Restart Hermes',
+        multiAccount: providers =>
+          `Sign-in through ${providers} can let in more than one account. Everyone who signs in acts as you, with the same chats, memory, agents and terminal. Give each person their own agent or Hermes install.`
       },
       title: 'Machine connection',
       intro:
@@ -486,7 +487,7 @@ export const enRedesign: RedesignOverlay = {
   commandCenter: {
     sectionEntries: {
       system: {
-        detail: 'Machine status, logs, restart/update'
+        detail: 'Machine status, logs, and diagnostics'
       },
       sessions: {
         title: 'Chats panel',
@@ -733,6 +734,7 @@ export const enRedesign: RedesignOverlay = {
     newSessionIn: label => `New chat in ${label}`
   },
   composer: {
+    portalPlaceholders: ['Ask Hermes anything', 'Give Hermes a task', 'Make a routine with Hermes'],
     voiceEngineChained: 'Speech-to-text + agent voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to the agent)',
     commandDescs: {
@@ -766,7 +768,8 @@ export const enRedesign: RedesignOverlay = {
     ],
     queueDroppedBody:
       'This background queue entry was dropped because its chat could not be resumed after repeated attempts. Nothing else in the queue was affected.',
-    browseAllSessions: 'Browse all chats…'
+    browseAllSessions: 'Browse all chats…',
+    sessionControls: 'Chat controls'
   },
   statusStack: {
     coding: {

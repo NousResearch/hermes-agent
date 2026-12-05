@@ -35,6 +35,8 @@ export interface UpdateStatusView {
   tone: UpdateStatusTone
   error?: string
   updateAvailable: boolean
+  readyToRestart: boolean
+  prestaging: boolean
   applying: boolean
   supported: boolean
 }
@@ -48,6 +50,8 @@ function retirementStatus(
   // Suffixed-identity build: nothing to download or migrate — just the notice.
   return {
     applying,
+    prestaging: false,
+    readyToRestart: false,
     supported,
     updateAvailable: false,
     tone: 'error',
@@ -121,9 +125,21 @@ function ordinaryUpdateStatus({
   const updateAvailable = behind > 0 || Boolean(status?.updateAvailable)
   const supported = status?.supported !== false
   const applying = apply.applying || apply.stage === 'restart'
+  const readyToRestart = updateAvailable && !applying && target === 'client' && Boolean(status?.preparedVersion)
+
+  const prestaging =
+    updateAvailable && !applying && !readyToRestart && target === 'client' && status?.prestageStatus === 'staging'
 
   if (!supported) {
-    return { applying, line: status?.message ?? u.unsupportedMessage, supported, tone: 'unsupported', updateAvailable }
+    return {
+      applying,
+      line: status?.message ?? u.unsupportedMessage,
+      prestaging: false,
+      readyToRestart: false,
+      supported,
+      tone: 'unsupported',
+      updateAvailable
+    }
   }
 
   if (status?.error) {
@@ -131,6 +147,8 @@ function ordinaryUpdateStatus({
       applying,
       error: [status.message, status.error].filter(l => !!l).join('\n'),
       line: u.cantReach,
+      prestaging: false,
+      readyToRestart: false,
       supported,
       tone: 'error',
       updateAvailable
@@ -138,13 +156,21 @@ function ordinaryUpdateStatus({
   }
 
   if (applying) {
-    return { applying, line: u.installing, supported, tone: 'available', updateAvailable }
+    return { applying, line: u.installing, prestaging: false, readyToRestart: false, supported, tone: 'available', updateAvailable }
   }
 
   if (updateAvailable) {
+    const line = readyToRestart
+      ? u.updateStagedReady
+      : prestaging
+        ? u.updatePreparingBackground
+        : availableLine(status, behind, u, rollback)
+
     return {
       applying,
-      line: availableLine(status, behind, u, rollback),
+      line,
+      prestaging,
+      readyToRestart,
       supported,
       tone: 'available',
       updateAvailable
@@ -155,13 +181,68 @@ function ordinaryUpdateStatus({
     return {
       applying,
       line: currentLine(status, target, u, latestRelease, held),
+      prestaging: false,
+      readyToRestart: false,
       supported,
       tone: 'idle',
       updateAvailable
     }
   }
 
-  return { applying, line: checking ? u.checking : u.tapCheck, supported, tone: 'idle', updateAvailable }
+  return {
+    applying,
+    line: checking ? u.checking : u.tapCheck,
+    prestaging: false,
+    readyToRestart: false,
+    supported,
+    tone: 'idle',
+    updateAvailable
+  }
+}
+
+function channelDisplayLabel(channel: string, u: Translations['updates']): string {
+  return Object.entries(u.channels).find(([name]: [string, string]): boolean => name === channel)?.[1] ?? channel
+}
+
+function backendTrackLabel(
+  status: DesktopUpdateStatus,
+  u: Translations['updates'],
+  includeVersion: boolean
+): string | null {
+  const channel = status.channel?.trim()
+  const branch = status.branch?.trim()
+  const rawVersion = includeVersion ? status.sourceVersion?.trim().replace(/^v/, '') : ''
+  const version = rawVersion ? `v${rawVersion}` : null
+
+  if (channel) {
+    const label = channelDisplayLabel(channel, u)
+
+    if (version) {
+      return `${label} ${version}`
+    }
+
+    return branch && branch !== channel ? `${label}, ${branch}` : label
+  }
+
+  if (branch) {
+    return branch
+  }
+
+  return version
+}
+
+function backendCurrentLine(status: DesktopUpdateStatus, u: Translations['updates']): string {
+  if (status.aheadOfRelease === true) {
+    const track = backendTrackLabel(status, u, true)
+
+    if (track) {
+      return u.latestBodyBackendAhead(track)
+    }
+  }
+
+  const track = backendTrackLabel(status, u, status.aheadOfRelease === false)
+
+  return track ? u.latestBodyBackendTrack(track) : u.latestBodyBackend
 }
 
 /** The line for an install with nothing to apply: a held release, the pinned stable release, or "latest". */
@@ -177,7 +258,7 @@ function currentLine(
   }
 
   if (target === 'backend') {
-    return u.latestBodyBackend
+    return backendCurrentLine(status, u)
   }
 
   // Stable pins to a release; name it. A checkout ahead of it (forward-only) is newer
@@ -243,9 +324,7 @@ export function VersionHero({
         )}
         <p className="mt-1 text-xs text-muted-foreground">
           {version?.appVersion ? u.version(shortVersion(version.appVersion)) : u.versionUnavailable}
-          {version?.channel
-            ? ` · ${Object.entries(u.channels).find(([name]: [string, string]): boolean => name === version.channel)?.[1] ?? version.channel}`
-            : ''}
+          {version?.channel ? ` · ${channelDisplayLabel(version.channel, u)}` : ''}
         </p>
       </div>
       <VersionBundleNotice version={version} />
@@ -321,7 +400,7 @@ function UpdateActions({ target, u, view }: UpdateActionsProps): ReactElement | 
   return (
     <>
       <Button onClick={() => startActiveUpdate(target)} size="sm">
-        {u.updateNow}
+        {view.readyToRestart ? u.restartToUpdate : u.updateNow}
       </Button>
       <Button onClick={() => openUpdateOverlayFor(target)} size="sm" variant="textStrong">
         {u.seeWhatsNew}

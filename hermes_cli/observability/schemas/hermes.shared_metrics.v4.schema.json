@@ -4041,6 +4041,10 @@
                 "terminal_pane",
                 "voice_conversation",
                 "voice_dictation",
+                "voice_read_aloud_on",
+                "voice_read_aloud_played",
+                "voice_wake_word_fired",
+                "voice_wake_word_on",
                 "webhooks"
               ]
             }
@@ -4095,6 +4099,7 @@
                 "crash",
                 "credits",
                 "disk_full",
+                "free_plan_limit",
                 "free_tier_notice",
                 "gateway_auth_failed",
                 "gateway_error",
@@ -4130,6 +4135,7 @@
               "enum": [
                 "backend_disconnect",
                 "error_toast",
+                "limit_card_shown",
                 "notice_dismissed",
                 "renderer_crash",
                 "slow_frame"
@@ -4319,6 +4325,7 @@
                 "composer.slash",
                 "composer.steer",
                 "composer.voice",
+                "composer.voice_options",
                 "conversation.scrollPageDown",
                 "conversation.scrollPageUp",
                 "hud.snapToPointer",
@@ -4615,6 +4622,11 @@
                 "view.toggleSimpleMode",
                 "view.toggleStatusbar",
                 "view.toggleTabStrip",
+                "view_plans",
+                "voice.read_aloud.off",
+                "voice.read_aloud.on",
+                "voice.wake_word.off",
+                "voice.wake_word.on",
                 "workspace.newWorktree",
                 "workspace.openFolder"
               ]
@@ -4783,6 +4795,7 @@
                 "composer.slash",
                 "composer.steer",
                 "composer.voice",
+                "composer.voice_options",
                 "composer_popout_gestures",
                 "conversation.scrollPageDown",
                 "conversation.scrollPageUp",
@@ -5067,6 +5080,7 @@
                 "projects",
                 "provider_oauth",
                 "reactions",
+                "read_aloud",
                 "restored_draft",
                 "review_pane",
                 "session.archive",
@@ -5136,8 +5150,18 @@
                 "view.toggleSimpleMode",
                 "view.toggleStatusbar",
                 "view.toggleTabStrip",
+                "view_plans",
+                "voice.read_aloud.off",
+                "voice.read_aloud.on",
+                "voice.wake_word.off",
+                "voice.wake_word.on",
                 "voice_conversation",
                 "voice_dictation",
+                "voice_read_aloud_on",
+                "voice_read_aloud_played",
+                "voice_wake_word_fired",
+                "voice_wake_word_on",
+                "wake_word",
                 "webhooks",
                 "workspace.newWorktree",
                 "workspace.openFolder"

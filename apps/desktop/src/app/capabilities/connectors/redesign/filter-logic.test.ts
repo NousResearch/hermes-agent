@@ -55,7 +55,7 @@ function local(slug: string, name: string): ConnectorCardModel {
     stateWord: 'serverOn',
     ways: {
       hosted: null,
-      local: { installed: true, state: 'connected' }
+      local: { state: 'connected' }
     }
   }
 }

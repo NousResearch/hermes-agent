@@ -5,6 +5,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
+import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { type ComposerAttachment, freezeComposerTransportPayload, isFreshDraftScope } from '@/store/composer'
@@ -307,7 +308,7 @@ export function useComposerQueue({
         notify({
           kind: 'warning',
           title: t.desktop.slashCommandIgnoredTitle,
-          message: t.desktop.slashCommandIgnoredBody
+          message: slashWithAttachmentsRefusal(text, t.desktop)
         })
 
         return false
@@ -423,8 +424,10 @@ export function useComposerQueue({
 
   // `submissionId` names the restored send this draft retries: the admission (or the local entry that
   // drains under its id) keeps it, so the owner never runs the interrupted original a second time.
-  const queueCurrentDraft = useCallback((submissionId?: string) => {
-    const text = draftRef.current
+  // `prompt` queues other words than the draft's with its attachments (a typed `/queue <prompt>`).
+  const queueCurrentDraft = useCallback((submissionId?: string, prompt?: string) => {
+    const draft = draftRef.current
+    const text = prompt ?? draft
 
     if (!activeQueueSessionKey || (!text.trim() && attachments.length === 0)) {
       return false
@@ -437,7 +440,7 @@ export function useComposerQueue({
       notify({
         kind: 'warning',
         title: t.desktop.slashCommandIgnoredTitle,
-        message: t.desktop.slashCommandIgnoredBody
+        message: slashWithAttachmentsRefusal(text, t.desktop)
       })
 
       return false
@@ -482,9 +485,9 @@ export function useComposerQueue({
           if (
             currentQueueKeyRef.current === activeQueueSessionKey &&
             editorRevisionRef?.current === submittedRevision &&
-            draftRef.current === text &&
+            draftRef.current === draft &&
             !composingRef?.current &&
-            (!editorRef?.current || sanitizeComposerInput(composerPlainText(editorRef.current)) === text)
+            (!editorRef?.current || sanitizeComposerInput(composerPlainText(editorRef.current)) === draft)
           ) {
             clearDraft()
             scope.attachments.removeOccurrences(attachments)
@@ -514,7 +517,7 @@ export function useComposerQueue({
     triggerHaptic('selection')
 
     return true
-  }, [activeQueueSessionKey, attachments, clearDraft, composingRef, draftRef, editorRef, editorRevisionRef, scope.attachments, onSubmit, replyPaused, sessionId, t])
+  }, [activeQueueSessionKey, attachments, clearDraft, composingRef, draftRef, editorRef, editorRevisionRef, scope.attachments, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
 
   // All queue drain paths share one lock + send-then-remove sequence.
   // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the
@@ -806,7 +809,7 @@ export function useComposerQueue({
   // is a switch too, and must not carry that chat's queue along (#139190).
   const runtimeKeyed = !queueSessionKey && activeQueueSessionKey === sessionId
   const prevRuntimeKeyedRef = useRef(runtimeKeyed)
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const prev = prevQueueKeyRef.current
     const prevRuntimeKeyed = prevRuntimeKeyedRef.current

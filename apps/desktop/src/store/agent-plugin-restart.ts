@@ -75,7 +75,7 @@ export interface AgentPluginToggleDispatch {
   teardowns: number
 }
 
-/** Take this before sending a `plugins.manage` toggle; `markAgentPluginPendingRestart` needs it. */
+/** Take this before sending a `plugins.manage` toggle; `settleAgentPluginToggleRestart` needs it. */
 export function agentPluginToggleDispatch(
   ownerKey: string | undefined,
   profile: null | string
@@ -83,34 +83,29 @@ export function agentPluginToggleDispatch(
   return { owner: pluginRequestOwner(ownerKey, profile), teardowns }
 }
 
-/** Mark a toggled plugin pending restart for the gateway its toggle reached. Returns false, marking nothing,
- *  when the gateway connection was torn down after the toggle was sent. */
-export function markAgentPluginPendingRestart(
-  entry: Omit<AgentPluginPendingRestart, 'owner'>,
-  sent: AgentPluginToggleDispatch
-): boolean {
-  if (sent.teardowns !== teardowns) {
-    return false
-  }
 
-  const next = new Map($agentPluginsPendingRestart.get())
-  next.set(agentPluginRestartScopeKey(entry.key, entry.profile, entry.ownerKey), { ...entry, owner: sent.owner })
-  $agentPluginsPendingRestart.set(next)
-
-  return true
-}
-
-/** Settle a toggle reply: mark the plugin pending when `pending` (it was turned on and the backend could not
- *  load it live) and the connection survived; otherwise clear it, since a disable reply also says
- *  `restart_required` and must not leave an enable-restart badge behind. */
+/** Settle a toggle reply: mark the plugin pending, for the gateway the toggle reached, when `pending` (it was
+ *  turned on and the backend could not load it live); otherwise clear it, since a disable reply also says
+ *  `restart_required` and must not leave an enable-restart badge behind. A reply sent before the last
+ *  teardown belongs to a gateway this window has left, so it changes nothing, not even a newer toggle's entry. */
 export function settleAgentPluginToggleRestart(
   entry: Omit<AgentPluginPendingRestart, 'owner'>,
   pending: boolean,
   sent: AgentPluginToggleDispatch
 ): void {
-  if (!(pending && markAgentPluginPendingRestart(entry, sent))) {
-    clearAgentPluginPendingRestart(entry.key, entry.profile, entry.ownerKey)
+  if (sent.teardowns !== teardowns) {
+    return
   }
+
+  if (!pending) {
+    clearAgentPluginPendingRestart(entry.key, entry.profile, entry.ownerKey)
+
+    return
+  }
+
+  const next = new Map($agentPluginsPendingRestart.get())
+  next.set(agentPluginRestartScopeKey(entry.key, entry.profile, entry.ownerKey), { ...entry, owner: sent.owner })
+  $agentPluginsPendingRestart.set(next)
 }
 
 /** Drop one plugin's pending restart and its warning toast: toggled off, hot-reloaded or uninstalled. */

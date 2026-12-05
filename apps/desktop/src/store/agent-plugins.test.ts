@@ -553,6 +553,38 @@ describe('a pending restart belongs to the gateway its toggle was sent to', () =
     }
   })
 
+  it.each([true, false])(
+    'leaves a newer toggle’s pending restart alone when a reply from before the teardown lands (stale enable=%s)',
+    async staleEnable => {
+      let answerStale: (value: unknown) => void = () => undefined
+      let toggles = 0
+
+      const request = vi.fn((_method: string, params?: Record<string, unknown>) => {
+        if (params?.action !== 'toggle') {
+          return Promise.resolve({ plugins: [demo] })
+        }
+
+        toggles += 1
+
+        return toggles === 1
+          ? new Promise(resolve => {
+              answerStale = resolve
+            })
+          : Promise.resolve({ ok: true, restart_required: true, plugin: demo })
+      }) as unknown as GatewayRequest
+
+      const stale = toggleAgentPlugin(request, 'demo', staleEnable, 'Failed', null)
+
+      clearAgentPluginRestartRequired()
+      await toggleAgentPlugin(request, 'demo', true, 'Failed', null)
+      expect(pending()).toBe(true)
+
+      answerStale({ ok: true, restart_required: true, plugin: demo })
+      await stale
+      expect(pending()).toBe(true)
+    }
+  )
+
   it('records nothing for a reply that lands after the gateway connection was torn down', async () => {
     const { request, reply } = deferredToggle()
     const toggled = toggleAgentPlugin(request, 'demo', true, 'Failed', null)

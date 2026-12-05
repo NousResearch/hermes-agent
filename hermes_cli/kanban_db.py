@@ -31,7 +31,7 @@ from typing import Any, Iterable, Optional
 
 from hermes_cli.kanban_workflow import DEFAULT_STATUSES as VALID_STATUSES
 from hermes_cli.kanban_db_project_link import project_from_source_task
-from toolsets import get_toolset_names
+from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
 
 _log = logging.getLogger(__name__)
@@ -94,7 +94,7 @@ def _git_out(cwd: Path, *args: str, timeout: int = 30) -> Optional[str]:
     try:
         result = subprocess.run(
             ["git", "-C", str(cwd), *args],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
             timeout=timeout, check=False,
         )
     except Exception:
@@ -456,11 +456,36 @@ def get_current_board() -> str:
             if val:
                 try:
                     normed = _normalize_board_slug(val)
-                    if normed and board_exists(normed):
+                    if normed and board_exists(normed) and not read_board_metadata(normed).get("archived"):
                         return normed
                 except ValueError:
                     pass
     except OSError:
+        pass
+    # Fallback: read HERMES_KANBAN_BOARD from the profile .env file directly.
+    # os.environ may not contain it (e.g. multiplex gateway, routed profiles,
+    # or a .env that is not loaded into the process environment) even when the
+    # .env file defines it, so check the file as a last resort before falling
+    # through to the default board.
+    try:
+        from hermes_constants import get_hermes_home
+        env_path = get_hermes_home() / ".env"
+        if env_path.is_file():
+            for line in env_path.read_text(encoding="utf-8-sig").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                if key.strip() == "HERMES_KANBAN_BOARD":
+                    candidate = value.strip().strip('"').strip("'")
+                    if candidate:
+                        try:
+                            normed = _normalize_board_slug(candidate)
+                            if normed and board_exists(normed) and not read_board_metadata(normed).get("archived"):
+                                return normed
+                        except ValueError:
+                            pass
+    except (OSError, ValueError):
         pass
     return DEFAULT_BOARD
 

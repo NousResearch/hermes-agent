@@ -57,6 +57,7 @@ async def test_send_video_forwards_geometry_and_thumbnail(monkeypatch, tmp_path)
     kwargs = adapter._bot.send_video.await_args.kwargs
     assert (kwargs["width"], kwargs["height"], kwargs["duration"]) == (2560, 1440, 98)
     assert kwargs["thumbnail"] == str(thumb)
+    assert kwargs["supports_streaming"] is True
     assert not thumb.exists(), "the temporary thumbnail must not be left behind"
 
 

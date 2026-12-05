@@ -4985,7 +4985,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         )
         try:
             def build_kwargs(f):
-                payload = {"video": f, "caption": self._caption_1024(caption), **geometry}
+                payload = {
+                    "video": f,
+                    "caption": self._caption_1024(caption),
+                    "supports_streaming": True,
+                    **geometry,
+                }
                 if thumb_path:
                     # A path (not an open handle) so python-telegram-bot loads the bytes once and a
                     # retry after a stale topic anchor still has a thumbnail to send.

@@ -728,6 +728,10 @@ def _build_result_entry(
             status = exit_reason = "timeout"
             interrupt_note = (f"Subagent stopped making progress — no activity for {stale_after:g}s "
                               "(heartbeat stale threshold); it was stopped.")
+        if (reserve := result.get("_kanban_deadline_stop")) is not None:
+            exit_reason = "kanban_deadline"
+            interrupt_note = (f"Stopped {reserve:g}s before this Kanban run's max_runtime so the card can record "
+                              "progress; record the remaining work instead of re-delegating it in this run.")
     elif result.get("failed") or result.get("error"):
         # The loop returns the error text as final_response, which would otherwise read as "completed". Never report a
         # provider rejection as "max_iterations" — that is only truthful for real budget exhaustion.
@@ -1081,6 +1085,11 @@ class _ChildRun:
                 )
 
         future = executor.submit(contextvars.copy_context().run, _run_with_thread_capture)
+        # Inside a Kanban run, end the child before the dispatcher's max_runtime kill takes the parent with it.
+        from agent.subagents.kanban_deadline import arm_kanban_deadline
+        deadline = arm_kanban_deadline(
+            child, task_index, lambda reason: _signal_child_stop(child, reason, tool_reason="kanban run budget reached"))
+        future.add_done_callback(lambda _f: deadline.cancel())
         # One wait covers both ways out: the worker finishing, or the heartbeat's stale verdict.
         # Without the second, a worker wedged after its final answer holds a finite (-Q / Bot Chat
         # one-shot) turn — and its session lease — forever, since that runtime has no gateway
@@ -1122,12 +1131,16 @@ class _ChildRun:
                     # It unwound on the stale verdict's stop, not a parent or user one: the entry says so.
                     settled_result["_stale_stop_seconds"] = stale_after
                 return settled_result, None, False
-            return future.result(), None, False
+            result = future.result()
+            if deadline.stopped.is_set() and isinstance(result, dict) and result.get("interrupted"):
+                result["_kanban_deadline_stop"] = deadline.reserve  # the entry must name the cause
+            return result, None, False
         except Exception as wait_exc:
             exc: BaseException = wait_exc  # ``as`` targets are unbound after the except block
         finally:
             # Shut down without waiting — a child stuck on blocking I/O would hang wait=True forever.
             executor.shutdown(wait=False)
+            deadline.cancel()  # an abandoned child's future never completes
 
         _late_pending_steer = self.close_steering()
         _signal_child_stop(child)

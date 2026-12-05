@@ -235,6 +235,48 @@ def test_exception_auth_status_routes_to_auth_layer():
     assert surface["layer"] == LAYER_AUTH
 
 
+def test_exception_auth_error_marks_provider_and_auth_kind():
+    from hermes_cli.auth import AuthError
+
+    direct = AuthError("Hermes is not logged into Nous Portal.", provider="nous",
+                       code="nous_auth_missing", relogin_required=True)
+    surface = build_error_surface_from_exception(direct, model="google/gemini-4-neon")
+    assert surface == {
+        "layer": LAYER_AUTH,
+        "code": "auth_permanent",
+        "retryable": False,
+        "provider": "nous",
+        "model": "google/gemini-4-neon",
+        "provider_label": "Nous Portal",
+        "auth_kind": "oauth",
+    }
+
+    try:
+        raise RuntimeError("wrapped auth failure") from direct
+    except RuntimeError as wrapped:
+        wrapped_surface = build_error_surface_from_exception(wrapped)
+    assert wrapped_surface["layer"] == LAYER_AUTH
+    assert wrapped_surface["provider"] == "nous"
+    assert wrapped_surface["auth_kind"] == "oauth"
+
+    api_key_err = AuthError("No usable credentials found for provider 'zai'.",
+                            provider="zai", code="missing_api_key")
+    key_surface = build_error_surface_from_exception(api_key_err)
+    assert (key_surface["layer"], key_surface["auth_kind"], key_surface["provider"]) == (LAYER_AUTH, "api_key", "zai")
+
+    unconfigured = AuthError("No LLM provider configured", code="no_provider_configured")
+    bare_surface = build_error_surface_from_exception(unconfigured, provider="nous")
+    assert (bare_surface["layer"], bare_surface["code"]) == (LAYER_AUTH, "auth_permanent")
+    assert "provider" not in bare_surface and "auth_kind" not in bare_surface
+
+    removed = AuthError("Unknown provider 'sohuplus'", provider="sohuplus", code="invalid_provider")
+    removed_surface = build_error_surface_from_exception(removed)
+    assert (removed_surface["layer"], removed_surface["code"], removed_surface["retryable"]) == (
+        LAYER_PROVIDER, "invalid_provider", False)
+    assert removed_surface["message"] == "Unknown provider 'sohuplus'"
+    assert "auth_kind" not in removed_surface
+
+
 def test_exception_never_raises_on_weird_input():
     class Hostile(Exception):
         @property

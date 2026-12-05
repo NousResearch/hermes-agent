@@ -291,13 +291,19 @@ def _start_agent_build(sid: str, session: dict) -> None:
             _announce_built_agent(sid, key, current, agent)
         except (Exception, ConfigBackendUnavailable) as e:  # health: allow BLE001 -- reported as agent_error + error event
             from agent.auxiliary_unavailable import ProviderNotConfiguredError
+            from agent.error_surface import build_error_surface_from_exception
             current["agent_error"] = str(e)
+            surface = None if isinstance(e, ProviderNotConfiguredError) else build_error_surface_from_exception(e)
+            auth_or_provider_surface = surface if isinstance(surface, dict) and surface.get("layer") in ("auth", "provider") else None
+            if auth_or_provider_surface is not None:
+                current["agent_error_surface"] = auth_or_provider_surface
             # A client can route "no provider is set up" to its setup flow instead of a dead-end
             # error toast — but only if it can tell. The sentence is for the reader, the code is
             # for the client; older clients keep matching the text.
             _emit("error", sid, {
                 "message": agent_init_failed_message(e),
-                **({"code": "provider_not_configured"} if isinstance(e, ProviderNotConfiguredError) else {})})
+                **({"code": "provider_not_configured"} if isinstance(e, ProviderNotConfiguredError) else {}),
+                **({"error_surface": auth_or_provider_surface} if auth_or_provider_surface is not None else {})})
         finally:
             _finish_agent_build(
                 sid, key, current, notify_registered=notify_registered, scopes=scopes, session_db=session_db,

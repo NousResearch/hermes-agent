@@ -325,8 +325,8 @@ def test_db_file_swap_triggers_full_refresh(multi_profile_watcher):
     assert emitted["changes"][0]["full_refresh"] is True
 
 
-def test_explicit_full_refresh_and_bounded_ring_buffer(multi_profile_watcher):
-    from tui_gateway.change_notice_log import RING_BUFFER_MAX
+def test_explicit_full_refresh_and_monotonic_profile_sequences(multi_profile_watcher):
+    from tui_gateway.change_notice_log import ChangeNoticeLog
 
     homes, events = multi_profile_watcher
     db = homes["coder"] / "state.db"
@@ -343,15 +343,21 @@ def test_explicit_full_refresh_and_bounded_ring_buffer(multi_profile_watcher):
     assert emitted[0]["changes"][0]["full_refresh"] is True
     assert emitted[0]["changes"][0]["tree_changed"] is True
 
-    # Emit > RING_BUFFER_MAX updates and verify ring stays bounded with monotonic seq.
-    total = RING_BUFFER_MAX + 15
-    for step in range(2, total + 1):
+    # Consecutive steady-state updates keep strictly monotonic per-profile seqs.
+    for step in range(2, 12):
         _exec_sql(db, "UPDATE sessions SET title = ? WHERE id = 'c1'", (f"v{step}",), bump=1)
         server._broadcast_watched_changes(now=float(step * 10))
 
-    recent = server._change_notice_log.recent_sessions_deltas("coder")
-    assert len(recent) == RING_BUFFER_MAX
-    assert [item["seq"] for item in recent] == list(range(total - RING_BUFFER_MAX + 1, total + 1))
+    emitted_all = _events_of(events, "sessions.changed")
+    assert [item["changes"][0]["seq"] for item in emitted_all] == list(range(1, 12))
+
+    # Per-profile counter tables stay bounded at profile_cap (LRU eviction).
+    bounded = ChangeNoticeLog(profile_cap=3)
+    for name in ("p1", "p2", "p3", "p4"):
+        assert bounded.next_sessions_seq(name) == 1
+    assert len(bounded._sessions_seq) == 3
+    assert "p1" not in bounded._sessions_seq
+    assert bounded.next_sessions_seq("p2") == 2
 
 
 def test_legacy_empty_payload_remains_valid_in_contract():

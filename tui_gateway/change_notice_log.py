@@ -1,4 +1,4 @@
-"""Per-profile change-notice attribution, monotonic sequencing, and bounded change ring (S5).
+"""Per-profile change-notice attribution and monotonic sequencing (S5).
 
 Keeps ``tui_gateway/change_watcher.py``'s ``sessions.changed`` and ``projects.changed`` payloads
 profile- and chat-scoped without adding DB writes or schema migrations:
@@ -7,8 +7,7 @@ profile- and chat-scoped without adding DB writes or schema migrations:
 - Heartbeat-only writes hit ``session_projection_revision()`` and never reach this module.
 - Only when a profile's session projection actually moves (and outside the broadcast floor) do we
   read its compact projection fingerprints via a tracked read-only SQLite connection (HX015), diff
-  against the last-broadcast snapshot for that profile, assign a monotonic per-profile ``seq``,
-  and append the delta to a bounded ring buffer.
+  against the last-broadcast snapshot for that profile, and assign a monotonic per-profile ``seq``.
 - Unreadable/foreign DBs, file swaps/restores, bulk changes (> 64 rows), oversized stores
   (> 10,000 rows), compression-lineage rotations, and explicit git/folder invalidations cleanly
   fall back to ``full_refresh=True``.
@@ -19,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import threading
-from collections import OrderedDict, deque
+from collections import OrderedDict
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,7 +29,6 @@ from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
 
 MAX_TRACKED_ROWS = 10_000
 MAX_DELTA_SESSION_IDS = 64
-RING_BUFFER_MAX = 64
 MAX_TRACKED_PROFILES = 128
 
 _PLACEMENT_FIELDS = frozenset({
@@ -176,15 +174,13 @@ def _has_lineage_transition(
 
 
 class ChangeNoticeLog:
-    """Thread-safe per-profile sequence counters, bounded delta ring, and full-refresh hints."""
+    """Thread-safe per-profile monotonic sequence counters and full-refresh hints."""
 
-    def __init__(self, *, ring_max: int = RING_BUFFER_MAX, profile_cap: int = MAX_TRACKED_PROFILES) -> None:
+    def __init__(self, *, profile_cap: int = MAX_TRACKED_PROFILES) -> None:
         self._lock = threading.Lock()
-        self._ring_max = ring_max
         self._profile_cap = profile_cap
         self._sessions_seq: OrderedDict[str, int] = OrderedDict()
         self._projects_seq: OrderedDict[str, int] = OrderedDict()
-        self._sessions_ring: OrderedDict[str, deque[dict[str, Any]]] = OrderedDict()
         self._forced_full_refresh: OrderedDict[str, int] = OrderedDict()
 
     def _bump_counter(self, table: OrderedDict[str, int], key: str) -> int:
@@ -203,25 +199,6 @@ class ChangeNoticeLog:
         with self._lock:
             return self._bump_counter(self._projects_seq, profile)
 
-    def record_sessions_delta(self, profile: str, entry: dict[str, Any]) -> None:
-        with self._lock:
-            ring = self._sessions_ring.get(profile)
-            if ring is None:
-                ring = deque(maxlen=self._ring_max)
-                self._sessions_ring[profile] = ring
-            else:
-                self._sessions_ring.move_to_end(profile)
-            ring.append(dict(entry))
-            while len(self._sessions_ring) > self._profile_cap:
-                self._sessions_ring.popitem(last=False)
-
-    def recent_sessions_deltas(self, profile: str, *, since_seq: int = 0) -> list[dict[str, Any]]:
-        with self._lock:
-            ring = self._sessions_ring.get(profile)
-            if not ring:
-                return []
-            return [dict(item) for item in ring if int(item.get("seq") or 0) > since_seq]
-
     def note_profile_full_refresh(self, profile: str) -> int:
         """Mark *profile* as needing a ``full_refresh=True`` broadcast on the next watch tick
         (used for external git/folder/worktree moves that touch nothing in ``state.db``)."""
@@ -236,7 +213,6 @@ class ChangeNoticeLog:
         with self._lock:
             self._sessions_seq.clear()
             self._projects_seq.clear()
-            self._sessions_ring.clear()
             self._forced_full_refresh.clear()
 
 
@@ -252,14 +228,12 @@ def diff_profile_sessions(
         after.fingerprints = after_fps
 
     if _requires_full_refresh(before, after) or after_fps is None:
-        entry: dict[str, Any] = {
+        return {
             "profile": profile,
             "seq": log.next_sessions_seq(profile),
             "full_refresh": True,
             "tree_changed": True,
         }
-        log.record_sessions_delta(profile, entry)
-        return entry
 
     assert before is not None and before.fingerprints is not None
     before_fps = before.fingerprints
@@ -274,20 +248,18 @@ def diff_profile_sessions(
         len(changed_ids) + len(deleted_ids) > MAX_DELTA_SESSION_IDS
         or _has_lineage_transition(changed_ids, before_fps, after_fps)
     ):
-        entry = {
+        return {
             "profile": profile,
             "seq": log.next_sessions_seq(profile),
             "full_refresh": True,
             "tree_changed": True,
         }
-        log.record_sessions_delta(profile, entry)
-        return entry
 
     tree_changed = bool(deleted_ids) or any(
         sid not in before_fps or before_fps[sid].placement != after_fps[sid].placement
         for sid in changed_ids
     )
-    entry = {
+    entry: dict[str, Any] = {
         "profile": profile,
         "seq": log.next_sessions_seq(profile),
         "full_refresh": False,
@@ -297,5 +269,4 @@ def diff_profile_sessions(
         entry["session_ids"] = changed_ids
     if deleted_ids:
         entry["deleted_ids"] = deleted_ids
-    log.record_sessions_delta(profile, entry)
     return entry

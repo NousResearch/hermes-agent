@@ -116,13 +116,17 @@ def _reset_local_title_owner(store, title, include_hidden, source=None):
 
 
 def bot_chat_tip(authority, session_id):
-    """The canonical Bot Chat's tip row when *session_id* is in its lineage, else None."""
+    """The canonical Bot Chat's current target row when *session_id* is in its lineage, else None."""
     store = authority_store(authority)
     row = store.sessions.get_by_title('Bot Chat')
     if row is None:
         return None
-    tip = store.lineage.tip(row.session_id)
-    if not tip or store.lineage.tip(session_id) != tip:
+    current = store.lineage.current_segments([row.session_id]).get(row.session_id, row.session_id)
+    if current != row.session_id and store.sessions.get(current) is None:
+        current = row.session_id
+    tip = store.lineage.tip(current) or current
+    conversation = set(store.bindings.conversation_ids(row.session_id))
+    if not tip or (store.lineage.tip(session_id) != tip and session_id not in conversation):
         return None
     record = store.sessions.get(tip)
     return None if record is None else record.as_session_row()

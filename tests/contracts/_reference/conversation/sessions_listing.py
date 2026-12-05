@@ -790,10 +790,12 @@ class SessionListingMixin:
     # ── the Bots roster ───────────────────────────────────────────────────
 
     def _roster_session(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], root: Mapping[str, Any]) -> RosterSession:
-        """A roster conversation: the root, its compression tip's columns and the tip's latest dialogue line."""
+        """A roster conversation: the root, its current segment's compression tip columns and latest dialogue line."""
         from .lineage import compression_tip
 
-        tip = compression_tip(self._backend, scope, root["session_id"])
+        root_id = root["session_id"]
+        current = str(self._backend.lineage.current_segments([SessionId(root_id)]).get(SessionId(root_id), root_id))
+        tip = compression_tip(self._backend, scope, current if current in table else root_id)
         target = table.get(tip) or root
         transcript = self._transcripts(scope).get(tip)
         lines = [

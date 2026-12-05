@@ -10,8 +10,9 @@ from persistence.sqlite._schema import (
 )
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import _COMPRESSION_CHILD_SQL, _non_continuation_child_sql
-from persistence.sqlite.conversation._store.compression import _compression_tip_on, get_compression_tip
+from persistence.sqlite.conversation._store.compression import _compression_tip_on
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, MAX_TITLE_LENGTH, _session_row_dict
+from persistence.sqlite.conversation._store.local import local_policy_target_on
 from persistence.sqlite.conversation._store.rules import _sanitize_surrogates
 from persistence.sqlite.conversation._store.sessions import _EMPTY_SESSION_WHERE, _LINEAGE_CTE_SQL, get_session
 from persistence.sqlite.conversation._store.sql_common import (
@@ -146,7 +147,7 @@ def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: s
     retired = title == CANONICAL_BOT_CHAT_TITLE and bot_chat_title_released(
         conflict["archived"], conflict["auto_archived"], conn.execute(
             "SELECT end_reason FROM sessions WHERE id = ?",
-            (_compression_tip_on(holder, conn, conflict_id),)).fetchone()[0])
+            (_compression_tip_on(holder, conn, local_policy_target_on(conn, conflict_id)),)).fetchone()[0])
     if retired or (conflict["ghost"] and not conflict["hidden"]):
         conn.execute(
             "UPDATE sessions SET title = NULL, title_source = NULL WHERE id = ?",
@@ -236,7 +237,8 @@ def get_session_by_title(holder: StoreHolder, title: str) -> Optional[dict[str, 
     session = _session_row_dict(row)
     if title != CANONICAL_BOT_CHAT_TITLE or not session.get("archived"):
         return session
-    tip_id = get_compression_tip(holder, session["id"]) or session["id"]
+    with holder._read_ctx() as conn:
+        tip_id = _compression_tip_on(holder, conn, local_policy_target_on(conn, session["id"])) or session["id"]
     tip = (get_session(holder, tip_id) or session) if tip_id != session["id"] else session
     released = bot_chat_title_released(session["archived"], session.get("auto_archived"), tip.get("end_reason"))
     return None if released else session

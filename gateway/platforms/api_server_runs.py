@@ -659,7 +659,8 @@ async def _resolve_live_session_id(self, session_id: str) -> str:
     if store is None:
         return session_id
     try:
-        resolved = await store.aio.lineage.resolve_resume_target(session_id)
+        from gateway.platforms.api_server_store import _resolve_transcript_session_id
+        resolved = await _resolve_transcript_session_id(store, session_id)
         return str(resolved) if resolved else session_id
     except Exception:
         logger.debug("/v1/runs live-session resolve failed for %s", session_id, exc_info=True)

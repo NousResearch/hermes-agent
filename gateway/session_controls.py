@@ -648,11 +648,15 @@ class AuthorityConnection:
             if found is None:
                 return {'sessions': [], 'scope': 'stored'}
             store = authority_persistence(self.authority)
-            row = store.sessions.get(found.session_id)
+            target_id = store.lineage.current_segments([found.session_id]).get(found.session_id, found.session_id)
+            if target_id != found.session_id and store.sessions.get(target_id) is None:
+                target_id = found.session_id
+            target_id = store.lineage.tip(target_id) or target_id
+            row = store.sessions.get(target_id) or store.sessions.get(found.session_id)
             root = store.sessions.get(store.sessions.resolve_by_title(params['title']) or found.session_id) or row
             return {'sessions': [{'session_id': found.session_id,
                                   'id': (root.session_id if root is not None else None) or found.session_id,
-                                  'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
+                                  'resolved_id': target_id, 'title': (row.title if row is not None else None) or '',
                                   'root_title': (root.title if root is not None else None) or '',
                                   'source': row.source if row is not None else None,
                                   'started_at': row.started_at if row is not None else None,

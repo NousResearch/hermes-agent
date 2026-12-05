@@ -3,6 +3,7 @@ import asyncio
 from functools import partial
 from pathlib import Path
 
+from gateway.session_setting_commands import session_busy_mode
 from persistence.core.errors import AuthorityRefusal
 
 
@@ -52,20 +53,9 @@ async def busy_config(connection, ref, params, *, write=False):
         # UI negotiation is not a settings write and must not rebuild frozen
         # launch policy, toolsets, history, or the retained AIAgent.
         live.busy_input_mode = params['value']
-    value = getattr(live, 'busy_input_mode', None)
-    if value is None:
-        from gateway.session_policy import policy_for_source
-        policy = policy_for_source(authority.runner, live.source)
-        # Main's TUI defaulted to ``queue`` (``ui-tui/src/app/useConfigSync.ts`` TUI_BUSY_DEFAULT): in a
-        # full-screen composer the next prompt is authored while the agent streams, and an unintended
-        # interrupt loses work. Only an explicit ``display.busy_input_mode`` overrides it; every other
-        # surface keeps the framework default ``interrupt``.
-        fallback = 'queue' if policy is not None and getattr(policy, 'source', None) == 'tui' else 'interrupt'
-        display = (policy.config().get('display') or {}) if policy else {}
-        value = (display.get('busy_input_mode') or fallback if policy else
-                 authority.runner._effective_busy_input_mode(live.source))
-        if value not in ('interrupt', 'steer', 'queue'):
-            value = fallback
+        value = live.busy_input_mode
+    else:
+        value = await asyncio.to_thread(session_busy_mode, authority.runner, live, authority=authority)
     return {'key': 'busy', 'value': value, 'scope': 'session'}
 
 

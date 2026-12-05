@@ -415,6 +415,8 @@ export const zhHantChat = {
     sessionOwnerConflictBody:
       '已開啟另一個具有相同 ID 的聊天。請先關閉它，或在新視窗中開啟此聊天。',
     createSessionFailed: '無法建立新工作階段',
+    sendFailedTitle: '訊息未送出',
+    sendFailedBody: '你的訊息已回到輸入框。連線恢復後請重新送出。',
     promptFailed: '提示詞傳送失敗',
     providerCredentialRequired: '傳送第一則訊息前請先新增提供方憑證。',
     emptySlashCommand: '空的斜線指令',

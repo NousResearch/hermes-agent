@@ -392,6 +392,8 @@ export const arChat = {
     sessionOwnerConflictBody:
       'محادثة أخرى بالمعرّف نفسه مفتوحة بالفعل. أغلقها أولًا، أو افتح هذه المحادثة في نافذة جديدة.',
     createSessionFailed: 'فشل إنشاء الجلسة',
+    sendFailedTitle: 'لم يتم إرسال الرسالة',
+    sendFailedBody: 'عادت رسالتك إلى مربع الكتابة. أعد إرسالها بعد استعادة الاتصال.',
     promptFailed: 'فشل إرسال الرسالة',
     providerCredentialRequired: 'مطلوب اعتماد المزود',
     emptySlashCommand: 'أمر slash فارغ',

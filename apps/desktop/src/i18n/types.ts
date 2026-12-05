@@ -4338,6 +4338,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sessionOwnerConflictBody: string
     sessionOpenFailed: string
     createSessionFailed: string
+    sendFailedTitle: string
+    sendFailedBody: string
     promptFailed: string
     providerCredentialRequired: string
     emptySlashCommand: string

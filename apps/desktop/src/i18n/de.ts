@@ -5601,6 +5601,9 @@ export const deOverrides = {
     sessionOwnerConflictBody:
       'Ein anderer Chat mit derselben ID ist bereits geöffnet. Schließe ihn zuerst oder öffne diesen Chat in einem neuen Fenster.',
     createSessionFailed: 'Neue Session konnte nicht erstellt werden',
+    sendFailedTitle: 'Nachricht nicht gesendet',
+    sendFailedBody:
+      'Deine Nachricht ist zurück im Composer. Sende sie erneut, sobald die Verbindung wiederhergestellt ist.',
     promptFailed: 'Prompt fehlgeschlagen',
     providerCredentialRequired:
       'Fügen Sie Anmeldedaten für einen Anbieter hinzu, bevor Sie Ihre erste Nachricht senden.',

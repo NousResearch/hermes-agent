@@ -3807,6 +3807,9 @@ export const jaOverrides = {
     sessionOwnerConflictBody:
       '同じ ID の別のチャットがすでに開いています。先にそれを閉じるか、このチャットを新しいウィンドウで開いてください。',
     createSessionFailed: '新しいセッションを作成できませんでした',
+    sendFailedTitle: 'メッセージは送信されませんでした',
+    sendFailedBody:
+      'メッセージは入力欄に戻りました。接続が復旧したら、もう一度送信してください。',
     promptFailed: 'プロンプトに失敗しました',
     providerCredentialRequired: '最初のメッセージを送信する前にプロバイダー認証情報を追加してください。',
     emptySlashCommand: '空のスラッシュコマンド',

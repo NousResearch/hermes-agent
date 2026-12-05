@@ -124,6 +124,8 @@ export const $agentPluginBusy = atom<string | null>(null)
 export interface AgentPluginToggleResult {
   ok: boolean
   restartRequired: boolean
+  /** This reply marked the plugin pending restart (a stale reply that predates a teardown does not). */
+  restartPending: boolean
   unchanged?: boolean
   gatewayReloaded?: boolean
   missingDependencies?: string[]
@@ -285,7 +287,7 @@ export async function toggleAgentPlugin(
 
     // Turning on with restart_required marks this (owner, profile, key) pending restart; turning back
     // off or hot-reloading without restart clears it.
-    settleAgentPluginToggleRestart(
+    const restartPending = settleAgentPluginToggleRestart(
       {
         key,
         profile: scope,
@@ -300,6 +302,7 @@ export async function toggleAgentPlugin(
     const outcome: AgentPluginToggleResult = {
       ok: true,
       restartRequired,
+      restartPending,
       ...(result.unchanged !== undefined ? { unchanged: Boolean(result.unchanged) } : {}),
       ...(result.gateway_reloaded !== undefined ? { gatewayReloaded: Boolean(result.gateway_reloaded) } : {}),
       ...(missingDependencies.length ? { missingDependencies } : {}),
@@ -325,7 +328,7 @@ export async function toggleAgentPlugin(
   } catch (e) {
     notifyError(e, failMessage)
 
-    return { ok: false, restartRequired: false }
+    return { ok: false, restartRequired: false, restartPending: false }
   } finally {
     if (isCurrentAgentPluginRequest(request) && $agentPluginBusy.get() === key) {
       $agentPluginBusy.set(null)

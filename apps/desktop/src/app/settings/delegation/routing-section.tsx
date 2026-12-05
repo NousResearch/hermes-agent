@@ -297,7 +297,7 @@ function AdvancedDelegationStatus({ blocked, scope }: { blocked: boolean; scope:
                 requestGateway.ownerKey
               )
 
-              if (result.restartRequired && pending) {
+              if (result.restartPending && pending) {
                 notify({
                   id: agentPluginRestartNotificationId(row.key!, owner, requestGateway.ownerKey),
                   kind: 'warning',

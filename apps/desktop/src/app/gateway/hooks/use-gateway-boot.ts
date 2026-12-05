@@ -472,6 +472,7 @@ export function useGatewayBoot({
     }
 
     let bootCompleted = false
+    let initialDialCompleted = false
     // The other way a cold boot concludes. Main keeps startHermes() available
     // after the renderer gave up, and every later getConnection() caller
     // re-enters it, replaying `backend.resolve` (running:true) then
@@ -1060,6 +1061,8 @@ export function useGatewayBoot({
           return
         }
 
+        initialDialCompleted = true
+
         // Same shape as boot(): profile first (session scope depends on it),
         // then the independent fetches concurrently. refreshActiveProfile is
         // explicit here: the rail's $profiles still shows the PREVIOUS
@@ -1430,7 +1433,7 @@ export function useGatewayBoot({
             ? (primaryReauthCause ?? Object.assign(new Error(primaryReauthError), { needsOauthLogin: true }))
             : null,
         isOpen: gatewayOpen,
-        isUnavailable: () => cancelled || !bootCompleted || $gatewaySwitching.get(),
+        isUnavailable: () => cancelled || !initialDialCompleted || bootFailed || $gatewaySwitching.get(),
         startRequestReconnect: () => {
           clearReconnectTimer()
           void attemptReconnect(undefined, 'request')
@@ -1789,6 +1792,7 @@ export function useGatewayBoot({
         }
 
         stage = 'connected'
+        initialDialCompleted = true
 
         if (cancelled) {
           return
@@ -1895,6 +1899,7 @@ export function useGatewayBoot({
     // dismiss any boot overlay. This is what keeps a live, mid-stream session
     // intact across an HMR update.
     async function adoptBoot() {
+      initialDialCompleted = true
       bootCompleted = true
       completeDesktopBoot()
 

@@ -1,7 +1,11 @@
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
-import { pageHonorsLatestOrder, recordTranscriptTail } from '@/store/transcript-tail'
+import {
+  pageHonorsLatestOrder,
+  recordTranscriptTail,
+  type TranscriptTailCaptureSink
+} from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
   ProjectMembershipEdit,
@@ -628,6 +632,7 @@ export function getSessionMessages(
   id: string,
   profile?: ProfileScope,
   page: {
+    beforeCursor?: string
     limit?: number
     offset?: number
     order?: 'latest' | 'oldest'
@@ -649,7 +654,7 @@ export function getSessionMessages(
     query.set('limit', String(page.limit))
   }
 
-  if (page.offset !== undefined) {
+  if (page.offset !== undefined && !page.beforeCursor) {
     query.set('offset', String(page.offset))
   }
 
@@ -663,6 +668,10 @@ export function getSessionMessages(
 
   if (page.toolPreviewChars !== undefined && page.toolPreviewChars > 0) {
     query.set('tool_preview_chars', String(page.toolPreviewChars))
+  }
+
+  if (page.beforeCursor) {
+    query.set('before_cursor', page.beforeCursor)
   }
 
   const suffix = query.size ? `?${query.toString()}` : ''
@@ -717,7 +726,7 @@ export const LATEST_SESSION_MESSAGES_LIMIT = 120
 export function getLatestSessionMessages(
   id: string,
   profile?: ProfileScope,
-  options: { passive?: boolean } = {}
+  options: { passive?: boolean; tailCapture?: TranscriptTailCaptureSink } = {}
 ): Promise<SessionMessagesResponse> {
   // Key pagination by the effective request owner, not the caller's spelling
   // (ambient, profile string, or explicit pin). Otherwise refreshes create
@@ -727,6 +736,7 @@ export function getLatestSessionMessages(
   // Only the lookup key is normalized — backfill replays `route` verbatim.
   const ambientConnectionId = route.connectionId || ambientOwnerConnectionId()
   const ambientProfile = getApiRequestProfile() || 'default'
+  const { tailCapture, ...requestOptions } = options
 
   // includeCompacted: durable display history must include rows preserved by
   // in-place compaction (active=0, compacted=1); without them the transcript
@@ -740,7 +750,7 @@ export function getLatestSessionMessages(
       includeCompacted: true,
       toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
     },
-    options
+    requestOptions
   ).then(async page => {
     // Order-echo guard. A backend built before the `order` param silently drops
     // it (FastAPI ignores unknown query params) and serves the OLDEST page
@@ -752,7 +762,7 @@ export function getLatestSessionMessages(
     // is the one paging contract both backend generations honour.
     const authoritativePage = pageHonorsLatestOrder(page)
       ? page
-      : await completeTranscriptForOrderlessBackend(id, profile, page, options)
+      : await completeTranscriptForOrderlessBackend(id, profile, page, requestOptions)
 
     // Record whether the tail was truncated (page came back full) and where
     // the next older page starts, so "Show earlier" can backfill over REST
@@ -766,10 +776,18 @@ export function getLatestSessionMessages(
       profile: route.profile || page.profile || ambientProfile
     }
 
-    recordTranscriptTail(id, authoritativePage, route, owner)
+    if (tailCapture) {
+      tailCapture.capture(id, authoritativePage, route, owner)
 
-    if (authoritativePage.session_id && authoritativePage.session_id !== id) {
-      recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, owner)
+      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
+        tailCapture.capture(authoritativePage.session_id, authoritativePage, route, owner)
+      }
+    } else {
+      recordTranscriptTail(id, authoritativePage, route, owner)
+
+      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
+        recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, owner)
+      }
     }
 
     return authoritativePage
@@ -859,12 +877,13 @@ export function getOlderSessionMessages(
   id: string,
   profile: ProfileScope,
   offset: number,
-  limit: number = LATEST_SESSION_MESSAGES_LIMIT
+  limit: number = LATEST_SESSION_MESSAGES_LIMIT,
+  beforeCursor?: string
 ): Promise<SessionMessagesResponse> {
   return getSessionMessages(id, profile, {
     includeCompacted: true,
     limit,
-    offset,
+    ...(beforeCursor ? { beforeCursor } : { offset }),
     order: 'latest',
     toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
   })

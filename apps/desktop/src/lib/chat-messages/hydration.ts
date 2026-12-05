@@ -235,13 +235,14 @@ function failedTurnError(
   metadata: SessionMessage['display_metadata']
 ): null | Pick<ChatMessage, 'error' | 'errorSurface'> {
   const parsed = parseDisplayMetadata(metadata)
-  const errorSurface = parseErrorSurface(parsed?.error_surface)
+  const rawError = typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error : ''
+  const errorSurface = parseErrorSurface(parsed?.error_surface, rawError)
 
   if (!errorSurface) {
     return null
   }
 
-  const error = typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error : errorSurface.code
+  const error = rawError || errorSurface.code
 
   return { error, errorSurface }
 }

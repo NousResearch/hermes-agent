@@ -11,8 +11,11 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Plus } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { $botMeta } from '@/plugins/hermes-bots/data'
+import { $botMeta, $lastRoster, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
+import { isBotPinned } from '@/plugins/hermes-bots/hidden-bots'
 import { useBots } from '@/plugins/hermes-bots/i18n'
+import { screenBotOwnFirst } from '@/plugins/hermes-bots/screen-portal'
+import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { $hiddenSidebarAgents, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
 import { recordAction } from '@/store/desktop-metrics'
@@ -290,19 +293,47 @@ function moveAgentInMachine(machineKey: string, visibleKeys: string[], agent: Si
   }
 }
 
+/** Sort each machine's agents pinned-first and return the pinned agent keys. */
+function sortPinnedGroups(
+  groups: Map<string | null, SimplifiedAgent[]>,
+  roster: RosterRow[],
+  botMeta: BotMetaSnapshot
+): Set<string> {
+  const pinned = new Set<string>()
+
+  for (const group of groups.values()) {
+    if (group.length > 1) {
+      // Resolve the same owner (including aliases) as the menu that writes the pin.
+      for (const agent of group) {
+        if (isBotPinned(screenBotOwnFirst(agentOwner(agent), roster), botMeta)) {
+          pinned.add(agentKey(agent))
+        }
+      }
+
+      group.sort((a, b) => Number(pinned.has(agentKey(b))) - Number(pinned.has(agentKey(a))))
+    }
+  }
+
+  return pinned
+}
+
 /** Drop/move wiring for one agent card; only the visible siblings of its own
- *  machine (and Bot Mode section, `scope`) are reordered, and a chat row's own drag type never matches. */
+ *  machine (and Bot Mode section / pinned run, `scope`) are reordered, and a chat row's own drag type never matches. */
 function agentOrderFor(
   state: AgentDragState,
   machineKey: string,
-  group: SimplifiedAgent[],
+  siblings: SimplifiedAgent[],
   agent: SimplifiedAgent,
-  scope: string
+  scope: string,
+  pinnedAgents: ReadonlySet<string>
 ): AgentCardOrder {
-  const keys = group.map(agentKey)
   const key = agentKey(agent)
+  const isPinned = pinnedAgents.has(key)
+  const group = siblings.filter(sibling => pinnedAgents.has(agentKey(sibling)) === isPinned)
+  const runScope = `${scope}:${isPinned ? 'pinned' : 'unpinned'}`
+  const keys = group.map(agentKey)
   const index = keys.indexOf(key)
-  const sameMachine = state.dragging?.machineKey === scope
+  const sameMachine = state.dragging?.machineKey === runScope
   const dragging = state.dragging?.key === key
 
   return {
@@ -341,7 +372,7 @@ function agentOrderFor(
       event.stopPropagation()
       event.dataTransfer.effectAllowed = 'move'
       event.dataTransfer.setData(AGENT_DRAG_TYPE, key)
-      state.setDragging({ key, machineKey: scope })
+      state.setDragging({ key, machineKey: runScope })
     },
     onDrop: event => {
       if (!event.dataTransfer.types.includes(AGENT_DRAG_TYPE) || !sameMachine || !state.dragging) {
@@ -369,6 +400,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const b = useBots()
   const sectionsOf = useAgentSections()
   const botMeta = useStore($botMeta)
+  const roster = useStore($lastRoster)
   const hidden = new Set(useStore($hiddenSidebarAgents))
   const allProjects = useStore($portalAgentProjects)
   const activeConnection = useStore($activeConnectionId)
@@ -418,16 +450,6 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
 
   const hiddenAgents = agents.filter(isHidden)
-  const isPinnedAgent = (agent: SimplifiedAgent) => {
-    if (!botMode) {
-      return false
-    }
-
-    const profile = agent.targetProfile || agent.profile
-    const scopedKey = agent.connectionId ? `${agent.connectionId}:${profile}` : profile
-
-    return Boolean(botMeta[scopedKey]?.pinned || botMeta[profile]?.pinned)
-  }
 
   const groups = new Map<string | null, SimplifiedAgent[]>()
 
@@ -446,11 +468,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     groups.set(agent.connectionId, group)
   }
 
-  if (botMode) {
-    for (const group of groups.values()) {
-      group.sort((a, b) => Number(isPinnedAgent(b)) - Number(isPinnedAgent(a)))
-    }
-  }
+  const pinnedAgents = botMode ? sortPinnedGroups(groups, roster, botMeta) : new Set<string>()
 
   // The machine order as rendered: the hook already applied the persisted
   // custom order, so inserting at an on-screen index keeps moves predictable.
@@ -506,7 +524,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
         onOpenAgent={props.onOpenAgent}
         onToggle={props.onToggle}
         open={Boolean(query) || Boolean(props.filtering) || (props.expanded[agentKey(agent)] ?? true)}
-        order={agentOrderFor(agentDragState, machineKey, siblings, agent, scope)}
+        order={agentOrderFor(agentDragState, machineKey, siblings, agent, scope, pinnedAgents)}
         pending={props.pending}
         projectCount={
           props.filtering

@@ -49,7 +49,7 @@ design-tokens *args:
 # Apply ruff and JS workspace autofixes to the tree
 [group('check')]
 fix:
-    scripts/hermes-python -m scripts.code_health.ruff_runner check --fix .
+    scripts/hermes-python -m scripts.code_health.ruff_runner check --config ruff.toml --fix .
     pnpm -r fix
 
 # Run every JS workspace check
@@ -207,7 +207,7 @@ lock:
 [group('hooks')]
 [positional-arguments]
 ruff +files:
-    scripts/hermes-python -m scripts.code_health.ruff_runner check "$@"
+    scripts/hermes-python -m scripts.code_health.ruff_runner check --config ruff.toml "$@"
 
 # Pre-commit: oxlint on the given files, from the calling workspace
 [group('hooks')]

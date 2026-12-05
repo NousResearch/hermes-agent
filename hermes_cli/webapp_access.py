@@ -25,7 +25,7 @@ import os
 import socket
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urlsplit
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
@@ -60,7 +60,7 @@ def _public_url(raw: Optional[str]) -> str:
     if url is None and any(c in value for c in "?#@"):
         raise WebappAccessError("The public URL cannot carry credentials, a query or a fragment.")
     parsed = urlsplit(url or "")
-    if parsed.scheme != "https" or parsed.hostname in _LOOPBACK_HOSTS:
+    if url is None or parsed.scheme != "https" or parsed.hostname in _LOOPBACK_HOSTS:
         raise WebappAccessError("The public URL must be an https:// address other devices use.")
     return url
 
@@ -420,7 +420,8 @@ def _write_config(*, enabled: bool, host: str = "", public_url: str = "", port: 
     from hermes_cli.config import load_config, save_config
 
     cfg = load_config()
-    webapp = cfg.get("webapp") if isinstance(cfg.get("webapp"), dict) else {}
+    raw_webapp = cfg.get("webapp")
+    webapp: dict[str, Any] = raw_webapp if isinstance(raw_webapp, dict) else {}
     webapp.update(enabled=enabled, **({"host": host} if enabled else {}), **({"port": port} if port else {}))
     if enabled and public_url:
         webapp["public_url"] = public_url

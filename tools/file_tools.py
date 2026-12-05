@@ -23,7 +23,7 @@ from typing import Any, Optional
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
-from tools.binary_extensions import has_binary_extension
+from tools.binary_extensions import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
 from tools.file_operations import (
     ShellFileOperations, normalize_read_pagination, normalize_search_pagination)
@@ -521,8 +521,11 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
             and not truncated_lines and not result_dict.get("truncated_lines")):
         # The whole document was shown, so a text-authorable format (.ipynb)
         # may later be overwritten by write_file; the binary-container guard
-        # keeps refusing .docx/.xlsx/.pdf regardless of this baseline.
-        _mark_full_write_baseline(str(_resolved), task_id)
+        # keeps refusing .docx/.xlsx/.pdf regardless of this baseline. A SQLite
+        # database gets none: hashing it closes a descriptor, which drops this
+        # process's own locks on a database it has open (#162877).
+        if not is_sqlite_database(str(_resolved)):
+            _mark_full_write_baseline(str(_resolved), task_id)
         _update_read_timestamp(str(_resolved), task_id)
         file_state.record_read(task_id, str(_resolved))
     return json.dumps(result_dict, ensure_ascii=False)

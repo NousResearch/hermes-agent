@@ -236,7 +236,7 @@ class _DropTransport:
 
 # Module-level stdio transport — fallback sink when no transport is bound via contextvar or session.
 # Stream resolved through a lambda so test monkey-patches of `_real_stdout` still land.
-_stdio_transport = StdioTransport(lambda: _real_stdout, _stdout_lock)
+_stdio_transport: Any = StdioTransport(lambda: _real_stdout, _stdout_lock)
 
 # Detached websocket sessions use a drop sink instead of stdio: Desktop embeds the gateway in-process
 # and captures stdout into logs, so stale frames must not fall through while a session awaits resume/reap.
@@ -602,7 +602,7 @@ _live_transports_lock = threading.Lock()
 # `hermes serve` / dashboard processes speak JSON-RPC over WS only: their stdout is captured into
 # desktop.log, so a peer-less global broadcast (the change watcher keeps ticking after the last WS client
 # leaves) must be dropped there, not printed.
-_stdio_is_rpc_channel = False
+_stdio_is_rpc_channel: bool = False
 
 
 def register_live_transport(transport: Transport | None) -> None:
@@ -627,9 +627,10 @@ def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=fro
         targets = [transport for transport in _live_transports if transport not in skip]
     if not targets and not skip:
         if _stdio_is_rpc_channel:
-            return _emit(event, "", payload)
+            _emit(event, "", payload)
+            return
         logger.debug("global-event broadcast dropped (no connected client) type=%s", event)
-        return None
+        return
     frame = _event_frame(event, "", payload)
     for transport in targets:
         try:
@@ -1159,7 +1160,9 @@ def _append_model_switch_marker(session: dict | None, *, model: str, provider: s
 
     See #65891.
     """
-    session_key = str((session or {}).get("session_key") or "").strip()
+    if session is None:
+        return
+    session_key = str(session.get("session_key") or "").strip()
     if not session_key:
         return
     provider_part = f" via provider {provider}" if provider else ""

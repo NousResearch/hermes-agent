@@ -487,7 +487,7 @@ export const enRedesign: RedesignOverlay = {
   commandCenter: {
     sectionEntries: {
       system: {
-        detail: 'Machine status, logs, restart/update'
+        detail: 'Machine status, logs, and diagnostics'
       },
       sessions: {
         title: 'Chats panel',
@@ -734,6 +734,7 @@ export const enRedesign: RedesignOverlay = {
     newSessionIn: label => `New chat in ${label}`
   },
   composer: {
+    portalPlaceholders: ['Ask Hermes anything', 'Give Hermes a task', 'Make a routine with Hermes'],
     voiceEngineChained: 'Speech-to-text + agent voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to the agent)',
     commandDescs: {

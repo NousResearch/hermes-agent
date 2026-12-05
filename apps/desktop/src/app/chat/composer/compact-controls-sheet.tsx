@@ -13,7 +13,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { useI18n } from '@/i18n'
 import { pathLeaf } from '@/lib/display-path'
 import { hostHas } from '@/lib/host-capabilities'
-import { SlidersHorizontal, Zap, ZapFilled } from '@/lib/icons'
+import { Shield, ShieldOff, SlidersHorizontal } from '@/lib/icons'
 import { formatModelPillLabel } from '@/lib/model-status-label'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -367,9 +367,9 @@ export function ComposerCompactControlsTrigger({
             data-testid="composer-compact-approval-badge"
           >
             {summary.approvalMode === 'off' ? (
-              <ZapFilled className="size-2.5 shrink-0" />
+              <ShieldOff className="size-2.5 shrink-0" />
             ) : (
-              <Zap className="size-2.5 shrink-0 opacity-80" />
+              <Shield className="size-2.5 shrink-0 opacity-80" />
             )}
             <span>{summary.approvalLabel}</span>
           </span>

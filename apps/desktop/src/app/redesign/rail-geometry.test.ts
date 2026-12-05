@@ -131,7 +131,10 @@ it('drives every rail dimension from the one progress value (HADESK-326)', () =>
   expect(rule(SHELL, ":root[data-shell='portal'] .portal-nav-row")).toContain(
     'font-weight: var(--portal-weight-regular)'
   )
-  const selected = SHELL.match(/\.portal-nav-row:is\(\[aria-current='page'\][^}]*\{([^}]*)\}/)?.[1] ?? ''
+  const selected =
+    SHELL.match(
+      /\.portal-nav-row:is\(\s*\[aria-current='page'\][\s\S]*?\[aria-expanded='true'\]\[data-nav-spot='notifications'\]\s*\)\s*\{([^}]*)\}/
+    )?.[1] ?? ''
   expect(selected).toContain('font-weight: var(--portal-weight-semibold)')
 
   // The collapsed rail keeps the stretched groups and the same foot inset: nothing jumps at p = 0.

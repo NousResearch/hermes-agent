@@ -451,10 +451,10 @@ def _dashboard_cmdline_for_pid(pid: int) -> list[str] | None:
         if not command:
             return None
         try:
-            argv = shlex.split(command)
+            parts = shlex.split(command)
         except ValueError:
-            argv = command.split()
-        return argv or None
+            parts = command.split()
+        return [str(p) for p in parts] or None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
 

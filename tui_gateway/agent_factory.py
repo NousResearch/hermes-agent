@@ -427,7 +427,7 @@ def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
         validate_toolset = None
     if explicit and validate_toolset is not None:
         resolved = _resolve_explicit_toolsets(explicit, validate_toolset)
-        if resolved is not False:
+        if not isinstance(resolved, bool):
             # An operator pin replaces the surface fold-in.
             return resolved
         fallback_notice = "[tui] no valid HERMES_TUI_TOOLSETS entries; using configured CLI toolsets"

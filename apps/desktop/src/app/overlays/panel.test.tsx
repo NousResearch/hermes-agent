@@ -75,3 +75,15 @@ it("sets the classic heading in main's metrics (14px, default leading) so nothin
 
   expect(heading.className.split(' ').sort()).toEqual(['font-semibold', 'text-foreground', 'text-sm'])
 })
+
+// Classic's overlay card rides its controls up under the floating titlebar drag
+// band. Those controls are static (the lists below scroll), so they carve the
+// band out explicitly; the band itself is only chrome.
+it('carves its titlebar-row actions out of the overlay drag band', () => {
+  $shellChoice.set(false)
+  render(<PanelHeader actions={<button type="button">Refresh</button>} title="Reports" />)
+
+  const actions = screen.getByRole('button', { name: 'Refresh' }).parentElement!
+
+  expect(actions.className).toContain('[-webkit-app-region:no-drag]')
+})

@@ -463,12 +463,12 @@ def _run_job_script(
         return False, refusal
     path, err = _resolve_script_path(script_path)
     if path is None:
-        return False, err
+        return False, err or "invalid script path"
     script_timeout = _get_script_timeout()
     try:
         argv, env_overlay, err = _script_argv(path, interpreter)
         if argv is None:
-            return False, err
+            return False, err or "invalid script command"
         from terminal_backends.local import build_subprocess_env
         # Lossy decode only: keep the platform-default (locale) encoding — gating ``encoding=``
         # to win32 was deliberate (#66566: unconditional UTF-8 leaked into POSIX) — but

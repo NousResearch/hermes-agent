@@ -765,6 +765,13 @@ export interface SessionMessage {
    *  user-visible reply when `content` persisted empty (#68321). */
   codex_message_items?: unknown
   content: unknown
+  /** True when the backend sent a bounded preview of this tool result (`tool_preview_chars`);
+   *  fetch `GET /api/sessions/{id}/messages/{rowId}` on demand for the full body. */
+  content_truncated?: boolean
+  /** Full UTF-8 byte length of the stored content before preview truncation. */
+  content_bytes?: number
+  /** Full character length of the stored content before preview truncation. */
+  content_chars?: number
   /** Backend-projected user-visible content when a physical row also carries internal model scaffolding. */
   display_content?: unknown
   /** Sanitized, profile-authorized public commentary supplied by the history backend. Never recover this from raw replay. */
@@ -811,6 +818,12 @@ export interface SessionMessage {
   tool_call_id?: null | string
   tool_calls?: unknown
   tool_name?: string
+}
+
+export interface SessionMessageResponse {
+  message: SessionMessage
+  profile?: string
+  session_id: string
 }
 
 export interface SessionMessagesResponse {
@@ -1604,11 +1617,14 @@ export interface BackendUpdateCheckResponse {
   rollback_to?: null | string
   /** A stable release `hermes update` refuses: the backend stays on its build. */
   held?: 'downgrade' | null
-  /** Update-available only; absent on older backends. */
-  channel?: string
+  /** Resolved update channel (absent/null on main/branch tracks or older backends). */
+  channel?: null | string
   branch?: null | string
-  /** Stable: the release version the update installs, e.g. `0.22.0`. */
+  /** Resolved release version for pinned release channels, e.g. `0.22.0`. */
   source_version?: null | string
+  /** True when the checkout is proven ahead of the channel's latest published release; null when
+   *  that relation is unknown (the backend still keeps its build) or the track pins no release. */
+  ahead_of_release?: boolean | null
   can_apply: boolean
   update_command: string | null
   message: string | null

@@ -675,7 +675,7 @@ import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
-import { guardedWatch } from './watch-storm-breaker'
+import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
 import { windowAcceleratorAction } from './window-accelerator'
 import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from './window-below'
 import { type WindowChromeKind } from './window-chrome'
@@ -5665,8 +5665,9 @@ async function watchPreviewFile(owner, rawUrl) {
   const watchDir = path.dirname(filePath)
   const targetName = path.basename(filePath)
   const id = crypto.randomBytes(12).toString('base64url')
+  const initialSnapshot = process.platform === 'darwin' ? await fileWatchSnapshot(filePath).catch(() => null) : undefined
+  if (!owner || owner.isDestroyed()) { return { id, path: filePath } }
   let timer: ReturnType<typeof setTimeout> | null = null
-
   // Proactive teardown: the watch must not outlive the window that asked for
   // it by whole quit-cycles waiting on a change event that never comes.
   const offOwnerDestroyed = onPreviewWatchOwnerDestroyed(owner, () => stopPreviewFileWatch(id))
@@ -5681,8 +5682,7 @@ async function watchPreviewFile(owner, rawUrl) {
     )
   }
 
-  // guardedWatch: a win32 event storm closes the raw fs.watch and falls back
-  // to a slow stat poll instead of pinning the main thread (#118974).
+  // guardedWatch: polls asynchronously on darwin and breaks win32 event storms (#118974).
   const watcher = guardedWatch({
     platform: process.platform,
     watch: listener => fs.watch(watchDir, listener),
@@ -5702,11 +5702,9 @@ async function watchPreviewFile(owner, rawUrl) {
         emit()
       }, PREVIEW_WATCH_DEBOUNCE_MS)
     },
-    snapshot: () => {
-      const stat = fs.statSync(filePath)
-
-      return `${stat.mtimeMs}:${stat.size}`
-    },
+    snapshot: () => fileWatchSnapshot(filePath),
+    initialSnapshot,
+    pollMs: process.platform === 'darwin' ? 500 : undefined,
     onPollChange: emit,
     onTrip: ({ events, windowMs }) =>
       console.warn(`[hermes] fs.watch storm on ${watchDir} (${events} events within ${windowMs}ms); polling instead`)
@@ -5762,7 +5760,7 @@ function requestOptionsWithHeaders(options: any = {}, headers = {}) {
  *  readdir poll. Same registry + change channel as the preview file watchers
  *  (the renderer reconciles on any tick; per-file edits stay on their own
  *  watches), so stopPreviewFileWatch/closePreviewWatchers manage these too. */
-function watchDirectory(owner, rawDir) {
+async function watchDirectory(owner, rawDir) {
   const watchDir = path.resolve(String(rawDir || ''))
 
   if (!fs.existsSync(watchDir) || !fs.statSync(watchDir).isDirectory()) {
@@ -5770,8 +5768,9 @@ function watchDirectory(owner, rawDir) {
   }
 
   const id = crypto.randomBytes(12).toString('base64url')
+  const initialSnapshot = process.platform === 'darwin' ? await dirWatchSnapshot(watchDir).catch(() => null) : undefined
+  if (!owner || owner.isDestroyed()) { return { id, path: watchDir } }
   let timer: ReturnType<typeof setTimeout> | null = null
-
   // Same proactive teardown as a file watch: a closed window's directory
   // watch must not keep polling the disk-plugin door until quit.
   const offOwnerDestroyed = onPreviewWatchOwnerDestroyed(owner, () => stopPreviewFileWatch(id))
@@ -5782,8 +5781,7 @@ function watchDirectory(owner, rawDir) {
     )
   }
 
-  // A win32 event storm here pinned a core at 100% (#118974): the breaker
-  // closes the raw watch and falls back to the readdir poll it replaced.
+  // guardedWatch: polls asynchronously on darwin and breaks win32 event storms (#118974).
   const watcher = guardedWatch({
     platform: process.platform,
     watch: listener => fs.watch(watchDir, listener),
@@ -5797,7 +5795,9 @@ function watchDirectory(owner, rawDir) {
         emit()
       }, PREVIEW_WATCH_DEBOUNCE_MS)
     },
-    snapshot: () => fs.readdirSync(watchDir).sort().join('\0'),
+    snapshot: () => dirWatchSnapshot(watchDir),
+    initialSnapshot,
+    pollMs: process.platform === 'darwin' ? 2000 : undefined,
     onPollChange: emit,
     onTrip: ({ events, windowMs }) =>
       console.warn(`[hermes] fs.watch storm on ${watchDir} (${events} events within ${windowMs}ms); polling instead`)

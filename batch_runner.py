@@ -580,7 +580,7 @@ class BatchRunner:
 
         return completed_prompts
 
-    def _filter_dataset_by_completed(self, completed_prompts: set) -> tuple[list[dict], list[int]]:
+    def _filter_dataset_by_completed(self, completed_prompts: set) -> tuple[list[tuple[int, dict[str, Any]]], list[int]]:
         """Return ``([(index, entry)] not yet completed, [skipped indices])``."""
         filtered_dataset = []
         skipped_indices = []

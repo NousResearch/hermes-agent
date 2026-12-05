@@ -525,9 +525,11 @@ def _resolve_channel(result: dict, channel: str, co: _Checkout, *, forward_only:
         result.update(channel=channel, targetSha=target, updateAvailable=co.head != target,
                       behind=0 if co.head == target else UPDATE_AVAILABLE_NO_COUNT,
                       sourceVersion=source_target.version, buildId=source_target.build_id)
-        # Forward-only pins the target to this checkout's own HEAD, newer than the release.
-        # Always present: Desktop names the release only on an explicit False.
-        result["aheadOfRelease"] = bool(getattr(source_target, "ahead", False))
+        # Forward-only pins the target to this checkout's own HEAD, newer than the release or of an
+        # unknown relation to it. Always present: Desktop names the release only on an explicit
+        # False and calls the checkout ahead only on True; a pin nobody proved is None.
+        proven = bool(getattr(source_target, "ahead_proven", False))
+        result["aheadOfRelease"] = (proven or None) if getattr(source_target, "ahead", False) else False
         # A release HEAD already contains moves the checkout back: Desktop names it a rollback,
         # not a new update. Local ancestry only; an unknown relation stays an update.
         result["rollback"] = bool(co.head and co.head != target and _commit_is_local(co, target) and _git_ok(
@@ -671,7 +673,7 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     else:
         result["branch"] = selected_branch
     identity = {"root": str(root), "home": str(home), "head": co.head, "origin": co.origin, "branch": selected_branch,
-                "channel": channel, "embedded": embedded, "branchOverride": branch is not None, "channelProtocol": 3,
+                "channel": channel, "embedded": embedded, "branchOverride": branch is not None, "channelProtocol": 4,
                 "forwardOnly": forward_only}
     cache_file = Path(cache_path) if cache_path is not None else home / "source-checks" / f"{install_id(root)}.json"
     now = time.time()

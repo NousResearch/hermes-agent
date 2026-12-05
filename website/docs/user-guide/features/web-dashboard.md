@@ -691,13 +691,18 @@ backend:
   itself: `HOME`, `PATH`, `HERMES_HOME`, ...), and a private copy of its unit file is kept in
   `backend_migration/`. Bot tokens and pairings live in the home, so no messaging platform signs in again. A
   rollback or `--restore` removes the drop-in and puts the unit back, enabled and running as it was.
-- **A gateway of this home running outside its service** (one a dashboard chat window started, which ends
-  itself when idle, or one started by hand) is stopped right after the old backend, and the gateway service
-  takes over its chats and bots. Like a running turn, this needs consent: without `--force-interrupt` it
-  blocks (exit 3), and one that starts after the check holds the old backend's stop (exit 4, nothing stopped).
+- **A gateway of this home running outside its service** is stopped right after the old backend, and the
+  gateway service takes over its chats and bots. One that was started to end itself when idle (the gateway a
+  dashboard or `hermes serve` starts for its own chats, or a chat window's) and has nothing running (no chat,
+  cron job or background work; the gateway is asked, not its state file) needs no consent: stopping it
+  interrupts nobody, and an open chat window reconnects to the gateway service. One with a chat or other work
+  running, one whose activity cannot be read, and one started by hand need consent like a running turn:
+  without `--force-interrupt` it blocks (exit 3), and one that starts, or work that starts on an idle one,
+  after the check holds the old backend's stop (exit 4, nothing stopped). Work that starts while the old
+  backend is being stopped keeps its gateway: the move is rolled back.
 
 The dashboard's **Move** button is not held by what consent clears (running turns, unreadable turn
-activity, a gateway outside its service): its confirmation lists what is stopped, and confirming sends the
+activity, a gateway outside its service that is not idle): its confirmation lists what is stopped, and confirming sends the
 move with `--force-interrupt`. Every other blocker still holds the button.
 
 Options: `--address HOST:PORT` (pick one backend when several serve this home), `--keep-webapp-address`

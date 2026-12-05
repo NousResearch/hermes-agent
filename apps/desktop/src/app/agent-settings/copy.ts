@@ -292,8 +292,10 @@ const copy = {
   }
 } satisfies Record<BundledLocale, Record<string, string>>
 
+export const agentSettingsCopy = (locale: string) => (isBundledLocale(locale) ? copy[locale] : copy.en)
+
 export function useAgentSettingsCopy() {
   const { locale } = useI18n()
 
-  return isBundledLocale(locale) ? copy[locale] : copy.en
+  return agentSettingsCopy(locale)
 }

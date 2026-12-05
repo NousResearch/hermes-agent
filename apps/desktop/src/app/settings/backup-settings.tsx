@@ -33,10 +33,12 @@ import { $activeConnectionId } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
 import { ensureGatewayAgent } from '@/store/profile'
 import { $settingsScopeProfile } from '@/store/settings-scope'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { CLOUD_AGENT_PARAM } from './backup-palette'
 import { AgentList, ConfirmPanel, OrgPicker, Outcome, ProgressSteps } from './backup-transfer-views'
 import { SettingsContent, SettingsSection } from './primitives'
+import { SettingsPageDescription } from './settings-card'
 import { WebappOauthPasteField } from './webapp-oauth-paste-field'
 
 type Copy = BackupTransferTranslations
@@ -354,10 +356,16 @@ export function BackupSettings() {
   const { search } = useLocation()
   const hint = useMemo(() => (new URLSearchParams(search).get(CLOUD_AGENT_PARAM) ?? '').trim(), [search])
   const transfer = transferAvailable()
+  const redesign = usePortalShell()
 
   return (
     <SettingsContent>
-      {transfer && <p className="mb-4 pt-2 text-xs text-muted-foreground">{copy.intro}</p>}
+      {transfer &&
+        (redesign ? (
+          <SettingsPageDescription>{copy.intro}</SettingsPageDescription>
+        ) : (
+          <p className="mb-4 pt-2 text-xs text-muted-foreground">{copy.intro}</p>
+        ))}
       <BackupCard copy={copy} owner={owner} />
       {transfer && <TransferCard copy={copy} hint={hint} owner={owner} />}
     </SettingsContent>

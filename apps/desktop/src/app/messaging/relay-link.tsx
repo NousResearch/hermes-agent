@@ -17,6 +17,9 @@ import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { Copy, ExternalLink, QrCode } from '@/lib/icons'
 import { notify, notifyError } from '@/store/notifications'
+import { usePortalShell } from '@/store/shell-variant'
+
+import { PageCard } from '../redesign/page-section'
 
 const POLL_MS = 3000
 // Consecutive poll failures before the panel stops waiting and shows the error.
@@ -75,6 +78,7 @@ export function RelayLinkSetup({
   scopeProfile?: ProfileScope
 }) {
   const { t } = useI18n()
+  const portal = usePortalShell()
   const r = t.messaging.relayLink
   const [accounts, setAccounts] = useState<null | RelayLinkedAccount[]>(null)
   const [botUrl, setBotUrl] = useState<null | string>(null)
@@ -242,11 +246,8 @@ export function RelayLinkSetup({
 
   const openUrl = link?.bot_url ?? botUrl
 
-  return (
-    <div
-      className="rounded-xl border border-(--ui-stroke-secondary) bg-(--ui-surface-secondary,transparent) p-3"
-      data-testid={`relay-link-${platform.id}`}
-    >
+  const content = (
+    <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -331,6 +332,19 @@ export function RelayLinkSetup({
           )}
         </div>
       )}
+    </>
+  )
+
+  return portal ? (
+    <PageCard bleed={false} data-testid={`relay-link-${platform.id}`}>
+      {content}
+    </PageCard>
+  ) : (
+    <div
+      className="rounded-xl border border-(--ui-stroke-secondary) bg-(--ui-surface-secondary,transparent) p-3"
+      data-testid={`relay-link-${platform.id}`}
+    >
+      {content}
     </div>
   )
 }

@@ -1,0 +1,34 @@
+/** The simplified composer's copy contract (HADESK-378), kept out of the line-capped `types.ts`. */
+export interface PortalComposerCopy {
+  messageHermes: string
+  portalPlaceholders: readonly string[]
+  talkToHermes: string
+  dictate: string
+  cancelDictation: string
+  stopAndSend: string
+  dictationStarted: string
+  dictationAdded: string
+  dictationCanceled: string
+  hermesWorking: string
+  stopAnnouncement: string
+  hermesListening: (agent: string) => string
+  hermesTalking: (agent: string) => string
+  announceListening: (agent: string) => string
+  announceTalking: (agent: string) => string
+  hermesMuted: (agent: string) => string
+  voiceConversationEnded: string
+  fileAdded: (name: string) => string
+  voiceOptions: string
+  voiceSettings: string
+  wakeWordLabel: string
+  wakeWordHint: (phrase: string) => string
+  addFilesOrLinks: string
+  filesAndPhotos: string
+  link: string
+  attachTipSimple: (paste: string) => string
+  attachTipAdvanced: string
+  approvalsOff: string
+  moreOptions: string
+  changeModel: string
+  queuedForRun: string
+}

@@ -13,7 +13,7 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Annotated, Callable, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -47,6 +47,10 @@ _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.
 _session_db_path_for_profile = late("_session_db_path_for_profile", "hermes_cli.web_server_sessions")
 
 _NOT_FOUND = "Session not found"
+
+# Annotated keeps the Python default a real None, so an in-process call that omits
+# it reads full rows instead of handing a Query object to TranscriptRead.
+_ToolPreviewChars = Annotated[Optional[int], Query(ge=1, le=65536)]
 
 # CRITICAL — every literal-path route on ``manage_router`` MUST be declared
 # BEFORE the templated ``/api/sessions/{session_id}`` family. Starlette matches
@@ -812,7 +816,8 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
-    include_compacted: bool = Query(False), inline_images: bool = Query(True)):
+    include_compacted: bool = Query(False), inline_images: bool = Query(True),
+    tool_preview_chars: _ToolPreviewChars = None):
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
 
@@ -834,7 +839,8 @@ async def get_session_messages(
         # (#51058).
         rows = store.messages.read_transcript(sid, TranscriptRead(
             view=TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE, limit=_limit,
-            offset=offset, latest=latest_page, include_lineage=True))
+            offset=offset, latest=latest_page, include_lineage=True,
+            tool_preview_chars=tool_preview_chars))
         return sid, _limit, [row.as_wire_row() for row in rows]
 
     result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
@@ -900,13 +906,15 @@ async def get_session_timeline(
 async def get_session_messages_around(
     session_id: str, row_id: int = Query(..., ge=1), profile: Optional[str] = None,
     limit: int = Query(120, ge=1, le=120),
+    tool_preview_chars: _ToolPreviewChars = None,
 ):
     """Bounded display page starting at a timeline prompt; no intervening payloads."""
     owner = _serving_profile(profile)
 
     def _read(store):
         sid = _timeline_session_id(store, session_id, owner)
-        page = store.messages.read_prompt_page(sid, row_id, limit=limit)
+        page = store.messages.read_prompt_page(
+            sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars)
         if page is None:
             raise HTTPException(status_code=404, detail="Prompt not found")
         return {"session_id": sid, "profile": owner,
@@ -919,6 +927,43 @@ async def get_session_messages_around(
     result["messages"] = await asyncio.to_thread(
         _project_for_display, result["messages"], home=_history_profile_home(profile))
     return result
+
+
+@manage_router.get("/api/sessions/{session_id}/messages/{message_id}")
+async def get_session_message(
+    session_id: str,
+    message_id: int,
+    profile: Optional[str] = None,
+    inline_images: bool = Query(True),
+):
+    """Fetch one display-visible message row with its full, untruncated content (Show all)."""
+    if message_id < 1:
+        raise HTTPException(status_code=404, detail="Message not found")
+
+    def _read(store):
+        sid = _resolve_session_id(store, session_id)
+        if not sid:
+            return None
+        sid = store.lineage.resolve_resume_target(sid)
+        row = store.messages.read_display_message(sid, message_id, include_lineage=True)
+        if row is None:
+            return None
+        return sid, row.as_wire_row()
+
+    result = await asyncio.to_thread(_with_db, profile, _read, read_only=True)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    sid, wire_row = result
+    projected = await asyncio.to_thread(
+        _project_for_display, [wire_row], home=_history_profile_home(profile),
+        inline_images=inline_images)
+    if not projected:
+        raise HTTPException(status_code=404, detail="Message not found")
+    return {
+        "session_id": sid,
+        "profile": _serving_profile(profile),
+        "message": projected[0],
+    }
 
 
 @manage_router.delete("/api/sessions/{session_id}")

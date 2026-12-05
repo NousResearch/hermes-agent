@@ -12,6 +12,7 @@ const listOAuthProviders = vi.fn()
 const disconnectOAuthProvider = vi.fn()
 const deleteEnvVar = vi.fn()
 const getEnvVars = vi.fn()
+const deleteEnvVar = vi.fn()
 const revealEnvVar = vi.fn()
 const setEnvVar = vi.fn()
 const startManualProviderOAuth = vi.fn()
@@ -31,6 +32,7 @@ vi.mock(import('@/hermes'), async importOriginal => ({
   getProfiles: async () => ({ profiles: (await import('@/store/profile')).$profiles.get() }),
   deleteEnvVar: (...args: unknown[]) => deleteEnvVar(...args),
   disconnectOAuthProvider: (...args: unknown[]) => disconnectOAuthProvider(...args),
+  deleteEnvVar: (...args: unknown[]) => deleteEnvVar(...args),
   getEnvVars: (...args: unknown[]) => getEnvVars(...args),
   listOAuthProviders: (...args: unknown[]) => listOAuthProviders(...args),
   revealEnvVar: (...args: unknown[]) => revealEnvVar(...args),
@@ -130,6 +132,38 @@ async function renderProvidersSettings() {
 }
 
 describe('ProvidersSettings', () => {
+  it('removes an expanded provider key through confirmation without entering edit mode', async () => {
+    $activeGatewayProfile.set('default')
+    getEnvVars.mockResolvedValue({
+      WIDGET_API_KEY: keyVar({
+        provider: 'widget',
+        provider_label: 'Widget',
+        description: 'Widget provider key.',
+        is_set: true,
+        redacted_value: '••••1234'
+      })
+    })
+
+    render(
+      <>
+        <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByText('Widget'))
+    expect(screen.getByDisplayValue('••••1234').hasAttribute('readonly')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(deleteEnvVar).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+
+    await waitFor(() => expect(deleteEnvVar).toHaveBeenCalledWith('WIDGET_API_KEY', 'default'))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull())
+    expect(screen.queryByDisplayValue('••••1234')).toBeNull()
+  })
+
   it('reads and saves API keys for the shared Settings target and reloads when it changes', async () => {
     $activeGatewayProfile.set('profile-a')
     $settingsScopeOverride.set('profile-b')

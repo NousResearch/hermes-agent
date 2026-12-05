@@ -208,6 +208,19 @@ def _legacy_members_match(existing_json: str, proposed: list[dict[str, Any]]) ->
     return True
 
 
+def room_tool_name(name: str) -> str:
+    """A tool's name as a room's shared log may record it. An MCP tool is registered as
+    ``mcp__<server>__<tool>``; the server is the member's own configuration, so only the last ``__``
+    segment is kept (``mcp__<tool>``). A server name may itself hold ``__``, so the split never trusts
+    the first one; a name clamped to 64 chars (hash suffix, maybe no tool segment left) keeps none of it."""
+    if not name.startswith("mcp__"):
+        return name
+    rest = name[len("mcp__"):]
+    if re.search(r"_[0-9a-f]{8}$", name):
+        return "mcp__tool"
+    return f"mcp__{rest.rsplit('__', 1)[-1]}"  # an already-stripped name passes unchanged
+
+
 def _validate_actor(value: Any, *, kind: str) -> tuple[dict[str, str], str]:
     if not isinstance(value, dict):
         raise HostedRoomError("actor must be an object")

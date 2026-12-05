@@ -9,6 +9,7 @@ import weakref
 
 from tui_gateway import event_replay
 from tui_gateway.transport import FanoutTransport
+from session_rules.hosted_rooms import room_tool_name
 
 # Finished tool calls kept per execution for a hosted room's record; the room bounds it again on publication.
 _MAX_TOOL_RECORDS = 32
@@ -56,7 +57,7 @@ class SessionEvents:
                 # Which tool ran, its verdict and how long it took: a room's log reaches every member's
                 # gateway, so nothing derived from the call's arguments or result is kept.
                 record: dict[str, Any] = {
-                    'name': str(payload.get('name') or '') or 'tool', 'status': 'error' if payload.get('is_error') else 'ok'}
+                    'name': room_tool_name(str(payload.get('name') or '') or 'tool'), 'status': 'error' if payload.get('is_error') else 'ok'}
                 if started is not None:
                     record['duration_s'] = round(max(0.0, now - started), 3)
                 progress['done'].append(record)

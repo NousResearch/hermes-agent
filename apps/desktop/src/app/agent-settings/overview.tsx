@@ -49,6 +49,7 @@ import type { AgentRouteOwner } from './data'
 import { useIsDefaultAgent } from './default-agent'
 import { agentMachine } from './landing'
 import { AgentOverviewActions } from './overview-actions'
+import { AgentChannelWarnings } from './channel-warning'
 import { type AgentOverviewCopy, useAgentOverviewCopy } from './overview-copy'
 import { agentOverviewQueries } from './overview-queries'
 import { useAgentSettingsEditorCopy } from './settings-copy'
@@ -103,6 +104,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
 
   const attention = attentionRows({
     configReady: Boolean(config.data),
+    disconnected: c.disconnected,
     jobs: jobs.data,
     messaging: messaging.data,
     model: configValue('model.default') || configValue('model'),
@@ -208,6 +210,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
         }
       />
       <PageHeaderSentinel />
+      <AgentChannelWarnings messaging={messaging.data} />
 
       <div className="agent-overview-stack">
         {attention.length > 0 && (
@@ -438,6 +441,7 @@ interface AttentionItem {
 function attentionRows({
   configReady,
   copy,
+  disconnected,
   jobs,
   messaging,
   model,
@@ -447,6 +451,7 @@ function attentionRows({
 }: {
   configReady: boolean
   copy: AgentOverviewCopy
+  disconnected: string
   jobs?: CronJob[]
   messaging?: MessagingPlatformsResponse
   model: string
@@ -476,7 +481,7 @@ function attentionRows({
         description: copy.attentionChatApp(platform.name),
         id: `chat-app:${platform.id}`,
         onClick: onOpenMessaging,
-        status: <StatusLabel tone="error">{copy.failed}</StatusLabel>,
+        status: <StatusLabel tone="error">{disconnected}</StatusLabel>,
         title: platform.name
       })
     }

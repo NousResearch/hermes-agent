@@ -15,7 +15,7 @@ import os
 import unicodedata
 from pathlib import Path
 
-from agent.file_safety import deny_key, get_nt_namespace_error
+from agent.file_safety import deny_key, get_nt_namespace_error, posix_match_forms
 from hermes_constants import get_hermes_home, named_profile_home
 from tools import file_state
 from tools.binary_extensions import (
@@ -129,7 +129,7 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
         expanded = _expand_tilde(filepath, task_id)
     except ValueError as exc:  # a hosted ``~`` the sandbox gives no meaning to
         return f"Refusing to write to {filepath}: {exc}"
-    candidates = (_resolved_or_raw(filepath, task_id), os.path.normpath(expanded))
+    candidates = (_resolved_or_raw(filepath, task_id), *posix_match_forms(expanded))
     if _ssh_path_escapes_home(candidates[0]) and _terminal_env_type_for_task(task_id) == "ssh":
         return (
             f"Refusing to write to {filepath}: it climbs above the SSH home and the remote "

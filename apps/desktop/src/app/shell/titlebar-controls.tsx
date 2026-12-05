@@ -1,6 +1,6 @@
 import { compactNumber } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type CSSProperties, type MouseEvent, type ReactNode, useEffect, useState } from 'react'
+import { type ComponentProps, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
@@ -641,6 +641,14 @@ function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   )
 }
 
+// Native titlebar presses stay out of the window drag handler. In the Webapp
+// an open menu needs the outside press to reach the document so it can close.
+function onTitlebarPointerDown(event: PointerEvent) {
+  if (hostHas('nativeTitlebarDrag')) {
+    event.stopPropagation()
+  }
+}
+
 /** What the band shows for a view: nothing (a classic overlay), its clusters parked (a redesign
  *  overlay destination), only a contributed page's own chrome, or the full band. */
 function bandPosture(view: AppView, portal: boolean, pageOwnsTitlebar: boolean): 'full' | 'gone' | 'page' | 'parked' {
@@ -740,7 +748,7 @@ function TitlebarToolButton({ navigate, portal, tool }: TitlebarToolButtonProps)
             aria-label={tool.label}
             data-tour={tool.tour}
             href={tool.href}
-            onPointerDown={event => event.stopPropagation()}
+            onPointerDown={onTitlebarPointerDown}
             rel="noreferrer"
             target="_blank"
           >
@@ -771,7 +779,7 @@ function TitlebarToolButton({ navigate, portal, tool }: TitlebarToolButtonProps)
 
           tool.onSelect?.(event)
         }}
-        onPointerDown={event => event.stopPropagation()}
+        onPointerDown={onTitlebarPointerDown}
         size="icon-titlebar"
         type="button"
         variant="ghost"

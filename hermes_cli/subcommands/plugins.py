@@ -159,6 +159,18 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         "disable", help="Disable a plugin without removing it")
     plugins_disable.add_argument("name", help="Plugin name to disable")
 
+    plugins_reload = plugins_subparsers.add_parser(
+        "reload",
+        help="Reload plugins in the running gateway without restarting it",
+        description=(
+            "Ask the gateway serving this profile to force plugin re-discovery, so code changes on "
+            "disk take effect now. Tool handlers, hooks and commands go live immediately; tool "
+            "schemas and prompt sections apply to the next session, and a plugin's MCP servers "
+            "reconnect on `mcp reload`. An in-flight turn waits for the reload instead of reading a "
+            "half-empty registry. Nothing to reload without a running gateway: a fresh CLI or "
+            "gateway start imports the code anyway."))
+    add_json_flag(plugins_reload, "Print the gateway's answer as JSON")
+
     plugins_capabilities = plugins_subparsers.add_parser(
         "capabilities", help="Show declared vs granted capabilities per plugin",
         description="Show each plugin's declared capabilities (from plugin.yaml) "

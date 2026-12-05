@@ -3473,7 +3473,9 @@ class GatewayRunner(
         """Localized "restarting" / "shutting down" for the busy/drain notices shown in chat."""
         return t("gateway.busy.action_restarting") if self._restart_requested else t("gateway.busy.action_shutting_down")
 
-    def _update_runtime_status(self, gateway_state: Optional[str] = None, exit_reason: Optional[str] = None) -> None:
+    def _update_runtime_status(
+        self, gateway_state: Optional[str] = None, exit_reason: Optional[str] = None, *, final: bool = False,
+    ) -> None:
         if getattr(self, "_startup_cleanup_only", False):
             return  # cleanup of a start that never ran keeps its startup verdict (startup_failed)
         # ``active_work`` names each unit only while draining — that is when an observer (``hermes
@@ -3482,7 +3484,7 @@ class GatewayRunner(
         _write_runtime_status_quiet(
             gateway_state=gateway_state, exit_reason=exit_reason,
             restart_requested=self._restart_requested, active_agents=self._active_work_count(),
-            active_work=active_work)
+            active_work=active_work, final=final)
 
     def _running_agent_ids(self) -> set:
         """``id()`` of every agent mid-turn — identity-keyed so the lookup is O(1) and independent of
@@ -4927,17 +4929,15 @@ def _exit_after_graceful_shutdown(exit_code: int) -> None:
     ``os._exit`` (not ``sys.exit``): SystemExit runs ``Py_FinalizeEx``, which joins every non-daemon
     thread — exactly the hang a wedged worker causes. It bypasses ``atexit``, so the metrics flush,
     PID/lock release, CPU profile and bounded log drain (``QueueListener`` thread) are done here explicitly.
-    The atexit ``remove_pid_file`` / ``release_gateway_runtime_lock`` (``start_gateway``) never run either:
-    ``_stop_impl`` releases both on full shutdown, but the EARLY exits (clean-fatal-config #51228,
-    startup-aborted) raise ``SystemExit`` without it, so this idempotent backstop does (#53107).
+    This also runs on early exits that did not reach the normal cleanup in ``start_gateway``.
+    A still-busy status writer retains ownership until it settles or the OS terminates the process.
     """
     for stream in (sys.stdout, sys.stderr):
         with suppress(Exception):
             stream.flush()
     def _release_locks() -> None:
         # BEFORE the log drain (bounded, but could take its full timeout on a wedged disk); idempotent.
-        from gateway.status import remove_pid_file, release_gateway_runtime_lock
-        remove_pid_file()
+        from gateway.status import release_gateway_runtime_lock
         release_gateway_runtime_lock()
 
     def _mark_exited() -> None:

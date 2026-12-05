@@ -87,6 +87,11 @@ export function sortProjectsForOverview(
   activeProjectId: null | string
 ): SidebarProjectTree[] {
   const sorted = [...projects].sort((a, b) => {
+    // Pinned projects lead everything (Home still lands first via `homeFirst`).
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) {
+      return a.pinned ? -1 : 1
+    }
+
     const aActive = Boolean(activeProjectId && a.id === activeProjectId && !a.isAuto)
     const bActive = Boolean(activeProjectId && b.id === activeProjectId && !b.isAuto)
 

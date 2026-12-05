@@ -3817,6 +3817,7 @@ export const deOverrides = {
     loadMore: 'Mehr laden',
     loadOlder: 'Ältere laden',
     loadCount: step => `${step} mehr laden`,
+    selectedCount: count => `${count} ausgewählt`,
     messageCount: count => `${count} ${count === 1 ? 'Nachricht' : 'Nachrichten'}`,
     toolCallCount: count => `${count} ${count === 1 ? 'Tool-Aufruf' : 'Tool-Aufrufe'}`,
     row: {
@@ -3838,6 +3839,8 @@ export const deOverrides = {
       openInSplit: 'Im Split öffnen',
       copyIdFailed: 'Session-ID konnte nicht kopiert werden',
       sessionActions: 'Session-Aktionen',
+      selectedCount: count => `${count} ausgewählt`,
+      clearSelection: 'Auswahl aufheben',
       sessionRunning: 'Session läuft',
       needsInput: 'Braucht Ihre Eingabe',
       waitingForAnswer: 'Wartet auf Ihre Antwort',

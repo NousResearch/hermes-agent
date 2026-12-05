@@ -680,6 +680,12 @@ button.portal-section-title:hover {
   background: var(--portal-sidebar-row-selected);
 }
 
+/* Multi-selection membership (⇧/⌘ clicks): a softer wash than the active row's
+   paint; the active row's own background wins when a row is both. */
+.portal-session-row[data-multi-selected]:not([aria-current='page']) {
+  background: color-mix(in srgb, var(--portal-sidebar-row-selected) 55%, transparent);
+}
+
 /* Open chat name stays SemiBold (600); idle/unread chat names rest at Medium (500) (HADESK-332). */
 .portal-session-row[aria-current='page'] .portal-session-title,
 .portal-sidebar

@@ -149,6 +149,20 @@ def test_update_and_archive(tmp_path):
     assert all(p["id"] != pid or p["archived"] for p in payload["projects"])
 
 
+def test_set_pinned_leads_list(tmp_path):
+    first = _call("projects.create", {"name": "First", "folders": [str(tmp_path / "a")]})["project"]["id"]
+    second = _call("projects.create", {"name": "Second", "folders": [str(tmp_path / "b")]})["project"]["id"]
+
+    assert _call("projects.set_pinned", {"id": second, "pinned": True})["project"]["pinned"] is True
+    assert [p["id"] for p in _call("projects.list", {})["projects"]][:2] == [second, first]
+
+    assert _call("projects.set_pinned", {"id": second, "pinned": False})["project"]["pinned"] is False
+    assert [p["id"] for p in _call("projects.list", {})["projects"]][:2] == [first, second]
+
+    resp = server._methods["projects.set_pinned"](1, {"id": "nope", "pinned": True})
+    assert "error" in resp
+
+
 def test_get_unknown_returns_error():
     resp = server._methods["projects.get"](1, {"id": "nope"})
     assert "error" in resp
@@ -758,9 +772,10 @@ def test_projects_without_a_profile_stay_on_the_launch_home(monkeypatch, tmp_pat
     assert not (Path(os.environ["HERMES_HOME"]) / "projects.db").exists()
 
 
-def test_projects_tree_leaves_messaging_sessions_to_their_own_section(monkeypatch, tmp_path):
-    """Telegram/Slack rows have their own Messaging section; with no workspace cwd they
-    used to land in Home as well, listing the same conversation twice."""
+def test_projects_tree_keeps_messaging_sessions_in_scope(monkeypatch, tmp_path):
+    """Fork divergence (desktop.pin_multiselect): Telegram/Slack rows are chat data like any
+    other — the migrated desktop renders no Messaging section, so they stay in the tree (and
+    fall into Home when they have no project cwd)."""
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -774,9 +789,9 @@ def test_projects_tree_leaves_messaging_sessions_to_their_own_section(monkeypatc
     with _serving_launch_profile(launch_home):
         tree = _call("projects.tree")
 
-    assert tree["scoped_session_ids"] == ["local-chat"]
+    assert sorted(tree["scoped_session_ids"]) == ["local-chat", "slack-chat", "tg-chat"]
     home = next(p for p in tree["projects"] if p.get("isNoProject"))
-    assert [s["id"] for s in home["previewSessions"]] == ["local-chat"]
+    assert sorted(s["id"] for s in home["previewSessions"]) == ["local-chat", "slack-chat", "tg-chat"]
 
 
 def test_project_tree_rows_name_every_lineage_segment():
@@ -814,3 +829,26 @@ def test_project_tree_rows_name_every_lineage_segment():
         "comp-tip": ("comp-root", ["comp-root", "comp-tip"]),
         "loc-b": (None, ["loc-a", "loc-b"]),
     }
+
+
+def test_project_tree_keeps_messaging_sourced_sessions():
+    """Fork divergence (desktop.pin_multiselect): after the Discord→Desktop migration the
+    desktop renders no per-platform Messaging section, so messaging-sourced sessions must
+    still group under projects (vault: ai/hermes/discord-hermes-migration.md); only internal
+    automation (cron/kanban/oneshot) stays out of the tree."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    db = open_persistence(profile_scope())
+    try:
+        for sid, source in (
+                ("chat-discord", "discord"), ("chat-telegram", "telegram"), ("job-cron", "cron")):
+            seed_session(db, sid, source, cwd="/tmp")
+            seed_messages(db, sid, {"role": "user", "content": f"hello from {sid}"})
+        with server._persistence_for(db) as persistence:
+            sessions = server._project_tree_inputs(persistence, 2000, include_discovered=False)[0]
+    finally:
+        db.close()
+    ids = {row["id"] for row in sessions}
+    assert {"chat-discord", "chat-telegram"} <= ids
+    assert "job-cron" not in ids

@@ -459,6 +459,7 @@ describe('pickProjectFolders / addProjectFolders (#68741)', () => {
     id: 'p_1',
     name: 'Warsongs',
     primary_path: '/srv/ws',
+    pinned: false,
     slug: 'warsongs'
   }
 
@@ -666,6 +667,7 @@ describe('project writes while viewing all profiles', () => {
     id: 'p_1',
     name: 'Warsongs',
     primary_path: '/srv/ws',
+    pinned: false,
     slug: 'warsongs'
   }
 

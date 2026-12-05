@@ -28,6 +28,25 @@ def test_json_headers_remain_parseable_without_exposing_credentials():
         assert "«redacted:ghp_" in redact_sensitive_text(vendor_key, force=True, file_read=True, secret_file=True)
 
 
+def test_quoted_authorization_values_mask_every_scheme_and_keep_references():
+    secret = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"
+    for name in ("Authorization", "proxy-authorization"):
+        for scheme in ("Bearer ", "Token ", "Basic ", "Digest ", "Custom ", ""):
+            payload = {"headers": {name: scheme + secret}, "model": "example",
+                       "har": [{"name": name, "value": scheme + secret}]}
+            serialized = json.dumps(payload)
+            restored = json.loads(redact_sensitive_text(serialized, force=True))
+            assert secret not in restored["headers"][name] and restored["headers"][name].startswith(scheme)
+            assert secret not in restored["har"][0]["value"] and restored["har"][0]["value"].startswith(scheme)
+            assert restored["model"] == "example"
+            nested = json.dumps({"output": serialized})  # a tool result wrapping the dump
+            assert secret not in json.loads(json.loads(redact_sensitive_text(nested, force=True))["output"])["headers"][name]
+        assert secret not in redact_sensitive_text(f'headers: {{ {name}: "Token {secret}" }}', force=True)
+    for kept in ('{"Authorization": "Bearer ${API_TOKEN}"}', '{"Authorization": "Bearer <token>"}',
+                 '{"authorization": "required"}', '{"Authorization": "Bearer "}'):
+        assert redact_sensitive_text(kept, force=True) == kept
+
+
 def test_raw_headers_mask_all_values_without_consuming_shell_or_next_line():
     value = "sid=opaque-session-secret-1234567890; second=another-credential"
     for name in ("Cookie", "sEt-CoOkIe", "x-api-key"):

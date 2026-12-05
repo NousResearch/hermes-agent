@@ -298,6 +298,7 @@
 }
 
 .agent-overview-row + .agent-overview-row,
+.agent-overview-empty + .agent-overview-row,
 .agent-overview-footer {
   border-top: 1px solid var(--portal-stroke-divider);
 }
@@ -809,7 +810,7 @@
   display: block;
   height: 10px;
   border-radius: var(--portal-radius-chip);
-  background: var(--ui-bg-quaternary);
+  background: var(--portal-surface-skeleton);
 }
 
 .agent-overview-empty {
@@ -820,7 +821,8 @@
 
 .agent-open-chat {
   display: inline-flex;
-  height: 2.5rem;
+  height: 2.25rem;
+  white-space: nowrap;
   align-items: center;
   padding-inline: 1rem;
   border: 0;
@@ -838,13 +840,33 @@
   background: var(--portal-surface-brand-hover);
 }
 
+.agent-open-chat:active {
+  background: var(--portal-surface-brand-pressed);
+}
+
 .agent-open-chat:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-offset);
 }
 
 /* ── HADESK-380 · 640px right sheets ─────────────────────────────────────────────────────── */
+/* A sheet owns the window while it is open, exactly like the Connections drawer: the band's fixed
+   clusters stand down and the scrim/panel take the modal rungs so nothing chrome-shaped floats over
+   the dimmed page. */
+:root[data-shell='portal'][data-agent-sheet] :is([data-titlebar-cluster], .portal-session-tab-cluster) {
+  visibility: hidden;
+}
+
+:root[data-shell='portal'][data-agent-sheet] [data-slot='sheet-overlay'] {
+  z-index: var(--z-modal-backdrop);
+}
+
+:root[data-shell='portal'][data-agent-sheet] [data-browser-portal-host='menu'] {
+  z-index: var(--z-modal-popover);
+}
+
 :root[data-shell='portal'] .agent-sheet {
+  z-index: var(--z-modal);
   inset-block: 5px;
   inset-inline-end: 5px;
   width: min(40rem, calc(100vw - 10px));
@@ -865,9 +887,12 @@
 }
 
 .agent-sheet-close {
-  position: absolute;
+  position: sticky;
   top: 1rem;
-  right: 1.5rem;
+  inset-inline-end: 1.5rem;
+  align-self: flex-end;
+  margin-block-end: calc(-1 * 1.875rem);
+  z-index: 1;
   display: grid;
   width: 1.875rem;
   height: 1.875rem;
@@ -938,8 +963,17 @@
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
-.agent-choice-option:hover {
+.agent-choice-option[aria-hidden='true'] {
+  cursor: default;
+}
+
+.agent-choice-option:not([aria-hidden='true']):hover {
   background: var(--portal-surface-row-hover);
+}
+
+.agent-choice-option:has(> input:focus-visible) {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: calc(-1 * var(--portal-focus-ring-width));
 }
 
 .agent-choice-option:first-child {
@@ -1010,7 +1044,7 @@
   height: 16px;
   flex-shrink: 0;
   place-items: center;
-  border: 1px solid var(--portal-stroke-control);
+  border: 1px solid var(--portal-stroke-strong);
   border-radius: 50%;
   color: var(--portal-text-on-brand);
 }
@@ -1101,6 +1135,15 @@
   font-weight: var(--portal-weight-medium);
 }
 
+.agent-sheet-link:hover {
+  text-decoration: underline;
+}
+
+.agent-sheet-link:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+}
+
 .agent-routine-row {
   display: flex;
   width: 100%;
@@ -1115,8 +1158,13 @@
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
-.agent-routine-row:hover {
+.agent-routine-row:not([aria-hidden='true']):hover {
   background: var(--portal-surface-row-hover);
+}
+
+.agent-routine-row:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: calc(-1 * var(--portal-focus-ring-width));
 }
 
 .agent-routine-view {
@@ -1200,15 +1248,15 @@
   margin: 0;
 }
 
-/* Instructions leave dialog: the danger-solid action the Figma names. */
-.agent-discard-button {
-  background: var(--portal-surface-danger-solid);
-  color: var(--portal-text-on-danger);
+.agent-collection > button {
+  align-self: flex-start;
 }
 
-.agent-discard-button:hover {
-  background: var(--portal-surface-danger-solid);
-  filter: brightness(1.08);
+.agent-collection-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
 }
 
 .agent-instructions-page {
@@ -1217,6 +1265,7 @@
 
 .agent-title-switch {
   display: inline-flex;
+  max-width: 100%;
   min-width: 0;
   align-items: center;
   gap: 8px;
@@ -1229,6 +1278,13 @@
   letter-spacing: inherit;
 }
 
+.agent-title-switch > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .agent-title-switch .codicon {
   width: 20px;
   height: 20px;
@@ -1238,26 +1294,44 @@
 
 .agent-title-switch:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
-  outline-offset: var(--portal-focus-ring-offset);
+  outline-offset: var(--portal-focus-ring-inset);
   border-radius: var(--portal-radius-chip);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 639.98px) {
   :root[data-shell='portal'] .agent-sheet {
+    inset-block: 0;
     inset-inline-end: 0;
     width: 100vw;
     max-width: 100vw;
+    border: 0;
+    border-radius: 0;
     padding: 1.25rem 1rem;
   }
 
   .agent-sheet-header {
     padding-inline: 0;
   }
+
+  .agent-sheet-banner {
+    margin-inline: 0;
+  }
 }
 
 .agent-app-row {
+  width: 100%;
   border: 0;
   background: none;
   cursor: pointer;
   text-align: start;
+}
+
+.agent-app-row > .codicon {
+  flex-shrink: 0;
+  color: var(--ui-text-quaternary);
+}
+
+.agent-app-row:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
 }

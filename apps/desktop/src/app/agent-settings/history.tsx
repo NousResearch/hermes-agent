@@ -625,7 +625,7 @@ function ChatRow({
 
 function ChatSkeleton() {
   return (
-    <>
+    <PageCard className="agent-chats-card">
       {Array.from({ length: 3 }, (_, index) => (
         <div aria-hidden className="agent-chat-row" key={index}>
           <span className="agent-chat-main">
@@ -634,9 +634,10 @@ function ChatSkeleton() {
           </span>
         </div>
       ))}
-    </>
+    </PageCard>
   )
 }
+
 
 function dayBucket(seconds: number) {
   const now = new Date()

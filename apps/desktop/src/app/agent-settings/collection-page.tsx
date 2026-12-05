@@ -11,6 +11,7 @@ import { setSkillEnabled, setToolsetEnabled } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { getServers, serverEnabled } from '@/lib/mcp-servers'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
+import { useRootAttribute } from '@/lib/root-attribute'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 import {
   $agentPlugins,
@@ -228,7 +229,7 @@ export function SwitchCollection({
 
   if (failed) {
     return (
-      <div className="agent-collection">
+      <div className="agent-collection agent-collection-failed">
         <p className="agent-collection-empty" role="alert">
           {copy.loadFailed}
         </p>
@@ -405,6 +406,7 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
   const key = toolsetsQueryKey(owner)
   const [setup, setSetup] = useState<ToolsetInfo | null>(null)
   const [busy, setBusy] = useState(false)
+  useRootAttribute('data-agent-sheet', setup !== null)
 
   async function setMany(targets: ToolsetInfo[], enabled: boolean) {
     const names = new Set(targets.map(toolset => toolset.name))
@@ -498,7 +500,7 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
       </SettingsDisclosure>
       {setup && (
         <Sheet onOpenChange={open => !open && setSetup(null)} open>
-          <SheetContent className="agent-sheet" showCloseButton={false}>
+          <SheetContent className="agent-sheet" data-page-surface="" showCloseButton={false}>
             <SheetCloseButton aria-label={t.common.close} asDialogClose className="agent-sheet-close" srLabel={t.common.close} />
             <header className="agent-sheet-header">
               <SheetTitle className="agent-sheet-title">{toolsetDisplayLabel(setup)}</SheetTitle>
@@ -739,7 +741,7 @@ function AppsCollection({ owner }: { owner: AgentRouteOwner }) {
   return (
     <div className="agent-collection">
       {failed ? (
-        <>
+        <div className="agent-collection-failed">
           <p className="agent-collection-empty" role="alert">
             {copy.loadFailed}
           </p>
@@ -752,7 +754,7 @@ function AppsCollection({ owner }: { owner: AgentRouteOwner }) {
           >
             {copy.retry}
           </Button>
-        </>
+        </div>
       ) : list.isPending || config.isPending ? (
         <PageCard className="agent-overview-card">
           {Array.from({ length: 3 }, (_, index) => (

@@ -155,9 +155,9 @@
   min-height: 28px;
   font-size: var(--portal-type-meta-size);
 }
-.agent-history-filter-trigger[data-active] {
-  border-color: var(--portal-text-brand);
-  background: var(--portal-raw-brand-10);
+:root[data-shell='portal'] button[data-size][data-variant='secondary'].agent-history-filter-trigger[data-active] {
+  background-color: var(--portal-surface-brand-selected);
+  box-shadow: inset 0 0 0 1px var(--portal-text-brand);
 }
 .agent-history-filter-count {
   padding: 0 4px;
@@ -928,6 +928,10 @@
   margin: 0;
 }
 
+.conn-banner-success .conn-retry {
+  color: var(--portal-text-primary);
+}
+
 .agent-chats-cleanup {
   display: flex;
   align-items: center;
@@ -950,6 +954,15 @@
   cursor: pointer;
   font-size: var(--portal-type-body-size);
   font-weight: var(--portal-weight-medium);
+}
+
+.agent-chats-cleanup > button:hover {
+  text-decoration: underline;
+}
+
+.agent-chats-cleanup > button:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
 }
 
 .agent-chats-toolbar {
@@ -1006,22 +1019,7 @@
 /* One full-bleed wash: the shared `.portal-row-bleed-hover::before` paints hover edge to edge
    inside the card. The row itself never paints a second, inset rectangle. */
 .agent-chat-row[data-selected]::before {
-  background: var(--portal-surface-selected, var(--portal-surface-row-hover));
-}
-
-/* Selection is the settled state: hovering a selected row does not double the wash. */
-.agent-chat-row[data-selected]:hover::before {
-  background: var(--portal-surface-selected, var(--portal-surface-row-hover));
-}
-
-/* First and last rows fill the card's own block padding too, so a one-row card has no gap above
-   or below its highlight; the card's clipped radius keeps the corners clean. */
-.agent-chats-card > .agent-chat-row:first-child::before {
-  inset-block-start: calc(-1 * var(--portal-card-pad-block));
-}
-
-.agent-chats-card > .agent-chat-row:last-child::before {
-  inset-block-end: calc(-1 * var(--portal-card-pad-block));
+  background: var(--portal-surface-selected);
 }
 
 .agent-chat-check {
@@ -1115,12 +1113,15 @@
 }
 
 .agent-chat-row:hover .agent-chat-menu,
-.agent-chat-menu:focus-within {
+.agent-chat-menu:focus-within,
+.agent-chat-menu:has([data-state='open']) {
   opacity: 1;
 }
 
-.agent-chat-row [data-slot='checkbox'] {
-  border-color: color-mix(in srgb, var(--portal-text-primary) 50%, transparent);
+@media (hover: none), (pointer: coarse) {
+  .agent-chat-menu {
+    opacity: 1;
+  }
 }
 
 .agent-chat-row :is(.agent-chat-main, .agent-chat-check) :focus-visible,

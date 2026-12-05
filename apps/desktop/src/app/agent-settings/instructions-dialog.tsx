@@ -27,7 +27,7 @@ export function LeaveInstructionsDialog({
           <Button autoFocus onClick={onKeepEditing} variant="secondary">
             {copy.keepEditing}
           </Button>
-          <Button className="agent-discard-button" onClick={onDiscard} variant="destructive">
+          <Button onClick={onDiscard} variant="destructive">
             {copy.discardChanges}
           </Button>
         </DialogFooter>

@@ -10,6 +10,7 @@ import { getGlobalModelOptions } from '@/hermes'
 import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
+import { useRootAttribute } from '@/lib/root-attribute'
 import { asText } from '@/lib/text'
 import { setMainModelAssignment } from '@/store/model-assignment'
 import { $portalAgentAvatars, resolvePortalAgentAvatar } from '@/store/portal-agent-avatar'
@@ -42,10 +43,11 @@ interface SheetFrameProps {
  *  blocks follow the same 524px column inside the panel. */
 function SheetFrame({ children, description, onClose, title }: SheetFrameProps) {
   const { t } = useI18n()
+  useRootAttribute('data-agent-sheet', true)
 
   return (
     <Sheet onOpenChange={open => !open && onClose()} open>
-      <SheetContent className="agent-sheet" showCloseButton={false}>
+      <SheetContent className="agent-sheet" data-page-surface="" showCloseButton={false}>
         <SheetCloseButton
           aria-label={t.common.close}
           asDialogClose
@@ -493,23 +495,24 @@ export function RoutinesSheet({ onClose, owner }: { onClose: () => void; owner: 
           {copy.goToRoutines}
         </button>
       </div>
-      <div className="agent-sheet-card">
-        {routines.isPending && <SheetSkeletonRows />}
-        {routines.isError && (
-          <div className="agent-sheet-empty" role="alert">
-            <p>{copy.loadFailed}</p>
-            <Button onClick={() => void routines.refetch()} size="sm" variant="secondary">
-              {copy.retry}
-            </Button>
-          </div>
-        )}
-        {!routines.isPending && !routines.isError && !jobs.length && (
-          <p className="agent-sheet-empty">{copy.noRoutines}</p>
-        )}
-        {jobs.map(job => (
-          <RoutineSheetRow job={job} key={job.id} onOpen={() => links.open(job)} schedule={schedule(job)} />
-        ))}
-      </div>
+      {routines.isPending ? (
+        <SheetSkeletonRows />
+      ) : (
+        <div className="agent-sheet-card">
+          {routines.isError && (
+            <div className="agent-sheet-empty" role="alert">
+              <p>{copy.loadFailed}</p>
+              <Button onClick={() => void routines.refetch()} size="sm" variant="secondary">
+                {copy.retry}
+              </Button>
+            </div>
+          )}
+          {!routines.isError && !jobs.length && <p className="agent-sheet-empty">{copy.noRoutines}</p>}
+          {jobs.map(job => (
+            <RoutineSheetRow job={job} key={job.id} onOpen={() => links.open(job)} schedule={schedule(job)} />
+          ))}
+        </div>
+      )}
     </SheetFrame>
   )
 }
@@ -519,7 +522,7 @@ function RoutineSheetRow({ job, onOpen, schedule }: { job: CronJob; onOpen: () =
   const failed = routineIssue(job) !== null
 
   return (
-    <button className="agent-routine-row portal-row-bleed-hover" onClick={onOpen} type="button">
+    <button className="agent-routine-row" onClick={onOpen} type="button">
       <span className="agent-choice-text">
         <span className="agent-choice-title">{routineTitle(job)}</span>
         <span className="agent-choice-description">{schedule}</span>

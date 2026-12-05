@@ -1609,7 +1609,8 @@ export interface BackendUpdateCheckResponse {
   branch?: null | string
   /** Resolved release version for pinned release channels, e.g. `0.22.0`. */
   source_version?: null | string
-  /** True when the checkout is ahead of the channel's latest published release. */
+  /** True when the checkout is proven ahead of the channel's latest published release; null when
+   *  that relation is unknown (the backend still keeps its build) or the track pins no release. */
   ahead_of_release?: boolean | null
   can_apply: boolean
   update_command: string | null

@@ -243,6 +243,34 @@
       },
       "quality": 85,
       "decode_fraction": 0.1
+    },
+    {
+      "id": "ornith-1.5-9b",
+      "display_name": "Ornith 1.5 9B",
+      "description": "9B model with text and image input",
+      "repo": "bartowski/Ornith-1.5-9B-GGUF",
+      "variants": [
+        {
+          "quant": "Q8_0",
+          "files": [
+            {
+              "path": "Ornith-1.5-9B-Q8_0.gguf",
+              "size_bytes": 9545982848
+            }
+          ]
+        }
+      ],
+      "n_ctx_train": 262144,
+      "full_layers": 8,
+      "recurrent_layers": 24,
+      "per_layer_f16": 4096,
+      "n_vocab": 248320,
+      "architecture": "qwen35",
+      "mmproj": {
+        "path": "mmproj-Ornith-1.5-9B-f16.gguf",
+        "size_bytes": 918165728
+      },
+      "recommend": false
     }
   ]
 }

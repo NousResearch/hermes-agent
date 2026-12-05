@@ -225,11 +225,24 @@ def _cmd_test(args) -> None:
     print(f"Firing {len(specs)} hook(s) for event '{event}':\n")
     for spec in specs:
         print(f"  → {spec.command}")
-        _print_run_result(shell_hooks.run_once(spec, payload))
+        _print_run_result(shell_hooks.run_once(spec, payload), spec.event)
         print()
 
 
-def _print_run_result(result: dict[str, Any]) -> None:
+def _run_failure(result: dict[str, Any], event: str) -> str | None:
+    """Why a finished hook run failed, or None. Mirrors the runtime (shell_hooks._evaluate_result): exit 2 on a
+    blocking event is a block directive; any other nonzero exit is logged and the hook's turn fails open."""
+    from agent import shell_hooks
+
+    rc = result.get("returncode")
+    if not rc or (rc == shell_hooks.BLOCK_EXIT_CODE and event in shell_hooks._BLOCKING_EVENTS):
+        return None
+    reason = f"killed by signal {-rc}" if rc < 0 else f"exited with code {rc}"
+    stderr = (result.get("stderr") or "").strip()
+    return f"{reason} — stderr: {_truncate(stderr.splitlines()[-1], 200)}" if stderr else reason
+
+
+def _print_run_result(result: dict[str, Any], event: str) -> None:
     if result.get("error"):
         print(f"      ✗ error: {result['error']}")
     elif result.get("timed_out"):
@@ -240,6 +253,8 @@ def _print_run_result(result: dict[str, Any]) -> None:
             text = (result.get(stream) or "").strip()
             if text:
                 print(f"      {stream}: {_truncate(text, 400)}")
+        if failure := _run_failure(result, event):
+            print(f"      ✗ hook {failure}")
     # run_once always sets ``parsed`` (agent/shell_hooks.py::_evaluate_result), so it is available even
     # when the hook errored or timed out. A failing hook's decision is the one thing `hooks test` exists
     # to show — failed-open and failed-closed must not render identically (#115968).
@@ -337,7 +352,10 @@ def _doctor_one(spec, shell_hooks) -> int:
             rc = result.get("returncode")
             elapsed = result.get("elapsed_seconds", 0)
             stdout = (result.get("stdout") or "").strip()
-            if not stdout:
+            if failure := _run_failure(result, spec.event):
+                problems += 1
+                print(f"      ✗ on synthetic payload ({elapsed}s), hook {failure}")
+            elif not stdout:
                 print(f"      ✓ ran clean with empty stdout "
                       f"(exit={rc}, {elapsed}s) — hook is observer-only")
             else:

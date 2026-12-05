@@ -226,6 +226,24 @@ def chat_endpoint_efforts(model: Optional[str], base_url: Optional[str]) -> tupl
     return route_supported_efforts("custom", model, None, base_url)
 
 
+def route_effort_overrides(
+    provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
+) -> Optional[dict[str, str]]:
+    """The route's own answer for a level it lacks, consulted before the nearest weaker level: a
+    managed local model whose catalog entry names one. None for every other route."""
+    from hermes_cli.local_runtime.capabilities import managed_reasoning_effort_overrides
+    return managed_reasoning_effort_overrides(provider or "", base_url or "", model or "")
+
+
+def route_effort(
+    effort: Optional[str], provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> Optional[str]:
+    """The level the (provider, model) route is sent for a requested one."""
+    return clamp_effort(effort, route_supported_efforts(provider, model, api_mode, base_url),
+                        route_effort_overrides(provider, model, base_url))
+
+
 def effort_display_label(
     effort: Optional[str], provider: Optional[str] = None, model: Optional[str] = None,
     api_mode: Optional[str] = None, base_url: Optional[str] = None,
@@ -234,7 +252,7 @@ def effort_display_label(
     it verbatim, else ``"<level> (sends <clamped> on this route)"`` so a Hermes-internal step such as
     ``ultra`` (#61634) is never presented as a distinct wire level the route does not have."""
     requested = str(effort or "").strip().lower()
-    clamped = clamp_effort(requested, route_supported_efforts(provider, model, api_mode, base_url))
+    clamped = route_effort(requested, provider, model, api_mode, base_url)
     return requested if not requested or clamped == requested else f"{requested} (sends {clamped} on this route)"
 
 
@@ -266,9 +284,12 @@ def generic_nested_reasoning(reasoning_config: Optional[dict]) -> dict:
     return {"reasoning": {"enabled": True, "effort": reasoning_config.get("effort") or "medium"}}
 
 
-def clamp_reasoning_config(reasoning_config: Optional[dict], supported: Sequence[str] = OPENAI_COMPAT_WIRE_EFFORTS) -> Optional[dict]:
+def clamp_reasoning_config(
+    reasoning_config: Optional[dict], supported: Sequence[str] = OPENAI_COMPAT_WIRE_EFFORTS,
+    overrides: Optional[dict[str, str]] = None,
+) -> Optional[dict]:
     """Return ``reasoning_config`` with its ``effort`` clamped onto ``supported`` (non-dicts and
-    configs without an effort pass through untouched).
+    configs without an effort pass through untouched), ``overrides`` first as in ``clamp_effort``.
 
     The entry clamp for an OpenAI-compatible chat-completions request builder: Hermes-internal
     ``ultra`` never reaches a wire (#89503 main transport, #112010 aux/MoA), while provider
@@ -277,8 +298,15 @@ def clamp_reasoning_config(reasoning_config: Optional[dict], supported: Sequence
     if not isinstance(reasoning_config, dict):
         return reasoning_config
     effort = str(reasoning_config.get("effort") or "").strip().lower()
-    clamped = clamp_effort(effort, supported) if effort else effort
+    clamped = clamp_effort(effort, supported, overrides) if effort else effort
     return {**reasoning_config, "effort": clamped} if clamped != effort else reasoning_config
+
+
+def clamp_chat_reasoning(reasoning_config: Optional[dict], model: Optional[str], base_url: Optional[str]) -> Optional[dict]:
+    """``reasoning_config`` as an OpenAI-compatible chat request to ``base_url`` may carry it for
+    ``model``: the entry clamp of the main transport and of auxiliary calls."""
+    return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url),
+                                  route_effort_overrides("custom", model, base_url))
 
 
 def thinking_toggle_extras(

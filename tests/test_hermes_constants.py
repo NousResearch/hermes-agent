@@ -731,3 +731,21 @@ class TestProfileNameForHomeThroughLinks:
         monkeypatch.setenv("HERMES_HOME", str(link))
         assert profile_name_for_home(real) == "default"
         assert profile_name_for_home(real / "profiles" / "coder") == "coder"
+
+
+class TestNamedProfileHomeRootEvidence:
+    """``<dir>/profiles/<name>`` is a named profile only under a provable Hermes root: one carrying
+    a home marker file or a ``profiles/.deleted`` tombstone folder."""
+
+    def test_each_kind_of_evidence_makes_a_root(self, tmp_path, monkeypatch):
+        from hermes_constants import named_profile_home
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "elsewhere"))
+        root = tmp_path / "deploy"
+        home = root / "profiles" / "coder"
+        home.mkdir(parents=True)
+        assert named_profile_home(home / "memories") is None
+        (root / "profiles" / ".deleted").mkdir()
+        assert named_profile_home(home / "memories") == home
+        (root / "profiles" / ".deleted").rmdir()
+        (root / "state.db").write_bytes(b"")
+        assert named_profile_home(home / "memories") == home

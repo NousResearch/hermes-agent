@@ -346,9 +346,10 @@ def _is_hermes_profiles_root(profiles_dir: Path) -> bool:
     if root.name == ".hermes":
         return True
     try:
-        if (profiles_dir / _DELETED_PROFILES_DIR).is_dir() or any(
-            (root / marker).exists() for marker in _HERMES_HOME_MARKERS
-        ):
+        # Markers first: a real root carries config.yaml, so the usual answer costs one stat.
+        if any((root / marker).exists() for marker in _HERMES_HOME_MARKERS) or (
+            profiles_dir / _DELETED_PROFILES_DIR
+        ).is_dir():
             return True
     except OSError:
         pass

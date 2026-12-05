@@ -1243,6 +1243,33 @@ def _switch_branch_at_commit_point(git_cmd, branch, target_ref, *, pre, stash):
     return result
 
 
+def _refuse_unexpected_target(git_cmd, target_ref, expected_sha, *, upstream_sync, completion_request,
+                              _windows_gateway_resume) -> None:
+    """``--expect-sha``: install exactly the commit the operator reviewed, or nothing (#154981).
+
+    Runs after the fetch and any channel hold, before the first tree write. A match binds the
+    run's ``expected_sha``, so the existing pre-merge and post-pull guards hold the same commit."""
+    if not expected_sha:
+        return
+    if upstream_sync:
+        reason = ("✗ --expect-sha is not supported while a fork's main syncs with upstream: the sync "
+                  "can move the install past the expected commit.")
+    else:
+        resolved = (_git_run(git_cmd, ["rev-parse", "-q", "--verify", f"{target_ref}^{{commit}}"]).stdout
+                    or "").strip()
+        reason = None if resolved == expected_sha else (
+            f"✗ The update target {target_ref} is {resolved[:10] or 'unresolvable'}, "
+            f"not the expected {expected_sha[:10]}.")
+    if reason is None:
+        completion_request["expected_sha"] = expected_sha
+        return
+    print(reason)
+    print("  No update was applied; your install is unchanged.")
+    _m()._resume_windows_gateways_after_update(_windows_gateway_resume)
+    _record_stop("head_moved")
+    sys.exit(1)
+
+
 def _refuse_before_commit_point(git_cmd, target_ref, _windows_gateway_resume) -> None:
     """Preconditions that used to fail AFTER the swap: refuse with the install untouched."""
     reason = _commit.preflight_refusal(git_cmd, _m().PROJECT_ROOT, target_ref, _UPDATE_CRITICAL_FILES)
@@ -1866,6 +1893,12 @@ def _cmd_update_impl(args, gateway_mode: bool):
         stop=lambda: _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request))
     branch = completion_request["branch"]
 
+    if use_zip_update and getattr(args, "expect_sha", None):
+        print("✗ --expect-sha needs a git checkout; this install updates from a ZIP archive.")
+        print("  No update was applied; your install is unchanged.")
+        _m()._resume_windows_gateways_after_update(_windows_gateway_resume)
+        _record_stop("head_moved")
+        sys.exit(1)
     if use_zip_update:
         try:
             _update_via_zip(
@@ -1934,6 +1967,10 @@ def _cmd_update_impl(args, gateway_mode: bool):
             if held:
                 target_ref = held
                 held_message = f"✓ Holding at this build until a newer {channel} release ships."
+        _refuse_unexpected_target(git_cmd, target_ref, getattr(args, "expect_sha", None),
+                                  upstream_sync=is_fork and branch == "main" and not release_sha,
+                                  completion_request=completion_request,
+                                  _windows_gateway_resume=_windows_gateway_resume)
         _refuse_before_commit_point(git_cmd, target_ref, _windows_gateway_resume)
         _plan = _prepare_checkout_for_update(
             git_cmd, branch, current_branch, is_fork=is_fork, assume_yes=assume_yes,

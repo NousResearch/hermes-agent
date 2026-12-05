@@ -1,0 +1,93 @@
+import { fileURLToPath } from 'node:url'
+
+import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { createServer, type ViteDevServer } from 'vite'
+
+const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
+const ROUTE = '/transcript-text-scale-test'
+let server: ViteDevServer
+let browser: Browser
+let page: Page
+
+// Each line's size at the Default preset (110%, the redesign's Figma sizes), found by its words.
+const LINES = {
+  roomAuthor: { at: 12, scope: "[data-room-message='user']", text: 'Teknium' },
+  roomNotice: { at: 12, scope: '[data-room-notice]', text: 'scout failed' },
+  roomTyping: { at: 12, scope: '[data-room-typing]', text: /^scout · working/ }
+} as const
+
+type Line = keyof typeof LINES
+
+const locate = (line: Line) => page.locator(LINES[line].scope).getByText(LINES[line].text, { exact: true })
+
+test.beforeAll(async () => {
+  server = await createServer({
+    cacheDir: `${desktopRoot}/node_modules/.cache/transcript-text-scale`,
+    configFile: `${desktopRoot}/vite.config.ts`,
+    root: desktopRoot,
+    server: { host: '127.0.0.1', port: 0, strictPort: false },
+    plugins: [
+      {
+        name: 'transcript-text-scale-fixture',
+        configureServer(vite) {
+          vite.middlewares.use(ROUTE, async (_request, response, next) => {
+            try {
+              response.setHeader('Content-Type', 'text/html')
+              response.end(
+                await vite.transformIndexHtml(
+                  ROUTE,
+                  `<!doctype html>
+<html lang="en" data-hermes-desktop-host="browser" style="height:100%">
+<head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;height:100%"><div id="root" style="height:100%"></div>
+<script type="module" src="/src/test/transcript-text-scale.fixture.tsx"></script></body></html>`
+                )
+              )
+            } catch (error) {
+              next(error)
+            }
+          })
+        }
+      }
+    ]
+  })
+  await server.listen()
+  browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+  page = await browser.newPage({ viewport: { width: 1280, height: 1200 }, reducedMotion: 'reduce' })
+  await page.goto(`${server.resolvedUrls!.local[0]}${ROUTE.slice(1)}`)
+
+  for (const line of Object.keys(LINES) as Line[]) {
+    await expect(locate(line)).toBeAttached()
+  }
+})
+
+test.afterAll(async () => {
+  await browser?.close()
+  await server?.close()
+})
+
+/** The computed font size (px) of `line` with the chat text scale at `preset` percent. */
+async function fontSizeAt(line: Line, preset: number): Promise<number> {
+  await page.evaluate(async value => {
+    ;(window as unknown as { setChatTextScale: (value: number) => void }).setChatTextScale(value)
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  }, preset)
+
+  return locate(line).evaluate(element => Number.parseFloat(getComputedStyle(element).fontSize))
+}
+
+/** The line is its Figma size at Default and grows with the chat text scale (175% is 175/110 of it). */
+async function expectScales(line: Line) {
+  const base = LINES[line].at
+
+  expect(await fontSizeAt(line, 110), `${line} at Default`).toBeCloseTo(base, 1)
+  expect(await fontSizeAt(line, 175), `${line} at 175%`).toBeCloseTo((base * 175) / 110, 1)
+}
+
+test.describe('the redesigned transcript at every chat text size', () => {
+  test("a group room's author, notice and typing lines grow with the chat text", async () => {
+    await expectScales('roomAuthor')
+    await expectScales('roomNotice')
+    await expectScales('roomTyping')
+  })
+})

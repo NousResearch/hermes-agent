@@ -192,3 +192,52 @@ def test_a_channel_override_sets_or_disables_the_idle_policy_for_that_channel_on
     assert policy("other") == 1800
     assert policy("unlisted") == 1800
     assert policy("eager", {}) == 60  # the channel turns it on where the global key is off
+
+
+def _turn_start_idle_summaries(agent) -> list:
+    """The summaries the turn-start idle check (``_idle_compaction``) runs for *agent*, an hour idle."""
+    from agent.turn_context_compaction import CompactionOutcome, _idle_compaction
+
+    summaries = []
+    agent.__dict__.update(
+        context_compressor=SimpleNamespace(
+            threshold_tokens=1_000, context_length=200_000, summary_target_ratio=0.2, protect_first_n=1,
+            protect_last_n=1, last_prompt_tokens=5_000, last_compression_rough_tokens=0,
+            awaiting_real_usage_after_compression=False, should_compress=lambda _tokens: True),
+        compression_enabled=True, _last_activity_ts=time.time() - 3600, model="m", session_id="s1",
+        max_compression_attempts=3, _compression_feasibility_checked=True,
+        _emit_status=lambda _msg: None, _safe_print=lambda *_a: None,
+        _compress_context=lambda *a, **k: summaries.append(k.get("trigger")) or (a[0], a[1]),
+    )
+    agent.__dict__.setdefault("compression_idle_compact_after_seconds", 60)
+    messages = [{"role": "user", "content": "x" * 4_000}, {"role": "assistant", "content": "y" * 4_000},
+                {"role": "user", "content": "current ask"}]
+    _idle_compaction(agent, CompactionOutcome(messages=messages, active_system_prompt="sys",
+                                              conversation_history=None, current_turn_user_idx=2),
+                     "sys", "current ask", "task")
+    return summaries
+
+
+def test_the_first_turn_after_a_restart_leaves_idle_compaction_to_the_background_run():
+    """A turn on a freshly built agent ran the turn-start idle summary in front of the user's message:
+    the first turn after a restart (no cached agent, so the background run never saw the chat) and the
+    turn after a background run evicted the cached agent (#161519). A gateway turn leaves idle compaction
+    to the background run; a turn no gateway built (CLI) keeps the turn-start check."""
+    from gateway.session_execution import GatewaySessionAgentMixin
+
+    turn = GatewaySessionAgentMixin.__new__(GatewaySessionAgentMixin)
+    turn._runner = SimpleNamespace(
+        _agent_config_signature=lambda *a, **k: "sig", _extract_cache_busting_config=lambda cfg: (),
+        _agent_cache={}, _agent_cache_lock=threading.Lock(), _enforce_agent_cache_cap=lambda: None,
+        _idle_compact_after_for_source=lambda source, cfg: 60)
+    turn._ctx = SimpleNamespace(source=_source(), session_key=KEY, session_id="s1", user_config={}, enabled_toolsets=[],
+                                interim_assistant_messages_enabled=False)
+    turn._skip_context_files = lambda platform_key: False
+    turn._cached_sid_is_dead = lambda lock, cache: (None, False)
+    turn._current_message_count = lambda: 3
+    turn._build_fresh_agent = lambda *a: SimpleNamespace()
+    agent, reused = turn._resolve_turn_agent({"model": "m", "runtime": {}}, "telegram", None, 10, None, {})
+
+    assert not reused
+    assert _turn_start_idle_summaries(agent) == []
+    assert _turn_start_idle_summaries(SimpleNamespace()) == ["idle"]

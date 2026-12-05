@@ -2978,6 +2978,18 @@ export const deOverrides = {
     }
   },
   messaging: {
+    sections: { setUp: 'Eingerichtet', notSetUp: 'Nicht eingerichtet' },
+    manage: 'Verwalten',
+    setUp: 'Einrichten',
+    filter: 'Filter',
+    filterShow: 'Anzeigen',
+    clearSearch: 'Suche löschen',
+    waitingChip: count => `${count} wartend`,
+    turnOn: name => `${name} einschalten`,
+    noChanges: 'Keine Änderungen zum Speichern',
+    emptyTitle: 'Keine Messaging-Plattformen gefunden',
+    emptyQuery: query => `Keine Plattformen passen zu „${query}“.`,
+    emptyBody: 'Versuche eine andere Suche oder einen anderen Filter.',
     catalog: {
       sectionTitle: 'Zum Installieren verfügbar',
       badges: { official: 'Offiziell', verified: 'Geprüft' },

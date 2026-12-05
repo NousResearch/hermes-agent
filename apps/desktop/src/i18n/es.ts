@@ -2971,6 +2971,18 @@ export const esOverrides = {
     }
   },
   messaging: {
+    sections: { setUp: 'Configurado', notSetUp: 'Sin configurar' },
+    manage: 'Gestionar',
+    setUp: 'Configurar',
+    filter: 'Filtrar',
+    filterShow: 'Mostrar',
+    clearSearch: 'Borrar búsqueda',
+    waitingChip: count => `${count} en espera`,
+    turnOn: name => `Activar ${name}`,
+    noChanges: 'No hay cambios que guardar',
+    emptyTitle: 'No se encontraron plataformas de mensajería',
+    emptyQuery: query => `Ninguna plataforma coincide con «${query}».`,
+    emptyBody: 'Prueba otra búsqueda o filtro.',
     catalog: {
       sectionTitle: 'Disponibles para instalar',
       badges: { official: 'Oficial', verified: 'Verificado' },

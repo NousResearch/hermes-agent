@@ -1676,6 +1676,18 @@ export const jaOverrides = {
   },
 
   messaging: {
+    sections: { setUp: '設定済み', notSetUp: '未設定' },
+    manage: '管理',
+    setUp: '設定',
+    filter: 'フィルター',
+    filterShow: '表示',
+    clearSearch: '検索をクリア',
+    waitingChip: count => `${count} 件待機中`,
+    turnOn: name => `${name} をオンにする`,
+    noChanges: '保存する変更はありません',
+    emptyTitle: 'メッセージングプラットフォームが見つかりません',
+    emptyQuery: query => `「${query}」に一致するプラットフォームはありません。`,
+    emptyBody: '別の検索語またはフィルターをお試しください。',
     catalog: {
       sectionTitle: 'インストール可能',
       badges: { official: '公式', verified: '検証済み' },

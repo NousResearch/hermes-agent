@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
 
-import { type ProfileScope } from '@/hermes'
+import { getMessagingPlatforms, type ProfileScope } from '@/hermes'
 import { getServers, serverEnabled } from '@/lib/mcp-servers'
 import {
   $agentPlugins,
@@ -77,6 +77,47 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
   const cards = deriveCards({ hosted, local: [...configServers, ...pluginServers] })
 
   return { value: cards.filter(isConnectedCard).length, failed: false, retry }
+}
+
+/** Platforms this agent has set up — the Messaging tab's count (how many are usable). */
+export function useMessagingCount(scope: ProfileScope, enabled = true): CapabilityCount {
+  const profile = !scope ? null : typeof scope === 'string' ? scope : (scope.profile ?? null)
+  const [value, setValue] = useState<number | undefined>(undefined)
+  const [failed, setFailed] = useState(false)
+  const [tick, setTick] = useState(0)
+  const retry = useCallback(() => setTick(current => current + 1), [])
+
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
+    let cancelled = false
+
+    try {
+      getMessagingPlatforms(profile ?? undefined)
+        .then(result => {
+          if (!cancelled) {
+            setValue(result.platforms.filter(platform => platform.configured).length)
+            setFailed(false)
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setFailed(true)
+          }
+        })
+    } catch {
+      // A window without the desktop bridge (tests, a shell without messaging) has no count.
+      setFailed(true)
+    }
+
+    return () => {
+      cancelled = true
+    }
+  }, [enabled, profile, tick])
+
+  return { failed, retry, value }
 }
 
 const profileName = (scope: ProfileScope): null | string =>

@@ -1805,6 +1805,8 @@ slash:
     description: "Interrompt le tour en cours et arrête les sous-agents et processus en arrière-plan de cette session"
   discard:
     description: "Ignorer un tour perdu au redémarrage de Hermes pour que la file de ce chat reprenne"
+  policy:
+    description: "Gérer les groupes d'accès d'un serveur (gateway.access_groups)"
   pause:
     description: "Suspendre tout nouveau travail globalement (arrêt d'urgence) ; '/pause off' reprend"
   deny:

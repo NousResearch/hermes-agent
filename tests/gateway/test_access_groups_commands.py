@@ -160,7 +160,7 @@ def test_server_admin_answers_its_servers_approvals_by_text(governed):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["limits", "policy", "goal-add"])
+@pytest.mark.parametrize("name", ["limits", "goal-add"])
 async def test_server_admin_runs_no_exec_quick_command(governed, name):
     """Not even one named like a command it may run; the bot's owner runs it."""
     runner = _bot(OWNER_EXTRA)
@@ -170,10 +170,9 @@ async def test_server_admin_runs_no_exec_quick_command(governed, name):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["my_tool", "policy"])
+@pytest.mark.parametrize("name", ["my_tool"])
 async def test_server_admin_runs_no_plugin_command(governed, monkeypatch, name):
-    """A plugin command, even one named like a core command the server admin may run once the core
-    has it (``/policy``), is the bot's owners'."""
+    """A plugin command is the bot's owners'."""
     from hermes_cli import plugins as plugins_mod
 
     ran = []

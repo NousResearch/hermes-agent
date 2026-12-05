@@ -1565,6 +1565,8 @@ slash:
     description: "Interrompe o turno em execução e para os subagentes e processos em segundo plano desta sessão"
   discard:
     description: "Descarta um turno perdido quando o Hermes reiniciou para que a fila deste chat continue"
+  policy:
+    description: "Gerir os grupos de acesso de um servidor (gateway.access_groups)"
   pause:
     description: "Pausar todo trabalho novo globalmente (parada de emergência); '/pause off' retoma"
   deny:

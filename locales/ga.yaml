@@ -1565,6 +1565,8 @@ slash:
     description: "Cuir isteach ar an seal reatha agus stop fo-ghníomhairí agus próisis chúlra an tseisiúin seo"
   discard:
     description: "Caith amach seal a cailleadh nuair a atosaíodh Hermes ionas go ritheann scuaine an chomhrá seo arís"
+  policy:
+    description: "Bainistigh grúpaí rochtana freastalaí (gateway.access_groups)"
   pause:
     description: "Cuir obair nua ar sos go domhanda (stop éigeandála); atosaíonn '/pause off' í"
   deny:

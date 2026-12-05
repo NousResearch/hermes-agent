@@ -93,6 +93,7 @@ Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-in
 | `/approvals [manual\|smart\|off]` | Show or set the persistent dangerous-command approval mode. |
 | `/footer [on\|off\|status]` | Toggle the gateway runtime-metadata footer on final replies (shows model, context %, and cwd). |
 | `/busy [queue\|steer\|interrupt\|status]` | Control what happens when you message while Hermes is working — queue the new message, steer mid-turn, or interrupt immediately. Works in the CLI and messaging gateway. |
+| `/policy [status\|enable\|disable\|pause\|resume\|group\|prompt\|field\|check] server=<id> …` | Manage the access groups of a server (`gateway.access_groups`) with a bot owner's rights; `platform=<name>` for a platform other than Discord. See [`/policy`](#policy-access-groups). |
 | `/autoprune [on\|off\|later\|status]` | Decide automatic pruning of old ended sessions (off by default). Hermes asks once when the disk holding `state.db` runs low; `on`/`off` save `sessions.auto_prune` and end the question, `later` reminds you in a week. Works in the CLI, TUI, Desktop and messaging gateway (on Slack: `/hermes autoprune`). |
 | `/timestamps [on\|off\|status]` | CLI-only: toggle `[HH:MM]` timestamps on messages and in `/history`. |
 | `/wake [on\|off\|status]` | CLI-only: toggle the "Hey Hermes" wake word listener. |
@@ -292,6 +293,7 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 | `/platforms [list\|pause <name>\|resume <name>]` | Status of every adapter (bare or `list`); `pause <name>` stops retrying an adapter that is already failing, `resume <name>` re-queues a paused one. A connected adapter cannot be paused. |
 | `/reload mcp` | Reload MCP servers from config and re-probe tool availability (asks first: it invalidates the prompt cache). Bare `/reload` lists both subcommands. |
 | `/verbose [off\|new\|all\|verbose\|log]` | Cycle tool progress display, or set it with a mode word. **Off by default on messaging** — enable with `display.tool_progress_command: true` in `config.yaml`. |
+| `/policy [status\|enable\|disable\|pause\|resume\|group\|prompt\|field\|check] …` | Manage the access groups of this server. Offered only while `gateway.access_groups` is set. See [`/policy`](#policy-access-groups). |
 | `/yolo` | Toggle YOLO mode — skip all dangerous command approval prompts. Turning it on takes a gateway admin in a DM or per-user session; it is refused in shared chats and threads. |
 | `/approve [session\|always]` | Approve and execute a pending dangerous command. `session` approves for this session only; `always` adds to permanent allowlist. |
 | `/deny` | Reject a pending dangerous command. |
@@ -300,6 +302,44 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 | `/debug [upload]` | Bare `/debug` shows the privacy notice and uploads nothing; `/debug upload` uploads an allowlisted summary (versions, config key names, error counts; no log or message text) to a public paste and returns a shareable link; full logs go only to private storage via `hermes debug share --nous`. |
 | `/help [page]` | Show messaging help; `/help <page>` browses all commands and skills page by page |
 | `/<skill-name>` | Invoke any installed skill by name. |
+
+## `/policy` (access groups) {#policy-access-groups}
+
+`/policy` manages `gateway.access_groups`, the access groups of a server. The CLI always has it; a
+messaging gateway answers it only while `gateway.access_groups` is set, so the first server is set up
+in the CLI (`/policy enable server=<id>`). Discord lists the command in its menu after the next
+gateway restart; typed as text it works at once.
+
+| Command | Who | Writes |
+|---------|-----|--------|
+| `/policy [status]` | bot owners, the server's admins | nothing; a direct message or the CLI only (it names ids and field values) |
+| `/policy enable` | bot owners | the server, paused, with a group `operators` (admin, unrestricted, the bot's profile): the caller in a chat; in the CLI `users=<id,…>`, else `users_from: [allow_admin_from]` |
+| `/policy disable confirm` | bot owners | removes the server's entry: its old allowlists decide again |
+| `/policy pause` / `resume` | bot owners, the server's admins | `paused` (paused: admin groups only) |
+| `/policy group <name> profile=<p> [users=…] [roles=…] [restricted=…] [admin=…] [position=<n>] [<plugin>.<field>=<value> …]` | bot owners; server admins for restricted groups | adds or changes a group (and its fields, in one write) |
+| `/policy group <name> remove` | bot owners; server admins for restricted groups | removes a group |
+| `/policy prompt <group> <text>` / `clear` | bot owners; server admins for restricted groups | the group's `prompt`, for every group of the same profile |
+| `/policy field <group> <plugin>.<field>=<value> …` / `clear [<plugin>]` | bot owners; server admins without `env_name` fields | several fields in one write, typed by the plugin's schema; `<plugin>.<field>=` unsets one; a direct message or the CLI only |
+| `/policy check <profile>` | bot owners; server admins for a profile a restricted group of their server runs in | nothing; runs the baseline check of a restricted profile |
+
+- **Bot owners** are `allow_admin_from` of the bot's own profile (an empty list names nobody); the CLI
+  has their rights. **Server admins** are users of an `admin: true` group. They manage only their own
+  server, and there only the restricted groups listed after every group a bot owner manages; they
+  cannot set `restricted=false`, `admin=true`, `users_from`, the bot's profile, `env_name` fields or
+  `force=true`. A group's profile they set must be one a restricted group of their server already runs
+  in: a profile may serve other servers and audiences, so only a bot owner brings a new one into a
+  server. Everyone else is refused.
+- In a server channel the command acts on that server; from a direct message or the CLI it names
+  `server=<id>`. A server admin who is no bot owner reaches `/policy` in a direct message only where
+  the bot admits them there and the direct messages' slash gating lets them run it
+  (`user_allowed_commands: [policy]` beside `allow_admin_from`).
+- Server admins set every field but `env_name` ones: a plugin whose field selects data (a tenant, a
+  scope) must not take a value it did not expect for that server, or declares the field `env_name`.
+- Every change is one write of `config.yaml` that keeps its comments. It is validated first, and a
+  restricted group's profile must pass the baseline check, or nothing is written; a bot owner may add
+  `force=true` to write anyway (the group stays refused while its profile fails). A wrong field type,
+  an unreadable `config.yaml` or a package-managed install also write nothing. Each change is logged
+  at info level.
 
 ## Notes
 

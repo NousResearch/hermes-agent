@@ -1074,7 +1074,7 @@ class GatewayBusySessionMixin:
     _PLAIN_COMMANDS = (
         "status", "context", "restart", "approve", "deny", "pause", "discard", "agents", "bg", "btw",
         "kanban", "busy", "yolo", "verbose", "footer", "mute", "help",
-        "profile", "login", "update", "version", "autoprune",
+        "profile", "login", "update", "version", "autoprune", "policy",
     )
     # Dispatched only on the idle path (busy dispatch has its own allowlist).
     _IDLE_COMMANDS = (

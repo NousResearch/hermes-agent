@@ -59,6 +59,7 @@
   "/plan": true,
   "/platforms": true,
   "/plugins": false,
+  "/policy": false,
   "/profile": true,
   "/prompt": false,
   "/q": false,

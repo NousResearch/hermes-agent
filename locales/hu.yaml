@@ -1582,6 +1582,8 @@ slash:
     description: "Megszakítja a futó kört és leállítja a munkamenet háttérben futó alágenseit és folyamatait"
   discard:
     description: "Egy Hermes újraindításakor elveszett kör elvetése, hogy a csevegés sora újra fusson"
+  policy:
+    description: "Egy szerver hozzáférési csoportjainak kezelése (gateway.access_groups)"
   pause:
     description: "Új munka globális szüneteltetése (vészleállítás); a '/pause off' folytatja"
   deny:

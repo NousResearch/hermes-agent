@@ -1565,6 +1565,8 @@ slash:
     description: "中斷執行中的回合，並停止此工作階段的背景子代理與程序"
   discard:
     description: "捨棄 Hermes 重新啟動時遺失的回合，讓此聊天的佇列繼續執行"
+  policy:
+    description: "管理伺服器的存取群組 (gateway.access_groups)"
   pause:
     description: "全域暫停新工作（緊急停止）；'/pause off' 恢復"
   deny:

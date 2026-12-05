@@ -1565,6 +1565,8 @@ slash:
     description: "실행 중인 턴을 중단하고 이 세션의 백그라운드 서브에이전트와 프로세스를 멈춤"
   discard:
     description: "Hermes 재시작 중 손실된 턴을 버리고 이 채팅의 대기열을 다시 실행합니다"
+  policy:
+    description: "서버의 액세스 그룹 관리 (gateway.access_groups)"
   pause:
     description: "새 작업을 전체 일시 중지 (긴급 정지); '/pause off'로 재개"
   deny:

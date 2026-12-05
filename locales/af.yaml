@@ -1565,6 +1565,8 @@ slash:
     description: "Onderbreek die lopende beurt en stop hierdie sessie se agtergrond-subagente en -prosesse"
   discard:
     description: "Gooi 'n beurt weg wat verlore is toe Hermes herbegin het sodat hierdie klets se tou weer loop"
+  policy:
+    description: "Bestuur die toegangsgroepe van 'n bediener (gateway.access_groups)"
   pause:
     description: "Pouseer nuwe werk globaal (noodstop); '/pause off' hervat"
   deny:

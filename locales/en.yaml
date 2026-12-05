@@ -1632,6 +1632,8 @@ slash:
     description: "Interrupt the running turn and stop this session's background subagents and processes"
   discard:
     description: "Drop a turn lost when Hermes restarted so this chat's queue runs again"
+  policy:
+    description: "Manage the access groups of a server (gateway.access_groups)"
   pause:
     description: "Pause new work globally (emergency stop); '/pause off' resumes"
   deny:

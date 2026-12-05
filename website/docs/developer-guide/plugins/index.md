@@ -1914,6 +1914,7 @@ async def on_access_group_fields(*, group, restricted, fields, **kwargs):
 - **No provider state:** take every value from the arguments or `gateway.access_groups.current_access()`, never from what an `initialize` call left on your provider. The active memory provider's hooks are registered at plugin discovery, on an instance that is never initialized.
 - Shell hooks and `hooks.outbound` webhooks cannot subscribe to `access_group_fields`.
 - **Detect** the feature on the class, `hasattr(hermes_cli.plugins.PluginContext, "register_access_fields")`: a memory provider's `ctx` answers every `register_*` call.
+- **`/policy`** is the core's command for access groups when `hermes_cli.commands.resolve_command("policy")` returns an entry (plugin commands are not in that registry); Hermes then skips a plugin command of that name. A server admin may set your fields through it, all but `env_name` ones: a field that selects data (a tenant, a scope) is `env_name`, or your plugin checks that its value belongs to the group's server.
 
 ### Hook reference
 

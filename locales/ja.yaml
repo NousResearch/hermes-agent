@@ -1565,6 +1565,8 @@ slash:
     description: "実行中のターンを中断し、このセッションのバックグラウンドのサブエージェントとプロセスを停止"
   discard:
     description: "Hermes の再起動で失われたターンを破棄し、このチャットのキューを再開します"
+  policy:
+    description: "サーバーのアクセスグループを管理 (gateway.access_groups)"
   pause:
     description: "新しい作業を全体的に一時停止（緊急停止）。'/pause off' で再開"
   deny:

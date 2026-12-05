@@ -1565,6 +1565,8 @@ slash:
     description: "Çalışan turu keser ve bu oturumun arka plan alt ajanlarını ve süreçlerini durdurur"
   discard:
     description: "Hermes yeniden başlarken kaybolan bir turu at, böylece bu sohbetin kuyruğu yeniden çalışsın"
+  policy:
+    description: "Bir sunucunun erişim gruplarını yönet (gateway.access_groups)"
   pause:
     description: "Yeni işleri genel olarak duraklat (acil durdurma); '/pause off' devam ettirir"
   deny:

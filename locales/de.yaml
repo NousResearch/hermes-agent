@@ -1565,6 +1565,8 @@ slash:
     description: "Laufenden Durchgang unterbrechen und Hintergrund-Subagenten und -Prozesse dieser Sitzung stoppen"
   discard:
     description: "Einen beim Neustart von Hermes verlorenen Turn verwerfen, damit die Warteschlange dieses Chats weiterläuft"
+  policy:
+    description: "Zugangsgruppen eines Servers verwalten (gateway.access_groups)"
   pause:
     description: "Neue Arbeit global pausieren (Notstopp); '/pause off' setzt fort"
   deny:

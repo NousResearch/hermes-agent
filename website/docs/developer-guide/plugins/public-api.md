@@ -184,6 +184,7 @@ with a name allows that one name only.
 | `tools.skill_usage` | `read_skill_name` | plugins/index.md § Read the skill catalog |
 | `gateway.session_context` | `get_session_env` | plugins/index.md § platform plugins: read session identity through the task-local context |
 | `gateway.access_groups` | `current_access` | plugins/index.md § Add fields to access groups: the access group serving the current turn |
+| `hermes_cli.commands` | `resolve_command` | plugins/index.md § Add fields to access groups: whether the core's /policy manages them |
 | `agent.redact` | `redact_sensitive_text` | plugin-llm-access.md § From the plugin's frontend: a plugin RPC method (`force=True` where secrets must never leave) |
 | `hermes_cli.plugin_session` | `session_client` | user-guide/features/plugins.md § Plugin code inside the gateway: which client created the session |
 | `hermes_cli.plugin_session` | `turn_client` | user-guide/features/plugins.md § Plugin code inside the gateway: which client sent the turn and who is attached |

@@ -8,13 +8,25 @@ import type {
 
 import { capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
 
+// When each list read began. A GET coalesced onto one already in flight is that same promise, so it
+// keeps the first start: a model write's receipt outranks every read begun before it.
+const readStarts = new WeakMap<Promise<ProfilesResponse>, number>()
+
 export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
-  return hermesApi<ProfilesResponse>({
+  const request = hermesApi<ProfilesResponse>({
     ...(scope === undefined ? {} : capabilityScoped(scope)),
     path: '/api/profiles',
     timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
   })
+
+  if (!readStarts.has(request)) {
+    readStarts.set(request, performance.now())
+  }
+
+  return request
 }
+
+export const profilesReadStartedAt = (request: Promise<ProfilesResponse>) => readStarts.get(request) ?? 0
 
 /**
  * A connection's unscoped `/api/status`. `/api/profiles` lists every INSTALLED

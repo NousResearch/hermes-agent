@@ -1991,6 +1991,18 @@ export const jaOverrides = {
     setAsDefault: 'デフォルトに設定',
     defaultProfile: 'デフォルトのプロファイル',
     defaultSet: name => `${name} をデフォルトに設定しました`,
+    agentModel: {
+      choose: 'モデルを選択',
+      pill: (model, agent) => `${model}、${agent} のデフォルトモデル`,
+      openSettings: 'エージェント設定を開く',
+      saveFailed: 'エージェントのモデルを変更できませんでした',
+      needsSetup: provider =>
+        `${provider} はこのエージェントでサインインしていません。エージェントの設定で確認してください。`,
+      unavailable: provider =>
+        `${provider} はこのエージェントでは利用できません。エージェントの設定で確認してください。`,
+      noProviders: 'このエージェントでサインイン済みのプロバイダーはありません。エージェントの設定を確認してください。',
+      staleAux: '一部の補助タスクはまだ別のプロバイダーを使っています。このエージェントのモデル設定で確認してください。'
+    },
     defaultDescription: 'Hermes の起動時と新しいチャットに使用します。既存のセッションのプロファイルは変わりません。',
     failedSetDefault: 'デフォルトのプロファイルを設定できませんでした',
     setColor: color => `カラー ${color} に設定`,

@@ -2624,6 +2624,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     setAsDefault: string
     defaultProfile: string
     defaultSet: (name: string) => string
+    agentModel: {
+      choose: string
+      pill: (model: string, agent: string) => string
+      openSettings: string
+      saveFailed: string
+      needsSetup: (provider: string) => string
+      unavailable: (provider: string) => string
+      noProviders: string
+      staleAux: string
+    }
     defaultDescription: string
     failedSetDefault: string
     setColor: (color: string) => string

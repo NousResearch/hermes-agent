@@ -2914,6 +2914,16 @@ export const zhOverrides = {
     setAsDefault: '设为默认',
     defaultProfile: '默认配置档案',
     defaultSet: name => `${name} 已设为默认`,
+    agentModel: {
+      choose: '选择模型',
+      pill: (model, agent) => `${model}，${agent} 的默认模型`,
+      openSettings: '打开智能体设置',
+      saveFailed: '无法更改智能体的模型',
+      needsSetup: provider => `${provider} 尚未为此智能体登录。请在智能体设置中查看。`,
+      unavailable: provider => `${provider} 对此智能体不可用。请在智能体设置中查看。`,
+      noProviders: '此智能体没有已登录的提供商。请查看智能体设置。',
+      staleAux: '部分辅助任务仍在使用其他提供商。请在此智能体的模型设置中检查。'
+    },
     defaultDescription: '用于 Hermes 启动和新建聊天。现有会话仍保留在各自的配置档案中。',
     failedSetDefault: '无法设置默认配置档案',
     setColor: color => `设置颜色 ${color}`,

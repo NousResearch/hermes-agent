@@ -2,10 +2,11 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, type RenderOptions, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter, useLocation } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import type * as Hermes from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
@@ -54,6 +55,15 @@ vi.mock('@/store/profile', async importOriginal => ({
 vi.mock('@/store/fleet-roster', async importOriginal => ({
   ...(await importOriginal<typeof FleetRosterStore>()),
   refreshFleetRoster: vi.fn(async () => undefined)
+}))
+// The model pill's picker (Settings → Model) reads the agent's model, catalog and config; keep them off the wire.
+vi.mock('@/hermes', async importOriginal => ({
+  ...(await importOriginal<typeof Hermes>()),
+  getAuxiliaryModels: vi.fn(async () => ({ main: { model: 'gemini-3.1-pro', provider: 'google' }, tasks: [] })),
+  getGlobalModelInfo: vi.fn(async () => ({ model: 'gemini-3.1-pro', provider: 'google' })),
+  getGlobalModelOptions: vi.fn(async () => ({ providers: [] })),
+  getHermesConfigRecord: vi.fn(async () => ({})),
+  getMoaModels: vi.fn(async () => null)
 }))
 beforeEach(() => {
   roster.agents = twoAgents
@@ -358,7 +368,7 @@ describe('Bot Mode roster sections on the Agents page', () => {
   const sectionsShown = () =>
     [...window.document.querySelectorAll<HTMLElement>('.agent-directory-group')].map(group => [
       group.getAttribute('aria-label'),
-      ...[...group.querySelectorAll('.agent-directory-card')].map(card => card.getAttribute('aria-label'))
+      ...[...group.querySelectorAll('.agent-directory-card-main')].map(card => card.getAttribute('aria-label'))
     ])
 
   /** The classic Bots pane's own section blocks for these rows: each block's member names. */
@@ -543,4 +553,77 @@ it('makes an empty section from the Agents page with Bot Mode’s New section', 
   expect(await screen.findByRole('group', { name: 'Clients' })).toBeTruthy()
   botMode = false
   $botSections.set([])
+})
+
+const researchRow = (model: null | string) => ({
+  name: 'research',
+  path: '/alpha/research',
+  has_env: false,
+  is_default: true,
+  model,
+  provider: model ? 'google' : null,
+  skill_count: 0
+})
+
+const PILL = "Gemini 3.1 Pro, Research's default model"
+
+beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn()
+  Element.prototype.hasPointerCapture = vi.fn(() => false)
+  Element.prototype.releasePointerCapture = vi.fn()
+})
+
+it("shows the model pill only on the serving machine's agents, never on another machine's roster-only agent", () => {
+  narrow = false
+  $profiles.set([researchRow('gemini-3.1-pro')])
+  render(
+    <MemoryRouter>
+      <AgentDirectory onClose={vi.fn()} />
+    </MemoryRouter>,
+    { wrapper: withQueries }
+  )
+
+  // Both agents are named Research; only the Laptop one (this window's machine) has a profile row.
+  expect(screen.getAllByRole('button', { name: PILL })).toHaveLength(1)
+  const laptopCard = screen.getByRole('button', { name: 'Research · Laptop' }).parentElement!
+  const studioCard = screen.getByRole('button', { name: 'Research · Studio' }).parentElement!
+  expect(within(laptopCard).getByRole('button', { name: PILL })).toBeTruthy()
+  expect(within(studioCard).queryByText(/Gemini/)).toBeNull()
+  // No button inside a button: the pill is the main button's sibling.
+  expect(screen.getByRole('button', { name: 'Research · Laptop' }).querySelector('button')).toBeNull()
+})
+
+it('a click on the pill opens its model picker without opening the agent; the card still opens the agent', async () => {
+  narrow = false
+  $profiles.set([researchRow('gemini-3.1-pro')])
+  render(
+    <MemoryRouter>
+      <AgentDirectory onClose={vi.fn()} />
+      <Route />
+    </MemoryRouter>,
+    { wrapper: withQueries }
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: PILL }))
+  const picker = await screen.findByRole('dialog', { name: PILL })
+  expect(await within(picker).findByRole('combobox', { name: 'Provider' })).toBeTruthy()
+  expect(screen.getByLabelText('route').textContent).toBe('/')
+
+  fireEvent.keyDown(picker, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  fireEvent.click(screen.getByRole('button', { name: 'Research · Laptop' }))
+  expect(screen.getByLabelText('route').textContent).toBe('/settings?agentProfile=research&connection=alpha')
+})
+
+it('offers to choose a model for an agent that has none', () => {
+  narrow = false
+  $profiles.set([researchRow(null)])
+  render(
+    <MemoryRouter>
+      <AgentDirectory onClose={vi.fn()} />
+    </MemoryRouter>,
+    { wrapper: withQueries }
+  )
+
+  expect(screen.getByRole('button', { name: "Choose model, Research's default model" })).toBeTruthy()
 })

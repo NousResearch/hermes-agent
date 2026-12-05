@@ -3437,6 +3437,19 @@ export const deOverrides = {
     setAsDefault: 'Als Standard festlegen',
     defaultProfile: 'Standardprofil',
     defaultSet: (name: string) => `${name} ist jetzt der Standard`,
+    agentModel: {
+      choose: 'Modell wählen',
+      pill: (model: string, agent: string) => `${model}, Standardmodell von ${agent}`,
+      openSettings: 'Agenteneinstellungen öffnen',
+      saveFailed: 'Modell des Agenten konnte nicht geändert werden',
+      needsSetup: (provider: string) =>
+        `${provider} ist für diesen Agenten nicht angemeldet. Prüfe das in den Einstellungen des Agenten.`,
+      unavailable: (provider: string) =>
+        `${provider} ist für diesen Agenten nicht verfügbar. Prüfe das in den Einstellungen des Agenten.`,
+      noProviders: 'Für diesen Agenten ist kein Anbieter angemeldet. Prüfe die Einstellungen des Agenten.',
+      staleAux:
+        'Einige Hilfsaufgaben nutzen noch einen anderen Anbieter. Prüfe sie in den Modelleinstellungen dieses Agenten.'
+    },
     defaultDescription:
       'Wird beim Öffnen von Hermes und für neue Chats verwendet. Bestehende Sessions bleiben in ihren Profilen.',
     failedSetDefault: 'Das Standardprofil konnte nicht festgelegt werden',

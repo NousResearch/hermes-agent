@@ -1,6 +1,7 @@
 import { LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
 import { atom, batch, computed } from 'nanostores'
 
+import { profilesReadStartedAt } from '@/api/profiles'
 import type { HermesConnection } from '@/global'
 import { getProfiles, hermesApi, setApiRequestProfile, STARTUP_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { hostHas } from '@/lib/host-capabilities'
@@ -135,6 +136,34 @@ export function invalidateProfileListFetches(): void {
   refreshInFlight = null
 }
 
+// A model write's receipt, adopted into its profile's row at once (Agents card pill, #164254), by
+// source and profile. A list read begun before it, at or under the receipt time, is not published.
+const routeReceipts = new Map<string, number>()
+
+const receiptKey = (source: string, name: string) => `${source}\0${name}`
+
+function predatesReceipt(source: null | string, startedAt: number): boolean {
+  return [...routeReceipts].some(([key, at]) => key.startsWith(`${source}\0`) && startedAt <= at)
+}
+
+/** Writes a confirmed `{provider, model}` into that source's row for `name`; `$profiles` too while
+ *  that source is the one listed. Call `refreshProfiles()` after it to re-read the list. */
+export function adoptProfileRoute(source: string, name: string, route: { model: string; provider: string }): void {
+  routeReceipts.set(receiptKey(source, name), performance.now())
+  const patch = (rows: ProfileInfo[]) => rows.map(row => (row.name === name ? { ...row, ...route } : row))
+  const cached = $profilesByConnection.get().get(source)
+
+  batch(() => {
+    if (cached) {
+      $profilesByConnection.set(new Map($profilesByConnection.get()).set(source, patch(cached)))
+    }
+
+    if (profileListSource($connection.get()) === source) {
+      $profiles.set(patch($profiles.get()))
+    }
+  })
+}
+
 // Single-flight guard: on gateway open both useBackgroundSync and the
 // activeGatewayProfile-change effect call refreshActiveProfile() at once, and
 // the Manage Profiles panel can join mid-flight. Dedupe so concurrent callers
@@ -153,9 +182,10 @@ export function refreshProfiles(): Promise<ProfileInfo[]> {
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
-        const { profiles } = await getProfiles()
+        const request = getProfiles()
+        const { profiles } = await request
 
-        if (epoch === profileListEpoch) {
+        if (epoch === profileListEpoch && !predatesReceipt(source, profilesReadStartedAt(request))) {
           batch(() => {
             if (source !== null) {
               $profilesByConnection.set(new Map($profilesByConnection.get()).set(source, profiles))

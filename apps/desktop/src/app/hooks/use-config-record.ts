@@ -147,8 +147,8 @@ const writeHermesConfigCache =
     })
 
 export const setHermesConfigCache = writeHermesConfigCache(() => hermesConfigKey())
-export const hermesConfigCacheWriter = (profile?: ProfileScope) =>
-  writeHermesConfigCache(() => hermesConfigKey(profile))
+export const hermesConfigCacheWriter = (profile?: ProfileScope, connectionId?: null | string) =>
+  writeHermesConfigCache(() => hermesConfigKey(profile, connectionId))
 
 export const invalidateHermesConfig = (profile?: ProfileScope) =>
   queryClient.invalidateQueries({ queryKey: hermesConfigKey(profile) })

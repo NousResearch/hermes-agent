@@ -65,6 +65,9 @@ interface PortalAgentGroupsProps {
   pinnedKeys?: ReadonlySet<string>
   onToggle: (id: string, open: boolean) => void
   renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
+  /** Whether the backend holds older chats of the agent's that its list pages in: content to fold
+   *  even while none of its chats is loaded unpinned (HADESK-268). */
+  hasMore?: (agent: SimplifiedAgent) => boolean
   query: string
   pending: string | null
   onOpenAgent: (agent: SimplifiedAgent) => void
@@ -496,6 +499,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
         key={agent.id}
         listed={
           collapsedSessions.length > 0 ||
+          Boolean(props.hasMore?.(agent)) ||
           (!props.filtering &&
             activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length > 0)
         }

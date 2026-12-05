@@ -6,6 +6,7 @@ docs of config.yaml.
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
+from hermes_cli.config_defaults_resume import RESUME_DISPLAY_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
@@ -808,15 +809,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "display": {
         "compact": False,
         "personality": "",
-        "resume_display": "full",
-        # Recap tuning for /resume and startup resume.
-        "resume_exchanges": 10,            # max user+assistant pairs to show
-        "resume_max_user_chars": 300,      # truncate user message text
-        "resume_max_assistant_chars": 200, # truncate non-last assistant text
-        "resume_max_assistant_lines": 3,   # truncate non-last assistant lines
-        # Skip tool-call-only assistant entries in the recap so it isn't dominated by `[2 tool
-        # calls: ...]` lines; False shows them inline.
-        "resume_skip_tool_only": True,
+        **RESUME_DISPLAY_DEFAULTS,
         "busy_input_mode": "interrupt",  # interrupt | queue | steer
         # steer mode: false hides only the "Steered into current run" bubble; steering itself still
         # happens.

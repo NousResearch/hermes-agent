@@ -339,6 +339,9 @@ async function completeMcpBrowserOAuth({
     const { authUrl, flowId: startedFlowId } = authorizationOf(started)
     const safeAuthUrl = await validateBrowserAuthorizationUrl(authUrl, serverName, scope)
 
+    // A relayed check awaits the saved-connection read; a profile switch meanwhile opens nothing.
+    checkCancelled()
+
     if (popup && !popup.closed) {
       popup.location.href = safeAuthUrl
     } else {

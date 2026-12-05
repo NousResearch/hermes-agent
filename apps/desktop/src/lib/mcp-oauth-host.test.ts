@@ -426,6 +426,47 @@ describe('browser-hosted MCP OAuth', () => {
     expect(popup.close).toHaveBeenCalled()
   })
 
+  it.each([
+    ['the popup', true],
+    ['openExternal', false]
+  ])(
+    'does not open %s when the user cancels while the saved-connection read is pending',
+    async (_target, popupOpens) => {
+      const remoteCallback = 'https://b.example.com/api/mcp/oauth/callback/reports'
+      const authUrl = `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent(remoteCallback)}`
+      const connections = [{ id: 'cloud-b', kind: 'cloud', label: 'Cloud B', url: 'https://b.example.com' }]
+      let cancelled = false
+
+      const { api, open, openExternal, popup } = harness({
+        authorizationUrl: authUrl,
+        listConnections: async () => {
+          cancelled = true
+
+          return { connections, primary: 'local', secureTokenStorage: true, version: 2 }
+        },
+        statuses: ['approved']
+      })
+
+      if (!popupOpens) {
+        open.mockReturnValue(null)
+      }
+
+      await expect(
+        completeMcpOAuth({
+          cancelled: () => cancelled,
+          profile: { connectionId: 'cloud-b', profile: 'work' },
+          serverName: 'reports',
+          sleep: async () => {}
+        })
+      ).rejects.toBeInstanceOf(McpOAuthCancelled)
+      expect(popup.location.href).toBe('')
+      expect(openExternal).not.toHaveBeenCalled()
+      expect(api).toHaveBeenCalledWith(
+        expect.objectContaining({ connectionId: 'cloud-b', method: 'DELETE', path: '/api/mcp/oauth/flows/f1' })
+      )
+    }
+  )
+
   it('falls back to openExternal when the popup is blocked', async () => {
     const { open, openExternal } = harness({ statuses: ['approved'] })
     open.mockReturnValue(null)

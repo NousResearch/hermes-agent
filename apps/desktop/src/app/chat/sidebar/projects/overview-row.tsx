@@ -10,7 +10,7 @@ import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $sidebarShowAllSessions } from '@/store/layout'
 import type { AgentProfileRoute } from '@/store/profile'
-import { fetchProjectSessions, projectProfile } from '@/store/projects'
+import { fetchProjectSessions } from '@/store/projects'
 
 import {
   SIDEBAR_LEAD_ICON_SIZE,
@@ -79,6 +79,26 @@ export function ProjectBackRow({ label, onClick }: { label: string; onClick: () 
       </SidebarRowBody>
     </SidebarRowShell>
   )
+}
+
+// Drops the hydrated lanes back to the preview window. Hidden under the global "Show all sessions"
+// preference, which keeps every row open anyway.
+function ProjectShowLessRow({
+  expanded,
+  label,
+  onCollapse,
+  showAllSessions
+}: {
+  expanded: boolean
+  label: string
+  onCollapse: () => void
+  showAllSessions: boolean
+}) {
+  if (!expanded || showAllSessions) {
+    return null
+  }
+
+  return <WorkspaceShowMoreRow label={label} onClick={onCollapse} />
 }
 
 interface ProjectOverviewRowProps {
@@ -162,14 +182,6 @@ export function ProjectOverviewRow({
       : project.path
 
   const showAll = () => {
-    // All-profiles view has no single backend to ask for one project's lanes;
-    // drilling in is the reach there.
-    if (!projectProfile()) {
-      onEnter?.(project.id)
-
-      return
-    }
-
     setExpanding(true)
     fetchProjectSessions(project.id, { supersedable: false })
       .then(tree => void (tree && setExpanded(tree)))
@@ -311,6 +323,12 @@ export function ProjectOverviewRow({
           {expanded && page.more > 0 && (
             <WorkspaceShowMoreRow label={s.showMoreIn(page.more, project.label)} onClick={page.showMore} />
           )}
+          <ProjectShowLessRow
+            expanded={expanded !== null}
+            label={s.projects.showLess}
+            onCollapse={() => setExpanded(null)}
+            showAllSessions={showAllSessions}
+          />
         </SidebarRowNest>
       )}
     </div>

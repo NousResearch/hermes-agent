@@ -1347,26 +1347,45 @@ export function mergePagedProjectTreePage(
   }
 }
 
+function repoSessionIds(repos: readonly SidebarWorkspaceTree[]): Set<string> {
+  const ids = new Set<string>()
+
+  for (const repo of repos) {
+    for (const group of repo.groups) {
+      for (const session of group.sessions) {
+        if (session.id) {
+          ids.add(session.id)
+        }
+      }
+    }
+  }
+
+  return ids
+}
+
 /** Prepend a fresh page-1 snapshot onto a project tree that already loaded older pages, keeping the
- *  loaded tail and tail cursor intact so a new chat arrival never collapses the user's scroll depth. */
+ *  loaded tail and tail cursor intact so a new chat arrival never collapses the user's scroll depth.
+ *  Resets cleanly to `freshHead` when the project shrank (possible external deletion on an older page)
+ *  or when `freshHead` has zero overlap with previously loaded rows while `freshHead.hasMore` is true
+ *  (a >=page-size burst where preserving the old tail cursor would permanently skip the gap). */
 export function mergePagedProjectHead(
   existing: SidebarProjectTree,
   freshHead: SidebarProjectTree
 ): SidebarProjectTree {
+  const freshIds = repoSessionIds(freshHead.repos)
+  const existingIds = repoSessionIds(existing.repos)
+  const hadLoadedTail = existingIds.size > freshIds.size
+  const overlapsExisting = Array.from(freshIds).some(id => existingIds.has(id))
+  const contiguous = !freshHead.hasMore || overlapsExisting
+  const unexpectedShrink = freshHead.sessionCount < existing.sessionCount
+
+  if (!hadLoadedTail || !contiguous || unexpectedShrink) {
+    return freshHead
+  }
+
   const repos = mergeProjectRepos(freshHead.repos, existing.repos)
-  const existingLoadedCount = existing.repos.reduce(
-    (sum, repo) => sum + repo.groups.reduce((n, group) => n + group.sessions.length, 0),
-    0
-  )
-  const freshLoadedCount = freshHead.repos.reduce(
-    (sum, repo) => sum + repo.groups.reduce((n, group) => n + group.sessions.length, 0),
-    0
-  )
-  const mergedLoadedCount = repos.reduce(
-    (sum, repo) => sum + repo.groups.reduce((n, group) => n + group.sessions.length, 0),
-    0
-  )
-  const keptOlderTail = mergedLoadedCount > freshLoadedCount && existingLoadedCount > freshLoadedCount
+  const mergedLoadedCount = repoSessionIds(repos).size
+  const keptOlderTail = mergedLoadedCount > freshIds.size
   const sessionIds = Array.from(new Set([...(freshHead.sessionIds ?? []), ...(existing.sessionIds ?? [])]))
 
   return {

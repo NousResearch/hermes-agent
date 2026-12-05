@@ -13,7 +13,7 @@ import {
 } from '@/app/chat/sidebar/projects/workspace-groups'
 import { $pinnedSessionIds, $sidebarShowAllSessions } from '@/store/layout'
 import { $sessions } from '@/store/session'
-import { $removedSessionIds } from '@/store/session-removal'
+import { $removedSessionIds, tombstoneSessions } from '@/store/session-removal'
 import type { SessionInfo } from '@/types/hermes'
 
 const gatewayMock = vi.hoisted(() => ({
@@ -51,6 +51,7 @@ import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import {
   $portalAgentProjects,
   $portalProjectSessions,
+  appendPortalProjectSessionsPage,
   applyBackendProjectTreeCounts,
   mergePortalProjectView,
   type PortalProject,
@@ -566,5 +567,177 @@ describe('store/portal-projects S4 paged count and shelf preservation', () => {
     expect(laneIds).not.toContain('s-60')
     expect(laneIds).toHaveLength(27)
     expect(overlaid.sessionCount).toBe(86)
+  })
+
+  it('drops removed older-page chats across tree refreshes even after tombstones clear, and drops stale tails on external shrinkage', () => {
+    const owner = { connectionId: 'local', profile: 'default' }
+    const page1 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${60 - i}`, 1_700_000_000 + (60 - i) * 10))
+    const page2 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${35 - i}`, 1_700_000_000 + (35 - i) * 10))
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_del',
+        nextCursor: 'cur-1',
+        previewSessions: page1,
+        sessionCount: 60,
+        sessionIds: page1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+    appendPortalProjectSessionsPage(owner, 'p_del', page2, {
+      hasMore: true,
+      nextCursor: 'cur-2',
+      sessionCount: 60,
+      sessionIds: page2.map(r => r.id)
+    })
+
+    // Delete a page-2 chat (`s-20`), then simulate applyProjectTreePayload clearing the tombstone
+    // before the next projects.tree refresh arrives.
+    tombstoneSessions(['s-20'])
+    $removedSessionIds.set(new Set())
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_del',
+        nextCursor: 'cur-1b',
+        previewSessions: page1,
+        sessionCount: 59,
+        sessionIds: page1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    const key = portalProjectCacheKey(owner, 'p_del')
+    const afterLocalDelete = $portalProjectSessions.get()[key]
+    expect(afterLocalDelete?.sessions?.map(r => r.id)).not.toContain('s-20')
+    expect(afterLocalDelete?.sessions).toHaveLength(49)
+    expect(afterLocalDelete?.sessionCount).toBe(59)
+    expect(afterLocalDelete?.nextCursor).toBe('cur-2')
+
+    // Now simulate an EXTERNAL deletion (no local tombstone): sessionCount drops 59 -> 58.
+    // Because we cannot tell which older page row vanished, stale tail is dropped and cursor resets to page 1.
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_del',
+        nextCursor: 'cur-1c',
+        previewSessions: page1,
+        sessionCount: 58,
+        sessionIds: page1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+    const afterExternalDelete = $portalProjectSessions.get()[key]
+    expect(afterExternalDelete?.sessions).toHaveLength(25)
+    expect(afterExternalDelete?.nextCursor).toBe('cur-1c')
+    expect(afterExternalDelete?.sessionCount).toBe(58)
+  })
+
+  it('resets to fresh page 1 + fresh cursor when >=25 new chats arrive with zero overlap (no permanent gap)', () => {
+    const owner = { connectionId: 'local', profile: 'default' }
+    const oldPage1 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${50 - i}`, 1_700_000_000 + (50 - i) * 10))
+    const oldPage2 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${25 - i}`, 1_700_000_000 + (25 - i) * 10))
+    // 26 brand-new chats (#76..#51) arrive -> fresh page 1 holds #76..#52 (#51 is NOT in freshPage1 or oldPage1!).
+    const burstPage1 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${76 - i}`, 1_700_000_000 + (76 - i) * 10))
+
+    // Portal path: both applyBackendProjectTreeCounts and setPortalProjectSessionsLoaded
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_gap',
+        nextCursor: 'cur-old-1',
+        previewSessions: oldPage1,
+        sessionCount: 60,
+        sessionIds: oldPage1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+    appendPortalProjectSessionsPage(owner, 'p_gap', oldPage2, {
+      hasMore: true,
+      nextCursor: 'cur-old-2',
+      sessionCount: 60,
+      sessionIds: oldPage2.map(r => r.id)
+    })
+
+    applyBackendProjectTreeCounts(owner, [
+      {
+        hasMore: true,
+        id: 'p_gap',
+        nextCursor: 'cur-burst-1',
+        previewSessions: burstPage1,
+        sessionCount: 86,
+        sessionIds: burstPage1.map(r => r.id),
+        shelfSessions: []
+      } as never
+    ])
+
+    const key = portalProjectCacheKey(owner, 'p_gap')
+    const portalAfterBurst = $portalProjectSessions.get()[key]
+    expect(portalAfterBurst?.sessions).toHaveLength(25)
+    expect(portalAfterBurst?.nextCursor).toBe('cur-burst-1')
+    expect(portalAfterBurst?.hasMore).toBe(true)
+
+    // Same check on setPortalProjectSessionsLoaded path
+    appendPortalProjectSessionsPage(owner, 'p_gap', oldPage2, {
+      hasMore: true,
+      nextCursor: 'cur-old-2',
+      sessionCount: 86,
+      sessionIds: oldPage2.map(r => r.id)
+    })
+    const burstPage2 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${120 - i}`, 1_700_000_000 + (120 - i) * 10))
+    setPortalProjectSessionsLoaded(owner, 'p_gap', burstPage2, burstPage2.map(r => r.id), 130, {
+      hasMore: true,
+      nextCursor: 'cur-burst-2',
+      shelfSessions: []
+    })
+    const portalAfterForcedBurst = $portalProjectSessions.get()[key]
+    expect(portalAfterForcedBurst?.sessions).toHaveLength(25)
+    expect(portalAfterForcedBurst?.nextCursor).toBe('cur-burst-2')
+
+    // Workspace path: mergePagedProjectHead must also reset instead of stitching a gapped tail
+    const existingTree: SidebarProjectTree = {
+      hasMore: true,
+      id: 'p_gap',
+      isAuto: false,
+      label: 'Gap',
+      nextCursor: 'cur-old-2',
+      path: '/repo',
+      repos: [
+        {
+          groups: [{ id: '/repo::branch::main', isMain: true, label: 'main', path: '/repo', sessions: [...oldPage1, ...oldPage2] }],
+          id: '/repo',
+          label: 'repo',
+          path: '/repo',
+          sessionCount: 60
+        }
+      ],
+      sessionCount: 60,
+      sessionIds: [...oldPage1, ...oldPage2].map(r => r.id)
+    }
+    const burstTree: SidebarProjectTree = {
+      hasMore: true,
+      id: 'p_gap',
+      isAuto: false,
+      label: 'Gap',
+      nextCursor: 'cur-burst-1',
+      path: '/repo',
+      repos: [
+        {
+          groups: [{ id: '/repo::branch::main', isMain: true, label: 'main', path: '/repo', sessions: burstPage1 }],
+          id: '/repo',
+          label: 'repo',
+          path: '/repo',
+          sessionCount: 86
+        }
+      ],
+      sessionCount: 86,
+      sessionIds: burstPage1.map(r => r.id)
+    }
+    const merged = mergePagedProjectHead(existingTree, burstTree)
+    expect(merged.repos[0].groups[0].sessions).toHaveLength(25)
+    expect(merged.nextCursor).toBe('cur-burst-1')
+    expect(merged.hasMore).toBe(true)
   })
 })

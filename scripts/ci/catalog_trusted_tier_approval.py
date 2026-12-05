@@ -155,30 +155,34 @@ def approved_by(reviews: list[dict], sha: str) -> list[str]:
             if review["state"] == "APPROVED" and review.get("commit_id") == sha]
 
 
+MAX_PRS_JUDGED = 20
+
+
 def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
-    """(commit status state, description) for one head commit, judged across every open PR into
-    the default branch that has it as its head.
+    """(commit status state, description) for one head commit, judged across the open PRs into
+    the default branch that have it as their head.
 
     The status belongs to the commit, and so does the approval: every such PR lands the same
-    commit on the same branch, so the head is gated when any of them grants trust, and a named
-    approver's standing approval on any of them approves that commit. A duplicate PR at the same
-    head can neither green it without a named approval nor hold an approved head red.
+    commit on the same branch, so what it grants is read once (from the oldest PR), and a named
+    approver's standing approval of that commit on any of them approves it. A duplicate PR at the
+    same head can neither green it without a named approval nor hold an approved head red. Anyone
+    can open duplicates, so only the ``MAX_PRS_JUDGED`` oldest are read: a duplicate is newer
+    than the PR it copies, and one left unread can only drop an approval (red), never add one.
     """
-    gated = []
-    for pr in prs:
-        for line in gated_entries(fetch, repo, pr):
-            # Paths are PR-controlled; printed plainly, never inside a workflow command.
-            print(f"PR #{pr['number']} trusted tier: {line}")
-            gated.append(line)
+    judged = sorted(prs, key=lambda pr: pr["number"])[:MAX_PRS_JUDGED]
+    gated = gated_entries(fetch, repo, judged[0])
+    for line in gated:
+        # Paths are PR-controlled; printed plainly, never inside a workflow command.
+        print(f"{judged[0]['head']['sha']} trusted tier: {line}")
     if not gated:
         return "success", "No catalog entry moves onto a trusted tier or default: true"
-    approvers = sorted({name for pr in prs for name in
+    approvers = sorted({name for pr in judged for name in
                         approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"),
                                     pr["head"]["sha"])})
     if approvers:
         return "success", f"Trusted tier approved by {', '.join(approvers)}"
     names = " or ".join(APPROVERS.values())
-    return "failure", f"{len(set(gated))} trusted-tier change(s) need approval from {names}"
+    return "failure", f"{len(gated)} trusted-tier change(s) need approval from {names}"
 
 
 SEARCH_ATTEMPTS, SEARCH_BACKOFF_S = 3, 10

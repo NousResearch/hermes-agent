@@ -109,6 +109,11 @@ _STOP_SCRIPT = (
 )
 
 
+# Chromium refuses a SingletonLock from another hostname: here, a replaced container's, since no browser runs.
+_CLEAR_FOREIGN_LOCK = ('{{ t=$(readlink {udd}/SingletonLock 2>/dev/null) && [ "${{t%-*}}" != "$(uname -n)" ] && '
+                       'rm -f {udd}/SingletonLock {udd}/SingletonSocket {udd}/SingletonCookie; true; }} && ')
+
+
 def _start_chromium(env, user, exe: str, udd: str, child_env: dict) -> tuple[int, Optional[str]]:
     """Launch detached in the sandbox; returns its sandbox pid and start time (None when unreadable)."""
     from browser.desktop_profile import SHARED_PROFILE_ARGS
@@ -122,6 +127,7 @@ def _start_chromium(env, user, exe: str, udd: str, child_env: dict) -> tuple[int
     # setsid execs in place (a background child of a non-interactive shell leads no process group), so $! is
     # Chromium itself, and its start time is fixed from the fork on.
     script = (f"mkdir -p {shlex.quote(udd)} && rm -f {shlex.quote(udd)}/DevToolsActivePort && "
+              f"{_CLEAR_FOREIGN_LOCK.format(udd=shlex.quote(udd))}"
               f"(setsid {shlex.join(argv)} >/dev/null 2>&1 & p=$!; echo \"$p $({_START_TIME_OF_P})\")")
     proc = streams.run_in(env, ["bash", "-c", script], child_env=child_env, user=user, timeout=30)
     last = proc.stdout.decode("utf-8", "replace").strip().splitlines()[-1:] if proc.returncode == 0 else []

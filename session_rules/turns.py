@@ -944,8 +944,9 @@ def _without_merged_continuation_marker(content: Any) -> Any:
         text = content.lstrip()
         for marker in (COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT):
             rest = text.removeprefix(marker)
-            if rest != text and rest[:1].isspace():
-                return rest.lstrip()
+            if rest != text and rest[:1] == "\n":
+                # Only the merge separator: the message's own indentation (a code block) stays.
+                return rest.lstrip("\n")
         return content
     if not isinstance(content, list):
         return content

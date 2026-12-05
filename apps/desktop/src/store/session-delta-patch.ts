@@ -26,6 +26,7 @@ import {
   tombstoneLifecycleChanged,
   tombstoneRowIds
 } from '@/store/session-removal'
+import { $archivedSessions } from '@/store/sidebar-archive'
 
 const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent', 'tool'])
 const MAX_DELTA_FENCE_KEYS = 2048
@@ -98,12 +99,31 @@ function removeFromSlice(
   })
 }
 
-function removeSessionEverywhere(owner: { connectionId: null | string; profile: string }, sessionId: string): void {
+function removeFromArchivedSlice(owner: { connectionId: null | string; profile: string }, sessionId: string): boolean {
+  const prev = $archivedSessions.get()
+  const kept = prev.filter(row => !(sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner)))
+
+  if (kept.length === prev.length) {
+    return false
+  }
+
+  $archivedSessions.set(kept)
+
+  return true
+}
+
+function removeSessionEverywhere(
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string,
+  includeArchived = false
+): boolean {
   removeFromSlice(setSessions, owner, sessionId)
   removeFromSlice(setMessagingSessions, owner, sessionId)
   removeFromSlice(setCronSessions, owner, sessionId)
   removePortalProjectSessionRow(owner, sessionId)
   removeProjectTreeSessionRow(owner, sessionId)
+
+  return includeArchived ? removeFromArchivedSlice(owner, sessionId) : false
 }
 
 function recencyOf(row: SessionInfo): number {
@@ -248,10 +268,11 @@ function routePatchedSessionRow(
   existing: SessionInfo | undefined,
   hidden: boolean
 ): SessionDeltaPatchResult {
-  const touchedArchived = Boolean(row.archived)
+  const wasArchived = !row.archived && removeFromArchivedSlice(owner, row.id)
+  const touchedArchived = Boolean(row.archived || wasArchived)
 
   if (shouldRemoveFromSidebar(row, hidden)) {
-    removeSessionEverywhere(owner, row.id)
+    removeSessionEverywhere(owner, row.id, !row.archived)
 
     return { fallbackToFullRefresh: false, touchedArchived }
   }
@@ -300,9 +321,9 @@ async function applySingleSessionDelta(
     }
 
     if (isNotFoundError(err)) {
-      removeSessionEverywhere(owner, sessionId)
+      const removedArchived = removeSessionEverywhere(owner, sessionId, true)
 
-      return { fallbackToFullRefresh: false, touchedArchived: false }
+      return { fallbackToFullRefresh: false, touchedArchived: removedArchived }
     }
 
     return { fallbackToFullRefresh: true, touchedArchived: false }
@@ -348,7 +369,7 @@ export async function applySessionsChangeDelta(
 
     for (const deletedId of entry.deletedIds) {
       advanceDeltaWriteFence(owner, deletedId)
-      removeSessionEverywhere(owner, deletedId)
+      touchedArchived = removeSessionEverywhere(owner, deletedId, true) || touchedArchived
     }
 
     for (const sessionId of entry.sessionIds) {

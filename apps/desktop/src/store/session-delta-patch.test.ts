@@ -7,6 +7,7 @@ import { $projectTree } from '@/store/projects'
 type SidebarProjectTree = ReturnType<typeof $projectTree.get>[number]
 import { $cronSessions, $messagingSessions, $sessions, setCronSessions, setMessagingSessions, setSessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
+import { $archivedSessions } from '@/store/sidebar-archive'
 
 const getSessionMock = vi.fn()
 
@@ -51,6 +52,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     $portalProjectSessions.set({})
     $projectTree.set([])
     $removedSessionIds.set(new Set())
+    $archivedSessions.set([])
   })
 
   it('patches only the named session in $sessions, $portalProjectSessions, and $projectTree while preserving untouched references', async () => {
@@ -409,5 +411,35 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     resolveAba(makeSession({ id: 's-aba', title: 'Resurrected after ABA' }))
     await slowAbaRead
     expect($sessions.get().some(r => r.id === 's-aba')).toBe(false)
+  })
+
+  it('evicts deleted and unarchived chats from $archivedSessions and flags touchedArchived', async () => {
+    $archivedSessions.set([
+      makeSession({ archived: true, id: 's-arch-del', title: 'Archived then deleted' }),
+      makeSession({ archived: true, id: 's-arch-unarch', title: 'Archived then restored' }),
+      makeSession({ archived: true, id: 's-arch-keep', title: 'Still archived' })
+    ])
+
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({ archived: false, id: 's-arch-unarch', last_active: 3000, title: 'Restored chat' })
+    )
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(['s-arch-del']),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-arch-unarch']),
+          treeChanged: true
+        }
+      ],
+      'local'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: true })
+    expect($archivedSessions.get().map(r => r.id)).toEqual(['s-arch-keep'])
+    expect($sessions.get().map(r => r.id)).toEqual(['s-arch-unarch'])
   })
 })

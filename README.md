@@ -67,6 +67,10 @@ source ~/.bashrc    # reload shell (or: source ~/.zshrc)
 hermes              # start chatting!
 ```
 
+You can also deploy it on your own server with Appdonia:
+
+[![Deploy on Appdonia](https://appdonia.com/images/badges/deploy-on-appdonia.svg)](https://appdonia.com/self-host/hermes-agent)
+
 ### Troubleshooting
 
 #### Windows Defender or antivirus flags `uv.exe` as malware

@@ -636,7 +636,8 @@ def resolve_codex_runtime_credentials(
     ``read_only=True`` (status / doctor / pickers) reports the stored state as-is: no Codex CLI
     adoption, no token refresh, no auth-store write — and it wins over ``force_refresh``. A
     diagnostic that silently imports another program's rotating refresh token or spends one is a
-    mutation the user never asked for (#68004).
+    mutation the user never asked for (#68004). The pool fallback it uses when the singleton is
+    empty prefers a row whose access token can still list over an expiring one ahead of it.
 
     Falls back to the credential pool when the singleton (``providers.openai-codex.tokens``) has no
     usable access_token but the pool (``credential_pool.openai-codex``) does.
@@ -682,12 +683,25 @@ def resolve_codex_runtime_credentials(
         must not reach the wire expired. Reports the host the row routes to, not the ambient default: a
         pooled gateway key paired with chatgpt.com leaks to every consumer of this result (#121486).
         A row whose refresh fails is skipped for the next eligible one, each tried once: stopping at the
-        first left a healthy later login unused while the caller swapped providers."""
+        first left a healthy later login unused while the caller swapped providers. Read-only cannot
+        refresh, so it skips an expiring row the same way and reports the first expiring row only when
+        every eligible row is expiring."""
         tried = {exclude_access_token} - {""}
+        expiring: Optional[dict[str, Any]] = None
         while True:
             pool_token, pool_base = _pool_codex_credential(exclude_access_tokens=tried)
             if not pool_token:
-                return None
+                return expiring
+            if read_only and _codex_access_token_is_expiring(pool_token, refresh_skew_seconds):
+                # A 401 leaves a revoked login EXHAUSTED, not DEAD, so it still ranks here; the token
+                # it hands the pickers only earns the curated fallback catalog and the usage endpoint
+                # a 401. Prefer a later row that can still list, as the cooling-row pass in
+                # ``resolve_codex_catalog_credentials`` does (#121486).
+                expiring = expiring or _codex_runtime_result(
+                    pool_token, source="credential_pool", last_refresh=None,
+                    base_url=_codex_pool_route_base_url(pool_base))
+                tried.add(pool_token)
+                continue
             if not read_only and (force_refresh or (
                     refresh_if_expiring and _codex_access_token_is_expiring(pool_token, refresh_skew_seconds))):
                 from agent.credential_pool import load_pool

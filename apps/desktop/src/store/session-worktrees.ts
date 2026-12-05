@@ -69,8 +69,8 @@ export function liveSessionBranches(
   }
 
   // The composer's folder can sit inside a checkout (a chat started in `repo/src`): it is that
-  // checkout's row, the deepest recorded one containing it, not a second branch of its own.
-  const folderPath = folder?.path ? checkoutOf(trimSlash(folder.path), rows) : null
+  // checkout's row, not a second branch of its own (see `checkoutOf`).
+  const folderPath = folder?.path ? checkoutOf(trimSlash(folder.path), folder.branch, rows) : null
 
   if (folder && folderPath) {
     byPath.set(folderPath, { branch: folder.branch, lanes: [], path: folderPath, repo: folderPath })
@@ -120,14 +120,22 @@ export function liveSessionBranches(
   )
 }
 
-function checkoutOf(folder: string, rows: readonly SessionWorktree[]): string {
+/** The recorded checkout *folder* belongs to: its own path, or the deepest recorded ancestor with
+ *  the same branch checked out. Git checks a branch out in one worktree at a time, so a matching branch
+ *  means the same checkout; a linked worktree nested under its repo (`repo/.worktrees/x`) has another
+ *  branch and stays its own row. A detached folder only matches its exact path. */
+function checkoutOf(folder: string, branch: null | string, rows: readonly SessionWorktree[]): string {
   let best: null | string = null
 
   for (const row of rows) {
     const path = trimSlash(row.path)
-    const inside = folder === path || folder.startsWith(`${path}/`) || folder.startsWith(`${path}\\`)
+    const inside = folder.startsWith(`${path}/`) || folder.startsWith(`${path}\\`)
 
-    if (inside && (!best || path.length > best.length)) {
+    if (folder === path) {
+      return path
+    }
+
+    if (inside && branch && row.branch === branch && (!best || path.length > best.length)) {
       best = path
     }
   }

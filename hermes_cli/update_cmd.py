@@ -103,7 +103,8 @@ from hermes_cli.update_cmd_git import (
     _has_upstream_remote, _is_fork, _locate_real_git, _mark_skip_upstream_prompt,
     _normalize_managed_eol, _park_detached_head, _portable_git_candidates, _print_fetch_failure,
     _print_parked_branch_kept_notice, _print_parked_branch_skip_warning,
-    _prune_orphan_rescue_refs, _push_synced_fork, _should_skip_upstream_prompt, _sync_fork_with_upstream,
+    _prune_orphan_rescue_refs, _push_synced_fork, _resolve_update_git,
+    _should_skip_upstream_prompt, _sync_fork_with_upstream,
     _sync_with_upstream_if_needed, UpstreamTargetBroken)
 from hermes_cli.update_cmd_maint import (
     _PRE_UPDATE_SNAPSHOT_KEEP, _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
@@ -671,10 +672,26 @@ def _cmd_update_check(branch: str = "main", *, branch_explicit: bool = False, ch
 
 def _base_git_cmd() -> list[str]:
     """``git`` argv; Windows adds ``-c windows.appendAtomically=false`` (git can fail "unable to
-    write loose object file: Invalid argument" on non-atomic appends)."""
+    write loose object file: Invalid argument" on non-atomic appends).
+
+    The binary is resolved, not assumed: updates launched from GUI contexts (desktop
+    hand-off, launchd) can run with a PATH that omits every git location, and a bare
+    ``"git"`` then dies with ``spawn ENOENT`` before the first fetch (#66416). When no
+    usable git exists the update refuses with install instructions instead of a
+    traceback.
+    """
+    git = _resolve_update_git()
+    if git is None:
+        print("✗ Git is required for hermes update, but no usable git executable was found")
+        print("  on PATH or in the usual install locations. Install git and try again:")
+        print("    • macOS:   xcode-select --install  (or https://git-scm.com)")
+        print("    • Linux:   your distro's git package  (e.g. sudo apt install git)")
+        print("    • Windows: https://git-scm.com/download/win")
+        sys.exit(1)
+    cmd = [git]
     if sys.platform == "win32":
-        return ["git", "-c", "windows.appendAtomically=false"]
-    return ["git"]
+        cmd += ["-c", "windows.appendAtomically=false"]
+    return cmd
 
 
 def _is_shallow_checkout(git_cmd) -> bool:

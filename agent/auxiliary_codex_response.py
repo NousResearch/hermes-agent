@@ -46,10 +46,18 @@ def _parse_codex_final_response(
     usage = None
     resp_usage = getattr(final, "usage", None)
     if resp_usage:
-        def _u(key: str) -> int:
-            return getattr(resp_usage, key, 0) or (resp_usage.get(key, 0) if isinstance(resp_usage, dict) else 0)
+        def _u(*path: str) -> int:
+            value: Any = resp_usage
+            for key in path:
+                value = getattr(value, key, 0) or (value.get(key, 0) if isinstance(value, dict) else 0)
+            return value or 0
+        # Responses input_tokens already INCLUDES cached tokens; the split lives in input_tokens_details.
         usage = SimpleNamespace(
             prompt_tokens=_u("input_tokens"), completion_tokens=_u("output_tokens"),
-            total_tokens=_u("total_tokens"))
+            total_tokens=_u("total_tokens"),
+            cache_read_input_tokens=_u("input_tokens_details", "cached_tokens"),
+            cache_creation_input_tokens=(
+                _u("input_tokens_details", "cache_write_tokens") or _u("input_tokens_details", "cache_creation_tokens")
+            ))
     return text_parts, tool_calls_raw, usage, finish_reason
 

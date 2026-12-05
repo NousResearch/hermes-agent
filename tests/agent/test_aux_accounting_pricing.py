@@ -252,3 +252,27 @@ def test_the_published_pricing_key_is_the_main_endpoints_own_and_only_for_its_ur
                            "key_env": "LAB_LLAMA_KEY"}})
     assert aux_accounting.main_endpoint_pricing_key("http://127.0.0.1:47970/v1") == "saved-key-1111"
     assert aux_accounting.main_endpoint_pricing_key("http://127.0.0.2:8080/v1") is None
+
+
+def test_anthropic_aux_usage_records_uncached_input_and_cache_tokens(monkeypatch):
+    monkeypatch.setattr(usage_pricing, "estimate_usage_cost", lambda *a, **k: SimpleNamespace(amount_usd=None))
+    rows = []
+    db = SimpleNamespace(record_auxiliary_usage=lambda *args, **kwargs: rows.append(kwargs))
+    # Usage as AnthropicAuxiliaryClient returns it: Chat Completions shape.
+    usage = SimpleNamespace(
+        prompt_tokens=27519, completion_tokens=7, total_tokens=27526,
+        cache_read_input_tokens=27194, cache_creation_input_tokens=300,
+    )
+    token = aux_accounting.set_accounting_context(db, "session-1")
+    try:
+        aux_accounting.record_aux_usage(
+            SimpleNamespace(model="claude-sonnet-5-5", usage=usage), "title_generation", provider="anthropic",
+        )
+    finally:
+        aux_accounting.reset_accounting_context(token)
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row["input_tokens"], row["output_tokens"]) == (25, 7)
+    assert (row["cache_read_tokens"], row["cache_write_tokens"]) == (27194, 300)
+

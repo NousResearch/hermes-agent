@@ -603,3 +603,21 @@ class TestHookMode:
                    for m in llm_call["messages"] if isinstance(m, dict))
         hook_record = captured[1]
         assert hook_record["hook_returned"] == "rewrote it"
+
+
+@pytest.mark.parametrize("usage", [
+    # Claude through the Anthropic auxiliary client (Chat Completions shape).
+    SimpleNamespace(prompt_tokens=27519, completion_tokens=7, total_tokens=27526,
+                    cache_read_input_tokens=27194, cache_creation_input_tokens=300),
+    # Claude through OpenRouter: cache numbers only in prompt_tokens_details.
+    {"prompt_tokens": 27519, "completion_tokens": 7, "total_tokens": 27526,
+     "prompt_tokens_details": {"cached_tokens": 27194, "cache_write_tokens": 300}},
+])
+def test_plugin_usage_reports_cache_tokens(usage):
+    from agent.plugin_llm import _extract_usage
+
+    result = _extract_usage(SimpleNamespace(usage=usage))
+
+    assert (result.input_tokens, result.output_tokens, result.total_tokens) == (27519, 7, 27526)
+    assert (result.cache_read_tokens, result.cache_write_tokens) == (27194, 300)
+

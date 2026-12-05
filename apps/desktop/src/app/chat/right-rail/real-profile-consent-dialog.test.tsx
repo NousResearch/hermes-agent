@@ -58,6 +58,11 @@ vi.mock('@/store/notifications', () => ({
   notifyError: (...args: unknown[]) => mocks.notifyError(...args)
 }))
 
+// Pulled in through browser-real-profile-panel (readUseRealProfile); its status query is not under test.
+vi.mock('../../hooks/use-host-support', () => ({
+  useHostSupport: () => ({ configFile: true, realBrowserProfile: true })
+}))
+
 vi.mock('../../hooks/use-config-record', () => ({
   hermesConfigCacheWriter: () => (config: Record<string, unknown>) => mocks.cache(config),
   useHermesConfigRecord: () => ({ data: mocks.loadedConfig })

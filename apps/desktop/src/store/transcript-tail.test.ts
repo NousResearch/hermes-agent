@@ -2,9 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
   $transcriptTailBySessionId,
-  captureTranscriptTailRefresh,
-  claimTranscriptTailCapture,
   clearTranscriptTailPaging,
+  createTranscriptTailRefresh,
   recordTranscriptBackfillPage,
   recordTranscriptTail,
   rewindTranscriptTail,
@@ -259,8 +258,8 @@ describe('cursor-based tail bookkeeping', () => {
     )
 
     // Background refresh adds 15 newer rows (196..315) and grafts onto [61..300] -> [61..315].
-    const [refresh, capture1] = captureTranscriptTailRefresh(() => claimTranscriptTailCapture())
-    capture1?.capture('s1', {
+    const refresh = createTranscriptTailRefresh()
+    refresh.sink.capture('s1', {
       messages: Array.from({ length: 120 }, (_, i) => row(196 + i)),
       pagination: { has_more: true, limit: 120, next_cursor: 'cursor-196', offset: 0, order: 'latest', returned: 120 }
     })
@@ -269,8 +268,8 @@ describe('cursor-based tail bookkeeping', () => {
 
     // If another client removes rows 251..300, the grafted transcript shrinks from 240 to 190 rows (61..250):
     // nextCursor stays at cursor-61 AND nextOffset shrinks to 190 so rewindTranscriptTail(120) lands at 70 (no skipped rows).
-    const [shrinkRefresh, capture2] = captureTranscriptTailRefresh(() => claimTranscriptTailCapture())
-    capture2?.capture('s1', {
+    const shrinkRefresh = createTranscriptTailRefresh()
+    shrinkRefresh.sink.capture('s1', {
       messages: Array.from({ length: 120 }, (_, i) => row(131 + i)),
       pagination: { has_more: true, limit: 120, next_cursor: 'cursor-131', offset: 0, order: 'latest', returned: 120 }
     })
@@ -293,7 +292,7 @@ describe('cursor-based tail bookkeeping', () => {
     })
 
     // Background refresh starts; before it settles, a concurrent backfill completes (rows 61..180, cursor-61).
-    const [refresh, capture1] = captureTranscriptTailRefresh(() => claimTranscriptTailCapture())
+    const refresh = createTranscriptTailRefresh()
     recordTranscriptBackfillPage(
       's1',
       {
@@ -303,7 +302,7 @@ describe('cursor-based tail bookkeeping', () => {
       undefined,
       { usedCursor: true }
     )
-    capture1?.capture('s1', {
+    refresh.sink.capture('s1', {
       messages: Array.from({ length: 120 }, (_, i) => row(196 + i)),
       pagination: { has_more: true, limit: 120, next_cursor: 'cursor-196', offset: 0, order: 'latest', returned: 120 }
     })
@@ -312,8 +311,8 @@ describe('cursor-based tail bookkeeping', () => {
     expect(transcriptTailState('s1')).toMatchObject({ nextCursor: 'cursor-61', nextOffset: 240 })
 
     // If a subsequent refresh instead replaces the transcript (non-overlapping 500..620), commit adopts cursor-500.
-    const [resetRefresh, capture2] = captureTranscriptTailRefresh(() => claimTranscriptTailCapture())
-    capture2?.capture('s1', {
+    const resetRefresh = createTranscriptTailRefresh()
+    resetRefresh.sink.capture('s1', {
       messages: Array.from({ length: 120 }, (_, i) => row(500 + i)),
       pagination: { has_more: true, limit: 120, next_cursor: 'cursor-500', offset: 0, order: 'latest', returned: 120 }
     })

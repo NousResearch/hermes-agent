@@ -1,7 +1,11 @@
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
-import { claimTranscriptTailCapture, pageHonorsLatestOrder, recordTranscriptTail } from '@/store/transcript-tail'
+import {
+  pageHonorsLatestOrder,
+  recordTranscriptTail,
+  type TranscriptTailCaptureSink
+} from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
   ProjectMembershipEdit,
@@ -722,7 +726,7 @@ export const LATEST_SESSION_MESSAGES_LIMIT = 120
 export function getLatestSessionMessages(
   id: string,
   profile?: ProfileScope,
-  options: { passive?: boolean } = {}
+  options: { passive?: boolean; tailCapture?: TranscriptTailCaptureSink } = {}
 ): Promise<SessionMessagesResponse> {
   // Key pagination by the effective request owner, not the caller's spelling
   // (ambient, profile string, or explicit pin). Otherwise refreshes create
@@ -732,9 +736,7 @@ export function getLatestSessionMessages(
   // Only the lookup key is normalized — backfill replays `route` verbatim.
   const ambientConnectionId = route.connectionId || ambientOwnerConnectionId()
   const ambientProfile = getApiRequestProfile() || 'default'
-  // Synchronously claim any enclosing background-refresh capture sink so only
-  // this request defers tail mutation; foreground hydrations get null.
-  const tailCapture = claimTranscriptTailCapture?.() ?? null
+  const { tailCapture, ...requestOptions } = options
 
   // includeCompacted: durable display history must include rows preserved by
   // in-place compaction (active=0, compacted=1); without them the transcript
@@ -748,7 +750,7 @@ export function getLatestSessionMessages(
       includeCompacted: true,
       toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
     },
-    options
+    requestOptions
   ).then(async page => {
     // Order-echo guard. A backend built before the `order` param silently drops
     // it (FastAPI ignores unknown query params) and serves the OLDEST page
@@ -760,7 +762,7 @@ export function getLatestSessionMessages(
     // is the one paging contract both backend generations honour.
     const authoritativePage = pageHonorsLatestOrder(page)
       ? page
-      : await completeTranscriptForOrderlessBackend(id, profile, page, options)
+      : await completeTranscriptForOrderlessBackend(id, profile, page, requestOptions)
 
     // Record whether the tail was truncated (page came back full) and where
     // the next older page starts, so "Show earlier" can backfill over REST

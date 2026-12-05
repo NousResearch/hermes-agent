@@ -62,6 +62,11 @@ export interface TranscriptTailRefreshGuard {
   seedIfMissing: () => void
 }
 
+export interface TranscriptTailRefresh extends TranscriptTailRefreshGuard {
+  /** Pass explicitly to `getLatestSessionMessages(..., { tailCapture: refresh.sink })`. */
+  readonly sink: TranscriptTailCaptureSink
+}
+
 export type TranscriptProfileScope =
   | null
   | string
@@ -73,7 +78,6 @@ export type TranscriptProfileScope =
 export const $transcriptTailBySessionId = atom<Record<string, TranscriptTailState>>({})
 const TRANSCRIPT_TAIL_LIMIT = 256
 let transcriptTailOrder: string[] = []
-let pendingTailCaptureSink: null | TranscriptTailCaptureSink = null
 
 type TailPage = Pick<SessionMessagesResponse, 'messages' | 'pagination'>
 
@@ -383,19 +387,6 @@ export function rewindTranscriptTail(
   return true
 }
 
-/**
- * Synchronously claim the active `captureTranscriptTailRefresh` sink (called
- * by `getLatestSessionMessages` before its first await so only the specific
- * background-refresh request defers tail recording; concurrent foreground
- * hydrations see `null` and record directly).
- */
-export function claimTranscriptTailCapture(): null | TranscriptTailCaptureSink {
-  const sink = pendingTailCaptureSink
-  pendingTailCaptureSink = null
-
-  return sink
-}
-
 function commitCapturedTailRefresh(
   storedSessionId: string,
   page: TailPage,
@@ -451,16 +442,17 @@ function commitCapturedTailRefresh(
 }
 
 /**
- * Scope deferred newest-page tail recording to a single `getLatestSessionMessages`
- * invocation initiated inside `start()`.
+ * Create an explicit deferred tail-capture handle for a single background
+ * `getLatestSessionMessages(..., { tailCapture: refresh.sink })` call.
  *
- * Because `claimTranscriptTailCapture()` runs synchronously before the first
- * await, concurrent foreground hydrations and requests for other profiles are
- * never intercepted. `cancel()` leaves `$transcriptTailBySessionId` untouched;
+ * Because the sink is passed directly in request options, concurrent foreground
+ * hydrations and requests for other profiles never share capture state.
+ * `cancel()` leaves `$transcriptTailBySessionId` untouched, `seedIfMissing()`
+ * restores an LRU-evicted entry without overwriting an existing boundary, and
  * `commit(previousMessages, graftedMessages)` reconciles the captured page with
  * the live entry for the exact resolved owner.
  */
-export function captureTranscriptTailRefresh<T>(start: () => T): [TranscriptTailRefreshGuard, T] {
+export function createTranscriptTailRefresh(): TranscriptTailRefresh {
   const captured: Array<{
     owner?: TranscriptProfileScope
     page: TailPage
@@ -474,63 +466,51 @@ export function captureTranscriptTailRefresh<T>(start: () => T): [TranscriptTail
     }
   }
 
-  const previousSink = pendingTailCaptureSink
-  pendingTailCaptureSink = sink
-  let result: T
-
-  try {
-    result = start()
-  } finally {
-    pendingTailCaptureSink = previousSink
-  }
-
   let settled = false
 
-  return [
-    {
-      cancel() {
-        settled = true
-      },
-      commit(previousMessages, graftedMessages) {
-        if (settled) {
-          return
+  return {
+    cancel() {
+      settled = true
+    },
+    commit(previousMessages, graftedMessages) {
+      if (settled) {
+        return
+      }
+
+      settled = true
+
+      for (const item of captured) {
+        commitCapturedTailRefresh(
+          item.storedSessionId,
+          item.page,
+          item.route,
+          item.owner,
+          previousMessages,
+          graftedMessages
+        )
+      }
+    },
+    seedIfMissing() {
+      if (settled) {
+        return
+      }
+
+      settled = true
+
+      for (const item of captured) {
+        if (!item.storedSessionId) {
+          continue
         }
 
-        settled = true
+        const key = transcriptTailKey(item.storedSessionId, item.owner ?? item.route)
 
-        for (const item of captured) {
-          commitCapturedTailRefresh(
-            item.storedSessionId,
-            item.page,
-            item.route,
-            item.owner,
-            previousMessages,
-            graftedMessages
-          )
-        }
-      },
-      seedIfMissing() {
-        if (settled) {
-          return
-        }
-
-        settled = true
-
-        for (const item of captured) {
-          if (!item.storedSessionId) {
-            continue
-          }
-
-          const key = transcriptTailKey(item.storedSessionId, item.owner ?? item.route)
-
-          if ($transcriptTailBySessionId.get()[key] === undefined) {
-            setTranscriptTailEntry(key, tailStateFromPage(item.page, item.route))
-          }
+        if ($transcriptTailBySessionId.get()[key] === undefined) {
+          setTranscriptTailEntry(key, tailStateFromPage(item.page, item.route))
         }
       }
     },
-    result
-  ]
+    sink
+  }
 }
 
 export function transcriptTailState(
@@ -546,7 +526,6 @@ export function transcriptTailState(
 
 /** Drops the LRU order as well as the atom. */
 export function clearTranscriptTailPaging(): void {
-  pendingTailCaptureSink = null
   transcriptTailOrder = []
   $transcriptTailBySessionId.set({})
 }

@@ -232,6 +232,7 @@ function GlobalNavWingBadge({
   navId: string
   onToggle: () => void
 }) {
+  const { t } = useI18n()
   const glyph = (
     <span
       aria-hidden
@@ -252,17 +253,19 @@ function GlobalNavWingBadge({
   }
 
   return (
-    <button
-      aria-controls={navId}
-      aria-expanded={!collapsed}
-      aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-      className="portal-nav-wing-badge"
-      data-slot="global-nav-badge"
-      onClick={onToggle}
-      type="button"
-    >
-      {glyph}
-    </button>
+    <Tip label={collapsed ? t.titlebar.showSidebar : t.titlebar.hideSidebar} placement="left-rail">
+      <button
+        aria-controls={navId}
+        aria-expanded={!collapsed}
+        aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        className="portal-nav-wing-badge"
+        data-slot="global-nav-badge"
+        onClick={onToggle}
+        type="button"
+      >
+        {glyph}
+      </button>
+    </Tip>
   )
 }
 

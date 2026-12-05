@@ -326,11 +326,16 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   padding: 0;
   border: 0;
   cursor: pointer;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
   -webkit-app-region: no-drag;
 }
 
 :root[data-shell='portal'] button.portal-nav-wing-badge:hover {
   background-color: var(--portal-surface-brand-hover);
+}
+
+:root[data-shell='portal'] button.portal-nav-wing-badge:active {
+  background-color: var(--portal-surface-brand-pressed);
 }
 
 :root[data-shell='portal'] button.portal-nav-wing-badge:focus-visible {

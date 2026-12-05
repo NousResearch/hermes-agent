@@ -966,7 +966,7 @@ class GatewaySessionCommandsMixin:
         persist BEFORE repointing so a failed write is fatal and old history stays reachable.
         In-place compaction already archived + inserted rows, and a rewrite would DELETE the
         archive; an unchanged id without in-place means rotation FAILED."""
-        new_session_id, sessions = tmp_agent.session_id, self.async_session_store
+        new_session_id, sessions = tmp_agent.session_id, self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if new_session_id != session_entry.session_id:
             # Published child is already durable; a rewrite would drop rows cloned at publish.
             if not await sessions.persist_rotated_compression_child(

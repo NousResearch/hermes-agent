@@ -364,10 +364,6 @@ function removeProjectTreeSessionRow(
   })
 }
 
-function hasArchivedRow(owner: { connectionId: null | string; profile: string }, sessionId: string): boolean {
-  return $archivedSessions.get().some(row => sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner))
-}
-
 function removeSessionEverywhere(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
@@ -386,19 +382,19 @@ function removeSessionEverywhere(
     removeFromSlice(setMessagingSessions, owner, sessionId)
   }
 
-  if (allow.portalProjects) {
-    removePortalProjectSessionRow(owner, sessionId)
-  }
-
   if (allow.projectTree) {
     removeProjectTreeSessionRow(owner, sessionId)
   }
 
-  if (!includeArchived) {
+  if (allow.portalProjects) {
+    removePortalProjectSessionRow(owner, sessionId)
+  }
+
+  if (!includeArchived || !allow.archived) {
     return false
   }
 
-  return allow.archived ? removeFromArchivedSlice(owner, sessionId) : hasArchivedRow(owner, sessionId)
+  return removeFromArchivedSlice(owner, sessionId)
 }
 
 function recencyOf(row: SessionInfo): number {
@@ -585,11 +581,15 @@ function reconcileArchivedForDelta(
   row: SessionInfo,
   allowArchived: boolean
 ): boolean {
+  if (!allowArchived) {
+    return false
+  }
+
   if (row.archived) {
     return true
   }
 
-  return allowArchived ? removeFromArchivedSlice(owner, row.id) : hasArchivedRow(owner, row.id)
+  return removeFromArchivedSlice(owner, row.id)
 }
 
 function routePatchedSessionRow(

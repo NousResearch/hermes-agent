@@ -14,7 +14,10 @@ const copy = {
   offline: en.shell.statusbar.gatewayOffline,
   ready: en.shell.statusbar.gatewayReady,
   restarting: en.shell.statusbar.gatewayRestarting,
-  unavailable: en.shell.statusbar.gatewayUnavailable
+  stopped: en.shell.statusbar.backendStopped,
+  unavailable: en.shell.statusbar.gatewayUnavailable,
+  unreachable: en.shell.statusbar.backendUnreachable,
+  unreachableTitle: en.shell.statusbar.backendUnreachableTitle
 }
 
 const inferenceReady = {
@@ -88,5 +91,53 @@ describe('statusBarGatewayHealth', () => {
 
     expect(pill.detail).toBe('Restarting the sandbox to add outside…')
     expect(statusBarGatewayHealth({ connectionState: 'closed', copy, inferenceStatus: null }).detail).toBe(copy.offline)
+  })
+
+  it('distinguishes a live backend with a dropped socket from a stopped backend (#164424)', () => {
+    for (const connectionState of ['idle', 'closed', 'error'] as const) {
+      const alive = statusBarGatewayHealth({
+        backendLiveness: { heartbeatAgeSeconds: 5, pid: 6468, state: 'alive' },
+        connectionState,
+        copy,
+        inferenceStatus: null
+      })
+
+      expect(alive.label).toBe(copy.backend)
+      expect(alive.detail).toBe(copy.unreachable)
+      expect(alive.detail).not.toBe(copy.offline)
+      expect(alive.degraded).toBe(true)
+      expect(alive.title).toBe(copy.unreachableTitle)
+
+      const stopped = statusBarGatewayHealth({
+        backendLiveness: { pid: 6468, state: 'stopped' },
+        connectionState,
+        copy,
+        inferenceStatus: null
+      })
+
+      expect(stopped.detail).toBe(copy.stopped)
+      expect(stopped.degraded).toBe(false)
+      expect(stopped.title).toBeUndefined()
+
+      const unknown = statusBarGatewayHealth({
+        backendLiveness: { state: 'unknown' },
+        connectionState,
+        copy,
+        inferenceStatus: null
+      })
+
+      expect(unknown.detail).toBe(copy.offline)
+      expect(unknown.degraded).toBe(false)
+    }
+
+    // While actively dialing or restarting, keep the active transition label.
+    const connecting = statusBarGatewayHealth({
+      backendLiveness: { pid: 6468, state: 'alive' },
+      connectionState: 'connecting',
+      copy,
+      inferenceStatus: null
+    })
+
+    expect(connecting.detail).toBe(copy.connecting)
   })
 })

@@ -398,6 +398,32 @@ describe('AboutSettings', (): void => {
       expect(screen.queryByText(/^Version 0\.70\.0/)).toBeNull()
     })
 
+    it('hides the Advanced disclosure when the description would have no build rows', (): void => {
+      const bare: DesktopVersionInfo = {
+        appVersion: '1.2.3',
+        electronVersion: '40',
+        nodeVersion: '26',
+        platform: 'linux',
+        hermesRoot: '/test/hermes'
+      }
+      $desktopVersion.set(bare)
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.queryByText(en.settings.sections.advanced)).toBeNull()
+
+      $desktopVersion.set({ ...bare, commit: 'abcdef1234567890' })
+      rerender(<AboutSettings />)
+      expect(screen.getByText(en.settings.sections.advanced)).toBeTruthy()
+      expect(screen.getByText(en.updates.versionDetailsCommit)).toBeTruthy()
+
+      // A channel row alone also keeps the disclosure.
+      $desktopVersion.set(bare)
+      $updateStatus.set({ supported: true, behind: 0, mechanism: 'posix-handoff', branch: 'main' })
+      rerender(<AboutSettings />)
+      expect(screen.getByText(en.settings.sections.advanced)).toBeTruthy()
+      expect(screen.getByText(en.settings.about.channel.detailsLabel)).toBeTruthy()
+    })
+
     it('skips the unknown backend sentinel and names the local agent from the client version', (): void => {
       $desktopVersion.set({
         ...$desktopVersion.get()!,

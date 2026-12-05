@@ -9,7 +9,7 @@ import {
   VersionBundleNotice,
   VersionHero
 } from '@/components/update-status'
-import { VersionDetails } from '@/components/version-details'
+import { hasVersionDetailRows, VersionDetails } from '@/components/version-details'
 import type { DesktopVersionInfo } from '@/global'
 import { useI18n } from '@/i18n'
 import { Loader2, RefreshCw } from '@/lib/icons'
@@ -21,11 +21,13 @@ import { usePortalShell } from '@/store/shell-variant'
 import {
   $desktopVersion,
   $prestageUpdates,
+  $updateStatus,
   checkBackendUpdates,
   openUpdateOverlayFor,
   refreshDesktopVersion,
   refreshPrestagePreference,
   setPrestagePreference,
+  sourceUpdateTrack,
   startActiveUpdate,
   type UpdateTarget
 } from '@/store/updates'
@@ -137,6 +139,10 @@ interface RedesignAboutProps {
 function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, version }: RedesignAboutProps): ReactElement {
   const { t } = useI18n()
   const pages = useSettingsPagesCopy()
+  const track = sourceUpdateTrack(useStore($updateStatus))
+  const showDetails = Boolean(
+    version && hasVersionDetailRows(version, { channel: Boolean(track), showVersions: false })
+  )
 
   return (
     <SettingsContent>
@@ -152,7 +158,7 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
             {!clientOwned && <PrestageUpdatesRow />}
           </SettingsCard>
         </SettingsGroup>
-        {version && (
+        {showDetails && version && (
           <SettingsDisclosure description={pages.about.detailsDesc} title={t.settings.sections.advanced}>
             <VersionDetails showVersions={false} version={version} />
           </SettingsDisclosure>

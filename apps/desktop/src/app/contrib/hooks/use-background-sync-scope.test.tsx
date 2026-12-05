@@ -2,7 +2,12 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { selectPortalOwnersForChangeBatches } from '@/app/chat/sidebar/portal/use-sync-portal-backend-projects'
+import {
+  createPortalProjectSyncQueue,
+  recordProjectsNoticeForPortalSync,
+  recordSessionsNoticeForPortalSync,
+  selectPortalOwnersForSyncQueue
+} from '@/app/chat/sidebar/portal/use-sync-portal-backend-projects'
 import { handleLifecycleEvent } from '@/app/session/hooks/use-message-stream/gateway-event/lifecycle'
 import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
 import type { SessionInfo } from '@/hermes'
@@ -10,10 +15,6 @@ import {
   $changeEventsAvailable,
   $projectsChangeTick,
   $sessionsChangeTick,
-  createProjectsChangeBatch,
-  createSessionsChangeBatch,
-  mergeProjectsChangeBatch,
-  mergeSessionsChangeBatch,
   notifyProjectsChanged,
   notifySessionsChanged,
   projectsChangeNoticeForTick,
@@ -546,10 +547,15 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
     handleLifecycleEvent(makeLifecycleCtx({ ...frame, connectionId: 'local' }, false))
     expect($sessionsChangeTick.get()).toBe(1)
 
-    // Steady-state tree_changed: false -> Portal sidebar selects ZERO owners.
-    const steadyBatch = createSessionsChangeBatch()
-    mergeSessionsChangeBatch(steadyBatch, sessionsChangeNoticeForTick($sessionsChangeTick.get()))
-    expect(selectPortalOwnersForChangeBatches(agents, steadyBatch, createProjectsChangeBatch())).toEqual([])
+    // Steady-state tree_changed: false -> Portal sync queue retains NOTHING (zero owners/row IDs).
+    const steadyQueue = createPortalProjectSyncQueue()
+    expect(recordSessionsNoticeForPortalSync(steadyQueue, sessionsChangeNoticeForTick($sessionsChangeTick.get()))).toBe(
+      false
+    )
+    expect(steadyQueue.owners.size).toBe(0)
+    expect(steadyQueue.unscoped).toBe(false)
+    expect(steadyQueue.unscopedConnections.size).toBe(0)
+    expect(selectPortalOwnersForSyncQueue(agents, steadyQueue)).toEqual([])
 
     // Structural tree_changed: true on coder -> Portal sidebar selects ONLY (null, 'coder').
     handleLifecycleEvent(
@@ -566,11 +572,11 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
         true
       )
     )
-    const structBatch = createSessionsChangeBatch()
-    mergeSessionsChangeBatch(structBatch, sessionsChangeNoticeForTick($sessionsChangeTick.get()))
-    expect(selectPortalOwnersForChangeBatches(agents, structBatch, createProjectsChangeBatch())).toEqual([
-      { connectionId: null, profile: 'coder' }
-    ])
+    const structQueue = createPortalProjectSyncQueue()
+    expect(recordSessionsNoticeForPortalSync(structQueue, sessionsChangeNoticeForTick($sessionsChangeTick.get()))).toBe(
+      true
+    )
+    expect(selectPortalOwnersForSyncQueue(agents, structQueue)).toEqual([{ connectionId: null, profile: 'coder' }])
 
     // Remote homelab projects.changed -> Portal sidebar selects ONLY ('homelab', 'default').
     handleLifecycleEvent(
@@ -588,11 +594,11 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
         false
       )
     )
-    const projBatch = createProjectsChangeBatch()
-    mergeProjectsChangeBatch(projBatch, projectsChangeNoticeForTick($projectsChangeTick.get()))
-    expect(selectPortalOwnersForChangeBatches(agents, createSessionsChangeBatch(), projBatch)).toEqual([
-      { connectionId: 'homelab', profile: 'default' }
-    ])
+    const projQueue = createPortalProjectSyncQueue()
+    expect(recordProjectsNoticeForPortalSync(projQueue, projectsChangeNoticeForTick($projectsChangeTick.get()))).toBe(
+      true
+    )
+    expect(selectPortalOwnersForSyncQueue(agents, projQueue)).toEqual([{ connectionId: 'homelab', profile: 'default' }])
   })
 
   it('does not let a scoped tile refresh cancel another tile whose transcript fetch is still in flight', async () => {

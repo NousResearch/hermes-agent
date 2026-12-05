@@ -6,15 +6,11 @@ import {
   $projectsChangeTick,
   $sessionsChangeTick,
   changeNoticeOwnerKey,
-  createProjectsChangeBatch,
-  createSessionsChangeBatch,
-  type MergedProjectsChangeBatch,
-  type MergedSessionsChangeBatch,
-  mergeProjectsChangeBatch,
-  mergeSessionsChangeBatch,
   normalizeChangeConnectionId,
   projectsChangeNoticeForTick,
-  sessionsChangeNoticeForTick
+  type ProjectsChangeNotice,
+  sessionsChangeNoticeForTick,
+  type SessionsChangeNotice
 } from '@/store/live-sync'
 import { observePortalBackendSessionsSupport } from '@/store/portal-projects'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
@@ -30,14 +26,83 @@ export interface PortalSyncAgentRef {
   targetProfile?: string
 }
 
+/** Bounded owner-only accumulator for Portal project syncs. Steady-state chat
+ *  deltas (`treeChanged: false, fullRefresh: false`) add nothing here, so a
+ *  mounted sidebar never retains changed row IDs across quiet hours. */
+export interface PortalProjectSyncQueue {
+  owners: Set<string>
+  unscoped: boolean
+  unscopedConnections: Set<null | string>
+}
+
+export function createPortalProjectSyncQueue(): PortalProjectSyncQueue {
+  return { owners: new Set(), unscoped: false, unscopedConnections: new Set() }
+}
+
+/** Record only the `(connectionId, profile)` owners whose project tree could have
+ *  changed from a `sessions.changed` notice. Returns true when any owner was dirtied. */
+export function recordSessionsNoticeForPortalSync(
+  queue: PortalProjectSyncQueue,
+  notice: SessionsChangeNotice
+): boolean {
+  if (notice.connectionId === null && notice.profiles === null) {
+    queue.unscoped = true
+
+    return true
+  }
+
+  if (notice.profiles === null || !notice.changes) {
+    queue.unscopedConnections.add(notice.connectionId)
+
+    return true
+  }
+
+  let added = false
+
+  for (const change of notice.changes) {
+    if (!change.fullRefresh && !change.treeChanged) {
+      continue
+    }
+
+    queue.owners.add(changeNoticeOwnerKey(notice.connectionId, change.profile))
+    added = true
+  }
+
+  return added
+}
+
+/** Record only the `(connectionId, profile)` owners affected by a `projects.changed` notice. */
+export function recordProjectsNoticeForPortalSync(
+  queue: PortalProjectSyncQueue,
+  notice: ProjectsChangeNotice
+): boolean {
+  if (notice.connectionId === null && notice.profiles === null) {
+    queue.unscoped = true
+
+    return true
+  }
+
+  if (notice.profiles === null) {
+    queue.unscopedConnections.add(notice.connectionId)
+
+    return true
+  }
+
+  let added = false
+
+  for (const profile of notice.profiles) {
+    queue.owners.add(changeNoticeOwnerKey(notice.connectionId, profile))
+    added = true
+  }
+
+  return added
+}
+
 /** Pick the visible Portal sidebar agent owners that actually need a backend
- *  `projects.list` + `projects.tree` sync for accumulated S5 change notices.
- *  Steady-state chat row deltas (`treeChanged: false, fullRefresh: false`) skip
- *  tree rebuilds completely; scoped notices touch only the named `(connectionId, profile)`. */
-export function selectPortalOwnersForChangeBatches(
+ *  `projects.list` + `projects.tree` sync for accumulated dirty owners. */
+export function selectPortalOwnersForSyncQueue(
   agents: readonly PortalSyncAgentRef[],
-  sessionsBatch: MergedSessionsChangeBatch,
-  projectsBatch: MergedProjectsChangeBatch
+  queue: PortalProjectSyncQueue
 ): AgentSidebarOwner[] {
   const seen = new Set<string>()
   const targets: AgentSidebarOwner[] = []
@@ -52,14 +117,8 @@ export function selectPortalOwnersForChangeBatches(
 
     const normConn = normalizeChangeConnectionId(owner.connectionId)
     const ownerKey = changeNoticeOwnerKey(owner.connectionId, owner.profile)
-    const sessionDelta = sessionsBatch.byOwner.get(ownerKey)
     const needsSync =
-      sessionsBatch.unscoped ||
-      projectsBatch.unscoped ||
-      sessionsBatch.unscopedConnections.has(normConn) ||
-      projectsBatch.unscopedConnections.has(normConn) ||
-      projectsBatch.owners.has(ownerKey) ||
-      Boolean(sessionDelta && (sessionDelta.fullRefresh || sessionDelta.treeChanged))
+      queue.unscoped || queue.unscopedConnections.has(normConn) || queue.owners.has(ownerKey)
 
     if (needsSync) {
       seen.add(key)
@@ -120,17 +179,14 @@ export function useSyncPortalBackendProjects(
     }
 
     let timer: null | number = null
-    let pendingSessions = createSessionsChangeBatch()
-    let pendingProjects = createProjectsChangeBatch()
+    let pendingQueue = createPortalProjectSyncQueue()
 
     const flush = () => {
       timer = null
-      const sBatch = pendingSessions
-      const pBatch = pendingProjects
-      pendingSessions = createSessionsChangeBatch()
-      pendingProjects = createProjectsChangeBatch()
+      const queue = pendingQueue
+      pendingQueue = createPortalProjectSyncQueue()
 
-      for (const owner of selectPortalOwnersForChangeBatches(agentsRef.current, sBatch, pBatch)) {
+      for (const owner of selectPortalOwnersForSyncQueue(agentsRef.current, queue)) {
         void syncPortalAgentProjects(owner)
       }
     }
@@ -146,9 +202,10 @@ export function useSyncPortalBackendProjects(
         return
       }
 
-      mergeSessionsChangeBatch(pendingSessions, sessionsChangeNoticeForTick(tick))
-
-      if (selectPortalOwnersForChangeBatches(agentsRef.current, pendingSessions, pendingProjects).length > 0) {
+      if (
+        recordSessionsNoticeForPortalSync(pendingQueue, sessionsChangeNoticeForTick(tick)) &&
+        selectPortalOwnersForSyncQueue(agentsRef.current, pendingQueue).length > 0
+      ) {
         schedule()
       }
     })
@@ -158,9 +215,10 @@ export function useSyncPortalBackendProjects(
         return
       }
 
-      mergeProjectsChangeBatch(pendingProjects, projectsChangeNoticeForTick(tick))
-
-      if (selectPortalOwnersForChangeBatches(agentsRef.current, pendingSessions, pendingProjects).length > 0) {
+      if (
+        recordProjectsNoticeForPortalSync(pendingQueue, projectsChangeNoticeForTick(tick)) &&
+        selectPortalOwnersForSyncQueue(agentsRef.current, pendingQueue).length > 0
+      ) {
         schedule()
       }
     })

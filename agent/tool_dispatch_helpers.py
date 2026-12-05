@@ -22,6 +22,9 @@ from agent.redact_secret_sources import redact_secret_source_values
 from tools.patch_parser import PatchShape, patch_shape
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
+    UNTRUSTED_DELIMITER_TOKEN_RE as _DELIMITER_TOKEN_RE,
+    UPSTREAM_ELISION_NOTICE as _UPSTREAM_ELISION_NOTICE,
+    neutralize_untrusted_delimiters as _neutralize_delimiters,
     tool_may_have_side_effect,
 )
 from approval.threat_patterns import scan_for_threats
@@ -474,9 +477,6 @@ _UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search"})
 _UNTRUSTED_TOOL_PREFIXES = ("browser_", "mcp_")
 _UNTRUSTED_WRAP_MIN_CHARS = 32
 
-# Case-insensitive so a differently-cased tag can't forge or prematurely close the boundary.
-_DELIMITER_TOKEN_RE = re.compile(r"untrusted_tool_result", re.IGNORECASE)
-
 
 def _is_untrusted_tool(name: Optional[str]) -> bool:
     return bool(name) and (name in _UNTRUSTED_TOOL_NAMES or name.startswith(_UNTRUSTED_TOOL_PREFIXES))
@@ -498,12 +498,6 @@ _UPSTREAM_ELISION_PATTERNS = (
 # Tiny results can't hide an elided enumeration; markers for the sizes that matter sit in the first 64KB.
 _ELISION_SCAN_MIN_CHARS = 1_000
 _ELISION_SCAN_MAX_CHARS = 65_536
-
-_UPSTREAM_ELISION_NOTICE = (
-    '\n[hermes note: this result contains provider-side elision markers '
-    '(e.g. "...N more items" / has_more:true). The data shown is INCOMPLETE '
-    '— page/fetch the remainder before treating any enumeration as complete.]'
-)
 
 
 def _detect_upstream_elision(content: Any) -> bool:
@@ -550,12 +544,6 @@ def _tool_output_risk_metadata(name: str, content: Any) -> Optional[dict[str, An
             if finding not in findings:
                 findings.append(finding)
     return {"risk": "high" if findings else "low", "findings": findings, "redacted": False}
-
-
-def _neutralize_delimiters(content: str) -> str:
-    """Defang embedded ``untrusted_tool_result`` tokens so poisoned content can't close the
-    trust boundary early (hyphens keep it readable but non-matching)."""
-    return _DELIMITER_TOKEN_RE.sub("untrusted-tool-result", content)
 
 
 def _maybe_wrap_untrusted(name: str, content: Any) -> Any:

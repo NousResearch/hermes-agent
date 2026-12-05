@@ -58,11 +58,9 @@ from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_sum
 from terminal_backends.lifecycle import get_active_env
 from tools.context import propagate_context_to_thread
 from tools.results import (
-    maybe_persist_tool_result,
-    enforce_turn_budget,
-    extract_persisted_path,
+    BudgetConfig, DEFAULT_BUDGET, budget_for_context_window,
+    enforce_turn_budget, extract_persisted_path, maybe_persist_tool_result,
 )
-from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
 
 
@@ -1149,18 +1147,15 @@ def _commit_tool_result(
     agent._touch_activity(f"tool completed: {function_name} ({tool_duration:.1f}s){_status_suffix}")
 
     persisted_result = function_result
+    _valid_tools = getattr(agent, "valid_tool_names", None) or ()
+    _can_exec, _can_read = "execute_code" in _valid_tools, "read_file" in _valid_tools
     if _is_multimodal_tool_result(persisted_result):
         persisted_result = _persist_multimodal_text_parts(
-            persisted_result, function_name, tool_call_id, get_active_env(effective_task_id), budget,
-        )
+            persisted_result, function_name, tool_call_id, get_active_env(effective_task_id), budget, _can_exec, _can_read)
     else:
         persisted_result = maybe_persist_tool_result(
-            content=persisted_result,
-            tool_name=function_name,
-            tool_use_id=tool_call_id,
-            env=get_active_env(effective_task_id),
-            config=budget,
-        )
+            content=persisted_result, tool_name=function_name, tool_use_id=tool_call_id,
+            env=get_active_env(effective_task_id), config=budget, can_execute_code=_can_exec, can_read_file=_can_read)
     _record_persisted_path_for_stub(agent, tool_call_id, persisted_result)
     note_tool_result(agent, function_name, tool_call_id, function_result, persisted_result)
     release_replaced_skill_view(effective_task_id, tool_call_id, persisted_result)
@@ -1209,7 +1204,10 @@ def _commit_tool_result(
     return persisted_result, function_result, tool_message.get("_tool_output_risk")
 
 
-def _persist_multimodal_text_parts(result: dict, tool_name: str, tool_call_id: str, env, budget: BudgetConfig) -> dict:
+def _persist_multimodal_text_parts(
+    result: dict, tool_name: str, tool_call_id: str, env, budget: BudgetConfig,
+    can_execute_code: bool = True, can_read_file: bool = True,
+) -> dict:
     """Spill oversized TEXT parts of a multimodal envelope through the same persistence policy as
     string results (#95429). A ``browser_exec`` call that captured a screenshot bakes its full
     stdout into the envelope's text part, which used to bypass ``maybe_persist_tool_result``
@@ -1222,8 +1220,9 @@ def _persist_multimodal_text_parts(result: dict, tool_name: str, tool_call_id: s
         if isinstance(text, str):
             # One spill file per part: a second oversized part under the same id would overwrite the first's file.
             part_id = tool_call_id if not spilled else f"{tool_call_id}_part{spilled}"
-            replaced = maybe_persist_tool_result(content=text, tool_name=tool_name, tool_use_id=part_id,
-                                                 env=env, config=budget)
+            replaced = maybe_persist_tool_result(
+                content=text, tool_name=tool_name, tool_use_id=part_id, env=env, config=budget,
+                can_execute_code=can_execute_code, can_read_file=can_read_file)
             if replaced != text:
                 part = {**part, "text": replaced}
                 first_replacement = first_replacement or replaced
@@ -1247,7 +1246,8 @@ def _finalize_tool_batch(agent, messages: list, effective_task_id: str, num_tool
         return
     batch = messages[-num_tools:]
     contents_before = [message.get("content") for message in batch]
-    enforce_turn_budget(batch, env=get_active_env(effective_task_id), config=budget)
+    _valid_tools = getattr(agent, "valid_tool_names", None) or ()
+    enforce_turn_budget(batch, env=get_active_env(effective_task_id), config=budget, can_execute_code="execute_code" in _valid_tools, can_read_file="read_file" in _valid_tools)
     plugin_live_notes.keep_after_turn_budget(agent, batch)
     sync_rewritten_tool_rows(agent, batch, contents_before)
     record_tool_batch(agent, batch, contents_before)

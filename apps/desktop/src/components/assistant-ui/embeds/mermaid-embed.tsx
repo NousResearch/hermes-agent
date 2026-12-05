@@ -6,8 +6,10 @@ import { atom, onMount } from 'nanostores'
 import type { MathResolver } from 'pele'
 import { useEffect, useState } from 'react'
 
+import { CopyButton } from '@/components/ui/copy-button'
 import { Zoomable } from '@/components/ui/zoomable'
 import { onThemeRepaint } from '@/hooks/use-theme-epoch'
+import { useI18n } from '@/i18n'
 import { copySvgAsPng } from '@/lib/svg-image'
 import { cn } from '@/lib/utils'
 
@@ -196,6 +198,7 @@ function svgAccessibleText(svg: string): string {
 // source on parse failure.
 export default function MermaidRenderer({ code, streaming }: RichFenceProps) {
   const theme = useStore($diagramTheme)
+  const { t } = useI18n()
   const [svg, setSvg] = useState('')
   const [failed, setFailed] = useState(false)
 
@@ -250,16 +253,19 @@ export default function MermaidRenderer({ code, streaming }: RichFenceProps) {
   // overlay keeps the diagram's natural width (capped to the viewport) so it
   // renders before any zoom; the inline version stays capped at 33dvh.
   return (
-    <Zoomable
-      label="Open diagram"
-      onCopy={() => copySvgAsPng(svg)}
-      overlay={
-        <img alt={imageAlt} className="mx-auto h-auto max-h-[80vh] max-w-[85vw]" draggable={false} src={imageSrc} />
-      }
-    >
-      <div className="overflow-hidden p-3">
-        <img alt={imageAlt} className="mx-auto h-auto max-h-[33dvh] max-w-full" draggable={false} src={imageSrc} />
-      </div>
-    </Zoomable>
+    <div className="relative">
+      <Zoomable
+        label="Open diagram"
+        onCopy={() => copySvgAsPng(svg)}
+        overlay={
+          <img alt={imageAlt} className="mx-auto h-auto max-h-[80vh] max-w-[85vw]" draggable={false} src={imageSrc} />
+        }
+      >
+        <div className="overflow-hidden p-3">
+          <img alt={imageAlt} className="mx-auto h-auto max-h-[33dvh] max-w-full" draggable={false} src={imageSrc} />
+        </div>
+      </Zoomable>
+      <CopyButton appearance="icon" className="absolute right-2 top-2" label={t.assistant.tool.copyCode} text={code} />
+    </div>
   )
 }

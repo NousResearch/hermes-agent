@@ -56,7 +56,8 @@ export interface BillingNoticeView {
    *  a discriminated pair, so a consumer never has to guard for "both" or
    *  "neither". */
   action?:
-    { label: string; onSelect: () => void; url?: undefined } | { label: string; onSelect?: undefined; url: string }
+    | { label: string; onSelect: () => void; url?: undefined }
+    | { label: string; onSelect?: undefined; url: string }
   message: string
   title: string
   /** `warn` = an actionable blocker (e.g. no card); `info` = neutral guidance. */
@@ -99,7 +100,8 @@ export interface BillingAccountRowView {
  * (the whole plan lapses), so the grid shows no marker for it.
  */
 export type PendingPlanTransition =
-  { kind: 'cancellation'; when: string } | { kind: 'downgrade'; tierName: string; when: string }
+  | { kind: 'cancellation'; when: string }
+  | { kind: 'downgrade'; tierName: string; when: string }
 
 /**
  * The current-plan summary that replaces the old subscription row. Carries EITHER
@@ -879,10 +881,7 @@ function deriveUsageRows(
  * server says they pay (`credits_pay`: Keep going on credits is on AND a top-up balance is left; with
  * the setting on and $0 the next request is refused too); otherwise the other included models still work.
  */
-function deriveWindowRows(
-  planUsage: PlanUsage,
-  b: Translations['settings']['billing']
-): BillingUsageRowView[] {
+function deriveWindowRows(planUsage: PlanUsage, b: Translations['settings']['billing']): BillingUsageRowView[] {
   const copy = b.state.usage.window
   const words = { day: copy.today, month: copy.month, top_tier: copy.topTier, week: copy.week }
 

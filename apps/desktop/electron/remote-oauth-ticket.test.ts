@@ -110,13 +110,15 @@ describe('resolveRemoteOauthTicket', () => {
     expect(ambiguous).toBeInstanceOf(Error)
     expect(http500).toBeInstanceOf(Error)
 
-    if (!(
-      timeout instanceof Error &&
-      refused instanceof Error &&
-      dns instanceof Error &&
-      ambiguous instanceof Error &&
-      http500 instanceof Error
-    )) {
+    if (
+      !(
+        timeout instanceof Error &&
+        refused instanceof Error &&
+        dns instanceof Error &&
+        ambiguous instanceof Error &&
+        http500 instanceof Error
+      )
+    ) {
       throw new Error('Expected transport rejections')
     }
 

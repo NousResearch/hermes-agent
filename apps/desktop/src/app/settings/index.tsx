@@ -249,7 +249,6 @@ function SettingsSearchButton() {
   )
 }
 
-
 /** The Settings pages that carry a one-line description under their H1 (HADESK-387). */
 function settingsPageDescription(t: Translations, view: SettingsViewId, subpage: string | undefined) {
   if (view === 'providers') {

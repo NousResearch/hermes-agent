@@ -1,5 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from 'react'
+import {
+  createContext,
+  type CSSProperties,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef
+} from 'react'
 
 import { useNativeWindowControlsWidth } from '@/app/shell/hooks/use-window-controls-overlay-width'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'

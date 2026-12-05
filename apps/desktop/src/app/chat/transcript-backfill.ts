@@ -370,14 +370,49 @@ function retainCompletedTurnTools(messages: ChatMessage[], previous: ChatMessage
   }
 
   const previousFinal = previous[previousFinalIndex]
+  const previousText = chatMessageText(previousFinal).trim()
 
-  const finalIndex = messages.findIndex(
+  // The post-turn read races the durable insert — the row can land in the same
+  // second as the refresh — so the page may carry the finished reply without
+  // the live row id. Match the durable copy by text then instead of treating
+  // the whole page as stale.
+  let finalIndex = messages.findIndex(
     message => message.role === 'assistant' && message.rowId === previousFinal.rowId
   )
 
-  if (finalIndex < 0 || chatMessageText(messages[finalIndex]).trim() !== chatMessageText(previousFinal).trim()) {
+  if (finalIndex < 0) {
+    finalIndex = messages.findLastIndex(
+      message => message.role === 'assistant' && chatMessageText(message).trim() === previousText
+    )
+  }
+
+  // The page predates the reply entirely. Keep the live copy as the tail: it is
+  // the only copy that carries `durationS`, and the next refresh finds it by row
+  // id and grafts the durable row over it. Dropping it here is what made the
+  // turn-duration badge blink out ~1s after the reply landed.
+  if (finalIndex < 0) {
+    const pageIsBehind =
+      previousFinal.rowId !== undefined &&
+      messages.every(message => message.rowId === undefined || message.rowId < previousFinal.rowId)
+
+    return pageIsBehind ? [...messages, previousFinal] : messages
+  }
+
+  if (chatMessageText(messages[finalIndex]).trim() !== previousText) {
     return messages
   }
+
+  // The persisted row has no wall-clock duration of its own, and the live
+  // message's `durationS` (stamped at turn completion) dies with it when this
+  // refresh replaces the live transcript. Carry it onto the durable copy so
+  // the turn-duration badge stays visible instead of blinking out ~1s after
+  // the reply lands.
+  const refreshed =
+    messages[finalIndex].durationS === undefined && previousFinal.durationS !== undefined
+      ? messages.map((message, index) =>
+          index === finalIndex ? { ...message, durationS: previousFinal.durationS } : message
+        )
+      : messages
 
   const previousUserIndex = previous.findLastIndex(
     (message, index) => index < previousFinalIndex && message.role === 'user'
@@ -391,7 +426,7 @@ function retainCompletedTurnTools(messages: ChatMessage[], previous: ChatMessage
     previous[previousUserIndex].rowId === undefined ||
     previous[previousUserIndex].rowId !== messages[userIndex].rowId
   ) {
-    return messages
+    return refreshed
   }
 
   const existingIds = new Set(
@@ -417,10 +452,10 @@ function retainCompletedTurnTools(messages: ChatMessage[], previous: ChatMessage
   )
 
   if (!missing.length) {
-    return messages
+    return refreshed
   }
 
-  return messages.map((message, index) =>
+  return refreshed.map((message, index) =>
     index === finalIndex ? { ...message, parts: [...missing, ...message.parts] } : message
   )
 }
@@ -561,7 +596,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   return [...stored, ...refreshedTrailing, ...previousTrailing, ...unplaced]
 }
 
-export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+function graftTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   if (refreshedTail.length === 0 || previous.length === 0) {
     return refreshedTail
   }
@@ -617,6 +652,44 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
   }
 
   return retainCompletedTurnTools(mergeOverlappingTail(previous, refreshedTail), previous)
+}
+
+/**
+ * Re-attach every turn duration the window already knows onto its durable copy.
+ *
+ * `durationS` is stamped in memory when a turn completes (see the completion
+ * frame in use-message-stream) and persisted rows never carry it, so a page
+ * replacement silently drops the wall-clock time of every reply it re-emits.
+ * The badge then only ever described the newest reply: the moment the next turn
+ * refreshed the transcript, the previous reply's time was gone. Copy each known
+ * duration across by durable row id, which is stable across refreshes.
+ */
+function carryTurnDurations(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  const durations = new Map<number, number>()
+
+  for (const message of previous) {
+    if (message.role === 'assistant' && message.rowId !== undefined && message.durationS !== undefined) {
+      durations.set(message.rowId, message.durationS)
+    }
+  }
+
+  if (durations.size === 0) {
+    return messages
+  }
+
+  return messages.map(message => {
+    if (message.role !== 'assistant' || message.durationS !== undefined || message.rowId === undefined) {
+      return message
+    }
+
+    const durationS = durations.get(message.rowId)
+
+    return durationS === undefined ? message : { ...message, durationS }
+  })
+}
+
+export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  return carryTurnDurations(graftTailOntoBackfill(refreshedTail, previous), previous)
 }
 
 const REFRESH_OVERLAP_PAGE_LIMIT = 4

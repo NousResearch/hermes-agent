@@ -212,6 +212,7 @@ from plugins.platforms.telegram import telegram_flood_window as _flood_window
 from plugins.platforms.telegram.telegram_media_fetch import (
     cache_replied_media, fetch_telegram_file, local_root, merged_typed_text, record_typed_text)
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
+from plugins.platforms.telegram.copy_tokens import monospace_tokens
 from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
 from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
@@ -1269,7 +1270,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _rich_message_payload(self, content: str, *, skip_entity_detection: bool = False) -> dict[str, Any]:
         """``InputRichMessage`` from RAW markdown — never ``format_message(content)``, whose MarkdownV2
-        escaping destroys table pipes. Currency ``$`` is escaped so two amounts never pair as inline math."""
+        escaping destroys table pipes. Currency ``$`` is escaped so two amounts never pair as inline math.
+        Data tokens are wrapped in inline code first, the same tap-to-copy rule as the legacy path."""
+        content = monospace_tokens(content)
         payload: dict[str, Any] = {"markdown": degrade_unrenderable_links(
             escape_rich_currency_dollars(rich_normalize_linebreaks(escape_literal_hash_prefixes(normalize_rich_latex(content)))))}
         if skip_entity_detection or RICH_EMAIL_TOKEN_RE.search(content):
@@ -5187,8 +5190,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return {"name": str(chat_id), "type": "dm", "error": str(e)}
 
     def format_message(self, content: str) -> str:
-        """Convert standard markdown to Telegram MarkdownV2 (``telegram_markdown.to_markdown_v2``)."""
-        return to_markdown_v2(content)
+        """Convert standard markdown to Telegram MarkdownV2 (``telegram_markdown.to_markdown_v2``).
+
+        Data tokens are wrapped in inline code first: MarkdownV2 escaping turns a late backtick
+        into literal ``\\```, so wrapping has to precede the conversion.
+        """
+        return to_markdown_v2(monospace_tokens(content))
 
 
     # ── Group mention gating ──────────────────────────────────────────────
@@ -6396,10 +6403,39 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 break
         return chat_topic, topic_skill
 
+    @classmethod
+    def _is_topic_thread_anchor(cls, message: Message) -> bool:
+        """True when ``reply_to_message`` is the thread's root, not something the user quoted.
+
+        DM topics (and forum topics) attach the topic's opening message as ``reply_to_message``
+        on messages that are not replies at all, and that opening message is a service message
+        with no body. Treating it as a quote made every turn in a topic look like an
+        unrecoverable reply (#163653).
+        """
+        replied = getattr(message, "reply_to_message", None)
+        if replied is None:
+            return False
+        if getattr(replied, "forum_topic_created", None) or getattr(replied, "direct_messages_topic_created", None):
+            return True
+        has_body = bool(
+            getattr(replied, "text", None)
+            or getattr(replied, "caption", None)
+            or any(getattr(replied, attr, None) for attr in (
+                "photo", "document", "video", "audio", "voice", "animation", "sticker",
+                "poll", "location", "venue", "contact", "dice", "game")))
+        if has_body:
+            return False
+        # Inside a topic a bodyless reply target is the thread's own anchor: Telegram echoes the
+        # body of every genuine quote, so there is nothing the user could have quoted.
+        return bool(cls._effective_message_thread_id(message))
+
     def _reply_context(self, message: Message) -> tuple:
         """``(reply_to_id, reply_to_text)`` for the replied-to message: Telegram's native partial quote
         first, then text/caption (hidden link URLs inlined), rich echo, then the sent index."""
         if not message.reply_to_message:
+            return None, None
+        if self._is_topic_thread_anchor(message):
+            # Threading anchor, not a quote: no id and no body, so nothing downstream invents one.
             return None, None
         reply_to_id = str(message.reply_to_message.message_id)
         quote = getattr(message, "quote", None)

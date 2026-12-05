@@ -186,3 +186,25 @@ def test_compaction_keeps_the_request_not_a_long_quoted_cron_report():
     assert _authored_request_text(row) == request
     snapshot = ContextCompressor._latest_user_task_snapshot([{"role": "user", "content": row}])
     assert request in (snapshot or "")
+
+
+def test_unrecoverable_reply_text_is_announced_instead_of_dropped():
+    """A reply whose quoted body could not be recovered must still say a quote exists.
+
+    Silence made the agent answer a one-word reply ("this") with nothing to attach it
+    to: it guessed the referent or asked a vague question.
+    """
+    source = _source()
+    event = MessageEvent(text="این", source=source, reply_to_message_id="183", reply_to_text="")
+
+    row = GatewayRunner._prepend_inbound_reply_context(event, source, "این")
+
+    assert row.startswith("[The user replied to message 183; its text could not be recovered.")
+    assert row.endswith("این")
+
+
+def test_turn_without_a_reply_is_left_untouched():
+    source = _source()
+    event = MessageEvent(text="hello", source=source)
+
+    assert GatewayRunner._prepend_inbound_reply_context(event, source, "hello") == "hello"

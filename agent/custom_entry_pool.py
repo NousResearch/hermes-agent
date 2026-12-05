@@ -213,6 +213,39 @@ def custom_entry_for_identity(provider: Optional[str], config: Optional[dict] = 
                  if _normalize_custom_pool_name(str(e.get("provider_key") or "")) == key), None)
 
 
+def same_provider_profile(name: str, other: str) -> bool:
+    """Whether two spellings of a registered profile may share its pool by alias.
+
+    ``/model`` stores the models.dev id (``opencode``, ``github-copilot``) while the pool is keyed by the
+    profile name. The generic ``custom`` profile and configured custom entries are endpoint-bound.
+    Built-ins and plugin profiles with single-use refresh tokens stay literal: recovery dispatches
+    on the runtime's provider spelling, not the profile name.
+    """
+    from agent.credential_pool import _load_config_safe
+    from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
+    from providers import get_provider_profile
+
+    try:
+        # Neither spelling may alias a built-in or declared single-use refresh pool.
+        if uses_single_use_refresh_grants(name) or uses_single_use_refresh_grants(other):
+            return False
+        profile = get_provider_profile(name)
+        if (
+            profile is None
+            or profile.name == "custom"
+            or profile.single_use_refresh_token
+            or uses_single_use_refresh_grants(profile.name)
+            or get_provider_profile(other) is not profile
+        ):
+            return False
+        config = _load_config_safe() or {}
+        return custom_entry_for_identity(name, config) is None and custom_entry_for_identity(other, config) is None
+    except Exception:
+        logger.debug("Could not compare provider profiles of %s and %s; treating them as different",
+                     name, other, exc_info=True)
+        return False
+
+
 def pool_for_aux_provider(provider: Optional[str], pool_key: str, load: Callable[[str], Any],
                           base_url: Optional[str] = None) -> Any:
     """``load(pool_key)`` for an auxiliary pool read (the key peek, credential recovery). A custom

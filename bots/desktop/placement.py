@@ -87,8 +87,21 @@ def resolve() -> Placement:
 
 
 def terminal_environment(*, create: bool = True) -> Optional[Any]:
-    """This profile's terminal environment object (the one ``terminal`` runs commands in). ``create=False``
-    only returns an already-running one."""
+    """Acquire the environment hosting the profile's screen. A probe must never start it."""
+    from agent import terminal_env_registry as registry
+    backend = _terminal_backend()
+    if backend not in registry.BUILTIN_BACKEND_NAMES:
+        provider = registry.get_provider(backend)
+        if provider is None or not provider.supports_streams or _plugin_host_isolated():
+            return None
+        select = getattr(provider, "screen_environment", None)
+        if callable(select):
+            from hermes_constants import hermes_home_key
+            from terminal_backends.hosted_scope import hosted_scope
+            if hosted_scope() is not None:
+                # A profile-wide handle cannot stand in for the hosted agent's scoped environment.
+                return None
+            return select(profile_key=hermes_home_key(), create=create)
     from tools import terminal_tool as tt
     task_id = tt._resolve_container_task_id(None)
     with tt._env_lock:

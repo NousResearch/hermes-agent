@@ -47,7 +47,11 @@ class TerminalEnvironmentProvider(ProviderBase):
       a local argv that runs its remainder (``bash -c <script>``, passed through as separate words)
       inside the sandbox with stdin/stdout open, or ``None`` when it cannot right now. Bot Desktop,
       ``computer_use`` and the browser then follow the terminal into this backend, as they do for
-      docker/ssh, instead of refusing.
+      docker/ssh, instead of refusing. An in-process provider may implement
+      ``screen_environment(*, profile_key, create)`` to select a dedicated environment for the active
+      profile before any task cache is consulted. Return an environment with the same stream interface,
+      or None if unavailable. With ``create=False`` only attach to an existing environment. Providers
+      own authorization and lifetime. This profile-wide hook is unavailable in hosted agent scopes.
 
     * ``serves_hosted_scopes`` — the backend runs a hosted tenant's agent: every tool of a hosted scope
       (terminal, code execution, background processes, file tools) runs in its environment, and a

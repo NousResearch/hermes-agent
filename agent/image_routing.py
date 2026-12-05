@@ -309,9 +309,9 @@ def _probe_models_dev(provider: str, model: str, cfg: Optional[dict[str, Any]]) 
         # A VALID Codex ``-900k`` picker variant is a Hermes-side alias of its base slug; the catalog
         # only knows the base, so look that up. The runtime model id stays untouched (the transport
         # owns wire normalization) and ineligible ``-900k`` strings pass through unchanged (#102189).
-        from agent.model_metadata import strip_codex_context_variant_suffix
+        from agent.model_metadata import codex_variant_lookup_slug
 
-        model = strip_codex_context_variant_suffix(model)
+        model = codex_variant_lookup_slug(model)
     caps = get_model_capabilities(provider, model, allow_network=True)
     return None if caps is None else caps.supports_vision
 

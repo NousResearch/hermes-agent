@@ -594,7 +594,7 @@ def api_runtime_locked():
     return current if current and current['settings'].get('confirmed_runtime_lock') else None
 
 
-def prepare_api_runtime(model, runtime_kwargs):
+def prepare_api_runtime(model, runtime_kwargs, *, gateway_session_key=None, session_id=None):
     current = api_execution.get()
     if current is None:
         return model, runtime_kwargs
@@ -607,7 +607,12 @@ def prepare_api_runtime(model, runtime_kwargs):
         requested_model=options.get('requested_model'), requested_provider=options.get('requested_provider'),
         route=route, session_model=options.get('session_model'),
         confirmed_runtime_lock=bool(options.get('confirmed_runtime_lock')),
-        gateway_session_key=None, session_id=None)
+        # The turn's OWN session, not None/None. Admission settings deliberately carry no session
+        # key (``_SETTING_KEYS``), and ``_select_agent_runtime`` looks the session ``/model`` override
+        # up BY that key — so None made the documented first tier ("session /model override")
+        # unreachable: the session-persisted model column outranked the override the caller had
+        # already applied, and a session switched with /model kept serving its previous model.
+        gateway_session_key=gateway_session_key, session_id=session_id)
     if options.get('confirmed_runtime_lock'):
         # The lock's provider as the catalog resolved it (a named ``providers:`` entry -> ``custom``):
         # the settled turn is checked against this, not the request's alias (#148601).

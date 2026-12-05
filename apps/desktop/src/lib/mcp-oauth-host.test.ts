@@ -37,6 +37,7 @@ function setBrowserLocation(url: string, basePath = '') {
 interface HarnessOptions {
   authorizationUrl?: string
   connections?: { id: string; kind: 'cloud' | 'local' | 'remote' | 'ssh'; label: string; url?: string }[]
+  listConnections?: () => Promise<unknown>
   serverName?: string
   statuses?: string[]
 }
@@ -44,6 +45,7 @@ interface HarnessOptions {
 function harness({
   authorizationUrl = defaultAuthUrl,
   connections,
+  listConnections,
   serverName = 'reports',
   statuses = ['authorization_required', 'approved']
 }: HarnessOptions = {}) {
@@ -86,7 +88,9 @@ function harness({
 
   const bridge: Record<string, unknown> = { api, openExternal }
 
-  if (connections) {
+  if (listConnections) {
+    bridge.connections = { list: vi.fn(listConnections) }
+  } else if (connections) {
     bridge.connections = {
       list: vi.fn(async () => ({ connections, primary: 'local', secureTokenStorage: true, version: 2 }))
     }
@@ -346,6 +350,55 @@ describe('browser-hosted MCP OAuth', () => {
         path: '/api/mcp/oauth/flows/f1',
         profile: 'work'
       })
+    )
+  })
+
+  it('accepts a public callback for a relayed connection saved without a public URL', async () => {
+    const publicCallback = 'https://b-public.example/api/mcp/oauth/callback/reports'
+    const authUrl = `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent(publicCallback)}`
+    const { popup } = harness({
+      authorizationUrl: authUrl,
+      connections: [{ id: 'ssh-b', kind: 'ssh', label: 'SSH B', url: 'http://127.0.0.1:9333' }],
+      statuses: ['approved']
+    })
+
+    await expect(
+      completeMcpOAuth({ profile: { connectionId: 'ssh-b' }, serverName: 'reports', sleep: async () => {} })
+    ).resolves.toMatchObject({ status: 'approved' })
+    expect(popup.location.href).toBe(authUrl)
+  })
+
+  it.each<[string, HarnessOptions]>([
+    [
+      'the saved-connection read fails',
+      {
+        listConnections: async () => {
+          throw new Error('offline')
+        }
+      }
+    ],
+    [
+      'the connection is missing from the list',
+      { connections: [{ id: 'local', kind: 'local', label: 'This Machine' }] }
+    ],
+    ['this host has no saved-connection list', {}]
+  ])('stops a relayed sign-in when %s instead of loosening the callback check', async (_case, options) => {
+    const strayCallback = 'https://evil.example/api/mcp/oauth/callback/reports'
+    const authUrl = `https://idp.example/authorize?state=s1&redirect_uri=${encodeURIComponent(strayCallback)}`
+    const { api, openExternal, popup } = harness({ ...options, authorizationUrl: authUrl, statuses: ['approved'] })
+
+    await expect(
+      completeMcpOAuth({
+        profile: { connectionId: 'cloud-b', profile: 'work' },
+        serverName: 'reports',
+        sleep: async () => {}
+      })
+    ).rejects.toThrow("Couldn't read saved connection cloud-b")
+    expect(popup.location.href).toBe('')
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(popup.close).toHaveBeenCalled()
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'cloud-b', method: 'DELETE', path: '/api/mcp/oauth/flows/f1' })
     )
   })
 

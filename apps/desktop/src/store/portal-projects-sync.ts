@@ -843,6 +843,7 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
           ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
         }
       : { preview_limit: 3, profile: owner.profile }
+    const treeFetchStartedAt = nextDeltaFenceTick()
 
     const [listResult, treeResult] = await Promise.allSettled([
       requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
@@ -879,6 +880,14 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
         removalSnapshot
       )
       setPortalNonExplicitShelfSessions(owner, nonExplicitShelf)
+      recordDeltaRefreshCommit({
+        connectionId: owner.connectionId,
+        kind: 'owner',
+        profile: owner.profile,
+        projectId: '__no_project__',
+        startedAt: treeFetchStartedAt,
+        target: 'portalProjects'
+      })
       const changedHydratedIds = applyBackendProjectTreeCounts(owner, explicit, removalSnapshot)
       const expanded = $portalProjectExpanded.get()
 

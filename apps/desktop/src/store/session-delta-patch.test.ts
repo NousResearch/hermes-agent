@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
+import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { resetLiveSync } from '@/store/live-sync'
-import { $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
+import {
+  $portalNonExplicitShelfSessions,
+  $portalProjectSessions,
+  portalProjectCacheKey
+} from '@/store/portal-projects'
 import { $projectTree } from '@/store/projects'
 
 type SidebarProjectTree = ReturnType<typeof $projectTree.get>[number]
@@ -53,6 +58,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     setMessagingSessions([])
     setCronSessions([])
     $portalProjectSessions.set({})
+    $portalNonExplicitShelfSessions.set({})
     $projectTree.set([])
     $removedSessionIds.set(new Set())
     $archivedSessions.set([])
@@ -685,31 +691,40 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
   })
 
   it('removes stale rows from previous sidebar lists when a session source changes', async () => {
+    const cliKeep = makeSession({ id: 's-keep', last_active: 900, source: 'cli', title: 'Stays in CLI' })
     const cliToTg = makeSession({ id: 's-cli-tg', last_active: 1000, source: 'cli', title: 'Started in CLI' })
     const cliToKanban = makeSession({ id: 's-cli-kb', last_active: 1100, source: 'cli', title: 'Legacy worker' })
     const cliToCron = makeSession({ id: 's-cli-cron', last_active: 1200, source: 'cli', title: 'Became cron' })
     const tgToDesktop = makeSession({ id: 's-tg-desk', last_active: 1300, source: 'telegram', title: 'Telegram thread' })
 
-    setSessions([cliToTg, cliToKanban, cliToCron])
+    setSessions([cliKeep, cliToTg, cliToKanban, cliToCron])
     setMessagingSessions([tgToDesktop])
     $projectTree.set([
       {
         id: 'proj-1',
         label: 'Proj',
         path: '/proj',
-        previewSessions: [cliToTg, cliToKanban, cliToCron],
+        previewSessions: [cliKeep, cliToTg, cliToKanban, cliToCron],
         repos: [
           {
-            groups: [{ id: 'g1', label: 'main', path: '/repo', sessions: [cliToTg, cliToKanban, cliToCron] }],
+            groups: [
+              {
+                id: 'g1',
+                label: 'main',
+                path: '/repo',
+                sessionCount: 4,
+                sessions: [cliKeep, cliToTg, cliToKanban, cliToCron]
+              }
+            ],
             id: 'r1',
             label: 'repo',
             path: '/repo',
-            sessionCount: 3
+            sessionCount: 4
           }
         ],
-        sessionCount: 3,
-        sessionIds: ['s-cli-tg', 's-cli-kb', 's-cli-cron'],
-        shelfSessions: [cliToTg, cliToKanban]
+        sessionCount: 4,
+        sessionIds: ['s-keep', 's-cli-tg', 's-cli-kb', 's-cli-cron'],
+        shelfSessions: [cliKeep, cliToTg, cliToKanban]
       }
     ])
     const portalKey = portalProjectCacheKey({ connectionId: 'local', profile: 'default' }, 'proj-1')
@@ -717,10 +732,10 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       [portalKey]: {
         failed: false,
         loading: false,
-        sessionCount: 3,
-        sessionIds: ['s-cli-tg', 's-cli-kb', 's-cli-cron'],
-        sessions: [cliToTg, cliToKanban, cliToCron],
-        shelfSessions: [cliToTg, cliToKanban]
+        sessionCount: 4,
+        sessionIds: ['s-keep', 's-cli-tg', 's-cli-kb', 's-cli-cron'],
+        sessions: [cliKeep, cliToTg, cliToKanban, cliToCron],
+        shelfSessions: [cliKeep, cliToTg, cliToKanban]
       }
     })
 
@@ -745,19 +760,123 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     )
 
     expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
-    expect($sessions.get().map(r => r.id)).toEqual(['s-tg-desk'])
+    expect($sessions.get().map(r => r.id)).toEqual(['s-tg-desk', 's-keep'])
     expect($messagingSessions.get().map(r => r.id)).toEqual(['s-cli-tg'])
     expect($cronSessions.get().map(r => r.id)).toEqual(['s-cli-cron'])
-    expect($projectTree.get()[0]?.previewSessions ?? []).toEqual([])
-    expect($projectTree.get()[0]?.shelfSessions ?? []).toEqual([])
-    expect($projectTree.get()[0]?.repos[0]?.groups[0]?.sessions ?? []).toEqual([])
-    expect($portalProjectSessions.get()[portalKey]?.sessions ?? []).toEqual([])
-    expect($portalProjectSessions.get()[portalKey]?.shelfSessions ?? []).toEqual([])
+
+    // Every evicted member decrements project, repo, group, and portal sessionCount exactly once
+    // (not once per preview/shelf/repo copy).
+    const project = $projectTree.get()[0]
+    expect(project?.previewSessions?.map(r => r.id)).toEqual(['s-keep'])
+    expect(project?.shelfSessions?.map(r => r.id)).toEqual(['s-keep'])
+    expect(project?.sessionIds).toEqual(['s-keep'])
+    expect(project?.sessionCount).toBe(1)
+    expect(project?.repos[0]?.sessionCount).toBe(1)
+    expect(project?.repos[0]?.groups[0]?.sessionCount).toBe(1)
+    expect(project?.repos[0]?.groups[0]?.sessions.map(r => r.id)).toEqual(['s-keep'])
+
+    const portalEntry = $portalProjectSessions.get()[portalKey]
+    expect(portalEntry?.sessions?.map(r => r.id)).toEqual(['s-keep'])
+    expect(portalEntry?.shelfSessions?.map(r => r.id)).toEqual(['s-keep'])
+    expect(portalEntry?.sessionIds).toEqual(['s-keep'])
+    expect(portalEntry?.sessionCount).toBe(1)
   })
 
-  it('respects per-slice refresh watermarks when evicting old slices on source change', async () => {
+  it('preserves and patches top-level ACP chats in project caches while excluding them from flat lists', async () => {
+    const acpOld = makeSession({ id: 's-acp', last_active: 1000, source: 'acp', title: 'ACP before' })
+    setSessions([acpOld])
+    $projectTree.set([
+      {
+        id: 'proj-acp',
+        label: 'ACP Proj',
+        path: '/acp',
+        previewSessions: [acpOld],
+        repos: [
+          {
+            groups: [{ id: 'g1', label: 'main', path: '/acp', sessionCount: 1, sessions: [acpOld] }],
+            id: 'r1',
+            label: 'acp-repo',
+            path: '/acp',
+            sessionCount: 1
+          }
+        ],
+        sessionCount: 1,
+        sessionIds: ['s-acp']
+      }
+    ])
+    const portalKey = portalProjectCacheKey({ connectionId: 'local', profile: 'default' }, 'proj-acp')
+    $portalProjectSessions.set({
+      [portalKey]: {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: ['s-acp'],
+        sessions: [acpOld]
+      }
+    })
+
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({ id: 's-acp', last_active: 2000, source: 'acp', title: 'ACP updated' })
+    )
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-acp']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect($sessions.get()).toEqual([])
+    expect($projectTree.get()[0]?.previewSessions?.[0]?.title).toBe('ACP updated')
+    expect($projectTree.get()[0]?.repos[0]?.groups[0]?.sessions[0]?.title).toBe('ACP updated')
+    expect($projectTree.get()[0]?.sessionCount).toBe(1)
+    expect($portalProjectSessions.get()[portalKey]?.sessions?.[0]?.title).toBe('ACP updated')
+    expect($portalProjectSessions.get()[portalKey]?.sessionCount).toBe(1)
+  })
+
+  it('respects per-slice refresh watermarks when evicting old slices and non-explicit portal shelf rows', async () => {
+    const ownerKey = agentSidebarKey({ connectionId: 'local', profile: 'default' })
     const cliRow = makeSession({ id: 's-guard', last_active: 1000, source: 'cli', title: 'Fresh recents row' })
+    const unfencedShelfRow = makeSession({
+      id: 's-unfenced',
+      last_active: 1000,
+      source: 'cli',
+      title: 'Unfenced shelf row'
+    })
     setSessions([cliRow])
+    $portalNonExplicitShelfSessions.set({
+      [ownerKey]: [
+        makeSession({ id: 's-guard', last_active: 3000, source: 'cli', title: 'Fresh shelf row' }),
+        unfencedShelfRow
+      ]
+    })
+
+    // Control: before any `__no_project__` watermark, a source-change delta DOES evict from the shelf.
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({ id: 's-unfenced', last_active: 2000, source: 'telegram', title: 'Moved to TG' })
+    )
+    await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-unfenced']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    expect($portalNonExplicitShelfSessions.get()[ownerKey]?.map(r => r.id)).toEqual(['s-guard'])
 
     let resolveGet!: (row: SessionInfo) => void
     getSessionMock.mockImplementationOnce(
@@ -781,7 +900,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    // A fresher recents refresh commits while the delta GET is in flight, fencing recents only.
+    // Fresher recents and non-explicit portal shelf refreshes commit while the delta GET is in flight.
     recordDeltaRefreshCommit({
       connectionId: 'local',
       kind: 'owner',
@@ -789,12 +908,21 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       startedAt: nextDeltaFenceTick(),
       target: 'recents'
     })
+    recordDeltaRefreshCommit({
+      connectionId: 'local',
+      kind: 'owner',
+      profile: 'default',
+      projectId: '__no_project__',
+      startedAt: nextDeltaFenceTick(),
+      target: 'portalProjects'
+    })
 
     resolveGet(makeSession({ id: 's-guard', last_active: 2000, source: 'telegram', title: 'Older TG snapshot' }))
     await pending
 
-    // Messaging is unfenced so it accepts the row, while recents is fenced and must NOT be mutated.
-    expect($messagingSessions.get().map(r => r.id)).toEqual(['s-guard'])
+    // Messaging is unfenced so it accepts the row, while fenced recents and non-explicit shelf stay intact.
+    expect($messagingSessions.get().map(r => r.id)).toEqual(['s-guard', 's-unfenced'])
     expect($sessions.get().map(r => r.id)).toEqual(['s-guard'])
+    expect($portalNonExplicitShelfSessions.get()[ownerKey]?.[0]?.title).toBe('Fresh shelf row')
   })
 })

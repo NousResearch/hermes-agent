@@ -41,7 +41,11 @@ import {
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
+// Sources excluded from flat Recents; `acp` remains eligible in backend project
+// trees (`tui_gateway/methods_projects.py:_PROJECT_TREE_EXCLUDED_SOURCES`), while
+// worker/one-shot/internal sources are excluded from both Recents and projects.
 const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent', 'tool'])
+const NON_PROJECT_LOCAL_SOURCES = new Set(['kanban', 'oneshot', 'subagent', 'tool'])
 const MAX_DELTA_FENCE_KEYS = 2048
 const deltaWriteEpochBySession = new Map<string, number>()
 
@@ -325,8 +329,16 @@ function removeProjectTreeSessionRow(
   owner: { connectionId: null | string; profile: string },
   sessionId: string
 ): boolean {
-  const stripRow = (list: SessionInfo[]) => {
-    const kept = list.filter(row => !(sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner)))
+  const stripRow = (list: SessionInfo[], evictedKeys?: Set<string>) => {
+    const kept = list.filter(row => {
+      if (!(sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner))) {
+        return true
+      }
+
+      evictedKeys?.add(row._lineage_root_id || row.id)
+
+      return false
+    })
 
     return kept.length === list.length ? list : kept
   }
@@ -334,13 +346,54 @@ function removeProjectTreeSessionRow(
   return updateProjectTreeForOwner(owner, current => {
     let changedAny = false
     const next = current.map(project => {
+      const removedInProject = new Set<string>()
       const previewSessions = project.previewSessions?.length
-        ? stripRow(project.previewSessions)
+        ? stripRow(project.previewSessions, removedInProject)
         : project.previewSessions
       const shelfSessions = project.shelfSessions?.length
-        ? stripRow(project.shelfSessions)
+        ? stripRow(project.shelfSessions, removedInProject)
         : project.shelfSessions
-      const mapped = mapProjectRepos(project.repos, stripRow)
+
+      let reposChanged = false
+      const nextRepos = project.repos.map(repo => {
+        const removedInRepo = new Set<string>()
+        let repoChanged = false
+        const groups = repo.groups.map(group => {
+          const removedInGroup = new Set<string>()
+          const sessions = stripRow(group.sessions, removedInGroup)
+
+          if (sessions === group.sessions) {
+            return group
+          }
+
+          repoChanged = true
+          reposChanged = true
+
+          for (const key of removedInGroup) {
+            removedInRepo.add(key)
+            removedInProject.add(key)
+          }
+
+          return {
+            ...group,
+            ...(typeof group.sessionCount === 'number'
+              ? { sessionCount: Math.max(0, group.sessionCount - removedInGroup.size) }
+              : {}),
+            sessions
+          }
+        })
+
+        if (!repoChanged) {
+          return repo
+        }
+
+        return {
+          ...repo,
+          groups,
+          sessionCount: Math.max(0, repo.sessionCount - removedInRepo.size)
+        }
+      })
+
       const nextSessionIds =
         project.sessionIds?.length && projectNodeMatchesOwner(project, owner)
           ? project.sessionIds.filter(id => id !== sessionId)
@@ -350,12 +403,13 @@ function removeProjectTreeSessionRow(
       if (
         previewSessions === project.previewSessions &&
         shelfSessions === project.shelfSessions &&
-        !mapped.changed &&
+        !reposChanged &&
         !idsChanged
       ) {
         return project
       }
 
+      const projectRemovedCount = removedInProject.size > 0 ? removedInProject.size : idsChanged ? 1 : 0
       changedAny = true
 
       return {
@@ -363,7 +417,8 @@ function removeProjectTreeSessionRow(
         ...(previewSessions ? { previewSessions } : {}),
         ...(shelfSessions ? { shelfSessions } : {}),
         ...(idsChanged && nextSessionIds ? { sessionIds: nextSessionIds } : {}),
-        repos: mapped.repos
+        repos: reposChanged ? nextRepos : project.repos,
+        sessionCount: Math.max(0, project.sessionCount - projectRemovedCount)
       }
     })
 
@@ -624,6 +679,72 @@ function removeFromNonTargetSlices(
   }
 }
 
+function routeNonSidebarLocalSource(
+  owner: { connectionId: null | string; profile: string },
+  row: SessionInfo,
+  source: string,
+  allow: AllowedDeltaTargets
+): void {
+  if (NON_PROJECT_LOCAL_SOURCES.has(source)) {
+    removeSessionEverywhere(owner, row.id, false, allow)
+
+    return
+  }
+
+  // Top-level ACP chats stay excluded from flat Recents/Cron/Messaging lists
+  // while remaining eligible inside backend project trees and Portal projects.
+  if (allow.recents) {
+    removeFromSlice(setSessions, owner, row.id)
+  }
+
+  if (allow.cron) {
+    removeFromSlice(setCronSessions, owner, row.id)
+  }
+
+  if (allow.messaging) {
+    removeFromSlice(setMessagingSessions, owner, row.id)
+  }
+
+  patchPortalProjectSessionRow(owner, row, allow.isPortalProjectCurrent)
+
+  if (allow.projectTree) {
+    patchProjectTreeSessionRow(owner, row)
+  }
+}
+
+function upsertInDestinationSlice(
+  owner: { connectionId: null | string; profile: string },
+  row: SessionInfo,
+  destination: 'cron' | 'messaging' | 'recents',
+  allow: AllowedDeltaTargets
+): void {
+  if (destination === 'cron') {
+    if (allow.cron) {
+      upsertInSlice(setCronSessions, owner, row)
+    }
+
+    return
+  }
+
+  if (destination === 'messaging') {
+    if (allow.messaging) {
+      upsertInSlice(setMessagingSessions, owner, row)
+    }
+
+    return
+  }
+
+  if (allow.recents) {
+    upsertInSlice(setSessions, owner, row)
+  }
+
+  patchPortalProjectSessionRow(owner, row, allow.isPortalProjectCurrent)
+
+  if (allow.projectTree) {
+    patchProjectTreeSessionRow(owner, row)
+  }
+}
+
 function routePatchedSessionRow(
   owner: { connectionId: null | string; profile: string },
   row: SessionInfo,
@@ -642,7 +763,7 @@ function routePatchedSessionRow(
   const source = normalizeSessionSource(row.source ?? '')
 
   if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source)) {
-    removeSessionEverywhere(owner, row.id, false, allow)
+    routeNonSidebarLocalSource(owner, row, source, allow)
 
     return { fallbackToFullRefresh: false, touchedArchived }
   }
@@ -661,25 +782,7 @@ function routePatchedSessionRow(
     return { fallbackToFullRefresh: destinationAllowed, touchedArchived }
   }
 
-  if (destination === 'cron') {
-    if (allow.cron) {
-      upsertInSlice(setCronSessions, owner, row)
-    }
-  } else if (destination === 'messaging') {
-    if (allow.messaging) {
-      upsertInSlice(setMessagingSessions, owner, row)
-    }
-  } else {
-    if (allow.recents) {
-      upsertInSlice(setSessions, owner, row)
-    }
-
-    patchPortalProjectSessionRow(owner, row, allow.isPortalProjectCurrent)
-
-    if (allow.projectTree) {
-      patchProjectTreeSessionRow(owner, row)
-    }
-  }
+  upsertInDestinationSlice(owner, row, destination, allow)
 
   return { fallbackToFullRefresh: false, touchedArchived }
 }

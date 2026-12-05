@@ -114,24 +114,32 @@ export function removePortalProjectSessionRow(
       continue
     }
 
-    const sessions = entry.sessions
-      ? entry.sessions.filter(row => row.id !== sessionId && row._lineage_root_id !== sessionId)
-      : entry.sessions
-    const shelfSessions = entry.shelfSessions
-      ? entry.shelfSessions.filter(row => row.id !== sessionId && row._lineage_root_id !== sessionId)
-      : entry.shelfSessions
+    const evictedKeys = new Set<string>()
+    const keepRow = (row: SessionInfo) => {
+      if (row.id !== sessionId && row._lineage_root_id !== sessionId) {
+        return true
+      }
+
+      evictedKeys.add(row._lineage_root_id || row.id)
+
+      return false
+    }
+    const sessions = entry.sessions ? entry.sessions.filter(keepRow) : entry.sessions
+    const shelfSessions = entry.shelfSessions ? entry.shelfSessions.filter(keepRow) : entry.shelfSessions
     const sessionIds = entry.sessionIds.filter(id => id !== sessionId)
+    const idRemoved = sessionIds.length !== entry.sessionIds.length
     const changed =
       (entry.sessions !== null && sessions?.length !== entry.sessions.length) ||
       (entry.shelfSessions !== undefined && shelfSessions?.length !== entry.shelfSessions.length) ||
-      sessionIds.length !== entry.sessionIds.length
+      idRemoved
 
     if (changed) {
+      const removedCount = evictedKeys.size > 0 ? evictedKeys.size : idRemoved ? 1 : 0
       removed = true
       next[key] = {
         ...entry,
         ...(entry.shelfSessions !== undefined ? { shelfSessions } : {}),
-        sessionCount: Math.max(0, entry.sessionCount - (entry.sessionIds.length - sessionIds.length)),
+        sessionCount: Math.max(0, entry.sessionCount - removedCount),
         sessionIds,
         sessions
       }

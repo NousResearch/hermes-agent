@@ -698,6 +698,9 @@ describe('portal-projects store', () => {
     })
     await syncPortalAgentProjects(owner)
 
+    // Tree commit fences the non-explicit shelf (`__no_project__`), while untouched explicit
+    // projects remain unfenced until fetchPortalProjectSessions publishes their rows.
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, '__no_project__')).toBe(false)
     expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-a')).toBe(true)
 
     // Fetching proj-a's project_sessions commits a watermark ONLY for proj-a (not proj-b).

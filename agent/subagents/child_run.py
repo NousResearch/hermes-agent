@@ -1066,7 +1066,8 @@ class _ChildRun:
         _history = getattr(child, "_delegate_continue_history", None)
         resume = {"conversation_history": _history} if isinstance(_history, list) else {}
         from agent.subagents.progress import child_task_message
-        _brief = child_task_message(self.goal, getattr(child, "_delegate_context", None))
+        from agent.subagents.peers import peer_brief_note
+        _brief = child_task_message(self.goal + peer_brief_note(child), getattr(child, "_delegate_context", None))
         task_text = self.goal if resume else _brief
         user_message: Any = _build_child_goal_message(task_text, _images, child) if _images else task_text
 

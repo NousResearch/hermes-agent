@@ -650,5 +650,23 @@ it('carries a local full tool result only into the turn that produced it, never 
       expect(toolResult(merged[1])?.result?.output).toBe('SECOND_PREVIEW')
       expect(toolResult(merged[1])?.resultTruncated).toBe(true)
     }
+
+    // A refresh that lands before a repeated prompt's turn is stored pairs the
+    // earlier stored turn with the live one through the reused call id; the
+    // optimistic prompt matches the earlier prompt's text, but that stored row
+    // is already the hydrated local turn's.
+    const repeated = [
+      ...toChatMessages(turn(1, 'again', narration, 'FIRST_PREVIEW', preview) as never),
+      ...toChatMessages(turn(4, 'again', narration, 'SECOND_FULL') as never).map(message =>
+        message.role === 'user'
+          ? { ...message, id: 'optimistic-user', rowId: undefined }
+          : { ...message, id: 'live-assistant', rowId: undefined }
+      )
+    ]
+
+    const stale = toChatMessages(turn(1, 'again', narration, 'FIRST_PREVIEW', preview) as never)
+    const earlier = assistants(reconcileLocalAssistantTimeline(stale, repeated))
+    expect(toolResult(earlier[0])?.result?.output).toBe('FIRST_PREVIEW')
+    expect(toolResult(earlier[0])?.resultTruncated).toBe(true)
   }
 })

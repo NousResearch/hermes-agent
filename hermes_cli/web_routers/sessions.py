@@ -30,7 +30,8 @@ from hermes_cli.web_routers._common import (
     is_transient_store_error,
 )
 from persistence.conversation.messages import TranscriptRead, TranscriptView
-from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
+from persistence.conversation.sessions import (
+    SessionCountQuery, SessionOrder, SessionQuery, SessionWindow, parse_model_config)
 from persistence.core.errors import CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from persistence.core.health import StorageState
 from persistence.housekeeping.maintenance import PruneCriteria
@@ -622,6 +623,10 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None):
         if record is None:
             raise HTTPException(status_code=404, detail=_NOT_FOUND)
         session = record.as_session_row()
+        # Exact-id consumers still open a delegate child, but the Desktop's by-id resolve keeps it
+        # out of the Sessions list on this bit; the list endpoints drop the child row instead.
+        session["is_internal_child"] = bool(
+            parse_model_config(session.get("model_config")).get("_delegate_from"))
         # Always stamp the owner: unowned default-profile rows made multi-profile
         # clients resolve them to whichever gateway happened to be active.
         session["profile"] = _serving_profile(profile)

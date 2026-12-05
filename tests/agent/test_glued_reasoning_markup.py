@@ -21,3 +21,17 @@ def test_reasoning_prefix_element_names_are_not_stripped(text):
 def test_glued_opener_without_angle_bracket_is_still_stripped():
     """Keep the malformed opener reported by Code0020161314 suppressed."""
     assert strip_think_blocks(None, '"<thinkingBackup done. Now let me run the script') == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    (
+        ('"<thinking>\nVisible answer after.', '"Visible answer after.'),
+        ('"<thinking>" then visible prose.', '"" then visible prose.'),
+        ('"<reasoningEffort>high</reasoningEffort>"\nVisible answer after.',
+         '"<reasoningEffort>high</reasoningEffort>"\nVisible answer after.'),
+    ),
+)
+def test_quoted_reasoning_tag_does_not_swallow_following_prose(text, expected):
+    """A quoted tag is literal prose; only the bare tag is orphaned, never the reply after it."""
+    assert strip_think_blocks(None, text) == expected

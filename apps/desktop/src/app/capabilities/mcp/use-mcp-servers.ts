@@ -10,14 +10,16 @@ import {
   type McpTestResult,
   type ProfileScope,
   profileScopeKey,
-  saveMcpServers
+  saveMcpServers,
+  saveMcpServerTools
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { completeMcpDesktopOAuth } from '@/lib/mcp-dashboard-oauth'
 import { probeCache, probeKey } from '@/lib/mcp-probe-cache'
-import { announceMcpReload, reloadMcp } from '@/lib/mcp-reload'
+import { announceMcpReload, reloadMcpForScope } from '@/lib/mcp-reload'
 import { getServers, type McpServerEntry, type McpServers } from '@/lib/mcp-servers'
-import { setDisabledTools, toggleToolInServer } from '@/lib/mcp-tool-filter'
+import { type McpToolsFilter, readToolsFilter, setDisabledTools, toggleToolInServer } from '@/lib/mcp-tool-filter'
+import { queryClient } from '@/lib/query-client'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $activeSessionId } from '@/store/session'
@@ -26,6 +28,7 @@ import type { HermesConfigRecord } from '@/types/hermes'
 import { hermesConfigCacheWriter, useHermesConfigRecord } from '../../hooks/use-config-record'
 import { useOnProfileSwitch } from '../../hooks/use-on-profile-switch'
 import { useProfileSwitchLatch } from '../../hooks/use-profile-switch-latch'
+import { pluginServersQueryKey } from '../connectors/data/keys'
 import { seedOptions } from '../connectors/data/persist'
 
 import { parseServersDoc, withEnabled } from './mcp-doc'
@@ -56,21 +59,25 @@ export interface McpServersController extends McpDraft, PublishedProbes {
   saving: boolean
   servers: McpServers
   setServerEnabled: (name: string, enabled: boolean) => Promise<void>
-  setServerTools: (name: string, disabled: string[], discovered: string[]) => Promise<boolean>
+  setServerTools: (
+    name: string,
+    disabled: string[],
+    discovered: string[],
+    baseFilter?: McpToolsFilter
+  ) => Promise<boolean>
   statuses: Record<string, ServerStatus>
   toggleTool: (name: string, toolName: string) => Promise<void>
 }
 
 export interface UseMcpServersOptions {
   gateway: HermesGateway | null
+  pluginServers?: readonly { enabled: boolean; name: string }[]
   profile?: ProfileScope
 }
 
-export function useMcpServers({ gateway, profile }: UseMcpServersOptions): McpServersController {
+export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServersOptions): McpServersController {
   const { t } = useI18n()
   const m = t.settings.mcp
-  const activeSessionId = useStore($activeSessionId)
-
   const appProfile = useStore($activeGatewayProfile)
   const scopeProfileKey = profile != null ? profileScopeKey(profile) : normalizeProfileKey(appProfile)
 
@@ -136,7 +143,7 @@ export function useMcpServers({ gateway, profile }: UseMcpServersOptions): McpSe
     [scopeProfileKey]
   )
 
-  const fleet = useMcpProbes({ appProfile, profile, profileEpoch, scopeProfileKey, servers })
+  const fleet = useMcpProbes({ appProfile, pluginServers, profile, profileEpoch, scopeProfileKey, servers })
 
   useOnProfileSwitch(() => {
     profileEpoch.current += 1
@@ -152,7 +159,10 @@ export function useMcpServers({ gateway, profile }: UseMcpServersOptions): McpSe
     }
 
     try {
-      announceMcpReload(await reloadMcp(gateway, activeSessionId))
+      const outcome = await reloadMcpForScope(gateway, profile, $activeSessionId.get())
+      if (outcome) {
+        announceMcpReload(outcome)
+      }
     } catch (err) {
       notifyError(err, m.reloadFailed)
     }
@@ -177,19 +187,24 @@ export function useMcpServers({ gateway, profile }: UseMcpServersOptions): McpSe
       }
 
       fleet.setProbe(serverName, result)
-      const probedConfig = result.ok ? { ...servers[serverName], auth: 'oauth' } : servers[serverName]
+      const isConfigServer = serverName in servers
+      const probedConfig = result.ok && isConfigServer ? { ...servers[serverName], auth: 'oauth' } : servers[serverName]
       probeCache.set(probeKey(serverName, probedConfig, scopeProfileKey), { at: Date.now(), result })
 
       if (result.ok) {
-        const nextServers = { ...servers, [serverName]: { ...servers[serverName], auth: 'oauth' } }
-        setConfig(current => (current ? { ...current, mcp_servers: nextServers } : current))
+        if (isConfigServer) {
+          const nextServers = { ...servers, [serverName]: { ...servers[serverName], auth: 'oauth' } }
+          setConfig(current => (current ? { ...current, mcp_servers: nextServers } : current))
 
-        if (draft.dirty) {
-          draft.patchDraft(doc =>
-            doc[serverName] ? { ...doc, [serverName]: { ...doc[serverName], auth: 'oauth' } } : doc
-          )
+          if (draft.dirty) {
+            draft.patchDraft(doc =>
+              doc[serverName] ? { ...doc, [serverName]: { ...doc[serverName], auth: 'oauth' } } : doc
+            )
+          } else {
+            draft.resetDraft(nextServers)
+          }
         } else {
-          draft.resetDraft(nextServers)
+          void queryClient.invalidateQueries({ queryKey: pluginServersQueryKey(profile ?? null) })
         }
 
         notify({
@@ -323,8 +338,35 @@ export function useMcpServers({ gateway, profile }: UseMcpServersOptions): McpSe
     await writeEntry(serverName, entry => toggleToolInServer(entry, toolName))
   }
 
-  const setServerTools = (serverName: string, disabled: string[], discovered: string[]): Promise<boolean> =>
-    writeEntry(serverName, entry => setDisabledTools(entry, disabled, discovered))
+  const setServerTools = async (
+    serverName: string,
+    disabled: string[],
+    discovered: string[],
+    baseFilter?: McpToolsFilter
+  ): Promise<boolean> => {
+    if (serverName in servers) {
+      return writeEntry(serverName, entry => setDisabledTools(entry, disabled, discovered))
+    }
+
+    if (profilePending) {
+      return false
+    }
+
+    const nextEntry = setDisabledTools(baseFilter ? { tools: baseFilter } : {}, disabled, discovered)
+    const nextFilter = readToolsFilter(nextEntry)
+
+    try {
+      await saveMcpServerTools(serverName, nextFilter, profile ?? undefined)
+      void queryClient.invalidateQueries({ queryKey: pluginServersQueryKey(profile ?? null) })
+      void silentReload()
+
+      return true
+    } catch (err) {
+      notifyError(err, m.saveFailed)
+
+      return false
+    }
+  }
 
   const removeServer = async (serverName: string): Promise<boolean> => {
     if (profilePending) {

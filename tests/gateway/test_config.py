@@ -52,6 +52,18 @@ def test_gateway_file_layers_preserve_unicode_and_fallback(tmp_path, monkeypatch
     assert load_gateway_config().quick_commands == {}
 
 
+@pytest.mark.parametrize("yaml_text", ["session_store_max_age_days: 3\n",
+                                       "gateway:\n  session_store_max_age_days: 3\n"])
+def test_session_store_max_age_days_is_read_from_config_yaml(tmp_path, monkeypatch, yaml_text):
+    """Only the legacy gateway.json could set it, so a busy install's routing index kept every
+    ended local route for the 90-day default (#156978)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert load_gateway_config().session_store_max_age_days == 90
+    (tmp_path / "config.yaml").write_text(yaml_text, encoding="utf-8")
+    assert load_gateway_config().session_store_max_age_days == 3
+
+
 class TestHomeChannelRoundtrip:
     def test_to_dict_from_dict(self):
         hc = HomeChannel(

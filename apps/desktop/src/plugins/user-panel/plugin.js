@@ -17,10 +17,13 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
+  GLOBAL_NAV_BRAND_AREA,
   GlyphSpinner,
   host,
   Input,
   TITLEBAR_AREAS,
+  unitalkBrandIcon,
+  usePortalShell,
   useValue
 } from '@hermes/plugin-sdk'
 import { useEffect, useState } from 'react'
@@ -75,6 +78,18 @@ function AccountAvatar({ className, imageUrl, label }) {
         ),
         children: initials(label)
       })
+}
+
+/** The trigger's face: the plain account avatar in the titlebar, or the Unitalk mark when the
+ *  redesigned global nav hosts the panel in its brand slot. */
+function TriggerMark({ imageUrl, label, trigger }) {
+  if (trigger === 'brand') {
+    return jsx('img', { alt: '', className: 'size-7 shrink-0 object-contain', src: unitalkBrandIcon })
+  }
+
+  return imageUrl
+    ? jsx(AccountAvatar, { className: 'size-5', imageUrl, label })
+    : jsx(Codicon, { name: 'account', size: '1rem' })
 }
 
 function MenuActionRow({ icon, label, onSelect, trailing }) {
@@ -330,7 +345,7 @@ function CreateOrganizationDialog({ onOpenChange, open }) {
   })
 }
 
-function UserPanelContent({ onOpenUrl }) {
+function UserPanelContent({ onOpenUrl, trigger }) {
   const snapshot = useValue(host.clerk.snapshot)
   const [menuOpen, setMenuOpen] = useState(false)
   const [createOpen, setCreateOpen] = useState(false)
@@ -375,12 +390,12 @@ function UserPanelContent({ onOpenUrl }) {
           children: jsx(Button, {
             'aria-label': 'Open account menu',
             className: 'text-(--ui-text-secondary)',
-            size: 'icon-titlebar',
+            size: trigger === 'brand' ? 'icon-compact' : 'icon-titlebar',
             style: { order: -1 },
             title: 'Sign in',
             type: 'button',
             variant: 'ghost',
-            children: jsx(Codicon, { name: 'account', size: '1rem' })
+            children: jsx(TriggerMark, { trigger })
           })
         }),
         jsxs(DropdownMenuContent, {
@@ -477,15 +492,15 @@ function UserPanelContent({ onOpenUrl }) {
         children: jsx(Button, {
           'aria-label': `Open account menu for ${currentLabel}`,
           className: 'text-(--ui-text-secondary)',
-          size: 'icon-titlebar',
+          size: trigger === 'brand' ? 'icon-compact' : 'icon-titlebar',
           style: { order: -1 },
           title: currentLabel,
           type: 'button',
           variant: 'ghost',
-          children: jsx(AccountAvatar, {
-            className: 'size-5',
+          children: jsx(TriggerMark, {
             imageUrl: currentImage,
-            label: currentLabel
+            label: currentLabel,
+            trigger
           })
         })
       }),
@@ -674,8 +689,14 @@ function UserPanelContent({ onOpenUrl }) {
   })
 }
 
-function UserPanel({ onOpenUrl }) {
-  return host.clerk ? jsx(UserPanelContent, { onOpenUrl }) : null
+function UserPanel({ onOpenUrl, trigger }) {
+  return host.clerk ? jsx(UserPanelContent, { onOpenUrl, trigger }) : null
+}
+
+/** Classic titlebar copy. The portal shell parks that cluster hidden, so skipping it there keeps
+ *  exactly one mounted account menu once the brand slot hosts the panel. */
+function ClassicUserPanel({ onOpenUrl }) {
+  return usePortalShell() ? null : jsx(UserPanel, { onOpenUrl })
 }
 
 export default {
@@ -688,7 +709,12 @@ export default {
     ctx.register({
       id: 'header',
       area: TITLEBAR_AREAS.center,
-      render: () => jsx(UserPanel, { onOpenUrl: openUrl })
+      render: () => jsx(ClassicUserPanel, { onOpenUrl: openUrl })
+    })
+    ctx.register({
+      id: 'brand',
+      area: GLOBAL_NAV_BRAND_AREA,
+      render: () => jsx(UserPanel, { onOpenUrl: openUrl, trigger: 'brand' })
     })
   }
 }

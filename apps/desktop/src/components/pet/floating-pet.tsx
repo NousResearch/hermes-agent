@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { useOnProfileSwitch } from '@/app/hooks/use-on-profile-switch'
 import { useRouteOverlayActive } from '@/app/hooks/use-route-overlay-active'
+import { useWindowTopDragInset } from '@/app/shell/use-touch-titlebar'
 import { PetHeartField } from '@/components/chat/vibe-hearts'
 import { PetBubble } from '@/components/pet/pet-bubble'
 import { persistString, storedString } from '@/lib/storage'
@@ -27,55 +28,16 @@ import { $gatewayState } from '@/store/session'
 import { isSecondaryWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
 
+import { clampPetPoint, loadPetPosition, PET_POSITION_KEY, type PetPoint } from './pet-bounds'
 import { PET_STARTUP_RETRY_MS, petInfoPollIntervalMs } from './pet-info-poll'
 import { PetSprite, roamWalkRow } from './pet-sprite'
 import { usePetRoam } from './use-pet-roam'
 import { type PetZoomAnchor, usePetZoomGesture } from './use-pet-zoom-gesture'
 
-// v2: positions are now top/left anchored (v1 stored bottom-anchored values,
-// which dragged inverted). Bumping the key discards stale v1 coordinates.
-const POSITION_KEY = 'hermes.desktop.pet-position.v2'
-
-// Stand-in pet size for the pre-load clamp (real size flows in with `info`).
-const NOMINAL_PET_PX = 96
-
-interface Point {
-  x: number
-  y: number
-}
-
-// Keep a w×h box fully inside the viewport. Pre-pet-load callers pass a nominal
-// size; the live size flows in once `info` arrives.
-function clampPoint(x: number, y: number, w: number, h: number): Point {
-  return {
-    x: Math.min(Math.max(0, x), Math.max(0, (window.innerWidth || 800) - w)),
-    y: Math.min(Math.max(0, y), Math.max(0, (window.innerHeight || 600) - h))
-  }
-}
-
 // The sprite art faces left by default, so mirror it when the pet's center sits
 // on the left half of the window — it always faces inward, toward the content.
 function facing(leftX: number, petW: number): string {
   return leftX + petW / 2 < (window.innerWidth || 800) / 2 ? 'scaleX(-1)' : 'none'
-}
-
-function loadPosition(): Point {
-  try {
-    const raw = storedString(POSITION_KEY)
-
-    if (raw) {
-      const parsed = JSON.parse(raw) as Point
-
-      if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-        return clampPoint(parsed.x, parsed.y, NOMINAL_PET_PX, NOMINAL_PET_PX)
-      }
-    }
-  } catch {
-    // fall through to default
-  }
-
-  // Default: lower-left corner (top/left anchored).
-  return clampPoint(24, (window.innerHeight || 600) - 220, NOMINAL_PET_PX, NOMINAL_PET_PX)
 }
 
 /**
@@ -112,8 +74,11 @@ export function FloatingPet() {
   const atRest = useStore($petAtRest)
   const roamDir = useStore($petRoamDir)
   const routeOverlayOpen = useRouteOverlayActive()
+  // Native drag chrome (classic titlebar band / redesign rail-top strip). Electron hit-tests
+  // app-region through stacking, so the pet must never sit behind it — clamp, don't just z-index.
+  const topInset = useWindowTopDragInset()
 
-  const [position, setPosition] = useState<Point>(loadPosition)
+  const [position, setPosition] = useState<PetPoint>(() => loadPetPosition(topInset))
   const containerRef = useRef<HTMLDivElement | null>(null)
   // The facing mirror lives on the sprite wrapper, not the container, so the
   // speech bubble (a container child) never renders flipped/backwards.
@@ -130,9 +95,13 @@ export function FloatingPet() {
   // state is only committed on release.
   const dragRef = useRef<{ dx: number; dy: number; x: number; y: number } | null>(null)
 
-  // Keep the *whole* pet on-screen at its current size, so growing it near an
-  // edge can't leave the window cropping it. Shared by drag + the reclamp effect.
-  const clamp = useCallback(({ x, y }: Point): Point => clampPoint(x, y, petW, petH), [petW, petH])
+  // Keep the *whole* pet on-screen at its current size and below the native
+  // drag chrome, so growing it near an edge can't leave the window cropping it.
+  // Shared by drag + the reclamp effect.
+  const clamp = useCallback(
+    ({ x, y }: PetPoint): PetPoint => clampPetPoint(x, y, petW, petH, topInset),
+    [petW, petH, topInset]
+  )
 
   // Fetch pet.info on connect. pet.changed re-runs this effect when the
   // signature moves; a slow backstop covers silent seed + cold-start races.
@@ -326,7 +295,7 @@ export function FloatingPet() {
           return prev
         }
 
-        persistString(POSITION_KEY, JSON.stringify(next))
+        persistString(PET_POSITION_KEY, JSON.stringify(next))
 
         return next
       })
@@ -336,6 +305,20 @@ export function FloatingPet() {
 
     return () => window.removeEventListener('resize', reclamp)
   }, [clamp])
+
+  // Heal a position persisted before the chrome inset existed (the pet parked on the
+  // titlebar): `loadPetPosition` already renders it below the band, so write that
+  // rescued spot back instead of leaving the stale values in storage.
+  useEffect(() => {
+    const stored = storedString(PET_POSITION_KEY)
+    const current = JSON.stringify(position)
+
+    if (stored !== current) {
+      persistString(PET_POSITION_KEY, current)
+    }
+    // Mount-only: moves persist at the point they happen (drag, roam, zoom).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     const el = containerRef.current
@@ -393,7 +376,7 @@ export function FloatingPet() {
       dragRef.current = null
       const committed = { x: drag.x, y: drag.y }
       setPosition(committed)
-      persistString(POSITION_KEY, JSON.stringify(committed))
+      persistString(PET_POSITION_KEY, JSON.stringify(committed))
     }
 
     const el = containerRef.current
@@ -412,19 +395,20 @@ export function FloatingPet() {
     (next: number, { clientX, clientY, ratio }: PetZoomAnchor) => {
       setPetScale(requestGateway, next)
       setPosition(prev => {
-        const at = clampPoint(
+        const at = clampPetPoint(
           clientX - (clientX - prev.x) * ratio,
           clientY - (clientY - prev.y) * ratio,
           (info.frameW ?? 192) * next,
-          (info.frameH ?? 208) * next
+          (info.frameH ?? 208) * next,
+          topInset
         )
 
-        persistString(POSITION_KEY, JSON.stringify(at))
+        persistString(PET_POSITION_KEY, JSON.stringify(at))
 
         return at
       })
     },
-    [requestGateway, info.frameW, info.frameH]
+    [requestGateway, info.frameW, info.frameH, topInset]
   )
 
   usePetZoomGesture(containerRef, onScale, active && !overlayActive)
@@ -433,9 +417,9 @@ export function FloatingPet() {
   // loop settles, so the inline style matches the DOM once the loop stops
   // driving it imperatively. Stable identity keeps the roam effect from
   // restarting every render.
-  const commitRoamPosition = useCallback((point: Point) => {
+  const commitRoamPosition = useCallback((point: PetPoint) => {
     setPosition(point)
-    persistString(POSITION_KEY, JSON.stringify(point))
+    persistString(PET_POSITION_KEY, JSON.stringify(point))
   }, [])
 
   const isDragging = useCallback(() => dragRef.current !== null, [])
@@ -451,7 +435,8 @@ export function FloatingPet() {
     loopMs: info.loopMs ?? 1100,
     overlayOpen: routeOverlayOpen,
     petH,
-    petW
+    petW,
+    topInset
   })
 
   // While roaming, drive the directional run row + mirror from the travel
@@ -466,6 +451,8 @@ export function FloatingPet() {
 
   return (
     <div
+      className="[-webkit-app-region:no-drag]"
+      data-slot="floating-pet"
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

@@ -804,7 +804,7 @@ class HonchoMemoryProvider(DialecticMixin, MemoryProvider):
         try:
             path = resolve_config_path()
             try:
-                stat = path.stat()
+                stat = path.stat()  # config-reader: ok — Honcho JSON, not Hermes config.yaml
                 memo_key = (str(path), stat.st_mtime_ns, stat.st_size)
             except OSError:
                 memo_key = (str(path), None, None)

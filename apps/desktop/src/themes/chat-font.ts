@@ -29,15 +29,21 @@ function quoteSingleFamily(value: string): string {
  * theme's own stack stays behind it so missing glyphs (CJK, emoji) still resolve.
  */
 export function resolveChatFontFamily(value: unknown, themeFontSans: string): string {
+  const chosen = chosenChatFontFamily(value)
+
+  return chosen ? `${chosen}, ${themeFontSans}` : themeFontSans
+}
+
+/** The person's own choice as a CSS family list, or null while they use the theme's face. The
+ *  redesign's `--portal-font-*` tokens read `--dt-font-sans`, so the choice leads the whole shell. */
+export function chosenChatFontFamily(value: unknown): null | string {
   const configured = normalizeChatFontFamily(value)
 
   if (!configured) {
-    return themeFontSans
+    return null
   }
 
-  const preferred = configured.includes(',') || /['"]/.test(configured) ? configured : quoteSingleFamily(configured)
-
-  return `${preferred}, ${themeFontSans}`
+  return configured.includes(',') || /['"]/.test(configured) ? configured : quoteSingleFamily(configured)
 }
 
 export function setChatFontFamilyFromConfig(value: unknown): void {

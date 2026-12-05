@@ -16,7 +16,7 @@ WORKTREE = os.environ["HERMES_WORKTREE"]
 sys.path.insert(0, WORKTREE)
 from gateway import systemd_scope
 systemd_scope._SYSTEMD_SCOPE_AVAILABLE = False
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 import agent.subagents.background as ad
 from run_agent import AIAgent
 

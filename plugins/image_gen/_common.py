@@ -4,6 +4,7 @@ not a plugin itself (the scanner only looks at directories)."""
 
 from __future__ import annotations
 
+import io
 import logging
 import os
 from dataclasses import dataclass
@@ -139,10 +140,8 @@ def load_image_bytes(ref: str) -> tuple[bytes, str]:
     return data, os.path.basename(ref) or "image.png"
 
 
-def named_image_file(ref: str) -> "io.BytesIO":
+def named_image_file(ref: str) -> io.BytesIO:
     """A source image as the named file-like object ``images.edit()`` needs for correct multipart."""
-    import io
-
     data, fname = load_image_bytes(ref)
     bio = io.BytesIO(data)
     bio.name = fname

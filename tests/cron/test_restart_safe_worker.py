@@ -366,7 +366,7 @@ def test_launch_external_worker_uses_restart_safe_scope_and_acknowledges(
     tmp_path, monkeypatch
 ):
     from cron import scheduler
-    from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
+    from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
 
     job = {"id": "job-1", "execution_id": "exec-1", "prompt": "work"}
     monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)
@@ -672,7 +672,7 @@ def test_launch_external_worker_pin_extends_the_sanitized_env_not_os_environ(
     )
     monkeypatch.setenv("PYTHONPATH", str(tmp_path / "raw-environ-only"))
     monkeypatch.setattr(
-        "tools.environments.local.build_subprocess_env",
+        "terminal_backends.local.build_subprocess_env",
         lambda **_: {"PATH": os.environ.get("PATH", ""),
                      "PYTHONPATH": str(tmp_path / "kept-by-sanitizer")},
     )
@@ -785,6 +785,7 @@ from pathlib import Path
 import pm.environments
 pm.environments.activate_dependencies = lambda root: None
 import hermes_cli._early_recovery as early_recovery
+import hermes_cli.update_lock as update_lock
 import hermes_cli.venv_sync as venv_sync
 
 payload, ack, record, marker = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
@@ -805,6 +806,7 @@ def relaunch(*args):
 
 os.execv = relaunch
 subprocess.call = relaunch
+update_lock.call_relaunched = relaunch  # the bootstrap's Windows relaunch
 sys.argv = ["cron.scheduler", "--external-worker-file", str(payload), "--ack-file", str(ack)]
 runpy.run_module("cron.scheduler", run_name="__main__", alter_sys=True)
 """

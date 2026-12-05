@@ -1,9 +1,14 @@
 import { AlertCircle } from 'lucide-react'
-import { useState } from 'react'
-import { type CSSProperties } from 'react'
+import { type CSSProperties, useState } from 'react'
 
 import { HackeryButton } from '../components/hackery-button'
+import { LaunchStillOpenError } from '../lib/launch'
 import { launchHermesDesktop } from '../store'
+
+interface LaunchFailure {
+  title: string
+  message: string
+}
 
 /*
  * Success screen. Unitalk wordmark stays as the visual anchor
@@ -17,7 +22,7 @@ import { launchHermesDesktop } from '../store'
  * the rejection and left the user staring at an unresponsive button.
  */
 export default function Success() {
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<LaunchFailure | null>(null)
   const [launching, setLaunching] = useState(false)
 
   async function handleLaunch() {
@@ -26,10 +31,13 @@ export default function Success() {
 
     try {
       await launchHermesDesktop()
-      // On success the installer exits — control never returns here.
+      // On success the installer exits and control never returns here; a
+      // launch whose exit stalls rejects with LaunchStillOpenError instead.
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      setError(msg)
+      const title =
+        e instanceof LaunchStillOpenError ? 'Setup is still open' : 'Couldn’t launch the desktop app'
+
+      setError({ title, message: e instanceof Error ? e.message : String(e) })
       setLaunching(false)
     }
   }
@@ -70,8 +78,8 @@ export default function Success() {
         <div className="flex max-w-2xl items-start gap-2 text-sm" role="alert">
           <AlertCircle className="mt-0.5 shrink-0 text-destructive" size={16} />
           <div className="min-w-0">
-            <div className="font-medium text-destructive">Couldn&rsquo;t launch the desktop app</div>
-            <div className="mt-0.5 text-muted-foreground">{error}</div>
+            <div className="font-medium text-destructive">{error.title}</div>
+            <div className="mt-0.5 text-muted-foreground">{error.message}</div>
           </div>
         </div>
       )}

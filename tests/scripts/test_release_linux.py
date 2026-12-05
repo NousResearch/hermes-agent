@@ -100,6 +100,17 @@ def test_plan_linux_feeds_preserves_literal_plus_and_metadata():
         assert all(not ref.endswith(".blockmap") for ref in refs)
 
 
+def test_unitalk_linux_feeds_keep_existing_keys_and_reject_mixed_products():
+    tag = "v0.28.0"
+    feeds, _ = _inputs(tag)
+    unitalk = {arch: text.replace("HermesBundled-", "Unitalk-") for arch, text in feeds.items()}
+    plans = linux.plan_linux_feeds(unitalk, tag)
+    assert plans["x64"]["key"] == "releases/linux/stable/stable-linux.yml"
+    assert all("/Unitalk-" in plan["feed"]["path"] for plan in plans.values())
+    with pytest.raises(ValueError, match="different products"):
+        linux.plan_linux_feeds({**unitalk, "arm64": feeds["arm64"]}, tag)
+
+
 def _corrupt_feed_doc(doc: dict, kind: str) -> None:
     def _set_url(url: str) -> None:
         doc["files"][0]["url"] = url

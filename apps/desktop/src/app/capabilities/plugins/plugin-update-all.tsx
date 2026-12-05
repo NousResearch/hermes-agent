@@ -1,13 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 
-import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { Button } from '@/components/ui/button'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { Loader2, RefreshCw } from '@/lib/icons'
+import { checkAgentPlugins } from '@/store/agent-plugins'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $pluginAutoUpdate,
@@ -19,31 +19,58 @@ import {
 } from '@/store/plugin-update-all'
 import { $gatewayState } from '@/store/session'
 
+import { useSettingsGatewayRequest } from '../../settings/settings-owner-request'
 import { CatalogSwitch } from '../catalog/catalog-switch'
 
 /** Plugins tab header: "Update all" and the profile's auto-update switch (`plugins.auto_apply`).
- *  `variant="menu"` renders the same controls as kebab menu rows for narrow headers. */
+ *  A menu variant supports narrow screens; `checkForUpdates` adds the agent page's check. */
 export function PluginUpdateAllActions({
   scope,
+  checkForUpdates = false,
   variant = 'inline'
 }: {
   scope: null | string
+  checkForUpdates?: boolean
   variant?: 'inline' | 'menu'
 }) {
   const { t } = useI18n()
   const p = t.skills.plugins
-  const { requestGateway } = useGatewayRequest()
+  const requestGateway = useSettingsGatewayRequest()
   const gatewayState = useStore($gatewayState)
-  const running = isPluginUpdateAllRunning(useStore($pluginUpdateAllRunning), scope)
+  const running = isPluginUpdateAllRunning(useStore($pluginUpdateAllRunning), scope, requestGateway.ownerKey)
   const auto = useStore($pluginAutoUpdate)
-  const autoForScope = auto && auto.profile === scope ? auto : null
+  const autoForScope = auto && auto.profile === scope && auto.ownerKey === requestGateway.ownerKey ? auto : null
+  const [checking, setChecking] = useState(false)
 
   useEffect(() => {
     if (gatewayState === 'open') {
       // An older backend without the action answers 4017: the switch then stays hidden.
-      void loadPluginAutoUpdate(requestGateway, scope).catch(() => $pluginAutoUpdate.set(null))
+      void loadPluginAutoUpdate(requestGateway, scope).catch(() => undefined)
     }
   }, [requestGateway, scope, gatewayState])
+
+  const check = async () => {
+    setChecking(true)
+
+    try {
+      const summary = await checkAgentPlugins(requestGateway, scope)
+
+      if (!summary.supported) {
+        notify({ kind: 'warning', message: p.checkUnsupported })
+
+        return
+      }
+
+      notify({
+        kind: 'success',
+        message: summary.updatesAvailable ? p.updatesAvailable(summary.updatesAvailable) : p.updateAllNone
+      })
+    } catch (err) {
+      notifyError(err, p.checkFailed)
+    } finally {
+      setChecking(false)
+    }
+  }
 
   const updateAll = async () => {
     try {
@@ -85,6 +112,11 @@ export function PluginUpdateAllActions({
             <Switch checked={autoForScope.autoApply} className="pointer-events-none shrink-0" size="xs" tabIndex={-1} />
           </DropdownMenuItem>
         )}
+        {checkForUpdates && (
+          <DropdownMenuItem disabled={checking} onSelect={() => void check()}>
+            {checking ? p.checkingForUpdates : p.checkForUpdates}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem disabled={running} onSelect={() => void updateAll()}>
           {running ? <Loader2 className="animate-spin" /> : <RefreshCw />}
           {running ? p.updatingAll : p.updateAll}
@@ -110,6 +142,12 @@ export function PluginUpdateAllActions({
             />
           </span>
         </Tip>
+      )}
+      {checkForUpdates && (
+        <Button disabled={checking} onClick={() => void check()} size="xs" variant="ghost">
+          {checking ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+          {checking ? p.checkingForUpdates : p.checkForUpdates}
+        </Button>
       )}
       <Tip label={p.updateAllTip}>
         <Button disabled={running} onClick={() => void updateAll()} size="xs" variant="ghost">

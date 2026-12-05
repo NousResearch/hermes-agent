@@ -28,6 +28,9 @@ export interface TabDropdownItem {
   icon?: IconComponent
   /** Indent as a sub-item (flattened nested nav). */
   indent?: boolean
+  /** A disclosure item remains open while its children are shown or hidden. */
+  expanded?: boolean
+  keepOpen?: boolean
   label: string
   meta?: number | string | null
   onSelect: () => void
@@ -71,8 +74,14 @@ export function TabDropdown({
           <Fragment key={item.id}>
             {item.separatorBefore && index > 0 && <DropdownMenuSeparator />}
             <DropdownMenuItem
+              aria-expanded={item.expanded}
               className={cn(item.indent && 'pl-6', item.active && 'text-foreground')}
-              onSelect={item.onSelect}
+              onSelect={event => {
+                if (item.keepOpen) {
+                  event.preventDefault()
+                }
+                item.onSelect()
+              }}
             >
               {item.icon && <TabDropdownIcon icon={item.icon} indent={item.indent} />}
               <span className="min-w-0 flex-1 truncate">{item.label}</span>

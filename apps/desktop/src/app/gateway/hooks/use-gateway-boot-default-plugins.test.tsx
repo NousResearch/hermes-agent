@@ -237,7 +237,7 @@ it('still times out if main wedges after leaving backend.default-plugins', async
   await act(async () => {
     await vi.advanceTimersByTimeAsync(BACKEND_BOOT_WAIT_TIMEOUT_MS)
   })
-  expect($desktopBoot.get().error).toContain('Timed out connecting to Hermes backend')
+  expect($desktopBoot.get().error).toContain('Timed out connecting to Unitalk backend')
 })
 
 it('disposes the $desktopBoot subscription on unmount while waiting in backend.default-plugins', async () => {

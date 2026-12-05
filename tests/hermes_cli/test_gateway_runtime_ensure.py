@@ -254,7 +254,7 @@ def test_unmanaged_runtime_does_not_inherit_client_launch_flags(tmp_path, monkey
     executable.write_text(
         '#!' + sys.executable + '\nimport json, os, sys\nfrom pathlib import Path\n'
         + f'sys.path.insert(0, {str(repo)!r})\n'
-        + 'from tools import approval\n'
+        + 'from approval import gate as approval\n'
         + f'Path({str(witness)!r}).write_text(json.dumps('
         + "{'yolo': approval._YOLO_MODE_FROZEN, 'ignore_rules': os.environ.get('HERMES_IGNORE_RULES'),"
         + " 'sentinel': os.environ.get('RUNTIME_TEST_SENTINEL')}))\n",

@@ -2,6 +2,7 @@ import { useI18n } from '@/i18n'
 import { NEW_SESSION_TITLE } from '@/lib/chat-runtime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $draftTitles, draftTitleIn } from '@/store/composer'
+import { usePortalShell } from '@/store/shell-variant'
 
 export interface SessionDraftTitleProps {
   /** The draft's composer key — a tile's stored session id, or null for the
@@ -23,10 +24,8 @@ export interface SessionDraftTitleProps {
  */
 export function SessionDraftTitle({ scope }: SessionDraftTitleProps) {
   const { t } = useI18n()
+  const portal = usePortalShell()
+  const draft = useStoreSelector($draftTitles, titles => draftTitleIn(titles, scope))
 
-  return (
-    useStoreSelector($draftTitles, (titles: Record<string, string>) => draftTitleIn(titles, scope)) ||
-    t.keybinds.actions['session.new'] ||
-    NEW_SESSION_TITLE
-  )
+  return draft || (portal ? t.sidebar.nav['new-session'] : t.keybinds.actions['session.new']) || NEW_SESSION_TITLE
 }

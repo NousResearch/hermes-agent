@@ -48,36 +48,43 @@ afterEach(() => {
 })
 
 describe('onboarding Picker', () => {
-  it('features Nous Portal and hides other providers behind a disclosure', () => {
-    setProviders([makeOAuthProvider('anthropic', 'Anthropic Claude'), makeOAuthProvider('nous', 'Nous Portal')])
+  it('features Unitalk and hides other sign-in providers behind a disclosure', async () => {
+    setProviders([
+      makeOAuthProvider('anthropic', 'Anthropic Claude'),
+      makeOAuthProvider('nous', 'Nous Portal'),
+      makeOAuthProvider('unitalk', 'Unitalk')
+    ])
     render(<Picker ctx={ctx} />)
 
-    expect(screen.getByText('Nous Portal')).toBeTruthy()
+    expect(screen.getByText('Unitalk Cloud')).toBeTruthy()
     expect(screen.getByText('Recommended')).toBeTruthy()
-    // Fireworks stays behind the disclosure with the other alternatives; only
-    // Nous Portal is visible before the user expands the list.
+    // Unitalk is the featured sign-in; other accounts are available on request.
+    expect(screen.queryByText('Nous Portal')).toBeNull()
     expect(screen.queryByText('Fireworks AI')).toBeNull()
     expect(screen.queryByText('Anthropic Account')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Other providers' }))
 
-    expect(screen.getByText('Fireworks AI')).toBeTruthy()
+    expect(screen.getByText('Nous Portal')).toBeTruthy()
     expect(screen.getByText('Anthropic Account')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Collapse' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'I have an API key' }))
+    expect(await screen.findByText('Fireworks AI')).toBeTruthy()
   })
 
-  it('shows every provider directly when Nous Portal is absent', () => {
+  it('shows every sign-in provider directly when Unitalk is absent', async () => {
     setProviders([
       makeOAuthProvider('anthropic', 'Anthropic Claude'),
       makeOAuthProvider('openai-codex', 'OpenAI Codex / ChatGPT')
     ])
     render(<Picker ctx={ctx} />)
 
-    expect(screen.getByText('Fireworks AI')).toBeTruthy()
     expect(screen.getByText('Anthropic Account')).toBeTruthy()
     expect(screen.getByText('ChatGPT or Codex Subscription')).toBeTruthy()
-    expect(screen.queryByText('Other sign-in options')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Other providers' })).toBeNull()
     expect(screen.queryByText('Recommended')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'I have an API key' }))
+    expect(await screen.findByText('Fireworks AI')).toBeTruthy()
   })
 
   it('offers "choose later" on first run and persists the skip', () => {
@@ -92,21 +99,21 @@ describe('onboarding Picker', () => {
     expect(window.localStorage.getItem('hermes-onboarding-skipped-v1')).toBe('1')
   })
 
-  it('keeps Nous Portal on top of the key form when the provider list failed to load', () => {
+  it('keeps Unitalk on top of the key form when the provider list failed to load', () => {
     // A failed/empty OAuth list drops the picker onto the key form with no way back.
     setProviders([])
     $desktopOnboarding.set({ ...$desktopOnboarding.get(), mode: 'apikey' })
     render(<Picker ctx={ctx} />)
 
-    expect(screen.getByText('Nous Portal')).toBeTruthy()
+    expect(screen.getByText('Unitalk Cloud')).toBeTruthy()
     expect(screen.getByText('Recommended')).toBeTruthy()
     expect(screen.getByText('Fireworks AI')).toBeTruthy()
     cleanup()
 
-    // The custom-endpoint form is a deliberate destination: no Nous row there.
+    // The custom-endpoint form is a deliberate destination: no featured row there.
     $desktopOnboarding.set({ ...$desktopOnboarding.get(), localEndpoint: true })
     render(<Picker ctx={ctx} />)
-    expect(screen.queryByText('Nous Portal')).toBeNull()
+    expect(screen.queryByText('Unitalk Cloud')).toBeNull()
   })
 
   it('hides "choose later" in manual (add-provider) mode', () => {

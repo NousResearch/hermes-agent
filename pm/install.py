@@ -19,7 +19,7 @@ from pm.environments import remember_inherited_path
 from pm.filesystem import native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
 from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
-from pm.package import InstallError, Package, Runner, StatePackage, compose_env
+from pm.package import InstallError, Package, Runner, StatePackage, compose_env, denied_entry_remedy, denied_store_entry
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
 from pm.registry import get_package, walk
 from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name, merge_tree,
@@ -387,6 +387,17 @@ def _settle_previous_entry(package, store, entry, previous_entry, previous, targ
         _restore_previous_entry(store, entry, previous_entry)
 
 
+def _settle_previous_entry_naming_lockout(package, store, entry, previous_entry, previous, target) -> None:
+    """``_settle_previous_entry``; it renames the entry too, so a lockout names the same fix."""
+    try:
+        _settle_previous_entry(package, store, entry, previous_entry, previous, target)
+    except PermissionError as e:
+        if (denied := denied_store_entry(e, store.root)) is None:
+            raise
+        raise InstallError(package.name, f"could not settle an interrupted install: {e}",
+                           denied_entry_remedy(denied)) from e
+
+
 def _entry_current(package, lockfile, facts, store, entry, previous, version, pin, target) -> bool:
     if facts is not None:
         return previous is not None and facts.installed(
@@ -512,7 +523,7 @@ def _install(
                              if row["entry"] == entry_name), previous)
         selected_facts = facts.selected(package.name, previous) if previous is not None else facts
         previous_entry = store.entry(f".previous-{'stage-' if facts is None else ''}{entry_name}")
-        _settle_previous_entry(package, store, entry, previous_entry, previous, target)
+        _settle_previous_entry_naming_lockout(package, store, entry, previous_entry, previous, target)
         _reclaim_set_aside(store)
         if (_entry_current(package, lockfile, selected_facts, store, entry, previous, version, pin, target)
                 and not _fresh_copy):
@@ -560,7 +571,9 @@ def _install(
             except (InstallError, DownloadPaused):
                 raise
             except Exception as e:
-                raise InstallError(package.name, f"install failed: {e}") from e
+                denied = denied_store_entry(e, store.root)
+                raise InstallError(package.name, f"install failed: {e}",
+                                   denied_entry_remedy(denied) if denied is not None else "") from e
 
         _log_repair(package, previous, version, artifacts)
     return entry

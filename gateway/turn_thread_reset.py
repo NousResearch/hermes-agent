@@ -18,7 +18,7 @@ import threading
 
 _PER_TURN_THREAD_LOCALS = (
     ("tools.terminal_tool", "_callback_tls"),
-    ("tools.environments.base", "_activity_callback_local"),
+    ("terminal_backends.environment", "_activity_callback_local"),
     ("agent.vault_backends.unlock", "_callback_tls"),
     ("agent.vault_backends.unlock", "_current_session_tls"),
     ("agent.auxiliary_client", "_aux_probe_state"),
@@ -40,7 +40,7 @@ def reset_reused_thread_state() -> None:
     context = sys.modules.get("tools.context")
     if context is not None:
         context.set_interrupt(False, tid)  # clears the bit, its reason and a pending yield
-    sudo = sys.modules.get("tools.terminal_tool_sudo")
+    sudo = sys.modules.get("terminal_backends.sudo")
     if sudo is not None:
         with sudo._sudo_password_cache_lock:
             sudo._sudo_password_cache.pop(f"thread:{tid}", None)

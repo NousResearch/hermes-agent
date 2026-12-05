@@ -61,6 +61,10 @@ overrides:
 
 allowBuilds:
   unicode-animations: false
+  # These Clerk transitive dependencies only print promotional postinstall banners.
+  # Their runtime files do not require a build; keep the scripts disabled.
+  browser-tabs-lock@1.3.0: false
+  core-js@3.47.0: false
   esbuild@0.28.2: true
   node-pty@1.1.0: true
   electron-winstaller@5.4.0: true

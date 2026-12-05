@@ -1,5 +1,7 @@
 import type { ConnectorAccountRow } from '@hermes/shared'
 
+import type { McpToolsFilter } from '@/lib/mcp-tool-filter'
+
 export type ConnectorResidency = 'hosted' | 'local'
 
 export type LocalServerStatus = 'error' | 'needs-auth' | 'off' | 'ok' | 'probing' | 'unknown'
@@ -27,6 +29,7 @@ export interface HostedConnectorInput {
 }
 
 export interface LocalServerInput {
+  authType?: ConnectorAuthType
   canAuthenticate?: boolean
   connectorSlug?: string
   description?: string
@@ -37,6 +40,7 @@ export interface LocalServerInput {
   status: LocalServerStatus
   target: string
   title?: string
+  toolsFilter?: McpToolsFilter
   toolsOn?: number
   toolsTotal?: number
   unused?: boolean
@@ -114,6 +118,7 @@ export interface ConnectorWayHosted {
 
 export interface ConnectorWayLocal {
   authType?: ConnectorAuthType
+  canAuthenticate?: boolean
   entryName?: string
   fact?: ConnectorFact
   inCatalog?: boolean
@@ -125,6 +130,7 @@ export interface ConnectorWayLocal {
   serverName?: string
   state: ConnectorState
   target?: string
+  toolsFilter?: McpToolsFilter
   unused?: boolean
   verb?: ConnectorVerb
 }

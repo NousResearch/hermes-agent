@@ -9,7 +9,8 @@ export const frGatewayHost: GatewayHostTranslations = {
     'La Webapp s’exécute toujours sur l’hôte Unitalk qui la sert. Les connexions enregistrées ci-dessous sont la liste de cette machine, partagée avec l’app Unitalk Desktop ; les autres passerelles sont atteintes via cet hôte.',
   webappOauthPaste: {
     title: 'Terminer la connexion',
-    description: 'Si l’onglet de connexion s’est arrêté sur une adresse qui ne charge pas (ce navigateur n’est pas sur la machine de la passerelle), collez cette adresse ici.',
+    description:
+      'Si l’onglet de connexion s’est arrêté sur une adresse qui ne charge pas (ce navigateur n’est pas sur la machine de la passerelle), collez cette adresse ici.',
     placeholder: 'http://127.0.0.1:…/webapp/gateway-connections/oauth/callback?…',
     finish: 'Terminer',
     failed: 'Impossible de terminer la connexion'
@@ -28,11 +29,13 @@ export const frGatewayHost: GatewayHostTranslations = {
     needsNous: "Connectez-vous d'abord à votre compte Nous dans Fournisseurs.",
     runningLan: 'Ouvrez cette adresse sur un appareil du même réseau.',
     runningPublic: 'Servi via votre URL.',
-    runningLocal: "Seul cet ordinateur peut ouvrir l'application web. Arrêtez-la, puis relancez-la pour l'ouvrir depuis d'autres appareils.",
+    runningLocal:
+      "Seul cet ordinateur peut ouvrir l'application web. Arrêtez-la, puis relancez-la pour l'ouvrir depuis d'autres appareils.",
     pendingOn: "Enregistré. La passerelle servira l'application web après son redémarrage.",
     pendingOff: "Désactivé, mais la passerelle continue de servir l'application web jusqu'à son redémarrage.",
     unavailableDetail: reason => `La passerelle n'a pas pu servir l'application web : ${reason}`,
-    restartBusy: "Enregistré. Une conversation est en cours, la passerelle n'a donc pas redémarré. Choisissez « Redémarrer la passerelle » une fois qu'elle est terminée.",
+    restartBusy:
+      "Enregistré. Une conversation est en cours, la passerelle n'a donc pas redémarré. Choisissez « Redémarrer la passerelle » une fois qu'elle est terminée.",
     restartFailed: "Enregistré, mais la passerelle n'a pas pu redémarrer. Choisissez « Redémarrer la passerelle » pour réessayer.",
     restartFailedBecause: reason => `La passerelle n'a pas pu redémarrer : ${reason}`,
     startTimedOut: "La passerelle n'a pas servi l'application web en 90 secondes.",
@@ -48,10 +51,13 @@ export const frGatewayHost: GatewayHostTranslations = {
     stop: 'Arrêter',
     restartGateway: 'Redémarrer la passerelle',
     modeLan: 'Ce réseau',
-    modeLanDetail: url => `Les appareils de votre Wi-Fi ouvrent ${url}. À utiliser uniquement sur un réseau de confiance.`,
-    lanUnencrypted: "La connexion n'est pas chiffrée : d'autres personnes sur ce réseau pourraient lire ce que vous envoyez et recevez.",
+    modeLanDetail: url =>
+      `Les appareils de votre Wi-Fi ouvrent ${url}. À utiliser uniquement sur un réseau de confiance.`,
+    lanUnencrypted:
+      "La connexion n'est pas chiffrée : d'autres personnes sur ce réseau pourraient lire ce que vous envoyez et recevez.",
     noLan: "Cet ordinateur n'a aucune adresse réseau accessible aux autres appareils.",
     modePublic: 'Ma propre URL',
-    modePublicDetail: port => `Une adresse HTTPS que vous gérez déjà, comme Tailscale Serve ou un tunnel, redirigée vers http://127.0.0.1:${port}.`
+    modePublicDetail: port =>
+      `Une adresse HTTPS que vous gérez déjà, comme Tailscale Serve ou un tunnel, redirigée vers http://127.0.0.1:${port}.`
   }
 }

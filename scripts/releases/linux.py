@@ -221,6 +221,7 @@ def plan_linux_feeds(
         raise ValueError(f"Linux feed publication requires exact arches {sorted(expected_arches)} (missing={missing}, extra={extra})")
 
     plans: dict[str, dict[str, Any]] = {}
+    product: str | None = None
     for arch in ARCHES:
         parsed = parse_linux_feed(feeds_by_arch[arch])
         if parsed["version"] != version:
@@ -230,10 +231,15 @@ def plan_linux_feeds(
         if "/" in raw_url or "\\" in raw_url or ".." in raw_url:
             raise ValueError(f"Linux {arch} input feed url must be a bare filename, got {raw_url!r}")
         expected_name = _expected_appimage_name(version, arch)
-        if raw_url != expected_name:
-            raise ValueError(f"Linux {arch} feed artifact {raw_url!r} != expected {expected_name!r}")
+        unitalk_name = f"Unitalk-{version}-linux-{APPIMAGE_ARCH[arch]}.AppImage"
+        if raw_url not in (expected_name, unitalk_name):
+            raise ValueError(f"Linux {arch} feed artifact {raw_url!r} != expected {expected_name!r} or {unitalk_name!r}")
+        current_product = "unitalk" if raw_url == unitalk_name else "hermes"
+        if product is not None and product != current_product:
+            raise ValueError("Linux feed architectures belong to different products")
+        product = current_product
 
-        artifact_key = f"releases/tag/{archive_tag}/{expected_name}"
+        artifact_key = f"releases/tag/{archive_tag}/{raw_url}"
         rewritten_url = f"/{artifact_key}"
         rewritten_entry = {**entry, "url": rewritten_url}
         rewritten_feed: dict[str, Any] = {

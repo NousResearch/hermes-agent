@@ -298,8 +298,8 @@ git fetch origin feat/unitalk-clerk-electron
 git merge --ff-only origin/feat/unitalk-clerk-electron
 SHA=$(git rev-parse HEAD)
 COMMIT_DATE=$(git log -1 --format=%ct)
-CONTEXT=$(mktemp -d /tmp/opencode/unitalk-image-XXXXXXXX)
-export DOCKER_CONFIG=$(mktemp -d /tmp/opencode/unitalk-acr-auth-XXXXXXXX)
+CONTEXT=$(mktemp -d -t unitalk-image-XXXXXXXX)
+export DOCKER_CONFIG=$(mktemp -d -t unitalk-acr-auth-XXXXXXXX)
 IMAGE=crunitalkdesktopfc.azurecr.io/unitalk-desktop
 TAG="feat-unitalk-clerk-electron-${SHA:0:12}"
 

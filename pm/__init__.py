@@ -34,6 +34,7 @@ _EXPORTS = {
     "pm.extras": ("available", "ensure_import", "install_hint"),
     "pm.lock": ("Facts", "Lockfile"),
     "pm.package": ("InstallError", "Package", "Runner", "compose_env"),
+    "pm.plugin_inputs": ("Candidates",),
     "pm.registry": ("all_packages", "get_package", "register", "walk"),
     "pm.store": ("Store", "current_target"),
 }
@@ -55,4 +56,3 @@ def __getattr__(name: str):
 
 def __dir__():
     return sorted(set(globals()) | set(_HOME))
-

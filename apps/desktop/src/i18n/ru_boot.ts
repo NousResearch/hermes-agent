@@ -13,6 +13,14 @@ export const ruBoot = {
       startingDesktopConnection: 'Запуск подключения приложения',
       startingHermesDesktop: 'Запуск Unitalk Desktop…'
     },
+    // Тексты запуска Webapp: вкладка браузера не называет десктопное приложение (lib/boot-copy).
+    webapp: {
+      ready: 'Unitalk готов',
+      steps: {
+        startingConnection: 'Запуск подключения',
+        startingHermes: 'Запускаем Unitalk…'
+      }
+    },
     errors: {
       backgroundExited: 'Фоновый процесс Unitalk завершён.',
       backgroundExitedDuringStartup: 'Фоновый процесс Unitalk завершился при запуске.',

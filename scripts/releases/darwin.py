@@ -104,9 +104,12 @@ def merge_mac_feeds(legs: dict[str, str], tag: str, light: bool = False,
         leg = parse_mac_feed(legs[name])
         if str(leg.get("version")) != version:
             raise ValueError(f"Feed version does not match {tag}")
-        prefix = f"{'HermesLight' if light else 'HermesBundled'}-{version}-mac-{ARCHES[index]}"
-        if not any(f.get("url") == f"{prefix}.zip" for f in leg["files"]):
+        products = ("HermesLight", "UnitalkLight") if light else ("HermesBundled", "Unitalk")
+        prefixes = [f"{product}-{version}-mac-{ARCHES[index]}" for product in products]
+        matches = [prefix for prefix in prefixes if any(f.get("url") == f"{prefix}.zip" for f in leg["files"])]
+        if len(matches) != 1:
             raise ValueError(f"Missing native ZIP for {ARCHES[index]}")
+        prefix = matches[0]
         for file_entry in leg["files"]:
             if file_entry.get("url") not in (f"{prefix}.zip", f"{prefix}.dmg"):
                 raise ValueError(f"Wrong variant or architecture: {file_entry.get('url')}")

@@ -10,10 +10,12 @@ import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import type * as GatewayStore from '@/store/gateway'
-import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
+import { $sessions, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 import { stubResizeObserver } from '@/test/jsdom'
+import { makeSessionInfo } from '@/test/session-info'
 
 const mocks = vi.hoisted(() => {
   // The ambient (launch-profile) socket: it refuses another profile's session.
@@ -37,7 +39,7 @@ const { requestOneShot } = await import('./oneshot')
 const { setSessionYolo } = await import('./yolo-session')
 const { renameSessionPreferringRpc } = await import('@/app/chat/sidebar/session-actions-menu')
 const { ModelVisibilityDialog } = await import('@/components/model-visibility-dialog')
-const { reloadMcp } = await import('./mcp-reload')
+const { canReloadMcpForScope, reloadMcp, reloadMcpForScope } = await import('./mcp-reload')
 const { skipOnboarding } = await import('@/store/onboarding-run')
 
 stubResizeObserver()
@@ -63,6 +65,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   _resetSessionOwnerHintsForTests()
+  $connectionsRegistry.set(null)
+  $sessions.set([])
   $sessionStates.set({})
   vi.clearAllMocks()
 })
@@ -115,6 +119,39 @@ describe('session_id RPCs go to the session owner, not the ambient socket', () =
       confirm: true,
       session_id: RUNTIME
     })
+  })
+
+  it('does not reload a focused chat when MCP was saved for another profile or connection', async () => {
+    await expect(reloadMcpForScope(mocks.ambient as never, { connectionId: 'local', profile: 'default' }, RUNTIME))
+      .resolves.toBeNull()
+    await expect(reloadMcpForScope(mocks.ambient as never, { connectionId: 'other', profile: 'research' }, RUNTIME))
+      .resolves.toBeNull()
+    expect(mocks.ambient.request).not.toHaveBeenCalled()
+    expect(mocks.requestGatewayForAgent).not.toHaveBeenCalled()
+
+    mocks.requestGatewayForAgent.mockResolvedValue({ session: 'applied', session_servers: ['linear'] })
+    await expect(reloadMcpForScope(mocks.ambient as never, { connectionId: 'local', profile: 'research' }, RUNTIME))
+      .resolves.toMatchObject({ sessionServers: ['linear'] })
+    expect(mocks.requestGatewayForAgent).toHaveBeenCalledWith('local', 'research', 'reload.mcp', {
+      confirm: true,
+      session_id: RUNTIME
+    })
+  })
+
+  it('defers when a registry-backed chat lacks an exact connection owner', () => {
+    $sessions.set([makeSessionInfo({ id: 'bare-owner', profile: 'research' })])
+    $connectionsRegistry.set({ connections: [] } as never)
+
+    expect(canReloadMcpForScope({ connectionId: 'local', profile: 'research' }, 'bare-owner')).toBe(false)
+    expect(canReloadMcpForScope({ connectionId: 'local', profile: 'research' }, 'unknown')).toBe(false)
+    expect(canReloadMcpForScope({ connectionId: 'local', profile: 'default' }, null)).toBe(false)
+  })
+
+  it('compares a routed alias to the backend profile that serves it', () => {
+    setSessionOwnerHint('alias-stored', { connectionId: 'local', profile: 'alias', targetProfile: 'research' })
+
+    expect(canReloadMcpForScope({ connectionId: 'local', profile: 'research' }, 'alias-stored')).toBe(true)
+    expect(canReloadMcpForScope({ connectionId: 'local', profile: 'alias' }, 'alias-stored')).toBe(false)
   })
 
   it('Skip setup ends the onboarding run on its owner', async () => {

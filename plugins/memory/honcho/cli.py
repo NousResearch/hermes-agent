@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -151,7 +152,7 @@ def _write_config(cfg: dict, path: Path | None = None) -> None:
         if isinstance(cfg, _ReadConfig):
             if cfg.path == path:
                 out = _apply_edits(cfg.snapshot, cfg, disk)
-            elif path.exists():
+            elif path.exists():  # config-reader: ok — Honcho JSON, not Hermes config.yaml
                 out = _apply_edits(cfg.snapshot, cfg, _overlay_local(cfg.snapshot, disk))
         from hermes_constants import mkdir_under_hermes_home
         mkdir_under_hermes_home(path.parent)
@@ -338,8 +339,8 @@ def migrate_profile_host(old_name: str, new_name: str) -> list[str]:
     lines: list[str] = []
     seen: set[Path] = set()
     for path in (_local_config_path(), _get_default_hermes_home() / "honcho.json", resolve_global_config_path()):
-        resolved = path.resolve() if path.exists() else path
-        if resolved in seen or not path.is_file():
+        resolved = path.resolve() if path.exists() else path  # config-reader: ok — Honcho JSON
+        if resolved in seen or not path.is_file():  # config-reader: ok — Honcho JSON
             continue
         seen.add(resolved)
         try:
@@ -639,18 +640,23 @@ def _ensure_sdk_installed() -> bool:
     except ImportError:
         pass
     print("  honcho-ai is not installed.")
-    if not _yes(_prompt("Install it now? (honcho-ai==2.2.0)", default="y")):
-        print("  Skipping install. Run: pip install 'honcho-ai==2.2.0'\n")
+    if not _yes(_prompt("Prepare Honcho dependencies with Hermes PM now?", default="y")):
+        print("  Skipping install. Run: hermes memory setup\n")
         return False
-    print("  Installing honcho-ai...", flush=True)
-    from tools.lazy_deps import install_specs  # env-aware: sealed hosted venvs redirect to the data volume
-    result = install_specs(["honcho-ai==2.2.0"])
-    if result.ok:
-        print("  Installed.\n")
-        return True
-    print(f"  Cannot install: {result.reason}\n" if result.blocked else
-          f"  Install failed:\n{(result.stderr or '').strip()}\n  Run manually: uv pip install 'honcho-ai==2.2.0'\n")
-    return False
+    print("  Preparing Honcho dependencies...", flush=True)
+    import pm
+    try:
+        pm.sync_venv(explicit=True, plugins=pm.Candidates([Path(__file__).resolve().parent]))
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        print(f"  Cannot prepare Honcho dependencies: {exc}\n")
+        return False
+    try:
+        import honcho
+    except ImportError:
+        print("  Dependencies prepared. Restart Hermes, then rerun setup.\n")
+        return False
+    print("  Installed.\n")
+    return True
 
 
 def _device_login_available() -> bool:
@@ -889,7 +895,7 @@ def _setup_wizard(args) -> None:
     write_path, read_path = _local_config_path(), _config_path()
     _refuse_unparseable(write_path)  # before the questions, not after them
     print(f"\nHoncho memory setup\n{RULE}\n  Honcho gives Hermes persistent cross-session memory.\n  Config: {write_path}")
-    if read_path != write_path and read_path.exists():
+    if read_path != write_path and read_path.exists():  # config-reader: ok — Honcho JSON
         print(f"  (seeding from existing config at {read_path})")
     print()
     if not _ensure_sdk_installed():
@@ -1721,7 +1727,7 @@ Honcho identity management
     p = Path(file_path).expanduser()
     if not p.exists():
         return print(f"  File not found: {p}\n")
-    content = p.read_text(encoding="utf-8").strip()
+    content = p.read_text(encoding="utf-8-sig").strip()
     if not content:
         return print(f"  File is empty: {p}\n")
     if mgr.seed_ai_identity(session_key, content, source=p.name):
@@ -1748,7 +1754,7 @@ def _migrate_upload(mgr, session_key: str, user_files: list[Path]) -> None:
 
 def _migrate_seed(mgr, session_key: str, agent_files: list[Path]) -> None:
     for f in agent_files:
-        content = f.read_text(encoding="utf-8").strip()
+        content = f.read_text(encoding="utf-8-sig").strip()
         if content:
             ok = mgr.seed_ai_identity(session_key, content, source=f.name)
             print(f"    {f.name}: {'seeded' if ok else 'failed'}")

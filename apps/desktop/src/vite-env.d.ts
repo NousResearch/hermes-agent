@@ -25,3 +25,16 @@ declare module '@novnc/novnc' {
     clipboardPasteFrom(text: string): void
   }
 }
+
+// Bundled SDK-consumer plugins stay plain JS so they also load through the runtime plugin door.
+declare module '*/plugins/pipedream-apps/plugin.js' {
+  import type { HermesPlugin } from '@/contrib/plugin'
+  const plugin: HermesPlugin
+  export default plugin
+}
+
+declare module '*/plugins/knowledge-base/plugin.js' {
+  import type { HermesPlugin } from '@/contrib/plugin'
+  const plugin: HermesPlugin
+  export default plugin
+}

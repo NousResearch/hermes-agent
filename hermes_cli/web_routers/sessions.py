@@ -750,6 +750,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
     from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND, untyped_failed_turn_display_kind
+    from tui_gateway.session_history import _model_input_user_display_text
 
     # inline_images=False (#116511): render content through the gateway's ``_coerce_message_text``
     # projection so a data-URI image part becomes ``[image]`` — the same branch session.resume's
@@ -766,6 +767,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     projected_messages = []
     for message in messages:
         message = _with_tool_call_labels(message)
+        stored_content = message.get("content")
         if coerce is not None:
             message = coerce(message)
         # Same read-side typing as session.resume (tui_gateway/session_history.py).
@@ -791,6 +793,12 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
         # A pre_llm_call veto stores a placeholder; the transcript shows what the user typed.
         if message.get("role") == "user" and (typed := withheld_prompt_text(message)) is not None:
             message = {**message, "display_content": typed}
+        # A photo turn stored as its model input (memory block, voice note, image hints): the words + @image refs.
+        # Flattened string rows only; a parts list never reaches the sanitizer (not even via inline_images=false).
+        if (message.get("role") == "user" and "display_content" not in message
+                and not is_compaction_summary_message(message)
+                and (words := _model_input_user_display_text(stored_content)) is not None):
+            message = {**message, "display_content": words}
         if not is_compaction_summary_message(message):
             projected_messages.append(message)
             continue

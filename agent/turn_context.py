@@ -1155,10 +1155,13 @@ def _append_multimodal_context(
     before the first request; historical rows are never touched.
 
     A user row another writer materialized BEFORE the prologue (in-place preflight compaction,
-    a close/early flush that raced it) is updated in place: the crash persist marker-skips that
-    message, so without this a resumed session replays a view the model never saw. Same
-    ``_row_id``-under-lock protocol as the string sidecar backfill; the row keeps its writer's
-    shape (compaction inserted the raw parts, a flush the text projection)."""
+    a close/early flush that raced it, the TUI's submit-time row) is updated in place: the crash
+    persist marker-skips that message, so without this a resumed session replays a view the model
+    never saw. Same ``_row_id``-under-lock protocol as the string sidecar backfill; the row keeps
+    its writer's shape (compaction inserted the raw parts, a flush the text projection). A flush
+    applies the persist override, so the text projection does too: a list override (TUI image
+    turns: the user's words + ``@image:`` refs + image parts) drops the API-only parts and the
+    context appended here, exactly as the flush would have written the row."""
     _mm_ctx = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context)
     if _mm_ctx:
         _stamp_typed_ask_once(agent, turn_user_msg)
@@ -1166,7 +1169,7 @@ def _append_multimodal_context(
     appended = append_notes_to_multimodal_content(turn_user_msg.get("content"), _mm_ctx)
     if not appended and typed_ask_text(turn_user_msg) is None:
         return
-    from agent.session_persistence import _persist_lock
+    from agent.session_persistence import _persist_lock, durable_user_row_content
     from session_rules.turns import _durable_content
 
     with _persist_lock(agent):
@@ -1178,7 +1181,11 @@ def _append_multimodal_context(
         _store = agent_interface(agent)
         _db = _store.messages if _store is not None else _db
         _in_place_compacted = preflight_compressed and bool(getattr(agent, "_last_compaction_in_place", False))
-        content = turn_user_msg["content"] if _in_place_compacted else _durable_content(turn_user_msg["content"])
+        if _in_place_compacted:
+            content = turn_user_msg["content"]
+        else:
+            persisted, _ = durable_user_row_content(agent, turn_user_msg, turn_user_msg["content"], None)
+            content = _durable_content(persisted)
         try:
             _db.set_user_message_content(agent.session_id, _row_id, content, typed_ask_fields(turn_user_msg))
         except Exception:

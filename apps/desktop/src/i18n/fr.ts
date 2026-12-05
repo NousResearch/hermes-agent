@@ -5003,6 +5003,9 @@ export const frOverrides = {
     editTitle: 'Mises en page',
     editHint:
       'Choisissez une mise en page ou faites glisser les panneaux entre les zones. Clic droit sur une zone pour la diviser.',
+    allChats: 'Tous les chats utilisent cette disposition',
+    allChatsHint:
+      'Chaque chat et chat de bot conserve cette disposition : changer de mode, d’interface ou de chat ne la modifie plus.',
     reset: 'Réinitialiser',
     templates: 'Modèles',
     custom: 'Personnalisé',

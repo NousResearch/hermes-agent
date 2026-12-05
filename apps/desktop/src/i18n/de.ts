@@ -4991,6 +4991,9 @@ export const deOverrides = {
     missingPane: paneId => `fehlendes Panel: ${paneId}`,
     editTitle: 'Layouts',
     editHint: 'Wählen Sie ein Layout oder ziehen Sie Panels zwischen den Zonen.',
+    allChats: 'Alle Chats nutzen dieses Layout',
+    allChatsHint:
+      'Jeder Chat und Bot-Chat behält diese Anordnung – ein Wechsel von Modus, Oberfläche oder Chat ändert sie nicht mehr.',
     reset: 'Zurücksetzen',
     templates: 'Vorlagen',
     custom: 'Benutzerdefiniert',

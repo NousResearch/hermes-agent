@@ -4408,6 +4408,8 @@ export const zhOverrides = {
     missingPane: paneId => `缺少面板：${paneId}`,
     editTitle: '布局',
     editHint: '选择一个布局，或在区域之间拖动面板。',
+    allChats: '所有聊天使用此布局',
+    allChatsHint: '每个聊天和机器人聊天都保持此排列：切换模式、界面或聊天时不再改变。',
     reset: '重置',
     templates: '模板',
     custom: '自定义',

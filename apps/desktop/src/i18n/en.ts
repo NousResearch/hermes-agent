@@ -4583,6 +4583,8 @@ export const en: Translations = {
     missingPane: paneId => `missing pane: ${paneId}`,
     editTitle: 'Layouts',
     editHint: 'Pick a layout, or drag panes between zones.',
+    allChats: 'All chats use this layout',
+    allChatsHint: 'Every chat and bot chat keeps this arrangement — switching mode, shell or chat no longer changes it.',
     reset: 'Reset',
     templates: 'Templates',
     custom: 'Custom',

@@ -4976,6 +4976,9 @@ export const esOverrides = {
     missingPane: paneId => `Falta el panel: ${paneId}`,
     editTitle: 'Diseños',
     editHint: 'Elige una disposición, o arrastra paneles entre zonas.',
+    allChats: 'Todos los chats usan esta disposición',
+    allChatsHint:
+      'Cada chat y chat de bot conserva esta disposición: cambiar de modo, de interfaz o de chat ya no la modifica.',
     reset: 'Restablecer',
     templates: 'Plantillas',
     custom: 'Personalizado',

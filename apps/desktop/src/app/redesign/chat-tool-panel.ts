@@ -1,5 +1,6 @@
 import { atom, computed, type WritableAtom } from 'nanostores'
 
+import { layoutLockEnabled } from '@/components/pane-shell/tree/layout-lock'
 import { allPaneIds, type LayoutNode } from '@/components/pane-shell/tree/model'
 import { $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes, setPaneRouteCollapsed } from '@/components/pane-shell/tree/store-route-collapse'
@@ -151,6 +152,12 @@ export function bindChatToolPanels(): () => void {
       return
     }
 
+    // "All chats use this layout" is on: one arrangement is in force, so a chat
+    // must not rewrite its own panel memory as the user moves around.
+    if (layoutLockEnabled()) {
+      return
+    }
+
     if (shown === null) {
       draftTools = openTools()
     } else {
@@ -204,6 +211,11 @@ export function bindChatToolPanels(): () => void {
     shown = chat
 
     if (visibleChatPaneCount() > 1) {
+      return
+    }
+
+    // Locked: every chat keeps the one arrangement instead of restoring its own.
+    if (layoutLockEnabled()) {
       return
     }
 

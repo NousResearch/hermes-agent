@@ -3995,6 +3995,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     missingPane: (paneId: string) => string
     editTitle: string
     editHint: string
+    /** Layout-editor checkbox: pin the picked arrangement for every chat. */
+    allChats: string
+    allChatsHint: string
     reset: string
     templates: string
     custom: string

@@ -23,6 +23,7 @@ import { type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview-directive'
 import { IdleMount } from '@/components/idle-mount'
 import { $layoutEditMode, toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
+import { bindLayoutLock } from '@/components/pane-shell/tree/layout-lock'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
@@ -517,6 +518,7 @@ registry.registerMany([
 ])
 
 registerLayoutPresets()
+bindLayoutLock()
 installDesignSystemPaletteRow()
 
 declareDefaultTree(DEFAULT_TREE, BASIC_TREE)

@@ -38,125 +38,26 @@ import shlex
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 
-from agent.model_metadata import CHARS_PER_TOKEN
 from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
+from tools import budget_config as _budget_config
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
+# Backward-compatible public names; the implementation now lives in budget_config.py.
+DEFAULT_BUDGET = _budget_config.DEFAULT_BUDGET
+DEFAULT_MCP_RESULT_SIZE_CHARS = _budget_config.DEFAULT_MCP_RESULT_SIZE_CHARS
+DEFAULT_PREVIEW_SIZE_CHARS = _budget_config.DEFAULT_PREVIEW_SIZE_CHARS
+DEFAULT_RESULT_SIZE_CHARS = _budget_config.DEFAULT_RESULT_SIZE_CHARS
+DEFAULT_TURN_BUDGET_CHARS = _budget_config.DEFAULT_TURN_BUDGET_CHARS
+MCP_TOOL_PREFIX = _budget_config.MCP_TOOL_PREFIX
+PINNED_THRESHOLDS = _budget_config.PINNED_THRESHOLDS
+BudgetConfig = _budget_config.BudgetConfig
+budget_for_context_window = _budget_config.budget_for_context_window
+
 logger = logging.getLogger(__name__)
-
-# --- Budget ---
-
-# Never overridden; read_file=inf prevents infinite persist->read->persist loops.
-PINNED_THRESHOLDS: dict[str, float] = {"read_file": float("inf")}
-
-# Single source of truth for the defaults.
-DEFAULT_RESULT_SIZE_CHARS: int = 100_000
-DEFAULT_TURN_BUDGET_CHARS: int = 200_000
-DEFAULT_PREVIEW_SIZE_CHARS: int = 1_500
-
-# Tighter per-result default for ``mcp_`` tools: MCP servers routinely return
-# un-paginated 20-50K payloads that sail under the generic 100K threshold; spillover
-# keeps the full payload on disk. Config: ``tool_budget.mcp_result_size_chars``.
-DEFAULT_MCP_RESULT_SIZE_CHARS: int = 50_000
-# Same prefix the untrusted-content wrapper keys on (agent/tool_dispatch_helpers.py).
-MCP_TOOL_PREFIX: str = "mcp_"
-
-
-def _configured_mcp_result_size() -> int:
-    """Read ``tool_budget.mcp_result_size_chars`` via ``load_config_readonly`` (the
-    sanctioned path; raw config.yaml parsing outside owner modules is test-guarded).
-    Any error, missing key or non-positive value returns the built-in default.
-
-    The ``tool_budget:`` block name is shared with the wider configurable-caps proposal (#80508) so the two
-    can merge without a key rename.
-    """
-    try:
-        from hermes_cli.config import load_config_readonly
-        data = load_config_readonly()
-        block = data.get("tool_budget") if isinstance(data, dict) else None
-        raw = block.get("mcp_result_size_chars") if isinstance(block, dict) else None
-        if raw is not None and int(raw) > 0:
-            return int(raw)
-    except Exception:
-        pass
-    return DEFAULT_MCP_RESULT_SIZE_CHARS
-
-
-@dataclass(frozen=True)
-class BudgetConfig:
-    """Immutable budget constants: per-result threshold (``resolve_threshold``),
-    per-turn aggregate (``turn_budget``) and inline snippet size (``preview_size``)."""
-
-    default_result_size: int = DEFAULT_RESULT_SIZE_CHARS
-    turn_budget: int = DEFAULT_TURN_BUDGET_CHARS
-    preview_size: int = DEFAULT_PREVIEW_SIZE_CHARS
-    mcp_result_size: int = DEFAULT_MCP_RESULT_SIZE_CHARS
-    tool_overrides: dict[str, int] = field(default_factory=dict)
-
-    def resolve_threshold(self, tool_name: str) -> int | float:
-        """Priority: pinned -> tool_overrides -> mcp_ prefix -> registry per-tool -> default.
-        MCP tools get ``mcp_result_size`` (no registry entry). MCP and registry values
-        are capped at ``default_result_size`` so a context-scaled budget for a small
-        model still constrains tools registering a fixed 100K ``max_result_size_chars``.
-
-        For the default budget this is a no-op because both equal 100K; for a scaled-down budget it prevents
-        a per-tool registry value from re-inflating the cap past the model's window (#23767).
-        """
-        if tool_name in PINNED_THRESHOLDS:
-            return PINNED_THRESHOLDS[tool_name]
-        if tool_name in self.tool_overrides:
-            return self.tool_overrides[tool_name]
-        if tool_name.startswith(MCP_TOOL_PREFIX):
-            return min(self.mcp_result_size, self.default_result_size)
-        registry_value = registry.get_max_result_size(tool_name, default=self.default_result_size)
-        if registry_value == float("inf"):
-            return registry_value
-        return min(registry_value, self.default_result_size)
-
-
-# Default config -- matches the historical hardcoded behavior exactly.
-DEFAULT_BUDGET = BudgetConfig()
-
-# Same rough chars-per-token the estimator uses; a smaller divisor would UNDER-protect small models.
-_CHARS_PER_TOKEN: int = CHARS_PER_TOKEN
-# Window fraction ONE result / the WHOLE turn's tool output may occupy — well
-# under 1.0 since system prompt, schemas, history and the reply all compete.
-_PER_RESULT_WINDOW_FRACTION: float = 0.15
-_PER_TURN_WINDOW_FRACTION: float = 0.30
-# Floors so a tiny model still gets a usable result, never a 0-char budget.
-_MIN_RESULT_SIZE_CHARS: int = 8_000
-_MIN_TURN_BUDGET_CHARS: int = 16_000
-
-
-def budget_for_context_window(context_length: int | None) -> BudgetConfig:
-    """Return a BudgetConfig scaled to the model's context window: the fixed
-    defaults suit 200K+ models but on 65K one result/turn can fill the window.
-    The proportional value is clamped to the defaults as a CAP (large models
-    stay byte-identical) and floored so a usable preview always survives.
-
-    The fixed defaults (100K result / 200K turn chars) are correct for large (200K+ token) models but blind
-    to small ones: on a 65K-token model a single tool result persisted at the 100K-char threshold, or a
-    200K-char turn budget (~50K tokens), can by itself approach or exceed the whole window and force an
-    oversized request (#23767).
-    """
-    mcp_result_size = _configured_mcp_result_size()
-    if not context_length or context_length <= 0:
-        if mcp_result_size == DEFAULT_MCP_RESULT_SIZE_CHARS:
-            return DEFAULT_BUDGET
-        return BudgetConfig(mcp_result_size=mcp_result_size)
-    window_chars = context_length * _CHARS_PER_TOKEN
-    return BudgetConfig(
-        default_result_size=max(_MIN_RESULT_SIZE_CHARS, min(int(window_chars * _PER_RESULT_WINDOW_FRACTION), DEFAULT_RESULT_SIZE_CHARS)),
-        turn_budget=max(_MIN_TURN_BUDGET_CHARS, min(int(window_chars * _PER_TURN_WINDOW_FRACTION), DEFAULT_TURN_BUDGET_CHARS)),
-        preview_size=DEFAULT_PREVIEW_SIZE_CHARS,
-        mcp_result_size=mcp_result_size,
-    )
-
 
 # --- Output limits ---
 
@@ -979,19 +880,35 @@ def extract_persisted_path(content: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
-def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, env=None,
+def _result_text(content: Any) -> str:
+    """Serialized text of a tool result for size measurement and spillover.
+
+    A dict/list result (``search_files``, MCP-style payloads) has no meaningful ``len()``:
+    ``len({"total_count": 2923, "counts": {...}})`` is the number of keys, so a 25 KB
+    payload used to sail past every threshold and ride the whole session inline.
+    """
+    if isinstance(content, str):
+        return content
+    try:
+        return json.dumps(content, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(content)
+
+
+def maybe_persist_tool_result(content: Any, tool_name: str, tool_use_id: str, env=None,
                               config: BudgetConfig = DEFAULT_BUDGET,
-                              threshold: float | None = None) -> str:
+                              threshold: float | None = None) -> Any:
     """Layer 2: persist an oversized result, return preview + path. ``threshold`` overrides
     ``config.resolve_threshold(tool_name)``; falls back to inline truncation when no write
     location succeeds."""
     if threshold is None:
         threshold = config.resolve_threshold(tool_name)
-    if threshold == float("inf") or len(content) <= threshold:
+    raw_text = _result_text(content)
+    if threshold == float("inf") or len(raw_text) <= threshold:
         return content
     # The size decision above stays on the raw inline result (that is what cost context); the file
     # and the preview carry the pageable text inside an MCP envelope (#90426).
-    page = _pageable_text(content)
+    page = _pageable_text(raw_text)
     persisted_content = page.content
     filename = _safe_result_filename(tool_use_id)
     preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
@@ -1021,7 +938,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
                 return _persisted(remote_path)
         except Exception as exc:
             logger.warning("Sandbox write failed for %s: %s", tool_use_id, exc)
-    return _inline_truncated(preview, tool_name, content)
+    return _inline_truncated(preview, tool_name, raw_text)
 
 
 def _inline_truncated(preview: str, tool_name: str, content: str) -> str:

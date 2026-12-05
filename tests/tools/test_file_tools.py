@@ -44,6 +44,179 @@ class TestReadFileHandler:
         assert "terminal not available" in result["error"]
 
 
+class TestReadFileSlices:
+    @pytest.fixture
+    def file_ops(self, monkeypatch):
+        ops = MagicMock()
+        ops.env = None
+        monkeypatch.setattr("tools.file_tools._get_file_ops", lambda task_id="default": ops)
+        return ops
+
+    @staticmethod
+    def _raw_result(source):
+        from tools.file_operations_common import ReadResult
+
+        return ReadResult(
+            content=source.read_text(encoding="utf-8"),
+            file_size=source.stat().st_size,
+        )
+
+    def test_explicit_full_mode_is_byte_identical_to_default(self, tmp_path, file_ops):
+        from tools.file_operations_common import ReadResult
+
+        fixture = tmp_path / "fixture.txt"
+        fixture.write_text("alpha\nbeta\n", encoding="utf-8")
+        file_ops.read_file.side_effect = [
+            ReadResult(content="1|alpha\n2|beta", total_lines=2, file_size=11),
+            ReadResult(content="1|alpha\n2|beta", total_lines=2, file_size=11),
+        ]
+
+        implicit = read_file_tool(str(fixture), task_id="full-default")
+        explicit = read_file_tool(str(fixture), task_id="full-explicit", mode="full")
+
+        assert explicit == implicit
+
+    def test_python_map_lists_symbols_without_function_bodies(self, tmp_path, file_ops):
+        source = tmp_path / "sample.py"
+        source.write_text(
+            "def alpha(value: int) -> str:\n"
+            "    hidden_alpha_body = 'do not include'\n"
+            "    return str(value)\n"
+            "\n"
+            "class Worker(Base):\n"
+            "    def run(self, flag=False):\n"
+            "        hidden_run_body = flag\n"
+            "        return hidden_run_body\n",
+            encoding="utf-8",
+        )
+        file_ops.read_file_raw.return_value = self._raw_result(source)
+
+        result = json.loads(read_file_tool(str(source), mode="map", task_id="map-python"))
+
+        assert result["mode"] == "map"
+        assert "1|def alpha(value: int) -> str" in result["content"]
+        assert "5|class Worker(Base)" in result["content"]
+        assert "6|  def run(self, flag=False)" in result["content"]
+        assert "hidden_alpha_body" not in result["content"]
+        assert "hidden_run_body" not in result["content"]
+        assert len(result["content"]) <= 4000
+
+    def test_python_map_is_capped_at_4000_characters(self, tmp_path, file_ops):
+        source = tmp_path / "many.py"
+        source.write_text(
+            "\n".join(
+                f"def function_{index}(argument_{index}: str = 'value_{index}') -> str:\n    return argument_{index}"
+                for index in range(150)
+            ) + "\n",
+            encoding="utf-8",
+        )
+        file_ops.read_file_raw.return_value = self._raw_result(source)
+
+        result = json.loads(read_file_tool(str(source), mode="map", task_id="map-cap"))
+
+        assert result["truncated"] is True
+        assert len(result["content"]) <= 4000
+        assert "return argument_" not in result["content"]
+
+    def test_markdown_map_lists_headings(self, tmp_path, file_ops):
+        source = tmp_path / "guide.md"
+        source.write_text(
+            "# Guide\n\nintro text\n\n## Install\nsteps\n\n### Notes\nmore text\n```md\n# Not a heading\n```\n",
+            encoding="utf-8",
+        )
+        file_ops.read_file_raw.return_value = self._raw_result(source)
+
+        result = json.loads(read_file_tool(str(source), mode="map", task_id="map-markdown"))
+
+        assert result["content"].splitlines() == [
+            "1|# Guide",
+            "5|## Install",
+            "8|### Notes",
+        ]
+        assert result["total_lines"] == 12
+        assert "Not a heading" not in result["content"]
+
+    def test_window_keeps_entire_symbol_body_and_only_120_lines_of_context(self, tmp_path, file_ops):
+        source = tmp_path / "large.py"
+        prefix = [f"prefix_{index} = {index}" for index in range(1, 131)]
+        body = ["def target():"] + [f"    body_{index} = {index}" for index in range(1, 261)]
+        suffix = [f"suffix_{index} = {index}" for index in range(1, 151)]
+        source.write_text("\n".join(prefix + body + suffix) + "\n", encoding="utf-8")
+        file_ops.read_file_raw.return_value = self._raw_result(source)
+
+        result = json.loads(read_file_tool(
+            str(source), mode="window", symbol="target", task_id="window-python"))
+
+        assert result["symbol_start"] == 131
+        assert result["symbol_end"] == 391
+        assert result["start_line"] == 11
+        assert result["end_line"] == 511
+        assert "391|    body_260 = 260" in result["content"]
+        assert "11|prefix_11 = 11" in result["content"]
+        assert "511|suffix_120 = 120" in result["content"]
+        assert "10|prefix_10 = 10" not in result["content"]
+        assert "512|suffix_121 = 121" not in result["content"]
+
+    def test_markdown_window_includes_entire_section(self, tmp_path, file_ops):
+        source = tmp_path / "guide.md"
+        source.write_text(
+            "# Guide\nintro\n## Install\nstep one\n### Detail\nstep two\n## Usage\nrun it\n",
+            encoding="utf-8",
+        )
+        file_ops.read_file_raw.return_value = self._raw_result(source)
+
+        result = json.loads(read_file_tool(
+            str(source), mode="window", symbol="Install", task_id="window-markdown"))
+
+        assert result["symbol_start"] == 3
+        assert result["symbol_end"] == 6
+        assert "6|step two" in result["content"]
+
+    def test_other_file_map_previews_first_lines_and_reports_total(self, tmp_path, file_ops):
+        source = tmp_path / "data.txt"
+        source.write_text("\n".join(f"line {index}" for index in range(1, 51)) + "\n", encoding="utf-8")
+        file_ops.read_file_raw.return_value = self._raw_result(source)
+
+        result = json.loads(read_file_tool(str(source), mode="map", task_id="map-preview"))
+
+        assert result["total_lines"] == 50
+        assert result["truncated"] is True
+        assert "1|line 1" in result["content"]
+        assert "40|line 40" in result["content"]
+        assert "41|line 41" not in result["content"]
+
+    def test_window_requires_symbol(self, tmp_path):
+        source = tmp_path / "sample.py"
+        source.write_text("def alpha():\n    pass\n", encoding="utf-8")
+
+        result = json.loads(read_file_tool(str(source), mode="window", task_id="window-missing"))
+
+        assert "error" in result
+        assert "symbol" in result["error"].lower()
+
+    def test_window_unknown_symbol_lists_available_symbols(self, tmp_path, file_ops):
+        source = tmp_path / "sample.py"
+        source.write_text(
+            "def alpha():\n    pass\n\nclass Beta:\n    pass\n",
+            encoding="utf-8",
+        )
+        file_ops.read_file_raw.return_value = self._raw_result(source)
+
+        result = json.loads(read_file_tool(
+            str(source), mode="window", symbol="missing", task_id="window-unknown"))
+
+        assert "error" in result
+        assert "alpha" in result["error"]
+        assert "Beta" in result["error"]
+
+    def test_schema_advertises_slice_modes(self):
+        from tools.file_tools import READ_FILE_SCHEMA
+
+        properties = READ_FILE_SCHEMA["parameters"]["properties"]
+        assert properties["mode"]["enum"] == ["full", "map", "window"]
+        assert "symbol" in properties
+
+
 class TestWriteFileHandler:
 
     @patch("tools.file_tools._get_file_ops")

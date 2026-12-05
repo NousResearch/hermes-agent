@@ -279,6 +279,17 @@ describe('KeysSettings', () => {
     }
   })
 
+  it('keeps a stored custom key with an empty value listed and its name taken', async () => {
+    // GET /api/env reports `NAME=` as is_set: false, but the key is on disk: it is no draft.
+    getEnvVars.mockResolvedValue({ EMPTY_TOKEN: envVar('custom', { is_set: false }) })
+    await renderKeysSettings('custom')
+
+    expect(screen.getByText('EMPTY')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'empty_token' } })
+    expect(screen.getByText('A variable with this name already exists.')).toBeTruthy()
+  })
+
   it('drops an abandoned custom-key draft on Esc so the name can be added again', async () => {
     await renderKeysSettings('custom')
 

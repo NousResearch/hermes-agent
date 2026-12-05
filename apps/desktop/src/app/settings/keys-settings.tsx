@@ -16,7 +16,7 @@ import {
   credentialPlaceholder,
   credentialRowLabel
 } from './credential-key-ui'
-import { isListedVar, useEnvCredentials } from './env-credentials'
+import { useEnvCredentials } from './env-credentials'
 import { asText } from './helpers'
 import { SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope } from './profile-scope'
@@ -135,7 +135,7 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
   // path — request-shaped so the API helpers never see a primary-targeting
   // null).
   const scopeProfile = useStore($settingsRequestProfile)
-  const { addKey, rowProps, vars } = useEnvCredentials(scopeProfile)
+  const { addKey, isListed, rowProps, vars } = useEnvCredentials(scopeProfile)
   const [openKey, setOpenKey] = useState<null | string>(null)
 
   useEffect(() => {
@@ -154,10 +154,10 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
         ([key, info]) =>
           !info.channel_managed &&
           cats.includes(asText(info.category)) &&
-          isListedVar(info, rowProps.edits[key] !== undefined)
+          isListed(key)
       )
       .sort(([a], [b]) => a.localeCompare(b))
-  }, [rowProps.edits, vars, view])
+  }, [isListed, vars, view])
 
   const renderableKeys = useMemo(() => new Set(entries.map(([key]) => key)), [entries])
 
@@ -166,11 +166,9 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
   const existingKeys = useMemo(
     () =>
       new Set(
-        Object.entries(vars ?? {})
-          .filter(([key, info]) => isListedVar(info, rowProps.edits[key] !== undefined))
-          .map(([key]) => key)
+        Object.keys(vars ?? {}).filter(isListed)
       ),
-    [rowProps.edits, vars]
+    [isListed, vars]
   )
 
   // A freshly added custom key opens straight into its value editor.

@@ -100,6 +100,19 @@ export function markAgentPluginPendingRestart(
   return true
 }
 
+/** Settle a toggle reply: mark the plugin pending when `pending` (it was turned on and the backend could not
+ *  load it live) and the connection survived; otherwise clear it, since a disable reply also says
+ *  `restart_required` and must not leave an enable-restart badge behind. */
+export function settleAgentPluginToggleRestart(
+  entry: Omit<AgentPluginPendingRestart, 'owner'>,
+  pending: boolean,
+  sent: AgentPluginToggleDispatch
+): void {
+  if (!(pending && markAgentPluginPendingRestart(entry, sent))) {
+    clearAgentPluginPendingRestart(entry.key, entry.profile, entry.ownerKey)
+  }
+}
+
 /** Drop one plugin's pending restart and its warning toast: toggled off, hot-reloaded or uninstalled. */
 export function clearAgentPluginPendingRestart(key: string, profile: null | string, ownerKey?: string): void {
   const current = $agentPluginsPendingRestart.get()

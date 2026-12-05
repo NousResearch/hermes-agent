@@ -4,8 +4,8 @@ import { atom } from 'nanostores'
 import {
   agentPluginToggleDispatch,
   clearAgentPluginPendingRestart,
-  markAgentPluginPendingRestart,
-  prunePendingRestartForList
+  prunePendingRestartForList,
+  settleAgentPluginToggleRestart
 } from '@/store/agent-plugin-restart'
 import { notifyError } from '@/store/notifications'
 
@@ -284,25 +284,18 @@ export async function toggleAgentPlugin(
     const missingIn = result.activation?.missing_in?.filter(Boolean) ?? []
 
     // Turning on with restart_required marks this (owner, profile, key) pending restart; turning back
-    // off or hot-reloading without restart clears it (disable is config-only on the backend so its
-    // reply sets restart_required: true, which must not leave an enable-restart badge behind).
-    const marked =
-      enable &&
-      restartRequired &&
-      markAgentPluginPendingRestart(
-        {
-          key,
-          profile: scope,
-          ownerKey: request.ownerKey,
-          ...(missingDependencies.length ? { missingDependencies } : {}),
-          ...(missingIn.length ? { missingIn } : {})
-        },
-        sent
-      )
-
-    if (!marked) {
-      clearAgentPluginPendingRestart(key, scope, request.ownerKey)
-    }
+    // off or hot-reloading without restart clears it.
+    settleAgentPluginToggleRestart(
+      {
+        key,
+        profile: scope,
+        ownerKey: request.ownerKey,
+        ...(missingDependencies.length ? { missingDependencies } : {}),
+        ...(missingIn.length ? { missingIn } : {})
+      },
+      enable && restartRequired,
+      sent
+    )
 
     const outcome: AgentPluginToggleResult = {
       ok: true,

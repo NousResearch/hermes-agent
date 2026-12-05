@@ -1,6 +1,6 @@
 import pytest
 
-from agent.title_generator import _clean_title, _repair_mojibake, auto_title_session, generate_title
+from agent.title_generator import _clean_title, _repair_mojibake, auto_title_session, derive_title, generate_title
 from tests.fakes.fake_llm_provider import Text
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
@@ -47,6 +47,34 @@ def test_rejected_damaged_title_falls_back_to_the_users_words(tmp_path, fake_llm
     fake_llm.push_aux(Text("ArkadaμƒΔ±ΕŸ selamlaşma"))
     auto_title_session(db, "s1", "Arkadaşım ile selamlaşma", persistence=db)
     assert db.sessions.get_title("s1") == "Arkadaşım ile selamlaşma"
+
+
+@pytest.mark.parametrize(("user_message", "model_output"), [
+    # Anthropic json_schema replies: the UTF-8 bytes of accents the model added itself, spelled as
+    # ISO-8859-2/cp1250 glyphs. None of the damaged letters is in the user's message.
+    ("as automacoes de casa so quando eu estiver em casa", "AutomaĂ§Ăľes domĂŠsticas sĂł quando em casa"),
+    ("pode rodar de novo a sintese semanal", "Rodar novamente sĂ\u00adntese semanal"),
+    ("escreve uma mensagem de boas vindas", "SaudaĆ§Ć£o amigĆ”vel"),
+])
+def test_byte_spelled_letters_the_user_never_typed_keep_the_derived_title(user_message, model_output, tmp_path, fake_llm):
+    db = storage_handle(tmp_path)
+    seed_session(db, "s1", "discord")
+    fake_llm.push_aux(Text(model_output))
+    auto_title_session(db, "s1", user_message, persistence=db)
+    assert db.sessions.get_title("s1") == derive_title(user_message)
+
+
+@pytest.mark.parametrize(("user_message", "title"), [
+    ("as automacoes de casa so quando eu estiver em casa", "Automações domésticas só quando em casa"),
+    ("pode rodar de novo a sintese semanal", "Síntese semanal da equipe"),
+    ("arvizturo tukorfurogep", "Árvíztűrő tükörfúrógép"),
+    ("zazolc gesla jazn", "Zażółć gęślą jaźń"),
+    ("thjodhatid i vestmannaeyjum", "Þjóðhátíð í Vestmannaeyjum"),
+    ("smorrebrod pa aero", "Smørrebrød på Ærø"),
+])
+def test_accents_the_model_adds_to_a_correct_title_are_kept(user_message, title, fake_llm):
+    fake_llm.push_aux(Text(title))
+    assert generate_title(user_message) == title
 
 
 @pytest.mark.parametrize("title", [

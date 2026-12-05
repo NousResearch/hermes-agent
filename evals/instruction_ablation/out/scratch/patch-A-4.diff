@@ -1,0 +1,114 @@
+diff --git a/hermes_cli/main.py b/hermes_cli/main.py
+index 525203cc94..456d1dfc70 100644
+--- a/hermes_cli/main.py
++++ b/hermes_cli/main.py
+@@ -418,6 +418,7 @@ from hermes_cli.subcommands.journey import build_journey_parser
+ from hermes_cli.subcommands.computer_use import build_computer_use_parser
+ from hermes_cli.subcommands.sessions import build_sessions_parser
+ from hermes_cli.subcommands.completion import build_completion_parser
++from hermes_cli.subcommands.scratch import build_scratch_parser
+ 
+ 
+ def _require_tty(command_name: str) -> None:
+@@ -2811,7 +2812,7 @@ _BUILTIN_SUBCOMMANDS = frozenset(
+         "prompt-size",
+         "resume",
+         "send", "sessions", "setup",
+-        "skin", "skills", "slack", "status", "sync", "tools", "uninstall", "update",
++        "skin", "skills", "slack", "status", "sync", "scratch", "tools", "uninstall", "update",
+         "usage", "vault",
+         "webhook", "whatsapp", "whatsapp-cloud", "worktree", "chat", "secrets", "security",
+         "browser",
+@@ -3474,6 +3475,7 @@ def _build_cli_parser():
+     build_gui_parser(subparsers, cmd_gui=cmd_gui)
+     build_logs_parser(subparsers, cmd_logs=cmd_logs)
+     build_prompt_size_parser(subparsers, cmd_prompt_size=cmd_prompt_size)
++    build_scratch_parser(subparsers)
+     return parser, subparsers
+ 
+ 
+diff --git a/hermes_cli/subcommands/scratch.py b/hermes_cli/subcommands/scratch.py
+new file mode 100644
+index 0000000000..aa52583021
+--- /dev/null
++++ b/hermes_cli/subcommands/scratch.py
+@@ -0,0 +1,31 @@
++"""``hermes scratch`` subcommand parser."""
++
++from __future__ import annotations
++
++import json
++from typing import Any
++
++from hermes_cli.subcommands._shared import add_json_flag
++
++
++def cmd_scratch(args: Any) -> None:
++    """Entry point for ``hermes scratch``."""
++    from hermes_constants import get_scratch_dir
++
++    scratch = get_scratch_dir().resolve()
++    if getattr(args, "json", False):
++        print(json.dumps({"scratch": str(scratch)}))
++    else:
++        print(scratch)
++
++
++def build_scratch_parser(subparsers) -> None:
++    """Attach the ``scratch`` subcommand to ``subparsers``."""
++    scratch_parser = subparsers.add_parser(
++        "scratch",
++        help="Print the active profile's scratch directory",
++        description="Print the active profile's scratch directory as an absolute path, "
++            "creating it if it is missing.",
++    )
++    add_json_flag(scratch_parser, "Emit the path as JSON")
++    scratch_parser.set_defaults(func=cmd_scratch)
+diff --git a/tests/hermes_cli/test_scratch_command.py b/tests/hermes_cli/test_scratch_command.py
+new file mode 100644
+index 0000000000..ccc7faf368
+--- /dev/null
++++ b/tests/hermes_cli/test_scratch_command.py
+@@ -0,0 +1,42 @@
++"""Tests for the ``hermes scratch`` subcommand."""
++
++from __future__ import annotations
++
++import argparse
++import json
++from pathlib import Path
++
++from hermes_cli.subcommands.scratch import build_scratch_parser
++
++
++def _parse(argv):
++    parser = argparse.ArgumentParser(prog="hermes")
++    subparsers = parser.add_subparsers(dest="command")
++    build_scratch_parser(subparsers)
++    return parser.parse_args(argv)
++
++
++def _expected(tmp_path: Path) -> Path:
++    return (tmp_path / "cache" / "scratch").resolve()
++
++
++def test_scratch_prints_absolute_path_and_creates_dir(tmp_path, monkeypatch, capsys):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    args = _parse(["scratch"])
++
++    args.func(args)
++
++    out = capsys.readouterr().out.strip()
++    expected = _expected(tmp_path)
++    assert out == str(expected)
++    assert Path(out).is_absolute()
++    assert expected.is_dir()
++
++
++def test_scratch_json_prints_path(tmp_path, monkeypatch, capsys):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    args = _parse(["scratch", "--json"])
++
++    args.func(args)
++
++    assert json.loads(capsys.readouterr().out) == {"scratch": str(_expected(tmp_path))}

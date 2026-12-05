@@ -1,0 +1,260 @@
+{
+  "root": "/home/ubuntu/.hermes/hermes-agent",
+  "tokenizer": "tiktoken:o200k_base",
+  "totals": {
+    "files": 754,
+    "bytes": 9417181,
+    "tokens": 2441971
+  },
+  "by_kind": {
+    "agents_md": {
+      "files": 12,
+      "bytes": 165487,
+      "tokens": 39980,
+      "sentences": 1950
+    },
+    "skill": {
+      "files": 208,
+      "bytes": 2221710,
+      "tokens": 559166,
+      "sentences": 25285
+    },
+    "skill_reference": {
+      "files": 478,
+      "bytes": 5839326,
+      "tokens": 1557510,
+      "sentences": 57838
+    },
+    "arch_spec": {
+      "files": 51,
+      "bytes": 945978,
+      "tokens": 218983,
+      "sentences": 9967
+    },
+    "root_readme": {
+      "files": 5,
+      "bytes": 244680,
+      "tokens": 66332,
+      "sentences": 934
+    }
+  },
+  "largest": [
+    {
+      "kind": "skill_reference",
+      "path": "optional-skills/mlops/training/unsloth/references/llms-full.md",
+      "bytes": 1077327,
+      "lines": 16800,
+      "tokens": 315920,
+      "sentences": 8089,
+      "n_enforceable-candidate": 1264,
+      "n_irreducible-judgment": 6629,
+      "n_restates-code-or-types": 196
+    },
+    {
+      "kind": "skill_reference",
+      "path": "optional-skills/mlops/training/unsloth/references/llms-txt.md",
+      "bytes": 813089,
+      "lines": 12045,
+      "tokens": 236598,
+      "sentences": 5634,
+      "n_enforceable-candidate": 978,
+      "n_irreducible-judgment": 4499,
+      "n_restates-code-or-types": 157
+    },
+    {
+      "kind": "skill_reference",
+      "path": "optional-skills/mlops/pytorch-fsdp/references/other.md",
+      "bytes": 337580,
+      "lines": 4263,
+      "tokens": 69784,
+      "sentences": 3240,
+      "n_enforceable-candidate": 406,
+      "n_irreducible-judgment": 2833,
+      "n_restates-code-or-types": 1
+    },
+    {
+      "kind": "root_readme",
+      "path": "COMPAT_MANIFEST.md",
+      "bytes": 159251,
+      "lines": 3859,
+      "tokens": 46476,
+      "sentences": 26,
+      "n_enforceable-candidate": 4,
+      "n_irreducible-judgment": 19,
+      "n_restates-code-or-types": 3
+    },
+    {
+      "kind": "skill_reference",
+      "path": "optional-skills/mlops/pytorch-fsdp/references/common-patterns.md",
+      "bytes": 158056,
+      "lines": 57,
+      "tokens": 35903,
+      "sentences": 899,
+      "n_enforceable-candidate": 182,
+      "n_irreducible-judgment": 714,
+      "n_restates-code-or-types": 3
+    },
+    {
+      "kind": "skill_reference",
+      "path": "optional-skills/mlops/training/axolotl/references/other.md",
+      "bytes": 140424,
+      "lines": 3564,
+      "tokens": 35041,
+      "sentences": 1312,
+      "n_enforceable-candidate": 132,
+      "n_irreducible-judgment": 1180
+    },
+    {
+      "kind": "skill_reference",
+      "path": "optional-skills/mlops/training/axolotl/references/api.md",
+      "bytes": 121144,
+      "lines": 5549,
+      "tokens": 29589,
+      "sentences": 1339,
+      "n_enforceable-candidate": 42,
+      "n_irreducible-judgment": 1297
+    },
+    {
+      "kind": "skill_reference",
+      "path": "skills/creative/ascii-video/references/effects.md",
+      "bytes": 72928,
+      "lines": 1866,
+      "tokens": 24310,
+      "sentences": 1008,
+      "n_enforceable-candidate": 11,
+      "n_irreducible-judgment": 990,
+      "n_restates-code-or-types": 7
+    },
+    {
+      "kind": "arch_spec",
+      "path": "website/docs/developer-guide/plugins/index.md",
+      "bytes": 93776,
+      "lines": 1919,
+      "tokens": 22034,
+      "sentences": 921,
+      "n_enforceable-candidate": 95,
+      "n_irreducible-judgment": 703,
+      "n_restates-code-or-types": 123
+    },
+    {
+      "kind": "arch_spec",
+      "path": "website/docs/developer-guide/desktop-plugin-sdk.md",
+      "bytes": 82115,
+      "lines": 1593,
+      "tokens": 20070,
+      "sentences": 1038,
+      "n_enforceable-candidate": 115,
+      "n_irreducible-judgment": 774,
+      "n_restates-code-or-types": 149
+    },
+    {
+      "kind": "skill_reference",
+      "path": "optional-skills/creative/auteur/references/scroll-cinema.md",
+      "bytes": 61131,
+      "lines": 1533,
+      "tokens": 16738,
+      "sentences": 693,
+      "n_enforceable-candidate": 60,
+      "n_irreducible-judgment": 621,
+      "n_restates-code-or-types": 12
+    },
+    {
+      "kind": "skill",
+      "path": "optional-skills/research/research-paper-writing/SKILL.md",
+      "bytes": 72164,
+      "lines": 1628,
+      "tokens": 16698,
+      "sentences": 746,
+      "n_enforceable-candidate": 109,
+      "n_irreducible-judgment": 625,
+      "n_restates-code-or-types": 12
+    },
+    {
+      "kind": "skill_reference",
+      "path": "skills/creative/ascii-video/references/shaders.md",
+      "bytes": 50435,
+      "lines": 1386,
+      "tokens": 15453,
+      "sentences": 657,
+      "n_enforceable-candidate": 15,
+      "n_irreducible-judgment": 638,
+      "n_restates-code-or-types": 4
+    },
+    {
+      "kind": "skill",
+      "path": "optional-skills/finance/dcf-model/SKILL.md",
+      "bytes": 49130,
+      "lines": 1271,
+      "tokens": 12790,
+      "sentences": 707,
+      "n_enforceable-candidate": 91,
+      "n_irreducible-judgment": 604,
+      "n_restates-code-or-types": 12
+    },
+    {
+      "kind": "arch_spec",
+      "path": "website/docs/developer-guide/relay-connector-contract.md",
+      "bytes": 52024,
+      "lines": 810,
+      "tokens": 12403,
+      "sentences": 600,
+      "n_enforceable-candidate": 58,
+      "n_irreducible-judgment": 419,
+      "n_restates-code-or-types": 123
+    },
+    {
+      "kind": "root_readme",
+      "path": "CONTRIBUTING.md",
+      "bytes": 51322,
+      "lines": 1008,
+      "tokens": 12265,
+      "sentences": 524,
+      "n_enforceable-candidate": 106,
+      "n_irreducible-judgment": 366,
+      "n_restates-code-or-types": 52
+    },
+    {
+      "kind": "skill_reference",
+      "path": "skills/creative/ascii-video/references/scenes.md",
+      "bytes": 37487,
+      "lines": 1012,
+      "tokens": 11447,
+      "sentences": 472,
+      "n_enforceable-candidate": 10,
+      "n_irreducible-judgment": 455,
+      "n_restates-code-or-types": 7
+    },
+    {
+      "kind": "skill_reference",
+      "path": "skills/creative/ascii-video/references/architecture.md",
+      "bytes": 33004,
+      "lines": 803,
+      "tokens": 10846,
+      "sentences": 424,
+      "n_enforceable-candidate": 20,
+      "n_irreducible-judgment": 400,
+      "n_restates-code-or-types": 4
+    },
+    {
+      "kind": "skill_reference",
+      "path": "skills/creative/ascii-video/references/composition.md",
+      "bytes": 34942,
+      "lines": 893,
+      "tokens": 10080,
+      "sentences": 462,
+      "n_enforceable-candidate": 15,
+      "n_irreducible-judgment": 426,
+      "n_restates-code-or-types": 21
+    },
+    {
+      "kind": "skill_reference",
+      "path": "optional-skills/mlops/training/axolotl/references/dataset-formats.md",
+      "bytes": 46043,
+      "lines": 1030,
+      "tokens": 9909,
+      "sentences": 483,
+      "n_enforceable-candidate": 82,
+      "n_irreducible-judgment": 401
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+diff --git a/hermes_cli/main.py b/hermes_cli/main.py
+index 525203cc94..fbfbc3d8f6 100644
+--- a/hermes_cli/main.py
++++ b/hermes_cli/main.py
+@@ -389,6 +389,7 @@ from hermes_cli.subcommands.uninstall import build_uninstall_parser
+ from hermes_cli.subcommands.dashboard import build_dashboard_parser, build_serve_parser
+ from hermes_cli.subcommands.gui import build_gui_parser
+ from hermes_cli.subcommands.logs import build_logs_parser
++from hermes_cli.subcommands.scratch import build_scratch_parser
+ from hermes_cli.subcommands.prompt_size import build_prompt_size_parser
+ from hermes_cli.subcommands.memory import build_memory_parser
+ from hermes_cli.subcommands.acp import build_acp_parser
+@@ -1935,6 +1936,7 @@ cmd_import = _forward_command("cmd_import", "hermes_cli.backup", "run_import", d
+ cmd_dashboard_register = _forward_command("cmd_dashboard_register", "hermes_cli.dashboard_register", "cmd_dashboard_register", doc='Register a self-hosted dashboard OAuth client with Nous Portal.')
+ cmd_gateway_enroll = _forward_command("cmd_gateway_enroll", "hermes_cli.gateway_enroll", "cmd_gateway_enroll", doc='Enroll a self-hosted gateway with a relay connector.')
+ cmd_prompt_size = _forward_command("cmd_prompt_size", "hermes_cli.prompt_size", "cmd_prompt_size", doc='Show a byte/char breakdown of the system prompt + tool schemas.')
++cmd_scratch = _forward_command("cmd_scratch", "hermes_cli.scratch", "cmd_scratch", doc="Print the active profile's scratch directory.")
+ cmd_pairing = _forward_command("cmd_pairing", "hermes_cli.pairing", "pairing_command")
+ cmd_plugins = _forward_command("cmd_plugins", "hermes_cli.plugins_cmd", "plugins_command")
+ cmd_mcp = _forward_command("cmd_mcp", "hermes_cli.mcp_config", "mcp_command", forward_return=True)
+@@ -3473,6 +3475,7 @@ def _build_cli_parser():
+     # must be the name --help shows); "gui" is a deprecated alias.
+     build_gui_parser(subparsers, cmd_gui=cmd_gui)
+     build_logs_parser(subparsers, cmd_logs=cmd_logs)
++    build_scratch_parser(subparsers, cmd_scratch=cmd_scratch)
+     build_prompt_size_parser(subparsers, cmd_prompt_size=cmd_prompt_size)
+     return parser, subparsers
+ 
+diff --git a/hermes_cli/scratch.py b/hermes_cli/scratch.py
+new file mode 100644
+index 0000000000..d1edc50dd3
+--- /dev/null
++++ b/hermes_cli/scratch.py
+@@ -0,0 +1,36 @@
++"""``hermes scratch`` — print the active profile's scratch directory.
++
++The directory itself is owned by :func:`hermes_constants.get_scratch_dir`
++(``<hermes home>/cache/scratch``, created owner-only); this module is only the
++CLI surface over it, so the path a command prints is exactly the one child
++processes get via ``TMPDIR``/``TMP``/``TEMP``.
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import os
++from pathlib import Path
++
++
++def scratch_path() -> Path:
++    """Absolute path to the active profile's scratch dir, created if missing.
++
++    ``get_hermes_home()`` already honors ``HERMES_HOME`` (set by
++    ``-p <profile>``/``active_profile`` before dispatch), so this is the active
++    profile's tree. Idle-entry pruning is disabled: printing a path must not
++    sweep the directory as a side effect.
++    """
++    from hermes_constants import get_scratch_dir
++
++    return Path(os.path.abspath(get_scratch_dir(prune=False)))
++
++
++def cmd_scratch(args: argparse.Namespace) -> None:
++    """Print the scratch dir; ``--json`` emits ``{"scratch": "<abs path>"}``."""
++    path = scratch_path()
++    if getattr(args, "json", False):
++        print(json.dumps({"scratch": str(path)}))
++    else:
++        print(str(path))
+diff --git a/hermes_cli/subcommands/scratch.py b/hermes_cli/subcommands/scratch.py
+new file mode 100644
+index 0000000000..f0d5fe6dc7
+--- /dev/null
++++ b/hermes_cli/subcommands/scratch.py
+@@ -0,0 +1,20 @@
++"""``hermes scratch`` subcommand parser."""
++
++from __future__ import annotations
++
++from typing import Callable
++
++from hermes_cli.subcommands._shared import add_json_flag
++
++
++def build_scratch_parser(subparsers, *, cmd_scratch: Callable) -> None:
++    """Attach the ``scratch`` subcommand to ``subparsers``."""
++    scratch_parser = subparsers.add_parser(
++        "scratch",
++        help="Print the active profile's scratch directory (creating it if missing)",
++        description="Print the absolute path of the active profile's scratch "
++            "directory (cache/scratch under its Hermes home). The directory "
++            "is created when it does not exist. Child processes get the same "
++            "path via TMPDIR/TMP/TEMP.")
++    add_json_flag(scratch_parser, 'Emit {"scratch": "<path>"} as JSON')
++    scratch_parser.set_defaults(func=cmd_scratch)
+diff --git a/tests/hermes_cli/test_scratch_command.py b/tests/hermes_cli/test_scratch_command.py
+new file mode 100644
+index 0000000000..b57026ca8e
+--- /dev/null
++++ b/tests/hermes_cli/test_scratch_command.py
+@@ -0,0 +1,66 @@
++"""Tests for the ``hermes scratch`` subcommand."""
++
++from __future__ import annotations
++
++import argparse
++import json
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++
++from hermes_cli.scratch import cmd_scratch
++from hermes_cli.subcommands.scratch import build_scratch_parser
++
++
++@pytest.fixture
++def hermes_home(tmp_path, monkeypatch):
++    """An isolated active profile home (``-p``/active_profile set HERMES_HOME)."""
++    home = tmp_path / "hermes-home"
++    home.mkdir()
++    monkeypatch.setenv("HERMES_HOME", str(home))
++    return home
++
++
++def test_creates_and_prints_absolute_path(hermes_home, capsys):
++    scratch = hermes_home / "cache" / "scratch"
++    assert not scratch.exists()
++
++    cmd_scratch(SimpleNamespace(json=False))
++
++    out = capsys.readouterr().out.strip()
++    assert out == str(scratch)
++    assert Path(out).is_absolute()
++    assert scratch.is_dir()
++
++
++def test_existing_dir_is_reused(hermes_home, capsys):
++    scratch = hermes_home / "cache" / "scratch"
++    scratch.mkdir(parents=True)
++    marker = scratch / "keep.txt"
++    marker.write_text("still here", encoding="utf-8")
++
++    cmd_scratch(SimpleNamespace(json=False))
++
++    assert capsys.readouterr().out.strip() == str(scratch)
++    assert marker.read_text(encoding="utf-8") == "still here"
++
++
++def test_json_output(hermes_home, capsys):
++    cmd_scratch(SimpleNamespace(json=True))
++
++    payload = json.loads(capsys.readouterr().out)
++    assert payload == {"scratch": str(hermes_home / "cache" / "scratch")}
++
++
++def test_parser_wires_json_flag_and_handler():
++    parser = argparse.ArgumentParser(prog="hermes")
++    subparsers = parser.add_subparsers(dest="command")
++    build_scratch_parser(subparsers, cmd_scratch=cmd_scratch)
++
++    ns = parser.parse_args(["scratch", "--json"])
++    assert ns.json is True
++    assert ns.func is cmd_scratch
++
++    plain = parser.parse_args(["scratch"])
++    assert plain.json is False

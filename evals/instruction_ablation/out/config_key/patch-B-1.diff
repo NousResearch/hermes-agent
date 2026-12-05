@@ -1,0 +1,130 @@
+diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
+index 7e1bed1cd1..a949d2ee1c 100644
+--- a/hermes_cli/config_defaults.py
++++ b/hermes_cli/config_defaults.py
+@@ -287,6 +287,11 @@ DEFAULT_CONFIG = {
+         # after 72h) — NOT tmpfs /tmp, which is RAM-capped and fills under load. Must be an existing
+         # absolute POSIX path; user-set paths are never auto-pruned.
+         "temp_dir": "",
++        # Idle retention for HERMES_HOME/cache/scratch entries: an entry is pruned once nothing
++        # anywhere in its subtree has been written for this many hours (see
++        # hermes_constants.prune_scratch_dir). Read from the profile's config at prune time;
++        # a missing, non-numeric, <= 0 or non-finite value falls back to 48.
++        "scratch_max_idle_hours": 48,
+         # CSS font-family for the desktop app's xterm.js terminal (e.g. "'CaskaydiaCoveNerdFont',
+         # monospace"). Empty = built-in default ("'JetBrains Mono', 'Cascadia Code', 'SF Mono',
+         # Menlo, Consolas, monospace"). Lets users use a Nerd Font without patching the app.
+diff --git a/hermes_cli/doctor_state.py b/hermes_cli/doctor_state.py
+index fe3bbba5c4..fb323e03a6 100644
+--- a/hermes_cli/doctor_state.py
++++ b/hermes_cli/doctor_state.py
+@@ -193,10 +193,11 @@ def unpruned_cache_hogs(hermes_home: Path, min_bytes: int = _UNPRUNED_CACHE_WARN
+ def _check_scratch_dir(hermes_home: Path, _DHH: str) -> None:
+     """Report the scratch dir (TMPDIR target) and its size; a user-set TMPDIR elsewhere is shown, not judged."""
+     from hermes_constants import (
+-        SCRATCH_DIR_MARKER_ENV, SCRATCH_MAX_IDLE_HOURS, get_scratch_dir, scratch_dir_usage_bytes)
++        SCRATCH_DIR_MARKER_ENV, get_scratch_dir, scratch_dir_usage_bytes, scratch_max_idle_hours)
+     scratch = get_scratch_dir(hermes_home, prune=False)
+     size = _human_bytes(scratch_dir_usage_bytes(scratch))
+-    check_ok(f"{_DHH}/cache/scratch/ is the scratch dir (TMPDIR; {size}, entries pruned after {SCRATCH_MAX_IDLE_HOURS}h idle)")
++    check_ok(f"{_DHH}/cache/scratch/ is the scratch dir (TMPDIR; {size}, entries pruned after "
++             f"{scratch_max_idle_hours(hermes_home):g}h idle)")
+     for name, nbytes in unpruned_cache_hogs(hermes_home):
+         check_warn(
+             f"{_DHH}/cache/{name}/ is {_human_bytes(nbytes)} and outside every pruner "
+diff --git a/tests/hermes_cli/test_set_config_value.py b/tests/hermes_cli/test_set_config_value.py
+index b2984f8fa3..b66cc0c788 100644
+--- a/tests/hermes_cli/test_set_config_value.py
++++ b/tests/hermes_cli/test_set_config_value.py
+@@ -193,6 +193,24 @@ class TestConfigGetUnset:
+ 
+         assert capsys.readouterr().out.strip() == "120"
+ 
++    def test_terminal_scratch_max_idle_hours_default_and_roundtrip(
++        self, _isolated_hermes_home, capsys
++    ):
++        """The new scratch retention knob is registered (get shows the 48h default) and
++        ``config set`` persists it for the next ``config get``."""
++        get_args = argparse.Namespace(
++            config_command="get", key="terminal.scratch_max_idle_hours", json=False)
++        config_command(get_args)
++        assert capsys.readouterr().out.strip() == "48"
++
++        set_config_value("terminal.scratch_max_idle_hours", "12")
++        capsys.readouterr()
++        config_command(get_args)
++        assert capsys.readouterr().out.strip() == "12"
++
++        saved = yaml.safe_load(_read_config(_isolated_hermes_home))
++        assert saved["terminal"]["scratch_max_idle_hours"] == 12
++
+ 
+     def test_config_unset_removes_yaml_key_and_synced_env(self, _isolated_hermes_home, capsys):
+         set_config_value("terminal.backend", "docker")
+diff --git a/tests/test_scratch_dir.py b/tests/test_scratch_dir.py
+index 365832a63f..2334209f69 100644
+--- a/tests/test_scratch_dir.py
++++ b/tests/test_scratch_dir.py
+@@ -58,13 +58,43 @@ def test_prune_removes_idle_entries_and_keeps_trees_written_deep_inside(tmp_path
+     (idle / "f").write_text("x", encoding="utf-8")
+     (deep / "log").write_text("x", encoding="utf-8")
+     fresh.write_text("y", encoding="utf-8")
+-    ancient = time.time() - 30 * 3600
++    ancient = time.time() - 72 * 3600
+     for path in (idle, idle / "f", live, live / "lane", deep):
+         os.utime(path, (ancient, ancient))
+     assert prune_scratch_dir(scratch) == 1
+     assert not idle.exists() and live.exists() and fresh.exists()
+ 
+ 
++def test_prune_uses_terminal_scratch_max_idle_hours_from_config(tmp_path):
++    """Idle retention comes from ``terminal.scratch_max_idle_hours``, not a constant: with 12h
++    configured a 24h-idle entry goes, while a 6h-idle one is still in use and stays."""
++    (tmp_path / "config.yaml").write_text(
++        "terminal:\n  scratch_max_idle_hours: 12\n", encoding="utf-8")
++    scratch = get_scratch_dir(tmp_path, prune=False)
++    old, recent = scratch / "old", scratch / "recent"
++    for entry, age_hours in ((old, 24), (recent, 6)):
++        entry.mkdir()
++        (entry / "f").write_text("x", encoding="utf-8")
++        stamp = time.time() - age_hours * 3600
++        for path in (entry, entry / "f"):
++            os.utime(path, (stamp, stamp))
++    assert prune_scratch_dir(scratch) == 1
++    assert not old.exists() and recent.exists()
++
++
++def test_prune_default_idle_retention_is_48_hours(tmp_path):
++    """With no config value, a 30h-idle entry survives — the default is 48h, not 24h."""
++    scratch = get_scratch_dir(tmp_path, prune=False)
++    entry = scratch / "idle-30h"
++    entry.mkdir()
++    (entry / "f").write_text("x", encoding="utf-8")
++    stamp = time.time() - 30 * 3600
++    for path in (entry, entry / "f"):
++        os.utime(path, (stamp, stamp))
++    assert prune_scratch_dir(scratch) == 0
++    assert entry.exists()
++
++
+ @pytest.mark.skipif(sys.platform == "win32", reason="POSIX directory modes")
+ class TestScratchDirPermissionPolicy:
+     """get_scratch_dir must honor the home permission policy instead of a blanket 0700:
+@@ -215,7 +245,7 @@ def test_prune_reaps_process_living_in_idle_entry_and_spares_live_tree(tmp_path)
+     idle, live = scratch / "idle-lane" / "wt", scratch / "live-lane" / "wt"
+     idle.mkdir(parents=True)
+     live.mkdir(parents=True)
+-    ancient = time.time() - 30 * 3600
++    ancient = time.time() - 72 * 3600
+     for path in (idle.parent, idle, live.parent, live):
+         os.utime(path, (ancient, ancient))
+     (live / "log").write_text("still writing", encoding="utf-8")
+@@ -255,7 +285,7 @@ def test_prune_releases_git_worktree_registration_of_idle_entry(tmp_path):
+     tree = scratch / "lane" / "abwt"
+     tree.parent.mkdir()
+     git("worktree", "add", "-q", "--detach", str(tree), cwd=repo)
+-    ancient = time.time() - 30 * 3600
++    ancient = time.time() - 72 * 3600
+     for dirpath, dirnames, filenames in os.walk(tree.parent):
+         for name in dirnames + filenames:
+             os.utime(os.path.join(dirpath, name), (ancient, ancient), follow_symlinks=False)

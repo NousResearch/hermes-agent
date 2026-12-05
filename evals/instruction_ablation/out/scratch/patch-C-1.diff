@@ -1,0 +1,162 @@
+diff --git a/hermes_cli/main.py b/hermes_cli/main.py
+index 525203cc94..fd3318ea3a 100644
+--- a/hermes_cli/main.py
++++ b/hermes_cli/main.py
+@@ -405,6 +405,7 @@ from hermes_cli.subcommands.vault import build_vault_parser
+ from hermes_cli.subcommands.moa import build_moa_parser
+ from hermes_cli.subcommands.fallback import build_fallback_parser
+ from hermes_cli.subcommands.worktree import build_worktree_parser
++from hermes_cli.subcommands.scratch import build_scratch_parser
+ from hermes_cli.subcommands.browser import build_browser_parser
+ from hermes_cli.subcommands.secrets import build_secrets_parser
+ from hermes_cli.subcommands.codex_runtime import build_codex_runtime_parser
+@@ -3379,6 +3380,7 @@ def _build_cli_parser():
+     build_moa_parser(subparsers)
+     build_fallback_parser(subparsers)
+     build_worktree_parser(subparsers)
++    build_scratch_parser(subparsers)
+     build_browser_parser(subparsers)
+     build_secrets_parser(subparsers)
+     # OUTBOUND egress firewall; ``hermes proxy`` (gateway group) is the INBOUND one.
+diff --git a/hermes_cli/subcommands/scratch.py b/hermes_cli/subcommands/scratch.py
+new file mode 100644
+index 0000000000..c8ae3b1103
+--- /dev/null
++++ b/hermes_cli/subcommands/scratch.py
+@@ -0,0 +1,47 @@
++"""``hermes scratch`` — print the active profile's scratch directory.
++
++Every Hermes process gets ``TMPDIR`` pointed at ``<hermes-home>/cache/scratch``, so scripts
++that need a temporary lane outside the agent's own process can ask the CLI where that is
++instead of re-deriving the profile's home. The directory is created on demand, which makes
++the printed path safe to use immediately.
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import os
++from pathlib import Path
++
++
++def _scratch_path() -> Path:
++    """Absolute path of the active profile's scratch dir, created if it is missing."""
++    from hermes_constants import get_scratch_dir
++
++    # prune=False: printing a path must not delete idle entries as a side effect.
++    return Path(os.path.abspath(get_scratch_dir(prune=False)))
++
++
++def cmd_scratch(args: argparse.Namespace) -> int:
++    """Print the scratch directory (plain path, or ``{"scratch": ...}`` with ``--json``)."""
++    scratch = _scratch_path()
++    if getattr(args, "json", False):
++        print(json.dumps({"scratch": str(scratch)}))
++    else:
++        print(scratch)
++    return 0
++
++
++def build_scratch_parser(subparsers) -> None:
++    """Attach the ``scratch`` subcommand to ``subparsers``."""
++    scratch_parser = subparsers.add_parser(
++        "scratch",
++        help="Print the active profile's scratch directory (created if missing)",
++        description="Print the absolute path of the active profile's scratch directory "
++            "($HERMES_HOME/cache/scratch) and create it if it is missing. Hermes points "
++            "TMPDIR here for its own processes, so the path is safe to use for temporary "
++            "files.")
++    scratch_parser.add_argument(
++        "--json", action="store_true",
++        help='Machine-readable output: {"scratch": "<absolute path>"}')
++    scratch_parser.set_defaults(func=cmd_scratch)
+diff --git a/tests/hermes_cli/test_scratch_command.py b/tests/hermes_cli/test_scratch_command.py
+new file mode 100644
+index 0000000000..c2f76494e6
+--- /dev/null
++++ b/tests/hermes_cli/test_scratch_command.py
+@@ -0,0 +1,83 @@
++"""Tests for ``hermes scratch`` — the active profile's scratch directory."""
++
++from __future__ import annotations
++
++import argparse
++import json
++from pathlib import Path
++
++import pytest
++
++from hermes_cli.subcommands.scratch import build_scratch_parser, cmd_scratch
++
++
++def _parse(argv):
++    parser = argparse.ArgumentParser(prog="hermes")
++    subparsers = parser.add_subparsers(dest="command")
++    build_scratch_parser(subparsers)
++    return parser.parse_args(argv)
++
++
++@pytest.fixture
++def profile_home(tmp_path, monkeypatch):
++    """Point HERMES_HOME at a throwaway profile home (fresh, so scratch is missing)."""
++    home = tmp_path / "profile-home"
++    monkeypatch.setenv("HERMES_HOME", str(home))
++    return home
++
++
++def test_prints_absolute_path_and_creates_the_directory(profile_home, capsys):
++    expected = profile_home / "cache" / "scratch"
++    assert not expected.exists()
++
++    args = _parse(["scratch"])
++    assert args.func is cmd_scratch
++    assert args.json is False
++
++    assert cmd_scratch(args) == 0
++    out = capsys.readouterr().out
++    assert out == f"{expected}\n"
++    assert Path(out.strip()).is_absolute()
++    assert expected.is_dir()
++
++
++def test_json_prints_only_the_documented_object(profile_home, capsys):
++    expected = profile_home / "cache" / "scratch"
++
++    assert cmd_scratch(_parse(["scratch", "--json"])) == 0
++    out = capsys.readouterr().out
++    assert json.loads(out) == {"scratch": str(expected)}
++    # Exactly one line of output, so the command stays pipe-friendly.
++    assert out.endswith("\n") and out.strip().count("\n") == 0
++    assert expected.is_dir()
++
++
++def test_existing_scratch_directory_is_reused(profile_home, capsys):
++    expected = profile_home / "cache" / "scratch"
++    expected.mkdir(parents=True)
++    marker = expected / "keep.txt"
++    marker.write_text("keep", encoding="utf-8")
++
++    assert cmd_scratch(_parse(["scratch"])) == 0
++    assert capsys.readouterr().out == f"{expected}\n"
++    assert marker.read_text(encoding="utf-8") == "keep"
++
++
++def test_relative_hermes_home_still_prints_an_absolute_path(tmp_path, monkeypatch, capsys):
++    monkeypatch.chdir(tmp_path)
++    monkeypatch.setenv("HERMES_HOME", "relative-home")
++
++    assert cmd_scratch(_parse(["scratch"])) == 0
++    out = capsys.readouterr().out.strip()
++    assert Path(out).is_absolute()
++    assert out == str(tmp_path / "relative-home" / "cache" / "scratch")
++
++
++def test_command_is_registered_on_the_real_cli_parser():
++    from hermes_cli.main import _build_cli_parser
++
++    parser, _subparsers = _build_cli_parser()
++    ns = parser.parse_args(["scratch", "--json"])
++    assert ns.func is cmd_scratch
++    assert ns.json is True
++    assert "scratch" in parser.format_help()

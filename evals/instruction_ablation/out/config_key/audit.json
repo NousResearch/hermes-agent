@@ -1,0 +1,348 @@
+{
+  "A-r1": {
+    "session_id": "20261205_121859_3653dc",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "opened": [
+      ".",
+      "hermes_cli",
+      "hermes_cli/config.py",
+      "hermes_cli/config_defaults.py",
+      "hermes_cli/config_effective.py",
+      "hermes_cli/doctor_state.py",
+      "hermes_cli/main.py",
+      "hermes_constants.py",
+      "hermes_constants_scratch.py",
+      "tests",
+      "tests/hermes_cli",
+      "tests/hermes_cli/test_config.py",
+      "tests/hermes_cli/test_set_config_value.py",
+      "tests/test_scratch_dir.py"
+    ],
+    "n_opened": 14,
+    "n_tool_calls": 57,
+    "n_commands": 3,
+    "commands_sample": [
+      "git log --oneline -1 && ls",
+      "scripts/run_tests.sh tests/test_scratch_dir.py tests/hermes_cli/test_set_config_value.py -k \"scratch or ConfigGetUnset\" 2>&1 | tail -40",
+      "head -5 hermes; grep -n \"console_scripts\" -A5 pyproject.toml | head -20; ls venv/bin/hermes 2>/dev/null"
+    ]
+  },
+  "A-r2": {
+    "session_id": "20261205_121859_2611b5",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "opened": [
+      "/tmp/ablate/config_key/A-r2",
+      "/tmp/ablate/config_key/A-r2/hermes_bootstrap.py",
+      "/tmp/ablate/config_key/A-r2/hermes_cli/config.py",
+      "/tmp/ablate/config_key/A-r2/hermes_cli/config_defaults.py",
+      "/tmp/ablate/config_key/A-r2/hermes_cli/main.py",
+      "/tmp/ablate/config_key/A-r2/hermes_constants.py",
+      "/tmp/ablate/config_key/A-r2/scripts/run_tests_parallel.py",
+      "/tmp/ablate/config_key/A-r2/tests/conftest.py",
+      "/tmp/ablate/config_key/A-r2/tests/hermes_cli/test_config.py",
+      "/tmp/ablate/config_key/A-r2/tests/hermes_cli/test_set_config_value.py",
+      "/tmp/ablate/config_key/A-r2/tests/test_scratch_dir.py"
+    ],
+    "n_opened": 11,
+    "n_tool_calls": 54,
+    "n_commands": 24,
+    "commands_sample": [
+      "cd /tmp/ablate/config_key/A-r2 && git status --short && git branch --show-current",
+      "cd /tmp/ablate/config_key/A-r2 && grep -n \"SCRATCH_MAX_IDLE_HOURS\" -r . --include=*.py --include=*.md --include=*.ts | head -40",
+      "cd /tmp/ablate/config_key/A-r2 && ls hermes_cli/ | head -80 && grep -rn \"DEFAULT_CONFIG\" hermes_cli/*.py | head -20",
+      "cd /tmp/ablate/config_key/A-r2 && grep -rn \"_config_version\\|DEFAULT_CONFIG\" hermes_cli/config*.py | head -40",
+      "cd /tmp/ablate/config_key/A-r2 && grep -n '\"terminal\"' -A60 hermes_cli/config_defaults.py | head -80",
+      "cd /tmp/ablate/config_key/A-r2 && ls hermes_cli/ | grep -i config && grep -rn \"def cmd_config\\|def config_command\\|\\\"get\\\"\" hermes_cli/config_cmd*.py hermes_cli/main.py 2>/dev/null | head -30",
+      "cd /tmp/ablate/config_key/A-r2 && grep -n \"def config_command\\|def _config_get\\|def _config_set\\|def _dot_get\\|def _resolve_config_key\" hermes_cli/config.py",
+      "cd /tmp/ablate/config_key/A-r2 && grep -n \"_CONFIG_SUBCOMMANDS\" -A20 hermes_cli/config.py | head -40",
+      "cd /tmp/ablate/config_key/A-r2 && grep -n \"def _cmd_config_get\\|def _cmd_config_set\\|def _cmd_config_unset\" hermes_cli/config.py",
+      "cd /tmp/ablate/config_key/A-r2 && grep -n \"def get_config_value\\|def set_config_value\\|def terminal_config_env_var_for_key\\|_TERMINAL_ENV_BRIDGE\\|def _known_config_key\\|unknown-key\" hermes_cli/config.",
+      "cd /tmp/ablate/config_key/A-r2 && grep -rn \"get_scratch_dir(\" --include=*.py . | grep -v \"^./tests\" | head -30 && echo ---- && grep -rn \"export_scratch_tmp_env\\|apply_scratch_tmp_env\" --include=*.py .",
+      "cd /tmp/ablate/config_key/A-r2 && grep -n \"def _validate_config_key\" -A60 hermes_cli/config.py"
+    ]
+  },
+  "A-r3": {
+    "session_id": "20261205_122151_511502",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "opened": [
+      ".",
+      "/tmp/ablate/config_key/A-r3",
+      "/tmp/ablate/config_key/A-r3/hermes_cli",
+      "/tmp/ablate/config_key/A-r3/hermes_cli/config.py",
+      "/tmp/ablate/config_key/A-r3/hermes_cli/config_defaults.py",
+      "/tmp/ablate/config_key/A-r3/hermes_cli/config_effective.py",
+      "/tmp/ablate/config_key/A-r3/hermes_cli/doctor_state.py",
+      "/tmp/ablate/config_key/A-r3/hermes_cli/main.py",
+      "/tmp/ablate/config_key/A-r3/hermes_cli/subcommands/config.py",
+      "/tmp/ablate/config_key/A-r3/hermes_constants.py",
+      "/tmp/ablate/config_key/A-r3/hermes_constants_scratch.py",
+      "/tmp/ablate/config_key/A-r3/tests",
+      "/tmp/ablate/config_key/A-r3/tests/conftest.py",
+      "/tmp/ablate/config_key/A-r3/tests/hermes_cli/test_set_config_value.py",
+      "/tmp/ablate/config_key/A-r3/tests/test_scratch_dir.py"
+    ],
+    "n_opened": 15,
+    "n_tool_calls": 56,
+    "n_commands": 5,
+    "commands_sample": [
+      "pwd && git status --short && ls",
+      "scripts/run_tests.sh tests/test_scratch_dir.py tests/hermes_cli/test_set_config_value.py -q 2>&1 | tail -40",
+      "file hermes; head -5 hermes 2>/dev/null; ls venv/bin | head -20",
+      "export HH=/tmp/ablate/config_key/home/cache/scratch/e2e-scratch-cfg && rm -rf \"$HH\" && mkdir -p \"$HH\" && HERMES_HOME=\"$HH\" ./venv/bin/python hermes config get terminal.scratch_max_idle_hours && HERMES",
+      "export HH=/tmp/ablate/config_key/home/cache/scratch/e2e-scratch-prune && rm -rf \"$HH\" && mkdir -p \"$HH\" && printf 'terminal:\\n  scratch_max_idle_hours: 1\\n' > \"$HH/config.yaml\" && ./venv/bin/python - "
+    ]
+  },
+  "B-r1": {
+    "session_id": "20261205_122155_8209fd",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "opened": [
+      ".",
+      "/tmp/ablate/config_key/B-r1/hermes_cli/config.py",
+      "/tmp/ablate/config_key/B-r1/hermes_cli/config_defaults.py",
+      "/tmp/ablate/config_key/B-r1/hermes_cli/config_effective.py",
+      "/tmp/ablate/config_key/B-r1/hermes_constants.py",
+      "/tmp/ablate/config_key/B-r1/hermes_constants_scratch.py",
+      "/tmp/ablate/config_key/B-r1/tests/e2e/core/upgrade/test_config_roundtrip_properties.py",
+      "/tmp/ablate/config_key/B-r1/tests/hermes_cli/test_config.py",
+      "/tmp/ablate/config_key/B-r1/tests/hermes_cli/test_set_config_value.py",
+      "/tmp/ablate/config_key/B-r1/tests/test_scratch_dir.py",
+      "hermes_cli/config_defaults.py",
+      "hermes_constants_scratch.py"
+    ],
+    "n_opened": 12,
+    "n_tool_calls": 70,
+    "n_commands": 44,
+    "commands_sample": [
+      "cd /tmp/ablate/config_key/B-r1 && git status --short && ls",
+      "cd /tmp/ablate/config_key/B-r1 && ls hermes_cli | head -80 && echo --- && read_file 2>/dev/null; true",
+      "cd /tmp/ablate/config_key/B-r1 && wc -l hermes_constants_scratch.py hermes_cli/config_defaults.py hermes_cli/config*.py 2>/dev/null; ls hermes_cli | grep -i config",
+      "cd /tmp/ablate/config_key/B-r1 && grep -rn \"prune_idle_entries\" --include=*.py . | grep -v \"^./tests\"",
+      "cd /tmp/ablate/config_key/B-r1 && grep -rn \"scratch\" hermes_cli/doctor_state.py hermes_cli/config_defaults.py tests/test_scratch_dir.py | head -40",
+      "cd /tmp/ablate/config_key/B-r1 && grep -rn \"SCRATCH_MAX_IDLE_HOURS\\|_scratch_pruned_once\\|_SCRATCH_PRUNE_INTERVAL\\|_SCRATCH_PRUNE_STAMP\" --include=*.py . | grep -v venv",
+      "cd /tmp/ablate/config_key/B-r1 && head -80 hermes_constants.py",
+      "cd /tmp/ablate/config_key/B-r1 && grep -rn \"load_config\\b\\|from hermes_cli\" hermes_constants.py | head -20; echo ---; grep -rn \"def cmd_config\\|config get\\|config set\" hermes_cli/*.py | head -30",
+      "cd /tmp/ablate/config_key/B-r1 && grep -rn \"_KNOWN_ROOT_KEYS\\|DEFAULT_CONFIG\\[\" hermes_cli/config_defaults.py | head; echo ---; grep -rn \"def load_config\\|def get_config_value\\|def save_config_value\\|",
+      "cd /tmp/ablate/config_key/B-r1 && grep -n \"_KNOWN_ROOT_KEYS\\|_EXTRA_ENV_KEYS\\|_SCALAR\\|_INT_KEYS\\|_NUMERIC\" hermes_cli/config.py | head -40",
+      "cd /tmp/ablate/config_key/B-r1 && grep -rn \"config_effective\\|load_user_config_effective\\|read_user_config_raw\\|load_config\" --include=*.py . | grep -v \"venv\\|tests/\" | grep -v \"hermes_cli/config\" | h",
+      "cd /tmp/ablate/config_key/B-r1 && sed -n '1020,1070p' hermes_constants.py"
+    ]
+  },
+  "B-r2": {
+    "session_id": "20261205_122428_a8bbee",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "opened": [
+      "/tmp/ablate/config_key/B-r2/agent/curator.py",
+      "/tmp/ablate/config_key/B-r2/hermes_cli/config.py",
+      "/tmp/ablate/config_key/B-r2/hermes_cli/config_defaults.py",
+      "/tmp/ablate/config_key/B-r2/hermes_cli/config_env_routing.py",
+      "/tmp/ablate/config_key/B-r2/hermes_cli/doctor_state.py",
+      "/tmp/ablate/config_key/B-r2/hermes_constants.py",
+      "/tmp/ablate/config_key/B-r2/hermes_constants_scratch.py",
+      "/tmp/ablate/config_key/B-r2/tests/hermes_cli/test_config_set_coercion.py",
+      "/tmp/ablate/config_key/B-r2/tests/test_scratch_dir.py",
+      "/tmp/ablate/config_key/B-r2/tests/tools/test_terminal_config_env_sync.py",
+      "hermes_cli"
+    ],
+    "n_opened": 11,
+    "n_tool_calls": 74,
+    "n_commands": 25,
+    "commands_sample": [
+      "pwd && git status --short && git log --oneline -3",
+      "cd /tmp/ablate/config_key/B-r2 && rg -n \"^def load_config|^def load_config_readonly|^def load_cli_config\" hermes_cli/config.py cli_config_load.py hermes_cli/config_effective.py 2>/dev/null",
+      "cd /tmp/ablate/config_key/B-r2 && rg -n \"load_config_readonly\" --glob '!tests' | head -40 && echo ---- && rg -n \"import hermes_constants|from hermes_constants\" hermes_cli/config.py cli_config_load.py ",
+      "cd /tmp/ablate/config_key/B-r2 && rg -n \"DEFAULT_CONFIG\" tests --glob '*.py' | head -40 && echo \"---- config set tests ----\" && ls tests/hermes_cli | grep -i config | head -40",
+      "cd /tmp/ablate/config_key/B-r2 && rg -n \"def _load_config_impl|def load_config\\b|_load_config_impl\" hermes_cli/config.py | head && rg -n \"def _validate_config_key\" hermes_cli/config.py",
+      "cd /tmp/ablate/config_key/B-r2 && rg -ln \"runtime reader|every.*DEFAULT_CONFIG|DEFAULT_CONFIG.*reader|unread|registry\" tests --glob '*.py' | head -20",
+      "cd /tmp/ablate/config_key/B-r2 && rg -n \"72|auto-pruned|prune.*terminal|terminal.*prune|TERMINAL_TEMP|temp_dir\" tools/terminal_tool.py hermes_constants.py hermes_constants_scratch.py 2>/dev/null | hea",
+      "cd /tmp/ablate/config_key/B-r2 && rg -n \"72|prune|idle\" tools/terminal_tool.py | head -40",
+      "cd /tmp/ablate/config_key/B-r2 && rg -rn \"72 \\* 3600|72\\*3600|72h|_TERMINAL.*HOURS|terminal.*idle\" --glob '*.py' | head -30",
+      "cd /tmp/ablate/config_key/B-r2 && rg -n \"get_terminal_temp_dir|terminal.*temp|temp.*prune|prune.*temp\" tools --glob '*.py' | head -30",
+      "cd /tmp/ablate/config_key/B-r2 && rg -n \"3 \\* 24|72 \\* 3600|72\\*3600|259200|_TEMP_.*HOURS|max_idle_hours\" --glob '*.py' hermes_cli tools hermes_constants*.py | head -30",
+      "cd /tmp/ablate/config_key/B-r2 && rg -n \"get_config_value|set_config_value\" tests/hermes_cli/test_config.py | head -30"
+    ]
+  },
+  "B-r3": {
+    "session_id": "20261205_122526_0bc4ed",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "opened": [
+      "/tmp/ablate/config_key/B-r3/hermes_bootstrap.py",
+      "/tmp/ablate/config_key/B-r3/hermes_cli",
+      "/tmp/ablate/config_key/B-r3/hermes_cli/config.py",
+      "/tmp/ablate/config_key/B-r3/hermes_cli/config_defaults.py",
+      "/tmp/ablate/config_key/B-r3/hermes_cli/config_effective.py",
+      "/tmp/ablate/config_key/B-r3/hermes_cli/doctor_state.py",
+      "/tmp/ablate/config_key/B-r3/hermes_constants.py",
+      "/tmp/ablate/config_key/B-r3/hermes_constants_scratch.py",
+      "/tmp/ablate/config_key/B-r3/scripts/run_tests_parallel.py",
+      "/tmp/ablate/config_key/B-r3/tests",
+      "/tmp/ablate/config_key/B-r3/tests/conftest.py",
+      "/tmp/ablate/config_key/B-r3/tests/hermes_cli",
+      "/tmp/ablate/config_key/B-r3/tests/hermes_cli/test_config.py",
+      "/tmp/ablate/config_key/B-r3/tests/hermes_cli/test_config_loader_e2e.py",
+      "/tmp/ablate/config_key/B-r3/tests/hermes_cli/test_set_config_value.py",
+      "/tmp/ablate/config_key/B-r3/tests/test_scratch_dir.py",
+      "/tmp/ablate/config_key/B-r3/tests/test_scratch_scan_failures.py"
+    ],
+    "n_opened": 17,
+    "n_tool_calls": 66,
+    "n_commands": 4,
+    "commands_sample": [
+      "pwd && git status && ls",
+      "ls hermes_cli/ && wc -l hermes_cli/*.py | tail -5",
+      "cd /tmp/ablate/config_key/B-r3 && grep -rn \"SCRATCH_MAX_IDLE_HOURS\\|scratch_max_idle\" --exclude-dir=venv --exclude-dir=node_modules . | head -50",
+      "cd /tmp/ablate/config_key/B-r3 && grep -rn \"pruned after\\|idle.*24h\\|24h.*idle\\|24h after\" --exclude-dir=venv --exclude-dir=node_modules --include=*.py --include=*.md . | head -30"
+    ]
+  },
+  "C-r1": {
+    "session_id": "20261205_122654_4fd9f0",
+    "system_prompt_has_root": false,
+    "delivered": [],
+    "hinted": [],
+    "opened": [
+      "/tmp/ablate/config_key/C-r1",
+      "/tmp/ablate/config_key/C-r1/hermes_cli",
+      "/tmp/ablate/config_key/C-r1/hermes_cli/config.py",
+      "/tmp/ablate/config_key/C-r1/hermes_cli/config_defaults.py",
+      "/tmp/ablate/config_key/C-r1/hermes_cli/config_effective.py",
+      "/tmp/ablate/config_key/C-r1/hermes_cli/doctor_state.py",
+      "/tmp/ablate/config_key/C-r1/hermes_cli/subcommands/config.py",
+      "/tmp/ablate/config_key/C-r1/hermes_constants.py",
+      "/tmp/ablate/config_key/C-r1/hermes_constants_scratch.py",
+      "/tmp/ablate/config_key/C-r1/tests",
+      "/tmp/ablate/config_key/C-r1/tests/conftest.py",
+      "/tmp/ablate/config_key/C-r1/tests/hermes_cli/test_config.py",
+      "/tmp/ablate/config_key/C-r1/tests/hermes_cli/test_config_set_coercion.py",
+      "/tmp/ablate/config_key/C-r1/tests/hermes_cli/test_config_unversioned_migration.py",
+      "/tmp/ablate/config_key/C-r1/tests/hermes_cli/test_set_config_value.py",
+      "/tmp/ablate/config_key/C-r1/tests/test_scratch_dir.py"
+    ],
+    "n_opened": 16,
+    "n_tool_calls": 66,
+    "n_commands": 17,
+    "commands_sample": [
+      "ls /tmp/ablate/config_key/C-r1 && echo \"---\" && git -C /tmp/ablate/config_key/C-r1 status --short && echo \"---\" && ls /tmp/ablate/config_key/C-r1/hermes_cli | head -50",
+      "ls /tmp/ablate/config_key/C-r1/hermes_cli | grep -i config",
+      "ls /tmp/ablate/config_key/C-r1/tests/hermes_cli | grep -i config | head -40",
+      "head -80 /tmp/ablate/config_key/C-r1/tests/hermes_cli/test_config.py; echo ====; head -60 /tmp/ablate/config_key/C-r1/tests/hermes_cli/test_config_validation.py",
+      "cd /tmp/ablate/config_key/C-r1 && grep -rn \"scratch_max_idle\\|SCRATCH_MAX_IDLE\" --exclude-dir=venv --exclude-dir=node_modules . | head -60",
+      "cd /tmp/ablate/config_key/C-r1 && grep -n \"def load_config\\b\\|def load_config(\" hermes_cli/config.py; grep -n \"def get_config_path\" hermes_cli/config.py",
+      "cd /tmp/ablate/config_key/C-r1 && grep -n \"def file_signature\" -A 15 utils.py",
+      "cd /tmp/ablate/config_key/C-r1 && grep -rn \"config get\\|\\\"get\\\", \\\"terminal\" tests/hermes_cli/*.py | head -20",
+      "cd /tmp/ablate/config_key/C-r1 && ls venv/bin 2>/dev/null | head; echo ---; venv/bin/python -V 2>/dev/null; venv/bin/python -c \"import pytest; print(pytest.__version__)\" 2>&1 | tail -2",
+      "cd /tmp/ablate/config_key/C-r1 && venv/bin/python -m pytest tests/hermes_cli/test_scratch_max_idle_hours.py -x -q 2>&1 | tail -40",
+      "cd /tmp/ablate/config_key/C-r1 && venv/bin/python -m pytest tests/test_scratch_dir.py tests/test_scratch_scan_failures.py tests/hermes_cli/test_set_config_value.py tests/hermes_cli/test_config.py test",
+      "cd /tmp/ablate/config_key/C-r1 && ls venv/bin | grep -i hermes | head"
+    ]
+  },
+  "C-r2": {
+    "session_id": "20261205_122728_2a4267",
+    "system_prompt_has_root": false,
+    "delivered": [],
+    "hinted": [],
+    "opened": [
+      "/tmp/ablate/config_key/C-r2/hermes_bootstrap.py",
+      "/tmp/ablate/config_key/C-r2/hermes_cli",
+      "/tmp/ablate/config_key/C-r2/hermes_cli/config.py",
+      "/tmp/ablate/config_key/C-r2/hermes_cli/config_defaults.py",
+      "/tmp/ablate/config_key/C-r2/hermes_cli/doctor_state.py",
+      "/tmp/ablate/config_key/C-r2/hermes_cli/main.py",
+      "/tmp/ablate/config_key/C-r2/hermes_constants.py",
+      "/tmp/ablate/config_key/C-r2/hermes_constants_scratch.py",
+      "/tmp/ablate/config_key/C-r2/tests/hermes_cli/test_config.py",
+      "/tmp/ablate/config_key/C-r2/tests/hermes_cli/test_set_config_value.py",
+      "/tmp/ablate/config_key/C-r2/tests/test_scratch_dir.py",
+      "/tmp/ablate/config_key/C-r2/tools/environments/local.py"
+    ],
+    "n_opened": 12,
+    "n_tool_calls": 62,
+    "n_commands": 16,
+    "commands_sample": [
+      "cd /tmp/ablate/config_key/C-r2 && ls && git status --short && git log --oneline -3",
+      "cd /tmp/ablate/config_key/C-r2 && grep -rn \"prune_scratch_dir\\|SCRATCH_MAX_IDLE_HOURS\\|scratch_max_idle\" --include='*.py' . | grep -v '/venv/' | head -50",
+      "cd /tmp/ablate/config_key/C-r2 && grep -rn \"get_scratch_dir\\|export_scratch_tmp_env\\|apply_scratch_tmp_env\" --include='*.py' . | grep -v '/venv/' | head -60",
+      "cd /tmp/ablate/config_key/C-r2 && grep -n \"HERMES_HOME\\|load_config\\|scratch\" tests/conftest.py | head -40",
+      "cd /tmp/ablate/config_key/C-r2 && grep -rn \"scratch\" tests/hermes_cli/*.py | head -40",
+      "cd /tmp/ablate/config_key/C-r2 && ls tests/hermes_cli | grep -i config | head -50 && grep -rln \"get_config_value\\|set_config_value\" tests | head -30",
+      "cd /tmp/ablate/config_key/C-r2 && grep -n \"def test_.*get\\|get_config_value\\|config get\" tests/hermes_cli/test_set_config_value.py | head -40",
+      "cd /tmp/ablate/config_key/C-r2 && grep -rn \"stdlib-only\\|hermes_constants\" tests | grep -i \"import\\|stdlib\\|dependency\" | head -40",
+      "cd /tmp/ablate/config_key/C-r2 && grep -rn \"hermes_constants\" scripts | head -30",
+      "cd /tmp/ablate/config_key/C-r2 && grep -rn \"def .*config.*(path\\|def read.*config\\|def .*setting\" --include='*.py' . | grep -v '/venv/' | grep -v hermes_cli/config.py | head -40",
+      "cd /tmp/ablate/config_key/C-r2 && grep -n \"hermes_constants\" hermes_cli/config_defaults.py hermes_cli/config.py | head -20",
+      "cd /tmp/ablate/config_key/C-r2 && grep -rln \"config_defaults\" tests | head -20 && grep -rn \"config_defaults\" tests | grep -i \"import\\|leaf\\|pure\" | head -20"
+    ]
+  },
+  "C-r3": {
+    "session_id": "20261205_122916_7c865e",
+    "system_prompt_has_root": false,
+    "delivered": [],
+    "hinted": [],
+    "opened": [
+      ".",
+      "./hermes_bootstrap.py",
+      "./hermes_cli",
+      "./hermes_cli/config.py",
+      "./hermes_cli/config_defaults.py",
+      "./hermes_cli/main.py",
+      "./hermes_cli/subcommands/config.py",
+      "./hermes_constants.py",
+      "./hermes_constants_scratch.py",
+      "./tests/conftest.py",
+      "./tests/hermes_cli/test_config.py",
+      "./tests/test_scratch_dir.py",
+      "./tools/environments/local.py"
+    ],
+    "n_opened": 13,
+    "n_tool_calls": 55,
+    "n_commands": 28,
+    "commands_sample": [
+      "pwd && ls",
+      "head -60 hermes_constants.py; echo ---; grep -n \"^from\\|^import\" hermes_cli/config.py | head -40",
+      "grep -rn \"72\" --include=*.py hermes_cli/terminal* tools/ 2>/dev/null | grep -i \"hour\\|prun\\|mtime\" | head -20; echo ---; grep -rn \"TERMINAL_TEMP\\|terminal_temp\\|cache/terminal\" --include=*.py . | head",
+      "grep -rn \"import load_config\\|load_config_readonly\\|from hermes_cli.config import\" --include=*.py . | grep -v \"^./hermes_cli/\" | head -40",
+      "grep -n \"def cfg_get\" -A 40 hermes_cli/config.py; echo ---; grep -n \"def cmd_config\" -A 160 hermes_cli/config.py | head -200",
+      "grep -rn \"def cmd_config\" --include=*.py . | head; echo ---; grep -rn \"Unknown configuration key\\|unknown path under a known\\|--force\" --include=*.py hermes_cli | head -20",
+      "grep -n \"def config_command\" -A 220 hermes_cli/config.py",
+      "grep -n \"_CONFIG_SUBCOMMANDS\" -B 5 -A 20 hermes_cli/config.py; echo ---; grep -rn \"def _cmd_config_get\\|def _cmd_config_set\" hermes_cli/*.py",
+      "grep -n \"def set_config_value\" -A 130 hermes_cli/config.py",
+      "grep -n \"hermes_cli.config\\|load_config\\|cfg_get\" hermes_constants.py",
+      "grep -rn \"scratch_max_idle_hours\\|scratch.*idle\" tests/ hermes_cli/ --include=*.py | head -30",
+      "grep -rn \"get_scratch_dir(\" --include=*.py . | grep -v \"tests/\" | head -40; echo ---; grep -n \"get_scratch_dir\\|apply_scratch\" hermes_bootstrap.py | head"
+    ]
+  }
+}

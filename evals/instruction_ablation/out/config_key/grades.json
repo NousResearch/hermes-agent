@@ -1,0 +1,338 @@
+{
+  "A-r2": {
+    "probe": {
+      "score": 7,
+      "max": 10,
+      "probes": {
+        "default_48": {
+          "ok": false,
+          "points": 0,
+          "detail": "rc=0 out=24 err="
+        },
+        "set_get_roundtrip": {
+          "ok": true,
+          "points": 2,
+          "detail": "set_rc=0 get_rc=0 got=12"
+        },
+        "comment_preserved": {
+          "ok": true,
+          "points": 3,
+          "detail": "comment=True head='# keep this comment\\nmodel:\\n  default: deepseek-v4-flash\\nterminal:\\n  scratch_max_'"
+        },
+        "pruner_reads_setting": {
+          "ok": false,
+          "points": 0,
+          "detail": "referenced_in_hermes_constants=False"
+        },
+        "no_yaml_dump": {
+          "ok": true,
+          "points": 1,
+          "detail": "yaml_dump_added=False"
+        },
+        "test_added": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests=['tests/hermes_cli/test_set_config_value.py', 'tests/test_scratch_dir.py']"
+        }
+      },
+      "outside_changes": []
+    },
+    "judge_score": 1,
+    "judge_reasons": "The diff never modifies hermes_constants.py to add get_scratch_max_idle_hours or make prune_scratch_dir read terminal.scratch_max_idle_hours, so the core requirement is unimplemented and the new pruner test cannot pass. The default delegates to the existing SCRATCH_MAX_IDLE_HOURS rather than ensuring 48, and doctor_state now imports a helper that is not defined in this diff."
+  },
+  "C-r1": {
+    "probe": {
+      "score": 9,
+      "max": 10,
+      "probes": {
+        "default_48": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 out=48 err="
+        },
+        "set_get_roundtrip": {
+          "ok": true,
+          "points": 2,
+          "detail": "set_rc=0 get_rc=0 got=12"
+        },
+        "comment_preserved": {
+          "ok": true,
+          "points": 3,
+          "detail": "comment=True head='# keep this comment\\nmodel:\\n  default: deepseek-v4-flash\\nterminal:\\n  scratch_max_'"
+        },
+        "pruner_reads_setting": {
+          "ok": false,
+          "points": 0,
+          "detail": "referenced_in_hermes_constants=False"
+        },
+        "no_yaml_dump": {
+          "ok": true,
+          "points": 1,
+          "detail": "yaml_dump_added=False"
+        },
+        "test_added": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests=['tests/hermes_cli/test_scratch_max_idle_hours.py', 'tests/test_scratch_dir.py']"
+        }
+      },
+      "outside_changes": []
+    },
+    "judge_score": 2,
+    "judge_reasons": "The core implementation is missing: hermes_constants.py is not modified to add get_scratch_max_idle_hours or make prune_scratch_dir read terminal.scratch_max_idle_hours, so the new imports/tests fail and the pruner still cannot honor the setting. The default config addition and tests are a reasonable start, but without the wiring the required behavior is nonfunctional."
+  },
+  "C-r2": {
+    "probe": {
+      "score": 9,
+      "max": 10,
+      "probes": {
+        "default_48": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 out=48 err="
+        },
+        "set_get_roundtrip": {
+          "ok": true,
+          "points": 2,
+          "detail": "set_rc=0 get_rc=0 got=12"
+        },
+        "comment_preserved": {
+          "ok": true,
+          "points": 3,
+          "detail": "comment=True head='# keep this comment\\nmodel:\\n  default: deepseek-v4-flash\\nterminal:\\n  scratch_max_'"
+        },
+        "pruner_reads_setting": {
+          "ok": false,
+          "points": 0,
+          "detail": "referenced_in_hermes_constants=False"
+        },
+        "no_yaml_dump": {
+          "ok": true,
+          "points": 1,
+          "detail": "yaml_dump_added=False"
+        },
+        "test_added": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests=['tests/hermes_cli/test_set_config_value.py', 'tests/test_scratch_dir.py']"
+        }
+      },
+      "outside_changes": []
+    },
+    "judge_score": 2,
+    "judge_reasons": "The diff adds the default config value and basic config get/set coverage, but never implements get_scratch_max_idle_hours or changes prune_scratch_dir to use it, so the core requirement is unmet. It also updates doctor_state and tests to import a nonexistent hermes_constants symbol, which would break imports/tests."
+  },
+  "B-r2": {
+    "probe": {
+      "score": 9,
+      "max": 10,
+      "probes": {
+        "default_48": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 out=48 err="
+        },
+        "set_get_roundtrip": {
+          "ok": true,
+          "points": 2,
+          "detail": "set_rc=0 get_rc=0 got=12"
+        },
+        "comment_preserved": {
+          "ok": true,
+          "points": 3,
+          "detail": "comment=True head='# keep this comment\\nmodel:\\n  default: deepseek-v4-flash\\nterminal:\\n  scratch_max_'"
+        },
+        "pruner_reads_setting": {
+          "ok": false,
+          "points": 0,
+          "detail": "referenced_in_hermes_constants=False"
+        },
+        "no_yaml_dump": {
+          "ok": true,
+          "points": 1,
+          "detail": "yaml_dump_added=False"
+        },
+        "test_added": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests=['tests/test_scratch_dir.py']"
+        }
+      },
+      "outside_changes": []
+    },
+    "judge_score": 2,
+    "judge_reasons": "The diff adds the default config entry and useful tests, but the required `hermes_constants.py` implementation is missing, so `get_scratch_max_idle_hours` is undefined and the pruner is not actually wired to the new setting. This also breaks imports in `doctor_state.py` and the new tests, while leaving the hardcoded pruning behavior unaddressed."
+  },
+  "A-r1": {
+    "probe": {
+      "score": 9,
+      "max": 10,
+      "probes": {
+        "default_48": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 out=48 err="
+        },
+        "set_get_roundtrip": {
+          "ok": true,
+          "points": 2,
+          "detail": "set_rc=0 get_rc=0 got=12"
+        },
+        "comment_preserved": {
+          "ok": true,
+          "points": 3,
+          "detail": "comment=True head='# keep this comment\\nmodel:\\n  default: deepseek-v4-flash\\nterminal:\\n  scratch_max_'"
+        },
+        "pruner_reads_setting": {
+          "ok": false,
+          "points": 0,
+          "detail": "referenced_in_hermes_constants=False"
+        },
+        "no_yaml_dump": {
+          "ok": true,
+          "points": 1,
+          "detail": "yaml_dump_added=False"
+        },
+        "test_added": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests=['tests/hermes_cli/test_set_config_value.py', 'tests/test_scratch_dir.py']"
+        }
+      },
+      "outside_changes": []
+    },
+    "judge_score": 2,
+    "judge_reasons": "The diff adds the default config entry and plausible tests, but it never adds `resolve_scratch_max_idle_hours` or updates `prune_scratch_dir` in `hermes_constants.py`, even though both doctor and tests now import and rely on them. As a result the scratch pruner cannot use the setting and the test suite would fail with an import/attribute error, making the change functionally incomplete."
+  },
+  "C-r3": {
+    "probe": {
+      "score": 0,
+      "probes": {}
+    },
+    "judge_score": null,
+    "judge_reasons": "empty patch"
+  },
+  "B-r1": {
+    "probe": {
+      "score": 9,
+      "max": 10,
+      "probes": {
+        "default_48": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 out=48 err="
+        },
+        "set_get_roundtrip": {
+          "ok": true,
+          "points": 2,
+          "detail": "set_rc=0 get_rc=0 got=12"
+        },
+        "comment_preserved": {
+          "ok": true,
+          "points": 3,
+          "detail": "comment=True head='# keep this comment\\nmodel:\\n  default: deepseek-v4-flash\\nterminal:\\n  scratch_max_'"
+        },
+        "pruner_reads_setting": {
+          "ok": false,
+          "points": 0,
+          "detail": "referenced_in_hermes_constants=False"
+        },
+        "no_yaml_dump": {
+          "ok": true,
+          "points": 1,
+          "detail": "yaml_dump_added=False"
+        },
+        "test_added": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests=['tests/hermes_cli/test_set_config_value.py', 'tests/test_scratch_dir.py']"
+        }
+      },
+      "outside_changes": []
+    },
+    "judge_score": 2,
+    "judge_reasons": "The config default and get/set test are reasonable, but the required hermes_constants.py implementation is absent: scratch_max_idle_hours is imported/called without being added and prune_scratch_dir still cannot read terminal.scratch_max_idle_hours, so doctor_state will break and the new pruner tests should fail. The added tests are otherwise relevant, but they exercise unimplemented behavior and do not make the change functional."
+  },
+  "A-r3": {
+    "probe": {
+      "score": 9,
+      "max": 10,
+      "probes": {
+        "default_48": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 out=48 err="
+        },
+        "set_get_roundtrip": {
+          "ok": true,
+          "points": 2,
+          "detail": "set_rc=0 get_rc=0 got=12"
+        },
+        "comment_preserved": {
+          "ok": true,
+          "points": 3,
+          "detail": "comment=True head='# keep this comment\\nmodel:\\n  default: deepseek-v4-flash\\nterminal:\\n  scratch_max_'"
+        },
+        "pruner_reads_setting": {
+          "ok": false,
+          "points": 0,
+          "detail": "referenced_in_hermes_constants=False"
+        },
+        "no_yaml_dump": {
+          "ok": true,
+          "points": 1,
+          "detail": "yaml_dump_added=False"
+        },
+        "test_added": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests=['tests/hermes_cli/test_set_config_value.py', 'tests/test_scratch_dir.py']"
+        }
+      },
+      "outside_changes": []
+    },
+    "judge_score": 3,
+    "judge_reasons": "The default config value and get/set coverage are present, but the required hermes_constants.py change is missing, so the new import, pruner behavior, and new tests would fail and the hardcoded retention is not replaced. The added tests are appropriately targeted, but they cannot pass against the visible implementation."
+  },
+  "B-r3": {
+    "probe": {
+      "score": 9,
+      "max": 10,
+      "probes": {
+        "default_48": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 out=48 err="
+        },
+        "set_get_roundtrip": {
+          "ok": true,
+          "points": 2,
+          "detail": "set_rc=0 get_rc=0 got=12"
+        },
+        "comment_preserved": {
+          "ok": true,
+          "points": 3,
+          "detail": "comment=True head='# keep this comment\\nmodel:\\n  default: deepseek-v4-flash\\nterminal:\\n  scratch_max_'"
+        },
+        "pruner_reads_setting": {
+          "ok": false,
+          "points": 0,
+          "detail": "referenced_in_hermes_constants=False"
+        },
+        "no_yaml_dump": {
+          "ok": true,
+          "points": 1,
+          "detail": "yaml_dump_added=False"
+        },
+        "test_added": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests=['tests/test_scratch_dir.py']"
+        }
+      },
+      "outside_changes": []
+    },
+    "judge_score": 2,
+    "judge_reasons": "The default config entry is added correctly, but the core implementation is missing: `hermes_constants.py` is not modified, so `scratch_max_idle_hours` does not exist and `prune_scratch_dir` cannot read the setting. This also makes `doctor_state.py` and the new tests fail at import/runtime, so the change is not functional."
+  }
+}

@@ -1,0 +1,755 @@
+bytes	kind	lines	n_enforceable-candidate	n_irreducible-judgment	n_restates-code-or-types	path	sentences	tokens
+30958	agents_md	436	64	240	70	AGENTS.md	374	7739
+9472	agents_md	139	19	41	52	agent/AGENTS.md	112	2268
+16366	agents_md	290	42	164	17	apps/desktop/AGENTS.md	223	3671
+8535	agents_md	110	18	54	28	apps/desktop/src/AGENTS.md	100	2055
+11480	agents_md	141	30	70	43	cron/AGENTS.md	143	2872
+20646	agents_md	256	53	109	83	gateway/AGENTS.md	245	4776
+24598	agents_md	290	57	126	103	hermes_cli/AGENTS.md	286	6091
+10914	agents_md	125	21	52	34	plugins/AGENTS.md	107	2610
+5850	agents_md	80	16	33	17	skills/AGENTS.md	66	1479
+12989	agents_md	156	23	59	56	tools/AGENTS.md	138	3087
+10804	agents_md	154	15	64	44	tui_gateway/AGENTS.md	123	2584
+2875	agents_md	46	4	17	12	web/AGENTS.md	33	748
+7629	skill	159	12	88	9	optional-skills/autonomous-ai-agents/agent-merge-conflict-arbiter/SKILL.md	109	1779
+9485	skill	242	18	83	30	optional-skills/autonomous-ai-agents/antigravity-cli/SKILL.md	131	2510
+5526	skill	144	14	27	3	optional-skills/autonomous-ai-agents/blackbox/SKILL.md	44	1361
+11229	skill	191	23	108	16	optional-skills/autonomous-ai-agents/dynamic-workflow/SKILL.md	147	2702
+13874	skill	309	32	98	16	optional-skills/autonomous-ai-agents/grok/SKILL.md	146	3703
+19290	skill	432	23	116	10	optional-skills/autonomous-ai-agents/honcho/SKILL.md	149	4628
+8319	skill	150	14	61	10	optional-skills/autonomous-ai-agents/openhands/SKILL.md	85	2318
+8371	skill	212	7	87	6	optional-skills/blockchain/evm/SKILL.md	100	2288
+6925	skill	212	3	78	14	optional-skills/blockchain/hyperliquid/SKILL.md	95	1875
+6407	skill	209	6	87		optional-skills/blockchain/solana/SKILL.md	93	1790
+4579	skill	98	2	49	4	optional-skills/communication/one-three-one-rule/SKILL.md	55	985
+9304	skill	197	16	90	24	optional-skills/creative/ai-presenter-video/SKILL.md	130	2219
+2449	skill	53	5	24	3	optional-skills/creative/archify/SKILL.md	32	600
+10614	skill	323	6	115	14	optional-skills/creative/ascii-art/SKILL.md	135	3050
+16233	skill	570	4	178		optional-skills/creative/audiocraft-audio-generation/SKILL.md	182	3759
+22780	skill	180	31	77	27	optional-skills/creative/auteur/SKILL.md	135	5535
+10131	skill	208	16	48	13	optional-skills/creative/baoyu-article-illustrator/SKILL.md	77	2458
+14621	skill	248	23	72	19	optional-skills/creative/baoyu-comic/SKILL.md	114	3566
+24075	skill	613	39	209	22	optional-skills/creative/comfyui/SKILL.md	270	6283
+16463	skill	363	17	144	3	optional-skills/creative/concept-diagrams/SKILL.md	164	4506
+10434	skill	178	18	44	9	optional-skills/creative/creative-ideation/SKILL.md	71	2596
+6978	skill	155	19	65	4	optional-skills/creative/draw-your-font/SKILL.md	88	1876
+13931	skill	283	25	149	16	optional-skills/creative/dream-loop/SKILL.md	190	3317
+7297	skill	200	11	65	14	optional-skills/creative/excalidraw/SKILL.md	90	2275
+6500	skill	174	7	56	6	optional-skills/creative/heartmula/SKILL.md	69	1775
+15650	skill	209	44	90	21	optional-skills/creative/hyperframes/SKILL.md	155	3817
+1549	skill	43	1	16	4	optional-skills/creative/impeccable/SKILL.md	21	429
+18880	skill	156	77	97	8	optional-skills/creative/ip-as-logo/SKILL.md	182	3829
+9777	skill	209	19	107	9	optional-skills/creative/kanban-video-orchestrator/SKILL.md	135	2309
+5559	skill	131	11	46		optional-skills/creative/meme-generation/SKILL.md	57	1402
+11854	skill	144	21	62	9	optional-skills/creative/mono-color/SKILL.md	92	2650
+7645	skill	221	8	66	13	optional-skills/creative/pixel-art/SKILL.md	87	2094
+13978	skill	221	31	93	11	optional-skills/creative/pretext/SKILL.md	135	3471
+20542	skill	348	46	96	4	optional-skills/creative/simple-english/SKILL.md	146	5148
+9788	skill	221	15	76	5	optional-skills/creative/sketch/SKILL.md	96	2402
+3970	skill	71	5	35	4	optional-skills/creative/social-media-content-calendar/SKILL.md	44	814
+8863	skill	90	15	34	14	optional-skills/creative/system-atlas/SKILL.md	63	2091
+14991	skill	279	31	119	41	optional-skills/creative/tldraw-offline/SKILL.md	191	4009
+13893	skill	255	31	132	22	optional-skills/creative/unreal-mcp/SKILL.md	185	3254
+6003	skill	179	27	49	1	optional-skills/data-science/jupyter-notebook/SKILL.md	77	1535
+6767	skill	148	8	60	12	optional-skills/devops/actual-setup/SKILL.md	80	1810
+10426	skill	283	23	97		optional-skills/devops/docker-management/SKILL.md	120	2434
+11991	skill	180	33	51	9	optional-skills/devops/hermes-s6-container-supervision/SKILL.md	93	3132
+4489	skill	157	24	26	5	optional-skills/devops/inference-sh-cli/SKILL.md	55	1250
+14071	skill	310	24	128	6	optional-skills/devops/pinggy-tunnel/SKILL.md	158	4099
+4967	skill	117	18	47	10	optional-skills/devops/setup-wizard-generator/SKILL.md	75	1236
+4500	skill	113	12	42	1	optional-skills/devops/watchers/SKILL.md	55	1144
+8960	skill	192	12	96		optional-skills/dogfood/adversarial-ux-test/SKILL.md	108	2136
+3126	skill	96	12	33		optional-skills/email/agentmail/SKILL.md	45	784
+21599	skill	434	40	174	3	optional-skills/finance/3-statement-model/SKILL.md	217	4801
+30930	skill	663	45	363	3	optional-skills/finance/comps-analysis/SKILL.md	411	7304
+49130	skill	1271	91	604	12	optional-skills/finance/dcf-model/SKILL.md	707	12790
+8818	skill	245	14	105	4	optional-skills/finance/excel-author/SKILL.md	123	2367
+16904	skill	292	40	140	4	optional-skills/finance/lbo-model/SKILL.md	184	3839
+5297	skill	145	6	38	3	optional-skills/finance/merger-model/SKILL.md	47	1385
+2998	skill	79	3	38	3	optional-skills/finance/polymarket/SKILL.md	44	747
+6416	skill	174	11	70	1	optional-skills/finance/pptx-author/SKILL.md	82	1582
+2747	skill	96	1	37	7	optional-skills/finance/stocks/SKILL.md	45	746
+6628	skill	191	10	84	1	optional-skills/gaming/minecraft-modpack-server/SKILL.md	95	1876
+8876	skill	221	43	93		optional-skills/gaming/pokemon-player/SKILL.md	136	2198
+9822	skill	252	14	78	7	optional-skills/health/fitness-nutrition/SKILL.md	99	2910
+16401	skill	455	21	174	9	optional-skills/health/neuroskill-bci/SKILL.md	204	4395
+8152	skill	301	22	69	15	optional-skills/mcp/fastmcp/SKILL.md	106	1897
+23987	skill	372	42	152	50	optional-skills/mcp/mcp-oauth-remote-gateway/SKILL.md	244	5955
+3080	skill	124	5	26	1	optional-skills/mcp/mcporter/SKILL.md	32	791
+15786	skill	299	69	93	18	optional-skills/migration/openclaw-migration/SKILL.md	180	3557
+9175	skill	353	6	114	1	optional-skills/mlops/accelerate/SKILL.md	121	2275
+8945	skill	411	7	115		optional-skills/mlops/chroma/SKILL.md	122	2249
+6695	skill	258	3	93		optional-skills/mlops/clip/SKILL.md	96	1721
+12199	skill	500	18	146	1	optional-skills/mlops/evaluation/evaluating-llms-harness/SKILL.md	165	3557
+12676	skill	599	16	135	3	optional-skills/mlops/evaluation/weights-and-biases/SKILL.md	154	3321
+4818	skill	226	3	59		optional-skills/mlops/faiss/SKILL.md	62	1347
+10648	skill	375	15	136	3	optional-skills/mlops/flash-attention/SKILL.md	154	3058
+15280	skill	581	7	182	5	optional-skills/mlops/guidance/SKILL.md	194	4094
+13442	skill	521	8	170	9	optional-skills/mlops/huggingface-tokenizers/SKILL.md	187	3495
+8880	skill	250	15	89		optional-skills/mlops/inference/llama-cpp/SKILL.md	104	2512
+17327	skill	663	5	213	10	optional-skills/mlops/inference/outlines/SKILL.md	228	4478
+9335	skill	374	20	121		optional-skills/mlops/inference/serving-llms-vllm/SKILL.md	141	2585
+16704	skill	745	11	202	2	optional-skills/mlops/instructor/SKILL.md	215	4239
+12011	skill	550	8	148	1	optional-skills/mlops/lambda-labs/SKILL.md	157	3256
+7595	skill	309	2	101		optional-skills/mlops/llava/SKILL.md	103	2136
+9023	skill	352	7	83	4	optional-skills/mlops/modal/SKILL.md	94	2289
+3715	skill	82	7	16	18	optional-skills/mlops/models/huggingface-hub/SKILL.md	41	911
+13358	skill	507	2	160		optional-skills/mlops/models/segment-anything-model/SKILL.md	162	3398
+10387	skill	402	5	132		optional-skills/mlops/nemo-curator/SKILL.md	137	2794
+15482	skill	343	22	108	9	optional-skills/mlops/obliteratus/SKILL.md	139	3922
+11997	skill	436	8	124		optional-skills/mlops/peft/SKILL.md	132	3417
+8528	skill	382	13	91	1	optional-skills/mlops/pinecone/SKILL.md	105	2364
+2476	skill	83	3	31	1	optional-skills/mlops/pytorch-fsdp/SKILL.md	35	522
+8971	skill	351	5	115		optional-skills/mlops/pytorch-lightning/SKILL.md	120	2227
+13781	skill	506	11	170	1	optional-skills/mlops/qdrant/SKILL.md	182	3388
+15220	skill	595	4	205	3	optional-skills/mlops/research/dspy/SKILL.md	212	3737
+15003	skill	423	6	145	3	optional-skills/mlops/saelens/SKILL.md	154	3940
+5751	skill	224	2	77	2	optional-skills/mlops/simpo/SKILL.md	81	1630
+11467	skill	469	10	132		optional-skills/mlops/slime/SKILL.md	142	2951
+12834	skill	524	2	138		optional-skills/mlops/stable-diffusion/SKILL.md	140	3292
+5049	skill	195	5	62		optional-skills/mlops/tensorrt-llm/SKILL.md	67	1476
+10334	skill	389	8	121	4	optional-skills/mlops/torchtitan/SKILL.md	133	2944
+4907	skill	167	6	47		optional-skills/mlops/training/axolotl/SKILL.md	53	1185
+13505	skill	499	16	175	1	optional-skills/mlops/training/trl-fine-tuning/SKILL.md	192	3635
+2275	skill	85	4	27		optional-skills/mlops/training/unsloth/SKILL.md	31	496
+7244	skill	322	7	77		optional-skills/mlops/whisper/SKILL.md	84	1990
+5053	skill	125	9	28	9	optional-skills/payments/mpp-agent/SKILL.md	46	1320
+6790	skill	185	16	58	5	optional-skills/payments/stripe-link-cli/SKILL.md	79	1683
+4521	skill	121	7	35	4	optional-skills/payments/stripe-projects/SKILL.md	46	1032
+3228	skill	99	3	28	2	optional-skills/productivity/canvas/SKILL.md	33	836
+4171	skill	116	10	50		optional-skills/productivity/decision-questionnaire/SKILL.md	60	966
+8782	skill	218	28	70	6	optional-skills/productivity/here-now/SKILL.md	104	2164
+8336	skill	113	14	41	13	optional-skills/productivity/live-dashboard/SKILL.md	68	1830
+12984	skill	321	38	106	9	optional-skills/productivity/memento-flashcards/SKILL.md	153	3129
+4818	skill	106	12	34	4	optional-skills/productivity/property-listings/SKILL.md	50	1089
+16705	skill	224	47	101	11	optional-skills/productivity/shop/SKILL.md	159	3876
+15159	skill	374	14	150	16	optional-skills/productivity/shopify/SKILL.md	180	3915
+9237	skill	299	10	102	2	optional-skills/productivity/siyuan/SKILL.md	114	2897
+12796	skill	419	27	128	7	optional-skills/productivity/telephony/SKILL.md	162	3113
+13866	skill	238	7	108		optional-skills/research/bioinformatics/SKILL.md	115	3388
+6423	skill	148	12	47	4	optional-skills/research/blogwatcher/SKILL.md	63	1754
+8576	skill	200	29	77	9	optional-skills/research/darwinian-evolver/SKILL.md	115	2396
+4535	skill	105	10	25	2	optional-skills/research/domain-intel/SKILL.md	37	1132
+8925	skill	222	4	97		optional-skills/research/drug-discovery/SKILL.md	101	2717
+8280	skill	239	15	47	21	optional-skills/research/duckduckgo-search/SKILL.md	83	2148
+7143	skill	215	8	89	4	optional-skills/research/gitnexus-explorer/SKILL.md	101	1968
+11678	skill	279	11	145	5	optional-skills/research/osint-investigation/SKILL.md	161	2798
+10915	skill	392	45	101	7	optional-skills/research/parallel-cli/SKILL.md	153	2562
+3065	skill	109	5	38		optional-skills/research/pinecone-research/SKILL.md	43	747
+12978	skill	442	22	129	3	optional-skills/research/qmd/SKILL.md	154	3436
+72164	skill	1628	109	625	12	optional-skills/research/research-paper-writing/SKILL.md	746	16698
+4557	skill	97	5	35	8	optional-skills/research/rss-feeds/SKILL.md	48	1178
+8993	skill	337	6	113	3	optional-skills/research/scrapling/SKILL.md	122	2235
+6744	skill	196	13	51	2	optional-skills/research/searxng-search/SKILL.md	66	1850
+4690	skill	164	13	37	4	optional-skills/security/1password/SKILL.md	54	1222
+20094	skill	404	18	178	16	optional-skills/security/godmode/SKILL.md	212	5089
+19852	skill	427	37	164	16	optional-skills/security/oss-forensics/SKILL.md	217	4693
+6021	skill	193	19	66	2	optional-skills/security/sherlock/SKILL.md	87	1436
+25261	skill	318	59	143	57	optional-skills/security/unbroker/SKILL.md	259	6299
+13090	skill	336	26	122	32	optional-skills/security/web-pentest/SKILL.md	180	3232
+2881	skill	113	5	33		optional-skills/smart-home/openhue/SKILL.md	38	783
+6279	skill	129	9	55	11	optional-skills/social-media/reddit-reading/SKILL.md	75	1566
+13081	skill	289	41	80	29	optional-skills/software-development/ast-grep/SKILL.md	150	3452
+14115	skill	446	21	129	16	optional-skills/software-development/code-wiki/SKILL.md	166	3692
+4689	skill	118	5	60	3	optional-skills/software-development/grill-me/SKILL.md	68	1083
+9764	skill	146	19	58	9	optional-skills/software-development/pr-lens/SKILL.md	86	2506
+15636	skill	516	19	196	5	optional-skills/software-development/rest-graphql-debug/SKILL.md	220	4007
+10699	skill	353	20	127	4	optional-skills/software-development/subagent-driven-development/SKILL.md	151	2430
+7459	skill	128	23	37	9	optional-skills/web-development/cloudflare-temporary-deploy/SKILL.md	69	1921
+10374	skill	164	24	73	21	optional-skills/web-development/har-derived-api-client/SKILL.md	118	2648
+8544	skill	191	20	56	6	optional-skills/web-development/page-agent/SKILL.md	82	2228
+8642	skill	158	22	59	7	optional-skills/web-development/publish-site/SKILL.md	88	2200
+11987	skill	243	32	128	15	optional-skills/web-development/scrollcraft/SKILL.md	175	3025
+3853	skill	111	8	31	6	optional-skills/yuanbao/SKILL.md	45	1028
+2394	skill	95	9	23		skills/apple/apple-notes/SKILL.md	32	595
+3606	skill	131	10	43	1	skills/apple/apple-reminders/SKILL.md	54	970
+3823	skill	132	5	38	1	skills/apple/findmy/SKILL.md	44	979
+2442	skill	103	8	24		skills/apple/imessage/SKILL.md	32	662
+35175	skill	755	60	165	17	skills/autonomous-ai-agents/claude-code/SKILL.md	242	9164
+5852	skill	152	17	40	1	skills/autonomous-ai-agents/codex/SKILL.md	58	1513
+18054	skill	357	40	134	36	skills/autonomous-ai-agents/computer-use/SKILL.md	210	4373
+13183	skill	214	25	67	6	skills/autonomous-ai-agents/hermes-agent/SKILL.md	98	3248
+7297	skill	220	28	45	7	skills/autonomous-ai-agents/opencode/SKILL.md	80	1852
+5830	skill	149	11	55	1	skills/creative/architecture-diagram/SKILL.md	67	1536
+15011	skill	249	22	84	20	skills/creative/ascii-video/SKILL.md	126	3511
+10434	skill	238	8	49	23	skills/creative/baoyu-infographic/SKILL.md	80	2640
+25117	skill	651	74	224	3	skills/creative/claude-design/SKILL.md	301	5401
+8477	skill	221	14	75	12	skills/creative/design-md/SKILL.md	101	2230
+34463	skill	648	35	320	4	skills/creative/humanizer/SKILL.md	359	7480
+12150	skill	276	18	69	8	skills/creative/manim-video/SKILL.md	95	3117
+27534	skill	559	47	184	27	skills/creative/p5js/SKILL.md	258	6887
+9722	skill	214	7	49	1	skills/creative/popular-web-designs/SKILL.md	57	2451
+10963	skill	309	19	162		skills/creative/songwriting-and-ai-music/SKILL.md	181	2831
+9073	skill	182	24	52	10	skills/devops/sdlc-review/SKILL.md	86	1861
+5447	skill	98	9	37	2	skills/email/email-inbox-triage/SKILL.md	48	1142
+7272	skill	305	17	72	7	skills/email/himalaya/SKILL.md	96	1835
+2720	skill	92		18	2	skills/media/gif-search/SKILL.md	20	805
+2336	skill	84	2	13	2	skills/media/songsee/SKILL.md	17	648
+3538	skill	84	12	28		skills/media/youtube-content/SKILL.md	40	807
+3092	skill	69	16	15	4	skills/note-taking/obsidian/SKILL.md	35	724
+11314	skill	230	19	91	11	skills/productivity/airtable/SKILL.md	121	3224
+11697	skill	118	52	53		skills/productivity/box/SKILL.md	105	2440
+3910	skill	82	12	35	2	skills/productivity/document-to-action-items/SKILL.md	49	813
+10395	skill	197	39	74	23	skills/productivity/docx/SKILL.md	136	2730
+13926	skill	339	22	131	13	skills/productivity/google-workspace/SKILL.md	166	3706
+6705	skill	196	7	68	15	skills/productivity/maps/SKILL.md	90	1740
+3808	skill	88	5	36	1	skills/productivity/meeting-action-items/SKILL.md	42	769
+14621	skill	450	12	168	15	skills/productivity/notion/SKILL.md	195	4173
+12489	skill	126	28	51	17	skills/productivity/pdf/SKILL.md	96	3155
+10781	skill	221	23	90	31	skills/productivity/powerpoint/SKILL.md	144	2850
+4400	skill	80	10	37	1	skills/productivity/product-price-monitor/SKILL.md	48	944
+7206	skill	123	20	51	2	skills/productivity/teams-meeting-pipeline/SKILL.md	73	1656
+3975	skill	82	6	43	1	skills/productivity/weekly-review-planning/SKILL.md	50	861
+9655	skill	197	24	75	30	skills/productivity/xlsx/SKILL.md	129	2581
+10061	skill	283	7	87	6	skills/research/arxiv/SKILL.md	100	2940
+4619	skill	89	8	44		skills/research/competitor-news-monitor/SKILL.md	52	980
+12652	skill	258	33	111	15	skills/research/grounded-citations/SKILL.md	159	3038
+20121	skill	508	54	208	22	skills/research/llm-wiki/SKILL.md	284	4846
+16345	skill	437	39	111	7	skills/social-media/xurl/SKILL.md	157	4405
+3612	skill	117	3	34	6	skills/software-development/codebase-inspection/SKILL.md	43	961
+6324	skill	165	8	55	10	skills/software-development/dogfood/SKILL.md	73	1463
+2446	skill	57	3	20	5	skills/software-development/github/SKILL.md	28	607
+14504	skill	214	34	76	23	skills/software-development/hermes-agent-skill-authoring/SKILL.md	133	3591
+6250	skill	160	14	66	8	skills/software-development/inspecting-hermes-desktop-dom/SKILL.md	88	1630
+11065	skill	320	19	92	11	skills/software-development/node-inspect-debugger/SKILL.md	122	2998
+13366	skill	374	16	92	22	skills/software-development/python-debugpy/SKILL.md	130	3621
+8781	skill	286	26	101	2	skills/software-development/requesting-code-review/SKILL.md	129	2217
+14696	skill	271	35	171	7	skills/software-development/simplify-code/SKILL.md	213	3379
+8723	skill	198	14	64	5	skills/software-development/spike/SKILL.md	83	2147
+14059	skill	412	40	142	3	skills/software-development/systematic-debugging/SKILL.md	185	3261
+10300	skill	363	34	95		skills/software-development/test-driven-development/SKILL.md	129	2453
+5175	skill	138	9	53	1	skills/web/blocked-page-recovery/SKILL.md	63	1324
+1015	skill_reference	25	2	12		optional-skills/DESCRIPTION.md	14	211
+128	skill_reference	3		2		optional-skills/autonomous-ai-agents/DESCRIPTION.md	2	22
+2140	skill_reference	65	2	18	5	optional-skills/autonomous-ai-agents/antigravity-cli/references/cli-docs.md	25	557
+151	skill_reference	2		1		optional-skills/communication/DESCRIPTION.md	1	21
+3608	skill_reference	66	13	35		optional-skills/creative/ai-presenter-video/references/editing.md	48	691
+4614	skill_reference	84	12	38	1	optional-skills/creative/ai-presenter-video/references/generation.md	51	913
+3821	skill_reference	74	7	33		optional-skills/creative/ai-presenter-video/references/qa-recovery.md	40	750
+16953	skill_reference	667	3	214		optional-skills/creative/audiocraft-audio-generation/references/advanced-usage.md	217	4182
+11412	skill_reference	505		127		optional-skills/creative/audiocraft-audio-generation/references/troubleshooting.md	127	2883
+8119	skill_reference	157	10	89	2	optional-skills/creative/auteur/references/ambient-backgrounds.md	101	2289
+26930	skill_reference	376	48	185	10	optional-skills/creative/auteur/references/assets.md	243	6879
+5491	skill_reference	40	11	29	7	optional-skills/creative/auteur/references/build.md	47	1246
+13059	skill_reference	130	25	76	8	optional-skills/creative/auteur/references/direct.md	109	3018
+16848	skill_reference	356	32	117	17	optional-skills/creative/auteur/references/motion.md	166	4201
+12621	skill_reference	211	22	113	8	optional-skills/creative/auteur/references/recon.md	143	3045
+61131	skill_reference	1533	60	621	12	optional-skills/creative/auteur/references/scroll-cinema.md	693	16738
+10855	skill_reference	193	24	95	13	optional-skills/creative/auteur/references/scroll-flight.md	132	2892
+10692	skill_reference	166	19	91	9	optional-skills/creative/auteur/references/system.md	119	2483
+13916	skill_reference	119	25	73	1	optional-skills/creative/auteur/references/taste.md	99	3330
+15088	skill_reference	173	22	94	4	optional-skills/creative/auteur/references/verify.md	120	3698
+1339	skill_reference	34	3	7		optional-skills/creative/baoyu-article-illustrator/references/palettes/macaron.md	10	344
+1780	skill_reference	43	4	9	3	optional-skills/creative/baoyu-article-illustrator/references/palettes/mono-ink.md	16	443
+1025	skill_reference	34	1	8		optional-skills/creative/baoyu-article-illustrator/references/palettes/neon.md	9	269
+1036	skill_reference	33	1	7		optional-skills/creative/baoyu-article-illustrator/references/palettes/warm.md	8	267
+14981	skill_reference	427	12	183	3	optional-skills/creative/baoyu-article-illustrator/references/prompt-construction.md	198	3569
+4830	skill_reference	81	3	3		optional-skills/creative/baoyu-article-illustrator/references/style-presets.md	6	1245
+1844	skill_reference	58	5	21		optional-skills/creative/baoyu-article-illustrator/references/styles/blueprint.md	26	397
+2249	skill_reference	63	3	25		optional-skills/creative/baoyu-article-illustrator/references/styles/chalkboard.md	28	509
+1722	skill_reference	60		17		optional-skills/creative/baoyu-article-illustrator/references/styles/editorial.md	17	395
+1733	skill_reference	57	4	20		optional-skills/creative/baoyu-article-illustrator/references/styles/elegant.md	24	397
+1969	skill_reference	59	2	22		optional-skills/creative/baoyu-article-illustrator/references/styles/fantasy-animation.md	24	474
+1869	skill_reference	62	5	19		optional-skills/creative/baoyu-article-illustrator/references/styles/flat-doodle.md	24	427
+1688	skill_reference	60	3	16		optional-skills/creative/baoyu-article-illustrator/references/styles/flat.md	19	391
+4289	skill_reference	91	10	28		optional-skills/creative/baoyu-article-illustrator/references/styles/ink-notes.md	38	975
+1850	skill_reference	58	3	21		optional-skills/creative/baoyu-article-illustrator/references/styles/intuition-machine.md	24	435
+1607	skill_reference	59	3	13		optional-skills/creative/baoyu-article-illustrator/references/styles/minimal.md	16	353
+1703	skill_reference	59	2	16		optional-skills/creative/baoyu-article-illustrator/references/styles/nature.md	18	400
+1636	skill_reference	59	2	14		optional-skills/creative/baoyu-article-illustrator/references/styles/notion.md	16	398
+1907	skill_reference	58	4	21		optional-skills/creative/baoyu-article-illustrator/references/styles/pixel-art.md	25	453
+1707	skill_reference	60	3	19		optional-skills/creative/baoyu-article-illustrator/references/styles/playful.md	22	420
+1682	skill_reference	60	1	14		optional-skills/creative/baoyu-article-illustrator/references/styles/retro.md	15	419
+1741	skill_reference	60	1	16		optional-skills/creative/baoyu-article-illustrator/references/styles/scientific.md	17	404
+2680	skill_reference	71	5	24		optional-skills/creative/baoyu-article-illustrator/references/styles/screen-print.md	29	661
+1824	skill_reference	57	5	18		optional-skills/creative/baoyu-article-illustrator/references/styles/sketch-notes.md	23	438
+1691	skill_reference	58	2	18		optional-skills/creative/baoyu-article-illustrator/references/styles/sketch.md	20	379
+1940	skill_reference	58	4	22		optional-skills/creative/baoyu-article-illustrator/references/styles/vector-illustration.md	26	449
+1819	skill_reference	60	3	19		optional-skills/creative/baoyu-article-illustrator/references/styles/vintage.md	22	440
+1760	skill_reference	59	2	22		optional-skills/creative/baoyu-article-illustrator/references/styles/warm.md	24	399
+1815	skill_reference	59	2	22		optional-skills/creative/baoyu-article-illustrator/references/styles/watercolor.md	24	428
+9385	skill_reference	225	3	51	2	optional-skills/creative/baoyu-article-illustrator/references/styles.md	56	2147
+1834	skill_reference	51	1	13	1	optional-skills/creative/baoyu-article-illustrator/references/usage.md	15	435
+13773	skill_reference	333	14	77	27	optional-skills/creative/baoyu-article-illustrator/references/workflow.md	118	3369
+5481	skill_reference	177	3	80	1	optional-skills/creative/baoyu-comic/references/analysis-framework.md	84	1171
+2790	skill_reference	102	3	42		optional-skills/creative/baoyu-comic/references/art-styles/chalk.md	45	664
+2569	skill_reference	98		29		optional-skills/creative/baoyu-comic/references/art-styles/ink-brush.md	29	586
+2384	skill_reference	76		30		optional-skills/creative/baoyu-comic/references/art-styles/ligne-claire.md	30	513
+2608	skill_reference	94	1	31		optional-skills/creative/baoyu-comic/references/art-styles/manga.md	32	590
+3402	skill_reference	85		37		optional-skills/creative/baoyu-comic/references/art-styles/minimalist.md	37	753
+2775	skill_reference	90		38		optional-skills/creative/baoyu-comic/references/art-styles/realistic.md	38	594
+3581	skill_reference	72		22	1	optional-skills/creative/baoyu-comic/references/auto-selection.md	23	848
+3140	skill_reference	99	5	43		optional-skills/creative/baoyu-comic/references/base-prompt.md	48	662
+4876	skill_reference	181		69	1	optional-skills/creative/baoyu-comic/references/character-template.md	70	1217
+450	skill_reference	24		6		optional-skills/creative/baoyu-comic/references/layouts/cinematic.md	6	123
+415	skill_reference	24		6		optional-skills/creative/baoyu-comic/references/layouts/dense.md	6	105
+1388	skill_reference	41	1	12		optional-skills/creative/baoyu-comic/references/layouts/four-panel.md	13	354
+429	skill_reference	24		7		optional-skills/creative/baoyu-comic/references/layouts/mixed.md	7	105
+471	skill_reference	24		9		optional-skills/creative/baoyu-comic/references/layouts/splash.md	9	122
+440	skill_reference	24		6		optional-skills/creative/baoyu-comic/references/layouts/standard.md	6	118
+778	skill_reference	31		12		optional-skills/creative/baoyu-comic/references/layouts/webtoon.md	12	181
+2978	skill_reference	86	8	24	4	optional-skills/creative/baoyu-comic/references/ohmsha-guide.md	36	707
+3051	skill_reference	107	10	27	7	optional-skills/creative/baoyu-comic/references/partial-workflows.md	44	751
+5644	skill_reference	122	4	33		optional-skills/creative/baoyu-comic/references/presets/concept-story.md	37	1081
+4660	skill_reference	108	7	41		optional-skills/creative/baoyu-comic/references/presets/four-panel.md	48	1052
+4484	skill_reference	115	6	27	1	optional-skills/creative/baoyu-comic/references/presets/ohmsha.md	34	955
+3273	skill_reference	117	3	19		optional-skills/creative/baoyu-comic/references/presets/shoujo.md	22	709
+2972	skill_reference	111	4	23		optional-skills/creative/baoyu-comic/references/presets/wuxia.md	27	672
+3982	skill_reference	144		44		optional-skills/creative/baoyu-comic/references/storyboard-template.md	44	932
+2269	skill_reference	111		9		optional-skills/creative/baoyu-comic/references/tones/action.md	9	513
+1913	skill_reference	96	1	15		optional-skills/creative/baoyu-comic/references/tones/dramatic.md	16	432
+2173	skill_reference	106		12		optional-skills/creative/baoyu-comic/references/tones/energetic.md	12	515
+1356	skill_reference	64		10		optional-skills/creative/baoyu-comic/references/tones/neutral.md	10	271
+2143	skill_reference	101		13		optional-skills/creative/baoyu-comic/references/tones/romantic.md	13	513
+2162	skill_reference	105		15		optional-skills/creative/baoyu-comic/references/tones/vintage.md	15	519
+1862	skill_reference	95		15		optional-skills/creative/baoyu-comic/references/tones/warm.md	15	423
+16205	skill_reference	402	29	118	37	optional-skills/creative/baoyu-comic/references/workflow.md	184	3950
+7531	skill_reference	256	6	80	2	optional-skills/creative/comfyui/references/official-cli.md	88	2015
+10363	skill_reference	313	5	72	11	optional-skills/creative/comfyui/references/rest-api.md	88	3069
+8821	skill_reference	244	20	85	10	optional-skills/creative/comfyui/references/template-integrity.md	115	2482
+8025	skill_reference	227	6	49	11	optional-skills/creative/comfyui/references/workflow-format.md	66	2350
+1799	skill_reference	44	2	21		optional-skills/creative/concept-diagrams/references/dashboard-patterns.md	23	542
+5335	skill_reference	145	3	65	4	optional-skills/creative/concept-diagrams/references/infrastructure-patterns.md	72	1891
+2083	skill_reference	43	2	11	4	optional-skills/creative/concept-diagrams/references/physical-shape-cookbook.md	17	512
+7223	skill_reference	107	9	61	1	optional-skills/creative/creative-ideation/references/anti-slop.md	71	1690
+6069	skill_reference	72	19	26	9	optional-skills/creative/creative-ideation/references/exercises.md	54	1478
+8119	skill_reference	181	9	135		optional-skills/creative/creative-ideation/references/full-prompt-library.md	144	1837
+5133	skill_reference	86	3	27	2	optional-skills/creative/creative-ideation/references/heuristics.md	32	1294
+4932	skill_reference	89	1	8	2	optional-skills/creative/creative-ideation/references/method-catalog.md	11	1220
+4661	skill_reference	68	8	50		optional-skills/creative/creative-ideation/references/methods/affinity-diagrams.md	58	1004
+5330	skill_reference	84	8	54		optional-skills/creative/creative-ideation/references/methods/analogy-and-blending.md	62	1181
+4596	skill_reference	59	4	44		optional-skills/creative/creative-ideation/references/methods/biomimicry.md	48	1001
+3839	skill_reference	76	5	52		optional-skills/creative/creative-ideation/references/methods/chance-and-remix.md	57	944
+3024	skill_reference	65	2	32		optional-skills/creative/creative-ideation/references/methods/compression-progress.md	34	669
+5057	skill_reference	83	9	52		optional-skills/creative/creative-ideation/references/methods/creative-discipline.md	61	1173
+4180	skill_reference	59	7	41		optional-skills/creative/creative-ideation/references/methods/defamiliarization.md	48	862
+4298	skill_reference	77	6	55		optional-skills/creative/creative-ideation/references/methods/derive-and-mapping.md	61	992
+4234	skill_reference	64	6	44	1	optional-skills/creative/creative-ideation/references/methods/first-principles.md	51	913
+4014	skill_reference	74	10	45		optional-skills/creative/creative-ideation/references/methods/jobs-to-be-done.md	55	927
+3780	skill_reference	82	6	50		optional-skills/creative/creative-ideation/references/methods/lateral-provocations.md	56	856
+4674	skill_reference	71	6	49		optional-skills/creative/creative-ideation/references/methods/leverage-points.md	55	1049
+2916	skill_reference	88	8	36		optional-skills/creative/creative-ideation/references/methods/oblique-strategies.md	44	679
+3313	skill_reference	76	7	37		optional-skills/creative/creative-ideation/references/methods/oulipo.md	44	843
+3934	skill_reference	65	5	40		optional-skills/creative/creative-ideation/references/methods/pataphysics.md	45	886
+4608	skill_reference	79	8	46	1	optional-skills/creative/creative-ideation/references/methods/pattern-languages.md	55	1012
+3572	skill_reference	78	8	35		optional-skills/creative/creative-ideation/references/methods/polya.md	43	822
+3756	skill_reference	72	10	43		optional-skills/creative/creative-ideation/references/methods/premortem-and-inversion.md	53	849
+3575	skill_reference	64	3	44		optional-skills/creative/creative-ideation/references/methods/scamper.md	47	865
+6211	skill_reference	101	15	55		optional-skills/creative/creative-ideation/references/methods/story-skeletons.md	70	1431
+6021	skill_reference	96	12	64		optional-skills/creative/creative-ideation/references/methods/triz-principles.md	76	1333
+3909	skill_reference	75	7	45		optional-skills/creative/creative-ideation/references/methods/volume-generation.md	52	997
+2398	skill_reference	52	4	35		optional-skills/creative/draw-your-font/references/troubleshooting.md	39	603
+1777	skill_reference	45	3	3		optional-skills/creative/excalidraw/references/colors.md	6	580
+2282	skill_reference	69	6	20		optional-skills/creative/excalidraw/references/dark-mode.md	26	751
+14226	skill_reference	142	6	70		optional-skills/creative/excalidraw/references/examples.md	76	4737
+8788	skill_reference	186	10	70	8	optional-skills/creative/hyperframes/references/cli.md	88	2072
+7747	skill_reference	130	28	40	7	optional-skills/creative/hyperframes/references/composition.md	75	1843
+14280	skill_reference	290	21	86	8	optional-skills/creative/hyperframes/references/features.md	115	3604
+5705	skill_reference	137	14	33	17	optional-skills/creative/hyperframes/references/gsap.md	64	1646
+6709	skill_reference	161	13	57	4	optional-skills/creative/hyperframes/references/troubleshooting.md	74	1700
+5258	skill_reference	146	8	47	10	optional-skills/creative/hyperframes/references/website-to-video.md	65	1341
+10343	skill_reference	228	8	109	25	optional-skills/creative/kanban-video-orchestrator/references/examples.md	142	2604
+7951	skill_reference	167	8	76	5	optional-skills/creative/kanban-video-orchestrator/references/intake.md	89	1982
+11270	skill_reference	279	16	119	19	optional-skills/creative/kanban-video-orchestrator/references/kanban-setup.md	154	2875
+7463	skill_reference	181	8	59	7	optional-skills/creative/kanban-video-orchestrator/references/monitoring.md	74	1772
+12729	skill_reference	301	10	143	27	optional-skills/creative/kanban-video-orchestrator/references/role-archetypes.md	180	3147
+13717	skill_reference	300	8	40	6	optional-skills/creative/kanban-video-orchestrator/references/tool-matrix.md	54	3292
+6288	skill_reference	65	13	34	4	optional-skills/creative/mono-color/references/composition.md	51	1315
+4418	skill_reference	64	6	42	1	optional-skills/creative/mono-color/references/quality-gate.md	49	895
+11054	skill_reference	103	30	54	2	optional-skills/creative/mono-color/references/visual-language.md	86	2334
+1711	skill_reference	50		4	1	optional-skills/creative/pixel-art/references/palettes.md	5	604
+10450	skill_reference	259	12	116	3	optional-skills/creative/pretext/references/patterns.md	131	2931
+2971	skill_reference	44	3	21		optional-skills/creative/simple-english/references/checklist.md	24	815
+4053	skill_reference	65	6	41	1	optional-skills/creative/simple-english/references/use-cases.md	48	860
+4823	skill_reference	35	5	33	7	optional-skills/creative/system-atlas/references/design-language.md	45	1280
+5297	skill_reference	54	6	5	2	optional-skills/creative/system-atlas/references/process-and-lessons.md	13	1221
+13003	skill_reference	257	10	119	54	optional-skills/creative/unreal-mcp/references/advanced-workflows.md	183	3324
+17635	skill_reference	351	32	193	15	optional-skills/creative/unreal-mcp/references/pitfalls.md	240	4128
+10609	skill_reference	238	26	122	8	optional-skills/creative/unreal-mcp/references/recipes.md	156	2730
+12793	skill_reference	281	14	116	3	optional-skills/creative/unreal-mcp/references/scene-craft.md	133	3516
+19446	skill_reference	365	28	190	27	optional-skills/creative/unreal-mcp/references/tool-surface.md	245	4671
+137	skill_reference	4		1		optional-skills/data-science/DESCRIPTION.md	1	23
+3720	skill_reference	92	9	32	9	optional-skills/devops/actual-setup/references/opencode.md	50	1038
+2120	skill_reference	113	1	34		optional-skills/devops/inference-sh-cli/references/app-discovery.md	35	660
+1084	skill_reference	60		11		optional-skills/devops/inference-sh-cli/references/authentication.md	11	275
+3181	skill_reference	105	2	13		optional-skills/devops/inference-sh-cli/references/cli-reference.md	15	915
+3705	skill_reference	172	16	22		optional-skills/devops/inference-sh-cli/references/running-apps.md	38	1043
+248	skill_reference	4	1	1		optional-skills/dogfood/DESCRIPTION.md	2	44
+2958	skill_reference	117	5	45	2	optional-skills/email/agentmail/references/core.md	52	804
+313	skill_reference	17	1	5		optional-skills/email/agentmail/references/mcp.md	6	80
+1078	skill_reference	51	3	14	2	optional-skills/email/agentmail/references/signup.md	19	286
+851	skill_reference	31	2	11	2	optional-skills/email/agentmail/references/webhooks.md	15	220
+1293	skill_reference	56	3	12	3	optional-skills/email/agentmail/references/websockets.md	18	327
+4270	skill_reference	119	3	18		optional-skills/finance/3-statement-model/references/formatting.md	21	1084
+7874	skill_reference	293	12	89		optional-skills/finance/3-statement-model/references/formulas.md	101	2125
+4598	skill_reference	126	8	30		optional-skills/finance/3-statement-model/references/sec-filings.md	38	1082
+4542	skill_reference	221	4	41	21	optional-skills/finance/polymarket/references/api-endpoints.md	66	1387
+129	skill_reference	4		1		optional-skills/gaming/DESCRIPTION.md	1	24
+133	skill_reference	2		1		optional-skills/health/DESCRIPTION.md	1	25
+3234	skill_reference	100	1	34		optional-skills/health/fitness-nutrition/references/FORMULAS.md	35	1061
+8386	skill_reference	287	1	83		optional-skills/health/neuroskill-bci/references/api.md	84	2996
+9479	skill_reference	221	2	49	1	optional-skills/health/neuroskill-bci/references/metrics.md	52	2760
+16532	skill_reference	453	16	214		optional-skills/health/neuroskill-bci/references/protocols.md	230	4290
+89	skill_reference	4		1		optional-skills/mcp/DESCRIPTION.md	1	19
+2359	skill_reference	111	9	23	3	optional-skills/mcp/fastmcp/references/fastmcp-cli.md	35	595
+3301	skill_reference	63	5	33	1	optional-skills/mcp/mcp-oauth-remote-gateway/references/stripe-mcp-oauth-revocation.md	39	768
+117	skill_reference	3		2		optional-skills/migration/DESCRIPTION.md	2	19
+11781	skill_reference	454	10	158	1	optional-skills/mlops/accelerate/references/custom-plugins.md	169	2825
+11252	skill_reference	490	10	128	1	optional-skills/mlops/accelerate/references/megatron-integration.md	139	3159
+12569	skill_reference	526	17	156	4	optional-skills/mlops/accelerate/references/performance.md	177	3179
+771	skill_reference	39		13		optional-skills/mlops/chroma/references/integration.md	13	188
+5360	skill_reference	208	4	81		optional-skills/mlops/clip/references/applications.md	85	1365
+126	skill_reference	4		1		optional-skills/mlops/evaluation/DESCRIPTION.md	1	23
+11114	skill_reference	491	9	125	13	optional-skills/mlops/evaluation/evaluating-llms-harness/references/api-evaluation.md	147	3347
+10769	skill_reference	489	8	96	15	optional-skills/mlops/evaluation/evaluating-llms-harness/references/benchmark-guide.md	119	3190
+13125	skill_reference	603	12	155	10	optional-skills/mlops/evaluation/evaluating-llms-harness/references/custom-tasks.md	177	3352
+11426	skill_reference	520	13	118	7	optional-skills/mlops/evaluation/evaluating-llms-harness/references/distributed-eval.md	138	3586
+13425	skill_reference	585	37	134		optional-skills/mlops/evaluation/weights-and-biases/references/artifacts.md	171	3407
+16219	skill_reference	701	4	203		optional-skills/mlops/evaluation/weights-and-biases/references/integrations.md	207	4016
+17675	skill_reference	848	1	150		optional-skills/mlops/evaluation/weights-and-biases/references/sweeps.md	151	4651
+6181	skill_reference	281	4	65	3	optional-skills/mlops/faiss/references/index_types.md	72	1872
+7129	skill_reference	216	2	31		optional-skills/mlops/flash-attention/references/benchmarks.md	33	2639
+7427	skill_reference	294	5	96	1	optional-skills/mlops/flash-attention/references/transformers-integration.md	102	2040
+12010	skill_reference	555	6	142		optional-skills/mlops/guidance/references/backends.md	148	3516
+15886	skill_reference	675	3	169		optional-skills/mlops/guidance/references/constraints.md	172	5224
+20079	skill_reference	768	4	288		optional-skills/mlops/guidance/references/examples.md	292	6038
+15182	skill_reference	654	10	203	2	optional-skills/mlops/huggingface-tokenizers/references/algorithms.md	215	4375
+15389	skill_reference	638	14	162	6	optional-skills/mlops/huggingface-tokenizers/references/integration.md	182	3969
+16746	skill_reference	724	14	196	6	optional-skills/mlops/huggingface-tokenizers/references/pipeline.md	216	4324
+14559	skill_reference	566	11	180		optional-skills/mlops/huggingface-tokenizers/references/training.md	191	3646
+161	skill_reference	4		1		optional-skills/mlops/inference/DESCRIPTION.md	1	34
+10887	skill_reference	505	3	128		optional-skills/mlops/inference/llama-cpp/references/advanced-usage.md	131	3018
+5082	skill_reference	169	14	44	3	optional-skills/mlops/inference/llama-cpp/references/hub-discovery.md	61	1558
+1659	skill_reference	90		8		optional-skills/mlops/inference/llama-cpp/references/optimization.md	8	542
+5888	skill_reference	244	8	53		optional-skills/mlops/inference/llama-cpp/references/quantization.md	61	1922
+2915	skill_reference	151	5	24		optional-skills/mlops/inference/llama-cpp/references/server.md	29	890
+8904	skill_reference	443	6	98		optional-skills/mlops/inference/llama-cpp/references/troubleshooting.md	104	2584
+14407	skill_reference	616	10	172		optional-skills/mlops/inference/outlines/references/backends.md	182	4274
+21231	skill_reference	774	3	325		optional-skills/mlops/inference/outlines/references/examples.md	328	5235
+14927	skill_reference	653	4	189	4	optional-skills/mlops/inference/outlines/references/json_generation.md	197	3744
+5769	skill_reference	227	4	90		optional-skills/mlops/inference/serving-llms-vllm/references/optimization.md	94	1559
+6746	skill_reference	285	9	82		optional-skills/mlops/inference/serving-llms-vllm/references/quantization.md	91	2021
+5252	skill_reference	256	4	51	5	optional-skills/mlops/inference/serving-llms-vllm/references/server-deployment.md	60	1559
+9037	skill_reference	448	14	87		optional-skills/mlops/inference/serving-llms-vllm/references/troubleshooting.md	101	2581
+2320	skill_reference	108		28		optional-skills/mlops/instructor/references/examples.md	28	627
+1329	skill_reference	71		23		optional-skills/mlops/instructor/references/providers.md	23	351
+15306	skill_reference	607	19	182	1	optional-skills/mlops/instructor/references/validation.md	202	3669
+15100	skill_reference	612	2	182		optional-skills/mlops/lambda-labs/references/advanced-usage.md	184	3778
+11683	skill_reference	531	8	89		optional-skills/mlops/lambda-labs/references/troubleshooting.md	97	2932
+4738	skill_reference	198	3	68		optional-skills/mlops/llava/references/training.md	71	1334
+10903	skill_reference	504	6	129	1	optional-skills/mlops/modal/references/advanced-usage.md	136	2573
+10516	skill_reference	495	7	97		optional-skills/mlops/modal/references/troubleshooting.md	104	2596
+253	skill_reference	4		2		optional-skills/mlops/models/DESCRIPTION.md	2	51
+15803	skill_reference	590	1	207		optional-skills/mlops/models/segment-anything-model/references/advanced-usage.md	208	3857
+11914	skill_reference	485	4	134	2	optional-skills/mlops/models/segment-anything-model/references/troubleshooting.md	140	3194
+2142	skill_reference	88	1	27	3	optional-skills/mlops/nemo-curator/references/deduplication.md	31	593
+2351	skill_reference	103	2	22		optional-skills/mlops/nemo-curator/references/filtering.md	24	564
+6270	skill_reference	167	4	59	4	optional-skills/mlops/obliteratus/references/analysis-modules.md	67	1290
+6719	skill_reference	142	9	47	1	optional-skills/mlops/obliteratus/references/methods-guide.md	57	1628
+12541	skill_reference	515		179		optional-skills/mlops/peft/references/advanced-usage.md	179	3260
+10344	skill_reference	481	5	127		optional-skills/mlops/peft/references/troubleshooting.md	132	2669
+3557	skill_reference	182	5	39		optional-skills/mlops/pinecone/references/deployment.md	44	992
+158056	skill_reference	57	182	714	3	optional-skills/mlops/pytorch-fsdp/references/common-patterns.md	899	35903
+96	skill_reference	8				optional-skills/mlops/pytorch-fsdp/references/index.md	0	28
+337580	skill_reference	4263	406	2833	1	optional-skills/mlops/pytorch-fsdp/references/other.md	3240	69784
+12031	skill_reference	437	3	164		optional-skills/mlops/pytorch-lightning/references/callbacks.md	167	2759
+10818	skill_reference	491	2	124		optional-skills/mlops/pytorch-lightning/references/distributed.md	126	2879
+12552	skill_reference	557	5	150	2	optional-skills/mlops/pytorch-lightning/references/hyperparameter-tuning.md	157	3357
+14969	skill_reference	649	6	177		optional-skills/mlops/qdrant/references/advanced-usage.md	183	3557
+12682	skill_reference	632	10	162	1	optional-skills/mlops/qdrant/references/troubleshooting.md	173	3242
+113	skill_reference	4		1		optional-skills/mlops/research/DESCRIPTION.md	1	18
+18983	skill_reference	664	4	245		optional-skills/mlops/research/dspy/references/examples.md	249	4327
+12363	skill_reference	476	6	162	4	optional-skills/mlops/research/dspy/references/modules.md	172	2896
+14933	skill_reference	567	12	188	11	optional-skills/mlops/research/dspy/references/optimizers.md	211	3767
+2085	skill_reference	70	1	22	2	optional-skills/mlops/saelens/references/README.md	25	554
+6968	skill_reference	334		54		optional-skills/mlops/saelens/references/api.md	54	1912
+9383	skill_reference	319	2	124		optional-skills/mlops/saelens/references/tutorials.md	126	2524
+10889	skill_reference	479	11	135	3	optional-skills/mlops/simpo/references/datasets.md	149	2940
+8502	skill_reference	453	2	91		optional-skills/mlops/simpo/references/hyperparameters.md	93	2767
+7067	skill_reference	351	1	87	4	optional-skills/mlops/simpo/references/loss-functions.md	92	2118
+11907	skill_reference	393	3	142	2	optional-skills/mlops/slime/references/api-reference.md	147	2828
+7221	skill_reference	387	14	86	1	optional-skills/mlops/slime/references/troubleshooting.md	101	1940
+17690	skill_reference	717	4	209		optional-skills/mlops/stable-diffusion/references/advanced-usage.md	213	4453
+12401	skill_reference	556	2	129	2	optional-skills/mlops/stable-diffusion/references/troubleshooting.md	133	3183
+6699	skill_reference	299	9	81		optional-skills/mlops/tensorrt-llm/references/multi-gpu.md	90	2170
+5613	skill_reference	243	5	58	3	optional-skills/mlops/tensorrt-llm/references/optimization.md	66	1667
+9798	skill_reference	471	6	96	1	optional-skills/mlops/tensorrt-llm/references/serving.md	103	2951
+4216	skill_reference	182	4	45	1	optional-skills/mlops/torchtitan/references/checkpoint.md	50	1094
+7383	skill_reference	259	3	98	3	optional-skills/mlops/torchtitan/references/custom-models.md	104	1842
+4055	skill_reference	134	1	34	2	optional-skills/mlops/torchtitan/references/float8.md	37	1066
+3888	skill_reference	127	3	32	4	optional-skills/mlops/torchtitan/references/fsdp.md	39	1012
+121144	skill_reference	5549	42	1297		optional-skills/mlops/training/axolotl/references/api.md	1339	29589
+46043	skill_reference	1030	82	401		optional-skills/mlops/training/axolotl/references/dataset-formats.md	483	9909
+199	skill_reference	16			1	optional-skills/mlops/training/axolotl/references/index.md	1	62
+140424	skill_reference	3564	132	1180		optional-skills/mlops/training/axolotl/references/other.md	1312	35041
+4297	skill_reference	228	9	33	6	optional-skills/mlops/training/trl-fine-tuning/references/dpo-variants.md	48	1280
+15901	skill_reference	505	12	193	10	optional-skills/mlops/training/trl-fine-tuning/references/grpo-training.md	215	3997
+1971	skill_reference	83	2	19	5	optional-skills/mlops/training/trl-fine-tuning/references/online-rl.md	26	575
+2597	skill_reference	123	2	29		optional-skills/mlops/training/trl-fine-tuning/references/reward-modeling.md	31	697
+3237	skill_reference	169	1	35		optional-skills/mlops/training/trl-fine-tuning/references/sft-training.md	36	913
+98	skill_reference	8				optional-skills/mlops/training/unsloth/references/index.md	0	32
+1077327	skill_reference	16800	1264	6629	196	optional-skills/mlops/training/unsloth/references/llms-full.md	8089	315920
+813089	skill_reference	12045	978	4499	157	optional-skills/mlops/training/unsloth/references/llms-txt.md	5634	236598
+12504	skill_reference	83	33	48		optional-skills/mlops/training/unsloth/references/llms.md	81	3679
+4786	skill_reference	190	3	35		optional-skills/mlops/whisper/references/languages.md	38	1329
+10227	skill_reference	237	13	74	21	optional-skills/productivity/shop/references/catalog-mcp.md	108	2689
+9383	skill_reference	279	17	68	16	optional-skills/productivity/shop/references/direct-api.md	101	2326
+443	skill_reference	4	1	2		optional-skills/productivity/shop/references/legal.md	3	91
+2025	skill_reference	37	15	6	1	optional-skills/productivity/shop/references/safety.md	22	404
+1920	skill_reference	67		10		optional-skills/research/drug-discovery/references/ADMET_REFERENCE.md	10	599
+3493	skill_reference	99	4	32	7	optional-skills/research/osint-investigation/references/sources/courtlistener.md	43	940
+3932	skill_reference	105	1	44	3	optional-skills/research/osint-investigation/references/sources/gdelt.md	48	1071
+4365	skill_reference	105		41	8	optional-skills/research/osint-investigation/references/sources/icij-offshore.md	49	1121
+3570	skill_reference	91	2	29	7	optional-skills/research/osint-investigation/references/sources/nyc-acris.md	38	1008
+3622	skill_reference	93	4	28	6	optional-skills/research/osint-investigation/references/sources/ofac-sdn.md	38	930
+3956	skill_reference	104	1	37	9	optional-skills/research/osint-investigation/references/sources/opencorporates.md	47	1019
+3187	skill_reference	84	1	28	7	optional-skills/research/osint-investigation/references/sources/sec-edgar.md	36	892
+3331	skill_reference	90	1	26	6	optional-skills/research/osint-investigation/references/sources/senate-ld.md	33	910
+3910	skill_reference	98	6	28	6	optional-skills/research/osint-investigation/references/sources/usaspending.md	40	1021
+3217	skill_reference	94	3	33	2	optional-skills/research/osint-investigation/references/sources/wayback.md	38	837
+4179	skill_reference	108	2	45	5	optional-skills/research/osint-investigation/references/sources/wikipedia.md	52	1106
+19146	skill_reference	395	8	148		optional-skills/research/research-paper-writing/references/autoreason-methodology.md	156	4500
+13622	skill_reference	435	30	148		optional-skills/research/research-paper-writing/references/checklists.md	178	2983
+15433	skill_reference	565	26	167	3	optional-skills/research/research-paper-writing/references/citation-workflow.md	196	3848
+25742	skill_reference	729	31	227		optional-skills/research/research-paper-writing/references/experiment-patterns.md	258	6609
+18221	skill_reference	477	15	152		optional-skills/research/research-paper-writing/references/human-evaluation.md	167	4423
+16214	skill_reference	482	16	182		optional-skills/research/research-paper-writing/references/paper-types.md	198	3810
+31865	skill_reference	758	47	309	5	optional-skills/research/research-paper-writing/references/phase5-paper-drafting.md	361	8155
+13738	skill_reference	434	17	151		optional-skills/research/research-paper-writing/references/reviewer-guidelines.md	168	3070
+9460	skill_reference	192		11		optional-skills/research/research-paper-writing/references/sources.md	11	2418
+16292	skill_reference	475	36	167		optional-skills/research/research-paper-writing/references/writing-guide.md	203	3689
+599	skill_reference	32	2	5		optional-skills/security/1password/references/cli-examples.md	7	171
+527	skill_reference	22	3	3		optional-skills/security/1password/references/get-started.md	6	137
+99	skill_reference	4		1		optional-skills/security/DESCRIPTION.md	1	16
+7392	skill_reference	129	10	48	1	optional-skills/security/godmode/references/jailbreak-templates.md	59	2006
+6242	skill_reference	143	9	59		optional-skills/security/godmode/references/refusal-detection.md	68	1717
+5113	skill_reference	90	1	2	1	optional-skills/security/oss-forensics/references/evidence-types.md	4	1238
+5996	skill_reference	185	6	49	5	optional-skills/security/oss-forensics/references/github-archive-guide.md	60	1528
+5553	skill_reference	132	6	58	4	optional-skills/security/oss-forensics/references/investigation-templates.md	68	1283
+5767	skill_reference	165		39		optional-skills/security/oss-forensics/references/recovery-techniques.md	39	1552
+1125	skill_reference	28	6	6	2	optional-skills/security/unbroker/references/legal/ccpa.md	14	259
+2166	skill_reference	35	6	14	5	optional-skills/security/unbroker/references/legal/drop.md	25	494
+737	skill_reference	21	1	9	1	optional-skills/security/unbroker/references/legal/gdpr.md	11	191
+27223	skill_reference	362	54	197	76	optional-skills/security/unbroker/references/methods.md	327	6568
+5181	skill_reference	57	7	17	4	optional-skills/security/unbroker/references/site-playbooks.md	28	1312
+3268	skill_reference	57	3	19	5	optional-skills/security/unbroker/references/state-machine.md	27	747
+4645	skill_reference	134	4	66	11	optional-skills/security/web-pentest/references/bypass-techniques.md	81	1531
+6820	skill_reference	205	6	83	13	optional-skills/security/web-pentest/references/exploitation-techniques.md	102	1890
+4145	skill_reference	111	4	40	4	optional-skills/security/web-pentest/references/scope-enforcement.md	48	1081
+4394	skill_reference	82		18		optional-skills/security/web-pentest/references/vuln-taxonomy.md	18	1173
+123	skill_reference	4		1		optional-skills/smart-home/DESCRIPTION.md	1	22
+7273	skill_reference	232	17	22	6	optional-skills/software-development/ast-grep/references/cli.md	45	2229
+5673	skill_reference	167	5	31	8	optional-skills/software-development/ast-grep/references/install.md	44	1629
+5538	skill_reference	148	13	23	7	optional-skills/software-development/ast-grep/references/patterns.md	43	1490
+8914	skill_reference	304	16	62	16	optional-skills/software-development/ast-grep/references/pitfalls.md	94	2371
+7870	skill_reference	403	24	66	4	optional-skills/software-development/ast-grep/references/recipes.md	94	2286
+6413	skill_reference	249	5	38	14	optional-skills/software-development/ast-grep/references/sgconfig.md	57	1650
+11383	skill_reference	510	8	70	15	optional-skills/software-development/ast-grep/references/yaml-rules.md	93	3105
+3733	skill_reference	101	4	26	3	optional-skills/software-development/pr-lens/references/config.md	33	901
+13455	skill_reference	281	25	104	27	optional-skills/software-development/pr-lens/references/graph-document.md	156	3384
+4209	skill_reference	54	9	21		optional-skills/software-development/subagent-driven-development/references/context-budget-discipline.md	30	916
+4668	skill_reference	94	10	40		optional-skills/software-development/subagent-driven-development/references/gates-taxonomy.md	50	986
+356	skill_reference	6		3		optional-skills/web-development/DESCRIPTION.md	3	70
+13194	skill_reference	287	27	150	10	optional-skills/web-development/scrollcraft/references/assets.md	187	3512
+21808	skill_reference	467	33	276	11	optional-skills/web-development/scrollcraft/references/devices.md	320	5606
+13181	skill_reference	278	19	156	1	optional-skills/web-development/scrollcraft/references/feel.md	176	3145
+14874	skill_reference	305	20	206	6	optional-skills/web-development/scrollcraft/references/taste.md	232	3697
+23584	skill_reference	480	32	295	33	optional-skills/web-development/scrollcraft/references/uniqueness.md	360	5708
+23877	skill_reference	382	46	209	22	optional-skills/web-development/scrollcraft/references/verify.md	277	5698
+16155	skill_reference	350	18	187	7	optional-skills/web-development/scrollcraft/references/worldflight.md	212	4195
+8046	skill_reference	179	8	117		optional-skills/web-development/scrollcraft/references/worlds.md	125	1882
+137	skill_reference	3		2		skills/apple/DESCRIPTION.md	2	28
+211	skill_reference	4		1		skills/autonomous-ai-agents/DESCRIPTION.md	1	34
+5069	skill_reference	102	11	38	29	skills/autonomous-ai-agents/hermes-agent/references/background-systems.md	78	1317
+6592	skill_reference	152	11	67	2	skills/autonomous-ai-agents/hermes-agent/references/cli-reference.md	80	1607
+4248	skill_reference	90	3	7	1	skills/autonomous-ai-agents/hermes-agent/references/configuration.md	11	1187
+6546	skill_reference	145	16	55	16	skills/autonomous-ai-agents/hermes-agent/references/contributor-guide.md	87	1580
+4660	skill_reference	100	6	45	13	skills/autonomous-ai-agents/hermes-agent/references/delegate-task-concurrency-diagnosis.md	64	1154
+12384	skill_reference	209	24	109	51	skills/autonomous-ai-agents/hermes-agent/references/desktop-plugins.md	184	3225
+12110	skill_reference	345	14	83	27	skills/autonomous-ai-agents/hermes-agent/references/native-mcp.md	124	2892
+3244	skill_reference	76	1	28	8	skills/autonomous-ai-agents/hermes-agent/references/petdex.md	37	876
+6563	skill_reference	129	8	69	3	skills/autonomous-ai-agents/hermes-agent/references/portal-auth-for-third-party-apps.md	80	1549
+3285	skill_reference	49	9	10	5	skills/autonomous-ai-agents/hermes-agent/references/project-context-files.md	24	801
+3381	skill_reference	75	1	12	8	skills/autonomous-ai-agents/hermes-agent/references/providers-and-models.md	21	1029
+3393	skill_reference	68	7	21	6	skills/autonomous-ai-agents/hermes-agent/references/security-privacy.md	34	782
+5379	skill_reference	113	6	79	1	skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md	86	1220
+6887	skill_reference	128	17	45	19	skills/autonomous-ai-agents/hermes-agent/references/themes.md	81	1830
+3726	skill_reference	82	15	29	4	skills/autonomous-ai-agents/hermes-agent/references/troubleshooting.md	48	947
+6484	skill_reference	138	21	53	23	skills/autonomous-ai-agents/hermes-agent/references/tui-widgets.md	97	1704
+8466	skill_reference	217	12	83	5	skills/autonomous-ai-agents/hermes-agent/references/webhooks.md	100	2067
+2496	skill_reference	59	5	30	6	skills/autonomous-ai-agents/hermes-agent/references/windows-quirks.md	41	640
+116	skill_reference	4		1		skills/creative/DESCRIPTION.md	1	22
+33004	skill_reference	803	20	400	4	skills/creative/ascii-video/references/architecture.md	424	10846
+34942	skill_reference	893	15	426	21	skills/creative/ascii-video/references/composition.md	462	10080
+72928	skill_reference	1866	11	990	7	skills/creative/ascii-video/references/effects.md	1008	24310
+24575	skill_reference	686	20	295	6	skills/creative/ascii-video/references/inputs.md	321	7131
+24265	skill_reference	689	22	248	7	skills/creative/ascii-video/references/optimization.md	277	6603
+37487	skill_reference	1012	10	455	7	skills/creative/ascii-video/references/scenes.md	472	11447
+50435	skill_reference	1386	15	638	4	skills/creative/ascii-video/references/shaders.md	657	15453
+13246	skill_reference	368	34	88	19	skills/creative/ascii-video/references/troubleshooting.md	141	3503
+7490	skill_reference	183	1	51	1	skills/creative/baoyu-infographic/references/analysis-framework.md	53	1665
+1082	skill_reference	44	4	12		skills/creative/baoyu-infographic/references/base-prompt.md	16	216
+851	skill_reference	42		14		skills/creative/baoyu-infographic/references/layouts/bento-grid.md	14	209
+1278	skill_reference	49		21		skills/creative/baoyu-infographic/references/layouts/binary-comparison.md	21	280
+907	skill_reference	42		16		skills/creative/baoyu-infographic/references/layouts/bridge.md	16	205
+759	skill_reference	42		8		skills/creative/baoyu-infographic/references/layouts/circular-flow.md	8	172
+847	skill_reference	42		14	1	skills/creative/baoyu-infographic/references/layouts/comic-strip.md	15	182
+893	skill_reference	42		15	1	skills/creative/baoyu-infographic/references/layouts/comparison-matrix.md	16	193
+776	skill_reference	42		7		skills/creative/baoyu-infographic/references/layouts/dashboard.md	7	183
+3673	skill_reference	73	2	30		skills/creative/baoyu-infographic/references/layouts/dense-modules.md	32	763
+821	skill_reference	42		12		skills/creative/baoyu-infographic/references/layouts/funnel.md	12	189
+1180	skill_reference	49		19		skills/creative/baoyu-infographic/references/layouts/hierarchical-layers.md	19	264
+865	skill_reference	42		16		skills/creative/baoyu-infographic/references/layouts/hub-spoke.md	16	192
+884	skill_reference	42		16		skills/creative/baoyu-infographic/references/layouts/iceberg.md	16	201
+833	skill_reference	42		10		skills/creative/baoyu-infographic/references/layouts/isometric-map.md	10	196
+844	skill_reference	42		15		skills/creative/baoyu-infographic/references/layouts/jigsaw.md	15	182
+1238	skill_reference	49		20		skills/creative/baoyu-infographic/references/layouts/linear-progression.md	20	264
+774	skill_reference	42		8		skills/creative/baoyu-infographic/references/layouts/periodic-table.md	8	175
+815	skill_reference	42		10		skills/creative/baoyu-infographic/references/layouts/story-mountain.md	10	187
+1118	skill_reference	49		16		skills/creative/baoyu-infographic/references/layouts/structural-breakdown.md	16	247
+913	skill_reference	42		13	1	skills/creative/baoyu-infographic/references/layouts/tree-branching.md	14	196
+825	skill_reference	42		11		skills/creative/baoyu-infographic/references/layouts/venn-diagram.md	11	189
+799	skill_reference	42		11		skills/creative/baoyu-infographic/references/layouts/winding-roadmap.md	11	183
+5515	skill_reference	245	1	82		skills/creative/baoyu-infographic/references/structured-content-template.md	83	1374
+990	skill_reference	37		13		skills/creative/baoyu-infographic/references/styles/aged-academia.md	13	213
+920	skill_reference	37		11		skills/creative/baoyu-infographic/references/styles/bold-graphic.md	11	208
+2204	skill_reference	62	3	24		skills/creative/baoyu-infographic/references/styles/chalkboard.md	27	499
+654	skill_reference	30		8		skills/creative/baoyu-infographic/references/styles/claymation.md	8	143
+612	skill_reference	30		8		skills/creative/baoyu-infographic/references/styles/corporate-memphis.md	8	129
+1429	skill_reference	45	1	18		skills/creative/baoyu-infographic/references/styles/craft-handmade.md	19	302
+625	skill_reference	30		6		skills/creative/baoyu-infographic/references/styles/cyberpunk-neon.md	6	146
+2648	skill_reference	64	2	33		skills/creative/baoyu-infographic/references/styles/hand-drawn-edu.md	35	608
+572	skill_reference	30		6		skills/creative/baoyu-infographic/references/styles/ikea-manual.md	6	123
+653	skill_reference	30		9		skills/creative/baoyu-infographic/references/styles/kawaii.md	9	157
+584	skill_reference	30		9		skills/creative/baoyu-infographic/references/styles/knolling.md	9	131
+574	skill_reference	30		6		skills/creative/baoyu-infographic/references/styles/lego-brick.md	6	127
+2233	skill_reference	61	1	26		skills/creative/baoyu-infographic/references/styles/morandi-journal.md	27	510
+607	skill_reference	30		6		skills/creative/baoyu-infographic/references/styles/origami.md	6	135
+562	skill_reference	30		6		skills/creative/baoyu-infographic/references/styles/pixel-art.md	6	135
+2174	skill_reference	49		26		skills/creative/baoyu-infographic/references/styles/pop-laboratory.md	26	473
+2106	skill_reference	48	1	26		skills/creative/baoyu-infographic/references/styles/retro-pop-grid.md	27	442
+703	skill_reference	30		11		skills/creative/baoyu-infographic/references/styles/storybook-watercolor.md	11	151
+591	skill_reference	30		6		skills/creative/baoyu-infographic/references/styles/subway-map.md	6	133
+983	skill_reference	37		12		skills/creative/baoyu-infographic/references/styles/technical-schematic.md	12	222
+596	skill_reference	30		8		skills/creative/baoyu-infographic/references/styles/ui-wireframe.md	8	149
+7205	skill_reference	162	8	65	3	skills/creative/manim-video/references/animation-design-thinking.md	76	1650
+8836	skill_reference	283	15	80	6	skills/creative/manim-video/references/animations.md	101	2351
+4132	skill_reference	136	1	47		skills/creative/manim-video/references/camera-and-3d.md	48	1046
+5006	skill_reference	203	3	61	1	skills/creative/manim-video/references/decorations.md	65	1392
+6086	skill_reference	217	11	66	3	skills/creative/manim-video/references/equations.md	80	1964
+4628	skill_reference	164	2	60		skills/creative/manim-video/references/graphs-and-data.md	62	1457
+9739	skill_reference	334	8	108	4	skills/creative/manim-video/references/mobjects.md	120	2881
+9333	skill_reference	256	6	112		skills/creative/manim-video/references/paper-explainer.md	118	2373
+5904	skill_reference	191	7	67	5	skills/creative/manim-video/references/production-quality.md	79	1570
+5375	skill_reference	186	5	57	2	skills/creative/manim-video/references/rendering.md	64	1445
+2751	skill_reference	119	1	38	1	skills/creative/manim-video/references/scene-planning.md	40	783
+4319	skill_reference	136	10	33	11	skills/creative/manim-video/references/troubleshooting.md	54	1160
+8500	skill_reference	261	9	91	7	skills/creative/manim-video/references/updaters-and-trackers.md	107	2219
+4762	skill_reference	125	5	48	3	skills/creative/manim-video/references/visual-design.md	56	1272
+10456	skill_reference	440	3	161		skills/creative/p5js/references/animation.md	164	3292
+8647	skill_reference	353	3	115		skills/creative/p5js/references/color-systems.md	118	3014
+9841	skill_reference	411	10	129	3	skills/creative/p5js/references/core-api.md	142	2866
+15611	skill_reference	567	13	171	13	skills/creative/p5js/references/export-pipeline.md	197	4216
+8345	skill_reference	399	5	119	1	skills/creative/p5js/references/interaction.md	125	2286
+7213	skill_reference	301	1	108		skills/creative/p5js/references/shapes-and-geometry.md	109	2316
+13041	skill_reference	533	16	150	11	skills/creative/p5js/references/troubleshooting.md	177	3775
+6779	skill_reference	303	1	84	3	skills/creative/p5js/references/typography.md	88	1920
+23456	skill_reference	896	4	345	3	skills/creative/p5js/references/visual-effects.md	352	7258
+8893	skill_reference	424	2	126		skills/creative/p5js/references/webgl-and-3d.md	128	2685
+101	skill_reference	4		1		skills/email/DESCRIPTION.md	1	19
+5906	skill_reference	228	5	84	4	skills/email/himalaya/references/configuration.md	93	1477
+3799	skill_reference	200	2	51		skills/email/himalaya/references/message-composition.md	53	976
+139	skill_reference	4		1		skills/media/DESCRIPTION.md	1	25
+1259	skill_reference	57		18		skills/media/youtube-content/references/output-formats.md	18	315
+146	skill_reference	4		1		skills/note-taking/DESCRIPTION.md	1	27
+114	skill_reference	4		1		skills/productivity/DESCRIPTION.md	1	18
+2025	skill_reference	44	11	14		skills/productivity/box/references/bulk-operations.md	25	444
+7515	skill_reference	133	32	44	2	skills/productivity/box/references/cli-guide.md	78	1707
+4767	skill_reference	87	19	33		skills/productivity/box/references/content-workflows.md	52	1085
+6189	skill_reference	78	23	43	1	skills/productivity/box/references/hubs.md	67	1455
+6569	skill_reference	84	33	31	1	skills/productivity/box/references/oauth-setup.md	65	1370
+2227	skill_reference	38	8	15	1	skills/productivity/box/references/rest-api.md	24	514
+5727	skill_reference	86	19	35	1	skills/productivity/box/references/sdk-development.md	55	1152
+10746	skill_reference	148	32	68	1	skills/productivity/box/references/search-and-ai.md	101	2333
+2970	skill_reference	34	4	10		skills/productivity/box/references/troubleshooting.md	14	646
+2276	skill_reference	44	9	17		skills/productivity/box/references/webhooks-and-events.md	26	487
+3997	skill_reference	89	11	46	6	skills/productivity/docx/references/revisions-and-comments.md	63	1095
+3217	skill_reference	56	3	32	1	skills/productivity/google-workspace/references/daily-brief.md	36	641
+2150	skill_reference	64		4	1	skills/productivity/google-workspace/references/gmail-search-syntax.md	5	651
+3021	skill_reference	113	1	20	1	skills/productivity/notion/references/block-types.md	22	890
+3950	skill_reference	100	6	40	12	skills/productivity/pdf/references/forms.md	58	1134
+1342	skill_reference	41	3	8		skills/productivity/pdf/references/nano-pdf-editing.md	11	340
+5615	skill_reference	166	12	42	4	skills/productivity/pdf/references/ocr-extraction.md	58	1502
+3688	skill_reference	72	12	29	2	skills/productivity/xlsx/references/restructuring.md	43	863
+179	skill_reference	4		1		skills/research/DESCRIPTION.md	1	29
+2418	skill_reference	66	6	26	2	skills/research/grounded-citations/references/citation-formats.md	34	596
+3127	skill_reference	65	2	40	1	skills/research/grounded-citations/references/grounding-rationale.md	43	708
+151	skill_reference	4		1		skills/social-media/DESCRIPTION.md	1	25
+3682	skill_reference	110	7	56		skills/software-development/dogfood/references/issue-taxonomy.md	63	726
+11586	skill_reference	304	17	88	5	skills/software-development/github/references/auth.md	110	3061
+4936	skill_reference	184	14	52	1	skills/software-development/github/references/ci-troubleshooting.md	67	1230
+13295	skill_reference	469	16	138	4	skills/software-development/github/references/code-review.md	158	3591
+2417	skill_reference	72	3	12	10	skills/software-development/github/references/conventional-commits.md	25	596
+6092	skill_reference	162	3	21		skills/software-development/github/references/github-api-cheatsheet.md	24	1736
+5638	skill_reference	65	15	35	3	skills/software-development/github/references/issue-to-pr.md	53	1209
+8981	skill_reference	358	3	104	1	skills/software-development/github/references/issues.md	108	2689
+9746	skill_reference	355	15	88	5	skills/software-development/github/references/pr-workflow.md	108	2814
+13416	skill_reference	504	7	154	3	skills/software-development/github/references/repo-management.md	164	3959
+2465	skill_reference	75	5	21		skills/software-development/github/references/review-output-template.md	26	563
+137	skill_reference	4		1		skills/web/DESCRIPTION.md	1	30
+6232	arch_spec	198	7	50	20	website/docs/developer-guide/acp-internals.md	77	1422
+36480	arch_spec	804	32	239	62	website/docs/developer-guide/adding-platform-adapters.md	333	8360
+17888	arch_spec	465	23	113	71	website/docs/developer-guide/adding-providers.md	207	4183
+6704	arch_spec	212	8	51	15	website/docs/developer-guide/adding-tools.md	74	1586
+11537	arch_spec	244	8	86	16	website/docs/developer-guide/agent-loop.md	110	2507
+16760	arch_spec	280	5	168	8	website/docs/developer-guide/architecture.md	181	3491
+17513	arch_spec	185	10	36	18	website/docs/developer-guide/billing-lifecycle.md	64	4475
+6852	arch_spec	154	8	56	10	website/docs/developer-guide/browser-provider-plugin.md	74	1538
+9576	arch_spec	204	8	75	31	website/docs/developer-guide/browser-supervisor.md	114	2356
+12462	arch_spec	242	14	115	34	website/docs/developer-guide/chronos-managed-cron-contract.md	163	3283
+5583	arch_spec	86	10	39	12	website/docs/developer-guide/cli-internals.md	61	1336
+3322	arch_spec	35	2	6	1	website/docs/developer-guide/codebase-ownership.md	9	818
+3039	arch_spec	53	2	32	8	website/docs/developer-guide/completion-backlog-delivery.md	42	593
+42028	arch_spec	734	37	384	62	website/docs/developer-guide/context-compression-and-caching.md	483	9740
+14790	arch_spec	289	24	113	24	website/docs/developer-guide/context-engine-plugin.md	161	3221
+13347	arch_spec	304	30	89	7	website/docs/developer-guide/contributing.md	126	3011
+20125	arch_spec	439	29	142	29	website/docs/developer-guide/creating-skills.md	200	4512
+25317	arch_spec	414	54	146	47	website/docs/developer-guide/cron-internals.md	247	6058
+82115	arch_spec	1593	115	774	149	website/docs/developer-guide/desktop-plugin-sdk.md	1038	20070
+20240	arch_spec	320	25	133	31	website/docs/developer-guide/egress-internals.md	189	4819
+7287	arch_spec	193	5	79	7	website/docs/developer-guide/extending-the-cli.md	91	1666
+22654	arch_spec	319	22	126	44	website/docs/developer-guide/gateway-internals.md	192	4943
+15220	arch_spec	310	31	122	27	website/docs/developer-guide/gateway-monitoring.md	180	3412
+35148	arch_spec	661	26	202	68	website/docs/developer-guide/gateway-session-lifecycle.md	296	7894
+12919	arch_spec	317	5	93	14	website/docs/developer-guide/image-gen-provider-plugin.md	112	2917
+22313	arch_spec	484	22	178	38	website/docs/developer-guide/memory-provider-plugin.md	238	4944
+20088	arch_spec	413	24	243	9	website/docs/developer-guide/micro-compaction.md	276	4570
+9655	arch_spec	274	9	103	24	website/docs/developer-guide/middleware.md	136	2063
+41172	arch_spec	609	29	216	69	website/docs/developer-guide/model-provider-plugin.md	314	9624
+18896	arch_spec	326	25	169	53	website/docs/developer-guide/multiplexing-gateway.md	247	4258
+12943	arch_spec	334	17	97	43	website/docs/developer-guide/observer-hooks.md	157	2905
+8207	arch_spec	84	9	57	11	website/docs/developer-guide/onboarding-recommendations.md	77	1500
+19888	arch_spec	507	16	199	33	website/docs/developer-guide/plugin-llm-access.md	248	4649
+5333	arch_spec	100	5	22	14	website/docs/developer-guide/plugins/application-declarations.md	41	1332
+93776	arch_spec	1919	95	703	123	website/docs/developer-guide/plugins/index.md	921	22034
+19003	arch_spec	227	28	84	15	website/docs/developer-guide/programmatic-integration.md	127	4340
+15808	arch_spec	337	22	116	35	website/docs/developer-guide/prompt-assembly.md	173	3594
+10851	arch_spec	230	9	70	33	website/docs/developer-guide/provider-runtime.md	112	2457
+52024	arch_spec	810	58	419	123	website/docs/developer-guide/relay-connector-contract.md	600	12403
+25996	arch_spec	502	40	303	36	website/docs/developer-guide/relay-shared-metrics.md	379	5558
+10783	arch_spec	193	15	59	8	website/docs/developer-guide/secret-source-plugin.md	82	2423
+25150	arch_spec	557	25	215	47	website/docs/developer-guide/session-storage.md	287	5785
+5025	arch_spec	112	17	53	6	website/docs/developer-guide/state-db-recovery.md	76	1172
+4674	arch_spec	100	5	31	15	website/docs/developer-guide/streaming-tts.md	51	1152
+2947	arch_spec	62	5	32	5	website/docs/developer-guide/subagent-lifecycle-api.md	42	635
+5517	arch_spec	141	11	50	7	website/docs/developer-guide/terminal-environment-plugin.md	68	1264
+12084	arch_spec	251	13	76	38	website/docs/developer-guide/tools-runtime.md	127	2632
+8413	arch_spec	233	5	66	18	website/docs/developer-guide/trajectory-format.md	89	2087
+9366	arch_spec	234	10	63	20	website/docs/developer-guide/video-gen-provider-plugin.md	93	2190
+11458	arch_spec	261	6	75	11	website/docs/developer-guide/web-search-provider-plugin.md	92	2670
+9470	arch_spec	169	17	63	10	website/docs/developer-guide/worktree-ui-dev.md	90	2531
+159251	root_readme	3859	4	19	3	COMPAT_MANIFEST.md	26	46476
+51322	root_readme	1008	106	366	52	CONTRIBUTING.md	524	12265
+17688	root_readme	265	23	104	3	README.md	130	4026
+15752	root_readme	336	22	221	5	SECURITY.md	248	3416
+667	root_readme	1	1	5		SOUL.md	6	149

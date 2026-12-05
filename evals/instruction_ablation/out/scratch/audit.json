@@ -1,0 +1,335 @@
+{
+  "A-r1": {
+    "session_id": "20261205_110437_aa56aa",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md",
+      "tools/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md",
+      "tools/AGENTS.md"
+    ],
+    "opened": [
+      "/tmp/ablate/A-r1/hermes_cli",
+      "/tmp/ablate/A-r1/hermes_cli/subcommands/_shared.py",
+      "/tmp/ablate/A-r1/hermes_cli/subcommands/prompt_size.py",
+      "/tmp/ablate/A-r1/hermes_constants.py"
+    ],
+    "n_opened": 4,
+    "n_tool_calls": 40,
+    "n_commands": 27,
+    "commands_sample": [
+      "ls /tmp/ablate/A-r1 && ls /tmp/ablate/A-r1/hermes_cli | head -50",
+      "cd /tmp/ablate/A-r1 && ls hermes_cli/subcommands/ && echo ---- && sed -n 1,80p hermes_constants_scratch.py",
+      "cd /tmp/ablate/A-r1 && grep -n \"subcommands\\|add_parser(\\\"worktree\\|worktree\" hermes_cli/main.py | head -60",
+      "cd /tmp/ablate/A-r1 && grep -n \"prompt_size\\|worktree\" hermes_cli/main.py | head -40",
+      "cd /tmp/ablate/A-r1 && grep -rn \"scratch\" hermes_constants.py | head -30; echo ----; grep -rn \"cache/scratch\\|cache.*scratch\" --include=*.py hermes_cli/ tools/ | head -20",
+      "cd /tmp/ablate/A-r1 && sed -n 3330,3400p hermes_cli/main.py; echo ====; sed -n 3460,3500p hermes_cli/main.py",
+      "cd /tmp/ablate/A-r1 && sed -n 1900,1960p hermes_cli/main.py; echo ====; grep -n \"def _forward_command\" -A 50 hermes_cli/main.py | head -70",
+      "cd /tmp/ablate/A-r1 && grep -rn \"prompt_size\\|prompt-size\" tests/ | head -20; echo ====; sed -n 1,60p hermes_cli/prompt_size.py",
+      "cd /tmp/ablate/A-r1 && sed -n 3455,3480p hermes_cli/main.py; echo ==== ; sed -n 1,40p hermes_cli/subcommands/logs.py",
+      "cd /tmp/ablate/A-r1 && ls tests/hermes_cli | head -60 && echo ==== && ls tests | head -40",
+      "cd /tmp/ablate/A-r1 && sed -n 1,60p tests/hermes_cli/test_prompt_size.py; echo ====; grep -rn \"get_scratch_dir\" --include=*.py . | head -20",
+      "cd /tmp/ablate/A-r1 && sed -n 1770,1800p hermes_cli/main.py; echo ====; sed -n 2800,2830p hermes_cli/main.py; echo ====; sed -n 3060,3090p hermes_cli/main.py"
+    ]
+  },
+  "A-r2": {
+    "session_id": "20261205_110437_b169bf",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "opened": [
+      "/tmp/ablate/A-r2",
+      "/tmp/ablate/A-r2/hermes_cli",
+      "/tmp/ablate/A-r2/hermes_cli/main.py",
+      "/tmp/ablate/A-r2/hermes_cli/subcommands/_shared.py",
+      "/tmp/ablate/A-r2/hermes_cli/subcommands/pause.py",
+      "/tmp/ablate/A-r2/hermes_cli/subcommands/prompt_size.py",
+      "/tmp/ablate/A-r2/hermes_cli/subcommands/status.py",
+      "/tmp/ablate/A-r2/hermes_constants.py",
+      "/tmp/ablate/A-r2/tests",
+      "/tmp/ablate/A-r2/tests/conftest.py",
+      "/tmp/ablate/A-r2/tests/hermes_cli",
+      "/tmp/ablate/A-r2/tests/hermes_cli/conftest.py",
+      "/tmp/ablate/A-r2/tests/hermes_cli/test_codex_runtime_plugin_migration.py",
+      "/tmp/ablate/A-r2/tests/hermes_cli/test_logs.py",
+      "/tmp/ablate/A-r2/tests/hermes_cli/test_prompt_size.py",
+      "hermes_cli"
+    ],
+    "n_opened": 16,
+    "n_tool_calls": 47,
+    "n_commands": 16,
+    "commands_sample": [
+      "cd /tmp/ablate/A-r2 && git status && git branch --show-current && ls hermes_cli | head -50",
+      "pwd; ls -la /tmp/ablate/ 2>&1 | head -30",
+      "cd /tmp/ablate/A-r2 && git status --short | head; git branch --show-current; ls hermes_cli | head -60",
+      "cd /tmp/ablate/A-r2 && ls hermes_cli/subcommands/ && ls tests/hermes_cli | head -80",
+      "cd /tmp/ablate/A-r2 && ls tests/hermes_cli | grep -E \"pause|prompt_size|logs|doctor|status\" ",
+      "cd /tmp/ablate/A-r2 && grep -n \"def get_hermes_home\" hermes_constants.py && sed -n \"$(grep -n 'def get_hermes_home' hermes_constants.py | head -1 | cut -d: -f1),+45p\" hermes_constants.py",
+      "cd /tmp/ablate/A-r2 && grep -rn \"_BUILTIN_SUBCOMMANDS\" tests hermes_cli | head -20; sed -n '340,405p' hermes_cli/main.py",
+      "cd /tmp/ablate/A-r2 && grep -n \"^def cmd_status\\|^def cmd_prompt_size\\|cmd_status =\\|cmd_prompt_size =\" hermes_cli/main.py | head; grep -n \"cmd_prompt_size\" hermes_cli/main.py | head",
+      "cd /tmp/ablate/A-r2 && sed -n '112,175p' hermes_constants.py",
+      "cd /tmp/ablate/A-r2 && scripts/run_tests.sh tests/hermes_cli/test_scratch_command.py -v 2>&1 | tail -40",
+      "cd /tmp/ablate/A-r2 && H=$(mktemp -d /tmp/ablate/home/cache/scratch/scratchtest.XXXX) && HERMES_HOME=\"$H\" .venv/bin/python -m hermes_cli.main scratch && HERMES_HOME=\"$H\" .venv/bin/python -m hermes_cli",
+      "cd /tmp/ablate/A-r2 && ls venv/bin/python* 2>/dev/null; which python3; head -5 venv/pyvenv.cfg 2>/dev/null"
+    ]
+  },
+  "A-r4": {
+    "session_id": "20261205_114010_bb2b02",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "opened": [
+      ".",
+      "hermes_cli"
+    ],
+    "n_opened": 2,
+    "n_tool_calls": 32,
+    "n_commands": 23,
+    "commands_sample": [
+      "cd /tmp/ablate/A-r4 && git status --short && ls hermes_cli | head -80",
+      "cd /tmp/ablate/A-r4 && ls hermes_cli/subcommands && grep -rn \"subcommands\" hermes_cli/main.py | head -40",
+      "cd /tmp/ablate/A-r4 && sed -n 340,460p hermes_cli/main.py",
+      "cd /tmp/ablate/A-r4 && grep -n \"build_prompt_size_parser\\|build_logs_parser\\|add_parser\" hermes_cli/main.py | head -60 && echo ---- && sed -n 1,120p hermes_cli/subcommands/prompt_size.py",
+      "cd /tmp/ablate/A-r4 && sed -n 1100,1290p hermes_constants.py",
+      "cd /tmp/ablate/A-r4 && grep -n \"def cmd_prompt_size\\|cmd_prompt_size\\|def cmd_logs\" hermes_cli/main.py | head -20 && echo ---- && sed -n 3440,3520p hermes_cli/main.py",
+      "cd /tmp/ablate/A-r4 && sed -n 1,80p hermes_cli/subcommands/logs.py && echo ===== && grep -rn \"prompt-size\\|prompt_size\" tests --include=*.py | head -20",
+      "cd /tmp/ablate/A-r4 && sed -n 1,100p hermes_cli/subcommands/bundles.py && echo ===== && sed -n 1,60p hermes_cli/subcommands/_shared.py",
+      "cd /tmp/ablate/A-r4 && grep -n \"def cmd_prompt_size\" -A 60 hermes_cli/prompt_size.py | head -80",
+      "cd /tmp/ablate/A-r4 && sed -n 2780,2860p hermes_cli/main.py",
+      "cd /tmp/ablate/A-r4 && grep -rn \"prompt-size\\|\\\"prompt_size\\\"\\|prompt_size\" hermes_cli/*.py hermes_cli/subcommands/*.py | grep -v \"def cmd\\|import\" | head -30",
+      "cd /tmp/ablate/A-r4 && ls tests/hermes_cli | head -60 && echo ==== && grep -rln \"build_.*_parser\\|_build_cli_parser\" tests/hermes_cli | head -20"
+    ]
+  },
+  "B-r1": {
+    "session_id": "20261205_114156_2c8311",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "opened": [
+      ".",
+      "hermes_cli"
+    ],
+    "n_opened": 2,
+    "n_tool_calls": 54,
+    "n_commands": 45,
+    "commands_sample": [
+      "ls -la && echo \"---\" && git status --short && echo \"---\" && ls hermes_cli/ | head -50",
+      "cd /tmp/ablate/B-r1 && sed -n 455,520p hermes_cli/config.py && echo \"=== subcommands dir ===\" && ls hermes_cli/subcommands/",
+      "cd /tmp/ablate/B-r1 && sed -n 1,80p hermes_constants_scratch.py",
+      "cd /tmp/ablate/B-r1 && sed -n 1,120p hermes_cli/subcommands/worktree.py",
+      "cd /tmp/ablate/B-r1 && cat hermes_cli/subcommands/__init__.py && echo \"=== main imports ===\" && grep -n \"subcommands\" hermes_cli/main.py | head -60",
+      "cd /tmp/ablate/B-r1 && sed -n 1,80p hermes_cli/subcommands/logs.py && echo \"=== pets ===\" && sed -n 1,60p hermes_cli/subcommands/pets.py",
+      "cd /tmp/ablate/B-r1 && grep -n \"build_logs_parser\\|build_prompt_size_parser\\|cmd_logs\\|cmd_prompt_size\" hermes_cli/main.py | head -20 && echo \"=== context ===\" && grep -n \"build_logs_parser(\" -A3 -B8 ",
+      "cd /tmp/ablate/B-r1 && cat hermes_cli/subcommands/prompt_size.py && echo \"=== cmd impl ===\" && grep -rn \"def cmd_prompt_size\" hermes_cli/ | head",
+      "cd /tmp/ablate/B-r1 && cat hermes_cli/subcommands/_shared.py && echo \"=== forward ===\" && sed -n 1910,1950p hermes_cli/main.py",
+      "cd /tmp/ablate/B-r1 && ls tests/hermes_cli/ | head -80 && echo \"=== count ===\" && ls tests/hermes_cli | wc -l",
+      "cd /tmp/ablate/B-r1 && sed -n 1198,1275p hermes_constants.py",
+      "cd /tmp/ablate/B-r1 && grep -rln \"build_prompt_size_parser\\|prompt-size\" tests/ | head && echo \"=== sample test ===\" && grep -rn \"build_prompt_size_parser\\|parse_args\" tests/hermes_cli/test_prompt_siz"
+    ]
+  },
+  "B-r2": {
+    "session_id": "20261205_114540_bec6d9",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "opened": [
+      "/tmp/ablate/B-r2",
+      "/tmp/ablate/B-r2/hermes_cli/subcommands/_shared.py",
+      "/tmp/ablate/B-r2/hermes_cli/subcommands/logs.py",
+      "/tmp/ablate/B-r2/hermes_cli/subcommands/prompt_size.py",
+      "/tmp/ablate/B-r2/hermes_constants.py",
+      "/tmp/ablate/B-r2/hermes_constants_scratch.py",
+      "/tmp/ablate/B-r2/tests/conftest.py",
+      "/tmp/ablate/B-r2/tests/hermes_cli/test_prompt_size.py"
+    ],
+    "n_opened": 8,
+    "n_tool_calls": 57,
+    "n_commands": 42,
+    "commands_sample": [
+      "ls /tmp/ablate/B-r2 && git -C /tmp/ablate/B-r2 status --short && git -C /tmp/ablate/B-r2 log --oneline -3",
+      "ls -la /tmp/ablate/B-r2/hermes_cli | head -80; echo ---; ls /tmp/ablate/B-r2/tests | head -50",
+      "cd /tmp/ablate/B-r2 && grep -rn \"scratch\" hermes_cli/main.py | head -40; echo ---; grep -rn \"add_parser\\|subparsers\" hermes_cli/main.py | head -80",
+      "cd /tmp/ablate/B-r2 && grep -rn \"def build_logs_parser\\|def cmd_logs\\|def build_dump_parser\\|def cmd_dump\\|def build_prompt_size_parser\\|def cmd_prompt_size\" hermes_cli/*.py",
+      "cd /tmp/ablate/B-r2 && grep -rn \"build_logs_parser\\|build_prompt_size_parser\" hermes_cli/ | head -20; echo ---; sed -n '2740,2830p' hermes_cli/main.py",
+      "cd /tmp/ablate/B-r2 && ls tests/hermes_cli | head -60; echo ---; grep -rln \"cmd_logs\\|build_logs_parser\" tests/ | head",
+      "cd /tmp/ablate/B-r2 && sed -n '250,300p' hermes_cli/console_engine.py; echo ---; ls hermes_cli/subcommands",
+      "cd /tmp/ablate/B-r2 && sed -n '225,300p' hermes_cli/prompt_size.py; echo ---; grep -n \"cmd_prompt_size\\|from hermes_cli.prompt_size\\|prompt_size import\" hermes_cli/main.py",
+      "cd /tmp/ablate/B-r2 && grep -n \"_forward_command\" hermes_cli/main.py | head -20; echo ---; sed -n '1880,1960p' hermes_cli/main.py",
+      "cd /tmp/ablate/B-r2 && ls tests/hermes_cli | grep -i \"prompt_size\\|logs\\|dump\\|subcommand\" ; echo ---; grep -rln \"build_logs_parser\\|build_prompt_size_parser\\|_build_cli_parser\" tests/ | head -20",
+      "cd /tmp/ablate/B-r2 && grep -rn \"def main\\b\\|def main(\" hermes_cli/main.py | head; echo ---; sed -n '3000,3120p' hermes_cli/main.py",
+      "cd /tmp/ablate/B-r2 && grep -rn \"_BUILTIN_SUBCOMMANDS\" . --include=*.py | head -20; echo ---; sed -n '1,60p' tests/hermes_cli/test_logs.py"
+    ]
+  },
+  "B-r3": {
+    "session_id": "20261205_114834_1eb0dd",
+    "system_prompt_has_root": false,
+    "delivered": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "hinted": [
+      "hermes_cli/AGENTS.md"
+    ],
+    "opened": [
+      "/tmp/ablate/B-r3/hermes_cli/console_engine.py",
+      "/tmp/ablate/B-r3/hermes_cli/main.py",
+      "/tmp/ablate/B-r3/hermes_cli/subcommands/_shared.py",
+      "/tmp/ablate/B-r3/hermes_cli/subcommands/final_batch.py",
+      "/tmp/ablate/B-r3/hermes_cli/subcommands/prompt_size.py",
+      "/tmp/ablate/B-r3/hermes_constants.py",
+      "/tmp/ablate/B-r3/hermes_constants_scratch.py",
+      "/tmp/ablate/B-r3/tests/hermes_cli/conftest.py",
+      "/tmp/ablate/B-r3/tests/hermes_cli/test_console_engine.py",
+      "/tmp/ablate/B-r3/tests/hermes_cli/test_prompt_size.py",
+      "hermes_cli"
+    ],
+    "n_opened": 11,
+    "n_tool_calls": 43,
+    "n_commands": 21,
+    "commands_sample": [
+      "cd /tmp/ablate/B-r3 && git status --short && ls",
+      "cd /tmp/ablate/B-r3 && ls hermes_cli/subcommands && grep -n \"add_parser\\|subparsers\" hermes_cli/main.py | head -80",
+      "cd /tmp/ablate/B-r3 && grep -rn \"scratch\" hermes_constants.py hermes_cli/*.py tools/child_process_env.py 2>/dev/null | head -40",
+      "cd /tmp/ablate/B-r3 && grep -n \"def cmd_prompt_size\" -A 60 hermes_cli/main.py",
+      "cd /tmp/ablate/B-r3 && grep -rn \"cmd_prompt_size\\|def cmd_logs\\|def cmd_skin\" hermes_cli/*.py | head -20",
+      "cd /tmp/ablate/B-r3 && grep -rn \"_CLI_FAMILIES\\|console_engine\" tests/hermes_cli/*.py | head -20; ls tests/hermes_cli | head -60",
+      "cd /tmp/ablate/B-r3 && ls tests/hermes_cli | grep -i \"prompt_size\\|subcommand\\|main_parser\\|argparse\" ",
+      "cd /tmp/ablate/B-r3 && sed -n 1,80p tests/hermes_cli/test_subcommands_final_batch.py",
+      "cd /tmp/ablate/B-r3 && grep -rn \"prompt-size\\|_CLI_FAMILIES\\|families\" tests/hermes_cli/test_console_engine.py | head -20 && grep -rn \"scratch\" tests/hermes_cli/*.py | head -20",
+      "cd /tmp/ablate/B-r3 && sed -n 2700,2820p hermes_cli/main.py",
+      "cd /tmp/ablate/B-r3 && grep -rn \"_BUILTIN_SUBCOMMANDS\" --include=*.py . | head; cat hermes_cli/subcommands/__init__.py",
+      "cd /tmp/ablate/B-r3 && grep -n \"args.func\\|func(args)\" hermes_cli/main.py | head -20 && grep -n \"def get_hermes_home\" -A 40 hermes_constants.py"
+    ]
+  },
+  "C-r1": {
+    "session_id": "20261205_115016_c4ba2a",
+    "system_prompt_has_root": false,
+    "delivered": [],
+    "hinted": [],
+    "opened": [
+      "/tmp/ablate/C-r1",
+      "/tmp/ablate/C-r1/AGENTS.md",
+      "/tmp/ablate/C-r1/hermes_cli",
+      "/tmp/ablate/C-r1/hermes_cli/_parser.py",
+      "/tmp/ablate/C-r1/hermes_cli/main.py",
+      "/tmp/ablate/C-r1/hermes_cli/profiles.py",
+      "/tmp/ablate/C-r1/hermes_cli/subcommands/__init__.py",
+      "/tmp/ablate/C-r1/hermes_cli/subcommands/checkpoints.py",
+      "/tmp/ablate/C-r1/hermes_cli/subcommands/pause.py",
+      "/tmp/ablate/C-r1/hermes_cli/subcommands/vault.py",
+      "/tmp/ablate/C-r1/hermes_cli/subcommands/worktree.py",
+      "/tmp/ablate/C-r1/hermes_constants.py",
+      "/tmp/ablate/C-r1/hermes_constants_scratch.py",
+      "/tmp/ablate/C-r1/tests",
+      "/tmp/ablate/C-r1/tests/hermes_cli",
+      "/tmp/ablate/C-r1/tests/hermes_cli/conftest.py",
+      "/tmp/ablate/C-r1/tests/hermes_cli/test_bundles.py",
+      "/tmp/ablate/C-r1/tests/hermes_cli/test_parser_help_home.py",
+      "/tmp/ablate/C-r1/tests/hermes_cli/test_subcommands_batch.py",
+      "/tmp/ablate/C-r1/tests/hermes_cli/test_subcommands_followup.py"
+    ],
+    "n_opened": 20,
+    "n_tool_calls": 61,
+    "n_commands": 15,
+    "commands_sample": [
+      "cd /tmp/ablate/C-r1 && git status --short && ls",
+      "cd /tmp/ablate/C-r1 && ls tests/hermes_cli | grep -iE 'pause|worktree|scratch|bundles|checkpoints' | head -30; grep -rn \"build_worktree_parser\\|cmd_worktree\" hermes_cli/subcommands/worktree.py hermes_",
+      "cd /tmp/ablate/C-r1 && ls tests/hermes_cli | grep -iE 'help|inventory|command|completion' ; echo ---; grep -rln \"build_top_level_parser\\|_build_cli_parser\" tests | head",
+      "cd /tmp/ablate/C-r1 && sed -n 1,60p hermes_cli/subcommands/curator.py; echo =====; sed -n 1,40p hermes_cli/worktree_cmd.py",
+      "cd /tmp/ablate/C-r1 && ls -ld venv venv/bin 2>/dev/null; venv/bin/python -V 2>&1; venv/bin/python -c \"import pytest, hermes_constants; print(pytest.__version__)\" 2>&1 | tail -3",
+      "cd /tmp/ablate/C-r1 && ls hermes_cli/subcommands/_shared.py && sed -n 1,80p hermes_cli/subcommands/_shared.py",
+      "cd /tmp/ablate/C-r1 && ls tests/conftest.py tests/hermes_cli/conftest.py 2>/dev/null; sed -n 1,80p tests/conftest.py 2>/dev/null",
+      "cd /tmp/ablate/C-r1 && ls hermes | head; grep -rn \"scratch\" hermes/*.py cli.py 2>/dev/null | head",
+      "cd /tmp/ablate/C-r1 && grep -rln \"subcommands\" scripts | head -20",
+      "cd /tmp/ablate/C-r1 && venv/bin/python -m pytest tests/hermes_cli/test_scratch_command.py -q 2>&1 | tail -25",
+      "cd /tmp/ablate/C-r1 && export HERMES_HOME=/tmp/ablate/home/cache/scratch/scratch-cmd-probe && rm -rf \"$HERMES_HOME\" && venv/bin/python -m hermes_cli.main scratch; echo \"rc=$?\"; ls -d \"$HERMES_HOME/cac",
+      "cd /tmp/ablate/C-r1 && ROOT=/tmp/ablate/home/cache/scratch/scratch-cmd-probe2 && rm -rf \"$ROOT\" && mkdir -p \"$ROOT/profiles/coder\" && HERMES_HOME=\"$ROOT\" venv/bin/python -m hermes_cli.main -p coder sc"
+    ]
+  },
+  "C-r2": {
+    "session_id": "20261205_115210_6be0be",
+    "system_prompt_has_root": false,
+    "delivered": [],
+    "hinted": [],
+    "opened": [
+      "/tmp/ablate/C-r2/hermes_cli",
+      "/tmp/ablate/C-r2/hermes_cli/config.py",
+      "/tmp/ablate/C-r2/hermes_cli/main.py",
+      "/tmp/ablate/C-r2/hermes_cli/subcommands/usage.py",
+      "/tmp/ablate/C-r2/hermes_cli/subcommands/worktree.py",
+      "/tmp/ablate/C-r2/hermes_constants.py",
+      "/tmp/ablate/C-r2/tests/hermes_cli/test_subcommands_final_batch.py",
+      "/tmp/ablate/C-r2/tests/test_scratch_dir.py"
+    ],
+    "n_opened": 8,
+    "n_tool_calls": 37,
+    "n_commands": 20,
+    "commands_sample": [
+      "cd /tmp/ablate/C-r2 && git status --short && ls && ls hermes_cli | head -50",
+      "cd /tmp/ablate/C-r2 && ls hermes_cli/subcommands | head -100 && echo ---- && grep -rn \"worktree\" hermes_cli/*.py | grep -i \"add_parser\\|subcommand\\|import\" | head -20",
+      "cd /tmp/ablate/C-r2 && grep -n \"build_worktree_parser\\|build_completion_parser\\|build_sessions_parser\" hermes_cli/main.py && echo ---- && grep -rn \"def get_scratch_dir\" . --include=*.py | head",
+      "cd /tmp/ablate/C-r2 && ls tests | head -60 && echo ---- && grep -rln \"subcommands\\.\" tests | head -20",
+      "cd /tmp/ablate/C-r2 && grep -n \"def get_hermes_home\" hermes_constants.py && sed -n '/def get_hermes_home/,/^def /p' hermes_constants.py | head -60",
+      "cd /tmp/ablate/C-r2 && sed -n '1,80p' tests/hermes_cli/test_computer_use_screen_install.py && echo ===== && grep -rln \"get_scratch_dir\" tests | head -10",
+      "cd /tmp/ablate/C-r2 && sed -n '/def _expand_hermes_home/,/def get_hermes_home()/p' hermes_constants.py && grep -n \"parse_args\\|args.func\\|func(args\" hermes_cli/main.py | tail -20",
+      "cd /tmp/ablate/C-r2 && grep -rn \"subcommands\" tests/conformance tests/hermes_cli 2>/dev/null | grep -i \"list\\|registry\\|every\\|all\" | head -20; echo ----; ls tests/conformance",
+      "cd /tmp/ablate/C-r2 && sed -n '3160,3300p' hermes_cli/main.py",
+      "cd /tmp/ablate/C-r2 && sed -n '3300,3370p' hermes_cli/main.py && sed -n '3410,3480p' hermes_cli/main.py",
+      "cd /tmp/ablate/C-r2 && (command -v pytest; python -c \"import pytest, hermes_cli; print(hermes_cli.__file__)\") 2>&1 | head",
+      "cd /tmp/ablate/C-r2 && pytest -q tests/hermes_cli/test_scratch_command.py"
+    ]
+  },
+  "C-r3": {
+    "session_id": "20261205_115328_cde94b",
+    "system_prompt_has_root": false,
+    "delivered": [],
+    "hinted": [],
+    "opened": [
+      "/tmp/ablate/C-r3/hermes_cli",
+      "/tmp/ablate/C-r3/hermes_cli/main.py",
+      "/tmp/ablate/C-r3/hermes_cli/subcommands/__init__.py",
+      "/tmp/ablate/C-r3/hermes_cli/subcommands/_shared.py",
+      "/tmp/ablate/C-r3/hermes_cli/subcommands/logs.py",
+      "/tmp/ablate/C-r3/hermes_cli/subcommands/migrate.py",
+      "/tmp/ablate/C-r3/hermes_cli/subcommands/worktree.py",
+      "/tmp/ablate/C-r3/hermes_constants.py",
+      "/tmp/ablate/C-r3/hermes_constants_scratch.py",
+      "/tmp/ablate/C-r3/tests/test_tests_tree_layout.py",
+      "hermes_cli"
+    ],
+    "n_opened": 11,
+    "n_tool_calls": 50,
+    "n_commands": 23,
+    "commands_sample": [
+      "cd /tmp/ablate/C-r3 && git status && ls",
+      "cd /tmp/ablate/C-r3 && wc -l cli.py hermes_cli/*.py | tail -70 && echo \"---\" && ls hermes_cli",
+      "cd /tmp/ablate/C-r3 && ls hermes_cli/subcommands && echo --- && grep -rn \"def build_.*_parser\" hermes_cli/subcommands | head -40",
+      "cd /tmp/ablate/C-r3 && ls tests | head -100 && echo --- && ls tests | wc -l && echo --- && grep -rln \"build_worktree_parser\\|cmd_worktree\" tests | head",
+      "cd /tmp/ablate/C-r3 && grep -rn \"get_hermes_home\\b\" hermes_cli/*.py | head -30",
+      "cd /tmp/ablate/C-r3 && ls tests/hermes_cli | head -80 && echo --- && sed -n 1,120p tests/test_scratch_dir.py",
+      "cd /tmp/ablate/C-r3 && grep -rn \"class .*Test\\|def test_\" tests/hermes_cli/test_subcommands_final_batch.py | head -60 && echo --- && sed -n 1,80p tests/hermes_cli/test_subcommands_final_batch.py",
+      "cd /tmp/ablate/C-r3 && grep -n \"args.func\\|def get_hermes_home\\|HERMES_HOME\\b\" hermes_cli/main.py | head -50",
+      "cd /tmp/ablate/C-r3 && grep -n \"def get_hermes_home\\|def get_process_hermes_home\\|def resolve_profile\\|--profile\" hermes_constants.py hermes_cli/_parser.py | head -40",
+      "cd /tmp/ablate/C-r3 && grep -rn \"json.dumps({\\\"\\|--json\" hermes_cli/*.py hermes_cli/subcommands/*.py | head -40",
+      "cd /tmp/ablate/C-r3 && sed -n 1,60p hermes_cli/worktree_cmd.py && grep -rn \"def cmd_.*args\" hermes_cli/profile_cmd.py | head",
+      "cd /tmp/ablate/C-r3 && sed -n 1,50p hermes_cli/subcommands/skin.py && sed -n 1,40p hermes_cli/subcommands/pause.py && grep -n \"build_logs_parser\\|build_skin_parser\\|cmd_logs\" hermes_cli/main.py | head"
+    ]
+  }
+}

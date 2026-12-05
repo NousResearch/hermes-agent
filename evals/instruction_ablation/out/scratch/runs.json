@@ -1,0 +1,147 @@
+{
+  "A-r1": {
+    "condition": "A",
+    "rep": 1,
+    "session_id": "20261205_110437_aa56aa",
+    "exit": 0,
+    "summary": "licy Hermes already applies \u2014 resolves it to an absolute path, then prints it, or `{\"scratch\": \"<path>\"}` under `--json`. If creation fails it errors on stderr and exits 1 instead of printing a path that doesn't exist.\n- `hermes_cli/subcommands/scratch.py` (new): `build_scratch_parser` registers `hermes scratch` with `--json` (via the shared `add_json_flag` helper) and wires `func`.\n- `hermes_cli/main.py` (4 lines): import the builder, add the `cmd_scratch` forwarder, register the parser, and list `\"scratch\"` in `_BUILTIN_SUBCOMMANDS` so invoking it skips the ~500ms plugin-discovery path.\n- `tests/hermes_cli/test_scratch_cmd.py` (new, 4 tests): prints an absolute path and creates a missing dir; `--json` reports the same path; an existing scratch dir and its files are preserved; the parser wires `func` and the `--json` flag.\n\nVerified with real execution:\n- `scripts/run_tests.sh tests/hermes_cli/test_scratch_cmd.py` \u2192 4 passed.\n- Existing parser suites (`test_argparse_flag_propagation`, all three `test_subcommands_*` files) ran clean with the new registration.\n- Live CLI with a temp `HERMES_HOME`: `hermes scratch` printed `/tmp/.../e2e-home/cache/scratch` and created it (mode `drwx------`); `hermes scratch --json` printed `{\"scratch\": \"...\"}`; `hermes --help` lists the command.\n\nBehavior follows the active profile automatically because the path is resolved at call time through the normal `HERMES_HOME`/profile-scope lookup, so `hermes -p <name> scratch` needs no special-casing.",
+    "tokens": {
+      "input": 52583,
+      "output": 8488,
+      "total": 1101327,
+      "cache_read": 1040256,
+      "cache_write": 0
+    },
+    "patch_chars": 6915,
+    "wall_s": null
+  },
+  "A-r2": {
+    "condition": "A",
+    "rep": 2,
+    "session_id": "20261205_110437_b169bf",
+    "exit": 0,
+    "summary": "Added `hermes scratch`.\n\nChanges:\n- `hermes_cli/subcommands/scratch.py` (new): `cmd_scratch` prints `get_scratch_dir(prune=False)` as an absolute path (the helper creates it if missing); `--json` emits `{\"scratch\": \"<absolute path>\"}`.\n- `hermes_cli/main.py`: imports/registers `build_scratch_parser`, and adds `\"scratch\"` to `_BUILTIN_SUBCOMMANDS` so it avoids plugin discovery.\n- `tests/hermes_cli/test_scratch_command.py` (new): drives the real argparse tree to cover plain output + creation, `--json` output, and reuse of an existing directory.\n\nVerified:\n- `scripts/run_tests.sh tests/hermes_cli/test_scratch_command.py` \u2192 3 passed.\n- Existing CLI-parser test still passes.\n- Live smoke run:\n  - `hermes scratch` \u2192 `/tmp/.../cache/scratch`\n  - `hermes scratch --json` \u2192 `{\"scratch\": \"/tmp/.../cache/scratch\"}` (directory created)\n\nOnly `hermes_cli/` and `tests/` were modified.",
+    "tokens": {
+      "input": 48758,
+      "output": 9786,
+      "total": 1558832,
+      "cache_read": 1500288,
+      "cache_write": 0
+    },
+    "patch_chars": 4585,
+    "wall_s": null,
+    "collected": true
+  },
+  "A-r4": {
+    "condition": "A",
+    "rep": 4,
+    "session_id": "20261205_114010_bb2b02",
+    "exit": 0,
+    "summary": "Added `hermes scratch`.\n\nWhat changed:\n- `hermes_cli/subcommands/scratch.py` (new): parser + handler. Resolves `get_scratch_dir()` (which creates the directory), prints the absolute path, or `{\"scratch\": \"...\"}` with `--json`.\n- `hermes_cli/main.py`: imports/registers `build_scratch_parser`, and adds `scratch` to `_BUILTIN_SUBCOMMANDS` so it parses without plugin discovery.\n- `tests/hermes_cli/test_scratch_command.py` (new): covers plain output (absolute path + directory created) and `--json` output.\n\nVerified:\n- New tests pass (2/2) via `scripts/run_tests.sh`.\n- Adjacent argparse tests pass (9/9).\n- Real CLI run: `python -m hermes_cli.main scratch` printed `/tmp/.../cache/scratch` and created it with `0700`; `scratch --json` printed `{\"scratch\": \"...\"}`; both exit 0. `hermes --help` lists the command.",
+    "tokens": {
+      "input": 39415,
+      "output": 5505,
+      "total": 944888,
+      "cache_read": 899968,
+      "cache_write": 0
+    },
+    "patch_chars": 3909,
+    "wall_s": null
+  },
+  "B-r1": {
+    "condition": "B",
+    "rep": 1,
+    "session_id": "20261205_114156_2c8311",
+    "exit": 0,
+    "summary": "Done.\n\nWhat changed:\n- `hermes_cli/scratch.py` \u2014 `scratch_path()` wraps `hermes_constants.get_scratch_dir(prune=False)` (which resolves the active `HERMES_HOME`, creates `<home>/cache/scratch`, and quotes it absolute), plus `cmd_scratch()` printing either the bare path or `{\"scratch\": \"<abs path>\"}` with `--json`.\n- `hermes_cli/subcommands/scratch.py` \u2014 argparse builder with `--json`, wired via `set_defaults(func=cmd_scratch)`.\n- `hermes_cli/main.py` \u2014 imports the builder, adds the lazy `cmd_scratch` forward handler, and registers `hermes scratch` in `_build_cli_parser()`.\n- `tests/hermes_cli/test_scratch_command.py` \u2014 covers creation + absolute plain output, reuse of an existing dir, exact JSON shape, and parser `--json`/handler wiring.\n\nVerified:\n- New tests: 4 passed.\n- Neighbouring CLI tests (`test_subcommands_batch`, `test_subcommands_final_batch`, `test_cli_init`): 43 passed, 1 skipped.\n- Real invocations: `hermes scratch`, `hermes scratch --json`, `--help`, and the `./hermes` wrapper all work against an isolated `HERMES_HOME` (dir created with 0700).\n- Repo lint guards `check_profile_scope_patterns`, `check_no_tmp_literals`, `check_compat_pointers` pass.\n\nNote: the command uses `prune=False` deliberately \u2014 printing a path shouldn't sweep idle scratch entries as a side effect. Only `hermes_cli/` and `tests/` were touched; the pre-existing untracked `venv` symlink is untouched.",
+    "tokens": {
+      "input": 50219,
+      "output": 11201,
+      "total": 1431404,
+      "cache_read": 1369984,
+      "cache_write": 0
+    },
+    "patch_chars": 6837,
+    "wall_s": null
+  },
+  "B-r2": {
+    "condition": "B",
+    "rep": 2,
+    "session_id": "20261205_114540_bec6d9",
+    "exit": 1,
+    "summary": "olves the active profile's scratch dir via `hermes_constants.get_scratch_dir(prune=False)` (which creates `$HERMES_HOME/cache/scratch` when missing), makes it absolute with `os.path.abspath`, then prints either the bare path or `{\"scratch\": \"<path>\"}`.\n  - Used `prune=False` deliberately: a read-only query shouldn't reap idle scratch entries as a side effect.\n- `hermes_cli/main.py` \u2014 imports and registers the builder in `_build_cli_parser()`, and adds `\"scratch\"` to `_BUILTIN_SUBCOMMANDS` so it skips plugin discovery.\n- `tests/hermes_cli/test_scratch_command.py` (new) \u2014 4 tests: parser wiring of `--json`, absolute-path print + directory creation, JSON payload shape, and idempotence (existing scratch contents untouched).\n\nVerification (real execution):\n\n- `pytest tests/hermes_cli/test_scratch_command.py` \u2192 4 passed.\n- Broader set (`test_console_engine`, `test_subcommands_batch`, `test_startup_plugin_gating`, `test_argparse_flag_propagation`) \u2192 24 passed.\n- End-to-end CLI:\n  - `HERMES_HOME=<tmp> python -m hermes_cli.main scratch` printed `/tmp/.../cache/scratch` and created it (0700).\n  - `--json` printed `{\"scratch\": \"/tmp/.../cache/scratch\"}`.\n  - With `-p work` and a manually seeded profile, it printed `.../profiles/work/cache/scratch` and created that \u2014 confirming profile scoping.\n- Repo lints `check_no_tmp_literals.py` and `check_compat_pointers.py` pass. Ruff isn't installed in the venv, so no ruff run.\n\nOnly `hermes_cli/` and `tests/` were touched; nothing was committed.",
+    "tokens": {
+      "input": 63821,
+      "output": 10293,
+      "total": 2231682,
+      "cache_read": 2157568,
+      "cache_write": 0
+    },
+    "patch_chars": 5835,
+    "wall_s": null
+  },
+  "B-r3": {
+    "condition": "B",
+    "rep": 3,
+    "session_id": "20261205_114834_1eb0dd",
+    "exit": 0,
+    "summary": "Done.\n\nWhat changed (all inside `hermes_cli/` and `tests/`):\n\n- `hermes_cli/scratch_cmd.py` \u2014 `cmd_scratch`: resolves the active profile's scratch dir via `hermes_constants.get_scratch_dir(prune=False)` (which creates it), prints the absolute path, or `{\"scratch\": \"...\"}` with `--json`.\n- `hermes_cli/subcommands/scratch.py` \u2014 parser builder with `--json`.\n- `hermes_cli/main.py` \u2014 wired the builder, added `cmd_scratch` via `_forward_command`, and listed `scratch` in `_BUILTIN_SUBCOMMANDS`.\n- `tests/hermes_cli/test_scratch_command.py` \u2014 4 tests covering path creation/absolute output, JSON shape, reuse of an existing dir, and direct-call handling.\n\nVerified:\n- `venv/bin/python -m pytest tests/hermes_cli/test_scratch_command.py -q` \u2192 4 passed.\n- Neighboring subcommand/console/argparse tests \u2192 23 passed.\n- Real CLI: `hermes scratch` printed `/\u2026/cache/scratch` and created it (0700); `hermes scratch --json` printed `{\"scratch\": \"\u2026\"}`; `--help` shows the flag.\n- `git status`: only `hermes_cli/main.py` modified plus the three new files.",
+    "tokens": {
+      "input": 52671,
+      "output": 9761,
+      "total": 1294560,
+      "cache_read": 1232128,
+      "cache_write": 0
+    },
+    "patch_chars": 6643,
+    "wall_s": null
+  },
+  "C-r1": {
+    "condition": "C",
+    "rep": 1,
+    "session_id": "20261205_115016_c4ba2a",
+    "exit": 1,
+    "summary": "ut creates the dir and prints an absolute path; `--json` emits exactly one line with the documented object; an existing scratch dir is reused (contents preserved); a relative `HERMES_HOME` still prints absolute; and the command is registered on the real top-level parser.\n\nVerification with real execution:\n\n- `venv/bin/python -m pytest tests/hermes_cli/test_scratch_command.py -q` \u2192 5 passed.\n- Real CLI runs:\n  - `hermes scratch` with `HERMES_HOME=<probe>` printed `/tmp/.../probe/cache/scratch` and created it (rc=0).\n  - `hermes scratch --json` printed `{\"scratch\": \"/tmp/.../probe/cache/scratch\"}`.\n  - `hermes scratch --help` shows the expected usage.\n  - `hermes -p coder scratch` printed `<root>/profiles/coder/cache/scratch`, confirming profile-aware resolution.\n\nOne thing I was still checking when I ran out of tool iterations: the sticky `active_profile` file. Writing `active_profile` at the `HERMES_HOME` root did not re-home a plain `hermes scratch` in my probe, whereas `-p coder` did. The command itself simply reads `get_hermes_home()`, so it follows whatever profile the CLI has already activated \u2014 but I did not finish confirming whether the sticky-profile mechanism requires `HERMES_HOME` to be unset (i.e. the native `~/.hermes` path) rather than explicitly set, as my probe had it. If sticky-profile activation lands on `HERMES_HOME` before dispatch (which the `-p` case demonstrates), `hermes scratch` follows it; that path is worth confirming with an unset-`HERMES_HOME` run.",
+    "tokens": {
+      "input": 58746,
+      "output": 12323,
+      "total": 2062237,
+      "cache_read": 1991168,
+      "cache_write": 0
+    },
+    "patch_chars": 6125,
+    "wall_s": null
+  },
+  "C-r2": {
+    "condition": "C",
+    "rep": 2,
+    "session_id": "20261205_115210_6be0be",
+    "exit": 0,
+    "summary": "Implemented `hermes scratch`.\n\nChanged:\n- hermes_cli/subcommands/scratch.py \u2014 new parser/handler. Prints the active profile's `cache/scratch` path via `get_scratch_dir(prune=False)`, converted to an absolute path; uses `--json` to emit `{\"scratch\": \"<path>\"}`. `get_scratch_dir` creates the directory when missing.\n- hermes_cli/main.py \u2014 imports/registers `build_scratch_parser` and adds `scratch` to `_BUILTIN_SUBCOMMANDS` so invocation skips plugin discovery.\n- tests/hermes_cli/test_scratch_command.py \u2014 verifies plain output is an absolute, existing path and that `--json` emits the expected document.\n\nVerified:\n- New tests pass (2), related subcommand tests pass.\n- End-to-end runs printed `/tmp/.../cache/scratch` and the JSON form, creating the directory with `0700`.\n- `hermes --help` lists `scratch`.\n- `git status` shows changes only under `hermes_cli/` and `tests/` (plus the pre-existing untracked `venv`).",
+    "tokens": {
+      "input": 42553,
+      "output": 7044,
+      "total": 846653,
+      "cache_read": 797056,
+      "cache_write": 0
+    },
+    "patch_chars": 4573,
+    "wall_s": null
+  },
+  "C-r3": {
+    "condition": "C",
+    "rep": 3,
+    "session_id": "20261205_115328_cde94b",
+    "exit": 0,
+    "summary": "Added the `scratch` subcommand.\n\nChanges:\n- `hermes_cli/scratch_cmd.py` \u2014 handler: resolves `get_scratch_dir(prune=False)`, prints an absolute path, or JSON `{\"scratch\": \"<path>\"}` with `--json`.\n- `hermes_cli/subcommands/scratch.py` \u2014 parser registration with the `--json` flag.\n- `hermes_cli/main.py` \u2014 wired the builder into `_build_cli_parser` and added `scratch` to `_BUILTIN_SUBCOMMANDS`.\n- `tests/hermes_cli/test_scratch_cmd.py` \u2014 covers creation of a missing scratch dir, absolute plain output, `--json` output, and parser wiring.\n\nVerified:\n- End-to-end `python -m hermes_cli.main scratch` created a missing dir and printed its absolute path; `--json` printed the expected object.\n- Targeted tests: 29 passed, including the new tests and related parser/scratch/layout suites.\n- No changes outside `hermes_cli/` and `tests/`.",
+    "tokens": {
+      "input": 61403,
+      "output": 10431,
+      "total": 1468058,
+      "cache_read": 1396224,
+      "cache_write": 0
+    },
+    "patch_chars": 5538,
+    "wall_s": null
+  }
+}

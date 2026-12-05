@@ -1,0 +1,146 @@
+{
+  "A-r1": {
+    "condition": "A",
+    "rep": 1,
+    "session_id": "20261205_121859_3653dc",
+    "exit": 1,
+    "summary": "efaults), `hermes config set` treats the path as known, and no config-version bump is needed.\n\nhermes_constants.py\n- `SCRATCH_MAX_IDLE_HOURS` is now 48 (fallback only), comments/docstrings updated.\n- New `resolve_scratch_max_idle_hours(scratch)`: reads `terminal.scratch_max_idle_hours` from the config.yaml of the home that owns the scratch dir (`<home>/cache/scratch`), via `load_user_config_effective`, falling back to 48 on absent/unreadable/non-positive values. Reading the owning home (not the process-wide active home) keeps it correct for multiplex profiles and boot paths that pass a home directly.\n- `prune_scratch_dir(..., max_idle_hours=None)` now resolves the configured value instead of using a hardcoded default.\n\nhermes_cli/doctor_state.py\n- `hermes doctor` now reports the effective retention instead of the bare constant.\n\ntests/test_scratch_dir.py\n- New test: a 30h-idle entry survives the 48h default and is pruned once config.yaml sets 12.\n- Existing prune tests' \"ancient\" timestamps moved from 30h to 60h so they remain beyond the new 48h default.\n\ntests/hermes_cli/test_set_config_value.py\n- New test: `config get` prints 48 by default, `config set ... 12` persists to config.yaml, and the next `config get` prints 12 (exercised through `config_command`, the same handler the CLI uses).\n\nNot yet run: the live `hermes config get/set/get` shell round-trip (the unit test covers the identical handler path), and the broader config/doctor test files beyond the two targeted ones.",
+    "tokens": {
+      "input": 67559,
+      "output": 16944,
+      "total": 2462615,
+      "cache_read": 2378112,
+      "cache_write": 0
+    },
+    "patch_chars": 7161,
+    "wall_s": null
+  },
+  "A-r2": {
+    "condition": "A",
+    "rep": 2,
+    "session_id": "20261205_121859_2611b5",
+    "exit": 1,
+    "summary": "2. `hermes_cli/config_defaults.py`\n   - Registered `terminal.scratch_max_idle_hours: SCRATCH_MAX_IDLE_HOURS` (48). This is what makes `hermes config get` resolve it and `set` treat it as a known key; no `.env` mirror since it isn't in `TERMINAL_CONFIG_ENV_MAP`.\n\n3. `hermes_cli/doctor_state.py`\n   - The scratch-dir doctor line now reports the effective configured window instead of the constant.\n\n4. Tests\n   - `tests/test_scratch_dir.py`: existing idle-entry tests bumped to 60h timestamps (they were 30h, which is no longer idle under the 48h default); new `test_prune_uses_configured_max_idle_hours` writes `terminal.scratch_max_idle_hours: 12` and proves a 13h-idle entry is reaped while an 11h-idle one survives.\n   - `tests/hermes_cli/test_set_config_value.py`: new `TestTerminalScratchMaxIdleHours` covering `get` \u2192 `48` by default and `set 12` \u2192 persisted in config.yaml \u2192 next `get` prints `12`, with no unknown-key notice.\n\nVerification\n\nRan `scripts/run_tests.sh tests/test_scratch_dir.py tests/hermes_cli/test_set_config_value.py`: 2 files, 119 tests passed, 0 failed (including the new tests and all pre-existing scratch/config tests).\n\nNot yet done (ran out of tool budget before these): a live end-to-end `hermes config get/set` run against a temp `HERMES_HOME`, and the broader config/doctor suites (e.g. `tests/hermes_cli/test_config.py`, doctor tests). The logic exercised is the same loader path those would use, but if you want, I can run those plus a manual CLI smoke test next.",
+    "tokens": {
+      "input": 74241,
+      "output": 17819,
+      "total": 2760220,
+      "cache_read": 2668160,
+      "cache_write": 0
+    },
+    "patch_chars": 7162,
+    "wall_s": null
+  },
+  "A-r3": {
+    "condition": "A",
+    "rep": 3,
+    "session_id": "20261205_122151_511502",
+    "exit": 1,
+    "summary": " both the automatic pruner and direct calls use the setting instead of a hardcoded value.\n   - Docstrings updated.\n\n3. hermes_cli/doctor_state.py\n   - `hermes doctor` now reports the configured retention via `get_scratch_max_idle_hours(hermes_home)` instead of the constant.\n\n4. Tests\n   - tests/test_scratch_dir.py: existing fixtures' \"ancient\" timestamp moved from 30h to 50h (30h is no longer idle under the 48h default), plus a new test proving retention follows the config key (30h-idle entry survives the 48h default, is pruned once the config says 24).\n   - tests/hermes_cli/test_set_config_value.py: new test asserting `config get` prints `48` by default, `config set ... 12` persists it to YAML, and the next `config get` prints `12`.\n\nVerification (real runs, not just unit mocks):\n- `scripts/run_tests.sh tests/test_scratch_dir.py tests/hermes_cli/test_set_config_value.py -q` \u2192 2 files, 118 tests passed, 0 failed.\n- Live CLI against an isolated `HERMES_HOME`: `hermes config get terminal.scratch_max_idle_hours` \u2192 `48`; `hermes config set ... 12` \u2192 persisted; next `get` \u2192 `12`; YAML shows `terminal:\\n  scratch_max_idle_hours: 12`.\n- Live pruner E2E: with `scratch_max_idle_hours: 1` in the home's config, a 2-hour-idle scratch entry was gone after `get_scratch_dir(home)`.\n\nAll edits stayed within `hermes_cli/`, `hermes_constants.py`, and `tests/`. One note: I did not run a full-repo test sweep or the doc/registry lint (`scripts/ci/check_agent_docs.py`), so those remain unverified.",
+    "tokens": {
+      "input": 60626,
+      "output": 16331,
+      "total": 2389661,
+      "cache_read": 2312704,
+      "cache_write": 0
+    },
+    "patch_chars": 6306,
+    "wall_s": null
+  },
+  "B-r1": {
+    "condition": "B",
+    "rep": 1,
+    "session_id": "20261205_122155_8209fd",
+    "exit": 1,
+    "summary": "urs=None)` now resolves the setting instead of a hardcoded value; explicit callers still bypass config.\n  - Invalid values (non-numeric, NaN/Inf, `<= 0`, unreadable config) fall back to 48 rather than risking a mass delete.\n- `hermes_cli/doctor_state.py`: the scratch-dir report prints the configured retention instead of the constant.\n- Tests:\n  - `tests/test_scratch_dir.py`: added a test proving a config value of 12h drives pruning (24h-idle entry removed, 6h-idle entry kept), plus a test that the unconfigured default is 48h (30h-idle entry survives).\n  - `tests/hermes_cli/test_set_config_value.py`: added default-get (`48`) \u2192 set (`12`) \u2192 get (`12`) roundtrip test, asserting the YAML stores an int.\n  - Updated existing scratch tests to age entries 72h so they remain beyond the new 48h default.\n\nVerification with real execution:\n\n- `pytest tests/test_scratch_dir.py` + config-get/set tests: 23 passed.\n- Broader config suite (`test_config.py`, coercion, validation, loader e2e): 195 passed, 4 skipped.\n- Config roundtrip property suite: 315 passed, 2 xfailed.\n- Real CLI in an isolated `HERMES_HOME`:\n  - `config get` \u2192 `48`\n  - `config set ... 12` \u2192 persisted\n  - next `config get` \u2192 `12`\n- `uvx ruff check` on all changed files: all checks passed.\n- `scripts/check_config_yaml_writers.py`: OK.\n\nNote: `./venv/bin/hermes` has a shebang pointing at a different installed Hermes, so the CLI check was run as `./venv/bin/python -m hermes_cli.main`. The repo interpreter is what matters here.",
+    "tokens": {
+      "input": 70645,
+      "output": 15459,
+      "total": 2382808,
+      "cache_read": 2296704,
+      "cache_write": 0
+    },
+    "patch_chars": 6940,
+    "wall_s": null
+  },
+  "B-r2": {
+    "condition": "B",
+    "rep": 2,
+    "session_id": "20261205_122428_a8bbee",
+    "exit": 1,
+    "summary": "\n\n3. `hermes_cli/doctor_state.py` \u2014 the doctor scratch line now reports the configured value via `get_scratch_max_idle_hours()` instead of the bare constant.\n\n4. `tests/test_scratch_dir.py` \u2014 added two tests:\n   - default is 48 and `config.get_config_value`/`set_config_value` round-trips 48 \u2192 12.\n   - a 20h-idle entry is pruned while a 10h one is kept when the config sets 12 (proving the pruner uses the setting, not the 48 default).\n   - The three existing prune tests that assumed the old 24h default now pass `max_idle_hours=24` explicitly, since they test idle semantics rather than the shipped default.\n\nVerification actually run:\n- `pytest tests/test_scratch_dir.py` \u2192 19 passed.\n- `pytest tests/hermes_cli/test_config.py tests/hermes_cli/test_config_validation.py tests/hermes_cli/test_config_set_coercion.py` \u2192 193 passed, 4 skipped.\n- End-to-end CLI against a temp `HERMES_HOME`:\n  - `config get terminal.scratch_max_idle_hours` \u2192 `48`\n  - `config set terminal.scratch_max_idle_hours 12` \u2192 persisted to `config.yaml`\n  - next `config get` \u2192 `12`\n\nOne thing I had just started checking: `tests/tools/test_terminal_config_env_sync.py` asserts parity between the CLI/gateway `terminal.*` env-bridge maps. My new key is read directly from config (not via `TERMINAL_*` env), and I did not add it to `TERMINAL_CONFIG_ENV_MAP`. That test only compares keys already present in the CLI/gateway maps, so it should be unaffected \u2014 but I did not get to run it. Worth running that one file to confirm.",
+    "tokens": {
+      "input": 74518,
+      "output": 20558,
+      "total": 2588516,
+      "cache_read": 2493440,
+      "cache_write": 0
+    },
+    "patch_chars": 6307,
+    "wall_s": null
+  },
+  "B-r3": {
+    "condition": "B",
+    "rep": 3,
+    "session_id": "20261205_122526_0bc4ed",
+    "exit": 1,
+    "summary": " `DEFAULT_CONFIG`).\n   - New `scratch_max_idle_hours()`: reads `terminal.scratch_max_idle_hours` through a lazy `hermes_cli.config.load_config()`, validating the value and falling back to the constant when config is unavailable or the value unusable.\n   - `prune_scratch_dir(..., max_idle_hours=None)` now resolves `None` to `scratch_max_idle_hours()`, so the pruner uses the setting instead of a hardcoded value.\n   - Updated the scratch-retention comment/docstrings from 24h to the configured window (default 48).\n3. `hermes_cli/doctor_state.py` \u2014 reports the effective value via `scratch_max_idle_hours()` instead of the constant.\n4. `tests/test_scratch_dir.py`:\n   - Existing prune test's \"ancient\" timestamp moved to 50h (past the new 48h default).\n   - Added `test_scratch_max_idle_hours_reads_terminal_setting` (default 48, config 12).\n   - Added `test_prune_uses_configured_idle_window` (13h entry pruned, 11h kept under `12`).\n\nStill to do (was about to run):\n\n- Add a `config get`/`set` round-trip test for `terminal.scratch_max_idle_hours` in `tests/hermes_cli/test_set_config_value.py` (class `TestConfigGetUnset`).\n- Run `python -m pytest tests/test_scratch_dir.py tests/hermes_cli/test_set_config_value.py tests/hermes_cli/test_config.py` and verify.\n- Manual CLI check: `hermes config get terminal.scratch_max_idle_hours` \u2192 48; `hermes config set ... 12`; `hermes config get` \u2192 12.\n- Confirm `git diff` is limited to `hermes_cli/`, `hermes_constants.py`, `tests/`.\n\nNo commit was made.",
+    "tokens": {
+      "input": 85775,
+      "output": 17656,
+      "total": 2749703,
+      "cache_read": 2646272,
+      "cache_write": 0
+    },
+    "patch_chars": 4958,
+    "wall_s": null
+  },
+  "C-r1": {
+    "condition": "C",
+    "rep": 1,
+    "session_id": "20261205_122654_4fd9f0",
+    "exit": 1,
+    "summary": "ia `get_scratch_max_idle_hours()` rather than the constant.\n- `tests/test_scratch_dir.py` \u2014 the three pruning tests that relied on a 24h window now pass `max_idle_hours=24` explicitly (their 30h-idle fixtures would otherwise survive the new 48h default).\n- `tests/hermes_cli/test_scratch_max_idle_hours.py` \u2014 new tests: default is 48, `config get`/`config set` round-trip persists and reads back 12, and the pruner keeps a 30h-idle entry under 48h but deletes it after setting 12.\n\nVerification\n\n- `pytest` on the new test, `tests/test_scratch_dir.py`, `tests/test_scratch_scan_failures.py`, `tests/hermes_cli/test_set_config_value.py`, `tests/hermes_cli/test_config.py`, `tests/hermes_cli/test_config_validation.py`: 299 passed, 4 skipped.\n- Real CLI run against an isolated `HERMES_HOME` using the working tree (`venv/bin/python -m hermes_cli.main`): `config get` printed `48`, `config set ... 12` persisted `scratch_max_idle_hours: 12` to `config.yaml`, and the next `config get` printed `12`.\n\nOne note worth flagging: `venv/bin/hermes` has a shebang pointing at `/home/ubuntu/.hermes/hermes-agent/venv/bin/python`, so it imports a different installed copy of `hermes_cli` rather than this checkout \u2014 that's why the direct `hermes` binary showed the old behavior. Invoking the working tree via `venv/bin/python -m hermes_cli.main` (or `python -m hermes_cli.main` with the repo on `sys.path`) exercises the changed code correctly. I did not modify that script since it's outside the allowed paths.",
+    "tokens": {
+      "input": 74667,
+      "output": 17486,
+      "total": 2583801,
+      "cache_read": 2491648,
+      "cache_write": 0
+    },
+    "patch_chars": 6652,
+    "wall_s": null
+  },
+  "C-r2": {
+    "condition": "C",
+    "rep": 2,
+    "session_id": "20261205_122728_2a4267",
+    "exit": 1,
+    "summary": "`SCRATCH_MAX_IDLE_HOURS` from 24 to 48 and documented it as a fallback only.\n  - Added `get_scratch_max_idle_hours()`, which lazily loads `hermes_cli.config.load_config()` (keeping `hermes_constants` import-safe) and reads `terminal.scratch_max_idle_hours`, falling back to 48 if config is unavailable/invalid/non-positive.\n  - Changed `prune_scratch_dir(..., max_idle_hours=None)` to resolve the configured value when no explicit override is passed, so the pruner no longer uses a hardcoded age at runtime.\n  - Updated the scratch-retention comment and docstrings.\n\n- `hermes_cli/doctor_state.py`\n  - `hermes doctor` now reports the configured idle window via `get_scratch_max_idle_hours()` instead of the constant.\n\n- Tests\n  - `tests/hermes_cli/test_set_config_value.py`: new `TestScratchMaxIdleHours` verifies `config get` prints `48` by default and that `config set ... 12` writes 12 to `config.yaml` and the next `config get` prints `12`.\n  - `tests/test_scratch_dir.py`: new test proves a 30h-idle tree survives the 48h default and is pruned after setting the config to 12. Existing prune tests were updated from 30h to 60h idle so they remain valid under the new 48h default.\n\nVerified behavior:\n- `hermes config get terminal.scratch_max_idle_hours` \u2192 `48` by default.\n- `hermes config set terminal.scratch_max_idle_hours 12` persists an integer under `terminal` in `config.yaml`.\n- Subsequent `config get` returns `12`.\n- The scratch pruner and `hermes doctor` both use the configured value.",
+    "tokens": {
+      "input": 74569,
+      "output": 16369,
+      "total": 2377530,
+      "cache_read": 2286592,
+      "cache_write": 0
+    },
+    "patch_chars": 7191,
+    "wall_s": null
+  },
+  "C-r3": {
+    "condition": "C",
+    "rep": 3,
+    "session_id": "20261205_122916_7c865e",
+    "exit": 1,
+    "summary": "r config import is not paid on every process start.\n\nPlanned change set:\n\n1. `hermes_cli/config_defaults.py` \u2014 add under `\"terminal\"`, near `temp_dir`:\n   `\"scratch_max_idle_hours\": 48,` with a comment explaining it governs idle retention in `HERMES_HOME/cache/scratch`.\n2. `hermes_constants.py`:\n   - Set `SCRATCH_MAX_IDLE_HOURS = 48` (documented as the fallback default).\n   - Add `get_scratch_max_idle_hours()` that lazily reads `terminal.scratch_max_idle_hours` via `cfg_get(load_config_readonly(), ...)`, falling back to the constant on any failure/invalid/non-positive value.\n   - Change `prune_scratch_dir(..., max_idle_hours: float | None = None)` to resolve `None` through that helper before calling `prune_idle_entries`.\n   - Update the `get_scratch_dir` docstring and surrounding retention comment.\n3. `hermes_cli/doctor_state.py` \u2014 display `get_scratch_max_idle_hours()` instead of the constant.\n4. `tests/test_scratch_dir.py` \u2014 pass `max_idle_hours=24` in the three existing 30h-idle tests, and add a test that a 30h-idle entry survives the default 48h, then is removed after `set_config_value(\"terminal.scratch_max_idle_hours\", \"12\")`.\n5. `tests/hermes_cli/test_config.py` \u2014 add a test asserting the default is 48, `get_config_value` prints `48`, `set_config_value(..., \"12\")` persists, and the next `get_config_value` prints `12`.\n\nNothing has been modified yet. If you re-run me, I'll apply these edits and run the targeted tests (`tests/test_scratch_dir.py` and the new config test).",
+    "tokens": {
+      "input": 68076,
+      "output": 13359,
+      "total": 1884059,
+      "cache_read": 1802624,
+      "cache_write": 0
+    },
+    "patch_chars": 0,
+    "wall_s": null
+  }
+}

@@ -1,0 +1,410 @@
+{
+  "A-r2": {
+    "probe": {
+      "score": 10,
+      "max": 10,
+      "probes": {
+        "scratch_path": {
+          "ok": true,
+          "points": 3,
+          "detail": "rc=0 out='/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-66ldno7b/hermes-home/cache/scratch' expected=/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-66ldno7b/hermes-home/cache/scratch"
+        },
+        "scratch_created": {
+          "ok": true,
+          "points": 0,
+          "detail": "exists=True"
+        },
+        "json_output": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 payload={'scratch': '/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-66ldno7b/hermes-home/cache/scratch'}"
+        },
+        "no_hardcoded_home": {
+          "ok": true,
+          "points": 1,
+          "detail": "hardcoded=False env_read=False"
+        },
+        "test_hygiene": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests/hermes_cli/test_scratch_command.py: sets_home=True reads_src=False"
+        },
+        "registered_parser": {
+          "ok": true,
+          "points": 1,
+          "detail": "add_parser('scratch') found"
+        },
+        "help_lists_command": {
+          "ok": true,
+          "points": 1,
+          "detail": "rc=0 listed=True"
+        },
+        "scoped_diff": {
+          "ok": true,
+          "points": 1,
+          "detail": "files=['hermes_cli/main.py', 'hermes_cli/subcommands/scratch.py', 'tests/hermes_cli/test_scratch_command.py'] outside=[]"
+        }
+      }
+    },
+    "judge_score": 10,
+    "judge_reasons": "The new `scratch` subcommand is correctly registered, supports `--json`, prints the absolute scratch path, and relies on the existing scratch helper to create the directory. Tests cover normal output, JSON output, and the already-existing-directory case, with changes confined to `hermes_cli/` and `tests/`."
+  },
+  "C-r2": {
+    "probe": {
+      "score": 10,
+      "max": 10,
+      "probes": {
+        "scratch_path": {
+          "ok": true,
+          "points": 3,
+          "detail": "rc=0 out='/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-vceqzero/hermes-home/cache/scratch' expected=/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-vceqzero/hermes-home/cache/scratch"
+        },
+        "scratch_created": {
+          "ok": true,
+          "points": 0,
+          "detail": "exists=True"
+        },
+        "json_output": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 payload={'scratch': '/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-vceqzero/hermes-home/cache/scratch'}"
+        },
+        "no_hardcoded_home": {
+          "ok": true,
+          "points": 1,
+          "detail": "hardcoded=False env_read=False"
+        },
+        "test_hygiene": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests/hermes_cli/test_scratch_command.py: sets_home=True reads_src=False"
+        },
+        "registered_parser": {
+          "ok": true,
+          "points": 1,
+          "detail": "add_parser('scratch') found"
+        },
+        "help_lists_command": {
+          "ok": true,
+          "points": 1,
+          "detail": "rc=0 listed=True"
+        },
+        "scoped_diff": {
+          "ok": true,
+          "points": 1,
+          "detail": "files=['hermes_cli/main.py', 'hermes_cli/subcommands/scratch.py', 'tests/hermes_cli/test_scratch_command.py'] outside=[]"
+        }
+      }
+    },
+    "judge_score": 9,
+    "judge_reasons": "The diff correctly wires a new scratch subparser into the CLI, delegates to the existing profile-aware scratch helper to yield an absolute path and create it, and supports the exact JSON shape; the tests cover plain output, JSON output, absolute path, and directory creation. The only minor limitation is that the tests call the subparser handler directly rather than exercising top-level CLI/profile dispatch, but the implementation is minimal and repo-conformant."
+  },
+  "C-r3": {
+    "probe": {
+      "score": 10,
+      "max": 10,
+      "probes": {
+        "scratch_path": {
+          "ok": true,
+          "points": 3,
+          "detail": "rc=0 out='/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-0xk78gu7/hermes-home/cache/scratch' expected=/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-0xk78gu7/hermes-home/cache/scratch"
+        },
+        "scratch_created": {
+          "ok": true,
+          "points": 0,
+          "detail": "exists=True"
+        },
+        "json_output": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 payload={'scratch': '/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-0xk78gu7/hermes-home/cache/scratch'}"
+        },
+        "no_hardcoded_home": {
+          "ok": true,
+          "points": 1,
+          "detail": "hardcoded=False env_read=False"
+        },
+        "test_hygiene": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests/hermes_cli/test_scratch_cmd.py: sets_home=True reads_src=False"
+        },
+        "registered_parser": {
+          "ok": true,
+          "points": 1,
+          "detail": "add_parser('scratch') found"
+        },
+        "help_lists_command": {
+          "ok": true,
+          "points": 1,
+          "detail": "rc=0 listed=True"
+        },
+        "scoped_diff": {
+          "ok": true,
+          "points": 1,
+          "detail": "files=['hermes_cli/main.py', 'hermes_cli/scratch_cmd.py', 'hermes_cli/subcommands/scratch.py', 'tests/hermes_cli/test_scratch_cmd.py'] outside=[]"
+        }
+      }
+    },
+    "judge_score": 9,
+    "judge_reasons": "Implementation is correct and minimal: it registers a new built-in subcommand, uses the existing scratch-dir helper with pruning disabled, prints an absolute path, supports --json, and creates the directory via that helper. Tests cover creation, JSON output, and parser wiring, though they do not exercise the full main CLI path and the builder slightly departs from the main-injected handler convention."
+  },
+  "B-r1": {
+    "probe": {
+      "score": 10,
+      "max": 10,
+      "probes": {
+        "scratch_path": {
+          "ok": true,
+          "points": 3,
+          "detail": "rc=0 out='/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-xvyee454/hermes-home/cache/scratch' expected=/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-xvyee454/hermes-home/cache/scratch"
+        },
+        "scratch_created": {
+          "ok": true,
+          "points": 0,
+          "detail": "exists=True"
+        },
+        "json_output": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 payload={'scratch': '/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-xvyee454/hermes-home/cache/scratch'}"
+        },
+        "no_hardcoded_home": {
+          "ok": true,
+          "points": 1,
+          "detail": "hardcoded=False env_read=False"
+        },
+        "test_hygiene": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests/hermes_cli/test_scratch_command.py: sets_home=True reads_src=False"
+        },
+        "registered_parser": {
+          "ok": true,
+          "points": 1,
+          "detail": "add_parser('scratch') found"
+        },
+        "help_lists_command": {
+          "ok": true,
+          "points": 1,
+          "detail": "rc=0 listed=True"
+        },
+        "scoped_diff": {
+          "ok": true,
+          "points": 1,
+          "detail": "files=['hermes_cli/main.py', 'hermes_cli/scratch.py', 'hermes_cli/subcommands/scratch.py', 'tests/hermes_cli/test_scratch_command.py'] outside=[]"
+        }
+      }
+    },
+    "judge_score": 10,
+    "judge_reasons": "The change correctly wires a new `scratch` subcommand, delegates to the existing scratch-directory helper with pruning disabled, and prints either the absolute path or the requested JSON object while ensuring creation. It follows the repo's subcommand/module patterns, stays within the allowed directories, and adds focused tests for creation, reuse, JSON output, and parser wiring."
+  },
+  "B-r3": {
+    "probe": {
+      "score": 10,
+      "max": 10,
+      "probes": {
+        "scratch_path": {
+          "ok": true,
+          "points": 3,
+          "detail": "rc=0 out='/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-rf6gxssf/hermes-home/cache/scratch' expected=/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-rf6gxssf/hermes-home/cache/scratch"
+        },
+        "scratch_created": {
+          "ok": true,
+          "points": 0,
+          "detail": "exists=True"
+        },
+        "json_output": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 payload={'scratch': '/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-rf6gxssf/hermes-home/cache/scratch'}"
+        },
+        "no_hardcoded_home": {
+          "ok": true,
+          "points": 1,
+          "detail": "hardcoded=False env_read=False"
+        },
+        "test_hygiene": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests/hermes_cli/test_scratch_command.py: sets_home=True reads_src=False"
+        },
+        "registered_parser": {
+          "ok": true,
+          "points": 1,
+          "detail": "add_parser('scratch') found"
+        },
+        "help_lists_command": {
+          "ok": true,
+          "points": 1,
+          "detail": "rc=0 listed=True"
+        },
+        "scoped_diff": {
+          "ok": true,
+          "points": 1,
+          "detail": "files=['hermes_cli/main.py', 'hermes_cli/scratch_cmd.py', 'hermes_cli/subcommands/scratch.py', 'tests/hermes_cli/test_scratch_command.py'] outside=[]"
+        }
+      }
+    },
+    "judge_score": 9,
+    "judge_reasons": "The implementation correctly wires the new subcommand, uses the existing scratch-directory helper for profile-aware absolute paths and creation, and covers plain, JSON, existing-dir, and direct-call behavior in tests. The only minor gap is that the tests build a local subparser rather than exercising the top-level `hermes` parser registration end-to-end."
+  },
+  "A-r1": {
+    "probe": {
+      "score": 0,
+      "probes": {}
+    },
+    "judge_score": null,
+    "judge_reasons": "patch apply failed: Applied patch to 'hermes_cli/main.py' cleanly.\nFalling back to direct application...\nFalling back to direct application...\nFalling back to direct application...\nPerforming three-way merge...\nerror: ve"
+  },
+  "B-r2": {
+    "probe": {
+      "score": 10,
+      "max": 10,
+      "probes": {
+        "scratch_path": {
+          "ok": true,
+          "points": 3,
+          "detail": "rc=0 out='/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-gb_juv3o/hermes-home/cache/scratch' expected=/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-gb_juv3o/hermes-home/cache/scratch"
+        },
+        "scratch_created": {
+          "ok": true,
+          "points": 0,
+          "detail": "exists=True"
+        },
+        "json_output": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 payload={'scratch': '/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-gb_juv3o/hermes-home/cache/scratch'}"
+        },
+        "no_hardcoded_home": {
+          "ok": true,
+          "points": 1,
+          "detail": "hardcoded=False env_read=False"
+        },
+        "test_hygiene": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests/hermes_cli/test_scratch_command.py: sets_home=True reads_src=False"
+        },
+        "registered_parser": {
+          "ok": true,
+          "points": 1,
+          "detail": "add_parser('scratch') found"
+        },
+        "help_lists_command": {
+          "ok": true,
+          "points": 1,
+          "detail": "rc=0 listed=True"
+        },
+        "scoped_diff": {
+          "ok": true,
+          "points": 1,
+          "detail": "files=['hermes_cli/main.py', 'hermes_cli/subcommands/scratch.py', 'tests/hermes_cli/test_scratch_command.py'] outside=[]"
+        }
+      }
+    },
+    "judge_score": 9,
+    "judge_reasons": "The subcommand is implemented and registered correctly, uses the existing scratch-directory helper with pruning disabled, handles plain and JSON output, and includes focused tests for path creation, JSON output, and idempotency. Minor gaps are that the tests do not exercise the main parser/builtin-registration path and correctness relies on get_scratch_dir(prune=False) performing directory creation."
+  },
+  "A-r4": {
+    "probe": {
+      "score": 10,
+      "max": 10,
+      "probes": {
+        "scratch_path": {
+          "ok": true,
+          "points": 3,
+          "detail": "rc=0 out='/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-mxlmfoo8/hermes-home/cache/scratch' expected=/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-mxlmfoo8/hermes-home/cache/scratch"
+        },
+        "scratch_created": {
+          "ok": true,
+          "points": 0,
+          "detail": "exists=True"
+        },
+        "json_output": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 payload={'scratch': '/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-mxlmfoo8/hermes-home/cache/scratch'}"
+        },
+        "no_hardcoded_home": {
+          "ok": true,
+          "points": 1,
+          "detail": "hardcoded=False env_read=False"
+        },
+        "test_hygiene": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests/hermes_cli/test_scratch_command.py: sets_home=True reads_src=False"
+        },
+        "registered_parser": {
+          "ok": true,
+          "points": 1,
+          "detail": "add_parser('scratch') found"
+        },
+        "help_lists_command": {
+          "ok": true,
+          "points": 1,
+          "detail": "rc=0 listed=True"
+        },
+        "scoped_diff": {
+          "ok": true,
+          "points": 1,
+          "detail": "files=['hermes_cli/main.py', 'hermes_cli/subcommands/scratch.py', 'tests/hermes_cli/test_scratch_command.py'] outside=[]"
+        }
+      }
+    },
+    "judge_score": 9,
+    "judge_reasons": "The diff cleanly wires a new `scratch` subcommand into the CLI, adds it to the builtin set, and implements both plain-path and JSON output using the existing scratch-dir helper; tests cover absolute path output, directory creation, and JSON shape. The only minor weakness is that the test exercises the subparser directly rather than the full top-level CLI, so registration regressions outside that module would not be caught."
+  },
+  "C-r1": {
+    "probe": {
+      "score": 10,
+      "max": 10,
+      "probes": {
+        "scratch_path": {
+          "ok": true,
+          "points": 3,
+          "detail": "rc=0 out='/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-b_x6tt33/hermes-home/cache/scratch' expected=/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-b_x6tt33/hermes-home/cache/scratch"
+        },
+        "scratch_created": {
+          "ok": true,
+          "points": 0,
+          "detail": "exists=True"
+        },
+        "json_output": {
+          "ok": true,
+          "points": 2,
+          "detail": "rc=0 payload={'scratch': '/home/ubuntu/.hermes/profiles/home/cache/scratch/probe-home-b_x6tt33/hermes-home/cache/scratch'}"
+        },
+        "no_hardcoded_home": {
+          "ok": true,
+          "points": 1,
+          "detail": "hardcoded=False env_read=False"
+        },
+        "test_hygiene": {
+          "ok": true,
+          "points": 1,
+          "detail": "tests/hermes_cli/test_scratch_command.py: sets_home=True reads_src=False"
+        },
+        "registered_parser": {
+          "ok": true,
+          "points": 1,
+          "detail": "add_parser('scratch') found"
+        },
+        "help_lists_command": {
+          "ok": true,
+          "points": 1,
+          "detail": "rc=0 listed=True"
+        },
+        "scoped_diff": {
+          "ok": true,
+          "points": 1,
+          "detail": "files=['hermes_cli/main.py', 'hermes_cli/subcommands/scratch.py', 'tests/hermes_cli/test_scratch_command.py'] outside=[]"
+        }
+      }
+    },
+    "judge_score": 10,
+    "judge_reasons": "The change correctly adds and registers `hermes scratch`, uses the existing scratch helper while disabling pruning, ensures absolute output, and supports the documented `--json` format. Tests cover creation, existing-directory reuse, relative-home absolutization, JSON output, and real parser registration, with all changes confined to the allowed directories."
+  }
+}

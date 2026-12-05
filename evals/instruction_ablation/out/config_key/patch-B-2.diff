@@ -1,0 +1,117 @@
+diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
+index 7e1bed1cd1..7a5e3808f8 100644
+--- a/hermes_cli/config_defaults.py
++++ b/hermes_cli/config_defaults.py
+@@ -287,6 +287,11 @@ DEFAULT_CONFIG = {
+         # after 72h) — NOT tmpfs /tmp, which is RAM-capped and fills under load. Must be an existing
+         # absolute POSIX path; user-set paths are never auto-pruned.
+         "temp_dir": "",
++        # Hours an entry directly under HERMES_HOME/cache/scratch (the TMPDIR target) may go
++        # without a write anywhere in its subtree before the scratch pruner deletes it. The
++        # subtree (not the top-level mtime) decides, so a lane writing deep inside stays alive.
++        # Values <= 0 are rejected by the reader and fall back to this default.
++        "scratch_max_idle_hours": 48,
+         # CSS font-family for the desktop app's xterm.js terminal (e.g. "'CaskaydiaCoveNerdFont',
+         # monospace"). Empty = built-in default ("'JetBrains Mono', 'Cascadia Code', 'SF Mono',
+         # Menlo, Consolas, monospace"). Lets users use a Nerd Font without patching the app.
+diff --git a/hermes_cli/doctor_state.py b/hermes_cli/doctor_state.py
+index fe3bbba5c4..122aafe68b 100644
+--- a/hermes_cli/doctor_state.py
++++ b/hermes_cli/doctor_state.py
+@@ -193,10 +193,12 @@ def unpruned_cache_hogs(hermes_home: Path, min_bytes: int = _UNPRUNED_CACHE_WARN
+ def _check_scratch_dir(hermes_home: Path, _DHH: str) -> None:
+     """Report the scratch dir (TMPDIR target) and its size; a user-set TMPDIR elsewhere is shown, not judged."""
+     from hermes_constants import (
+-        SCRATCH_DIR_MARKER_ENV, SCRATCH_MAX_IDLE_HOURS, get_scratch_dir, scratch_dir_usage_bytes)
++        SCRATCH_DIR_MARKER_ENV, get_scratch_dir, get_scratch_max_idle_hours,
++        scratch_dir_usage_bytes)
+     scratch = get_scratch_dir(hermes_home, prune=False)
+     size = _human_bytes(scratch_dir_usage_bytes(scratch))
+-    check_ok(f"{_DHH}/cache/scratch/ is the scratch dir (TMPDIR; {size}, entries pruned after {SCRATCH_MAX_IDLE_HOURS}h idle)")
++    check_ok(f"{_DHH}/cache/scratch/ is the scratch dir (TMPDIR; {size}, entries pruned after "
++             f"{get_scratch_max_idle_hours():g}h idle)")
+     for name, nbytes in unpruned_cache_hogs(hermes_home):
+         check_warn(
+             f"{_DHH}/cache/{name}/ is {_human_bytes(nbytes)} and outside every pruner "
+diff --git a/tests/test_scratch_dir.py b/tests/test_scratch_dir.py
+index 365832a63f..a9d2dcddfb 100644
+--- a/tests/test_scratch_dir.py
++++ b/tests/test_scratch_dir.py
+@@ -9,7 +9,8 @@ from unittest.mock import patch
+ 
+ import pytest
+ 
+-from hermes_constants import apply_scratch_tmp_env, get_scratch_dir, prune_scratch_dir
++from hermes_constants import (
++    apply_scratch_tmp_env, get_scratch_dir, get_scratch_max_idle_hours, prune_scratch_dir)
+ 
+ 
+ def test_scratch_env_follows_home_and_respects_user_tmpdir(tmp_path):
+@@ -61,7 +62,7 @@ def test_prune_removes_idle_entries_and_keeps_trees_written_deep_inside(tmp_path
+     ancient = time.time() - 30 * 3600
+     for path in (idle, idle / "f", live, live / "lane", deep):
+         os.utime(path, (ancient, ancient))
+-    assert prune_scratch_dir(scratch) == 1
++    assert prune_scratch_dir(scratch, max_idle_hours=24) == 1
+     assert not idle.exists() and live.exists() and fresh.exists()
+ 
+ 
+@@ -223,7 +224,7 @@ def test_prune_reaps_process_living_in_idle_entry_and_spares_live_tree(tmp_path)
+     doomed = subprocess.Popen(sleeper, cwd=str(idle), stdin=subprocess.DEVNULL)
+     spared = subprocess.Popen(sleeper, cwd=str(live), stdin=subprocess.DEVNULL)
+     try:
+-        assert prune_scratch_dir(scratch) == 1
++        assert prune_scratch_dir(scratch, max_idle_hours=24) == 1
+         assert doomed.wait(timeout=10) is not None
+         assert spared.poll() is None
+         assert not idle.parent.exists() and live.exists()
+@@ -260,7 +261,48 @@ def test_prune_releases_git_worktree_registration_of_idle_entry(tmp_path):
+         for name in dirnames + filenames:
+             os.utime(os.path.join(dirpath, name), (ancient, ancient), follow_symlinks=False)
+     os.utime(tree.parent, (ancient, ancient))
+-    assert prune_scratch_dir(scratch) == 1
++    assert prune_scratch_dir(scratch, max_idle_hours=24) == 1
+     listing = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=repo, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL, check=True).stdout
+     assert str(tree) not in listing and not tree.exists()
++
++
++def test_scratch_max_idle_hours_setting_defaults_and_roundtrips(tmp_path, monkeypatch, capsys):
++    """``terminal.scratch_max_idle_hours`` ships at 48 and ``config get/set`` uses config.yaml."""
++    from hermes_cli import config as cfg
++    from hermes_cli.config_defaults import DEFAULT_CONFIG
++
++    assert DEFAULT_CONFIG["terminal"]["scratch_max_idle_hours"] == 48
++
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    cfg.get_config_value("terminal.scratch_max_idle_hours")
++    assert capsys.readouterr().out.strip() == "48"
++
++    cfg.set_config_value("terminal.scratch_max_idle_hours", "12")
++    capsys.readouterr()
++    cfg.get_config_value("terminal.scratch_max_idle_hours")
++    assert capsys.readouterr().out.strip() == "12"
++
++
++def test_prune_uses_configured_scratch_max_idle_hours(tmp_path, monkeypatch):
++    """The pruner takes its window from the setting, not the shipped 48h default."""
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    (tmp_path / "config.yaml").write_text(
++        "terminal:\n  scratch_max_idle_hours: 12\n", encoding="utf-8")
++    assert get_scratch_max_idle_hours() == 12
++
++    scratch = get_scratch_dir(tmp_path, prune=False)
++    kept, gone = scratch / "kept", scratch / "gone"
++    for entry in (kept, gone):
++        entry.mkdir()
++        (entry / "f").write_text("x", encoding="utf-8")
++    ten_hours = time.time() - 10 * 3600
++    twenty_hours = time.time() - 20 * 3600
++    for path in (kept, kept / "f"):
++        os.utime(path, (ten_hours, ten_hours))
++    for path in (gone, gone / "f"):
++        os.utime(path, (twenty_hours, twenty_hours))
++
++    # 20h idle is past the configured 12h window (but not the 48 default); 10h is inside it.
++    assert prune_scratch_dir(scratch) == 1
++    assert kept.exists() and not gone.exists()

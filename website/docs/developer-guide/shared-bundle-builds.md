@@ -325,17 +325,24 @@ consumers. They are not interchangeable cleanup targets.
   downloads for retry. Cleanup leaves unrelated partials alone.
 - Native staging prunes obsolete entries only in its build-owned tool store.
   It does not prune the user's machine-wide store.
-- Native staging retains `uv-cache/` for offline mutable-environment rebuilds.
+- Native staging retains a uv cache for mutable-environment rebuilds.
   It copies extracted wheels, built wheel ZIPs and index/revision metadata, but
   excludes cached sdist `src/` trees (including Rust `target/` outputs) before
   copying. On macOS and Linux, uv's wheel entries stay relative symlinks into
-  `archive-v0/`, so each unpacked wheel ships once; on Windows uv writes
-  pointer files instead. Off Windows, each `archive-v0/` file the payload venv
-  holds byte for byte is then replaced by a relative link to the venv copy.
-  That shrinks the macOS update ZIP, which Squirrel.Mac before Electron 44.7
-  cannot download at 1 GiB or more. The first-use seed copies those links'
-  bytes into the machine cache. The provider cache is unchanged; native
-  signing reaches the extracted binaries without scanning build-only artifacts.
+  `archive-v0/`, so each unpacked wheel ships once, and each `archive-v0/` file
+  the payload venv holds byte for byte is replaced by a relative link to the
+  venv copy (keeping offline rebuilds intact while shrinking the macOS update
+  ZIP below Squirrel.Mac's pre-Electron 44.7 1 GiB cap). On Windows, MSIX
+  forbids symlinks into `venv/` and online rebuilds already resolve public
+  registry wheels from PyPI via `scope="sdists"`: Windows staging therefore
+  prunes downloadable registry wheels (`wheels-v*`, `simple-v*`, `builds-v*`,
+  and unreferenced `archive-v0/` buckets) before packing the remaining
+  pre-built native sdists, git/interpreter metadata, and root files into a
+  deterministic, 64 KiB-aligned `uv-cache.hpkg` (failing open to the full
+  lock-scoped cache if any `sdists-v*` layout is unrecognized). The first-use
+  seed copies those entries into the machine cache. The provider cache is
+  unchanged; native signing reaches the extracted binaries without scanning
+  build-only artifacts.
 - PM-runtime and application builds share the provider's persistent uv cache.
   CI restores/saves that cache, not the temporary build HOME. Failed builds
   retain completed wheels. General PM staging uses its v2 cache namespace;

@@ -310,4 +310,16 @@ describe('a reply\'s tool record', () => {
     expect(toolRows(container)).toHaveLength(1)
     expect(toolRows(container)[0].textContent).toContain('Search Issues')
   })
+
+  it('says how many calls past the record cap were not recorded', () => {
+    $shellChoice.set(true)
+    const [capped, cappedRecord] = withTools([{ name: 'terminal', status: 'ok', duration_s: 0.1 }])
+    const events = [capped, { ...cappedRecord, payload: { ...cappedRecord.payload, omitted: 8 } }]
+    const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+
+    expect(container.querySelector('[data-tool-records-omitted]')?.textContent).toBe('8 more tool calls not recorded')
+    const whole = render(<CanonicalGroupHistory binding={binding} events={withTools([{ name: 'terminal', status: 'ok', duration_s: 0.1 }])} members={members} />)
+    expect(whole.container.querySelector('[data-tool-records-omitted]')).toBeNull()
+    expect(whole.container.textContent).not.toContain('not recorded')
+  })
 })

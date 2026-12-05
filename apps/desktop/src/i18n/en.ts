@@ -4773,6 +4773,7 @@ export const en: Translations = {
       copyFile: 'Copy file',
       copyPath: 'Copy path',
       failedCalls: (count: number) => `${count} tool call${count === 1 ? '' : 's'} failed`,
+      notRecordedCalls: (count: number) => `${count} more tool call${count === 1 ? '' : 's'} not recorded`,
       skillActivity: {
         loading: 'Loading skill',
         loaded: 'Loaded skill',

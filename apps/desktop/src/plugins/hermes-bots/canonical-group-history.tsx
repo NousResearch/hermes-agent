@@ -20,15 +20,24 @@ const ToolRecordRows = typeof sdk === 'undefined' || !('ToolRecordRows' in sdk) 
 /** The gateway's display-only record of a settled reply's tool calls (``turn.tools``). */
 export const TOOLS_EVENT_KIND = 'turn.tools'
 
+/** A reply's finished tool calls, and how many past the gateway's cap were left out. */
+interface RecordedTools {
+  records: ToolRecord[]
+  omitted?: number
+}
+
 /** ``message_event_id`` -> that reply's finished tool calls; an older gateway sends none. */
-function toolRecordsByMessage(events: readonly CanonicalGroupEvent[]): Map<string, ToolRecord[]> {
-  const byMessage = new Map<string, ToolRecord[]>()
+function toolRecordsByMessage(events: readonly CanonicalGroupEvent[]): Map<string, RecordedTools> {
+  const byMessage = new Map<string, RecordedTools>()
 
   for (const event of events) {
-    const { message_event_id: messageId, tools } = event.payload
+    const { message_event_id: messageId, omitted, tools } = event.payload
 
     if (event.kind === TOOLS_EVENT_KIND && typeof messageId === 'string' && Array.isArray(tools)) {
-      byMessage.set(messageId, tools.filter((tool): tool is ToolRecord => typeof tool?.name === 'string'))
+      byMessage.set(messageId, {
+        records: tools.filter((tool): tool is ToolRecord => typeof tool?.name === 'string'),
+        ...(typeof omitted === 'number' && omitted > 0 ? { omitted } : {})
+      })
     }
   }
 
@@ -256,7 +265,7 @@ interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' |
   notices: Map<string, string>
   roster: Map<string, CanonicalRoomMember>
   /** The reply's finished tool calls (``turn.tools``). */
-  tools?: ToolRecord[]
+  tools?: RecordedTools
 }
 
 function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices, onReply, roster, tools }: HistoryRowProps) {
@@ -296,7 +305,7 @@ function MessageRow({ author, avatarFor, binding, decorateText, disabled, event,
 
   return <RoomMessage actions={canReply ? <ReplyAction author={author ?? ''} event={event} member={isUser ? undefined : member} onReply={onReply!} text={text} /> : undefined}
     author={author} avatar={face} badge={badge} handle={isUser ? undefined : member?.handle} isUser={isUser} timestampMs={eventTimeMs(event.created_at)}>
-    {!isUser && !!tools?.length && ToolRecordRows && <ToolRecordRows id={`${binding.roomId}:${event.event_id}`} records={tools} />}
+    {!isUser && !!tools?.records.length && ToolRecordRows && <ToolRecordRows id={`${binding.roomId}:${event.event_id}`} omitted={tools.omitted} records={tools.records} />}
     <EventBody decorateText={decorateText} event={event} labels={labels} />
     <EventFiles binding={binding} disabled={disabled} event={event} />
   </RoomMessage>

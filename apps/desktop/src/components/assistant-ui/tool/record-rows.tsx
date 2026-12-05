@@ -9,6 +9,7 @@ import { useStore } from '@nanostores/react'
 import { useMemo } from 'react'
 
 import { ToolFallback, ToolGroupSlot, ToolRecordViewContext } from '@/components/assistant-ui/tool/fallback'
+import { useI18n } from '@/i18n'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $portalShell } from '@/store/shell-variant'
 
@@ -57,14 +58,24 @@ const RECORD_MESSAGE_COMPONENTS = { Message: RecordMessage }
  *  read-only runtime holding one completed assistant message of those calls. A record is machinery, so
  *  it shows in the redesigned shell's Advanced mode only; Simple and the classic shell keep the
  *  conversation alone. */
-export function ToolRecordRows({ id, records }: { id: string; records: readonly ToolRecord[] }) {
+export function ToolRecordRows({ id, omitted, records }: ToolRecordRowsProps) {
   const portal = useStore($portalShell)
   const advanced = useStore($interfaceMode) === 'advanced'
 
-  return portal && advanced && records.length > 0 ? <ToolRecordThread id={id} records={records} /> : null
+  return portal && advanced && records.length > 0 ? (
+    <ToolRecordThread id={id} omitted={omitted} records={records} />
+  ) : null
 }
 
-function ToolRecordThread({ id, records }: { id: string; records: readonly ToolRecord[] }) {
+interface ToolRecordRowsProps {
+  id: string
+  records: readonly ToolRecord[]
+  /** Calls past the gateway's record cap: counted, not recorded. */
+  omitted?: number
+}
+
+function ToolRecordThread({ id, omitted, records }: ToolRecordRowsProps) {
+  const { t } = useI18n()
   const messages = useMemo(() => [recordMessage(id, records)], [id, records])
   const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, isRunning: false, onNew: async () => {} })
 
@@ -77,6 +88,14 @@ function ToolRecordThread({ id, records }: { id: string; records: readonly ToolR
           <ThreadPrimitive.Messages components={RECORD_MESSAGE_COMPONENTS} />
         </AssistantRuntimeProvider>
       </ToolRecordViewContext.Provider>
+      {typeof omitted === 'number' && omitted > 0 && (
+        <p
+          className="text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)"
+          data-tool-records-omitted=""
+        >
+          {t.assistant.tool.notRecordedCalls(omitted)}
+        </p>
+      )}
     </div>
   )
 }

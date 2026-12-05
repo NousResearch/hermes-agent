@@ -267,6 +267,30 @@
   padding-top: 0.5rem;
 }
 
+/* Choice tiles (616:1685): the floating radius and the control fill, with the brand selection and
+   its hairline once picked. Classic shells keep the component's own primary tint. */
+:root[data-shell='portal'] [data-slot='buy-credits-option'] {
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-floating);
+  background-color: var(--portal-surface-control);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] [data-slot='buy-credits-option']:hover:not([aria-pressed='true']) {
+  background-color: var(--portal-surface-control-hover);
+}
+
+:root[data-shell='portal'] [data-slot='buy-credits-option'][aria-pressed='true'] {
+  border-color: var(--portal-text-brand);
+  background-color: var(--portal-surface-brand-selected);
+  box-shadow: inset 0 0 0 0.5px var(--portal-text-brand);
+}
+
+:root[data-shell='portal'] [data-slot='buy-credits-option']:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
 /* A dialog taller than the window scrolls its body; the actions stay pinned to the bottom edge
    instead of scrolling away with the form (the body box owns the scroll). The closing footer takes
    over the body's bottom padding, so its plate runs to the body's edge whether the body scrolls or

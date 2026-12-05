@@ -5,13 +5,16 @@ import {
   $sessionsChangeTick,
   createProjectsChangeBatch,
   createSessionsChangeBatch,
+  isDeltaTargetCurrent,
   mergeProjectsChangeBatch,
   mergeSessionsChangeBatch,
+  nextDeltaFenceTick,
   noteChangeNoticeConnectionReady,
   notifyProjectsChanged,
   notifySessionsChanged,
   projectsChangeNoticeForTick,
   projectsNoticeMatchesOwner,
+  recordDeltaRefreshCommit,
   resetLiveSync,
   sessionsChangeNoticeForTick,
   sessionsNoticeMatchesOwner
@@ -275,5 +278,46 @@ describe('live-sync scoped change notices (HADESK-357)', () => {
     const entry = [...batch.byOwner.values()][0]
     expect([...(entry?.sessionIds ?? [])]).toEqual(['s-recreated'])
     expect([...(entry?.deletedIds ?? [])]).toEqual(['s-then-deleted'])
+  })
+
+  it('retains per-owner watermarks across >64 refreshes of other owners without discarding untouched owners', () => {
+    const olderTick = nextDeltaFenceTick()
+
+    for (let i = 0; i < 75; i += 1) {
+      recordDeltaRefreshCommit({
+        connectionId: 'local',
+        kind: 'owner',
+        profile: `agent-${i}`,
+        startedAt: nextDeltaFenceTick(),
+        target: 'portalProjects'
+      })
+    }
+
+    // Untouched owner must remain current even after 75 commits on other owners.
+    expect(isDeltaTargetCurrent('portalProjects', { connectionId: 'local', profile: 'untouched' }, olderTick)).toBe(
+      true
+    )
+    // Earliest refreshed owner (agent-0) must still be fenced.
+    expect(isDeltaTargetCurrent('portalProjects', { connectionId: 'local', profile: 'agent-0' }, olderTick)).toBe(false)
+  })
+
+  it('scopes projectId watermarks independently per project within the same owner', () => {
+    const olderTick = nextDeltaFenceTick()
+
+    recordDeltaRefreshCommit({
+      connectionId: 'local',
+      kind: 'owner',
+      profile: 'default',
+      projectId: 'proj-a',
+      startedAt: nextDeltaFenceTick(),
+      target: 'portalProjects'
+    })
+
+    expect(
+      isDeltaTargetCurrent('portalProjects', { connectionId: 'local', profile: 'default' }, olderTick, 'proj-a')
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', { connectionId: 'local', profile: 'default' }, olderTick, 'proj-b')
+    ).toBe(true)
   })
 })

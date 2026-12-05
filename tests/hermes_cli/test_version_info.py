@@ -300,3 +300,30 @@ def test_a_timed_out_status_probe_never_strands_index_lock(tmp_path):
     _git_version_info(tmp_path, include_untracked=True)
 
     assert not (tmp_path / ".git" / "index.lock").exists()
+
+
+def test_shared_head_reads_asks_git_once_per_checkout(tmp_path):
+    from hermes_cli.version_info import scoped_head, shared_head_reads
+
+    asked = []
+
+    def read():
+        asked.append(1)
+        return "a" * 40
+
+    assert scoped_head(tmp_path, read) == scoped_head(tmp_path, read) == "a" * 40
+    assert len(asked) == 2  # outside a block every read is live: a long-lived process must see an update
+    with shared_head_reads():
+        assert scoped_head(tmp_path, read) == scoped_head(tmp_path / ".", read) == "a" * 40
+    assert len(asked) == 3
+    assert scoped_head(tmp_path, read) == "a" * 40 and len(asked) == 4  # the block's answers end with it
+
+
+def test_shared_head_reads_does_not_share_a_failed_read(tmp_path):
+    # The readers run different gits (PATH's, PM's pinned one): one failing must not answer for the next.
+    from hermes_cli.version_info import scoped_head, shared_head_reads
+
+    answers = iter([None, "b" * 40])
+    with shared_head_reads():
+        assert scoped_head(tmp_path, lambda: next(answers)) is None
+        assert scoped_head(tmp_path, lambda: next(answers)) == "b" * 40

@@ -281,3 +281,19 @@ def test_git_clone_against_auth_remote_fails_fast(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.real_safe_directory
+def test_a_git_probe_walks_path_for_git_once(monkeypatch):
+    # Locating git stats every PATH directory (~35 ms on a long Windows PATH); a probe did it three times.
+    from hermes_cli import _subprocess_compat
+    from hermes_platform.resolver import git as git_resolver
+
+    if shutil.which("git") is None:
+        pytest.skip("git not installed")
+    noninteractive_git_env()  # the safe.directory pre-read is memoised per process
+    walks = []
+    locate = git_resolver._locate_git
+    monkeypatch.setattr(git_resolver, "_locate_git", lambda env, cwd: walks.append(1) or locate(env, cwd))
+    assert _subprocess_compat.bounded_git_probe(["git", "--version"], timeout=10).startswith("git version")
+    assert len(walks) == 1

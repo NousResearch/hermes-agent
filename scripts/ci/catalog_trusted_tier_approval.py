@@ -115,6 +115,9 @@ def _is_entry(path: str) -> bool:
             and path.endswith((".yaml", ".yml")) and path != "plugin-catalog/removed.yaml")
 
 
+MAX_ENTRIES_READ = 300
+
+
 def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
     """``path: grant`` for each entry the PR grants trust to (``_grant``)."""
     head = pr["head"]["sha"]
@@ -125,10 +128,12 @@ def gated_entries(fetch: Fetch, repo: str, pr: dict) -> list[str]:
     # read as ungated, so an incomplete list is gated as a whole (fail closed).
     gated = [] if len(files) >= pr["changed_files"] else [
         f"the PR file list stops at {len(files)} of {pr['changed_files']} files"]
-    for changed in files:
-        path = changed["filename"]
-        if changed["status"] == "removed" or not _is_entry(path):
-            continue
+    entries = [c["filename"] for c in files if c["status"] != "removed" and _is_entry(c["filename"])]
+    # Each entry costs two API reads from the repository's shared hourly budget; a PR changing
+    # more is gated as a whole rather than read (fail closed, bounded cost).
+    if len(entries) > MAX_ENTRIES_READ:
+        return gated + [f"{len(entries)} catalog entries changed (over {MAX_ENTRIES_READ} are not read)"]
+    for path in entries:
         new = _entry(fetch, repo, path, head)
         grant = None if new is None else _grant(_entry(fetch, repo, path, base), new)
         if grant:
@@ -178,9 +183,15 @@ def find_prs(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -
     them together). PRs into other branches are left out: the ruleset guards only ``base``, and a PR
     into a side branch that already holds an entry would otherwise vouch for one into ``base``.
     ``number`` is the PR the relay ran for. It is needed for fork PRs, which the commit lookup
-    does not return; it is only a lookup hint, since every candidate is re-read and filtered.
+    does not return and search may not have indexed yet; it is only a lookup hint, since every
+    candidate is re-read and filtered.
     """
     candidates = _pages(fetch, f"/repos/{repo}/commits/{sha}/pulls")
+    # Fork PRs from different forks at one head see each other only through search; a PR the
+    # index has not caught up with yet is still named by its own relay run.
+    query = urllib.parse.urlencode({"q": f"repo:{repo} is:pr is:open {sha}", "per_page": 100})
+    candidates += [_get(fetch, f"/repos/{repo}/pulls/{hit['number']}")
+                   for hit in _get(fetch, f"/search/issues?{query}")["items"]]
     if number is not None:
         named = _get(fetch, f"/repos/{repo}/pulls/{number}")
         owner = (named["head"].get("repo") or {}).get("owner", {}).get("login")

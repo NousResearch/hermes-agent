@@ -17,10 +17,11 @@ TEKNIUM, MARK, OTHER = {"id": 127238744}, {"id": 274530371}, {"id": 1}
 
 
 def _pr(number: int, files: list[dict], reviews: list[dict], changed_files: int | None = None,
-        into: str = "main", fork: bool = False) -> dict:
-    """An open PR on head ``h``; a fork PR is invisible to the commit lookup, as on GitHub."""
+        into: str = "main", fork: bool | str = False) -> dict:
+    """An open PR on head ``h``; a fork PR (``fork`` = its owner, or True) is invisible to the
+    commit lookup, as on GitHub."""
     return {"number": number, "state": "open", "base": {"sha": "b", "ref": into},
-            "head": {"sha": "h", "ref": "topic", "repo": {"owner": {"login": "fork" if fork else "o"}}},
+            "head": {"sha": "h", "ref": "topic", "repo": {"owner": {"login": (fork if isinstance(fork, str) else "fork") if fork else "o"}}},
             "changed_files": len(files) if changed_files is None else changed_files,
             "_files": files, "_reviews": reviews, "_fork": fork}
 
@@ -41,9 +42,11 @@ def _github(base: dict[str, str], head: dict[str, str], prs: list[dict]):
             if text is None:
                 return 404, None
             return 200, {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
-        page_one = "page=1" in query
+        page_one = urllib.parse.parse_qs(query).get("page", ["1"]) == ["1"]
         if route == "/repos/o/r/commits/h/pulls":
             return 200, [pr for pr in prs if not pr["_fork"]] if page_one else []
+        if route == "/search/issues":  # the index holds every open PR
+            return 200, {"items": [{"number": pr["number"]} for pr in prs]}
         if route == "/repos/o/r/pulls":
             head_ref = urllib.parse.parse_qs(query)["head"][0]
             same_branch = [pr for pr in prs
@@ -106,6 +109,11 @@ def test_only_trust_grants_are_gated(monkeypatch):
     # GitHub truncated the file list: what it dropped could be a promotion.
     fetch, posted = _github(base, head, [_pr(7, ungated, [], changed_files=3001)])
     assert _status(monkeypatch, fetch, posted) == "failure"
+    # Too many entries to read within the shared API budget: gated without reading them.
+    bulk = [{"filename": f"plugin-catalog/e{n}.yaml", "status": "modified"}
+            for n in range(gate.MAX_ENTRIES_READ + 1)]
+    fetch, posted = _github(base, head, [_pr(7, bulk, [])])
+    assert _status(monkeypatch, fetch, posted) == "failure"
 
 
 def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch):
@@ -140,6 +148,6 @@ def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch)
     # Anyone can open a duplicate PR into main at a public head commit. The approval belongs to
     # the commit, so an unapproved duplicate cannot hold the approved head red.
     approved = _pr(7, promotion, [review(MARK, "APPROVED")], fork=True)
-    duplicate = _pr(9, promotion, [], fork=True)
+    duplicate = _pr(9, promotion, [], fork="mallory")  # another fork: found only through search
     fetch, posted = _github(base, head, [approved, duplicate])
     assert _status(monkeypatch, fetch, posted, relayed=9) == "success"

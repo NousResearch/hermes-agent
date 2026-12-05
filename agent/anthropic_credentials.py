@@ -336,6 +336,13 @@ def _read_claude_code_keychain_payload() -> Optional[dict[str, Any]]:
     raw = result.stdout.strip()
     if not raw:
         return None
+    if re.fullmatch(r"(?:[0-9A-Fa-f]{2})+", raw):
+        # ``-w`` prints the secret as bare hex once it holds any non-printable byte (non-ASCII text,
+        # a newline in pretty-printed JSON). JSON itself never looks like this: it opens with ``{``.
+        try:
+            raw = bytes.fromhex(raw).decode("utf-8")
+        except ValueError:
+            return None
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:

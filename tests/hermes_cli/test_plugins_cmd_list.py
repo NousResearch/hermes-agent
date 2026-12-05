@@ -99,6 +99,34 @@ def test_discover_all_plugins_includes_entrypoint_plugins(monkeypatch, tmp_path)
     ]
 
 
+def test_discover_all_plugins_includes_root_plugins_for_a_profile(monkeypatch, tmp_path):
+    """A secondary profile lists root-installed plugins and lets its copy win (#164144)."""
+    root = tmp_path / ".hermes"
+    profile = root / "profiles" / "beta"
+    bundled_dir = tmp_path / "bundled"
+    bundled_dir.mkdir()
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    monkeypatch.setattr(plugins_cmd, "_plugins_dir", lambda: profile / "plugins")
+    monkeypatch.setattr("hermes_cli.plugins.get_bundled_plugins_dir", lambda: bundled_dir)
+    monkeypatch.setattr(importlib.metadata, "entry_points", list)
+
+    for home, name, version in (
+        (root, "root-only", "1.0.0"),
+        (root, "same", "1.0.0"),
+        (profile, "same", "2.0.0"),
+    ):
+        plugin = home / "plugins" / name
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.yaml").write_text(f"name: {name}\nversion: {version}\n", encoding="utf-8")
+
+    entries = plugins_cmd._discover_all_plugins()
+
+    assert {(entry[0], entry[1]) for entry in entries} == {("root-only", "1.0.0"), ("same", "2.0.0")}
+    same = next(entry for entry in entries if entry[0] == "same")
+    assert same[4] == profile / "plugins" / "same"
+
+
 def test_declared_capabilities_for_entrypoint_uses_distribution_metadata(
     monkeypatch, tmp_path
 ):

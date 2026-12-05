@@ -931,11 +931,15 @@ def _discover_all_plugins() -> list:
     # memory/, context_engine/, computer_use/, model-providers/ and config_backends/ load through dedicated
     # paths, not the PluginManager opt-in surface, so listing them as toggleable plugins would mislead.
     from hermes_cli.plugins import discover_entrypoint_manifests, get_bundled_plugins_dir
-    for base, source, skip in (
-        (get_bundled_plugins_dir(), "bundled", {"memory", "context_engine", "computer_use", "model-providers", "config_backends"}),
-        (_plugins_dir(), "user", set()),
-    ):
-        _scan_level(base, source, skip, "", 0, seen)
+    from hermes_cli.plugins_discovery import user_plugin_directories
+    _scan_level(get_bundled_plugins_dir(), "bundled",
+                {"memory", "context_engine", "computer_use", "model-providers", "config_backends"}, "", 0, seen)
+    # Keep the list surface aligned with the loader: a named profile sees root-installed plugins first,
+    # then its own copy, which wins a same-key conflict. The active home is passed explicitly so tests and
+    # profile links use the same immutable path as the loader.
+    active_home = _plugins_dir().parent
+    for user_dir in user_plugin_directories(active_home):
+        _scan_level(user_dir, "user", set(), "", 0, seen)
     # Entry-point plugins are installed as Python packages, so they have no plugin directory.
     for m in discover_entrypoint_manifests():
         seen.setdefault(m.name, (m.name, m.version, m.description, "entrypoint", m.path, m.name))

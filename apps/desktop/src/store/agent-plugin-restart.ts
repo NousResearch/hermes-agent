@@ -87,25 +87,28 @@ export function agentPluginToggleDispatch(
 /** Settle a toggle reply: mark the plugin pending, for the gateway the toggle reached, when `pending` (it was
  *  turned on and the backend could not load it live); otherwise clear it, since a disable reply also says
  *  `restart_required` and must not leave an enable-restart badge behind. A reply sent before the last
- *  teardown belongs to a gateway this window has left, so it changes nothing, not even a newer toggle's entry. */
+ *  teardown belongs to a gateway this window has left, so it changes nothing, not even a newer toggle's entry.
+ *  Returns whether this reply marked the plugin pending: only then is its warning toast this reply's to raise. */
 export function settleAgentPluginToggleRestart(
   entry: Omit<AgentPluginPendingRestart, 'owner'>,
   pending: boolean,
   sent: AgentPluginToggleDispatch
-): void {
+): boolean {
   if (sent.teardowns !== teardowns) {
-    return
+    return false
   }
 
   if (!pending) {
     clearAgentPluginPendingRestart(entry.key, entry.profile, entry.ownerKey)
 
-    return
+    return false
   }
 
   const next = new Map($agentPluginsPendingRestart.get())
   next.set(agentPluginRestartScopeKey(entry.key, entry.profile, entry.ownerKey), { ...entry, owner: sent.owner })
   $agentPluginsPendingRestart.set(next)
+
+  return true
 }
 
 /** Drop one plugin's pending restart and its warning toast: toggled off, hot-reloaded or uninstalled. */

@@ -7,7 +7,14 @@ import type { HermesApiRequest } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { clearAgentPluginRestartRequired } from '@/store/agent-plugin-restart'
-import { $agentPlugins, $agentPluginsOwnerKey, $agentPluginsProfile, $agentPluginsStatus } from '@/store/agent-plugins'
+import {
+  $agentPlugins,
+  $agentPluginsOwnerKey,
+  $agentPluginsProfile,
+  $agentPluginsStatus,
+  type GatewayRequest,
+  toggleAgentPlugin
+} from '@/store/agent-plugins'
 import { $notifications } from '@/store/notifications'
 import { $settingsScopeOverride } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
@@ -161,6 +168,46 @@ describe('DelegationRoutingSection plugin restart-required flow (HADESK-215)', (
     clearAgentPluginRestartRequired()
     await act(async () => {
       reply({ ok: true, restart_required: true, plugin: { ...$agentPlugins.get()[0], status: 'enabled' } })
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect($notifications.get().some(n => n.kind === 'warning')).toBe(false)
+  })
+
+  it('raises no restart toast from a stale Turn on reply when a newer toggle already marked the restart', async () => {
+    let reply: (value: unknown) => void = () => undefined
+
+    requestGateway.mockImplementation((_method: string, params?: Record<string, unknown>) =>
+      params?.action === 'toggle'
+        ? new Promise(resolve => {
+            reply = resolve
+          })
+        : Promise.resolve({ plugins: $agentPlugins.get() })
+    )
+
+    render(
+      <I18nProvider>
+        <QueryClientProvider client={queryClient}>
+          <DelegationRoutingSection scope="work" />
+        </QueryClientProvider>
+      </I18nProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn on' }))
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'toggle' }))
+    )
+
+    const enabled = { ...$agentPlugins.get()[0], status: 'enabled' }
+
+    clearAgentPluginRestartRequired()
+    const fresh = Object.assign(async () => ({ ok: true, restart_required: true, plugin: enabled }), {
+      ownerKey: undefined
+    })
+    await toggleAgentPlugin(fresh as unknown as GatewayRequest, 'advanced-delegation', true, 'Failed', 'work')
+
+    await act(async () => {
+      reply({ ok: true, restart_required: true, plugin: enabled })
       await new Promise(resolve => setTimeout(resolve, 0))
     })
 

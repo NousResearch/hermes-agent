@@ -4,6 +4,8 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { messagingWindowEdge, reconcileMessagingRefresh } from './session-messaging-pages'
 
+const DEFAULT = { connectionId: null, profile: 'default' }
+
 const row = (id: string, source: string, over: Partial<SessionInfo> = {}): SessionInfo =>
   ({
     archived: false,
@@ -39,7 +41,7 @@ describe('reconcileMessagingRefresh', () => {
       ...Array.from({ length: 96 }, (_, i) => row(`t-${i}`, 'telegram', { last_active: 97 }))
     ]
 
-    const result = reconcileMessagingRefresh([gone, ...paged, otherProfile], seed, messagingWindowEdge(seed, 100), 'default')
+    const result = reconcileMessagingRefresh([gone, ...paged, otherProfile], seed, messagingWindowEdge(seed, 100), DEFAULT)
     const feishu = result.filter(s => s.source === 'feishu').map(s => s.id)
 
     expect(feishu).toEqual(paged.map(s => s.id))
@@ -48,7 +50,7 @@ describe('reconcileMessagingRefresh', () => {
 
     // A seed under the cap is the whole list.
     expect(messagingWindowEdge(seed.slice(0, 2), 100)).toBeNull()
-    expect(reconcileMessagingRefresh(paged, seed.slice(0, 2), null, 'default').map(s => s.id)).toEqual(['f-0', 'f-1'])
+    expect(reconcileMessagingRefresh(paged, seed.slice(0, 2), null, DEFAULT).map(s => s.id)).toEqual(['f-0', 'f-1'])
   })
   it('reads the window edge from the raw page, so appended older rows do not hide paged chats', () => {
     const paged = Array.from({ length: 13 }, (_, i) => row(`f-${i}`, 'feishu', { last_active: 100 - i }))
@@ -62,7 +64,7 @@ describe('reconcileMessagingRefresh', () => {
     const edge = messagingWindowEdge(raw, 100)
     expect(edge).toBe(97)
 
-    const result = reconcileMessagingRefresh([gone, ...paged], [...raw, carried], edge, 'default')
+    const result = reconcileMessagingRefresh([gone, ...paged], [...raw, carried], edge, DEFAULT)
 
     expect(result.filter(s => s.source === 'feishu').map(s => s.id)).toEqual(paged.map(s => s.id))
   })
@@ -73,8 +75,24 @@ describe('reconcileMessagingRefresh', () => {
     const pagedThere = row('shared', 'telegram', { last_active: 5, profile: 'work', _lineage_root_id: 'root' })
     const incoming = [...seed.slice(0, 99), sameIdHere]
 
-    const result = reconcileMessagingRefresh([...incoming, pagedThere], incoming, messagingWindowEdge(incoming, 100), 'all')
+    const result = reconcileMessagingRefresh([...incoming, pagedThere], incoming, messagingWindowEdge(incoming, 100), { connectionId: null, profile: 'all' })
 
     expect(result.filter(s => s.id === 'shared').map(s => s.profile)).toEqual(['default', 'work'])
+  })
+  it("never carries the previous gateway's paged rows into another gateway's profile view", () => {
+    const seed = Array.from({ length: 100 }, (_, i) => row(`t-${i}`, 'telegram', { last_active: 500 - i }))
+    const leftBehind = row('s-old', 'signal', { connection_id: 'homelab', last_active: 5 })
+    const here = row('s-here', 'signal', { last_active: 4 })
+    const edge = messagingWindowEdge(seed, 100)
+
+    // The window moved from homelab to the primary pool; only primary rows may stay.
+    expect(reconcileMessagingRefresh([leftBehind, here], seed, edge, DEFAULT).map(s => s.id)).toEqual([
+      ...seed.map(s => s.id),
+      's-here'
+    ])
+    // And back: homelab's own rows stay on homelab.
+    expect(
+      reconcileMessagingRefresh([leftBehind, here], seed, edge, { connectionId: 'homelab', profile: 'default' }).map(s => s.id)
+    ).toContain('s-old')
   })
 })

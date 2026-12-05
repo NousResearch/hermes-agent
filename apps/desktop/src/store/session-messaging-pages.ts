@@ -5,6 +5,21 @@ import { normalizeProfileKey } from './profile'
 
 const recency = (session: SessionInfo): number => session.last_active || session.started_at || 0
 
+/** The gateway a messaging row came from: `null` for the primary pool (an
+ *  untagged or `local` row), else its non-primary connection id. */
+const rowConnection = (session: SessionInfo): null | string => {
+  const id = session.connection_id?.trim()
+
+  return id && id !== 'local' ? id : null
+}
+
+/** What a messaging refresh was fetched for: the display profile (`'all'` =
+ *  the unified view) and the gateway that served it (`null` = primary). */
+export interface MessagingRefreshScope {
+  connectionId: null | string
+  profile: string
+}
+
 /** The oldest recency a capped messaging page still speaks for, or `null` when
  *  the page came back under `limit` and is the whole list.
  *
@@ -34,22 +49,24 @@ export function messagingWindowEdge(page: readonly SessionInfo[] | undefined, li
  * so it goes. A `null` edge means the seed was under the cap: it is
  * exhaustive and replaces everything.
  *
- * `scopeProfile` is the profile the seed was fetched for (`'all'` for the
- * unified view): rows of another profile left over from before a profile
- * switch are never carried into this one. Rows match by profile-qualified id
- * and lineage root, since two profiles can hold the same session id. */
+ * `scope` is what the seed was fetched for: rows left over from before a
+ * profile switch, or (outside the unified `'all'` view, which lists every
+ * gateway) from the gateway the window just left, are never carried into it.
+ * Rows match by profile-qualified id and lineage root, since two profiles can
+ * hold the same session id. */
 export function reconcileMessagingRefresh(
   previous: SessionInfo[],
   incoming: SessionInfo[],
   windowEdge: number | null,
-  scopeProfile = 'all'
+  scope: MessagingRefreshScope = { connectionId: null, profile: 'all' }
 ): SessionInfo[] {
   if (windowEdge === null) {
     return incoming
   }
 
   const inScope = (session: SessionInfo) =>
-    scopeProfile === 'all' || normalizeProfileKey(session.profile) === scopeProfile
+    scope.profile === 'all' ||
+    (normalizeProfileKey(session.profile) === scope.profile && rowConnection(session) === scope.connectionId)
 
   const key = (session: SessionInfo, id: string) => `${normalizeProfileKey(session.profile)}::${id}`
   const preserveSlots = new Map<string | null, number>()

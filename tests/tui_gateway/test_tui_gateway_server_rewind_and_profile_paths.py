@@ -515,9 +515,14 @@ def _join_turn_thread(sess, timeout=10.0):
     """Join the real turn ``prompt.submit`` started, so nothing it does races the
     assertions or leaks into the next test. The submit's dispatch thread hands off to a
     ``prompt-turn-*`` worker that replaces ``_run_thread``: follow the handle until it
-    stops changing."""
+    stops changing. Production publishes each handle before ``start()``, so a handle can
+    be not-started-yet (``join`` would raise): wait for it to start first."""
     deadline = time.monotonic() + timeout
     while isinstance(run_thread := sess.get("_run_thread"), threading.Thread):
+        if run_thread.ident is None:
+            assert time.monotonic() < deadline, "prompt.submit turn thread never started"
+            time.sleep(0.01)
+            continue
         run_thread.join(timeout=max(0.0, deadline - time.monotonic()))
         assert not run_thread.is_alive(), "prompt.submit turn thread did not finish"
         if sess.get("_run_thread") is run_thread:

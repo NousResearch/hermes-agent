@@ -27,7 +27,7 @@ import { PROFILES_ROUTE } from '../routes'
 import { SettingsOwnerContext, settingsScopeLabel } from '../settings/profile-scope'
 import type { SettingsPageProps } from '../settings/types'
 
-import { agentPageHref, agentSettingsPage, type AgentPageRoute } from './agent-page-route'
+import { agentPageHref, type AgentPageRoute, agentSettingsPage } from './agent-page-route'
 import { AgentCollectionPage } from './collection-page'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
@@ -158,7 +158,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
     const params = new URLSearchParams(search)
     params.set('agentProfile', name)
-    navigate({ pathname: location.pathname, search: `?${params}` }, { replace: true })
+    void navigate({ pathname: location.pathname, search: `?${params}` }, { replace: true })
   }
 
   return (
@@ -213,7 +213,7 @@ function AgentSettingsContent({
     }
 
     const target = here
-    navigate(instructionsUrl.current, { replace: true })
+    void navigate(instructionsUrl.current, { replace: true })
     setLeaveTarget(target)
   }, [dirty, here, navigate, route.kind])
 
@@ -239,7 +239,7 @@ function AgentSettingsContent({
       return
     }
 
-    navigate(target)
+    void navigate(target)
   }
 
   function discardAndGo() {
@@ -247,7 +247,7 @@ function AgentSettingsContent({
     instructions?.[1](current => ({ ...current, error: '', revision: current.revision, saving: false, text: null }))
     const target = leaveTarget
     setLeaveTarget(null)
-    navigate(target ?? agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: false }))
+    void navigate(target ?? agentPageHref(owner, { kind: 'overview', choice: null, routineSheet: false }))
     window.setTimeout(() => {
       discarding.current = false
     }, 0)

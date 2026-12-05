@@ -106,7 +106,7 @@ export function AgentDialog({ target, onClose, onRenamed }: AgentDialogProps) {
     forgetViewedAgent(owner)
 
     if (here.current === key) {
-      navigate(PROFILES_ROUTE, { replace: true })
+      void navigate(PROFILES_ROUTE, { replace: true })
     }
 
     await refresh()

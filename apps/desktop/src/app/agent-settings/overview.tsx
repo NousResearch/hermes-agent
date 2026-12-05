@@ -43,13 +43,13 @@ import { selectRoutine } from '../routines/routines-store'
 import { getNested } from '../settings/helpers'
 import { settingsScopeLabel } from '../settings/profile-scope'
 
-import { agentPageHref, type AgentChoiceSheet } from './agent-page-route'
+import { type AgentChoiceSheet, agentPageHref } from './agent-page-route'
+import { AgentChannelWarnings } from './channel-warning'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
 import { useIsDefaultAgent } from './default-agent'
 import { agentMachine } from './landing'
 import { AgentOverviewActions } from './overview-actions'
-import { AgentChannelWarnings } from './channel-warning'
 import { type AgentOverviewCopy, useAgentOverviewCopy } from './overview-copy'
 import { agentOverviewQueries } from './overview-queries'
 import { useAgentSettingsEditorCopy } from './settings-copy'
@@ -65,6 +65,7 @@ interface AgentOverviewProps {
 /** Layer 1 (HADESK-380): one scrolling Overview, no tabs and no settings list. The page is the
  *  agent: attention first when something is wrong, then chats, then the four sections that answer
  *  who it is, how it thinks, what it can use and how it works on its own. */
+// health: allow CC -- HADESK-380: one Overview gathers five row groups whose bodies are already separate components (rows, sheets, collections); the remaining branches are the section list itself
 export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOverviewProps) {
   const { locale, t } = useI18n()
   const c = useAgentSettingsCopy()
@@ -113,7 +114,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
     onOpenRoutine: job => {
       onClose()
       selectRoutine({ id: job.id, profile: job.profile ?? owner.profile })
-      navigate(CRON_ROUTE)
+      void navigate(CRON_ROUTE)
     },
     copy
   })
@@ -199,7 +200,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
                   onSelect={() => {
                     const query = new URLSearchParams({ agentProfile: item.name })
                     query.set('connection', owner.connectionId)
-                    navigate(`${SETTINGS_ROUTE}?${query}`)
+                    void navigate(`${SETTINGS_ROUTE}?${query}`)
                   }}
                 >
                   {profileLabel(item)}

@@ -62,6 +62,7 @@ export function AgentHistory(props: AgentHistoryProps) {
   return <AgentHistoryContent key={JSON.stringify(agentSettingsKey(props.owner))} {...props} />
 }
 
+// health: allow CC -- HADESK-380: one chips page owns its queries, the Select mode, and the four dialogs; rows and dialogs are separate components
 function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
   const c = useHistoryCopy()
   const navigate = useNavigate()
@@ -350,7 +351,7 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
             onClick={() => setSelected(selected.size === rows.length ? new Set() : new Set(rows.map(row => row.id)))}
             variant="ghost"
           >
-            {c.selectAll}
+            {c.selectAllChats}
           </Button>
           <Button
             disabled={!selectedRows.length || busy}

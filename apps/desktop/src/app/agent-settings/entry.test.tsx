@@ -272,7 +272,7 @@ it('asks before leaving Instructions with an unsaved draft and keeps it on Keep 
 
   const dialog = await screen.findByRole('dialog')
   expect(within(dialog).getByText('Leave without saving?')).toBeTruthy()
-  expect(document.activeElement?.textContent).toBe('Keep editing')
+  expect(window.document.activeElement?.textContent).toBe('Keep editing')
   fireEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }))
 
   expect(screen.getByTestId('location').textContent).toContain('tab=agent:instructions')

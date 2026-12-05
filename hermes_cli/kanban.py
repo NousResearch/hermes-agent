@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shlex
 import sys
 import time
@@ -1177,6 +1178,32 @@ def _caller_identity_for_target(platform: str, chat_id: str, thread_id, user_id,
             get_session_env("HERMES_SESSION_USER_ID_ALT", "") or None)
 
 
+def _wake_kind_surface() -> set:
+    """Event kinds the notifier can claim and render — the legal --wake-kinds
+    universe (fail-closed: a name the notifier cannot render must never be
+    persisted as an opt-in, whatever regime consumes the field)."""
+    from gateway.kanban_watchers_notifier import _EVENT_FORMATTERS
+    return set(_EVENT_FORMATTERS)
+
+
+def _parse_wake_kinds(raw: str) -> tuple[list[str], list[str]]:
+    """Split a ``--wake-kinds`` value and fail closed against the notifier's
+    formattable-kind surface (an opt-in typo must never widen wakes beyond the
+    default policy). Returns ``(valid, unknown)`` with ``valid`` de-duplicated
+    and order-preserved.
+    """
+    formattable = _wake_kind_surface()
+    wanted = [k.strip() for k in re.split(r"[,\s]+", raw or "") if k.strip()]
+    valid: list[str] = []
+    unknown: list[str] = []
+    for kind in wanted:
+        if kind in formattable and kind not in valid:
+            valid.append(kind)
+        elif kind not in formattable:
+            unknown.append(kind)
+    return valid, unknown
+
+
 def _cmd_notify_subscribe(args: argparse.Namespace) -> int:
     delivery_metadata = {
         key: value
@@ -1186,6 +1213,19 @@ def _cmd_notify_subscribe(args: argparse.Namespace) -> int:
         )
         if value
     }
+    wake_kinds_arg = getattr(args, "wake_kinds", None)
+    if wake_kinds_arg:
+        valid, unknown = _parse_wake_kinds(wake_kinds_arg)
+        if unknown:
+            print(f"warning: ignoring unknown/unformattable wake kind(s): {', '.join(unknown)}",
+                  file=sys.stderr)
+        if not valid:
+            return _err("--wake-kinds matched no wakeable event kinds "
+                        f"(known: {', '.join(sorted(_wake_kind_surface()))})")
+        # Scalar string form: the sub metadata codec persists scalars only, and
+        # the JSON-string list is the documented wire form wake gates consume
+        # (same shape the kcard_wake_upsert bridge writes).
+        delivery_metadata["wake_kinds"] = json.dumps(valid)
     from hermes_cli.kanban_notify_thread import resolve_subscribe_thread
     with kbc.connect_closing() as conn:
         if kb.get_task(conn, args.task_id) is None:

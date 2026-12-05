@@ -9,7 +9,8 @@ let server: ViteDevServer
 let browser: Browser
 let page: Page
 
-// Each line's size at the Default preset (110%, the redesign's Figma sizes), found by its words.
+// Each line's size at the Default preset (110%, the redesign's Figma sizes), found by its words
+// (or by `scope` alone when it has none of its own).
 const LINES = {
   diffCounts: { at: 10, scope: "[data-slot='aui_thread-content']", text: '+1' },
   diffLine: { at: 11.2, scope: '[data-file-edit]', text: 'bar' },
@@ -18,12 +19,18 @@ const LINES = {
   usageGauge: { at: 10.4, scope: "[data-slot='aui_system-message-root']", text: /Today {2}\[\|\|/ },
   roomAuthor: { at: 12, scope: "[data-room-message='user']", text: 'Teknium' },
   roomNotice: { at: 12, scope: '[data-room-notice]', text: 'scout failed' },
+  roomPaused: { at: 11, scope: "[data-testid='room-paused'] > strong" },
+  roomContinued: { at: 12, scope: "[data-testid='room-continued']" },
   roomTyping: { at: 12, scope: '[data-room-typing]', text: /^scout · working/ }
-} as const
+} as const satisfies Record<string, { at: number; scope: string; text?: RegExp | string }>
 
 type Line = keyof typeof LINES
 
-const locate = (line: Line) => page.locator(LINES[line].scope).getByText(LINES[line].text, { exact: true })
+const locate = (line: Line) => {
+  const entry: { scope: string; text?: RegExp | string } = LINES[line]
+
+  return entry.text === undefined ? page.locator(entry.scope) : page.locator(entry.scope).getByText(entry.text, { exact: true })
+}
 
 test.beforeAll(async () => {
   server = await createServer({
@@ -83,12 +90,14 @@ async function fontSizeAt(line: Line, preset: number): Promise<number> {
   return locate(line).evaluate(element => Number.parseFloat(getComputedStyle(element).fontSize))
 }
 
-/** The line is its Figma size at Default and grows with the chat text scale (175% is 175/110 of it). */
+/** The line is its Figma size at Default and grows with the chat text scale (175% is 175/110 of it).
+ *  Polled, setting the scale on each read: the dev server can reload the page when it optimizes a
+ *  late dependency, and the reload resets the preset. */
 async function expectScales(line: Line) {
   const base = LINES[line].at
 
-  expect(await fontSizeAt(line, 110), `${line} at Default`).toBeCloseTo(base, 1)
-  expect(await fontSizeAt(line, 175), `${line} at 175%`).toBeCloseTo((base * 175) / 110, 1)
+  await expect.poll(() => fontSizeAt(line, 110), { message: `${line} at Default` }).toBeCloseTo(base, 1)
+  await expect.poll(() => fontSizeAt(line, 175), { message: `${line} at 175%` }).toBeCloseTo((base * 175) / 110, 1)
 }
 
 test.describe('the redesigned transcript at every chat text size', () => {
@@ -96,6 +105,11 @@ test.describe('the redesigned transcript at every chat text size', () => {
     await expectScales('roomAuthor')
     await expectScales('roomNotice')
     await expectScales('roomTyping')
+  })
+
+  test("a paused or continued discussion's line grows with the chat text", async () => {
+    await expectScales('roomPaused')
+    await expectScales('roomContinued')
   })
 
   test('a /usage plan gauge grows with the chat text', async () => {

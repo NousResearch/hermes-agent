@@ -47,7 +47,6 @@ import { $unreadSessionCount } from '@/store/session-dot-state'
 import { usePortalShell } from '@/store/shell-variant'
 import { $titlebarAppActionsSide, type BandToolId, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
 import { requestSideChat } from '@/store/side-chat'
-import { $titlebarAppActionsSide, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
 
 import {
   $workspaceIsPage,

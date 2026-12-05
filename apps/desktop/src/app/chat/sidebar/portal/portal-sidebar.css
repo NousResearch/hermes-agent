@@ -685,6 +685,7 @@ button.portal-section-title:hover {
 }
 
 .portal-session-item:hover > .portal-session-row:not([aria-current='page'])::before,
+.portal-session-item[data-state='open'] > .portal-session-row:not([aria-current='page'])::before,
 .portal-session-item:has(.portal-row-action[data-state='open'])
   > .portal-session-row:not([aria-current='page'])::before,
 .portal-session-row:not([aria-current='page']):hover::before {

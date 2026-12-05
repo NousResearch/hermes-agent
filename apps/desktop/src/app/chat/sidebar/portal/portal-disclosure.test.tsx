@@ -276,10 +276,10 @@ function CaretProbe({ open }: { open: boolean }) {
   return <span data-testid="caret" ref={ref} />
 }
 
-function CountProbe({ open }: { open: boolean }) {
-  const count = useCountFade(open)
+function CountProbe({ enabled = true, open }: { enabled?: boolean; open: boolean }) {
+  const count = useCountFade(open, enabled)
 
-  return count.mounted ? (
+  return count.mounted && enabled ? (
     <span aria-hidden="true" data-testid="count" ref={count.ref}>
       3 agents
     </span>
@@ -361,6 +361,7 @@ describe('HADESK-436 sidebar motion hooks', () => {
       { opacity: '.30', strokeDashoffset: '.5', offset: 0.5 },
       { opacity: '.60', strokeDashoffset: '0', offset: 1 }
     ])
+    expect(rect.closest('[data-slot="agent-heading"]')?.hasAttribute('data-outline-visible')).toBe(true)
 
     await act(async () => {
       fake.finishAll()
@@ -604,6 +605,18 @@ describe('HADESK-436 rapid reversal sampling', () => {
     expect(queryByTestId('count')).toBeNull()
   })
 
+  it('does not keep stale mounted count text when an expanded device later gains agents', () => {
+    const { queryByTestId, rerender } = render(<CountProbe enabled open={false} />)
+
+    expect(queryByTestId('count')).toBeTruthy()
+
+    rerender(<CountProbe enabled={false} open />)
+    expect(queryByTestId('count')).toBeNull()
+
+    rerender(<CountProbe enabled open />)
+    expect(queryByTestId('count')).toBeNull()
+  })
+
   it('settles every hook instantly under prefers-reduced-motion', () => {
     const previous = Object.getOwnPropertyDescriptor(window, 'matchMedia')
     const media = { addEventListener: vi.fn(), matches: true, removeEventListener: vi.fn() }
@@ -647,6 +660,8 @@ function ExtendedRowsHarness({ open }: { open: boolean }) {
           </div>
           <div className="portal-project-item">Project</div>
           <div className="portal-project-import-banner">Import</div>
+          <div className="portal-project-loading">Loading</div>
+          <div className="portal-project-empty-new">Start</div>
           <div className="portal-session-more-row">More</div>
         </div>
       )}
@@ -665,6 +680,8 @@ describe('HADESK-436 extended disclosure rows', () => {
       'portal-section-header',
       'portal-project-item',
       'portal-project-import-banner',
+      'portal-project-loading',
+      'portal-project-empty-new',
       'portal-session-more-row'
     ])
     expect(rows[0]!.options.delay).toBe(0)

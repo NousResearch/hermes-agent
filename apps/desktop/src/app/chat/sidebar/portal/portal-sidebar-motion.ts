@@ -24,8 +24,9 @@ export const DISCLOSURE_ROW_SELECTOR = [
   '[data-slot="agent-heading"]',
   '.portal-agent-header-slot',
   '.portal-agent-section > .portal-section-header',
-  '.portal-project-empty',
+  '.portal-project-empty-new',
   '.portal-project-import-banner',
+  '.portal-project-loading',
   '.portal-project-item',
   '.portal-session-more-row',
   '.portal-session-row'
@@ -186,7 +187,6 @@ export function useCaretFlip(open: boolean): RefObject<HTMLSpanElement | null> {
   const animation = useRef<Animation | null>(null)
   const initialized = useRef(false)
   const previousOpen = useRef(open)
-  const previousReduced = useRef(reduced)
 
   useLayoutEffect(() => {
     const element = ref.current
@@ -196,11 +196,9 @@ export function useCaretFlip(open: boolean): RefObject<HTMLSpanElement | null> {
     }
 
     const target = open ? 'scaleY(-1)' : 'scaleY(1)'
-    const wasReduced = previousReduced.current
     const openChanged = open !== previousOpen.current
 
     previousOpen.current = open
-    previousReduced.current = reduced
 
     if (reduced) {
       animation.current?.cancel()
@@ -210,7 +208,7 @@ export function useCaretFlip(open: boolean): RefObject<HTMLSpanElement | null> {
       return
     }
 
-    if (wasReduced || (initialized.current && !openChanged)) {
+    if (initialized.current && !openChanged) {
       return
     }
 
@@ -278,20 +276,24 @@ export function useCountFade(open: boolean, enabled = true): CountFade {
   const initialized = useRef(false)
   const previousOpen = useRef(open)
   const previousEnabled = useRef(enabled)
-  const previousReduced = useRef(reduced)
 
   useLayoutEffect(() => {
     const element = ref.current
-    const wasReduced = previousReduced.current
     const openChanged = open !== previousOpen.current
     const enabledChanged = enabled !== previousEnabled.current
 
     previousOpen.current = open
     previousEnabled.current = enabled
-    previousReduced.current = reduced
 
     if (!element || !enabled) {
+      animation.current?.cancel()
+      animation.current = null
       initialized.current = true
+
+      if (open) {
+        setMounted(false)
+      }
+
       return
     }
 
@@ -306,7 +308,7 @@ export function useCountFade(open: boolean, enabled = true): CountFade {
       return
     }
 
-    if (wasReduced || (initialized.current && !openChanged && !enabledChanged)) {
+    if (initialized.current && !openChanged && !enabledChanged) {
       return
     }
 
@@ -375,7 +377,6 @@ export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<S
   const initialized = useRef(false)
   const previousOpen = useRef(open)
   const previousDeviceOpen = useRef(deviceOpen)
-  const previousReduced = useRef(reduced)
 
   useLayoutEffect(() => {
     const rect = ref.current
@@ -388,11 +389,9 @@ export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<S
       animation.current?.cancel()
       animation.current = null
     }
-    const wasReduced = previousReduced.current
     const openChanged = open !== previousOpen.current
     const deviceChanged = deviceOpen !== previousDeviceOpen.current
 
-    previousReduced.current = reduced
     previousOpen.current = open
     previousDeviceOpen.current = deviceOpen
 
@@ -413,19 +412,16 @@ export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<S
       return
     }
 
-    // Turning the OS preference or the pause flag back off must never replay an animation.
-    if (wasReduced) {
+    if (!openChanged && !deviceChanged) {
       return
     }
 
     if (typeof rect.animate !== 'function') {
       cancel()
-      settleOutline(rect, open && deviceOpen)
-      shown.current = open && deviceOpen
-      return
-    }
+      const keep = deviceOpen && (open || shown.current)
 
-    if (!openChanged && !deviceChanged) {
+      settleOutline(rect, keep)
+      shown.current = keep
       return
     }
 
@@ -479,6 +475,7 @@ export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<S
 
     cancel()
     shown.current = true
+    rect.closest('[data-slot="agent-heading"]')?.toggleAttribute('data-outline-visible', true)
     const next = rect.animate(plan.keyframes, {
       duration: plan.duration,
       easing: 'linear',

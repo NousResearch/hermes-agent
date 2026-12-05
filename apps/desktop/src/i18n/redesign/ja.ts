@@ -606,7 +606,8 @@ export const jaRedesign: RedesignOverlay = {
     },
     approvalMode: {
       perProfile: 'エージェントごと',
-      perProfileDescription: '承認モードはエージェントごとに設定されます。変更するには、対象のエージェントを開いてください。'
+      perProfileDescription:
+        '承認モードはエージェントごとに設定されます。変更するには、対象のエージェントを開いてください。'
     },
     statusbar: {
       gateway: 'マシン',

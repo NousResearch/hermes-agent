@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, forgetStaleDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
+import {
+  assertDescriptorStillOwned,
+  forgetFailedDescriptor,
+  forgetStaleConnectionDescriptor,
+  forgetStaleDescriptor,
+  sameGatewayDescriptor
+} from './backend-descriptor-cache'
 import { backendScopeKey } from './connection-registry'
 import { resolveSharedSshProfileBackend } from './ssh-shared-profile-backend'
 
@@ -61,7 +67,9 @@ describe('retiring the descriptor a redial found stale', () => {
 
   it('retires the cached entry only when it holds the failed descriptor', async () => {
     const cache = new Map<string, { connectionPromise: Promise<unknown> | null }>()
-    const local = { connectionPromise: Promise.resolve({ baseUrl: 'http://127.0.0.1:9', gatewayEndpoint: { instance_id: 'local' } }) }
+    const local = {
+      connectionPromise: Promise.resolve({ baseUrl: 'http://127.0.0.1:9', gatewayEndpoint: { instance_id: 'local' } })
+    }
     const remote = { connectionPromise: Promise.resolve({ ...failed, connectionId: 'office' }) }
     cache.set('default', local)
     cache.set('conn:office::default', remote)
@@ -75,7 +83,11 @@ describe('retiring the descriptor a redial found stale', () => {
   it('leaves a newer descriptor installed under the same key while the check awaited', async () => {
     const cache = new Map<string, { connectionPromise: Promise<unknown> | null }>()
     let resolve: (value: unknown) => void = () => undefined
-    const stale = { connectionPromise: new Promise(r => { resolve = r }) }
+    const stale = {
+      connectionPromise: new Promise(r => {
+        resolve = r
+      })
+    }
     const fresh = { connectionPromise: Promise.resolve({ baseUrl: 'x' }) }
     cache.set('k', stale)
     const pending = forgetStaleDescriptor(cache, 'k', failed)
@@ -93,13 +105,19 @@ describe('retiring the descriptor a redial found stale', () => {
   })
 })
 
-describe('retiring a named profile that rides an SSH connection\'s default backend', () => {
+describe("retiring a named profile that rides an SSH connection's default backend", () => {
   const endpoint = { instance_id: 'gw-1', transport: 'ssh' }
   const scope = (profile: string) => backendScopeKey('box', profile)
 
   async function pooledDefault() {
     const cache = new Map<string, { connectionPromise: Promise<unknown> | null }>()
-    const entry = { connectionPromise: Promise.resolve({ baseUrl: 'http://127.0.0.1:5556', connectionId: 'box', gatewayEndpoint: endpoint }) }
+    const entry = {
+      connectionPromise: Promise.resolve({
+        baseUrl: 'http://127.0.0.1:5556',
+        connectionId: 'box',
+        gatewayEndpoint: endpoint
+      })
+    }
     cache.set(scope('default'), entry)
     // The descriptor a request for "work" gets, exactly as main hands it out.
     const shared = await resolveSharedSshProfileBackend({ id: 'box', kind: 'ssh', remoteProfile: '' }, 'work', {
@@ -110,7 +128,7 @@ describe('retiring a named profile that rides an SSH connection\'s default backe
     return { cache, shared }
   }
 
-  it('a stale shared descriptor retires the connection\'s default entry, so the redial attaches again', async () => {
+  it("a stale shared descriptor retires the connection's default entry, so the redial attaches again", async () => {
     const { cache, shared } = await pooledDefault()
     expect(shared).toMatchObject({ profile: 'work', sharedRemote: true })
     expect(cache.has(scope('work'))).toBe(false)
@@ -121,7 +139,9 @@ describe('retiring a named profile that rides an SSH connection\'s default backe
 
   it('leaves the default entry when it holds another descriptor, and without a failed one', async () => {
     const { cache, shared } = await pooledDefault()
-    expect(await forgetStaleConnectionDescriptor(cache, scope, 'work', { ...shared, gatewayEndpoint: { ...endpoint } })).toBeNull()
+    expect(
+      await forgetStaleConnectionDescriptor(cache, scope, 'work', { ...shared, gatewayEndpoint: { ...endpoint } })
+    ).toBeNull()
     expect(await forgetStaleConnectionDescriptor(cache, scope, 'work')).toBeNull()
     expect(cache.has(scope('default'))).toBe(true)
   })

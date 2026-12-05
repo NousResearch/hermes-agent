@@ -2329,6 +2329,8 @@
     "notifications.backendOutOfDateTitle",
     "notifications.clearAll",
     "notifications.compressDeferredDone",
+    "notifications.configIssues.message",
+    "notifications.configIssues.title",
     "notifications.copyDetail",
     "notifications.copyDetailFailed",
     "notifications.desktopOutOfDateMessage",

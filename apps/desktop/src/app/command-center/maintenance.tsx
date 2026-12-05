@@ -28,6 +28,7 @@ import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 import type { ActionStatusResponse } from '@/types/hermes'
 
+import { useHostSupport } from '../hooks/use-host-support'
 import { MemoryLayersSummary } from '../settings/memory/memory-layers'
 
 const ACTION_POLL_MS = 1200
@@ -56,6 +57,8 @@ function formatBytes(size: number): string {
 export function MaintenancePanel() {
   const { t } = useI18n()
   const mm = t.commandCenter.maintenance
+  // Backup copies config.yaml; a cloud agent on remote configuration has none (as in Settings).
+  const backupUnavailable = !useHostSupport().configFile
 
   // A fresh object per launch: the backend reuses one fixed name per op, so a bare name
   // would leave the tail effect's deps unchanged when the same op runs again.
@@ -240,8 +243,8 @@ export function MaintenancePanel() {
           onRun={() => void shareDebug()}
         />
         <OpRow
-          description={mm.backupDesc}
-          disabled={actionStatus?.running === true}
+          description={backupUnavailable ? t.settings.backup.unavailableHere : mm.backupDesc}
+          disabled={actionStatus?.running === true || backupUnavailable}
           label={mm.backup}
           onRun={() => void launch(mm.backup, runBackup)}
         />

@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   loadedConfig: {} as Record<string, unknown> | undefined,
   notify: vi.fn(),
   notifyError: vi.fn(),
+  realBrowserProfile: true,
   save: vi.fn()
 }))
 
@@ -58,9 +59,8 @@ vi.mock('@/store/notifications', () => ({
   notifyError: (...args: unknown[]) => mocks.notifyError(...args)
 }))
 
-// Pulled in through browser-real-profile-panel (readUseRealProfile); its status query is not under test.
 vi.mock('../../hooks/use-host-support', () => ({
-  useHostSupport: () => ({ configFile: true, realBrowserProfile: true })
+  useHostSupport: () => ({ configFile: true, realBrowserProfile: mocks.realBrowserProfile })
 }))
 
 vi.mock('../../hooks/use-config-record', () => ({
@@ -106,6 +106,11 @@ describe('shouldOfferRealProfilePrompt', () => {
     expect(shouldOfferRealProfilePrompt({ ...openGate, muted: true })).toBe(false)
     expect(shouldOfferRealProfilePrompt({ ...openGate, claim: 'tab-2' })).toBe(false)
   })
+
+  it('never offers it where the backend says a real profile cannot work', () => {
+    expect(shouldOfferRealProfilePrompt({ ...openGate, realProfileSupported: false })).toBe(false)
+    expect(shouldOfferRealProfilePrompt({ ...openGate, realProfileSupported: true })).toBe(true)
+  })
 })
 
 describe('RealProfileConsentDialog', () => {
@@ -121,6 +126,15 @@ describe('RealProfileConsentDialog', () => {
   afterEach(() => {
     cleanup()
     vi.clearAllMocks()
+    mocks.realBrowserProfile = true
+  })
+
+  it('does not show, or write, where the local machine has no usable default browser', () => {
+    mocks.realBrowserProfile = false
+    render(<RealProfileConsentDialog tabId="tab-1" />)
+
+    expect(screen.queryByText(promptCopy.title)).toBeNull()
+    expect(mocks.save).not.toHaveBeenCalled()
   })
 
   it('shows when the feature is off and accepting writes browser.use_real_profile', async () => {

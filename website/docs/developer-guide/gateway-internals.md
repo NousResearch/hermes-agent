@@ -433,9 +433,11 @@ queries the actual task XML, principal, and installed launcher.
 - `service_identity_unverified`: the manager did not expose enough identity data,
   or the definition uses unsupported dynamic configuration. Inspect it with
   `systemctl [--user] show <unit> --all`, `launchctl print <domain>/<label>`, or
-  `schtasks /Query /TN <task> /XML`. Linux environment files, PAM/dynamic users,
-  start-time hooks and alternate root filesystems require operator review;
-  arbitrary shell launchers and modified Windows launcher scripts are not
+  `schtasks /Query /TN <task> /XML`. PAM/dynamic users, start-time hooks and
+  alternate root filesystems require operator review; Linux environment files
+  are read and applied, and only one whose home settings cannot be pinned
+  exactly requires review. The refusal detail names the offending property.
+  Arbitrary shell launchers and modified Windows launcher scripts are not
   interpreted by `ensure`. Restore an explicit supported definition through an
   intentional service-management operation before retrying.
 - `profile_runs_elsewhere` (state `inaccessible`): a plugin runs this profile's

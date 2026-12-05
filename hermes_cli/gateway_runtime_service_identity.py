@@ -22,6 +22,10 @@ SYSTEMD_IDENTITY_PROPERTIES = (
 # `systemctl show --all` (systemd 259) prints no line at all for these when the
 # list is empty, so their absence carries no identity uncertainty.
 SYSTEMD_OMITTED_WHEN_EMPTY = ("EnvironmentFiles", "ExecStartPre", "ExecCondition")
+# One `path (ignore_errors=yes|no)` entry per file in a `systemctl show` EnvironmentFiles value.
+_ENV_FILE_ENTRY = re.compile(r"(\S+) \(ignore_errors=(yes|no)\)")
+# The variables an environment file can use to move this service's home.
+_HOME_ENV_LINE = re.compile(r"^\s*(export\s+)?(HERMES_HOME|HOME)\s*=(.*)$")
 
 
 class Unverified(ValueError):
@@ -185,6 +189,120 @@ def environment_pairs(value: str) -> dict[str, str]:
     return result
 
 
+def _contains_noncharacter(text: str) -> bool:
+    """A Unicode noncharacter (U+FDD0..U+FDEF, or a code point ending in FFFE/FFFF):
+    systemd rejects a file holding one, so its assignments are never applied."""
+    return any(0xFDD0 <= ord(char) <= 0xFDEF or (ord(char) & 0xFFFF) in (0xFFFE, 0xFFFF)
+               for char in text)
+
+
+def _environment_file_pairs(value: str) -> list[tuple[str, bool]]:
+    """``(path, ignore_errors)`` per entry of a ``systemctl show`` EnvironmentFiles value. The
+    whole value must parse as entries with absolute paths, the form show prints; anything else
+    (a path with spaces, trailing text) is unknown, never a truncated entry."""
+    entries = []
+    rest = value.strip()
+    while rest:
+        match = _ENV_FILE_ENTRY.match(rest)
+        if not match or not Path(match.group(1)).is_absolute():
+            _unverified("the unit's EnvironmentFiles are not in the form systemctl show prints")
+        entries.append((match.group(1), match.group(2) == "yes"))
+        rest = rest[match.end():].strip()
+    return entries
+
+
+def _quoted_value(quote: str, rest: str, lines: list[str], index: int, path: str) -> tuple[str, int]:
+    """``(value, next line index)`` for a quoted environment-file value whose opening quote was
+    just consumed: scan for the closing quote (inside double quotes a backslash escapes the next
+    character), consuming whole lines while the value spans them, so the lines it spans are its
+    contents and never assignments of their own. Text after the closing quote, or no closing
+    quote at all, is unverified."""
+    value = []
+    while True:
+        pos = 0
+        while pos < len(rest):
+            char = rest[pos]
+            if quote == '"' and char == "\\" and pos + 1 < len(rest):
+                value.append(rest[pos + 1])
+                pos += 2
+                continue
+            if char == quote:
+                if rest[pos + 1:].strip():
+                    _unverified(f"the unit's EnvironmentFile {path} has text after a quoted value")
+                return "".join(value), index
+            value.append(char)
+            pos += 1
+        if index >= len(lines):
+            _unverified(f"the unit's EnvironmentFile {path} has an unterminated quoted value")
+        value.append("\n")
+        rest = lines[index]
+        index += 1
+
+
+def _environment_file_env(path: str, ignore_errors: bool) -> dict[str, str]:
+    """The assignments systemd reads from one EnvironmentFile ({} for an absent optional file).
+    Anything systemd would read differently than this parser (a glob pattern or backslash
+    escape in the path, a backslash continuation, a home variable behind ``export``, quotes
+    or expansion) is unverified, never guessed: the file's contents are the identity input,
+    so they are pinned here or refused."""
+    if any(char in path for char in "*?[\\"):
+        _unverified(f"the unit's EnvironmentFile {path} is a pattern or escape")
+    try:
+        raw = read_definition(Path(path))
+    except FileNotFoundError:
+        if ignore_errors:
+            return {}
+        _unverified(f"the unit's EnvironmentFile {path} does not exist")
+    except OSError:
+        _unverified(f"the unit's EnvironmentFile {path} cannot be read")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        _unverified(f"the unit's EnvironmentFile {path} is not UTF-8")
+    # systemd rejects a file holding a NUL byte or a Unicode noncharacter,
+    # and treats a carriage return as a line boundary; none of that is
+    # guessed at here. A CRLF ending is fine: its return is stripped below
+    # like other trailing whitespace.
+    if "\x00" in text or "\r" in text.replace("\r\n", "") or _contains_noncharacter(text):
+        _unverified(f"the unit's EnvironmentFile {path} uses syntax systemd reads differently")
+    env = {}
+    lines = text.split("\n")
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        if line.rstrip().endswith("\\"):
+            _unverified(f"the unit's EnvironmentFile {path} continues a line with a backslash")
+        stripped = line.strip(" \t\r")
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        home_line = _HOME_ENV_LINE.match(line)
+        if home_line and (home_line.group(1) or any(c in home_line.group(3) for c in "#\\\"'$")):
+            _unverified(f"the unit's EnvironmentFile {path} sets {home_line.group(2)} "
+                        "in a form systemd reads differently")
+        key, separator, val = stripped.partition("=")
+        if not separator:
+            continue
+        # Consume the value, quotes and all, before judging the key: a quoted
+        # value spanning lines belongs to this assignment whatever its key,
+        # so the lines it spans are never assignments of their own. Only
+        # ASCII whitespace is stripped, as systemd strips it; a BOM or a
+        # non-breaking space stays part of the key and keeps it invalid.
+        # Behind a key systemd cannot read as one token (an empty key, one
+        # with whitespace or quotes) it never reaches the value at all, so a
+        # quoted value there is unverified rather than consumed.
+        val = val.strip(" \t\r")
+        key = key.strip(" \t\r")
+        if val[:1] in ("'", '"'):
+            if not re.fullmatch(r"[^\s'\"]+", key):
+                _unverified(f"the unit's EnvironmentFile {path} has a quoted value "
+                            "behind a key systemd reads differently")
+            val, index = _quoted_value(val[0], val[1:], lines, index, path)
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            env[key] = val
+    return env
+
+
 def apply_unset_environment(env: dict[str, str], value: str) -> dict[str, str]:
     """systemd's ``UnsetEnvironment=`` *value* (as ``systemctl show`` prints it), applied last to *env*: a
     ``NAME`` drops the variable, a ``NAME=VALUE`` only that exact assignment (systemd.exec(5))."""
@@ -195,6 +313,27 @@ def apply_unset_environment(env: dict[str, str], value: str) -> dict[str, str]:
     return env
 
 
+def _offender_detail(offenders: list[tuple[str, str | None]]) -> str:
+    """``Name=value`` per offender, budgeted to the detail the caller keeps (500
+    characters): values are dropped longest first, so every offending property
+    stays named even when one of its paths is long."""
+    displays = [f"{name}={value}" if value is not None else name for name, value in offenders]
+    total = sum(len(display) + 2 for display in displays)
+    for index in sorted(range(len(displays)), key=lambda i: -len(displays[i])):
+        if total <= 400:
+            break
+        name, value = offenders[index]
+        if value is not None:
+            total -= len(displays[index]) - len(name)
+            displays[index] = name
+    named = []
+    for display in displays:
+        if "=" not in display and display in named:
+            continue
+        named.append(display)
+    return ", ".join(named)
+
+
 def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, system: bool) -> None:
     import pwd
 
@@ -203,13 +342,25 @@ def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, syste
     props = {**{key: "" for key in SYSTEMD_OMITTED_WHEN_EMPTY}, **props}
     if not all(key in props for key in SYSTEMD_IDENTITY_PROPERTIES):
         _unverified("systemctl show omitted an identity property")
-    # These can change the execution account, environment, mount namespace, or
-    # definitions at start time; show does not expose their resulting identity.
-    if props["DynamicUser"] != "no" or any(props[key] for key in (
-        "EnvironmentFiles", "PAMName", "RootDirectory", "RootImage", "ExecStartPre", "ExecCondition",
-    )):
-        _unverified("the unit can change its identity at start (DynamicUser, EnvironmentFiles, PAMName, "
-                    "RootDirectory, RootImage, ExecStartPre or ExecCondition)")
+    # These can change the execution account, mount namespace, or definitions
+    # at start time; show does not expose their resulting identity. The refusal
+    # names each offending property and its value, so the operator can find the
+    # drop-in that set it without reading this source.
+    # EnvironmentFiles are not among them: their contents are read and applied
+    # below, so a file that moves the home is caught by verify_home.
+    offenders = [("DynamicUser", props["DynamicUser"])] if props["DynamicUser"] != "no" else []
+    offenders += [(key, props[key]) for key in (
+        "PAMName", "RootDirectory", "RootImage",
+    ) if props[key]]
+    for key in ("ExecStartPre", "ExecCondition"):
+        if not props[key]:
+            continue
+        # Only the executable is named, never the arguments: a command line
+        # can carry credentials, and this detail is what the operator reads.
+        paths = re.findall(r"\{ path=(.*?) ; argv\[\]=", props[key])
+        offenders += [(key, path) for path in paths] or [(key, None)]
+    if offenders:
+        _unverified("the unit can change its identity at start: " + _offender_detail(offenders))
     user = props["User"]
     uid = os.getuid()  # windows-footgun: ok — native systemd only
     if user:
@@ -224,6 +375,12 @@ def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, syste
     inherited = environment_pairs(manager_env)
     env = inherited if not system else {k: v for k, v in inherited.items() if k in props["PassEnvironment"].split()}
     env.update(environment_pairs(props["Environment"]))
+    # systemd applies EnvironmentFiles after Environment=, in order, and
+    # UnsetEnvironment= last (systemd.exec(5)); the files' contents are pinned
+    # by _environment_file_env, so the environment verified here is the one
+    # the service starts with.
+    for path, ignore_errors in _environment_file_pairs(props["EnvironmentFiles"]):
+        env.update(_environment_file_env(path, ignore_errors))
     apply_unset_environment(env, props["UnsetEnvironment"])
     configured = env.get("HERMES_HOME", "").strip()
     if not configured:

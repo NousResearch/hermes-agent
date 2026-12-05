@@ -9,6 +9,144 @@ import time
 import pytest
 
 
+def _env_file_case_lcm(props, tmp_path, pre_show_lines):
+    # The hermes-lcm drop-in convention: one EnvironmentFile under the
+    # user's config dir holding the plugin's own values, no home keys.
+    env_file = tmp_path / ".config" / "hermes-lcm.env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text("LCM_ENABLED=1\nLCM_TOP_K=8\nLCM_MIN_SCORE=0.35\n", encoding="utf-8")
+    props['EnvironmentFiles'] = f'{env_file} (ignore_errors=no)'
+
+
+def _env_file_case_missing(props, tmp_path, pre_show_lines):
+    props['EnvironmentFiles'] = f'{tmp_path / "absent.env"} (ignore_errors=no)'
+
+
+def _env_file_case_first_redirects(props, tmp_path, pre_show_lines):
+    # systemctl prints one EnvironmentFiles= line per file (the pre lines);
+    # the first file's home redirect must not be lost when the lines are
+    # joined into the one props value.
+    redirect = tmp_path / "redirect.env"
+    redirect.write_text(f'HERMES_HOME={tmp_path / "other"}\n', encoding="utf-8")
+    lcm = tmp_path / "lcm.env"
+    lcm.write_text("LCM_ENABLED=1\n", encoding="utf-8")
+    props['EnvironmentFiles'] = f'{lcm} (ignore_errors=no)'
+    pre_show_lines.append(f'EnvironmentFiles={redirect} (ignore_errors=no)')
+
+
+def _env_file_case_space_path(props, tmp_path, pre_show_lines):
+    props['EnvironmentFiles'] = '/tmp/config dir/override.env (ignore_errors=no)'
+
+
+def _env_file_case_multiline(props, tmp_path, pre_show_lines):
+    # A quoted value spanning lines: the HERMES_HOME inside it is the
+    # value's contents, not an assignment of its own.
+    env_file = tmp_path / "multiline.env"
+    env_file.write_text(f"LCM_TEXT='\nHERMES_HOME={tmp_path / 'other'}\n'\nLCM_ENABLED=1\n",
+                        encoding="utf-8")
+    props['EnvironmentFiles'] = f'{env_file} (ignore_errors=no)'
+
+
+def _env_file_case_escaped_path(props, tmp_path, pre_show_lines):
+    # systemd glob-expands an EnvironmentFile path, so a backslash is an
+    # escape: the file actually read is redirect.env, which moves the home.
+    # The literal path does not exist, so the optional entry must not be
+    # treated as an absent file.
+    redirect = tmp_path / "redirect.env"
+    redirect.write_text(f'HERMES_HOME={tmp_path / "other"}\n', encoding="utf-8")
+    props['EnvironmentFiles'] = f'{tmp_path}/\\redirect.env (ignore_errors=yes)'
+
+
+def _env_file_case_optional_missing(props, tmp_path, pre_show_lines):
+    props['EnvironmentFiles'] = f'{tmp_path / "absent.env"} (ignore_errors=yes)'
+
+
+def _env_file_case_bad_key_multiline(props, tmp_path, pre_show_lines):
+    # The matching HERMES_HOME sits inside BAD-KEY's quoted value, so the
+    # file assigns nothing; only the Environment= home (a different one) is
+    # real, and admission must refuse on it.
+    env_file = tmp_path / "badkey.env"
+    env_file.write_text(f"BAD-KEY='\nHERMES_HOME={tmp_path / '.hermes'}\n'\nLCM_ENABLED=1\n",
+                        encoding="utf-8")
+    props['Environment'] = f'"HERMES_HOME={tmp_path / "other"}" "HERMES_SUPERVISED_CHILD=1"'
+    props['EnvironmentFiles'] = f'{env_file} (ignore_errors=no)'
+
+
+def _env_file_case_bom(props, tmp_path, pre_show_lines):
+    # A byte-order mark stays part of the first key for systemd, so this
+    # file assigns nothing either; only the Environment= home is real.
+    env_file = tmp_path / "bom.env"
+    env_file.write_bytes(b"\xef\xbb\xbf" + f"HERMES_HOME={tmp_path / '.hermes'}\n".encode())
+    props['Environment'] = f'"HERMES_HOME={tmp_path / "other"}" "HERMES_SUPERVISED_CHILD=1"'
+    props['EnvironmentFiles'] = f'{env_file} (ignore_errors=no)'
+
+
+def _env_file_case_nbsp(props, tmp_path, pre_show_lines):
+    # A non-breaking space is not whitespace systemd strips, so this key is
+    # invalid for systemd too and the file assigns nothing.
+    env_file = tmp_path / "nbsp.env"
+    env_file.write_text(f"\u00a0HERMES_HOME={tmp_path / '.hermes'}\n", encoding="utf-8")
+    props['Environment'] = f'"HERMES_HOME={tmp_path / "other"}" "HERMES_SUPERVISED_CHILD=1"'
+    props['EnvironmentFiles'] = f'{env_file} (ignore_errors=no)'
+
+
+def _env_file_case_cr_redirect(props, tmp_path, pre_show_lines):
+    # systemd treats a lone carriage return as a line boundary, so this
+    # file would set the other home; the parser refuses CR syntax instead
+    # of guessing where its lines end.
+    env_file = tmp_path / "cr.env"
+    env_file.write_bytes(b"LCM_ENABLED=1\r" + f"HERMES_HOME={tmp_path / 'other'}\n".encode())
+    props['EnvironmentFiles'] = f'{env_file} (ignore_errors=no)'
+
+
+def _env_file_case_empty_key(props, tmp_path, pre_show_lines):
+    # systemd never reaches the value behind an empty key, so the quoted
+    # block does not swallow the next line for it: that line really does
+    # set the other home. A quoted value behind such a key is refused.
+    env_file = tmp_path / "emptykey.env"
+    env_file.write_text(f"='\nHERMES_HOME={tmp_path / 'other'}\n'\nLCM_ENABLED=1\n",
+                        encoding="utf-8")
+    props['EnvironmentFiles'] = f'{env_file} (ignore_errors=no)'
+
+
+def _env_file_case_noncharacter(props, tmp_path, pre_show_lines):
+    # systemd rejects a file holding a Unicode noncharacter and ignores an
+    # optional one, so the wanted home smuggled in behind a noncharacter
+    # path component (which path resolution would collapse away) is never
+    # applied; the parser refuses the file outright.
+    env_file = tmp_path / "nonchar.env"
+    env_file.write_bytes(f"HERMES_HOME={tmp_path / '.hermes'}/\ufffe/../\n".encode())
+    props['Environment'] = f'"HERMES_HOME={tmp_path / "other"}" "HERMES_SUPERVISED_CHILD=1"'
+    props['EnvironmentFiles'] = f'{env_file} (ignore_errors=yes)'
+
+
+def _env_file_case_nul(props, tmp_path, pre_show_lines):
+    # systemd rejects a file holding a NUL byte and ignores an optional
+    # one, so the matching home after the NUL must never be applied.
+    env_file = tmp_path / "nul.env"
+    env_file.write_bytes(b"LCM_ENABLED=1\x00\n" + f"HERMES_HOME={tmp_path / '.hermes'}\n".encode())
+    props['Environment'] = f'"HERMES_HOME={tmp_path / "other"}" "HERMES_SUPERVISED_CHILD=1"'
+    props['EnvironmentFiles'] = f'{env_file} (ignore_errors=yes)'
+
+
+_ENV_FILE_CASES = {
+    "env_file_lcm": _env_file_case_lcm,
+    "env_file_missing": _env_file_case_missing,
+    "env_file_first_redirects": _env_file_case_first_redirects,
+    "env_file_space_path": _env_file_case_space_path,
+    "env_file_multiline": _env_file_case_multiline,
+    "env_file_optional_missing": _env_file_case_optional_missing,
+    "env_file_escaped_path": _env_file_case_escaped_path,
+    "env_file_bad_key_multiline": _env_file_case_bad_key_multiline,
+    "env_file_bom": _env_file_case_bom,
+    "env_file_nbsp": _env_file_case_nbsp,
+    "env_file_cr_redirect": _env_file_case_cr_redirect,
+    "env_file_nul": _env_file_case_nul,
+    "env_file_empty_key": _env_file_case_empty_key,
+    "env_file_noncharacter": _env_file_case_noncharacter,
+}
+
+
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("case,reason", [
     ("custom", "deadline"), ("named", "deadline"), ("alias", "deadline"),
@@ -16,7 +154,17 @@ import pytest
     ("wrong_home", "profile_mismatch"), ("wrong_user", "service_account_mismatch"),
     ("missing_identity", "service_identity_unverified"),
     ("omitted_empty_exec_lists", "deadline"),
-    ("env_file", "service_identity_unverified"), ("dynamic_user", "service_identity_unverified"),
+    ("env_file", "profile_mismatch"), ("dynamic_user", "service_identity_unverified"),
+    ("env_file_lcm", "deadline"), ("env_file_missing", "service_identity_unverified"),
+    ("env_file_first_redirects", "profile_mismatch"),
+    ("env_file_space_path", "service_identity_unverified"),
+    ("env_file_multiline", "deadline"), ("env_file_optional_missing", "deadline"),
+    ("env_file_escaped_path", "service_identity_unverified"),
+    ("env_file_bad_key_multiline", "profile_mismatch"), ("env_file_bom", "profile_mismatch"),
+    ("env_file_nbsp", "profile_mismatch"), ("env_file_cr_redirect", "service_identity_unverified"),
+    ("env_file_nul", "service_identity_unverified"),
+    ("env_file_empty_key", "service_identity_unverified"),
+    ("env_file_noncharacter", "service_identity_unverified"),
     ("wrong_command", "service_identity_unverified"), ("command_profile", "profile_mismatch"),
     ("dropin_home", "profile_mismatch"), ("manager_home", "profile_mismatch"),
 ])
@@ -62,6 +210,7 @@ def test_ensure_checks_effective_service_binding_before_start(tmp_path, monkeypa
                  ExecStart=f'{{ path={command.split()[0]} ; argv[]={command} ; ignore_errors=no ; }}',
                  DropInPaths=str(unit.parent / (unit.name + '.d') / 'override.conf') if case == "dropin_home" else "")
     manager_env = ""
+    pre_show_lines = []
     if case == "wrong_user":
         props['User'] = str(os.getuid() + 1)
     if case == "missing_identity":
@@ -75,6 +224,8 @@ def test_ensure_checks_effective_service_binding_before_start(tmp_path, monkeypa
         env_file = tmp_path / "override.env"
         env_file.write_text(f'HERMES_HOME={tmp_path / "other"}\n', encoding="utf-8")
         props['EnvironmentFiles'] = f'{env_file} (ignore_errors=no)'
+    if case in _ENV_FILE_CASES:
+        _ENV_FILE_CASES[case](props, tmp_path, pre_show_lines)
     if case == "dynamic_user":
         props['DynamicUser'] = 'yes'
     if case == "manager_home":
@@ -85,7 +236,8 @@ def test_ensure_checks_effective_service_binding_before_start(tmp_path, monkeypa
         props['Environment'] = 'HERMES_SUPERVISED_CHILD=1'
         manager_env = f'HOME={tmp_path}\n'
     definition = tmp_path / "effective.json"
-    definition.write_text(json.dumps({'props': props, 'system': False, 'env': manager_env}), encoding="utf-8")
+    definition.write_text(json.dumps({'props': props, 'system': False, 'env': manager_env,
+                                      'pre': pre_show_lines}), encoding="utf-8")
     calls = tmp_path / 'calls.jsonl'
     executable = tmp_path / 'inert-supervisor'
     executable.write_text('#!' + sys.executable + '\nimport json,sys\nfrom pathlib import Path\n'
@@ -93,7 +245,7 @@ def test_ensure_checks_effective_service_binding_before_start(tmp_path, monkeypa
         + 'with (p/"calls.jsonl").open("a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\n'
         + 'if "show-environment" in sys.argv: print(d["env"])\n'
         + 'elif "show" in sys.argv:\n'
-        + ' if ("--user" not in sys.argv) == d["system"]: print("\\n".join(k+"="+v for k,v in d["props"].items()))\n'
+        + ' if ("--user" not in sys.argv) == d["system"]: print("\\n".join([*d.get("pre", []), *(k+"="+v for k,v in d["props"].items())]))\n'
         + ' else: print("LoadState=not-found")\n'
         + 'elif "start" not in sys.argv: sys.exit(91)\n', encoding='utf-8')
     executable.chmod(0o700)
@@ -108,6 +260,80 @@ def test_ensure_checks_effective_service_binding_before_start(tmp_path, monkeypa
     assert all('--no-ask-password' in cmd for cmd in starts)
     assert unit.read_bytes() == original
     assert not (home / 'logs').exists()
+
+
+@pytest.mark.platforms("linux")
+def test_systemd_environment_file_unset_by_exact_value(tmp_path):
+    from hermes_cli.gateway_runtime_service_identity import verify_systemd
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    env_file = tmp_path / "unit.env"
+    env_file.write_text(f'HERMES_HOME={tmp_path / "other"}\n', encoding="utf-8")
+    command = f'{sys.executable} -m hermes_cli.main gateway run'
+    props = dict(User=str(os.getuid()), DynamicUser="no",
+                 Environment='"HERMES_SUPERVISED_CHILD=1"',
+                 EnvironmentFiles=f'{env_file} (ignore_errors=no)',
+                 PassEnvironment="", UnsetEnvironment=f'HERMES_HOME={tmp_path / "other"}',
+                 PAMName="", RootDirectory="", RootImage="", ExecStartPre="", ExecCondition="",
+                 DropInPaths="",
+                 ExecStart=f'{{ path={command.split()[0]} ; argv[]={command} ; ignore_errors=no ; }}')
+    # UnsetEnvironment= removes the file's HERMES_HOME by its exact value, so
+    # the home falls back to the manager's HOME, this home's parent.
+    verify_systemd(props, f'HOME={tmp_path}\n', home, system=False)
+
+
+@pytest.mark.platforms("linux")
+def test_systemd_identity_refusal_names_the_offending_property(tmp_path):
+    from hermes_cli.gateway_runtime_service_identity import Unverified, verify_systemd
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    command = f'{sys.executable} -m hermes_cli.main gateway run'
+    props = dict(User=str(os.getuid()), DynamicUser="no",
+                 Environment=f'"HERMES_HOME={home}"',
+                 EnvironmentFiles="", PassEnvironment="", UnsetEnvironment="",
+                 PAMName="", RootDirectory="", RootImage="",
+                 ExecStartPre="{ path=/usr/bin/mountpoint ; argv[]=/usr/bin/mountpoint -q /mnt/hermes-store ; ignore_errors=no ; }"
+                              " { path=/bin/true ; argv[]=/bin/true ; ignore_errors=no ; }",
+                 ExecCondition="{ path=/usr/bin/curl ; argv[]=/usr/bin/curl -u fleet:ExampleSecret123 https://example.invalid/hook ; ignore_errors=no ; }",
+                 DropInPaths="",
+                 ExecStart=f'{{ path={command.split()[0]} ; argv[]={command} ; ignore_errors=no ; }}')
+    with pytest.raises(Unverified) as excinfo:
+        verify_systemd(props, "", home, system=False)
+    check = excinfo.value.check
+    # The operator sees every offending property and its executable, so the
+    # drop-in behind each can be found without reading the source.
+    assert "ExecStartPre=/usr/bin/mountpoint" in check
+    assert "ExecStartPre=/bin/true" in check
+    assert "ExecCondition=/usr/bin/curl" in check
+    # Command arguments are never echoed: they can carry credentials.
+    assert "ExampleSecret123" not in check
+    assert "/mnt/hermes-store" not in check
+
+
+@pytest.mark.platforms("linux")
+def test_systemd_identity_refusal_detail_keeps_every_offender(tmp_path):
+    from hermes_cli.gateway_runtime_service import RuntimeStartError
+    from hermes_cli.gateway_runtime_service_identity import Unverified, verify_systemd
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    command = f'{sys.executable} -m hermes_cli.main gateway run'
+    long_path = "/opt/" + "a-very-long-directory-name/" * 12 + "mountpoint"
+    block = f"{{ path={long_path} ; argv[]={long_path} ; ignore_errors=no ; }}"
+    props = dict(User=str(os.getuid()), DynamicUser="no",
+                 Environment=f'"HERMES_HOME={home}"',
+                 EnvironmentFiles="", PassEnvironment="", UnsetEnvironment="",
+                 PAMName="", RootDirectory="", RootImage="",
+                 ExecStartPre=block + " " + block,
+                 ExecCondition="{ path=/usr/bin/curl ; argv[]=/usr/bin/curl https://example.invalid/hook ; ignore_errors=no ; }",
+                 DropInPaths="",
+                 ExecStart=f'{{ path={command.split()[0]} ; argv[]={command} ; ignore_errors=no ; }}')
+    with pytest.raises(Unverified) as excinfo:
+        verify_systemd(props, "", home, system=False)
+    # The caller's detail is capped at 500 characters; even with two long
+    # executable paths ahead of it, the last offender stays named.
+    detail = RuntimeStartError("service_identity_unverified", detail=excinfo.value.check).detail
+    assert "ExecStartPre" in detail
+    assert "ExecCondition" in detail
 
 
 @pytest.mark.parametrize("configured,command,reason", [

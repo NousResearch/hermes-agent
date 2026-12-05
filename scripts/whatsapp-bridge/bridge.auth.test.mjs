@@ -17,6 +17,7 @@ const freePort = () => new Promise((resolve, reject) => {
 });
 
 const CHAT = '15550001111@s.whatsapp.net';
+const GROUP = '120363001234567890@g.us';
 // Every route bridge.js serves besides /auth-proof. A new route must be added here and stay behind the gate.
 const ROUTES = [
   ['GET', '/messages'],
@@ -31,7 +32,7 @@ const ROUTES = [
   ['POST', '/read', { chatId: CHAT, messageId: 'M1' }],
 ];
 
-test('bridge.js serves /auth-proof openly and puts every other route behind the session bearer', async () => {
+test('bridge.js authenticates requests and forwards group polls to the right voter', async (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'hermes-bridge-auth-'));
   const bridge = new URL('./bridge.js', import.meta.url);
   const baileys = import.meta.resolve('@whiskeysockets/baileys');
@@ -45,6 +46,7 @@ test('bridge.js serves /auth-proof openly and puts every other route behind the 
     writeFileSync(stub, `
       export * from ${JSON.stringify(baileys)};
       import { initAuthCreds } from ${JSON.stringify(baileys)};
+      import { createHash } from 'node:crypto';
       import { EventEmitter } from 'node:events';
       import { appendFileSync } from 'node:fs';
       export async function useMultiFileAuthState() {
@@ -59,7 +61,22 @@ test('bridge.js serves /auth-proof openly and puts every other route behind the 
         const socket = {
           ev: new EventEmitter(), ws: new EventEmitter(), authState: auth,
           user: { id: '15551234567:1@s.whatsapp.net' },
-          async sendMessage(jid) { record('send'); return { key: { id: 'SENT-' + jid } }; },
+          async sendMessage(jid, payload) {
+            record('send');
+            const key = { id: 'SENT-' + jid, remoteJid: jid, fromMe: true };
+            if (payload.poll) {
+              key.participant = socket.user.id;
+              const voter = { id: 'vote-message', remoteJid: jid, participant: '12345@lid',
+                participantAlt: ${JSON.stringify(CHAT)}, fromMe: false };
+              const selectedOptions = [createHash('sha256').update(payload.poll.values[0]).digest()];
+              setImmediate(() => socket.ev.emit('messages.upsert', { type: 'notify', messages: [{
+                key: voter, message: { pollUpdateMessage: {
+                  pollCreationMessageKey: key, vote: { selectedOptions },
+                } },
+              }] }));
+            }
+            return { key };
+          },
           async sendPresenceUpdate() { record('presence'); },
           async readMessages() { record('read'); },
           async groupMetadata() { record('group'); return { subject: 'g', participants: [] }; },
@@ -81,7 +98,7 @@ test('bridge.js serves /auth-proof openly and puts every other route behind the 
       fileURLToPath(bridge), '--session', path.join(dir, 'session'), '--port', String(port)], {
       windowsHide: true,
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: dir, TMP: dir, HERMES_HOME: dir,
-        HERMES_WHATSAPP_BRIDGE_TOKEN: token },
+        HERMES_WHATSAPP_BRIDGE_TOKEN: token, WHATSAPP_MODE: 'bot', WHATSAPP_GROUP_POLICY: 'open' },
     });
     let output = '';
     child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk; });
@@ -119,6 +136,25 @@ test('bridge.js serves /auth-proof openly and puts every other route behind the 
     assert.equal((await request('GET', '/health', undefined, bearer)).status, 200);
     assert.equal((await request('POST', '/send', ROUTES[3][2], bearer)).status, 200, output);
     assert.match(readFileSync(sentFile, 'utf8'), /send/);
+
+    await t.test('group poll events preserve the creator poll ID and the actual voter', async () => {
+      const response = await request('POST', '/send-poll', {
+        chatId: GROUP, question: 'Which option?', options: ['First', 'Second'],
+      }, bearer);
+      assert.equal(response.status, 200, output);
+      const { messageId } = await response.json();
+
+      let events = [];
+      for (let attempt = 0; attempt < 50 && events.length === 0; attempt++) {
+        events = await (await request('GET', '/messages', undefined, bearer)).json();
+        if (events.length === 0) await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.equal(events.length, 1, output);
+      assert.equal(events[0].senderId, CHAT);
+      assert.equal(events[0].chatId, GROUP);
+      assert.equal(events[0].nativeMetadata.pollUpdate.pollId, messageId);
+      assert.deepEqual(events[0].nativeMetadata.pollUpdate.selectedOptions, ['First']);
+    });
   } finally {
     if (child && child.exitCode === null) {
       const exited = new Promise(resolve => child.once('exit', resolve));

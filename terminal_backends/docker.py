@@ -1048,7 +1048,7 @@ class DockerEnvironment(BaseEnvironment):
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
             logger.warning("docker run failed for %s, cleaning up orphaned container: %s", container_name, e)
             subprocess.run(
-                [self._docker_exe, "rm", "-f", container_name],
+                [self._docker_exe, "rm", "-f", "-v", container_name],
                 capture_output=True, timeout=10, stdin=subprocess.DEVNULL, check=False)
             raise
         container_id = result.stdout.strip()

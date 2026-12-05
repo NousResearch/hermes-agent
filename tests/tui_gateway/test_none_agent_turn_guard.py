@@ -179,3 +179,45 @@ def test_build_failing_with_nous_auth_error_surfaces_oauth_auth_on_turn(monkeypa
         assert frames[0]["error_surface"]["auth_kind"] == "oauth"
     finally:
         server._sessions.pop(sid, None)
+
+
+def test_agent_error_surface_clears_on_rebuild_and_non_auth_failure(monkeypatch, tmp_path):
+    """A stale OAuth error_surface from an earlier failed build must be cleared on restart and
+    replaced with None when a subsequent build fails for a non-auth reason."""
+    from hermes_cli.auth import AuthError
+    from tui_gateway import entry
+
+    emitted = _turn_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(entry, "ensure_mcp_discovery_started", lambda: None)
+
+    failures = iter([
+        AuthError("Hermes is not logged into Nous Portal.", provider="nous",
+                  code="nous_auth_missing", relogin_required=True),
+        RuntimeError("unexpected startup boom"),
+    ])
+
+    def _make_agent(_sid, _key, **_kwargs):
+        raise next(failures)
+
+    monkeypatch.setattr(server, "_make_agent", _make_agent)
+    sid = "rebuild-clears-surface"
+    first_ready = threading.Event()
+    session = _session(None, agent_ready=first_ready, cwd=str(tmp_path), profile_home=None)
+    server._sessions[sid] = session
+    try:
+        server._start_agent_build(sid, session)
+        assert session.get("agent_error_surface", {}).get("provider") == "nous"
+
+        # Restart after fixing/switching model: second build fails with a non-auth error.
+        assert server._restart_completed_failed_agent_build(sid, session, first_ready) is True
+        assert session.get("agent_error_surface") is None
+
+        emitted.clear()
+        session["running"] = True
+        assert server._run_prompt_submit("rid", sid, session, "hi") is False
+        frames = [p for (t, _s, p) in emitted if t == "message.complete"]
+        assert len(frames) == 1
+        assert frames[0]["error_surface"] == {"layer": "runtime", "code": "agent_init_failed", "retryable": True}
+    finally:
+        server._sessions.pop(sid, None)
+

@@ -26,8 +26,10 @@ import { ownedNewSessionHandlers, projectOwnerRoute } from './gateway-project-ro
 import { PROJECT_SESSION_PAGE, useRevealedRows, useWorkspaceNodeOpen } from './model'
 import { SidebarWorkspaceGroup } from './workspace-group'
 import {
+  computeProjectPageTail,
   mergeRepoWorktreeGroups,
   overlayRepoLanes,
+  type ProjectPageTail,
   type SidebarProjectTree,
   type SidebarSessionGroup,
   type SidebarWorkspaceTree
@@ -61,6 +63,16 @@ export function EnteredProjectContent({
   const { t } = useI18n()
   const knownSnapshotIds = useMemo(() => new Set(project.sessionIds ?? []), [project.sessionIds])
   const hasMore = Boolean(paging?.hasMore)
+  const effectiveHasMore = hasMore || Boolean(project.hasMore)
+  const pageTail = useMemo(
+    () =>
+      project.pageTail !== undefined
+        ? project.pageTail
+        : effectiveHasMore
+          ? computeProjectPageTail(project)
+          : null,
+    [effectiveHasMore, project]
+  )
   const loadingMore = Boolean(paging?.loadingMore)
   const onLoadOlder = paging?.loadOlder
 
@@ -90,13 +102,14 @@ export function EnteredProjectContent({
       {project.repos.map(repo => (
         <RepoFlatSection
           discoveredWorktrees={repo.path ? repoWorktrees?.[repo.path] : undefined}
-          hasMore={hasMore || Boolean(project.hasMore)}
+          hasMore={effectiveHasMore}
           key={repo.id}
           knownSnapshotIds={knownSnapshotIds}
           liveSessions={liveSessions}
           onNewSession={owned.onNewSession}
           onNewSessionSplit={owned.onNewSessionSplit}
           owner={projectOwnerRoute(project)}
+          pageTail={pageTail}
           removedSessionIds={removedSessionIds}
           renderRows={renderRows}
           repo={repo}
@@ -158,6 +171,7 @@ function RepoFlatSection({
   knownSnapshotIds,
   liveSessions,
   owner,
+  pageTail,
   removedSessionIds
 }: {
   repo: SidebarWorkspaceTree
@@ -171,6 +185,7 @@ function RepoFlatSection({
   liveSessions?: SessionInfo[]
   /** Another gateway's project: its worktrees are removed and switched on that gateway. */
   owner?: AgentProfileRoute
+  pageTail?: ProjectPageTail | null
   removedSessionIds?: ReadonlySet<string>
 }) {
   const { t } = useI18n()
@@ -194,11 +209,12 @@ function RepoFlatSection({
 
     const { groups } = overlayRepoLanes({ ...repo, groups: mergedGroups }, liveSessions ?? [], removedSessionIds, {
       hasMore,
-      knownSnapshotIds
+      knownSnapshotIds,
+      pageTail
     })
 
     return mergeRepoWorktreeGroups({ id: repo.id, path: repo.path, groups }, discoveredWorktrees)
-  }, [repo, mergedGroups, discoveredWorktrees, hasMore, knownSnapshotIds, liveSessions, removedSessionIds])
+  }, [repo, mergedGroups, discoveredWorktrees, hasMore, knownSnapshotIds, liveSessions, pageTail, removedSessionIds])
 
   const discoveredWorktreePaths = useMemo(
     () =>

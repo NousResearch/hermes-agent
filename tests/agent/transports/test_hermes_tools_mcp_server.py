@@ -31,7 +31,7 @@ class TestSignatureFromSchema:
         param = sig.parameters["query"]
         assert param.name == "query"
         assert param.kind == inspect.Parameter.KEYWORD_ONLY
-        assert annots["query"] == str
+        assert annots["query"] is str
         assert param.default is inspect.Parameter.empty
 
 
@@ -67,12 +67,12 @@ class TestSignatureFromSchema:
         }
         _sig, annots = _signature_from_schema(schema)
 
-        assert annots["s"] == str
-        assert annots["i"] == int
-        assert annots["n"] == float
-        assert annots["b"] == bool
-        assert annots["a"] == list
-        assert annots["o"] == dict
+        assert annots["s"] is str
+        assert annots["i"] is int
+        assert annots["n"] is float
+        assert annots["b"] is bool
+        assert annots["a"] is list
+        assert annots["o"] is dict
 
 
 class TestAdvertisedParameters:

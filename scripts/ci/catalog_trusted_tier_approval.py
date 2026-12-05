@@ -9,7 +9,7 @@ and other edits of an entry already at its tier do not. A rename counts as a new
 that cannot be read, or a PR file list GitHub truncated, is gated (fail closed).
 
 The verdict is a commit status (``CONTEXT``) on the head commit, so it is shared by every open PR
-with that head: it is green only when each of them passes. It is posted by
+into the default branch with that head, and is judged across all of them (``verdict``). It is posted by
 plugin-catalog-trusted-tier.yml, which runs from the default branch (``workflow_run``, woken by
 plugin-catalog-review-relay.yml on every PR push and review): everything here reads the PR through the API and never checks out or runs PR
 code, so a PR cannot rewrite the gate judging it.
@@ -146,26 +146,36 @@ def approved_by(reviews: list[dict]) -> list[str]:
     return [APPROVERS[user_id] for user_id, state in verdict.items() if state == "APPROVED"]
 
 
-def verdict(fetch: Fetch, repo: str, pr: dict) -> tuple[str, str]:
-    """(commit status state, description) for one PR at its head."""
-    gated = gated_entries(fetch, repo, pr)
-    for line in gated:
-        # Paths are PR-controlled; printed plainly, never inside a workflow command.
-        print(f"PR #{pr['number']} trusted tier: {line}")
+def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
+    """(commit status state, description) for one head commit, judged across every open PR into
+    the default branch that has it as its head.
+
+    The status belongs to the commit, and so does the approval: every such PR lands the same
+    commit on the same branch, so the head is gated when any of them grants trust, and a named
+    approver's standing approval on any of them approves that commit. A duplicate PR at the same
+    head can neither green it without a named approval nor hold an approved head red.
+    """
+    gated = []
+    for pr in prs:
+        for line in gated_entries(fetch, repo, pr):
+            # Paths are PR-controlled; printed plainly, never inside a workflow command.
+            print(f"PR #{pr['number']} trusted tier: {line}")
+            gated.append(line)
     if not gated:
         return "success", "No catalog entry moves onto a trusted tier or default: true"
-    approvers = approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"))
+    approvers = sorted({name for pr in prs for name in
+                        approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"))})
     if approvers:
         return "success", f"Trusted tier approved by {', '.join(approvers)}"
     names = " or ".join(APPROVERS.values())
-    return "failure", f"PR #{pr['number']}: {len(gated)} trusted-tier change(s) need approval from {names}"
+    return "failure", f"{len(set(gated))} trusted-tier change(s) need approval from {names}"
 
 
 def find_prs(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -> list[dict]:
     """Every open PR into ``base`` whose head is ``sha``; empty once the head has moved.
 
-    The status is keyed by commit, so it speaks for every such PR at once and is green only when
-    each passes. PRs into other branches are left out: the ruleset guards only ``base``, and a PR
+    The status is keyed by commit, so it speaks for every such PR at once (``verdict`` judges
+    them together). PRs into other branches are left out: the ruleset guards only ``base``, and a PR
     into a side branch that already holds an entry would otherwise vouch for one into ``base``.
     ``number`` is the PR the relay ran for. It is needed for fork PRs, which the commit lookup
     does not return; it is only a lookup hint, since every candidate is re-read and filtered.
@@ -213,9 +223,7 @@ def main(argv: list[str] | None = None, fetch: Fetch | None = None) -> int:
         return 0
     # Pending first: a run that dies mid-way must leave the head blocked, not an older green.
     _post(fetch, repo, args.sha, "pending", "Checking trusted-tier changes")
-    verdicts = [verdict(fetch, repo, pr) for pr in prs]
-    failed = [v for v in verdicts if v[0] != "success"]
-    state, description = failed[0] if failed else verdicts[0]
+    state, description = verdict(fetch, repo, prs)
     print(f"{args.sha}: {state}: {description}")
     _post(fetch, repo, args.sha, state, description)
     return 0

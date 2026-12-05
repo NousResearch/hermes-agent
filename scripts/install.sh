@@ -33,6 +33,9 @@ WANT_MANIFEST=false
 JSON=false
 NON_INTERACTIVE=false
 INCLUDE_DESKTOP=false
+# "": ask during the gateway stage (TTY only); install: best-effort login service even under
+# --non-interactive (Hermes-Setup's checked box); decline: record the opt-out, install nothing.
+GATEWAY_SERVICE=""
 VERBOSE=false
 SKIP_BROWSER=false
 SKIP_COMPUTER_USE=false
@@ -67,6 +70,8 @@ while [ $# -gt 0 ]; do
         --skip-browser|--no-playwright|-SkipBrowser) SKIP_BROWSER=true; shift ;;
         --skip-computer-use|-SkipComputerUse) SKIP_COMPUTER_USE=true; shift ;;
         --include-desktop|-IncludeDesktop) INCLUDE_DESKTOP=true; shift ;;
+        --install-gateway-service|-InstallGatewayService) GATEWAY_SERVICE=install; shift ;;
+        --no-gateway-service|-NoGatewayService) GATEWAY_SERVICE=decline; shift ;;
         --verbose|-Verbose) VERBOSE=true; shift ;;
         -h|--help)
             echo "Usage: install.sh [--channel stable|main] [--branch NAME] [--commit SHA]"
@@ -74,6 +79,7 @@ while [ $# -gt 0 ]; do
             echo "                  [--manifest] [--stage NAME] [--json]"
             echo "                  [--non-interactive] [--include-desktop] [--verbose]"
             echo "                  [--skip-browser] [--skip-computer-use]"
+            echo "                  [--install-gateway-service | --no-gateway-service]"
             echo
             echo "  --channel       stable (default): the latest published release, then release"
             echo "                  to release. main: every commit. Also HERMES_INSTALL_CHANNEL;"
@@ -84,6 +90,12 @@ while [ $# -gt 0 ]; do
             echo "  --skip-computer-use"
             echo "                  Do not install the computer-use driver (cua-driver). Remembered"
             echo "                  the same way; undo with 'hermes pm install cua-driver'."
+            echo "  --install-gateway-service"
+            echo "                  Keep Hermes running in the background: start at login so mobile,"
+            echo "                  messaging, and routines stay connected. Best effort, also with"
+            echo "                  --non-interactive; skipped where no service manager exists."
+            echo "  --no-gateway-service"
+            echo "                  Do not install the background service; the choice is saved."
             exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 1 ;;
     esac
@@ -1207,6 +1219,18 @@ stage_setup() {
 }
 
 stage_gateway() {
+    local hermes="$INSTALL_DIR/.hermes/bin/hermes"
+    case "$GATEWAY_SERVICE" in
+        decline)
+            "$hermes" gateway install --decline </dev/null \
+                || log_warn "could not save the gateway service choice"
+            return 0 ;;
+        install)
+            # Best effort: a container or a host without a service manager must not fail the install.
+            "$hermes" gateway install --if-missing --start-on-login --no-start-now </dev/null \
+                || log_warn "gateway service not installed; run 'hermes gateway install' later"
+            return 0 ;;
+    esac
     if [ "$NON_INTERACTIVE" = true ]; then return 0; fi
     if ! has_terminal; then
         log "gateway setup skipped (no terminal); run 'hermes gateway install' after install"
@@ -1264,7 +1288,8 @@ run_stage() (
         trap 'stage_signal "$?" 143' TERM
         trap 'stage_signal "$?" 129' HUP
     fi
-    if [ "$NON_INTERACTIVE" = true ] && { [ "$STAGE" = setup ] || [ "$STAGE" = gateway ]; }; then
+    # An explicit gateway-service choice needs no input, so it runs under --non-interactive too.
+    if [ "$NON_INTERACTIVE" = true ] && { [ "$STAGE" = setup ] || { [ "$STAGE" = gateway ] && [ -z "$GATEWAY_SERVICE" ]; }; }; then
         STAGE_SKIPPED=true
         STAGE_REASON="needs user input"
         exit 0

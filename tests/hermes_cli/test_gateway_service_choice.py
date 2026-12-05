@@ -169,13 +169,13 @@ def test_explicit_install_records_only_completed_install(supervisor, monkeypatch
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("choice, answer, fail, messaging", [
     ("decline", True, False, True), (None, False, False, True), (None, True, True, True),
-    ("install", True, True, False), (None, True, False, False), (None, False, False, "yaml")])
+    ("install", True, True, False), (None, False, False, False), (None, False, False, "yaml")])
 def test_installer_step_after_setup_honours_the_recorded_choice(supervisor, monkeypatch, choice, answer, fail,
                                                                  messaging):
     """Regression for #157677: ``install.sh``/``install.ps1`` run ``gateway install --if-missing``
     after setup. A decline recorded there installs nothing and stays recorded; an unanswered
-    question is asked once when a platform is connected (none connected: not asked, nothing
-    installed), No still writes no unit, and a Yes (fresh or saved) whose install fails exits 1."""
+    question is asked once whether or not a platform is connected (mobile and routines need the
+    service too), No still writes no unit, and a Yes (fresh or saved) whose install fails exits 1."""
     from argparse import Namespace
 
     _profile, calls = supervisor
@@ -203,8 +203,189 @@ def test_installer_step_after_setup_honours_the_recorded_choice(supervisor, monk
     gateway._cmd_install(args)
     assert not gateway.get_systemd_unit_path().exists()
     assert not any(set(op) & {"enable", "start", "daemon-reload"} for op in _operations(calls))
-    assert config_api.load_config()["gateway"]["service_install_choice"] == ("decline" if messaging else None)
-    assert len(prompts) == (1 if messaging and choice is None else 0)
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "decline"
+    assert len(prompts) == (1 if choice is None else 0)
+
+
+@pytest.mark.platforms("linux")
+def test_first_run_installer_step_installs_by_default_without_a_platform(supervisor, monkeypatch):
+    """Default-ON: with no platform connected, Enter at setup's question installs the service."""
+    from argparse import Namespace
+
+    config_api.save_config({"gateway": {"service_install_choice": None}})
+    prompts = []
+    monkeypatch.setattr(gateway, "prompt_yes_no", lambda question, default: prompts.append((question, default)) or default)
+    stream = io.StringIO()
+    stream.isatty = lambda: True
+    monkeypatch.setattr(sys, "stdin", stream)
+    gateway._cmd_install(Namespace(if_missing=True, force=False, system=False, run_as_user=None,
+                                   start_now=None, start_on_login=None))
+    assert prompts == [(setup_service.SERVICE_INSTALL_QUESTION, True)]
+    assert "routines" in prompts[0][0] and "scheduled" not in prompts[0][0]
+    assert gateway.get_systemd_unit_path().exists()
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "install"
+
+
+@pytest.mark.platforms("linux")
+def test_installer_opt_in_installs_without_a_terminal_and_never_starts(supervisor, monkeypatch):
+    """``install.sh --install-gateway-service`` and Desktop: ``install --if-missing --start-on-login
+    --no-start-now`` with stdin closed enables the login unit, records install, starts nothing."""
+    from argparse import Namespace
+
+    _profile, calls = supervisor
+    monkeypatch.setattr(gateway, "prompt_yes_no", lambda *a: pytest.fail("no prompt without a terminal"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    gateway._cmd_install(Namespace(if_missing=True, force=False, system=False, run_as_user=None,
+                                   start_now=False, start_on_login=True))
+    assert gateway.get_systemd_unit_path().exists()
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "install"
+    assert any("enable" in op for op in _operations(calls))
+    assert not any("start" in op or "restart" in op for op in _operations(calls))
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("where", ["container", "managed", "termux", "unsupported"])
+def test_installer_opt_in_degrades_to_exit_zero_where_no_service_can_run(supervisor, monkeypatch, capsys, where):
+    from argparse import Namespace
+    import hermes_constants
+
+    _profile, calls = supervisor
+    monkeypatch.setattr(hermes_constants, "is_container", lambda: where == "container")
+    monkeypatch.setattr(config_api, "is_managed", lambda: where == "managed")
+    monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: where == "termux")
+    if where == "unsupported":
+        monkeypatch.setattr(gateway, "_service_backend", lambda **kw: None)
+    assert setup_service.service_unavailable_reason() == where
+    if where != "managed":  # managed: ``gateway install`` itself already prints and returns 0
+        gateway._cmd_install(Namespace(if_missing=True, force=False, system=False, run_as_user=None,
+                                       start_now=False, start_on_login=True))
+        assert f"Gateway service not installed ({where})" in capsys.readouterr().out
+    assert not gateway.get_systemd_unit_path().exists()
+    assert not any(set(op) & {"enable", "start"} for op in _operations(calls))
+
+
+@pytest.mark.platforms("linux")
+def test_service_status_json_is_one_read_only_line(supervisor, capsys):
+    from argparse import Namespace
+    from hermes_cli.gateway_runtime_cli import cmd_gateway_service_status
+
+    profile, calls = supervisor
+    config_api.save_config({"gateway": {"service_install_choice": None}})
+    before = (profile / "config.yaml").read_bytes()
+    with pytest.raises(SystemExit) as exc:
+        cmd_gateway_service_status(Namespace(json=True))
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    assert json.loads(out) == {"available": True, "backend": "systemd", "installed": False,
+                               "choice": None, "managed": False, "reason": None}
+    assert (profile / "config.yaml").read_bytes() == before
+    assert not any(set(op) & {"enable", "start", "daemon-reload"} for op in _operations(calls))
+    assert not gateway.get_systemd_unit_path().exists()
+
+
+@pytest.mark.platforms("linux")
+def test_service_status_reports_store_alias_unavailable_on_windows(supervisor, monkeypatch):
+    from hermes_cli import gateway_windows_store
+
+    monkeypatch.setattr(gateway, "_service_backend", lambda **kw: "windows")
+    monkeypatch.setattr(gateway, "_is_service_installed", lambda: False)
+    monkeypatch.setattr(gateway_windows_store, "autostart_problem", lambda: "alias is turned off")
+    status = setup_service.service_status()
+    assert (status["available"], status["backend"], status["reason"]) == (False, "windows", "alias_unavailable")
+
+
+def _parse(argv, cmd_gateway):
+    import argparse
+    from hermes_cli.subcommands.gateway import build_gateway_parser
+
+    parser = argparse.ArgumentParser()
+    build_gateway_parser(parser.add_subparsers(dest="command"), cmd_gateway=cmd_gateway,
+                         cmd_proxy=None, cmd_gateway_enroll=None)
+    return parser.parse_args(argv)
+
+
+@pytest.mark.platforms("linux")
+def test_install_decline_records_choice_and_installs_nothing(supervisor):
+    _profile, calls = supervisor
+    args = _parse(["gateway", "install", "--decline"], lambda a: pytest.fail("--decline installs nothing"))
+    args.func(args)
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "decline"
+    assert not gateway.get_systemd_unit_path().exists()
+    assert _operations(calls) == []
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("decline", [False, True])
+def test_uninstall_records_decline_only_when_asked(supervisor, decline):
+    from argparse import Namespace
+
+    config_api.save_config({"gateway": {"service_install_choice": "install"}})
+    ran = []
+    run = setup_service.with_service_choice(ran.append)
+    args = Namespace(gateway_command="uninstall", decline=decline)
+    run(args)
+    assert ran == [args]
+    assert config_api.load_config()["gateway"]["service_install_choice"] == ("decline" if decline else "install")
+
+
+@pytest.mark.parametrize("argv", [["gateway", "install"], ["gateway", "uninstall", "--decline"],
+                                  ["gateway", "install", "--start-on-login", "--no-start-now"]])
+def test_install_and_uninstall_reach_the_gateway_command(monkeypatch, argv):
+    ran = []
+    monkeypatch.setattr(setup_service, "record_service_choice", lambda choice: ran.append(choice))
+    args = _parse(argv, lambda a: ran.append(a.gateway_command))
+    args.func(args)
+    assert ran[0] == argv[1]
+    assert ran[1:] == (["decline"] if "--decline" in argv else [])
+
+
+def _windows_install_stubs(monkeypatch, *, interactive: bool):
+    from hermes_cli import gateway_windows as gw_win
+
+    events = []
+    monkeypatch.setattr(gw_win, "_assert_windows", lambda: None)
+    monkeypatch.setattr(gw_win, "get_task_name", lambda: "Hermes_Gateway_test")
+    monkeypatch.setattr(gw_win, "_write_task_script", lambda: Path("gateway.cmd"))
+    monkeypatch.setattr(gw_win, "_startup_staging_path", lambda: Path(os.devnull + ".missing"))
+    monkeypatch.setattr(gw_win, "_is_running_as_admin", lambda: False)
+    monkeypatch.setattr(gw_win, "_console_can_answer", lambda: interactive)
+    monkeypatch.setattr(gw_win, "_offer_elevated_install", lambda *a: events.append("uac") or False)
+    monkeypatch.setattr(gw_win, "_install_startup_fallback", lambda *a: events.append("startup"))
+    return gw_win, events
+
+
+@pytest.mark.parametrize("interactive, offer, expected", [
+    (False, True, ["startup"]), (True, False, ["startup"]), (True, True, ["uac", "startup"])])
+def test_windows_install_asks_for_uac_only_when_offered_at_a_console(monkeypatch, interactive, offer, expected):
+    gw_win, events = _windows_install_stubs(monkeypatch, interactive=interactive)
+    gw_win.install(start_now=False, start_on_login=True, offer_elevation=offer)
+    assert events == expected
+
+
+def test_setup_default_on_never_offers_uac_on_windows(monkeypatch):
+    calls = []
+    monkeypatch.setattr("hermes_constants.is_container", lambda: False)
+    monkeypatch.setattr(gateway, "supports_systemd_services", lambda: False)
+    monkeypatch.setattr(gateway, "is_macos", lambda: False)
+    monkeypatch.setattr(gateway, "is_windows", lambda: True)
+    monkeypatch.setattr(gateway, "_is_service_running", lambda: False)
+    monkeypatch.setattr(gateway, "_served_profile_needs_no_service", lambda: False)
+    installed = iter([False, True])
+    monkeypatch.setattr(gateway, "_is_service_installed", lambda: next(installed))
+    monkeypatch.setattr(setup_service, "record_service_choice", lambda *a: calls.append(("record",) + a))
+
+    class _Win:
+        def install(self, **kw):
+            calls.append(("install", kw))
+
+        def start(self):
+            calls.append(("start",))
+
+    monkeypatch.setattr(gateway, "_gw_windows", lambda: _Win())
+    assert setup_service.ensure_gateway_service(install=True)
+    assert calls[0] == ("install", {"force": False, "start_now": True, "start_on_login": True,
+                                    "offer_elevation": False})
 
 
 @pytest.mark.platforms("linux")

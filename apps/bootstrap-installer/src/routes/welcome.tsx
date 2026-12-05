@@ -1,6 +1,8 @@
+import { useStore } from '@nanostores/react'
+
 import { HackeryButton } from '../components/hackery-button'
 import { Wing } from '../components/wing'
-import { startInstall } from '../store'
+import { $installGatewayService, startInstall } from '../store'
 
 /*
  * Welcome screen.
@@ -13,6 +15,8 @@ import { startInstall } from '../store'
  * flag. Showing %LOCALAPPDATA% to grandma is developer-brain.
  */
 export default function Welcome() {
+  const installGatewayService = useStore($installGatewayService)
+
   return (
     <div className="hermes-fade-in flex h-full flex-col items-center justify-center gap-10 px-12 py-10">
       {/* Hero — same recipe the desktop's chat/intro.tsx uses */}
@@ -24,6 +28,21 @@ export default function Welcome() {
           background &mdash; takes a few minutes.
         </p>
       </div>
+
+      <label className="flex max-w-md cursor-pointer items-start gap-3 text-left">
+        <input
+          checked={installGatewayService}
+          className="mt-0.5 size-4 shrink-0 cursor-pointer accent-current"
+          onChange={event => $installGatewayService.set(event.target.checked)}
+          type="checkbox"
+        />
+        <span className="flex flex-col gap-0.5">
+          <span className="text-sm font-medium text-foreground">Keep Hermes running in the background</span>
+          <span className="text-xs text-muted-foreground">
+            Start at login so mobile, messaging, and routines stay connected.
+          </span>
+        </span>
+      </label>
 
       <HackeryButton label="Install" onClick={() => void startInstall()} />
     </div>

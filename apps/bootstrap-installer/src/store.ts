@@ -78,6 +78,8 @@ export const $mode = atom<AppMode>('install')
 export const $bootstrap = atom<BootstrapStateModel>(INITIAL)
 export const $logPath = atom<string | null>(null)
 export const $hermesHome = atom<string | null>(null)
+/// Welcome screen's "Keep Hermes running in the background" box; checked by default.
+export const $installGatewayService = atom<boolean>(true)
 
 export const $progress = computed($bootstrap, (b) => {
   const total = b.stageOrder.length
@@ -319,7 +321,8 @@ export async function startInstall(opts?: { branch?: string }): Promise<void> {
       commit: null,
       branch: opts?.branch ?? null,
       include_desktop: true,
-      hermes_home: null
+      hermes_home: null,
+      install_gateway_service: $installGatewayService.get()
     }
   })
 }

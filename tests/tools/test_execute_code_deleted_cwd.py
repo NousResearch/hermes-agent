@@ -60,3 +60,10 @@ def test_execute_code_names_both_directories_when_the_session_directory_is_gone(
     assert os.path.samefile(dead_cwd, tmp_path)  # the next rung, as before: TERMINAL_CWD
     assert "session-dir-gone" in dead["cwd_fallback"]
     assert os.path.samefile(_directory_the_notice_names(dead["cwd_fallback"]), dead_cwd)
+
+    # The kernel is kept between calls: a script that moved itself is reported where it now runs.
+    handle_function_call("execute_code", {"code": f"import os; os.chdir({str(kept)!r})"},
+                         task_id="session-gone", session_id="session-gone")
+    moved, moved_cwd = _execute_code("session-gone")
+    assert os.path.samefile(moved_cwd, kept)
+    assert os.path.samefile(_directory_the_notice_names(moved["cwd_fallback"]), kept)

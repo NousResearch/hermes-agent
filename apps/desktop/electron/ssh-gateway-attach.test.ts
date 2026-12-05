@@ -35,6 +35,7 @@ import {
   releaseSshGatewayState,
   REQUIRED_TICKET_PURPOSES,
   SERVICE_SESSION_NOT_RUNNING,
+  SSH_GATEWAY_ATTACH_OPT_OUT,
   SSH_GATEWAY_CONNECT_DEADLINE_MS,
   SSH_GATEWAY_CONNECT_HEADROOM_MS,
   sshGatewayConnectionDescriptor,
@@ -118,10 +119,10 @@ afterEach(() => {
 })
 
 describe('the switch', () => {
-  test('is off unless the launch argv asks for it', () => {
-    expect(sshGatewayAttachEnabled([])).toBe(false)
-    expect(sshGatewayAttachEnabled(['Hermes', '--local'])).toBe(false)
-    expect(sshGatewayAttachEnabled(['Hermes', '--ssh-gateway-attach'])).toBe(true)
+  test('is on unless the launch argv opts out', () => {
+    expect(sshGatewayAttachEnabled([])).toBe(true)
+    expect(sshGatewayAttachEnabled(['Hermes', '--local'])).toBe(true)
+    expect(sshGatewayAttachEnabled(['Hermes', '--no-ssh-gateway-attach'])).toBe(false)
   })
 })
 
@@ -274,7 +275,25 @@ describe('attach', () => {
     expect((await attachSshGateway(wait, 'hermes')).endpoint.instance_id).toBe('gw-1')
 
     const refused = fakeSsh(() => attachReply({ state: 'incompatible', reason_code: 'runtime_protocol', message: 'gateway incompatible: runtime_protocol' }, 4))
-    await expect(attachSshGateway(refused, 'hermes')).rejects.toMatchObject({ kind: 'gateway-attach-refused', message: 'gateway incompatible: runtime_protocol' })
+    await expect(attachSshGateway(refused, 'hermes')).rejects.toMatchObject({ kind: 'gateway-attach-refused', message: `gateway incompatible: runtime_protocol\n${SSH_GATEWAY_ATTACH_OPT_OUT}` })
+  })
+
+  test('an attach failure ends with the opt-out; a service session or a bad profile name does not', async () => {
+    const optedOut = (error: any) => String(error?.message).endsWith(`\n${SSH_GATEWAY_ATTACH_OPT_OUT}`)
+    const failure = (run: () => Promise<unknown>) => run().then(() => null, error => error)
+
+    for (const error of [
+      await failure(() => probeSshGateway(fakeSsh(() => '__HERMES_DESKTOP_EXIT=137\n'), 'hermes')),
+      await failure(() => attachSshGateway(fakeSsh(() => attachReply({ state: 'inaccessible', reason_code: 'authorization', message: 'gateway inaccessible: authorization' }, 4)), 'hermes')),
+      await failure(() => attachSshGateway(fakeSsh(() => attachReply({ state: 'starting', reason_code: 'deadline', message: 'gateway starting: deadline' }, 5)), 'hermes')),
+      await failure(() => attachSshGateway(fakeSsh(() => attachReply({ state: 'ready', endpoint: { ...ENDPOINT, api_origin: 'http://10.0.0.1:1' } })), 'hermes'))
+    ]) {
+      expect(optedOut(error), error?.message).toBe(true)
+    }
+
+    const service = fakeSsh(() => attachReply({ state: 'absent', reason_code: 'not_running' }, 5))
+    expect(optedOut(await failure(() => attachSshGateway(service, 'hermes', { start: false })))).toBe(false)
+    expect(optedOut(await failure(async () => attachCommand('hermes', 'bad name;rm', true)))).toBe(false)
   })
 
   test('still starting, a dropped command, or no answer are retried as a lost connection', async () => {

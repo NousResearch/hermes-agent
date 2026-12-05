@@ -82,11 +82,14 @@ export function applyDesktopBootProgress(progress: DesktopBootProgress) {
   // Don't let a late progress event (error: null) clobber a previously-set
   // boot failure — failDesktopBoot is terminal for this boot cycle.
   const error = progress.error ?? (current.running ? null : current.error)
+  // The kind belongs to the error it came with.
+  const errorKind = progress.errorKind !== undefined ? progress.errorKind : error === current.error ? current.errorKind : null
 
   $desktopBoot.set({
     ...current,
     ...progress,
     error,
+    errorKind,
     progress: mergedProgress,
     visible: progress.running || mergedProgress < 100 || Boolean(error)
   })
@@ -157,6 +160,7 @@ export function failDesktopBoot(message: string) {
   $desktopBoot.set({
     ...current,
     error: message,
+    errorKind: null,
     message: translateNow('boot.desktopBootFailedWithMessage', message),
     phase: 'renderer.error',
     progress: clampProgress(current.progress),

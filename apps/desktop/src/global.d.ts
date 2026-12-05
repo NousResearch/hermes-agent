@@ -1653,6 +1653,8 @@ export interface DesktopCloudAgentSignInResult {
 
 export interface DesktopBootProgress {
   error: string | null
+  /** The kind of the error main reported, when it has one the overlay reads (an SSH gateway attach failure). */
+  errorKind?: string | null
   fakeMode: boolean
   /** True when the boot failure is a Nous Cloud agent that is down (HTTP 502/503/504). */
   isCloudBackendDown?: boolean

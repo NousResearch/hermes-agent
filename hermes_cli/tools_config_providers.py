@@ -560,11 +560,14 @@ def _pick_model_from_catalog(
     default never indexes the catalog. Safe when stdin is not a TTY — curses_radiolist keeps the current
     selection."""
     from hermes_cli.tools_config import _cfg_section, _prompt_choice
+    from tools.image_generation_catalog import current_model_id
 
     if not catalog:
         return
     cur_cfg = _cfg_section(config, cfg_key)
-    current_model = cur_cfg.get("model") or default_model
+    # A saved id the vendor renamed resolves to its successor, so accepting the
+    # default keeps the same model instead of falling back to the catalog default.
+    current_model = current_model_id(cur_cfg.get("model")) or default_model
     if current_model not in catalog:
         current_model = default_model if default_model in catalog else next(iter(catalog))
 

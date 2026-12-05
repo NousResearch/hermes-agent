@@ -1,0 +1,77 @@
+name: hermes-monid
+title: Monid for Hermes
+repo: https://github.com/Adolanium/hermes-monid-plugin
+sha: 5bbdb080d8a36976a869d0cc91d91a26d61d4a95
+description: >-
+  Community Monid integration for Hermes Desktop and CLI connecting your agent
+  to 4,300+ third-party tools and APIs across 111+ providers (maps, reviews,
+  search, scraping, market data, live news, people and company enrichment, and
+  image, video, and voice models), paid per call from one prepaid Monid
+  balance. Adds a native Hermes Desktop page with Flow (describe a task in
+  plain English, review a parallel multi-provider plan, approve once, watch
+  live results land as maps, cards, media, or tables, and save flows for
+  reuse), Studio (run one prompt across two to four image or video models side
+  by side), and Find a tool (search 16 categories, compare providers, inspect
+  live health and usual run times, fill generated input forms with live price
+  estimates, and pin tools), plus inline chat quote/plan/result cards, a runs
+  pane, a status-bar balance chip, quiet mode (Hide amounts), per-chat
+  allowances, two free quoting tools (monid_quote, monid_plan), and
+  code-enforced spend-guard hooks (pre_tool_call, post_tool_call). Unofficial
+  community plugin; not affiliated with Monid or Nous Research. Derived from
+  monid (monid-ai/hermes-plugin, MIT, skill-only v0.2.0): adds the Hermes
+  Desktop app, local FastAPI backend, free quoting tools, and code-enforced
+  spend-guard hooks. Disclosure: Monid (monid.ai) is a paid third-party tool
+  marketplace; discovery, schema inspection, and planning are free, while each
+  executed run spends your prepaid Monid workspace balance pay-per-call. The
+  bundled hermes-monid:monid skill drives either the @monid-ai/cli npm package
+  (pinned at 0.1.7, installed only with your agreement) or the optional hosted
+  Monid MCP server (https://mcp.monid.ai/v1, OAuth via hermes mcp login monid).
+  When you run a tool, requests and any uploaded files go to Monid
+  (api.monid.ai, mcp.monid.ai, sfs.monid.ai) and on to the provider running
+  that tool; Desktop place maps load street tiles from OpenStreetMap
+  (tile.openstreetmap.org), and result cards load provider-returned https image
+  and video URLs in the renderer. The local backend (dashboard/plugin_api.py,
+  mounted at /api/plugins/hermes-monid/) runs only free read-only monid CLI
+  commands (--version, balance, runs list, runs get, inspect, discover),
+  polling every 2 minutes while open (every 3 seconds while a run is in
+  flight), and monid runs stop only when you click Stop; it never runs monid
+  run and never reads your Monid API key (stored by the CLI itself after you
+  run monid keys add in your own terminal); the CLI is started with a minimal
+  environment, so other provider keys in Hermes's environment never reach it.
+  Flow starts hidden Hermes sessions
+  (session.create with hidden: true, prompt.submit, 4-minute planning timeout,
+  20-minute run timeout) and automatically denies any Hermes approval prompt
+  inside them; planning runs only free calls, and paid steps run only after you
+  click Run (if a step fails on its input before charging and Hermes re-plans
+  using only the same provider/endpoint tools at the same or lower max
+  estimated cost, Flow retries up to 2 times automatically; otherwise it stops
+  and asks again). The pre_tool_call and post_tool_call hooks inspect shell and
+  code-execution tool arguments and monid_run MCP calls locally so unquoted
+  paid runs and runs whose input differs from the quote are blocked, confirmed quote/plan cards pass once, unconfirmed
+  quotes route to Hermes's approval prompt, and user-created per-chat
+  allowances (24-hour TTL, capped at $5) pass only when worst-case cost fits.
+  Quotes, plans, allowances.json, and run-times.json live under
+  $HERMES_HOME/plugin-data/hermes-monid/; pinned tools, quiet mode, and saved
+  flows live in Desktop plugin storage (ctx.storage). No server of its own, no
+  background processes, no self-updater, and no telemetry.
+maintainer: Adolanium
+tier: community
+category: desktop
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/Adolanium/hermes-monid-plugin#readme
+version: "0.8.1"
+image: https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/5bbdb080d8a36976a869d0cc91d91a26d61d4a95/docs/assets/catalog.png
+screenshots:
+  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/5bbdb080d8a36976a869d0cc91d91a26d61d4a95/docs/assets/flow-board.jpg
+  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/5bbdb080d8a36976a869d0cc91d91a26d61d4a95/docs/assets/flow-map.jpg
+  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/5bbdb080d8a36976a869d0cc91d91a26d61d4a95/docs/assets/studio.jpg
+  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/5bbdb080d8a36976a869d0cc91d91a26d61d4a95/docs/assets/find-a-tool.jpg
+capabilities:
+  provides_tools:
+    - monid_quote
+    - monid_plan
+  provides_hooks:
+    - pre_tool_call
+    - post_tool_call
+  provides_middleware: []
+  requires_env: []

@@ -258,6 +258,22 @@ function patchProjectTreeSessionRow(
         project.sessionIds?.some(id => sessionMatchesStoredId(updated, id)) && projectNodeMatchesOwner(project, owner)
       )
       const previewSessions = upsertProjectPreviewRow(project, owner, updated, claimed)
+      const shelfSessions = project.shelfSessions?.length
+        ? (() => {
+            let changed = false
+            const out = project.shelfSessions.map(row => {
+              if (!sessionMatchesStoredId(row, updated.id) || !rowMatchesOwner(row, owner)) {
+                return row
+              }
+
+              changed = true
+
+              return { ...row, ...updated }
+            })
+
+            return changed ? out : project.shelfSessions
+          })()
+        : project.shelfSessions
       const mapped = mapProjectRepos(project.repos, list => {
         let changed = false
         const out = list.map(row => {
@@ -273,12 +289,17 @@ function patchProjectTreeSessionRow(
         return changed ? out : list
       })
       const nextLastActive =
-        bumpedLastActive && (previewSessions !== project.previewSessions || mapped.changed || claimed)
+        bumpedLastActive &&
+        (previewSessions !== project.previewSessions ||
+          shelfSessions !== project.shelfSessions ||
+          mapped.changed ||
+          claimed)
           ? Math.max(project.lastActive ?? 0, bumpedLastActive)
           : project.lastActive
 
       if (
         previewSessions === project.previewSessions &&
+        shelfSessions === project.shelfSessions &&
         !mapped.changed &&
         nextLastActive === project.lastActive
       ) {
@@ -291,6 +312,7 @@ function patchProjectTreeSessionRow(
         ...project,
         ...(nextLastActive !== undefined ? { lastActive: nextLastActive } : {}),
         ...(previewSessions ? { previewSessions } : {}),
+        ...(shelfSessions ? { shelfSessions } : {}),
         repos: mapped.repos
       }
     })
@@ -315,6 +337,9 @@ function removeProjectTreeSessionRow(
       const previewSessions = project.previewSessions?.length
         ? stripRow(project.previewSessions)
         : project.previewSessions
+      const shelfSessions = project.shelfSessions?.length
+        ? stripRow(project.shelfSessions)
+        : project.shelfSessions
       const mapped = mapProjectRepos(project.repos, stripRow)
       const nextSessionIds =
         project.sessionIds?.length && projectNodeMatchesOwner(project, owner)
@@ -322,7 +347,12 @@ function removeProjectTreeSessionRow(
           : project.sessionIds
       const idsChanged = nextSessionIds !== project.sessionIds && nextSessionIds?.length !== project.sessionIds?.length
 
-      if (previewSessions === project.previewSessions && !mapped.changed && !idsChanged) {
+      if (
+        previewSessions === project.previewSessions &&
+        shelfSessions === project.shelfSessions &&
+        !mapped.changed &&
+        !idsChanged
+      ) {
         return project
       }
 
@@ -331,6 +361,7 @@ function removeProjectTreeSessionRow(
       return {
         ...project,
         ...(previewSessions ? { previewSessions } : {}),
+        ...(shelfSessions ? { shelfSessions } : {}),
         ...(idsChanged && nextSessionIds ? { sessionIds: nextSessionIds } : {}),
         repos: mapped.repos
       }
@@ -566,6 +597,33 @@ function reconcileArchivedForDelta(
   return removeFromArchivedSlice(owner, row.id)
 }
 
+function removeFromNonTargetSlices(
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string,
+  destination: 'cron' | 'messaging' | 'recents',
+  allow: AllowedDeltaTargets
+): void {
+  if (destination !== 'recents') {
+    if (allow.recents) {
+      removeFromSlice(setSessions, owner, sessionId)
+    }
+
+    if (allow.projectTree) {
+      removeProjectTreeSessionRow(owner, sessionId)
+    }
+
+    removePortalProjectSessionRow(owner, sessionId, allow.isPortalProjectCurrent)
+  }
+
+  if (destination !== 'cron' && allow.cron) {
+    removeFromSlice(setCronSessions, owner, sessionId)
+  }
+
+  if (destination !== 'messaging' && allow.messaging) {
+    removeFromSlice(setMessagingSessions, owner, sessionId)
+  }
+}
+
 function routePatchedSessionRow(
   owner: { connectionId: null | string; profile: string },
   row: SessionInfo,
@@ -584,20 +642,30 @@ function routePatchedSessionRow(
   const source = normalizeSessionSource(row.source ?? '')
 
   if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source)) {
+    removeSessionEverywhere(owner, row.id, false, allow)
+
     return { fallbackToFullRefresh: false, touchedArchived }
   }
 
+  const destination: 'cron' | 'messaging' | 'recents' =
+    source === 'cron' ? 'cron' : isMessagingSource(source) ? 'messaging' : 'recents'
+
+  removeFromNonTargetSlices(owner, row.id, destination, allow)
+
   // A brand-new untitled chat needs its first-message preview from the list endpoint,
-  // unless a fresher recents refresh has already fenced this owner.
+  // unless a fresher refresh for that destination slice has already fenced this owner.
   if (!existing && !row.title?.trim() && !row.preview?.trim()) {
-    return { fallbackToFullRefresh: allow.recents, touchedArchived }
+    const destinationAllowed =
+      destination === 'cron' ? allow.cron : destination === 'messaging' ? allow.messaging : allow.recents
+
+    return { fallbackToFullRefresh: destinationAllowed, touchedArchived }
   }
 
-  if (source === 'cron') {
+  if (destination === 'cron') {
     if (allow.cron) {
       upsertInSlice(setCronSessions, owner, row)
     }
-  } else if (isMessagingSource(source)) {
+  } else if (destination === 'messaging') {
     if (allow.messaging) {
       upsertInSlice(setMessagingSessions, owner, row)
     }

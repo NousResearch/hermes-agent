@@ -48,6 +48,7 @@ function makeSession(overrides: Partial<SessionInfo> & { id: string }): SessionI
 describe('applySessionsChangeDelta (HADESK-357)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    getSessionMock.mockReset()
     setSessions([])
     setMessagingSessions([])
     setCronSessions([])
@@ -681,5 +682,119 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     // Neither row 1 nor row 2 from the outgoing connection should be fetched/inserted, and s-new-conn must remain intact.
     expect(getSessionMock).toHaveBeenCalledTimes(1)
     expect($sessions.get().map(r => r.id)).toEqual(['s-new-conn'])
+  })
+
+  it('removes stale rows from previous sidebar lists when a session source changes', async () => {
+    const cliToTg = makeSession({ id: 's-cli-tg', last_active: 1000, source: 'cli', title: 'Started in CLI' })
+    const cliToKanban = makeSession({ id: 's-cli-kb', last_active: 1100, source: 'cli', title: 'Legacy worker' })
+    const cliToCron = makeSession({ id: 's-cli-cron', last_active: 1200, source: 'cli', title: 'Became cron' })
+    const tgToDesktop = makeSession({ id: 's-tg-desk', last_active: 1300, source: 'telegram', title: 'Telegram thread' })
+
+    setSessions([cliToTg, cliToKanban, cliToCron])
+    setMessagingSessions([tgToDesktop])
+    $projectTree.set([
+      {
+        id: 'proj-1',
+        label: 'Proj',
+        path: '/proj',
+        previewSessions: [cliToTg, cliToKanban, cliToCron],
+        repos: [
+          {
+            groups: [{ id: 'g1', label: 'main', path: '/repo', sessions: [cliToTg, cliToKanban, cliToCron] }],
+            id: 'r1',
+            label: 'repo',
+            path: '/repo',
+            sessionCount: 3
+          }
+        ],
+        sessionCount: 3,
+        sessionIds: ['s-cli-tg', 's-cli-kb', 's-cli-cron'],
+        shelfSessions: [cliToTg, cliToKanban]
+      }
+    ])
+    const portalKey = portalProjectCacheKey({ connectionId: 'local', profile: 'default' }, 'proj-1')
+    $portalProjectSessions.set({
+      [portalKey]: {
+        failed: false,
+        loading: false,
+        sessionCount: 3,
+        sessionIds: ['s-cli-tg', 's-cli-kb', 's-cli-cron'],
+        sessions: [cliToTg, cliToKanban, cliToCron],
+        shelfSessions: [cliToTg, cliToKanban]
+      }
+    })
+
+    getSessionMock
+      .mockResolvedValueOnce(makeSession({ id: 's-cli-tg', last_active: 2000, source: 'telegram', title: 'Resumed on TG' }))
+      .mockResolvedValueOnce(makeSession({ id: 's-cli-kb', last_active: 2100, source: 'kanban', title: 'Kanban worker' }))
+      .mockResolvedValueOnce(makeSession({ id: 's-cli-cron', last_active: 2200, source: 'cron', title: 'Cron job' }))
+      .mockResolvedValueOnce(makeSession({ id: 's-tg-desk', last_active: 2300, source: 'desktop', title: 'Desktop chat' }))
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-cli-tg', 's-cli-kb', 's-cli-cron', 's-tg-desk']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect($sessions.get().map(r => r.id)).toEqual(['s-tg-desk'])
+    expect($messagingSessions.get().map(r => r.id)).toEqual(['s-cli-tg'])
+    expect($cronSessions.get().map(r => r.id)).toEqual(['s-cli-cron'])
+    expect($projectTree.get()[0]?.previewSessions ?? []).toEqual([])
+    expect($projectTree.get()[0]?.shelfSessions ?? []).toEqual([])
+    expect($projectTree.get()[0]?.repos[0]?.groups[0]?.sessions ?? []).toEqual([])
+    expect($portalProjectSessions.get()[portalKey]?.sessions ?? []).toEqual([])
+    expect($portalProjectSessions.get()[portalKey]?.shelfSessions ?? []).toEqual([])
+  })
+
+  it('respects per-slice refresh watermarks when evicting old slices on source change', async () => {
+    const cliRow = makeSession({ id: 's-guard', last_active: 1000, source: 'cli', title: 'Fresh recents row' })
+    setSessions([cliRow])
+
+    let resolveGet!: (row: SessionInfo) => void
+    getSessionMock.mockImplementationOnce(
+      () =>
+        new Promise<SessionInfo>(resolve => {
+          resolveGet = resolve
+        })
+    )
+
+    const pending = applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-guard']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // A fresher recents refresh commits while the delta GET is in flight, fencing recents only.
+    recordDeltaRefreshCommit({
+      connectionId: 'local',
+      kind: 'owner',
+      profile: 'default',
+      startedAt: nextDeltaFenceTick(),
+      target: 'recents'
+    })
+
+    resolveGet(makeSession({ id: 's-guard', last_active: 2000, source: 'telegram', title: 'Older TG snapshot' }))
+    await pending
+
+    // Messaging is unfenced so it accepts the row, while recents is fenced and must NOT be mutated.
+    expect($messagingSessions.get().map(r => r.id)).toEqual(['s-guard'])
+    expect($sessions.get().map(r => r.id)).toEqual(['s-guard'])
   })
 })

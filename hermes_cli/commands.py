@@ -151,7 +151,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("steer", "Inject a message after the next tool call without interrupting", "Session",
                aliases=("s",), args_hint="<prompt>", busy_policy="dispatch", busy_handler="steer"),
     CommandDef("goal", "Set a standing goal Hermes works on across turns until achieved", "Session",
-               args_hint="[text | -- <text> | draft <text> | show | add <criterion> | remove <N|all> | subgoals | gate add <cmd> | pause | resume | clear | status | wait <pid> | unwait]",
+               args_hint="[text|draft|show|gate|pause|resume|clear|status|wait|unwait|add|remove|subgoals]",
                folded_hints=(("goal-add", "add <criterion>"), ("goal-add", "remove <N|all>"), ("goal-add", "subgoals")),
                argument_mode="mixed", busy_policy="dispatch", busy_handler="goal"),
     CommandDef("refine", "Review this conversation now and save lessons to memory/skills", "Session",

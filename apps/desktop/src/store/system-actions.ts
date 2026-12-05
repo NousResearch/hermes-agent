@@ -5,7 +5,11 @@ import { getActionStatus, getStatus, hermesApi, restartGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { sharedGatewayProfiles } from '@/lib/shared-gateway-restart'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
-import { agentPluginRestartTarget, clearAgentPluginRestartAfterGatewayRestart } from '@/store/agent-plugin-restart'
+import {
+  type AgentPluginGatewayOwner,
+  agentPluginRestartTarget,
+  clearAgentPluginRestartAfterGatewayRestart
+} from '@/store/agent-plugin-restart'
 import { confirm } from '@/store/confirm'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { notify, notifyError } from '@/store/notifications'
@@ -74,6 +78,21 @@ async function awaitAction(name: string, profile?: ProfileScope): Promise<void> 
 
   if (!sawAnsweredPoll) {
     throw lastPollError ?? new Error(translateNow('commandCenter.gatewayRestartFailed'))
+  }
+}
+
+// An unscoped restart's status polls follow the ambient profile (#71352), so a profile switch while it is
+// polled sends them to another gateway, whose answer confirms nothing about the restarted one. Clear the
+// restarted gateway's pending plugin restarts only when the polls still asked that gateway.
+function clearPluginRestartsIfPolled(
+  restarted: AgentPluginGatewayOwner,
+  profile: ProfileScope,
+  shared: readonly string[] = []
+): void {
+  const polled = agentPluginRestartTarget(profile)
+
+  if (polled.connection === restarted.connection && polled.profile === restarted.profile) {
+    clearAgentPluginRestartAfterGatewayRestart(restarted, shared)
   }
 }
 
@@ -146,7 +165,7 @@ export async function runGatewayRestart(profile?: ProfileScope): Promise<boolean
       notify({ kind: 'success', message: translateNow('commandCenter.sharedGatewayRestarted', shared.length) })
     }
 
-    clearAgentPluginRestartAfterGatewayRestart(restarted, shared ?? [])
+    clearPluginRestartsIfPolled(restarted, profile, shared ?? [])
 
     return true
   } catch (err) {
@@ -180,7 +199,7 @@ export async function watchGatewayRestartOutcome(profile?: ProfileScope): Promis
 
   try {
     await awaitAction(GATEWAY_RESTART_ACTION, profile)
-    clearAgentPluginRestartAfterGatewayRestart(restarted)
+    clearPluginRestartsIfPolled(restarted, profile)
 
     return true
   } catch {

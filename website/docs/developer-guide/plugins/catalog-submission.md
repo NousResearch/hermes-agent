@@ -106,6 +106,19 @@ the same file. The README at the pinned commit renders there by default, and
    appear as warnings in the CI log and the reviewer reads them before merging.
    In exchange, installs at the pinned SHA accept `caution` without a prompt
    (`dangerous` still blocks). Review the warnings; do not merge past them.
+   When a maintainer reads a finding at the pin and judges it harmless (a
+   vendor key sent to that vendor's own API, say), they record it in the
+   entry's `reviewed_scan_findings`: one item per finding, keyed by the exact
+   `pattern_id` and `file` the scan reports, with a one-line `reason`. Only
+   those exact findings leave the verdict, and only in catalog CI for this
+   entry and in installs and updates from the catalog at the entry's `sha`;
+   each is still printed with its reason ("reviewed by catalog maintainers"),
+   every other finding keeps its severity, and the same code installed from
+   a URL, a local path or another commit is judged on every finding. The
+   field is maintainer-only: authors do not add it, and a PR that adds or
+   changes it, or moves the pin of an entry that carries it, needs the same
+   named approval as a trusted tier. A listed finding that no longer occurs
+   at the pin is a CI warning; drop it from the entry.
 8. **Desktop plugins stay inside the SDK surface.** A `desktop/plugin.js` runs
    in the Desktop renderer with the app's full authority (the loader isolates
    errors, not capabilities), so a listed one may only use the plugin SDK:

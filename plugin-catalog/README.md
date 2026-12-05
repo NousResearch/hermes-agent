@@ -48,6 +48,19 @@ meaningful:
    appear as warnings in the CI log and the reviewer reads them before merging.
    In exchange, installs at the pinned SHA accept `caution` without a prompt
    (`dangerous` still blocks). Review the warnings; do not merge past them.
+   When a maintainer reads a finding at the pin and judges it harmless (a
+   vendor key sent to that vendor's own API, say), they record it in the
+   entry's `reviewed_scan_findings`: one item per finding, keyed by the exact
+   `pattern_id` and `file` the scan reports, with a one-line `reason`. Only
+   those exact findings leave the verdict, and only in catalog CI for this
+   entry and in installs and updates from the catalog at the entry's `sha`;
+   each is still printed with its reason ("reviewed by catalog maintainers"),
+   every other finding keeps its severity, and the same code installed from
+   a URL, a local path or another commit is judged on every finding. The
+   field is maintainer-only: authors do not add it, and a PR that adds or
+   changes it, or moves the pin of an entry that carries it, needs the same
+   named approval as a trusted tier. A listed finding that no longer occurs
+   at the pin is a CI warning; drop it from the entry.
 8. **Desktop plugins stay inside the SDK surface.** A `desktop/plugin.js` runs
    in the Desktop renderer with the app's full authority (the loader isolates
    errors, not capabilities), so a listed one may only use the plugin SDK:
@@ -223,6 +236,7 @@ title: ""                   # optional human name on cards ("NVIDIA App"); defau
 onboarding: false           # optional; offered on the Desktop onboarding card (official or verified entries only)
 default: false              # optional; installed and enabled once in every home (official or verified entries only)
 known_issues: []            # optional strings shown at the install prompt; informational, never blocks
+reviewed_scan_findings: []  # maintainers only (rule 7): [{pattern_id, file, reason}] reviewed at this sha
 capabilities:
   provides_tools: []
   provides_hooks: []
@@ -237,8 +251,9 @@ the plugin integrates into Hermes, and that company is well known or reputable.
 `verified`; a contributor PR that sets either is changed to `community` in
 review. The required `Plugin catalog trusted-tier approval` check
 (`.github/workflows/plugin-catalog-trusted-tier.yml`) blocks any PR that adds an
-entry at `official` or `verified`, moves an entry onto one of them, or newly sets
-`default: true`, until @teknium1 or @unsupportedpastels approves it; pin bumps of
+entry at `official` or `verified`, moves an entry onto one of them, newly sets
+`default: true`, or adds or changes `reviewed_scan_findings` (or moves the pin of
+an entry that carries it), until @teknium1 or @unsupportedpastels approves it; pin bumps of
 an entry already at its tier are not gated.
 
 `default: true` ships an entry to every Hermes home at its pinned commit and

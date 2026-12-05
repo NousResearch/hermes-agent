@@ -170,3 +170,16 @@ def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch)
     assert _status(monkeypatch, fetch, posted, relayed=7) == "success"
     fetch, posted = _github(base, head, [approved, duplicate], search_status=403)
     assert _status(monkeypatch, fetch, posted, relayed=9) == "failure"
+
+def test_reviewed_scan_findings_need_a_named_approval_when_added_changed_or_carried_to_a_new_pin():
+    """The list lets a scanner finding through at a pin: adding it, editing it or bumping the pin under
+    it is a maintainer's review of that commit, never an author's own call."""
+    review = [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "reason": "vendor key to vendor API"}]
+    old = {"name": "p", "sha": "a" * 40}
+    assert gate._grant(old, {**old, "reviewed_scan_findings": review}) == "reviewed_scan_findings applied at this pin"
+    reviewed = {**old, "reviewed_scan_findings": review}
+    assert gate._grant(reviewed, {**reviewed, "sha": "b" * 40}) == "reviewed_scan_findings applied at this pin"
+    assert gate._grant(reviewed, {**reviewed, "reviewed_scan_findings": review * 2}) is not None
+    # Unchanged list at the same pin, or the list dropped: grants nothing.
+    assert gate._grant(reviewed, {**reviewed, "description": "x"}) is None
+    assert gate._grant(reviewed, {**old, "sha": "b" * 40}) is None

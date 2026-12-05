@@ -197,6 +197,11 @@ def _base_subprocess_env() -> dict:
     # Profile workers can inherit a version-manager-only PATH; the CLI's shell helpers need /usr/bin.
     env["PATH"] = merge_sane_path(env.get("PATH", ""))
     env.setdefault("ANONYMIZED_TELEMETRY", "false")
+    # The harness's once-a-day update notice ("run `browser-harness --update -y` ...") goes to stderr, and
+    # browser_exec hands stderr to the model, which reads it as an instruction. Hermes pins the harness
+    # version, so its own check is off unless the user turns it on (#163485). When pypi.org is unreachable
+    # the check caches nothing, so it would otherwise also wait out its 5 s timeout on every call.
+    env.setdefault("BH_UPDATE_CHECK", "0")
     # The harness reuses any live daemon of a BU_NAME in its runtime dir, and that dir is per OS user:
     # every profile (served, CLI, cron) gets its own, or one drives another's attached browser (#149829).
     namespace_harness_dirs(env, hermes_home_key())

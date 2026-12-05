@@ -43,6 +43,8 @@ export const arChrome = {
     exitHud: 'إنهاء وضع HUD',
     resetHudLayout: 'إعادة تعيين حجم HUD وموضعه',
     layoutEditor: 'محرر التخطيط',
+    resizePrompt: 'ارتفاع مربع الطلب',
+    resizePromptHelp: 'اسحب لضبط أقصى ارتفاع يبلغه مربع الطلب. مفاتيح الأسهم سطرًا سطرًا؛ Enter أو النقر المزدوج لإعادة التعيين',
     layoutEditorTitle: modifier => `محرر التخطيط — انقر مع ${modifier} لإعادة ضبط التخطيط`
   },
   keybinds: {

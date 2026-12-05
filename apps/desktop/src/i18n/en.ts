@@ -549,6 +549,8 @@ export const en: Translations = {
     exitHud: 'Exit HUD mode',
     resetHudLayout: 'Reset HUD size and position',
     layoutEditor: 'Layout editor',
+    resizePrompt: 'Prompt box height',
+    resizePromptHelp: 'Drag to set how tall the prompt box may grow. Arrow keys step a line; Enter or double-click resets',
     layoutEditorTitle: mod => `Layout editor — ${mod}-click resets the layout`
   },
 

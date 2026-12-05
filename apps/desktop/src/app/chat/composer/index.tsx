@@ -1582,7 +1582,7 @@ export function ChatBar({
                 data-slot="composer-surface"
                 ref={composerSurfaceRef}
               >
-                <ComposerSurfaceBacking guidedChat={guidedChat} />
+                <ComposerSurfaceBacking guidedChat={guidedChat} poppedOut={poppedOut} />
                 <ComposerCodingStatus
                   clearDraft={clearDraft}
                   collapsed={statusDrawerCollapsed}

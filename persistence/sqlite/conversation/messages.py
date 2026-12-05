@@ -523,17 +523,7 @@ class SQLiteMessageRepository:
     # ── reads ──
 
     def read_transcript(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> tuple[TranscriptRow, ...]:
-        if request.before_cursor is not None:
-            return self.read_transcript_page(session_id, request).rows
-        holder = self._store.holder()
-        with _refusals(holder, session_id):
-            rows = get_messages(holder,
-                session_id, include_inactive=request.view is TranscriptView.ALL,
-                include_compacted=request.view is TranscriptView.DISPLAY, limit=request.limit, offset=request.offset,
-                latest=request.latest, after_id=None if request.after_id is None else int(request.after_id),
-                include_ancestors=request.include_lineage, tool_preview_chars=request.tool_preview_chars,
-                extra_whole_tool_names=request.extra_whole_tool_names)
-        return tuple(_transcript_row(row) for row in rows)
+        return self.read_transcript_page(session_id, request).rows
 
     def read_transcript_page(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> TranscriptPage:
         holder = self._store.holder()

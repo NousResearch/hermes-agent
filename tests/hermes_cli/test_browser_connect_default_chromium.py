@@ -248,8 +248,13 @@ class TestRealProfileBlocker:
         monkeypatch.setattr(bc, "_real_profile_available_cache", None)
 
     def test_no_default_browser_is_unavailable(self):
+        with patch.object(bc, "detect_default_chromium", return_value=None):
+            assert bc.real_profile_blocker() == "no_default_browser"
+
+    @pytest.mark.platforms("linux")
+    def test_linux_without_xdg_settings_is_unavailable(self):
         # The Docker image has no xdg-settings at all: detection runs it and gets nothing back.
-        with patch.object(bc, "_run_stdout", return_value=None), patch.object(bc.platform, "system", return_value="Linux"):
+        with patch.object(bc, "_run_stdout", return_value=None):
             assert bc.real_profile_blocker() == "no_default_browser"
 
     def test_installed_stable_chromium_default_with_a_profile_is_available(self, tmp_path):

@@ -351,6 +351,58 @@ def test_revoked_grant_is_marked_dead_and_stops_touching_the_network(idp, api, c
     assert _auth("status") is True and "revoked" in capsys.readouterr().out
 
 
+def test_refresh_margin_zero_sends_the_live_token_until_it_expires(idp, api):
+    """hh.ru refuses to refresh an access token before it expires: an entry with ``refresh_margin_seconds: 0``
+    keeps sending the token it has right up to ``expires_at_ms`` and refreshes once after it."""
+    allowed, _ = api
+    plugin = _signed_in(idp, refresh_margin_seconds=0)
+    first = _grant()["access_token"]
+    _set_grant(expires_at_ms=int(time.time() * 1000) + 60_000)  # inside the default 120 s margin
+
+    plugin.call("google", allowed.url)
+    assert _refreshes(idp) == 0 and allowed.seen[-1]["headers"]["Authorization"] == f"Bearer {first}"
+
+    _set_grant(expires_at_ms=int(time.time() * 1000) - 1)
+    plugin.call("google", allowed.url)
+    assert _refreshes(idp) == 1 and allowed.seen[-1]["headers"]["Authorization"] != f"Bearer {first}"
+
+
+def test_an_early_refresh_refused_as_not_expired_keeps_the_sign_in(idp, api):
+    """hh.ru answers a refresh of a live access token with ``invalid_grant`` / "token not expired". That is not
+    a revocation: the grant stays, the call goes out with the token the IdP still honours, and a manual
+    ``hermes auth refresh`` says nothing was refreshed instead of dropping the sign-in. A revocation the same
+    IdP reports under the same code stays terminal."""
+    allowed, _ = api
+    plugin = _signed_in(idp)
+    before = _grant()
+    _set_grant(expires_at_ms=int(time.time() * 1000) + 60_000)  # inside the default margin
+    idp.token_answer = (400, {"error": "invalid_grant", "error_description": "token not expired"})
+
+    assert plugin.call("google", allowed.url).status == 200
+    assert allowed.seen[-1]["headers"]["Authorization"] == f"Bearer {before['access_token']}"
+    with pytest.raises(SystemExit, match="Not refreshed"):
+        _auth("refresh")
+    grant = _grant()
+    assert "dead" not in grant and grant["refresh_token"] == before["refresh_token"] and _refreshes(idp) == 2
+
+    idp.token_answer = (400, {"error": "invalid_grant", "error_description": "token was revoked"})
+    _set_grant(expires_at_ms=0)
+    with pytest.raises(ppr.ProviderNotSignedIn, match="revoked"):
+        plugin.call("google", allowed.url)
+    assert _grant()["dead"] == "invalid_grant"
+
+
+def test_refresh_margin_is_checked_and_tuning_it_keeps_the_grant(idp, api):
+    for bad in (-1, 3601, True, "0", 1.5):
+        assert any("refresh_margin_seconds" in p for p in plugin_oauth._entry_problems(
+            {**_entry(idp), "refresh_margin_seconds": bad}, "oauth[0]"))
+    assert plugin_oauth._entry_problems({**_entry(idp), "refresh_margin_seconds": 0}, "oauth[0]") == []
+    allowed, _ = api
+    _signed_in(idp)  # signed in before the plugin declared the field
+    tuned = _plugin(oauth=[_entry(idp, refresh_margin_seconds=0)])
+    assert tuned.call("google", allowed.url).status == 200
+
+
 def test_rejected_client_is_an_auth_error_that_leaves_the_grant(idp, api):
     allowed, _ = api
     plugin = _signed_in(idp)
@@ -428,7 +480,8 @@ def test_exact_redirect_and_comma_scopes_reach_the_idp_and_old_grants_keep_worki
     comma_token = dataclasses.replace(old, scopes=("urn:example:read,write",))  # one RFC 6749 token, default dialect
     plugin_oauth._require_granted_scopes(comma_token, {"scope": "urn:example:read,write"}, "x")
     legacy = {k: v for k, v in dataclasses.asdict(old).items()
-              if k not in ("scope_separator", "redirect_port", "redirect_path", "redirect_host")}
+              if k not in ("scope_separator", "redirect_port", "redirect_path", "redirect_host",
+                            "refresh_margin_seconds")}
     assert old.fingerprint == hashlib.sha256(
         json.dumps(legacy, sort_keys=True).encode("utf-8")).hexdigest()
 

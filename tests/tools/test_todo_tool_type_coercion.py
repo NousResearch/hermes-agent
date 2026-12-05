@@ -10,6 +10,7 @@ import json
 from types import SimpleNamespace
 
 from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+from tools.arg_coercion import coerce_tool_args
 from tools.todo_tool import TodoStore, todo_tool
 
 
@@ -85,3 +86,50 @@ class TestWellFormedInputUnchanged:
         ])
         assert len(result) == 1
         assert result[0]["content"] == "v2"
+
+
+def _register_todo_schema():
+    """Register todo_list into the global registry so coerce_tool_args can read its schema."""
+    import model_tools  # noqa: F401
+
+
+class TestMisnestedEnvelopeCoercion:
+    """#161117: the tool_call bridge can misnest a deferred tool's arguments
+    one level deep (``{"todos": {"todos": [...]}}``). The coercer used to wrap
+    that bare dict in a list, minting items whose required ``id`` was nested
+    one level down so jsonschema rejected them with ``required: 'id'``.
+
+    Against the real registry schema the misnested payload must validate.
+    """
+
+    def test_misnested_envelope_unwraps_one_level(self):
+        _register_todo_schema()
+        from tools.tool_search import validate_deferred_call_args
+
+        items = [{"id": "1", "content": "x", "status": "pending"}]
+        payload = {"todos": {"todos": items, "merge": False}}
+        coerced = coerce_tool_args("todo_list", dict(payload))
+        assert coerced["todos"] == items, f"expected unwrapped list, got {coerced['todos']!r}"
+        assert validate_deferred_call_args("todo_list", coerced) is None
+
+    def test_plain_bare_dict_stays_dict(self):
+        """A bare dict that is NOT the misnested envelope is kept, not wrapped."""
+        _register_todo_schema()
+
+        payload = {"todos": {"id": "1", "content": "x", "status": "pending"}}
+        coerced = coerce_tool_args("todo_list", dict(payload))
+        assert isinstance(coerced["todos"], dict), coerced["todos"]
+
+    def test_valid_list_untouched(self):
+        _register_todo_schema()
+        items = [{"id": "1", "content": "x", "status": "pending"}]
+        coerced = coerce_tool_args("todo_list", {"todos": items})
+        assert coerced["todos"] == items
+
+    def test_json_string_items_still_parsed(self):
+        """Existing behaviour: JSON-encoded array string is parsed, not wrapped."""
+        _register_todo_schema()
+        items = [{"id": "1", "content": "x", "status": "pending"}]
+        payload = {"todos": json.dumps(items)}
+        coerced = coerce_tool_args("todo_list", dict(payload))
+        assert coerced["todos"] == items

@@ -1,4 +1,4 @@
-"""Gateway housekeeping chores that keep the data disk healthy: stale media-cache, checkpoint-store
+"""Gateway housekeeping chores that keep the data disk healthy: stale media-cache, expired-paste
 and idle-scratch cleanup, plus the home-channel prompt for the low-disk auto-prune decision (see
 ``hermes_cli/prune_advisor.py``).
 
@@ -51,17 +51,27 @@ def housekeeping_paste_sweep() -> None:
         logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
 
 
-def housekeeping_scratch_prune() -> None:
-    """Idle scratch entries on a live timer.
+def housekeeping_scratch_prune(runner) -> None:
+    """Hourly idle-scratch prune for every home this gateway serves.
 
-    ``get_scratch_dir``'s own gate fires at most once per process, so a gateway that stays up for
-    days prunes on whichever call comes first and never again -- and that first call prunes
-    nothing when it lands inside the hour the previous pass stamped, which is exactly what a
-    restart minutes after a prune does. This chore re-asks the stamped hour every tick instead of
-    once per process; the check is one ``stat`` and the scan itself goes to a detached child.
+    A process asks once per scratch root at boot, and a served profile's root is only reached
+    when one of its turns resolves the scratch dir, so a gateway that stays up for days pruned
+    each root at most once and most of them never. Every tick re-asks the stamped hour
+    (``prune_scratch_dir_if_due``: one ``stat`` per root, the pass itself in a detached child)
+    for the launch home and each served profile home, by path: this thread carries no profile
+    scope, so a home resolved here would be the launch profile's for every profile.
     """
-    from hermes_constants import prune_scratch_dir_if_due
-    prune_scratch_dir_if_due()
+    from gateway.run import _multiplex_profile_homes
+    from hermes_constants import get_routing_process_hermes_home, get_scratch_dir, prune_scratch_dir_if_due
+
+    homes = [get_routing_process_hermes_home()]
+    config = getattr(runner, "config", None)
+    if getattr(config, "multiplex_profiles", False):
+        homes += [Path(home) for _name, home in _multiplex_profile_homes(config)]
+    for home in dict.fromkeys(homes):
+        # A served home removed since the last reconcile is skipped, not re-created.
+        if home.is_dir() and prune_scratch_dir_if_due(get_scratch_dir(home, prune=False)):
+            logger.info("Scratch prune: started the idle pass for %s", home)
 
 
 def maybe_post_auto_prune_prompt(runner, loop) -> None:

@@ -4270,10 +4270,9 @@ def _start_gateway_housekeeping(
         (1, "Deferred FTS retry tick", _housekeeping_deferred_fts_retry),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),
         (1, "MCP config reconcile", _mcp_config_reconciler(runner)),
-        # One ``stat``, then a detached child: cheap enough for every tick, and the stamp -- not the
-        # tick count -- owns the hourly cadence. Per served profile: an unscoped tick resolves its
-        # root through ``get_hermes_home()``, which is the LAUNCH home on this bare thread.
-        (1, "Scratch prune tick", profile_scoped_chore(runner, housekeeping_scratch_prune)),
+        # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the
+        # stamp, not the tick count, owns the hourly cadence. Path-based: it needs no profile scope.
+        (1, "Scratch prune tick", lambda: housekeeping_scratch_prune(runner)),
         # Last: a real prune can hold this thread for a while; every other chore of the tick runs first.
         (1, "Checkpoint prune tick", _housekeeping_checkpoint_prune)]
 

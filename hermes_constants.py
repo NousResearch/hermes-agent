@@ -1108,11 +1108,9 @@ def get_scratch_dir(home: str | Path | None = None, *, prune: bool = True) -> Pa
     Every Hermes process and child gets ``TMPDIR``/``TMP``/``TEMP`` pointed here at boot (see
     :func:`export_scratch_tmp_env`), so ``tempfile`` defaults land here without call sites
     knowing. Each scratch root's idle entries (idle for ``SCRATCH_MAX_IDLE_HOURS``) are pruned at
-    most once per process and once per hour across processes (stamp file), so a fan-out of
-    children stays cheap. The
-    process gate is stamped only when a pass is handed off, so an attempt that lands inside the
-    hour costs nothing and a later call still gets the chance; a caller that outlives many hours
-    -- a gateway -- re-runs :func:`prune_scratch_dir_if_due` on its own cadence instead.
+    most once per hour across processes (stamp file), and a process asks at most once per root
+    it has handed a pass off for, so a fan-out of children stays cheap. A process that outlives
+    the hour (the gateway) re-asks :func:`prune_scratch_dir_if_due` for every root it serves.
     The pass itself runs in a detached child process (``hermes_constants_scratch_detach``): the
     directory is created and permissioned before this returns, no caller (the boot hook
     included) waits on the idle scan or the ``rmtree`` of a multi-GB entry, and the pass still
@@ -1149,58 +1147,41 @@ def prune_scratch_dir(scratch: Path | None = None, max_idle_hours: float = SCRAT
     return prune_idle_entries(root, max_idle_hours, frozenset({_SCRATCH_PRUNE_STAMP}), log_file)
 
 
-def _scratch_prune_due(scratch: Path) -> bool:
-    """True when the stamped cross-process hour has elapsed.
+def prune_scratch_dir_if_due(scratch: Path) -> bool:
+    """Start the detached idle prune of *scratch* when its hourly stamp has lapsed; True when a
+    pass was handed off.
 
-    One ``stat`` on the stamp file; an unreadable or absent stamp is due (fail-open), which
-    matches the pre-existing behaviour of treating a missing marker as "never pruned".
+    The one place that decides "is this root due, stamp it, start the pass". The boot hook and
+    every :func:`get_scratch_dir` caller reach it through the once-per-root gate below; a process
+    that outlives the hour (gateway housekeeping) calls it for each root it serves. The caller
+    names the root: nothing here resolves a home, so it is safe on a thread that carries no
+    profile scope. A stamp that cannot be read is due; one that cannot be written starts nothing.
     """
     import time
+    stamp = scratch / _SCRATCH_PRUNE_STAMP
     try:
-        return time.time() - (scratch / _SCRATCH_PRUNE_STAMP).stat().st_mtime >= _SCRATCH_PRUNE_INTERVAL_SECONDS
+        if time.time() - stamp.stat().st_mtime < _SCRATCH_PRUNE_INTERVAL_SECONDS:
+            return False
     except OSError:
-        return True
-
-
-def _run_scratch_prune(scratch: Path) -> None:
-    """Stamp the hour and hand the pass to a detached child; a failure here stays contained."""
+        pass
+    started = False
     with contextlib.suppress(Exception):
-        (scratch / _SCRATCH_PRUNE_STAMP).touch()
+        stamp.touch()
         from hermes_constants_scratch_detach import spawn_prune
 
         spawn_prune(scratch)
+        started = True
+    return started
 
 
 def _prune_scratch_dir_once(scratch: Path) -> None:
+    # Per resolved root, never per process: a CLI that boots on the default home and then
+    # re-homes to ``--profile``, or a gateway serving many homes, owes each root its own pass.
+    # A root is recorded only once a pass was handed off, so a first call that lands inside
+    # the stamped hour (a restart minutes after a prune) does not spend the root's chance.
     root = scratch.resolve()
-    if root in _scratch_pruned_roots:
-        return
-    # The gate is stamped only once a pass is actually handed off. Setting it before the
-    # hour check spent the process's single chance on a tick that pruned nothing: a process
-    # whose first call landed inside the hour the last pass stamped -- a gateway restarted
-    # minutes after a prune, say -- then returned on every later call and never pruned for
-    # the rest of its life.
-    if not _scratch_prune_due(scratch):
-        return
-    _scratch_pruned_roots.add(root)
-    _run_scratch_prune(scratch)
-
-
-def prune_scratch_dir_if_due(scratch: Path | None = None) -> None:
-    """Prune when the stamped cross-process hour has elapsed, however long this process lives.
-
-    :func:`get_scratch_dir`'s gate spends itself once per process, which suits the short-lived
-    processes it serves but strands a gateway that stays up for days: its one chance is used by
-    whichever call comes first, and if that call lands inside the hour of the previous pass it
-    prunes nothing and the process never tries again.
-
-    A long-lived caller re-runs this on its own cadence. The stamp -- not the process age --
-    decides whether a pass is due, so the hour stays the floor for every caller at once.
-    """
-    root = scratch if scratch is not None else get_scratch_dir(prune=False)
-    if not _scratch_prune_due(root):
-        return
-    _run_scratch_prune(root)
+    if root not in _scratch_pruned_roots and prune_scratch_dir_if_due(scratch):
+        _scratch_pruned_roots.add(root)
 
 
 def scratch_dir_usage_bytes(scratch: Path | None = None) -> int:
@@ -1244,18 +1225,19 @@ def apply_scratch_tmp_env(env: MutableMapping[str, str]) -> bool:
 def export_scratch_tmp_env() -> bool:
     """Boot hook: apply :func:`apply_scratch_tmp_env` to this process and reset ``tempfile``'s
     cached default so ``tempfile.gettempdir()`` follows. Call again after anything that
-    re-homes the process (``--profile`` resolution); a user-set temp var is never overridden."""
+    re-homes the process (``--profile`` resolution); a user-set temp var is never overridden,
+    and the home's scratch dir is offered its hourly prune either way."""
     changed = apply_scratch_tmp_env(os.environ)
     if changed:
         import tempfile
         tempfile.tempdir = None
-    # Pruning the scratch dir does not depend on whether TMPDIR could be repointed.
-    # When a boot environment already carries a temp value (git-bash exports
-    # TMPDIR=TMP=TEMP=/tmp), apply_scratch_tmp_env returns False before
-    # get_scratch_dir(prune=True) is ever reached, and nothing else on this path
-    # asks for the scratch dir — so the 24h prune never ran at all on such a host.
-    with contextlib.suppress(Exception):
-        _prune_scratch_dir_once(get_scratch_dir(prune=False))
+    else:
+        # A temp var the user or the OS already set is left alone (macOS exports TMPDIR to every
+        # process, git-bash sets all three), so the scratch dir was never asked for above, and
+        # nothing else on the boot path asks for it. Hermes still works in it (the system prompt
+        # names it): this home's root gets its prune here, with the home resolved as above.
+        with contextlib.suppress(RuntimeError, OSError):
+            get_scratch_dir(get_process_hermes_home())
     return changed
 
 

@@ -9,8 +9,21 @@ const SOFT_BREAK_RE = /[ \t]*\n[ \t]*/g
 
 // A file-link token ("MEDIA:/path/to/report.xlsx") renders as a chip on
 // screen; spoken, its hyphenated slug makes voices loop. It is silence, but a
-// sentence-final period/comma after it is kept ("see MEDIA:/x.py. Then").
-const MEDIA_PATH_RE = /[ \t]*MEDIA:\S+?(?=[.,;:!?)\]]*(?:\s|$))/g
+// sentence-final period/comma after it is kept ("see MEDIA:/x.py. Then"). The
+// punctuation is split off in code: a lazy tail with a punctuation lookahead
+// rescans the run at every step and is quadratic on a long "....." run.
+const MEDIA_PATH_RE = /[ \t]*MEDIA:\S(\S*)/g
+const TRAILING_SENTENCE_PUNCT = '.,;:!?)]'
+
+function trailingSentencePunct(tail: string): string {
+  let end = tail.length
+
+  while (end > 0 && TRAILING_SENTENCE_PUNCT.includes(tail[end - 1])) {
+    end -= 1
+  }
+
+  return tail.slice(end)
+}
 const LINE_FINAL_COLON_RE = /:\s*$/gm
 
 const THINKING_PREFIX_RE =
@@ -401,7 +414,7 @@ export function sanitizeTextForSpeech(text: string): string {
       .replace(MARKDOWN_LINK_RE, '$1')
       .replace(INLINE_CODE_RE, '$1')
       .replace(URL_RE, '')
-      .replace(MEDIA_PATH_RE, '')
+      .replace(MEDIA_PATH_RE, (_token: string, tail: string) => trailingSentencePunct(tail))
       .replace(EMOJI_RE, ' ')
   )
 

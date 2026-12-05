@@ -32,13 +32,27 @@ _MD_TABLE_PIPE_RE = re.compile(r"\s*\|\s*")
 # A bare URL is spoken as its host ("github.com"): the listener learns where the
 # link goes without the path being spelled out. Trailing sentence punctuation stays.
 # Credentials before an "@" ("user:secret@host") are skipped: the host is spoken.
-_URL_RE = re.compile(
-    r"https?://(?:[^/\s?#@]*@)?([^/\s?#:@]+)(?::\d+)?\S*?(?=[.,;:!?)\]]*(?:\s|$))")
+# The tail is a greedy ``\S*`` and the trailing punctuation is split off in Python:
+# a lazy tail with a punctuation lookahead rescans the run at every step, which is
+# quadratic and can stall the event loop on relayed text (a long "....." run).
+_URL_RE = re.compile(r"https?://(?:[^/\s?#@]*@)?([^/\s?#:@]+)(?::\d+)?(\S*)")
 # Local file links ("MEDIA:/Users/me/file.xlsx") are click targets on screen, not
 # speech: voices loop on the hyphenated slug ("eeeeee"). The token is silence; the
 # assistant's prose already says "the files are below". Trailing sentence
 # punctuation is left in place so "see MEDIA:/x.py. Then" keeps its full stop.
-_MEDIA_PATH_RE = re.compile(r"MEDIA:\S+?(?=[.,;:!?)\]]*(?:\s|$))")
+_MEDIA_PATH_RE = re.compile(r"MEDIA:\S(\S*)")
+_TRAILING_SENTENCE_PUNCT = ".,;:!?)]"
+
+
+def _trailing_sentence_punct(token_tail: str) -> str:
+    """The sentence punctuation that ends a URL or file token, kept in the speech."""
+    return token_tail[len(token_tail.rstrip(_TRAILING_SENTENCE_PUNCT)):]
+
+
+def _spoken_url(match: re.Match[str]) -> str:
+    host = re.sub(r"^www\.", "", match.group(1), flags=re.IGNORECASE)
+    return host + _trailing_sentence_punct(match.group(2))
+
 
 _DEGREE_UNITS = (("C", "Celsius"), ("F", "Fahrenheit"))
 # Unit suffix (regex, after a digit) -> spoken word; km/h variants before the bare "m".
@@ -126,6 +140,23 @@ def speak_markdown_tables(text: str) -> str:
     return "\n".join(out)
 
 
+def _close_final_colon(text: str) -> str:
+    """Single-line text ("Here is the list:") skips the per-line pause pass, so close a
+    final colon here too -- never a digit-preceded one ("final score 3:2" is a ratio).
+
+    Same result as ``re.sub(r"([^0-9])(?:[:;]\\s*)+$", r"\\1.", text)`` in one backward
+    scan: that regex retries the whole ":;" run from every position inside it and is
+    quadratic on a long run that does not reach the end.
+    """
+    start = len(text)
+    while start and (text[start - 1] in ":;" or text[start - 1].isspace()):
+        start -= 1
+    for index in range(max(start, 1), len(text)):
+        if text[index] in ":;" and text[index - 1] not in "0123456789":
+            return text[:index] + "."
+    return text
+
+
 def strip_markdown_for_tts(text: str) -> str:
     """Strip Markdown/Telegram formatting while preserving readable words."""
     if not text:
@@ -139,8 +170,8 @@ def strip_markdown_for_tts(text: str) -> str:
     text = speak_markdown_tables(text)
     text = _MD_IMAGE_RE.sub(lambda m: f" {m.group(1)} " if m.group(1) else " ", text)
     text = _MD_LINK_RE.sub(r"\1", text)
-    text = _URL_RE.sub(lambda m: re.sub(r"^www\.", "", m.group(1), flags=re.IGNORECASE), text)
-    text = _MEDIA_PATH_RE.sub(" ", text)
+    text = _URL_RE.sub(_spoken_url, text)
+    text = _MEDIA_PATH_RE.sub(lambda m: " " + _trailing_sentence_punct(m.group(1)), text)
     text = _MD_INLINE_CODE_RE.sub(r"\1", text)
     text = _MD_BOLD_RE.sub(r"\1", text)
     text = _MD_UNDERSCORE_BOLD_RE.sub(r"\1", text)
@@ -360,10 +391,7 @@ def smooth_whitespace_for_tts(text: str) -> str:
                           (r"(?<![A-Za-z0-9])[,.;:!?](?=[A-Za-z])", r"\g<0> "),
                           (r"\.{4,}", "...")):
         text = re.sub(pattern, repl, text)
-    # Single-line text ("Here is the list:") skips the per-line pause pass, so close a
-    # final colon here too -- never a digit-preceded one ("final score 3:2" is a ratio).
-    text = re.sub(r"([^0-9])(?:[:;]\s*)+$", r"\1.", text)
-    return text.strip()
+    return _close_final_colon(text).strip()
 
 
 # ``/reasoning show`` emits ``<think>...</think>`` in the final message: users want to
@@ -399,10 +427,7 @@ def flatten_newlines_for_payload(text: str) -> str:
     for pattern, repl in ((r"\n{2,}", ". "), (r"(?<=[.!?;:,])\n", " "), (r"\n", ". "), (r"\.\s*\.", "."),
                           (r"[ \t]{2,}", " ")):
         text = re.sub(pattern, repl, text)
-    # Single-line text ("Here is the list:") skips the per-line pause pass, so close a
-    # final colon here too -- never a digit-preceded one ("final score 3:2" is a ratio).
-    text = re.sub(r"([^0-9])(?:[:;]\s*)+$", r"\1.", text)
-    return text.strip()
+    return _close_final_colon(text).strip()
 
 
 def prepare_spoken_text(text: str, max_chars: int | None = 4000) -> str:

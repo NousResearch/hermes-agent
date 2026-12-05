@@ -239,3 +239,62 @@ def test_finalize_live_feed_faults(tmp_path, r2_server, fault):
             assert parse_mac_feed(r2_server.store[key][0].decode())['version'] == '0.28.0'
         elif fault == 'readback':
             assert [method for method, path, _ in r2_server.requests if path.endswith(key)] == ['GET', 'PUT', 'HEAD', 'GET']
+
+
+def test_publish_records_bounded_previous_tags_across_rc_upgrades_and_keeps_idempotency(tmp_path, request):
+    server = request.getfixturevalue("r2_server")
+    feed_key = "releases/darwin/stable/stable-mac.yml"
+
+    def stage_and_finalize(version: str, archive: str) -> dict:
+        legs, bytes_by_key = _inputs(version)
+        dir_path = tmp_path / archive
+        dir_path.mkdir()
+        for name, text in legs.items():
+            (dir_path / name).write_text(text, encoding="utf-8")
+        for key, value in bytes_by_key.items():
+            archive_key = key.replace(f"/v{version}/", f"/{archive}/", 1)
+            server.store[archive_key] = (value, '"e"')
+        darwin.finalize(tag=f"v{version}", dir=str(dir_path), archive=archive)
+        return parse_mac_feed(server.store[feed_key][0].decode("utf-8"))
+
+    first = stage_and_finalize("0.22.0", "rc.3-v0.22.0")
+    assert "previousTags" not in first
+
+    second = stage_and_finalize("0.23.7", "rc.2-v0.23.7")
+    assert second["previousTags"] == {"0.22.0": "rc.3-v0.22.0"}
+
+    third = stage_and_finalize("0.23.8", "rc.5-v0.23.8")
+    assert third["previousTags"] == {"0.23.7": "rc.2-v0.23.7", "0.22.0": "rc.3-v0.22.0"}
+    assert mac_feed_references(server.store[feed_key][0].decode("utf-8")) == [
+        ref
+        for entry in third["files"]
+        for ref in (entry["url"][1:], f"{entry['url'][1:]}.blockmap")
+    ]
+
+    puts_before = sum(1 for method, _, _ in server.requests if method == "PUT")
+    darwin.finalize(tag="v0.23.8", dir=str(tmp_path / "rc.5-v0.23.8"), archive="rc.5-v0.23.8")
+    puts_after = sum(1 for method, _, _ in server.requests if method == "PUT")
+    assert puts_after == puts_before
+
+    latest = third
+    for patch in range(9, 34):
+        ver = f"0.23.{patch}"
+        latest = stage_and_finalize(ver, f"rc.1-v{ver}")
+    assert len(latest["previousTags"]) == darwin._MAX_PREVIOUS_TAGS
+    assert "0.23.32" in latest["previousTags"]
+    assert "0.22.0" not in latest["previousTags"]
+
+
+def test_parse_mac_feed_rejects_malformed_previous_tags():
+    legs, _ = _inputs("0.28.0")
+    plan = merge_mac_feeds(legs, "v0.28.0")
+    feed = yaml.safe_load(plan["text"])
+    for bad in (
+        ["v0.27.0"],
+        {"not-a-version": "v0.27.0"},
+        {"0.27.0": "../escape"},
+        {"0.27.0": "https://evil.example/tag"},
+    ):
+        broken = {**feed, "previousTags": bad}
+        with pytest.raises(ValueError, match="previousTags"):
+            parse_mac_feed(yaml.safe_dump(broken, sort_keys=False))

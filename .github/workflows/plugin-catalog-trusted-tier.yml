@@ -1,0 +1,58 @@
+name: Plugin catalog trusted tier
+
+# Merge gate: a PR that adds a plugin-catalog entry at `tier: official` or `tier: verified`, or
+# moves an entry onto one of those tiers, needs an approval from teknium1 or unsupportedpastels
+# (scripts/ci/catalog_trusted_tier_approval.py). The job's check is a required status check in
+# the protect-main ruleset, so it runs on EVERY PR (no path filter) and passes at once when no
+# entry changes tier; a path-filtered required check would leave every other PR waiting forever.
+#
+# pull_request_review re-runs it when a review lands or is dismissed; the newest run's result is
+# the one the ruleset reads. Pushes after an approval dismiss it (dismiss_stale_reviews_on_push),
+# so a pushed head needs a fresh approval.
+
+on:
+  pull_request:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: catalog-trusted-tier-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  approval:
+    name: Plugin catalog trusted-tier approval
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      # The merge commit and its base; blobless sparse, since only catalog entries are read.
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/retry
+            plugin-catalog
+            scripts/ci/catalog_trusted_tier_approval.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      - name: Install ruamel.yaml
+        uses: ./.github/actions/retry
+        with:
+          command: pip install ruamel.yaml==0.18.17
+
+      - name: Require a maintainer approval for official/verified tier entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GIT_TERMINAL_PROMPT: "0"
+        run: python3 -I scripts/ci/catalog_trusted_tier_approval.py

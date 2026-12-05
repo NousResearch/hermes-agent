@@ -3,9 +3,13 @@ import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import * as gateway from '@/store/gateway'
-import { $pullRequestsByBranch, branchPrKey } from '@/store/pull-requests'
+import { $pullRequestsByBranch } from '@/store/pull-requests'
 import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
-import { $sessionWorktreesBySession } from '@/store/session-worktrees'
+import { $sessionWorktreesBySession, liveSessionBranches } from '@/store/session-worktrees'
+
+const prList = vi.fn(async (_root: string, _branches: string[], _numbers: number[]) => ({ prs: [] as unknown[] }))
+
+vi.mock('@/lib/desktop-git', () => ({ desktopGit: () => ({ review: { prList } }) }))
 
 vi.mock('@/store/coding-status', () => ({
   registerRepoStatusCwd: () => undefined,
@@ -47,6 +51,8 @@ describe('the coding row of a conversation working in several checkouts', () => 
     $pullRequestsByBranch.set({})
     _resetSessionOwnerHintsForTests()
     vi.restoreAllMocks()
+    prList.mockReset()
+    prList.mockImplementation(async () => ({ prs: [] }))
   })
 
   it('counts the live checkouts in an "N branches" chip that lists each lane, its PR and its +/-', async () => {
@@ -58,25 +64,12 @@ describe('the coding row of a conversation working in several checkouts', () => 
       lane('lane-2', 'feat/docs', 'sub-2', 'Write the docs'),
       lane('lane-3', 'feat/old', 'sub-3', 'Already landed')
     ])
-    $pullRequestsByBranch.set({
-      [branchPrKey('/repo', 'feat/parser')]: {
-        branch: 'feat/parser',
-        draft: false,
-        number: 101,
-        state: 'open',
-        title: 'Parser',
-        url: ''
-      },
+    const prs = [
+      { branch: 'feat/parser', draft: false, number: 101, state: 'open', title: 'Parser', url: '' },
       // A merged lane is finished work: it neither counts nor lists.
-      [branchPrKey('/repo', 'feat/old')]: {
-        branch: 'feat/old',
-        draft: false,
-        number: 99,
-        state: 'merged',
-        title: 'Old',
-        url: ''
-      }
-    })
+      { branch: 'feat/old', draft: false, number: 99, state: 'merged', title: 'Old', url: '' }
+    ]
+    prList.mockImplementation(async (_root, branches) => ({ prs: prs.filter(pr => branches.includes(pr.branch)) }))
 
     render(<CodingStatusRow onOpen={() => undefined} repoPath="/repo" sessionId="chat" />)
 
@@ -105,5 +98,37 @@ describe('the coding row of a conversation working in several checkouts', () => 
     await waitFor(() => expect($sessionWorktreesBySession.get().chat).toHaveLength(1))
     expect(container.querySelector('[data-slot="coding-status-branches"]')).toBeNull()
     expect(container.querySelector('[data-slot="coding-status-folder"]')?.textContent).toBe('repo')
+  })
+
+  it("drops a lane whose PR merges after the list first asked, on the next poll or focus", async () => {
+    backendReports([
+      { branch: 'main', goal: null, path: '/repo', repo: '/repo', subagent_id: null },
+      lane('lane-1', 'feat/parser', 'sub-1', 'Fix the parser')
+    ])
+    const pr = (state: string) => ({ branch: 'feat/parser', draft: false, number: 101, state, title: 'P', url: '' })
+    prList.mockImplementation(async (_root, branches) => ({ prs: branches.includes('feat/parser') ? [pr('open')] : [] }))
+
+    render(<CodingStatusRow onOpen={() => undefined} repoPath="/repo" sessionId="chat" />)
+    await screen.findByRole('button', { name: /2 branches/ })
+
+    prList.mockImplementation(async (_root, branches) => ({ prs: branches.includes('feat/parser') ? [pr('merged')] : [] }))
+    const later = Date.now() + 61_000
+    vi.spyOn(Date, 'now').mockReturnValue(later)
+    fireEvent.focus(window)
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: /branches/ })).toBeNull())
+  })
+})
+
+describe('liveSessionBranches', () => {
+  it('reads a composer folder inside a recorded checkout as that checkout, not a second branch', () => {
+    const rows = [
+      { branch: 'main', goal: null, path: '/repo', repo: '/repo', subagent_id: null },
+      lane('lane-1', 'feat/parser', 'sub-1', 'Fix the parser')
+    ]
+
+    const branches = liveSessionBranches(rows, {}, { branch: 'main', path: '/repo/src' })
+
+    expect(branches.map(branch => branch.path)).toEqual(['/repo', '/repo/.worktrees/lane-1'])
   })
 })

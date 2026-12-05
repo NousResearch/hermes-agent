@@ -23,8 +23,9 @@ import logging
 import os
 import shlex
 import threading
+from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,9 @@ MODEL_CONFIG_KEY = "_worktrees"
 MAX_ENTRIES = 200
 _GOAL_CHARS = 160
 _SHELL_BREAKS = frozenset({";", "&&", "||", "|", "&", "(", ")", "\n"})
+# Git's global options whose value is the next word (``git -c k=v -C <dir>``): skipped, not read as the subcommand.
+_GIT_VALUE_OPTIONS = frozenset({"-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix",
+                                "--exec-path", "--list-cmds"})
 
 # Root agent → its in-memory record. One lock for every tree: a write only happens on a NEW row,
 # and twenty children of one parent must not race each other's read-modify-write.
@@ -108,6 +112,8 @@ def _git_c_operands(command: str) -> list[str]:
             if tokens[index] == "-C" and index + 1 < len(tokens):
                 found.append(tokens[index + 1])
                 index += 1
+            elif tokens[index] in _GIT_VALUE_OPTIONS:
+                index += 1
             index += 1
     return found
 
@@ -120,7 +126,7 @@ def _resolve(raw: Any, base: Optional[str]) -> Optional[str]:
         if not base:
             return None
         path = os.path.join(base, path)
-    return path
+    return os.path.normpath(path)
 
 
 def _finished_in(result: Any) -> Optional[str]:
@@ -134,23 +140,35 @@ def _finished_in(result: Any) -> Optional[str]:
     return moved if isinstance(moved, str) and moved else None
 
 
+def _git_c_dir(operand: str, bases: list[str]) -> Optional[str]:
+    """A ``git -C`` operand as a directory: an absolute one as is; a relative one against the first of
+    *bases* (where the command ended, then where it started) under which it names a directory, since a
+    ``cd`` earlier in the command may have moved it."""
+    candidates = [path for path in (_resolve(operand, base) for base in bases) if path]
+    return next((path for path in candidates if os.path.isdir(path)), None)
+
+
 def _terminal_dirs(args: dict, cwd: Optional[str], result: Any) -> list[str]:
     base = _resolve(args.get("workdir"), cwd) or cwd
     # A ``cd`` under a per-command ``workdir`` never moves the session's cwd record: the result says where it went.
-    dirs = [path for path in (base, _finished_in(result)) if path]
+    finished = _finished_in(result)
+    dirs = [path for path in (base, finished) if path]
     command = args.get("command")
     if isinstance(command, str) and "git" in command:
-        dirs.extend(filter(None, (_resolve(operand, base) for operand in _git_c_operands(command))))
+        bases = [path for path in (finished, base) if path]
+        dirs.extend(filter(None, (_git_c_dir(operand, bases) for operand in _git_c_operands(command))))
     return dirs
 
 
-def _file_dirs(args: dict, cwd: Optional[str], _result: Any) -> list[str]:
-    path = _resolve(args.get("path"), cwd)
-    return [os.path.dirname(path)] if path else []
+def _file_dirs(tool_name: str, args: dict, cwd: Optional[str], result: Any) -> list[str]:
+    """The folders of every file the edit landed in (a V4A patch can touch several), else of its targets."""
+    from agent.tool_dispatch_helpers import _extract_landed_file_mutation_paths
+    paths = (_resolve(raw, cwd) for raw in _extract_landed_file_mutation_paths(tool_name, args, result))
+    return [os.path.dirname(path) for path in paths if path]
 
 
 _DIRS_BY_TOOL: dict[str, Callable[[dict, Optional[str], Any], list[str]]] = {
-    "terminal": _terminal_dirs, "write_file": _file_dirs, "patch": _file_dirs,
+    "terminal": _terminal_dirs, "write_file": partial(_file_dirs, "write_file"), "patch": partial(_file_dirs, "patch"),
 }
 
 
@@ -202,7 +220,24 @@ def stored_entries(value: Any) -> list[dict]:
     return [row for row in value if isinstance(row, dict) and isinstance(row.get("path"), str) and row["path"]]
 
 
-def _record(root: Any, rows: Iterable[dict]) -> None:
+def _merge(entries: list[dict], rows: list[dict]) -> list[dict]:
+    """*entries* with *rows* added, and a lane's row moved to the end when the lane comes back to a checkout it
+    left: a lane's LAST row is the checkout it works in now (the Desktop labels a subagent from it)."""
+    merged = list(entries)
+    for row in rows:
+        key = (row["path"], row.get("subagent_id"))
+        index = next((i for i, known in enumerate(merged) if (known["path"], known.get("subagent_id")) == key), None)
+        lane_last = next((i for i in range(len(merged) - 1, -1, -1)
+                          if merged[i].get("subagent_id") == key[1]), None)
+        if index is None:
+            if len(merged) < MAX_ENTRIES:
+                merged.append(row)
+        elif key[1] is not None and index != lane_last:
+            merged.append(merged.pop(index))
+    return merged
+
+
+def _record(root: Any, rows: list[dict]) -> None:
     session_id = getattr(root, "session_id", None)
     if not session_id or getattr(root, "_persist_disabled", False):
         return
@@ -215,10 +250,8 @@ def _record(root: Any, rows: Iterable[dict]) -> None:
         if state is None or state[0] != session_id:
             # First touch for this session id (a resumed chat keeps what it recorded before).
             state = (session_id, stored_entries(read(session_id)))
-        known = {(row["path"], row.get("subagent_id")) for row in state[1]}
-        fresh = [row for row in rows if (row["path"], row.get("subagent_id")) not in known]
-        entries = (state[1] + fresh)[:MAX_ENTRIES]
-        if len(entries) > len(state[1]):
+        entries = _merge(state[1], rows)
+        if entries != state[1]:
             write(session_id, entries)  # a failed write keeps the old state, so the next call retries
         root._session_worktrees = (session_id, entries)
 

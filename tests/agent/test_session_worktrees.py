@@ -61,8 +61,8 @@ def test_a_childs_worktree_is_listed_under_its_parent_conversation(tmp_path, mon
         # the session rows of both still name only their start folder.
         _run_tool(child, "child-task", "terminal", {"command": f"cd {lane} && git status --short", "workdir": str(repo)})
 
-        authority = SimpleNamespace(sessions={"parent": SimpleNamespace(source=None)}, persistence=db)
-        rows = _read(authority, SimpleNamespace(session_id="parent"))["worktrees"]
+        authority = SimpleNamespace(persistence=db)
+        rows = _read(authority, "parent")["worktrees"]
         assert {(r["path"], r["branch"], r["repo"], r["subagent_id"], r["goal"]) for r in rows} == {
             (str(repo), "main", str(repo), None, None),
             (str(repo), "main", str(repo), child._subagent_id, "Fix lane one"),
@@ -70,9 +70,38 @@ def test_a_childs_worktree_is_listed_under_its_parent_conversation(tmp_path, mon
         }, rows
 
         _git(repo, "worktree", "remove", str(lane))  # a removed worktree is finished work: its row drops
-        assert {r["path"] for r in _read(authority, SimpleNamespace(session_id="parent"))["worktrees"]} == {str(repo)}
+        assert {r["path"] for r in _read(authority, "parent")["worktrees"]} == {str(repo)}
     finally:
         for agent in (child, parent):
             if agent is not None:
                 agent.close()
         db.close()
+
+
+def test_checkouts_a_call_names_behind_git_options_a_cd_or_a_multi_file_patch(tmp_path):
+    from agent.session_worktrees import _DIRS_BY_TOOL
+    repo = tmp_path / "repo"
+    lane_a, lane_b = repo / ".worktrees" / "a", repo / ".worktrees" / "b"
+    lane_a.mkdir(parents=True)
+    lane_b.mkdir()
+    terminal = _DIRS_BY_TOOL["terminal"]
+    # A value-taking option before -C does not end the option scan.
+    assert str(lane_a) in terminal({"command": f"git -c core.quotePath=false -C {lane_a} status"}, str(repo), None)
+    # A relative -C after a cd resolves where the command moved to.
+    moved = terminal({"command": "cd .worktrees/a && git -C ../b status", "workdir": str(repo)}, str(repo),
+                     json.dumps({"exit_code": 0, "cwd": str(lane_a)}))
+    assert str(lane_b) in moved and str(repo / "b") not in moved
+    # A V4A patch edits every file its headers name; the result reports where each landed.
+    body = f"*** Begin Patch\n*** Update File: {lane_a}/x.py\n*** Update File: {lane_b}/y.py\n*** End Patch"
+    result = json.dumps({"success": True, "files_modified": [f"{lane_a}/x.py", f"{lane_b}/y.py"]})
+    assert _DIRS_BY_TOOL["patch"]({"mode": "patch", "patch": body}, str(repo), result) == [str(lane_a), str(lane_b)]
+
+
+def test_a_lane_that_returns_to_a_checkout_lists_it_last():
+    from agent.session_worktrees import _merge
+    a, b = {"path": "/a", "subagent_id": "sa-1", "goal": "g"}, {"path": "/b", "subagent_id": "sa-1", "goal": "g"}
+    chat = {"path": "/a", "subagent_id": None, "goal": None}
+    entries = _merge(_merge([chat], [a]), [b])
+    assert _merge(entries, [a])[-1] == a  # back in /a: the lane's latest row names /a again
+    assert _merge(entries, [b]) == entries  # already where it is: no write
+    assert _merge(entries, [chat]) == entries  # the chat's own rows never reorder

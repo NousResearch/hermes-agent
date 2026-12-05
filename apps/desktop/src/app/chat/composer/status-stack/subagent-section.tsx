@@ -16,6 +16,7 @@ import { $subagentsBySession, type SubagentProgress } from '@/store/subagents'
 
 import { SubagentControls } from './subagent-controls'
 import { SubagentTranscript } from './subagent-transcript'
+import { useSessionWorktrees } from './use-session-worktrees'
 
 interface SubagentSectionProps {
   sessionId: null | string
@@ -90,6 +91,8 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
   const items = useSessionSlice($subagentsBySession, sessionId)
   // The branch each child works on, from the conversation's checkout record (`session.worktrees`).
   const worktrees = useSessionSlice($sessionWorktreesBySession, sessionId)
+  // Polled here too: the coding row (and its chip) is hidden while the chat's own folder is no checkout.
+  useSessionWorktrees(sessionId)
   const live = items.filter(item => item.status === 'running' || item.status === 'queued')
   const seeds = live.length === 0 && seedCount > 0 ? seedRowModels(sessionId, seedCount, seedTasks) : []
   const [nowMs, setNowMs] = useState(Date.now)

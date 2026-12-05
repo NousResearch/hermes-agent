@@ -12,8 +12,8 @@ import os
 
 from persistence.core.errors import AuthorityRefusal
 
-from gateway.session_busy_controls import authorize
 from gateway.session_persistence import authority_persistence
+from gateway.session_stored_reads import _readable_target
 
 
 def handlers(connection):
@@ -23,18 +23,15 @@ def handlers(connection):
 async def session_worktrees(connection, ref, params):
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
         raise AuthorityRefusal('invalid_params')
-    authority = connection.authority
-    if ref.session_id not in authority.sessions:
-        raise AuthorityRefusal('not_found')
-    authorize(connection, ref, params, 'session:read')
-    return await asyncio.to_thread(_read, authority, ref)
+    # session.transcript's check: a stored conversation not loaded yet is readable too.
+    target = _readable_target(connection, ref, params)
+    return await asyncio.to_thread(_read, connection.authority, target)
 
 
-def _read(authority, ref):
+def _read(authority, target):
     from agent.session_worktrees import MODEL_CONFIG_KEY, head_branch, main_checkout, stored_entries
-    from gateway.session_ancillary import physical_target
     store = authority_persistence(authority)
-    tip = store.lineage.tip(physical_target(authority, ref))
+    tip = store.lineage.tip(target)
     rows = []
     for entry in stored_entries(store.sessions.get_model_config_value(tip, MODEL_CONFIG_KEY)):
         path = entry['path']

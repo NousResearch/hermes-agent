@@ -43,6 +43,7 @@ from persistence_assembly import Persistence, store_location
 _HOSTED_ROOM_IDLE_FALLBACK_SECONDS = 5.0
 _HOSTED_ROOM_ACTIVE_POLL_SECONDS = 0.25
 _HOSTED_ROOM_TERMINAL_GRACE_SECONDS = 30.0
+_HOSTED_ROOM_DEFAULT_MAX_WALL_SECONDS = 14400.0
 
 _TERMINAL_STATUSES = ("deferred", "settled", "failed", "cancelled")
 _LIVE_STATUSES = ("queued", "running", "stopping")
@@ -127,6 +128,52 @@ def _hosted_room_turn_timeout_seconds() -> float:
     except (TypeError, ValueError):
         agent_timeout = 0.0
     return (agent_timeout if agent_timeout > 0 else 1800.0) + _HOSTED_ROOM_TERMINAL_GRACE_SECONDS
+
+
+def _positive_config_float(rooms: Mapping[str, Any], key: str, root: Path) -> float | None:
+    if key not in rooms or rooms[key] is None:
+        return None
+    raw = rooms[key]
+    if isinstance(raw, bool):
+        logger.warning("ignoring non-numeric hosted_rooms.%s in %s/config.yaml", key, root)
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        logger.warning("ignoring invalid hosted_rooms.%s in %s/config.yaml", key, root)
+        return None
+    if value <= 0:
+        logger.warning("ignoring non-positive hosted_rooms.%s in %s/config.yaml", key, root)
+        return None
+    return value
+
+
+def _hosted_room_turn_timeouts(root: Path) -> tuple[float, float]:
+    """Return ``(inactivity_timeout_seconds, max_wall_seconds)`` for hosted room turns."""
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    fallback_inactivity = _hosted_room_turn_timeout_seconds()
+    token = set_hermes_home_override(str(root))
+    try:
+        config = load_user_config_effective(root / "config.yaml")
+    finally:
+        reset_hermes_home_override(token)
+    rooms = config.get("hosted_rooms", {})
+    if not isinstance(rooms, Mapping):
+        return fallback_inactivity, max(_HOSTED_ROOM_DEFAULT_MAX_WALL_SECONDS, fallback_inactivity)
+    inactivity = _positive_config_float(rooms, "turn_inactivity_timeout_seconds", root)
+    if inactivity is None:
+        inactivity = fallback_inactivity
+    max_wall = _positive_config_float(rooms, "turn_max_wall_seconds", root)
+    if max_wall is None:
+        max_wall = max(_HOSTED_ROOM_DEFAULT_MAX_WALL_SECONDS, inactivity)
+    elif max_wall < inactivity:
+        logger.warning(
+            "hosted_rooms.turn_max_wall_seconds (%.1f) < turn_inactivity_timeout_seconds (%.1f) in %s/config.yaml; clamping",
+            max_wall, inactivity, root)
+        max_wall = inactivity
+    return inactivity, max_wall
 
 
 def _grant_revoke_is_terminal(exc: PeerRunsHTTPError) -> bool:
@@ -238,6 +285,7 @@ class HostedRoomService:
             client = supplied_clients.get(key, supplied_clients.get(route.target_install_id))
             if client is not None:
                 self.peer_clients[key] = client
+        turn_inactivity_seconds, turn_max_wall_seconds = _hosted_room_turn_timeouts(self.root)
         self.runtime = HostedRoomRuntime(
             store=self.store, placement=self.placement, rooms=self.bindings, rpc=self.rpc,
             transport_resolver=self._resolve_member_transport, turn_lock=self._turn_lock,
@@ -248,7 +296,8 @@ class HostedRoomService:
             maintain=self._maintain,
             poll_interval_seconds=_HOSTED_ROOM_IDLE_FALLBACK_SECONDS,
             active_poll_interval_seconds=_HOSTED_ROOM_ACTIVE_POLL_SECONDS,
-            turn_timeout_seconds=_hosted_room_turn_timeout_seconds())
+            turn_timeout_seconds=turn_inactivity_seconds,
+            max_turn_wall_seconds=turn_max_wall_seconds)
         with _live_services_lock:
             _live_services.add(self)
 

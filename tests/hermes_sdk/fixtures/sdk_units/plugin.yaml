@@ -1,0 +1,7 @@
+name: sdk-units
+version: "0.1.0"
+description: A plugin written only against hermes_sdk
+provides_tools:
+  - convert_length
+provides_hooks:
+  - on_session_start

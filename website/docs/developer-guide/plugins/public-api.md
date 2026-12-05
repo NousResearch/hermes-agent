@@ -19,6 +19,16 @@ with a name allows that one name only.
 
 | Module | Name | Listed from |
 |---|---|---|
+| `hermes_sdk` | whole module | hermes_sdk (the plugin SDK) |
+| `hermes_sdk.config` | whole module | hermes_sdk (the plugin SDK) |
+| `hermes_sdk.experimental` | whole module | hermes_sdk (the plugin SDK) |
+| `hermes_sdk.hooks` | whole module | hermes_sdk (the plugin SDK) |
+| `hermes_sdk.paths` | whole module | hermes_sdk (the plugin SDK) |
+| `hermes_sdk.platforms` | whole module | hermes_sdk (the plugin SDK) |
+| `hermes_sdk.plugin` | whole module | hermes_sdk (the plugin SDK) |
+| `hermes_sdk.providers` | whole module | hermes_sdk (the plugin SDK) |
+| `hermes_sdk.schema` | whole module | hermes_sdk (the plugin SDK) |
+| `hermes_sdk.secrets` | whole module | hermes_sdk (the plugin SDK) |
 | `agent.account_usage` | whole module | developer-guide / plugins docs |
 | `agent.acp_client` | whole module | developer-guide / plugins docs |
 | `agent.browser_page_backend` | `BrowserPageBackend` | developer-guide / plugins docs |

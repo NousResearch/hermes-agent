@@ -9,6 +9,21 @@
   ],
   "groups": [
     {
+      "source": "hermes_sdk (the plugin SDK)",
+      "entries": [
+        "hermes_sdk",
+        "hermes_sdk.config",
+        "hermes_sdk.experimental",
+        "hermes_sdk.hooks",
+        "hermes_sdk.paths",
+        "hermes_sdk.platforms",
+        "hermes_sdk.plugin",
+        "hermes_sdk.providers",
+        "hermes_sdk.schema",
+        "hermes_sdk.secrets"
+      ]
+    },
+    {
       "source": "developer-guide / plugins docs",
       "entries": [
         "agent.account_usage",

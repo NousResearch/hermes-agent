@@ -814,6 +814,8 @@ const sidebars: SidebarsConfig = {
                 'developer-guide/delegation-provider-plugin',
                 'developer-guide/plugins/application-declarations',
                 'developer-guide/plugins/catalog-submission',
+                'developer-guide/plugins/sdk',
+                'developer-guide/plugins/sdk-reference',
                 'developer-guide/plugins/public-api',
               ],
             },

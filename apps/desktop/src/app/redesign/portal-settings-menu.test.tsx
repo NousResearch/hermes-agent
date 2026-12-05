@@ -73,7 +73,7 @@ afterEach(() => {
 })
 
 describe('the global Settings menu after the sidebar removal (HADESK-371)', () => {
-  it('keeps the search row first and lists Providers & Keys directly under Account & Plan', async () => {
+  it('keeps the search row first and lists Providers & Keys directly under Account & Plan, then Usage', async () => {
     mount()
     const items = within(await openMenu()).getAllByRole('menuitem')
     const text = items.map(item => item.textContent)
@@ -81,6 +81,19 @@ describe('the global Settings menu after the sidebar removal (HADESK-371)', () =
     expect(text[0]).toContain('Search settings…')
     expect(text[1]).toBe(labels.accountPlan)
     expect(text[text.indexOf(labels.accountPlan) + 1]).toBe('Providers & Keys')
+    expect(text[text.indexOf('Providers & Keys') + 1]).toBe('Usage')
+    expect(text).toContain('System')
+  })
+
+  it('opens System as a Settings page, never a status popover', async () => {
+    mount()
+    fireEvent.click(within(await openMenu()).getByRole('menuitem', { name: 'System' }))
+
+    const { pathname, params } = destination()
+
+    expect(pathname).toBe('/settings')
+    expect(params.get('tab')).toBe('system')
+    expect(screen.queryByRole('button', { name: 'Settings' })).toBeTruthy()
   })
 
   it('opens the active agent page on its Providers & Keys section', async () => {

@@ -566,8 +566,10 @@ export const zhOverrides = {
       keysTools: '工具',
       keysSettings: '设置',
       mcp: 'MCP',
-      archivedChats: '已归档对话',
+      archivedChats: '已归档会话',
       sessions: '会话',
+      usage: '用量',
+      system: '系统',
       backup: '备份与迁移',
       backupOnly: '备份',
       about: '关于',
@@ -1707,9 +1709,9 @@ export const zhOverrides = {
         invoices: '发票',
         plan: '套餐',
         paymentAndCredits: '支付与额度',
-        usage: '用量'
+        usage: '套餐限额'
       },
-      usage: { title: '用量' },
+      usage: { title: '套餐限额' },
       buyCredits: {
         customAmount: '自定义充值金额',
         title: '立即购买额度',
@@ -2332,6 +2334,15 @@ export const zhOverrides = {
     commandCenter: '命令中心',
     appearance: '外观',
     settings: '设置',
+    allAgents: '所有智能体',
+    agentLabel: '智能体',
+    portalBilling: '账单和额度在门户中管理',
+    status: '状态',
+    troubleshooting: '故障排查',
+    logs: '日志',
+    thisDevice: '此设备',
+    activeChats: '活跃对话',
+    versionLabel: '版本',
     changeTheme: '更改主题',
     changeColorMode: '更改颜色模式…',
     pets: {
@@ -2403,7 +2414,7 @@ export const zhOverrides = {
     },
     sectionEntries: {
       sessions: { title: '会话面板', detail: '搜索、置顶与管理会话' },
-      system: { title: '系统面板', detail: '网关状态、日志、重启/更新' },
+      system: { title: '系统面板', detail: '网关状态、日志和诊断' },
       usage: { title: '用量面板', detail: '词元、成本与技能活动' }
     },
     providerNavigate: '导航',

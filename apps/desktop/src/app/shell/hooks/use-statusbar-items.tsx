@@ -136,8 +136,9 @@ function freeTierTrialModel(status: FreeTierStatus | null): string | null {
   return status?.available ? status.model || FREE_TIER_MODEL : null
 }
 
-/** Items the redesign retires: Cron, whose Routines live on the rail (its dot is the alert). */
-const RETIRED_IN_REDESIGN = new Set(['cron'])
+/** Items the redesign retires: Cron (its Routines live on the rail, its dot is the alert) and the
+ *  Command Center (its panels moved into Settings ▸ Usage and Settings ▸ System). */
+const RETIRED_IN_REDESIGN = new Set(['cron', 'command-center'])
 
 function withoutRetiredItems(items: readonly StatusbarItem[], redesign: boolean): readonly StatusbarItem[] {
   return redesign ? items.filter(item => !RETIRED_IN_REDESIGN.has(item.id)) : items

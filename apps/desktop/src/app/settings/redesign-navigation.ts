@@ -10,11 +10,13 @@ import type { SettingsView } from './types'
  *  column and the global rail's Settings menu both list exactly these, under the same names. */
 export const REDESIGN_SETTINGS_SECTIONS = [
   'billing',
+  'usage',
   'config:appearance',
   'notifications',
   'keybinds',
   'gateway',
   'sessions',
+  'system',
   'about',
   'config:advanced'
 ] as const
@@ -34,11 +36,13 @@ export function redesignSettingsLabels(
 ): Record<RedesignSettingsSection, string> {
   return {
     billing: copy.accountPlan,
+    usage: t.commandCenter.sections.usage,
     'config:appearance': configSectionLabel(t, 'appearance'),
     notifications: t.settings.nav.notifications,
     keybinds: t.settings.nav.keybinds,
     gateway: copy.gateways,
     sessions: copy.sessions,
+    system: t.commandCenter.sections.system,
     about: copy.about,
     'config:advanced': configSectionLabel(t, 'advanced')
   }
@@ -139,6 +143,8 @@ const REDESIGN_LANDING_PAGES: Partial<Record<SettingsView, string>> = {
 /** Pages the redesign draws as one destination: the landing renders every subpage's content, so the
  *  rail lists none of them (related pages filed under the group, like Web access, stay). */
 const REDESIGN_SINGLE_PAGES: ReadonlySet<string> = new Set([
+  'usage',
+  'system',
   'notifications',
   'keybinds',
   'sessions',

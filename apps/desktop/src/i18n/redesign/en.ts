@@ -487,7 +487,7 @@ export const enRedesign: RedesignOverlay = {
   commandCenter: {
     sectionEntries: {
       system: {
-        detail: 'Machine status, logs, restart/update'
+        detail: 'Machine status, logs, and diagnostics'
       },
       sessions: {
         title: 'Chats panel',

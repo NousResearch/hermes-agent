@@ -88,6 +88,39 @@ export function testMessagingPlatform(
   })
 }
 
+export type TeamsChecklistStatus = 'failed' | 'not_verifiable' | 'verified'
+
+export interface TeamsChecklistItem {
+  name: string
+  next_step?: string
+  note?: string
+  status: TeamsChecklistStatus
+}
+
+export interface TeamsPreflightChecklist {
+  capabilities: TeamsChecklistItem[]
+  permissions: TeamsChecklistItem[]
+}
+
+export interface TeamsPreflightResponse {
+  category: string
+  checklist?: TeamsPreflightChecklist
+  message: string
+  ok: boolean
+}
+
+export function preflightTeamsConfig(
+  config: Record<string, string>,
+  profile?: ProfileScope
+): Promise<TeamsPreflightResponse> {
+  return hermesApi<TeamsPreflightResponse>({
+    ...capabilityScoped(profile),
+    path: '/api/messaging/teams/preflight',
+    method: 'POST',
+    body: { config }
+  })
+}
+
 // -- Team Gateway account links -----------------------------------------------
 // A relay-fronted instance reaches Telegram/Discord/Slack only through the shared bot; these mint
 // the one-time `/link <code>` that binds a chat account to this agent. The profile tag picks the

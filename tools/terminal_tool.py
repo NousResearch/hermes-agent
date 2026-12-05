@@ -38,6 +38,7 @@ def _redact_terminal_error_text(value: Any) -> str:
     return redact_sensitive_text("" if value is None else str(value), force=True)
 
 
+from agent.delegation_context import is_delegated_child_context
 from tools.registry import tool_error
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
@@ -138,6 +139,7 @@ def _container_profile() -> str:
 
 from approval.gate import (
     check_all_command_guards as _check_all_guards_impl,
+    get_current_session_key,
 )
 
 
@@ -252,8 +254,8 @@ def _maybe_reap_docker_orphans(container_config: dict[str, Any]) -> None:
 _task_env_overrides: dict[str, dict[str, Any]] = {}
 
 # Per-session cwd records: the durable source of truth for "which directory
-# is THIS session in". Keyed by the raw session/task key, NOT the collapsed
-# container id — the env is shared across sessions, so cwd state stored on
+# is THIS session in". Keyed by the session's own key (:func:`session_cwd_key`),
+# NOT the collapsed container id — the env is shared across sessions, so cwd state stored on
 # it is a global mutable timeshared between sessions (the wrong-worktree bug
 # class). Written after every completed command and on cwd-override
 # registration; readers resolve against it before any env-side cwd.
@@ -268,30 +270,58 @@ _container_aliases: dict[str, str] = {}
 _container_alias_lock = threading.Lock()
 
 
+def session_cwd_key(task_id: Optional[str]) -> str:
+    """The ONE key the calling session's cwd record lives under; *task_id* is the id the tool
+    call (or the caller's own session key) carries.
+
+    The session key bound to the turn when there is one: a gateway chat's key outlives the
+    turn's ``task_id`` (the session id, which rotates), and the gateway saves and restores the
+    record under it. Else the ``task_id`` (cron, one-shot runs). A delegated child inherits its
+    parent's session key (approvals, completion routing) but its directory is its own, and
+    siblings share that key, so its record stays under its task id.
+
+    Every accessor below resolves its key here, so the terminal that records a ``cd`` and the
+    tools that read it cannot disagree: keyed apart, ``execute_code`` and relative file-tool
+    paths ignored a gateway chat's ``cd``. To touch another task's record (a child's start
+    directory), call from that task's scope (``delegated_child_context``).
+    """
+    session_key = get_current_session_key(default="")
+    if is_delegated_child_context():
+        return task_id or session_key
+    return session_key or task_id or ""
+
+
+def _cwd_record_key(session_key: Optional[str]) -> str:
+    """:func:`session_cwd_key`, routed-profile qualified; None/empty keys collapse to ``"default"``."""
+    return _qualify_task_key(str(session_cwd_key(session_key) or "default"))
+
+
 def record_session_cwd(session_key: Optional[str], cwd: Optional[str]) -> None:
-    """Record *cwd* as *session_key*'s working directory (after a completed
-    command, or on workspace-override registration). None/empty keys collapse
-    to ``"default"``; non-string / empty cwds are ignored. Keys are routed-profile
-    qualified (:func:`_qualify_task_key`); the read/clear side qualifies identically."""
+    """Record *cwd* as the session's working directory (after a completed command, or on
+    workspace-override registration). Non-string / empty cwds are ignored. Keys resolve through
+    :func:`session_cwd_key` and are routed-profile qualified (:func:`_qualify_task_key`); the
+    read/clear side resolves identically."""
     if not isinstance(cwd, str) or not cwd.strip():
         return
-    key = _qualify_task_key(str(session_key or "default"))
+    key = _cwd_record_key(session_key)
     with _session_cwd_lock:
         if _session_cwd.get(key) != cwd:
             _session_cwd[key] = cwd
 
 
 def get_session_cwd(session_key: Optional[str]) -> Optional[str]:
-    """Recorded cwd for *session_key*, or None. No fallback chain on purpose:
+    """Recorded cwd for the session, or None. No fallback chain on purpose:
     callers decide what an absent record means. None/empty keys read ``"default"``."""
+    key = _cwd_record_key(session_key)
     with _session_cwd_lock:
-        return _session_cwd.get(_qualify_task_key(str(session_key or "default")))
+        return _session_cwd.get(key)
 
 
 def clear_session_cwd(session_key: str) -> None:
     """Drop a session's cwd record (session teardown)."""
+    key = _cwd_record_key(session_key)
     with _session_cwd_lock:
-        _session_cwd.pop(_qualify_task_key(session_key), None)
+        _session_cwd.pop(key, None)
 
 
 def _sanitize_cwd_for_live_env(env: Any, new_cwd: str) -> Optional[str]:
@@ -1621,19 +1651,10 @@ def terminal_tool(
         with _call_in_flight(plan.effective_task_id, task_id), shell_state_scope(_shell_state_chain(task_id)):
             env_type, cwd, effective_task_id = plan.env_type, plan.cwd, plan.effective_task_id
 
-            # Session key for cwd records: the contextvar doesn't cross tool-worker
-            # threads, so fall back to the raw task_id (the top-level agent's
-            # session_key) as a stable anchor.
-            from approval.gate import get_current_session_key
-
+            # The turn's session key (approvals, process ownership), else the raw task_id where
+            # no session is bound.
             session_key = get_current_session_key(default="") or (task_id or "")
-            # A delegated child inherits its parent's session key (approvals, completion routing),
-            # but its cwd is its own: seed_workspace records it under the child's task id, and
-            # sibling children share the parent's key, so reading cwd by that key runs one child
-            # in another's directory (its isolation worktree).
-            from agent.delegation_context import is_delegated_child_context
-
-            cwd_key = (task_id or session_key) if is_delegated_child_context() else session_key
+            cwd_key = session_cwd_key(task_id)
 
             # The supervised-gateway identity probe ends in a kernel process query
             # (psutil create_time) that has wedged for the better part of an hour on

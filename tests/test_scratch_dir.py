@@ -26,7 +26,7 @@ def test_boot_hook_and_prompt_hand_the_prune_to_one_child(scratch_prune_spawns, 
     import hermes_constants as constants
     from agent.prompt_builder import _local_host_hints
 
-    monkeypatch.setattr(constants, "_scratch_pruned_once", False)
+    monkeypatch.setattr(constants, "_scratch_pruned_roots", set())
     home = tmp_path / "launch"
     monkeypatch.setenv("HERMES_HOME", str(home))
     scratch = home / "cache" / "scratch"
@@ -37,7 +37,7 @@ def test_boot_hook_and_prompt_hand_the_prune_to_one_child(scratch_prune_spawns, 
     assert f"Scratch directory: {scratch} (TMPDIR points here" in hints[0]
     assert scratch_prune_spawns == [scratch]
 
-    monkeypatch.setattr(constants, "_scratch_pruned_once", False)  # the routed caller's own process
+    monkeypatch.setattr(constants, "_scratch_pruned_roots", set())  # the routed caller's own process
     routed = tmp_path / "routed"
     token = constants.set_hermes_home_override(routed)
     try:

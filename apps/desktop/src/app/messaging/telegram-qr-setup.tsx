@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,7 +19,9 @@ import { openExternalLink } from '@/lib/external-link'
 import { Check, ExternalLink, QrCode, Save, X } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
+import { usePortalShell } from '@/store/shell-variant'
 
+import { PageCard } from '../redesign/page-section'
 import { CREDENTIAL_CONTROL_CLASS } from '../settings/credential-key-ui'
 
 const TELEGRAM_USER_ID_RE = /^\d{3,20}$/
@@ -248,8 +250,8 @@ export function TelegramQrSetup({ onApplied, platform, scopeProfile }: TelegramQ
     }
   }
 
-  return (
-    <div className="rounded-xl border border-(--ui-stroke-secondary) bg-(--ui-surface-secondary,transparent) p-3">
+  const content = (
+    <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -386,6 +388,22 @@ export function TelegramQrSetup({ onApplied, platform, scopeProfile }: TelegramQ
           </div>
         </div>
       )}
+    </>
+  )
+
+  return <TelegramQrSetupShell>{content}</TelegramQrSetupShell>
+}
+
+function TelegramQrSetupShell({ children }: { children: ReactNode }) {
+  const portal = usePortalShell()
+
+  if (portal) {
+    return <PageCard bleed={false}>{children}</PageCard>
+  }
+
+  return (
+    <div className="rounded-xl border border-(--ui-stroke-secondary) bg-(--ui-surface-secondary,transparent) p-3">
+      {children}
     </div>
   )
 }

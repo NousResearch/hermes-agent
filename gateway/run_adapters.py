@@ -1499,8 +1499,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         timing = busy_text_timing or getattr(self, "_busy_text_timing", None)
         if timing:
             adapter._busy_text_debounce_seconds, adapter._busy_text_hard_cap_seconds = timing
-        adapter._human_delay_range_ms = (
-            getattr(self, "_human_delay", None) if human_delay is _UNSET else human_delay)
+        resolved_delay = getattr(self, "_human_delay", None) if human_delay is _UNSET else human_delay
+        adapter._human_delay_range_ms = resolved_delay if isinstance(resolved_delay, tuple) else None
 
     def _configure_profile_adapter(
         self, adapter: BasePlatformAdapter, profile_name: str, platform: Platform

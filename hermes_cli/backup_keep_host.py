@@ -24,6 +24,11 @@ included), under the same ``exclusive_maintenance`` reservation, so nothing here
   switch off (the flag the Messaging page writes), its token and settings kept, so the source
   computer keeps answering until the user switches the bot over. Written into the same merged
   ``config.yaml`` the restore publishes.
+* ``--routines-paused`` (the Desktop transfer passes it; an undo does not): every scheduled job the
+  archive brings, in the root and in each profile, arrives paused (``hermes cron pause``'s own
+  write, applied to a staged copy of the job store before it is published, so no tick ever sees a
+  runnable copy), and its first resume starts at its next future run: occurrences that fell due
+  while it was paused belong to the source computer.
 * Never taken from the archive: ``shared/nous_auth.json``, ``webapp/`` (the Webapp's sign-in
   state), ``install_id`` and lock files.
 * Replace, not merge: in the root home and in every profile the archive carries, a file the archive
@@ -112,6 +117,8 @@ _PROFILES_MANIFEST = ".keep-host-profiles.json"
 UNDO_POINT_LINE = "Undo point: "
 # The line it reads the messaging platforms ``--messaging-off`` switched off from (card names, ", ").
 MESSAGING_OFF_LINE = "Messaging switched off: "
+# The line it reads how many scheduled jobs ``--routines-paused`` paused from (a count).
+ROUTINES_PAUSED_LINE = "Routines paused: "
 # The line it reads a gateway that did not start again after the restore from: the files arrived,
 # but the agent's bots and scheduled jobs are not running until it does.
 GATEWAY_DOWN_LINE = "Gateway did not start again: "
@@ -361,11 +368,15 @@ class KeepHostImport:
     import's reservation."""
 
     def __init__(self, root: Path, members: list[str], prefix: str, source: Path,
-                 had_profiles: Optional[set[str]] = None, messaging_off: bool = False):
+                 had_profiles: Optional[set[str]] = None, messaging_off: bool = False,
+                 routines_paused: bool = False):
         self.root, self.source = root, source.resolve()
         # ``--messaging-off``: the bot names switched off, per home, in archive order.
         self.messaging_off = messaging_off
         self.switched_off: dict[str, list[str]] = {}
+        # ``--routines-paused``: the job names paused, per home.
+        self.routines_paused = routines_paused
+        self.paused: dict[str, list[str]] = {}
         self.rels: set[str] = set()
         self.profiles: set[str] = set()
         self.external = tuple(m for m in members if m.startswith(_EXTERNAL))
@@ -462,6 +473,9 @@ class KeepHostImport:
             handler = partial(_publish_config, policy=self)
         elif self.messaging_off and _home_parts(parts) == ("config.yaml",):
             handler = partial(_publish_profile_config, policy=self)
+        elif self.routines_paused and _home_parts(parts) == ("cron", "jobs.json"):
+            label = f"profile {parts[1]}" if parts[0] == "profiles" else "root"
+            handler = partial(_publish_jobs, policy=self, label=label)
         elif parts == (".env",):
             handler = _publish_env
         elif _is_auth_store(parts):
@@ -491,6 +505,32 @@ class KeepHostImport:
         for home, off in sorted(self.switched_off.items()):
             print(f"  {home}: {', '.join(off)} (token and settings kept; turn on on the Messaging page)")
 
+    def report_routines_paused(self) -> None:
+        count = sum(len(names) for names in self.paused.values())
+        if not count:
+            return
+        print(f"{ROUTINES_PAUSED_LINE}{count}")
+        for home, names in sorted(self.paused.items()):
+            print(f"  {home}: {', '.join(names)} (resume on the Routines page)")
+
+    def _pause_routines(self) -> list[str]:
+        """Confirm no job the archive brought can fire here. :func:`_publish_jobs` paused them in a
+        staged store before it was published, so a tick from outside the gateway never sees a runnable
+        copy; this reports a store that somehow holds one. A profile only this agent has is not read."""
+        from cron import jobs as cron_jobs
+        homes = [("root", self.root)] if "cron/jobs.json" in self.rels else []
+        homes += [(f"profile {name}", self.root / "profiles" / name) for name in sorted(self.profiles)
+                  if f"profiles/{name}/cron/jobs.json" in self.rels]
+        problems = []
+        for label, home in homes:
+            try:
+                with cron_jobs.use_cron_store(home):
+                    if any(_pausable(cron_jobs, job) for job in cron_jobs.list_jobs(include_disabled=True)):
+                        problems.append(f"  {label} scheduled jobs: a copied job is still active")
+            except (OSError, ValueError, RuntimeError) as exc:
+                problems.append(f"  {label} scheduled jobs: {exc}")
+        return problems
+
     def finish(self, errors: list[str]) -> list[str]:
         """After a restore with no errors, clear what the archive lacks; return problems."""
         problems = [] if errors else self._clear_absent_host_files()
@@ -504,7 +544,10 @@ class KeepHostImport:
                     print(f"  Removed {removed} file(s) the backup does not have.")
         if not errors and not problems and self.messaging_off:
             problems = self._profiles_without_config_bots_off()
+        if not errors and not problems and self.routines_paused:
+            problems = self._pause_routines()
         self.report_messaging_off()
+        self.report_routines_paused()
         if not errors and not problems and self.created:
             self._tombstone_created_profiles()
         left = sorted(p.name for p in (self.root / "profiles").glob("*")
@@ -658,6 +701,50 @@ def _write_config_member(zf: zipfile.ZipFile, member: str, target: Path, mode: O
         staged.unlink(missing_ok=True)
 
 
+def _pausable(cron_jobs: Any, job: dict[str, Any]) -> bool:
+    """A job that could fire: runnable and not finished (a recurring job in error still fires)."""
+    return cron_jobs.is_job_runnable(job) and not (
+        cron_jobs.is_terminal_job(job) and not cron_jobs._is_recoverable_error_job(job))
+
+
+def _publish_jobs(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int], *,
+                  policy: KeepHostImport, label: str) -> None:
+    """A home's ``cron/jobs.json`` with every job that could fire paused (``--routines-paused``),
+    the way ``hermes cron pause`` writes it, in a staged store renamed into place afterwards: the
+    home never holds a runnable copy, even for a tick from outside the gateway."""
+    import shutil
+    from cron import jobs as cron_jobs
+    from hermes_cli.backup_restore import (
+        _apply_restored_file_metadata, _extract_member_atomically, _restored_file_metadata,
+    )
+    from utils import atomic_replace, restore_file_mode
+    stage = target.parent.parent / f".keep-host-jobs-{secrets.token_hex(4)}"
+    staged, names = stage / "cron" / "jobs.json", []
+    # The owner and mode the restore gives this file without the pause (the store's writer re-creates
+    # the staged file 0600 as this process's user).
+    owner, file_mode = _restored_file_metadata(target, mode)
+    try:
+        staged.parent.mkdir(parents=True)
+        _extract_member_atomically(zf, member, staged, mode)
+        with cron_jobs.use_cron_store(stage):
+            # The repairs the receiver's due scan would make (an ``id`` older writers left out):
+            # pause_job resolves the store by ``id``.
+            rows = cron_jobs.load_jobs()
+            if cron_jobs._normalize_due_scan_records(rows):
+                cron_jobs.save_jobs(rows, replace=True)
+            for job in cron_jobs.list_jobs(include_disabled=True):
+                if _pausable(cron_jobs, job):
+                    cron_jobs.pause_job(job["id"], reason="Paused by the transfer: resume it to run it here",
+                                        skip_missed=True)
+                    names.append(str(job.get("name") or job["id"]))
+        restore_file_mode(staged, file_mode)
+        _apply_restored_file_metadata(Path(atomic_replace(staged, target)), owner, file_mode)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    if names:
+        policy.paused[label] = names
+
+
 def _publish_env(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int]) -> None:
     from hermes_cli.backup_restore import _extract_member_atomically
     from hermes_cli.config import _env_write_lock
@@ -743,10 +830,13 @@ def keep_host_import(args, zf: zipfile.ZipFile, members: list[str], prefix: str,
     if not getattr(args, "keep_host", False):
         if getattr(args, "messaging_off", False):
             raise KeepHostRefused("--messaging-off needs --keep-host")
+        if getattr(args, "routines_paused", False):
+            raise KeepHostRefused("--routines-paused needs --keep-host")
         yield None
         return
     policy = KeepHostImport(root, members, prefix, Path(args.zipfile).expanduser(), _had_profiles(zf, prefix),
-                            messaging_off=getattr(args, "messaging_off", False))
+                            messaging_off=getattr(args, "messaging_off", False),
+                            routines_paused=getattr(args, "routines_paused", False))
     policy.refuse_linked_folders()
     print("\nKeeping what this host set up (--keep-host):")
     print("\n".join(kept_summary(root)))

@@ -35,6 +35,7 @@ import {
   saveThreadScrollPosition,
   shouldReapplyFrozenThreadScrollOffset,
   THREAD_SCROLL_BOTTOM,
+  type ThreadScrollRestoreResizeMetrics,
   type ThreadScrollState,
   threadScrollStateFromMetrics,
   threadScrollStorageKey,
@@ -563,6 +564,40 @@ function TranscriptEdgeButton({
   )
 }
 
+/**
+ * Whether a thread resize re-pins a view that sat at the bottom the frame
+ * before it. Two triggers:
+ * - Transcript growth while a run streams. A composer-only resize (every
+ *   keystroke) grows the clearance spacer, not the rows, so it is not growth.
+ * - The viewport box shrinking under a possibly still transcript, running or
+ *   idle. Portal ends the scroller against the measured dock, so a status row
+ *   appearing or expanding takes height from the viewport without touching
+ *   scrollHeight; the browser keeps scrollTop and the last turn ends up under
+ *   the new row. A hidden pane (0px) is not a shrink, and an unsettled restore
+ *   or a historical window (`settledLive` false) owns its own position.
+ * The pre-resize metrics hold the reader's position, so a reader who scrolled
+ * up is never yanked back (#108941). An open inline edit holds the viewport
+ * (beginEditHold), and a live text selection is never scrolled out from under.
+ */
+function resizeShouldPinBottom(
+  el: HTMLElement,
+  previous: ThreadScrollRestoreResizeMetrics,
+  next: ThreadScrollRestoreResizeMetrics,
+  { running, settledLive }: { running: boolean; settledLive: boolean }
+): boolean {
+  const grew = running && shouldReapplyFrozenThreadScrollOffset(THREAD_SCROLL_BOTTOM, true, previous, next)
+
+  const shrank =
+    settledLive && previous.clientHeight > 0 && next.clientHeight > 0 && next.clientHeight < previous.clientHeight
+
+  return (
+    (grew || shrank) &&
+    !el.hasAttribute('data-editing') &&
+    threadScrollStateFromMetrics({ ...previous, scrollTop: el.scrollTop }).kind === 'bottom' &&
+    !hasTranscriptTextSelection(el)
+  )
+}
+
 // A historical window is a static display page; use-stick-to-bottom must
 // never snap scrollTop down to the bottom of a newly appended historical page
 // (including the final page that retires newerAvailable) and skip past the
@@ -1087,20 +1122,11 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     const onResize = () => {
       const nextResizeMetrics = resizeMetrics()
 
-      // Same transcript-only metric as the restore loop: a composer-only resize
-      // (every keystroke) grows the clearance spacer, not the rows, so it is
-      // distinguishable from streamed content. The pre-growth metrics hold the
-      // reader's position, so a reader who scrolled up is never yanked back
-      // (#108941); use-stick-to-bottom stays the single scroll owner otherwise.
-      // An open inline edit holds the viewport (beginEditHold), so its growing
-      // bubble is never followed.
-      if (
-        isRunningRef.current &&
-        !el.hasAttribute('data-editing') &&
-        shouldReapplyFrozenThreadScrollOffset(THREAD_SCROLL_BOTTOM, true, previousResizeMetrics, nextResizeMetrics) &&
-        threadScrollStateFromMetrics({ ...previousResizeMetrics, scrollTop: el.scrollTop }).kind === 'bottom' &&
-        !hasTranscriptTextSelection(el)
-      ) {
+      // Same transcript-only metric as the restore loop (resizeShouldPinBottom);
+      // use-stick-to-bottom stays the single scroll owner otherwise.
+      const live = { running: isRunningRef.current, settledLive: loadSettledRef.current && !isHistorical }
+
+      if (resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, live)) {
         el.scrollTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
       }
 
@@ -1111,12 +1137,13 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     el.addEventListener('scroll', update, { passive: true })
     const observer = new ResizeObserver(onResize)
     observer.observe(content)
+    observer.observe(el)
 
     return () => {
       el.removeEventListener('scroll', update)
       observer.disconnect()
     }
-  }, [contentRef, paneVisible, scrollRef])
+  }, [contentRef, isHistorical, paneVisible, scrollRef])
 
   // Persist the live position on app close, so a reading position survives a
   // quit without a session switch (the switch cleanup below only runs on

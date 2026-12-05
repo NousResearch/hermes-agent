@@ -87,9 +87,13 @@ git cat-file -e "$tree:scripts/check" 2>/dev/null || exit 0
 judge "$tree" --staged
 """,
     # stdin: "<local ref> <local sha> <remote ref> <remote sha>" per pushed ref; an all-zero
-    # local sha is a deletion. Each pushed branch tip is judged, as CI judges the PR as a whole;
-    # intermediate commits are not judged one by one.
-    "pre-push": _HOOK_HEAD + """status=0
+    # local sha is a deletion. When scripts/pre_push.py exists in this checkout, delegate stdin
+    # to it (runs changed-files ruff/oxlint/tsrs/guards for clean HEAD, else snapshot judge);
+    # otherwise check out each pushed commit and judge it directly.
+    "pre-push": _HOOK_HEAD + """if [ -f "$repo/scripts/pre_push.py" ]; then
+  exec "$py" "$repo/scripts/pre_push.py" --from-stdin
+fi
+status=0
 while read -r _ local_sha _ _; do
   case "$local_sha" in *[!0]*) ;; *) continue ;; esac
   git cat-file -e "$local_sha:scripts/check" 2>/dev/null || continue
@@ -125,8 +129,11 @@ _GUARDS = {
     "backend-imports": ["scripts/ci/check_backend_imports.py"],
 }
 # Guards that judge a diff, not a tree: they get the same base/head as the ratchet
-# (the blob-size step of repo-guards.yml).
-_DIFF_GUARDS = {"blob-size": ["scripts/ci/check_blob_size.py"]}
+# (the blob-size step of repo-guards.yml and the blocking ty new-error gate of lint.yml).
+_DIFF_GUARDS = {
+    "blob-size": ["scripts/ci/check_blob_size.py"],
+    "ty": ["scripts/ci/lint_baseline.py", "ty-gate"],
+}
 _CHECKS = (*_GUARDS, *_DIFF_GUARDS, "ruff", "health")
 
 

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $composerAttachments, addComposerAttachment, type ComposerAttachment, mainComposerScope } from './composer'

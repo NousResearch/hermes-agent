@@ -581,7 +581,7 @@ def _uvicorn_console_logging() -> None:
 
 
 def build_listener_server(served_app, host: str, port: int, *, auth_required: bool,
-                          ws_ping: Optional[tuple[float, float]] = None,
+                          ws_ping: Optional[tuple[Optional[float], Optional[float]]] = None,
                           timeout_graceful_shutdown: Optional[float] = 3, lifespan: str = "auto"):
     """uvicorn ``Config`` + ``Server`` for a dashboard or gateway-session listener (FastAPI-free, so
     the gateway can build its session listener without importing the dashboard app).

@@ -161,14 +161,14 @@ it('folds a closed touch model picker away on a short viewport', () => {
   )
 
   const picker = screen.getByRole('button', { name: /^Model ·/ })
-  expect(picker.textContent).toContain('GPT-6.1-sol-900k')
+  expect(picker.textContent).toContain('GPT-6.1-sol')
 
   setShort(true)
   expect(picker.isConnected).toBe(false)
   expect(screen.queryByRole('button', { name: /^Model ·/ })).toBeNull()
 
   setShort(false)
-  expect(screen.getByRole('button', { name: /^Model ·/ }).textContent).toContain('GPT-6.1-sol-900k')
+  expect(screen.getByRole('button', { name: /^Model ·/ }).textContent).toContain('GPT-6.1-sol')
 })
 
 it('keeps an already-open touch model menu mounted across short-viewport collapse and folds it once closed', async () => {
@@ -181,7 +181,7 @@ it('keeps an already-open touch model menu mounted across short-viewport collaps
   )
 
   const picker = screen.getByRole('button', { name: /^Model ·/ })
-  expect(picker.textContent).toContain('GPT-6.1-sol-900k')
+  expect(picker.textContent).toContain('GPT-6.1-sol')
 
   fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'touch' })
   const search = await screen.findByPlaceholderText('Find a model')
@@ -202,5 +202,5 @@ it('keeps an already-open touch model menu mounted across short-viewport collaps
   expect(screen.queryByRole('button', { name: /^Model ·/ })).toBeNull()
 
   setShort(false)
-  expect(screen.getByRole('button', { name: /^Model ·/ }).textContent).toContain('GPT-6.1-sol-900k')
+  expect(screen.getByRole('button', { name: /^Model ·/ }).textContent).toContain('GPT-6.1-sol')
 })

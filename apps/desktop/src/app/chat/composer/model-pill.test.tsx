@@ -115,7 +115,7 @@ it.each([false, true])('keeps the current model readable in the compact touch pi
   )
 
   const picker = screen.getByRole('button')
-  expect(picker.textContent).toContain('GPT-6.1-sol-900k')
+  expect(picker.textContent).toContain('GPT-6.1-sol')
   expect(picker.className).toMatch(/\bmin-w-0\b/)
   expect(picker.className).toMatch(/\bshrink\b/)
 })
@@ -132,7 +132,7 @@ it('does not keep a stale compact touch label while its model is unknown', () =>
 
   rerender(<ModelPill compact disabled={false} model={modelState({ model: '' })} />)
 
-  expect(screen.queryByText('GPT-6.1-sol-900k')).toBeNull()
+  expect(screen.queryByText('GPT-6.1-sol')).toBeNull()
 })
 
 it('returns to the exact caret or backward selection after the model menu closes', async () => {
@@ -388,5 +388,16 @@ describe('ModelPill speed-tier gating', () => {
     )
 
     expect(screen.getByText('GPT-6.1-sol · Ultrafast')).toBeTruthy()
+  })
+})
+
+// A `-900k` pick is the base model with the larger window: the pill names the base and chips the window.
+describe('ModelPill on a large-context pick', () => {
+  it('shows the base model label plus the account budget chip, never the raw -900k id', () => {
+    render(<ModelPill disabled={false} model={modelState({ contextWindow: 872_000, model: 'gpt-6.2-sol-900k' })} />)
+
+    expect(screen.getByTestId('model-pill-context').textContent).toBe('872K')
+    expect(screen.getByText(formatModelPillLabel('gpt-6.2-sol'))).toBeTruthy()
+    expect(screen.queryByText(/900k/i)).toBeNull()
   })
 })

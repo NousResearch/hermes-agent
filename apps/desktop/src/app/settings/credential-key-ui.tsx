@@ -165,7 +165,16 @@ function StoredKeyValue({
 }) {
   const { t } = useI18n()
   const revealedValue = revealable ? rowProps.revealed[varKey] : undefined
-  const stored = <Input className={className} onFocus={onEdit} readOnly value={revealedValue ?? masked} />
+  // A revealed value stays put on focus so it can be selected and copied; Hide returns the
+  // field to its click-to-replace mask.
+  const stored = (
+    <Input
+      className={className}
+      onFocus={revealedValue === undefined ? onEdit : undefined}
+      readOnly
+      value={revealedValue ?? masked}
+    />
+  )
 
   if (!revealable) {
     return stored

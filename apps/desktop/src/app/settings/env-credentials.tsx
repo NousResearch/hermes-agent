@@ -31,6 +31,13 @@ export function filterEnv(info: EnvVarInfo, key: string, q: string, cat: string,
   )
 }
 
+// A custom row that is not on disk is an unsaved draft from the add-key form: it is listed only
+// while its editor is open, so Esc on a mistaken name (or removing a stored custom key, which
+// the backend stops listing) leaves no row behind.
+export function isListedVar(info: EnvVarInfo, editing: boolean): boolean {
+  return info.is_set || editing || asText(info.category) !== 'custom'
+}
+
 export function SettingsCategoryHeading({ count, icon: Icon, title }: CategoryHeadingProps) {
   return (
     <div className="mb-3 flex items-center gap-2 text-[length:var(--conversation-text-font-size)] font-medium">
@@ -57,6 +64,9 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   const [edits, setEdits] = useState<Record<string, string>>({})
   const [revealed, setRevealed] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState<string | null>(null)
+  // One token per target profile, closed when the target changes: a reply that lands after the
+  // switch belongs to the previous profile and must not paint onto the new one's same-named row.
+  const [scopeToken, setScopeToken] = useState({ closed: false })
 
   // Best-effort cleanup of a retired localStorage flag (global "Show
   // advanced" toggle) — everything in these views is configuration-level.
@@ -70,12 +80,14 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
 
   useEffect(() => {
     let cancelled = false
+    const token = { closed: false }
 
     // Everything keyed by var name is dropped together with the reload: the
     // cached `vars`, plus any in-flight edit or revealed value. Those maps are
     // keyed by name alone, so leaving a draft behind after the target profile
     // changed left its Save button live — writing the value into the profile
     // now being targeted instead of the one it was typed for.
+    setScopeToken(token)
     setVars(null)
     setEdits({})
     setRevealed({})
@@ -92,7 +104,10 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       }
     })()
 
-    return () => void (cancelled = true)
+    return () => {
+      cancelled = true
+      token.closed = true
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload per target profile; copy is stable
   }, [profile])
 
@@ -100,19 +115,10 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
     setVars(c => (c ? { ...c, [key]: { ...c[key], ...patch } } : c))
   }
 
-  // A removed catalog key stays listed as unset; a removed custom key no longer
-  // exists anywhere (GET /api/env only lists custom keys found on disk), so its
-  // row goes too instead of lingering as an unset entry until the next reload.
-  function dropOrUnsetVar(key: string) {
-    setVars(c => {
-      if (!c) {
-        return c
-      }
-
-      return asText(c[key]?.category) === 'custom'
-        ? withoutKey(c, key)
-        : { ...c, [key]: { ...c[key], is_set: false, redacted_value: null } }
-    })
+  // Settings search caches its own GET /api/env; custom keys enter and leave it on every write.
+  function invalidateEnvConsumers() {
+    void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+    void queryClient.invalidateQueries({ queryKey: ['desktop-settings-search-env-vars'] })
   }
 
   function clearLocalState(key: string, editKey = key) {
@@ -133,7 +139,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       await setEnvVar(key, value, profile)
       patchVar(key, { is_set: true, redacted_value: redactedValue(value) })
       clearLocalState(key, editKey)
-      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+      invalidateEnvConsumers()
       notify({ kind: 'success', title: toolsets.savedTitle, message: toolsets.savedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedSave(key))
@@ -158,7 +164,7 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       await setEnvVar(key, trimmed, profile)
       patchVar(key, { is_set: true, redacted_value: redactedValue(trimmed) })
       clearLocalState(key)
-      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+      invalidateEnvConsumers()
       notify({ kind: 'success', message: toolsets.savedMessage(key), title: toolsets.savedTitle })
 
       return { ok: true }
@@ -176,9 +182,10 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
   // those for .env keys outside every catalog) and open it for editing. The
   // value is NOT written yet — the user types one and saves, and the normal
   // handleSave → setEnvVar path persists it; the row then round-trips back
-  // from the backend as a durable custom row.
+  // from the backend as a durable custom row. An unsaved row is a draft: the
+  // Keys page lists it only while its editor is open (see isListedVar).
   function addKey(key: string) {
-    if (!key || (vars && vars[key])) {
+    if (!key || vars?.[key]?.is_set) {
       return
     }
 
@@ -211,9 +218,9 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
 
     try {
       await deleteEnvVar(key, profile)
-      dropOrUnsetVar(key)
+      patchVar(key, { is_set: false, redacted_value: null })
       clearLocalState(key, editKey)
-      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+      invalidateEnvConsumers()
       notify({ kind: 'success', title: toolsets.removedTitle, message: toolsets.removedMessage(key) })
     } catch (err) {
       notifyError(err, toolsets.failedRemove(key))
@@ -229,9 +236,14 @@ export function useEnvCredentials(requestedProfile?: string): UseEnvCredentials 
       return
     }
 
+    const requested = scopeToken
+
     try {
       const result = await revealEnvVar(key, profile)
-      setRevealed(c => ({ ...c, [key]: result.value }))
+
+      if (!requested.closed) {
+        setRevealed(c => ({ ...c, [key]: result.value }))
+      }
     } catch (err) {
       notifyError(err, toolsets.failedReveal(key))
     }

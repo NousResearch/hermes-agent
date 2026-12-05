@@ -6,6 +6,7 @@ import { Field, FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { KeyRound, Plus } from '@/lib/icons'
+import { isSubmitEnter } from '@/lib/ime'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import type { EnvVarInfo } from '@/types/hermes'
 
@@ -15,7 +16,7 @@ import {
   credentialPlaceholder,
   credentialRowLabel
 } from './credential-key-ui'
-import { useEnvCredentials } from './env-credentials'
+import { isListedVar, useEnvCredentials } from './env-credentials'
 import { asText } from './helpers'
 import { SectionHeading, SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope } from './profile-scope'
@@ -102,7 +103,7 @@ function CustomKeyAddForm({ addKey, existing }: { addKey: (key: string) => void;
               onChange={e => setNewKey(e.target.value)}
               onKeyDown={e => {
                 // Ignore the Enter that confirms an IME composition candidate.
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                if (isSubmitEnter(e)) {
                   e.preventDefault()
                   handleAdd()
                 }
@@ -149,15 +150,28 @@ export function KeysSettings({ view, groupBy, onViewChange }: KeysSettingsProps)
     const cats = VIEW_CATEGORIES[view]
 
     return Object.entries(vars)
-      .filter(([, info]) => !info.channel_managed && cats.includes(asText(info.category)))
+      .filter(
+        ([key, info]) =>
+          !info.channel_managed &&
+          cats.includes(asText(info.category)) &&
+          isListedVar(info, rowProps.edits[key] !== undefined)
+      )
       .sort(([a], [b]) => a.localeCompare(b))
-  }, [vars, view])
+  }, [rowProps.edits, vars, view])
 
   const renderableKeys = useMemo(() => new Set(entries.map(([key]) => key)), [entries])
 
   // Names the add-key form must refuse: anything currently in the list,
   // including pending rows added this session (they live in `vars`).
-  const existingKeys = useMemo(() => new Set(Object.keys(vars ?? {})), [vars])
+  const existingKeys = useMemo(
+    () =>
+      new Set(
+        Object.entries(vars ?? {})
+          .filter(([key, info]) => isListedVar(info, rowProps.edits[key] !== undefined))
+          .map(([key]) => key)
+      ),
+    [rowProps.edits, vars]
+  )
 
   // A freshly added custom key opens straight into its value editor.
   const handleAddKey = useCallback(

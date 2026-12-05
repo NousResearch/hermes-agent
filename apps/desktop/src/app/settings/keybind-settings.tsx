@@ -155,9 +155,7 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
 
         <SettingsPageSearchField onChange={setQuery} placeholder={k.search} value={query} />
 
-        {!redesign &&
-          includeScreenshot &&
-          (!isSearching || searchState.screenshotMatches) && <ScreenshotSettings />}
+        {!redesign && includeScreenshot && (!isSearching || searchState.screenshotMatches) && <ScreenshotSettings />}
 
         {(!isSearching || searchState.shortcutMatches) && (
           <ShortcutBindings
@@ -213,12 +211,9 @@ function matchShortcuts(
   const matches = (label: string, id: string) =>
     needle.length === 0 || label.toLowerCase().includes(needle) || id.toLowerCase().includes(needle)
   const actions = actionList.filter(
-    action =>
-      action.id !== KEYBIND_PANEL_ACTION && matches(labels[action.id] ?? action.label ?? action.id, action.id)
+    action => action.id !== KEYBIND_PANEL_ACTION && matches(labels[action.id] ?? action.label ?? action.id, action.id)
   )
-  const primary = primaryActions.filter(action =>
-    matches(labels[action.id] ?? action.label ?? action.id, action.id)
-  )
+  const primary = primaryActions.filter(action => matches(labels[action.id] ?? action.label ?? action.id, action.id))
   const readonly = KEYBIND_READONLY.filter(shortcut => matches(labels[shortcut.id] ?? shortcut.id, shortcut.id))
 
   return { actions, nested: actions.length > 0 || readonly.length > 0, primary, readonly }
@@ -227,11 +222,7 @@ function matchShortcuts(
 /** The desktop gestures live in the redesign's folded Advanced card, not in
  *  the shortcut lists: match their manifest copy and keywords ("HUD",
  *  "screenshot", "modifier", "tap", …) so a hit there is not dropped. */
-function gestureSearchMatches(
-  targets: ReturnType<typeof settingSearchTargets>,
-  needle: string,
-  isSearching: boolean
-) {
+function gestureSearchMatches(targets: ReturnType<typeof settingSearchTargets>, needle: string, isSearching: boolean) {
   const matches = (id: string) => {
     if (!isSearching) {
       return true
@@ -286,7 +277,9 @@ function useShortcutSearch({
     screenshotMatches: gesture.screenshot,
     shortcutMatches,
     showAdvanced,
-    visible: isSearching ? matched : { actions: actionList, nested: false, primary: primaryActions, readonly: KEYBIND_READONLY }
+    visible: isSearching
+      ? matched
+      : { actions: actionList, nested: false, primary: primaryActions, readonly: KEYBIND_READONLY }
   }
 }
 
@@ -458,7 +451,11 @@ function KeybindRow({ action }: { action: KeybindActionMeta }) {
           ) : combos.length > 0 ? (
             combos.map((combo, index) => (
               <Fragment key={combo}>
-                {index > 0 && <span aria-hidden className="px-0.5 text-[0.7rem] text-(--ui-text-tertiary)">/</span>}
+                {index > 0 && (
+                  <span aria-hidden className="px-0.5 text-[0.7rem] text-(--ui-text-tertiary)">
+                    /
+                  </span>
+                )}
                 <KbdCombo combo={combo} />
               </Fragment>
             ))
@@ -516,7 +513,11 @@ function ReadonlyRow({ shortcut }: { shortcut: KeybindReadonly }) {
       <div className="flex shrink-0 items-center gap-1">
         {shortcut.keys.map((key, index) => (
           <Fragment key={key}>
-            {index > 0 && <span aria-hidden className="px-0.5 text-[0.7rem] text-(--ui-text-tertiary)">/</span>}
+            {index > 0 && (
+              <span aria-hidden className="px-0.5 text-[0.7rem] text-(--ui-text-tertiary)">
+                /
+              </span>
+            )}
             <KbdCombo combo={key} />
           </Fragment>
         ))}

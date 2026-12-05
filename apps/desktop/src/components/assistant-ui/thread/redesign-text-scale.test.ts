@@ -11,9 +11,17 @@ const here = dirname(fileURLToPath(import.meta.url))
 const transcript = parseCssBlocks(readFileSync(join(here, 'redesign.css'), 'utf8'))
 
 /** styles.css derives these from the chat text scale; a redesign rule that sets them is the size. */
-const SCALED_TOKENS = ['--conversation-tool-font-size', '--conversation-caption-font-size', '--conversation-line-height']
+const SCALED_TOKENS = [
+  '--conversation-tool-font-size',
+  '--conversation-caption-font-size',
+  '--conversation-line-height'
+]
 /** The transcript's own text steps, each `calc(<step> * var(--chat-text-scale, 1))`. */
-const SCALED_STEPS = ['--portal-conversation-meta-size', '--portal-conversation-body-size', '--portal-conversation-meta-line']
+const SCALED_STEPS = [
+  '--portal-conversation-meta-size',
+  '--portal-conversation-body-size',
+  '--portal-conversation-meta-line'
+]
 
 const blocks = (block = transcript): { prelude: string; decls: { prop: string; value: string }[] }[] =>
   block.children.flatMap(child => [child, ...blocks(child)])

@@ -59,7 +59,6 @@ import { setStatusbarItemGroup, useStatusbarContributions } from './panes'
 import { useStatusRequester } from './status-requester'
 import type { SidebarActions, WiringActions } from './types'
 
-
 export function LegacySessionRedirect() {
   const { sessionId } = useParams()
 

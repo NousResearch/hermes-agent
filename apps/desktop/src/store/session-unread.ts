@@ -387,6 +387,39 @@ export function markSessionUnreadFinished(storedSessionId: string, profileHint?:
   )
 }
 
+type UnseenCompletionListener = (storedSessionId: string, runtimeId: string | undefined) => void
+
+const unseenCompletionListeners = new Set<UnseenCompletionListener>()
+
+/** Hear each chat that finished while the user was looking elsewhere: the live busy→idle edge, at
+ *  the moment it lights the chat's unread dot. Returns the unsubscribe. */
+export function onUnseenCompletion(listener: UnseenCompletionListener): () => void {
+  unseenCompletionListeners.add(listener)
+
+  return () => {
+    unseenCompletionListeners.delete(listener)
+  }
+}
+
+/** The live busy→idle edge's writer (session-states.ts): the unread dot, then every
+ *  {@link onUnseenCompletion} listener. Out-of-band writers keep {@link markSessionUnreadFinished}. */
+export function markCompletionUnseen(
+  storedSessionId: string,
+  profileHint: null | string | undefined,
+  runtimeId?: string
+) {
+  markSessionUnreadFinished(storedSessionId, profileHint)
+
+  // A listener (an OS notification) must never break the session state transition that called here.
+  for (const listener of unseenCompletionListeners) {
+    try {
+      listener(storedSessionId, runtimeId)
+    } catch (error) {
+      console.warn('unseen-completion listener failed', error)
+    }
+  }
+}
+
 /** ACK — the user opened (or is looking at) this session: watermark := its
  *  current message_count, and any explicit marker is retired. */
 function ackSessionRow(row: SessionInfo): void {

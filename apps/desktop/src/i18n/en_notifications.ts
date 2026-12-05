@@ -4,7 +4,7 @@ export const enNotifications = {
   intro: 'OS notifications (not in-app toasts). Per device.',
   enableAll: 'Enable notifications',
   enableAllDesc: 'Off silences every notification below.',
-  focusedHint: 'Completion alerts only fire while Hermes is in the background.',
+  focusedHint: 'Completion alerts for the chat on screen only fire while Hermes is in the background.',
   kinds: {
     approval: {
       label: 'Approval needed',
@@ -16,7 +16,7 @@ export const enNotifications = {
     },
     turnDone: {
       label: 'Response ready',
-      description: 'A turn finished while Hermes was in the background.'
+      description: 'A reply finished while you were in another chat or another app.'
     },
     turnError: {
       label: 'Turn failed',

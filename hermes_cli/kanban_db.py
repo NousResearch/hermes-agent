@@ -1641,8 +1641,38 @@ def add_comment(conn: sqlite3.Connection, task_id: str, author: str, body: str) 
             "INSERT INTO task_comments (task_id, author, body, created_at) "
             "VALUES (?, ?, ?, ?)", (task_id, author.strip(), body.strip(), now),
         )
-        _append_event(conn, task_id, "commented", {"author": author, "len": len(body)})
+        event_payload = {"author": author, "len": len(body)}
+        if _is_blocked_needs_input(conn, task_id):
+            # A comment never clears a block (only ``answer_blocked_task`` /
+            # ``unblock_task`` do). Mark the event so a card that was "answered"
+            # by comment alone is findable by query, not by reading prose.
+            event_payload["on_blocked_needs_input"] = True
+        _append_event(conn, task_id, "commented", event_payload)
         return int(cur.lastrowid or 0)
+
+
+def _is_blocked_needs_input(conn: sqlite3.Connection, task_id: str) -> bool:
+    row = conn.execute(
+        "SELECT status, block_kind FROM tasks WHERE id = ?", (task_id,),
+    ).fetchone()
+    return bool(row) and row["status"] == "blocked" and row["block_kind"] == "needs_input"
+
+
+NEEDS_INPUT_COMMENT_WARNING = (
+    "{tid} is BLOCKED on needs_input: a comment does NOT unblock it and no agent "
+    "will be woken. If this comment answers the block, use "
+    "`hermes kanban answer {tid} <text>` (records the answer and unblocks "
+    "atomically); `hermes kanban unblock {tid}` if no answer is needed."
+)
+
+
+def needs_input_comment_warning(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    """Warning text when ``task_id`` is blocked on ``needs_input`` (commenting
+    there looks like answering but changes nothing), else ``None``. Call AFTER
+    ``add_comment`` from any surface that can show the caller a message."""
+    if _is_blocked_needs_input(conn, task_id):
+        return NEEDS_INPUT_COMMENT_WARNING.format(tid=task_id)
+    return None
 
 
 def _require_task(conn: sqlite3.Connection, task_id: str) -> None:
@@ -3513,11 +3543,17 @@ def _landing_status_after_parents(conn: sqlite3.Connection, task_id: str) -> str
     return "ready" if _parents_satisfied(conn, task_id) else "todo"
 
 
-def unblock_task(conn: sqlite3.Connection, task_id: str) -> bool:
+def unblock_task(
+    conn: sqlite3.Connection, task_id: str, *, event_extra: Optional[dict] = None,
+) -> bool:
     """``blocked``/``scheduled`` -> its resumable phase (parent re-gated; ``review``
-    when that is where it left off), closing any leaked run first."""
+    when that is where it left off), closing any leaked run first.
+
+    Nestable (savepoint) so :func:`answer_blocked_task` commits the answer comment
+    and this transition together; it has no post-commit side effects.
+    ``event_extra`` is merged into the ``unblocked`` event payload."""
     now = int(time.time())
-    with write_txn(conn):
+    with write_txn(conn, allow_nested=True):
         resume_status = (
             _resume_status_from_events(conn, task_id)
             if _task_status(conn, task_id) == "blocked"
@@ -3546,15 +3582,144 @@ def unblock_task(conn: sqlite3.Connection, task_id: str) -> bool:
         )
         if cur.rowcount != 1:
             return False
-        _append_event(
-            conn, task_id, "unblocked",
-            (
-                {"status": new_status, "resume_status": resume_status}
-                if new_status != "ready" or resume_status != "ready"
-                else None
-            ),
+        payload = (
+            {"status": new_status, "resume_status": resume_status}
+            if new_status != "ready" or resume_status != "ready" or event_extra
+            else None
         )
+        if event_extra:
+            payload = {**payload, **event_extra}
+        _append_event(conn, task_id, "unblocked", payload)
         return True
+
+
+# Block reasons that ask for something only a human can supply (a credential,
+# a login, a physical or in-browser action). A free-text answer does not satisfy
+# these, so ``answer_blocked_task`` demands an explicit confirmation for them. This
+# is a refusal guard, never an authorisation: a miss just means no extra flag is
+# demanded; a hit costs the answerer one flag.
+_HUMAN_ACTION_BLOCK_RE = re.compile(
+    r"\b(credential|password|passphrase|api[ _-]?key|secret|token|\bpat\b|oauth|"
+    r"log[ -]?in|sign[ -]?in|2fa|mfa|otp|verification code|captcha|vpn|ssh key|"
+    r"certificate|payment|card number|in person|physically|"
+    r"approve (it |this )?in|provide access|grant access)\b",
+    re.IGNORECASE,
+)
+
+
+class AnswerRefused(ValueError):
+    """``answer_blocked_task`` refused; nothing was written. ``code`` is stable."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _norm_identity(name: Optional[str]) -> str:
+    return (name or "").strip().casefold()
+
+
+def _block_context(conn: sqlite3.Connection, task_id: str) -> tuple[Optional[str], set[str]]:
+    """``(reason, blocked_identities)`` for the block currently on *task_id*:
+    the newest ``blocked`` event's reason and every identity that could be "the
+    blocked agent" -- the assignee, the profile of the run that filed the block,
+    and the author of any ``BLOCKED:`` comment since the last unblock."""
+    row = conn.execute(
+        "SELECT id, run_id, payload FROM task_events WHERE task_id = ? AND kind = 'blocked' "
+        "ORDER BY id DESC LIMIT 1", (task_id,),
+    ).fetchone()
+    reason = _json_dict(_row_get(row, "payload")).get("reason") if row else None
+    who: set[str] = set()
+    task = conn.execute("SELECT assignee FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if task and task["assignee"]:
+        who.add(_norm_identity(task["assignee"]))
+    if row and row["run_id"] is not None:
+        run = conn.execute("SELECT profile FROM task_runs WHERE id = ?", (row["run_id"],)).fetchone()
+        if run and run["profile"]:
+            who.add(_norm_identity(run["profile"]))
+    since = conn.execute(
+        "SELECT COALESCE(MAX(id), 0) AS i FROM task_events WHERE task_id = ? AND kind = 'unblocked'",
+        (task_id,),
+    ).fetchone()["i"]
+    for c in conn.execute(
+        "SELECT c.author, c.body FROM task_comments c WHERE c.task_id = ? AND c.body LIKE 'BLOCKED:%' "
+        "AND c.created_at >= COALESCE((SELECT created_at FROM task_events WHERE id = ?), 0)",
+        (task_id, since),
+    ).fetchall():
+        who.add(_norm_identity(c["author"]))
+    if not reason:
+        last = conn.execute(
+            "SELECT body FROM task_comments WHERE task_id = ? AND body LIKE 'BLOCKED:%' "
+            "ORDER BY id DESC LIMIT 1", (task_id,),
+        ).fetchone()
+        reason = last["body"] if last else None
+    who.discard("")
+    return reason, who
+
+
+def answer_blocked_task(
+    conn: sqlite3.Connection, task_id: str, *, answerer: str, body: str,
+    acting_as: Optional[str] = None, confirm_human_action: bool = False,
+) -> dict:
+    """Answer a ``needs_input`` block: record *body* as a comment by *answerer*
+    AND return the card to the queue, in ONE write transaction -- either both
+    happen or neither does. This is the only supported way to answer a block;
+    ``add_comment`` alone leaves the card blocked forever (``_has_sticky_block``).
+
+    Refuses (raises :class:`AnswerRefused`, nothing written) when: the body is
+    empty; the card is missing, not ``blocked`` or not ``block_kind='needs_input'``;
+    the answerer (or ``acting_as``, the real invoking identity when it differs from
+    the attributed author) is the blocked agent restating its own question; or the
+    block reason asks for a credential / human action and
+    ``confirm_human_action`` is not set. The ``unblocked`` event records
+    ``via='answer'``, ``answered_by`` and ``comment_id``.
+    """
+    if not body or not body.strip():
+        raise AnswerRefused("empty_answer", "an answer needs a non-empty body")
+    if not answerer or not answerer.strip():
+        raise AnswerRefused("no_answerer", "an answer needs an answering identity")
+    with write_txn(conn):
+        row = conn.execute(
+            "SELECT status, block_kind FROM tasks WHERE id = ?", (task_id,),
+        ).fetchone()
+        if row is None:
+            raise AnswerRefused("unknown_task", f"unknown task {task_id}")
+        if row["status"] != "blocked":
+            raise AnswerRefused(
+                "not_blocked",
+                f"{task_id} is not blocked (status={row['status']}); nothing to answer. "
+                f"Use `hermes kanban comment` for a plain note.",
+            )
+        if row["block_kind"] != "needs_input":
+            raise AnswerRefused(
+                "not_needs_input",
+                f"{task_id} is blocked as {row['block_kind'] or 'untyped'}, not needs_input; "
+                f"`answer` only resolves questions. Use `hermes kanban unblock {task_id} <reason>` "
+                f"once the blocker itself is cleared.",
+            )
+        reason, blocked_ids = _block_context(conn, task_id)
+        actors = {_norm_identity(answerer), _norm_identity(acting_as)} - {""}
+        if actors & blocked_ids:
+            raise AnswerRefused(
+                "self_answer",
+                f"{sorted(actors & blocked_ids)[0]!r} is the agent that filed this block; "
+                f"an agent restating its own question is not an answer.",
+            )
+        if reason and _HUMAN_ACTION_BLOCK_RE.search(reason) and not confirm_human_action:
+            raise AnswerRefused(
+                "human_action_unconfirmed",
+                f"{task_id} was blocked asking for a credential or human action "
+                f"({_first_line(reason, 140)!r}). Text alone may not satisfy it; if it "
+                f"genuinely has, re-run with --confirm-human-action.",
+            )
+        comment_id = add_comment(conn, task_id, answerer, f"ANSWER: {body.strip()}")
+        if not unblock_task(conn, task_id, event_extra={
+            "via": "answer", "answered_by": answerer.strip(), "comment_id": comment_id,
+            "block_kind": "needs_input", "human_action_confirmed": bool(confirm_human_action),
+        }):
+            raise AnswerRefused("unblock_failed", f"could not unblock {task_id}")  # rolls the comment back
+        status = _task_status(conn, task_id)
+    return {"task_id": task_id, "comment_id": comment_id, "status": status}
 
 
 def reopen_review_task(conn: sqlite3.Connection, task_id: str) -> bool:

@@ -37,11 +37,12 @@ import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 
+import { messagingPageOwners } from './portal/agent-paging'
 import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
 import { sessionRowKey } from './simplified-session-identity'
 import { ambiguousSessionIds, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
-import { sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
+import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
@@ -274,24 +275,42 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   // Older chats are paged in from inside the agent that owns them (HADESK-268), so each agent answers
   // for its own profile's page flag. The flags are keyed by profile alone and come from the machine
   // the list was read from (portal-agent-groups' chat counts read them the same way).
-  const pagedProfiles = useMemo(() => {
-    const paged = new Set(Object.keys(truncated).filter(profile => truncated[profile]))
-
-    const pageable = new Set<string>(props.onLoadMoreMessaging ? pageableMessaging : [])
-
-    for (const row of messaging) {
-      if (pageable.has(normalizeSessionSource(row.source) ?? '')) {
-        paged.add(row.profile || 'default')
-      }
-    }
-
-    return paged
-  }, [messaging, pageableMessaging, props.onLoadMoreMessaging, truncated])
+  const messagingPages = useMemo(
+    () =>
+      messagingPageOwners({
+        messaging,
+        platforms: props.onLoadMoreMessaging ? pageableMessaging : [],
+        scope: messagingProfile,
+        totals: messagingTotals
+      }),
+    [messaging, messagingProfile, messagingTotals, pageableMessaging, props.onLoadMoreMessaging]
+  )
 
   const agentHasMore = useCallback(
-    (agent: SimplifiedAgent) =>
-      !showArchived && agent.connectionId === agents.owner && pagedProfiles.has(agent.targetProfile || agent.profile),
-    [agents.owner, pagedProfiles, showArchived]
+    (agent: SimplifiedAgent) => {
+      const profile = agent.targetProfile || agent.profile
+      const open = (other: SimplifiedAgent) =>
+        !hiddenAgents.includes(agentKey(other)) && (expanded[agentKey(other)] ?? true)
+
+      // Until a page says whose they are, unloaded messaging chats stay reachable: from the agents
+      // they were loaded from, or from every open agent once all of those are folded.
+      const unowned =
+        messagingPages.maybe.has(profile) ||
+        (messagingPages.unknown &&
+          !agents.agents.some(
+            other =>
+              other.connectionId === agents.owner &&
+              messagingPages.maybe.has(other.targetProfile || other.profile) &&
+              open(other)
+          ))
+
+      return (
+        !showArchived &&
+        agent.connectionId === agents.owner &&
+        (Boolean(truncated[profile]) || messagingPages.owners.has(profile) || unowned)
+      )
+    },
+    [agents, expanded, hiddenAgents, messagingPages, showArchived, truncated]
   )
 
   const pinned = useMemo(

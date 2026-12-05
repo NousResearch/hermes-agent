@@ -3,6 +3,7 @@ import type { HermesSkin } from '@hermes/shared/skin'
 import type { TranslucencyState } from '@hermes/shared/translucency'
 
 import type { ChallengeOutcome } from '../electron/challenge-window'
+import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
@@ -296,6 +297,9 @@ declare global {
         // `org` picks a team for the Webapp's gateway-side discovery; Desktop ignores it.
         discover: (org?: string) => Promise<DesktopCloudDiscoverResult>
         agentSignIn: (dashboardUrl: string, agentId?: string) => Promise<DesktopCloudAgentSignInResult>
+        // Every signed-in Nous Portal account and its machines (electron/cloud-machines-types.ts).
+        // Optional: the Webapp's browser bridge does not offer it.
+        machines?: CloudMachinesBridge
       }
       profile: {
         getDefault: () => Promise<DesktopProfileRoute | null>

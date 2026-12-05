@@ -54,11 +54,18 @@ function formatBytes(size: number): string {
  *  `backup` / `debug share` / `curator` / `memory` (the dashboard System page's
  *  ops section). Spawn-based actions tail their logs inline via the shared
  *  /api/actions status endpoint. */
+/** Backup copies config.yaml; a cloud agent on remote configuration has none (as in Settings), and
+ *  nothing runs before the machine has said which it is. */
+function useBackupGate() {
+  const support = useHostSupport()
+
+  return { blocked: support.pending || !support.configFile, unavailable: !support.configFile }
+}
+
 export function MaintenancePanel() {
   const { t } = useI18n()
   const mm = t.commandCenter.maintenance
-  // Backup copies config.yaml; a cloud agent on remote configuration has none (as in Settings).
-  const backupUnavailable = !useHostSupport().configFile
+  const backup = useBackupGate()
 
   // A fresh object per launch: the backend reuses one fixed name per op, so a bare name
   // would leave the tail effect's deps unchanged when the same op runs again.
@@ -243,8 +250,8 @@ export function MaintenancePanel() {
           onRun={() => void shareDebug()}
         />
         <OpRow
-          description={backupUnavailable ? t.settings.backup.unavailableHere : mm.backupDesc}
-          disabled={actionStatus?.running === true || backupUnavailable}
+          description={backup.unavailable ? t.settings.backup.unavailableHere : mm.backupDesc}
+          disabled={actionStatus?.running === true || backup.blocked}
           label={mm.backup}
           onRun={() => void launch(mm.backup, runBackup)}
         />

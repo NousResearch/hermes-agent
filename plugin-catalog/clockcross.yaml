@@ -14,7 +14,7 @@ description: >-
   cdc_crossings lists every crossing, safe ones included. Static analysis: the
   design is read and elaborated by Yosys, never simulated. Honours clockcross.toml
   project files (clocks, reset order, constants, SDC, waivers with reasons).
-  Disclosure: reads, read-only, the design files, include directories, project
+  Disclosure — reads, read-only, the design files, include directories, project
   file and SDC files you name, plus every file the sources `include and every
   existing file a string literal names (memory files for $readmemh); each is
   checked against Hermes' read denylist and a 64 MiB size limit before Yosys

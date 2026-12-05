@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from hermes_constants import get_default_hermes_root, get_hermes_home
+
 # Raw-bytes INGEST budget: deliberately the 50MB download cap, NOT the 20MB provider
 # payload cap — that one is enforced post-resize at the call sites.
 _MAX_INGEST_BYTES = 50 * 1024 * 1024
@@ -102,7 +104,6 @@ async def resolve_image_source(
 def _cached_image_candidates(name: str) -> list[Path]:
     """Where a bare generated-image name may live: this profile's cache, then the shared `friend`
     profile's. Rooted at the active Hermes home (never the real ~/.hermes), so isolated homes stay isolated."""
-    from hermes_constants import get_default_hermes_root, get_hermes_home
     bases = [get_hermes_home(), get_default_hermes_root() / "profiles" / "friend"]
     out: list[Path] = []
     for base in bases:

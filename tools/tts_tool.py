@@ -43,7 +43,8 @@ from speech.synthesis.delivery import (
     _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
     _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
 from speech.synthesis.providers import (
-    _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
+    _elevenlabs_has_speakable_text, _generate_edge_tts, _generate_elevenlabs,
+    _generate_gemini_tts, _generate_minimax_tts,
     _generate_mistral_tts, _generate_xai_tts, _resolve_minimax_tts_runtime)
 from speech.synthesis.local import _generate_kittentts, _generate_neutts, _generate_piper_tts
 from speech.synthesis.plugins import (
@@ -497,6 +498,14 @@ def text_to_speech_tool(
     command_provider_config = _resolve_command_provider_config(provider, tts_config)
     max_len = _resolve_max_text_length(provider, tts_config)
     chunks = _split_text_for_tts(text, max_len)
+    if provider == "elevenlabs":
+        chunks = [chunk for chunk in chunks if _elevenlabs_has_speakable_text(chunk)]
+        if not chunks:
+            return json.dumps({
+                "success": True, "silent": True, "file_path": None, "file_paths": [],
+                "media_tag": "", "provider": provider, "voice_compatible": False,
+                "chunk_count": 0, "delivery_file_count": 0, "combined_chunks": False,
+            })
     if not chunks:
         return tool_error("Text is required", success=False)
     if len(chunks) > 1:

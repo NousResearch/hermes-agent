@@ -456,6 +456,37 @@ class SQLiteProfileRepairAdmin(AdminFile):
         with self._writer("rekey_legacy_main_sessions") as holder:
             return holder._execute_write(_do)
 
+    def session_key_profiles(self) -> dict[str, str]:
+        """session_id -> the profile named in the row's own session_key, for every keyed session
+        row of the store: the evidence a routing-only rekey needs (the target session must be on
+        the profile's namespace). An unkeyed or malformed key is absent."""
+        if self._absent():
+            return {}
+        with self._reader() as holder:
+            rows = holder._read_all(
+                "SELECT id, session_key FROM sessions WHERE session_key LIKE 'agent:%'")
+        found: dict[str, str] = {}
+        for row in rows:
+            profile = session_key_profile(row["session_key"])
+            if profile is not None:
+                found[row["id"]] = profile
+        return found
+
+    def rekey_legacy_main_routing_rows(self, routes: Iterable[str], profile: str) -> int:
+        """``agent:main:...`` -> ``agent:<profile>:...`` for the ROUTING rows alone (#same-as
+        rekey_legacy_main_sessions's routing half): the session rows are already on the profile's
+        namespace and must not be touched. Same rename/rewrite/duplicate-drop rule; one write
+        transaction."""
+        wanted = [r for r in routes if r and r.startswith(_LEGACY_MAIN_PREFIX)]
+        if not wanted:
+            return 0
+        new_ns = _session_key_namespace(profile) + ":"
+
+        def _do(conn) -> int:
+            return _rekey_routing_rows(conn, wanted, new_ns, profile)
+        with self._writer("rekey_legacy_main_routing_rows") as holder:
+            return holder._execute_write(_do)
+
     def delete_gateway_routing_rows(self, rows: Iterable[tuple[str, str]]) -> int:
         wanted = list(rows)
         if not wanted:
@@ -537,6 +568,39 @@ class SQLiteProfileRepairAdmin(AdminFile):
                 (POLICY_PREFIX, API_BINDING_PREFIX, len(namespace), namespace))
         return sorted({r["id"] for r in rows
                        if str((_receipt(r["value"]) or {}).get("route") or "").startswith(_LEGACY_MAIN_PREFIX)})
+
+    def legacy_main_session_briefs(self, ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        """Identity + preview for ``--legacy-main ask``: the row's key/label, title, message count
+        and first user message (bounded), so an operator can decide whose chat the row is without
+        opening the store. Absent ids are absent from the mapping."""
+        wanted = [i for i in dict.fromkeys(ids) if i]
+        if not wanted or self._absent():
+            return {}
+        briefs: dict[str, dict[str, Any]] = {}
+        with self._reader() as holder:
+            rows = holder._read_all(
+                f"SELECT id, session_key, profile_name, title, display_name, message_count "
+                f"FROM sessions WHERE id IN ({_session_ids_placeholders(wanted)}) "
+                f"ORDER BY started_at, id", wanted)
+            for row in rows:
+                briefs[row["id"]] = {
+                    "session_key": row["session_key"], "profile_name": _stored_profile(row["profile_name"]),
+                    "title": row["title"], "display_name": row["display_name"],
+                    "message_count": int(row["message_count"] or 0), "first_user_message": None}
+            if not briefs:
+                return briefs
+            sid_marks = _session_ids_placeholders(list(briefs))
+            for row in holder._read_all(
+                    f"SELECT m.session_id, m.content FROM messages m JOIN "
+                    f"(SELECT session_id, MIN(id) AS first_id FROM messages "
+                    f"WHERE session_id IN ({sid_marks}) AND role = 'user' AND active = 1 "
+                    f"GROUP BY session_id) f ON f.first_id = m.id", list(briefs)):
+                brief = briefs.get(row["session_id"])
+                if brief is None or brief["first_user_message"] is not None:
+                    continue
+                text = row["content"] if isinstance(row["content"], str) else ""
+                brief["first_user_message"] = text[:400]
+        return briefs
 
     def key_profiles_for_chat(self, platform: str, chat_id: str) -> set[str]:
         """Profiles whose keyed sessions hold *(platform, chat_id)* in this store: the evidence for

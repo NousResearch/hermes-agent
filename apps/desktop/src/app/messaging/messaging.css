@@ -1,3 +1,5 @@
+@import '../capabilities/connectors/redesign/connections.css';
+
 /* Agent › Settings › Messaging (895:17703); rendered only by the redesign's AgentMessaging. */
 .agent-messaging {
   display: grid;
@@ -53,7 +55,7 @@
 }
 
 /* The page: the Apps tab's column and stack, with the list's own 35px rhythm. */
-:root[data-shell='portal'] .msg-page {
+:root[data-shell='portal'] .conn-page.msg-page {
   gap: 2.25rem;
 }
 
@@ -63,16 +65,16 @@
   gap: 0.75rem;
 }
 
-:root[data-shell='portal'] .msg-sections {
+:root[data-shell='portal'] .conn-sections.msg-sections {
   gap: 2.25rem;
 }
 
-:root[data-shell='portal'] .msg-grid {
+:root[data-shell='portal'] .conn-grid.msg-grid {
   column-gap: 2rem;
   row-gap: 1rem;
 }
 
-:root[data-shell='portal'] .msg-app-row {
+:root[data-shell='portal'] .conn-app-row.msg-app-row {
   gap: 0.625rem;
   min-height: 3.125rem;
   padding-block: 0;
@@ -101,8 +103,12 @@
   -webkit-line-clamp: 1;
 }
 
-:root[data-shell='portal'] .msg-row-action {
+:root[data-shell='portal'] .conn-cta-btn.msg-row-action {
+  display: inline-flex;
   min-width: max-content;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
 }
 
 /* ── Chips (2937:10668) ─────────────────────────────────────────────────────────────────── */
@@ -184,12 +190,16 @@
 
 /* ── Toolbar and status filter (240×234 menu) ──────────────────────────────────────────── */
 
-:root[data-shell='portal'] .msg-toolbar {
+:root[data-shell='portal'] .conn-toolbar.msg-toolbar {
   gap: 1.25rem;
 }
 
-:root[data-shell='portal'] .msg-filter-btn {
+:root[data-shell='portal'] .conn-filter-btn.msg-filter-btn {
+  display: inline-flex;
   flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
 }
 
 :root[data-shell='portal'] .msg-filter-dot {
@@ -261,6 +271,10 @@
   color: var(--portal-text-primary);
 }
 
+:root[data-shell='portal']:not(.dark) .msg-filter-option.is-selected {
+  background: var(--portal-surface-control);
+}
+
 :root[data-shell='portal'] .msg-filter-option:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-inset);
@@ -296,7 +310,7 @@
 
 /* ── The 640px platform drawer (2937:10668) ────────────────────────────────────────────── */
 
-:root[data-shell='portal'] .msg-sheet {
+:root[data-shell='portal'] .conn-sheet.msg-sheet {
   width: min(40rem, 100vw);
   max-width: 100vw;
 }
@@ -741,11 +755,11 @@
 /* ── Narrow viewports (max-width 639.98px) ─────────────────────────────────────────────── */
 
 @media (max-width: 639.98px) {
-  :root[data-shell='portal'] .msg-page {
+  :root[data-shell='portal'] .conn-page.msg-page {
     gap: 1.25rem;
   }
 
-  :root[data-shell='portal'] .msg-grid {
+  :root[data-shell='portal'] .conn-grid.msg-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 

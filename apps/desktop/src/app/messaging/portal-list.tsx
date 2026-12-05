@@ -3,7 +3,7 @@ import './messaging.css'
 import type * as React from 'react'
 import { useMemo, useState } from 'react'
 
-import { StatusDot, type StatusTone } from '@/components/status-dot'
+import type { StatusTone } from '@/components/status-dot'
 import { Codicon } from '@/components/ui/codicon'
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { MessagingCatalogPlatform, MessagingPlatformInfo } from '@/hermes'
@@ -50,6 +50,14 @@ export function availableMessagingTones(platforms: readonly MessagingPlatformInf
   return FILTER_TONES.filter(tone => platforms.some(platform => platformStatusTone(platform) === tone))
 }
 
+/** A filter whose last matching platform changed state falls back to All instead of an empty list. */
+export function clampMessagingFilter(
+  filter: MessagingStatusFilter,
+  platforms: readonly MessagingPlatformInfo[]
+): MessagingStatusFilter {
+  return filter !== 'all' && availableMessagingTones(platforms).includes(filter) ? filter : 'all'
+}
+
 /** The one status chip a row carries, plus the waiting count beside it. */
 export function platformChip(
   platform: MessagingPlatformInfo,
@@ -94,10 +102,7 @@ export function MessagingChips({
     <span className="msg-chips">
       {chip && (
         <span className={cn('msg-chip', `is-${chip.tone}`)} data-tone={chip.tone}>
-          <StatusDot
-            className="msg-chip-dot"
-            tone={chip.tone === 'danger' ? 'bad' : chip.tone === 'attention' ? 'warn' : chip.tone}
-          />
+          <span aria-hidden className="msg-chip-dot" />
           <span>{chip.label}</span>
         </span>
       )}
@@ -144,18 +149,19 @@ export function MessagingToolbar({
   const counts = useMemo(() => messagingFilterCounts(platforms), [platforms])
   const tones = useMemo(() => availableMessagingTones(platforms), [platforms])
   const showFilter = tones.length > 1
+  const activeFilter = clampMessagingFilter(filter, platforms)
   const [open, setOpen] = useState(false)
-  const active = filter !== 'all' ? counts[filter] : 0
+  const active = activeFilter !== 'all' ? counts[activeFilter] : 0
 
   return (
     <div className="conn-toolbar msg-toolbar">
-      <label className="conn-search msg-search">
+      <div className="conn-search msg-search">
         <Codicon aria-hidden className="conn-search-icon" name="search" size="1rem" />
         <input
           aria-label={placeholder}
           onChange={event => onQueryChange(event.target.value)}
           placeholder={placeholder}
-          type="search"
+          type="text"
           value={query}
         />
         {query ? (
@@ -168,7 +174,7 @@ export function MessagingToolbar({
             <Codicon aria-hidden name="close" size="0.75rem" />
           </button>
         ) : null}
-      </label>
+      </div>
 
       {showFilter ? (
         <Popover onOpenChange={setOpen} open={open}>
@@ -180,17 +186,19 @@ export function MessagingToolbar({
                 type="button"
               >
                 {m.filter}
-                {filter === 'all' ? null : <span className="msg-filter-dot">·</span>}
-                {filter === 'all' ? null : <span className="msg-filter-count">{active}</span>}
+                {activeFilter === 'all' ? null : <span className="conn-filter-badge msg-filter-dot">·</span>}
+                {activeFilter === 'all' ? null : (
+                  <span className="conn-filter-badge msg-filter-count">{active}</span>
+                )}
                 <Codicon aria-hidden className="msg-filter-chevron" name="chevron-down" size="0.75rem" />
               </button>
             </PopoverTrigger>
           </PopoverAnchor>
-          <PopoverContent align="end" className="msg-filter-popover" sideOffset={8}>
+          <PopoverContent align="end" className="msg-filter-popover" sideOffset={8} variant="menu">
             <p className="msg-filter-label">{m.filterShow}</p>
             <div aria-label={m.filter} className="msg-filter-options" role="radiogroup">
               {(['all', ...FILTER_TONES] as const).map(tone => {
-                const selected = filter === tone
+                const selected = activeFilter === tone
 
                 return (
                   <button
@@ -320,9 +328,10 @@ export function MessagingList({
   const { t } = useI18n()
   const m = t.messaging
   const needle = normalize(query)
-  const visiblePlatforms = platforms.filter(platform => messagingMatches(platform, filter, query))
+  const activeFilter = clampMessagingFilter(filter, platforms)
+  const visiblePlatforms = platforms.filter(platform => messagingMatches(platform, activeFilter, query))
   const visibleCatalog = catalog.filter(
-    row => filter === 'all' && (!needle || normalize(`${row.title} ${row.name}`).includes(needle))
+    row => activeFilter === 'all' && (!needle || normalize(`${row.title} ${row.name}`).includes(needle))
   )
 
   const sections: SectionSpec<MessagingPlatformInfo | MessagingCatalogPlatform>[] = [
@@ -344,7 +353,7 @@ export function MessagingList({
     <>
       <PageStickyControls>
         <MessagingToolbar
-          filter={filter}
+          filter={activeFilter}
           onFilterChange={onFilterChange}
           onQueryChange={onQueryChange}
           placeholder={m.search}

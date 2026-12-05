@@ -1,19 +1,20 @@
 import './messaging.css'
 
 import type * as React from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { useSheetExitPayload } from '@/components/ui/sheet'
-import type {
-  MessagingCatalogPlatform,
-  MessagingPlatformInfo,
-  PairingUser,
-  ProfileScope,
-  TelegramOnboardingApplyResponse
+import {
+  type MessagingCatalogPlatform,
+  type MessagingPlatformInfo,
+  type PairingUser,
+  type ProfileScope,
+  profileScopeKey,
+  type TelegramOnboardingApplyResponse
 } from '@/hermes'
 
-import { type CatalogInstallHandlers, catalogRowId, catalogRowsWithKept } from './catalog-platforms'
+import { type CatalogInstallHandlers, catalogRowId } from './catalog-platforms'
 import { hasChanges, platformChanges } from './live-apply'
 import { MessagingList, type MessagingStatusFilter } from './portal-list'
 import { CatalogSheet, MessagingPortalSkeleton, PlatformSheet } from './sheets'
@@ -75,6 +76,23 @@ export function MessagingPortal({
   const navigate = useNavigate()
   const [listFilter, setListFilter] = useState<MessagingStatusFilter>('all')
   const routePlatformId = useMemo(() => new URLSearchParams(location.search).get('platform'), [location.search])
+  const scopeKey = profileScopeKey(scopeProfile)
+
+  // The install-in-flight row is kept while the refreshed list drops it; dedupe by name so the
+  // row never renders twice with a duplicate React key.
+  const catalogRows = useMemo(() => {
+    const byName = new Map<string, MessagingCatalogPlatform>()
+
+    for (const row of available) {
+      byName.set(row.name, row)
+    }
+
+    if (keptCatalog) {
+      byName.set(keptCatalog.name, byName.get(keptCatalog.name) ?? keptCatalog)
+    }
+
+    return [...byName.values()]
+  }, [available, keptCatalog])
 
   const openPlatformSheet = useCallback(
     (id: string) => {
@@ -105,9 +123,9 @@ export function MessagingPortal({
   const sheetCatalog = useMemo(
     () =>
       routePlatformId && !sheetPlatform
-        ? (catalogRowsWithKept(available, keptCatalog).find(row => catalogRowId(row) === routePlatformId) ?? null)
+        ? (catalogRows.find(row => catalogRowId(row) === routePlatformId) ?? null)
         : null,
-    [available, keptCatalog, routePlatformId, sheetPlatform]
+    [catalogRows, routePlatformId, sheetPlatform]
   )
 
   // The sheet body stays filled while the panel slides away: the live payload, then the last one
@@ -118,6 +136,11 @@ export function MessagingPortal({
       ? { kind: 'catalog' as const, row: sheetCatalog }
       : null
   const { payload: activeSheet, release: releaseSheet } = useSheetExitPayload(liveSheet)
+
+  // A profile switch is a new backend: the old sheet's pairing/link state must not survive it.
+  useEffect(() => {
+    releaseSheet()
+  }, [releaseSheet, scopeKey])
 
   const pendingCounts = Object.fromEntries(
     Object.entries(pendingByPlatform).map(([id, rows]) => [id, rows.length])
@@ -133,7 +156,7 @@ export function MessagingPortal({
           <MessagingPortalSkeleton label={loadingLabel} />
         ) : (
           <MessagingList
-            catalog={catalogRowsWithKept(available, keptCatalog)}
+            catalog={catalogRows}
             filter={listFilter}
             onFilterChange={setListFilter}
             onOpenCatalog={row => openPlatformSheet(catalogRowId(row))}
@@ -153,7 +176,7 @@ export function MessagingPortal({
           approving={approving}
           edits={edits[activeSheet.platform.id] || {}}
           hasEdits={sheetHasEdits}
-          key={activeSheet.platform.id}
+          key={`${scopeKey}:${activeSheet.platform.id}`}
           onApprove={onApprove}
           onClear={key => onClear(activeSheet.platform, key)}
           onClose={closePlatformSheet}
@@ -166,6 +189,7 @@ export function MessagingPortal({
           open={Boolean(sheetPlatform)}
           pending={pendingByPlatform[activeSheet.platform.id] ?? []}
           platform={activeSheet.platform}
+          revokeDialog={revokeDialog}
           saving={saving}
           scopeProfile={scopeProfile}
         />
@@ -181,8 +205,6 @@ export function MessagingPortal({
           scopeProfile={scopeProfile}
         />
       ) : null}
-
-      {revokeDialog}
     </>
   )
 }

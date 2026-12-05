@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { ErrorBanner } from '@/components/ui/error-state'
-import { SheetCloseButton } from '@/components/ui/sheet'
+import { SheetCloseButton, SheetTitle } from '@/components/ui/sheet'
 import { installMessagingCatalogPlatform, type MessagingCatalogPlatform, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Download } from '@/lib/icons'
@@ -201,7 +201,9 @@ export function CatalogPlatformDetail({
             </span>
             <div className="msg-sheet-heading">
               <div className="msg-sheet-titlerow">
-                <h2 className="msg-sheet-title">{row.title}</h2>
+                <SheetTitle asChild>
+                  <h2 className="msg-sheet-title">{row.title}</h2>
+                </SheetTitle>
                 <CatalogInfoBadge badge={row.badge} />
               </div>
               <p className="msg-sheet-desc">{row.summary}</p>

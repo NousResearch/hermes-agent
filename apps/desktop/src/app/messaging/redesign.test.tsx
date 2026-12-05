@@ -8,6 +8,8 @@ import { $settingsScopeOverride } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
 import type { MessagingCatalogPlatform, MessagingPlatformInfo } from '@/types/hermes'
 
+import { clampMessagingFilter } from './portal-list'
+
 import { MessagingView } from './index'
 
 const getMessagingPlatforms = vi.fn()
@@ -24,6 +26,7 @@ const installMessagingCatalogPlatform = vi.fn()
 const getRelayLinks = vi.fn()
 
 vi.mock('@/hermes', () => ({
+  profileScopeKey: (scope: unknown) => JSON.stringify(scope ?? null),
   approvePairing: (platformId: string, requestId: string, profile?: null | string) =>
     approvePairing(platformId, requestId, profile),
   getMessagingPlatforms: (profile?: null | string) => getMessagingPlatforms(profile),
@@ -214,6 +217,15 @@ describe('Messaging redesign list', () => {
 
     expect(within(rowFor('Slack')).getByRole('button', { name: 'Manage' })).toBeTruthy()
     expect(screen.queryByText('Discord')).toBeNull()
+  })
+
+  it('clamps a stale status filter back to All so the list never traps', () => {
+    expect(clampMessagingFilter('bad', [platform({ configured: true, enabled: true, state: 'connected' })])).toBe(
+      'all'
+    )
+    expect(
+      clampMessagingFilter('bad', [platform({ configured: true, enabled: true, state: 'startup_failed' })])
+    ).toBe('bad')
   })
 
   it('hides the filter when every platform shares one status', async () => {
@@ -469,5 +481,22 @@ describe('Messaging redesign flows', () => {
     expect(await screen.findByText(/security\.allow_lazy_installs/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Install' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+  })
+})
+
+describe('Messaging redesign install dedupe', () => {
+  it('never duplicates the catalog row while its install is in flight', async () => {
+    getMessagingPlatforms.mockResolvedValue({ available: [qqbot], platforms: [platform()] })
+    installMessagingCatalogPlatform.mockImplementation(() => new Promise(() => {}))
+
+    await renderMessaging()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Install' }))
+    expect(await screen.findByRole('heading', { name: 'qqbot' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'qqbot' })).toBeNull())
+    expect(screen.getAllByRole('button', { name: 'Install' })).toHaveLength(1)
   })
 })

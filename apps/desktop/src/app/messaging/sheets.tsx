@@ -7,17 +7,18 @@ import { Button } from '@/components/ui/button'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { ErrorBanner } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
-import { Sheet, SheetCloseButton, SheetContent } from '@/components/ui/sheet'
+import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
-import type {
-  MessagingCatalogPlatform,
-  MessagingEnvVarInfo,
-  MessagingPlatformInfo,
-  PairingUser,
-  ProfileScope,
-  TelegramOnboardingApplyResponse
+import {
+  type MessagingCatalogPlatform,
+  type MessagingEnvVarInfo,
+  type MessagingPlatformInfo,
+  type PairingUser,
+  type ProfileScope,
+  profileScopeKey,
+  type TelegramOnboardingApplyResponse
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
@@ -240,6 +241,7 @@ interface PlatformSheetProps {
   open: boolean
   pending: PairingUser[]
   platform: MessagingPlatformInfo
+  revokeDialog: React.ReactNode
   saving: null | string
   scopeProfile: ProfileScope | undefined
 }
@@ -263,6 +265,7 @@ export function PlatformSheet({
   open,
   pending,
   platform,
+  revokeDialog,
   saving,
   scopeProfile
 }: PlatformSheetProps) {
@@ -315,7 +318,9 @@ export function PlatformSheet({
               </span>
               <div className="msg-sheet-heading">
                 <div className="msg-sheet-titlerow">
-                  <h2 className="msg-sheet-title">{platform.name}</h2>
+                  <SheetTitle asChild>
+                    <h2 className="msg-sheet-title">{platform.name}</h2>
+                  </SheetTitle>
                   <MessagingChips pending={pending.length} platform={platform} />
                 </div>
                 <p className="msg-sheet-desc">{platform.description}</p>
@@ -351,7 +356,7 @@ export function PlatformSheet({
             {platform.relay_fronted ? (
               <section className="msg-sheet-section">
                 <h3 className="msg-sheet-section-title">{m.relayLink.title}</h3>
-                <RelayLinkSetup platform={platform} scopeProfile={scopeProfile} />
+                <RelayLinkSetup key={profileScopeKey(scopeProfile)} platform={platform} scopeProfile={scopeProfile} />
               </section>
             ) : null}
 
@@ -447,6 +452,7 @@ export function PlatformSheet({
             ) : null}
           </div>
         </div>
+        {revokeDialog}
       </SheetContent>
     </Sheet>
   )
@@ -492,14 +498,16 @@ function SheetSetupSections({
     <>
       {platform.id === 'telegram' ? (
         <section className="msg-sheet-section" data-sheet-section="quick-setup">
-          <TelegramQrSetup
-            actionsSlot={footerSlot}
-            onApplied={onTelegramApplied}
-            onReadyChange={onReadyChange}
-            platform={platform}
-            scopeProfile={scopeProfile}
-            variant="sheet"
-          />
+          <div className="msg-sheet-card">
+            <TelegramQrSetup
+              actionsSlot={footerSlot}
+              onApplied={onTelegramApplied}
+              onReadyChange={onReadyChange}
+              platform={platform}
+              scopeProfile={scopeProfile}
+              variant="sheet"
+            />
+          </div>
         </section>
       ) : null}
 

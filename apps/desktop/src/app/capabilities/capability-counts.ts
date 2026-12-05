@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { getMessagingPlatforms, type ProfileScope } from '@/hermes'
+import { getMessagingPlatforms, type ProfileScope, profileScopeKey } from '@/hermes'
 import { getServers, serverEnabled } from '@/lib/mcp-servers'
 import {
   $agentPlugins,
@@ -11,6 +11,7 @@ import {
   isDesktopRelevantPlugin,
   loadAgentPlugins
 } from '@/store/agent-plugins'
+import { $platformsChangeTick } from '@/store/live-sync'
 import { $gatewayState } from '@/store/session'
 
 import { useHermesConfigRecord } from '../hooks/use-config-record'
@@ -81,11 +82,22 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
 
 /** Platforms this agent has set up — the Messaging tab's count (how many are usable). */
 export function useMessagingCount(scope: ProfileScope, enabled = true): CapabilityCount {
-  const profile = !scope ? null : typeof scope === 'string' ? scope : (scope.profile ?? null)
+  const platformsTick = useStore($platformsChangeTick)
+  const scopeKey = profileScopeKey(scope)
+  const scopeRef = useRef(scope)
+  scopeRef.current = scope
   const [value, setValue] = useState<number | undefined>(undefined)
   const [failed, setFailed] = useState(false)
   const [tick, setTick] = useState(0)
   const retry = useCallback(() => setTick(current => current + 1), [])
+  const [prevKey, setPrevKey] = useState(scopeKey)
+
+  // A new scope is a new backend: no count from the previous one may stand in for it.
+  if (prevKey !== scopeKey) {
+    setPrevKey(scopeKey)
+    setValue(undefined)
+    setFailed(false)
+  }
 
   useEffect(() => {
     if (!enabled) {
@@ -95,7 +107,7 @@ export function useMessagingCount(scope: ProfileScope, enabled = true): Capabili
     let cancelled = false
 
     try {
-      getMessagingPlatforms(profile ?? undefined)
+      getMessagingPlatforms(scopeRef.current)
         .then(result => {
           if (!cancelled) {
             setValue(result.platforms.filter(platform => platform.configured).length)
@@ -115,7 +127,7 @@ export function useMessagingCount(scope: ProfileScope, enabled = true): Capabili
     return () => {
       cancelled = true
     }
-  }, [enabled, profile, tick])
+  }, [enabled, platformsTick, scopeKey, tick])
 
   return { failed, retry, value }
 }

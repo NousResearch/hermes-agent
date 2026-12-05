@@ -294,7 +294,12 @@ export function TelegramQrSetup({
       />
 
       {setup && qrDataUrl && (
-        <div className="mt-3 grid gap-4 border-t border-(--ui-stroke-secondary) pt-3 lg:grid-cols-[minmax(0,1fr)_240px]">
+        <div
+          className={cn(
+            'mt-3 grid gap-4 border-t border-(--ui-stroke-secondary) pt-3',
+            !(sheet && ready) && 'lg:grid-cols-[minmax(0,1fr)_240px]'
+          )}
+        >
           <div className="grid content-start gap-3">
             {phase === 'waiting' && (
               <div className="flex flex-wrap items-center gap-2">

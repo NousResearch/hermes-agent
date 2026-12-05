@@ -22,7 +22,7 @@ import { persistentAtom } from '@/lib/persisted'
 import { modeLayout } from '@/store/interface-mode'
 
 import { allPaneIds, findGroupOfPane, isLayoutNode, type LayoutNode } from './model'
-import { stripPresetLivePanes } from './preset-tree'
+import { stripPresetLivePanes, stripPresetResting } from './preset-tree'
 import { $activePresetId, $dismissedPanes, $hiddenTreePanes, $layoutTree, applyTree } from './store'
 
 const LAYOUT_LOCK_KEY = 'hermes.desktop.layoutLock.v1'
@@ -34,11 +34,20 @@ export interface LayoutLock {
   presetId: null | string
   /** Panes the arrangement leaves closed (hidden, dismissed or folded to a rail). */
   resting: string[]
+  /** Panes chrome-toggled off at pin time. `$hiddenTreePanes` is memory-only, so
+   *  a window that never saw that choice needs the record to restore it. */
+  hidden: string[]
+  /** Panes dismissed (removed from the tree) at pin time — per-scope storage
+   *  cannot carry a pin into another scope on its own. */
+  dismissed: string[]
   /** The arrangement every chat shows while the lock is on. */
   tree: LayoutNode | null
 }
 
-const EMPTY_LOCK: LayoutLock = { enabled: false, presetId: null, resting: [], tree: null }
+const EMPTY_LOCK: LayoutLock = { dismissed: [], enabled: false, hidden: [], presetId: null, resting: [], tree: null }
+
+const stringList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string' && id.length > 0) : []
 
 /** Decode leniently: a record written by an older build, or one a person edited
  *  by hand, must never take the window down — an unusable tree simply unlocks. */
@@ -58,9 +67,11 @@ function decodeLock(raw: string): LayoutLock {
   }
 
   return {
+    dismissed: stringList(value.dismissed),
     enabled: true,
+    hidden: stringList(value.hidden),
     presetId: typeof value.presetId === 'string' && value.presetId.length > 0 ? value.presetId : null,
-    resting: Array.isArray(value.resting) ? value.resting.filter((id): id is string => typeof id === 'string') : [],
+    resting: stringList(value.resting),
     tree: value.tree as LayoutNode
   }
 }
@@ -103,10 +114,18 @@ export function lockLayoutToCurrent(): boolean {
     return false
   }
 
+  // Everything the record says about panes is filtered against the STRIPPED
+  // geometry: a hidden or dismissed live tile names nothing on apply, and
+  // writing its id here would put tile ids back into a stored layout (#94260
+  // is the same leak through saved presets).
+  const placed = new Set(allPaneIds(geometry))
+
   $layoutLock.set({
+    dismissed: [...$dismissedPanes.get()].filter(id => placed.has(id)),
     enabled: true,
+    hidden: [...$hiddenTreePanes.get()].filter(id => placed.has(id)),
     presetId: $activePresetId.get(),
-    resting: restingPanes(tree),
+    resting: stripPresetResting(restingPanes(tree), geometry),
     tree: geometry
   })
 
@@ -121,7 +140,22 @@ export function repinLayoutLock(presetId: string, tree: LayoutNode, resting: rea
     return
   }
 
-  $layoutLock.set({ enabled: true, presetId, resting: [...resting], tree: structuredClone(tree) })
+  const geometry = stripPresetLivePanes(structuredClone(tree))
+
+  if (!geometry) {
+    return
+  }
+
+  const placed = new Set(allPaneIds(geometry))
+
+  $layoutLock.set({
+    dismissed: [...$dismissedPanes.get()].filter(id => placed.has(id)),
+    enabled: true,
+    hidden: [...$hiddenTreePanes.get()].filter(id => placed.has(id)),
+    presetId,
+    resting: stripPresetResting(resting, geometry),
+    tree: geometry
+  })
 }
 
 /** Stop forcing an arrangement; every scope keeps the layout it has now. */
@@ -133,6 +167,12 @@ export function disableLayoutLock(): void {
 
 const sameTree = (a: LayoutNode | null, b: LayoutNode | null): boolean => JSON.stringify(a) === JSON.stringify(b)
 
+const sameMembers = (a: Iterable<string>, b: readonly string[]): boolean => {
+  const left = new Set(a)
+
+  return left.size === new Set(b).size && b.every(id => left.has(id))
+}
+
 /** Put the pinned arrangement on screen in the CURRENT scope. Returns true when
  *  it changed something, so callers can skip redundant work. */
 export function applyLockedLayout(): boolean {
@@ -143,12 +183,39 @@ export function applyLockedLayout(): boolean {
   }
 
   const current = $layoutTree.get()
+  const placed = new Set(allPaneIds(lock.tree))
+  const hidden = lock.hidden.filter(id => placed.has(id))
+  const dismissed = lock.dismissed.filter(id => placed.has(id))
 
-  if (sameTree(current, lock.tree) && $activePresetId.get() === lock.presetId) {
+  // Geometry alone is not the arrangement: a window or scope can already carry
+  // the pinned tree and preset while showing a DIFFERENT set of panes (nothing
+  // hidden, a rail unfolded). Comparing what is closed as well as what is
+  // placed is what makes the pin mean "this layout, visibility included".
+  const settled =
+    sameTree(current, lock.tree) &&
+    $activePresetId.get() === lock.presetId &&
+    sameMembers(current ? restingPanes(current) : [], lock.resting) &&
+    sameMembers($hiddenTreePanes.get(), hidden) &&
+    sameMembers($dismissedPanes.get(), dismissed)
+
+  if (settled) {
     return false
   }
 
   applyTree(structuredClone(lock.tree), lock.presetId ?? '', lock.resting)
+
+  // `applyTree` runs each resting pane's closer, which covers the panes with an
+  // open/closed store. Chrome-hidden and dismissed panes live in their own
+  // stores and, for a window that never made that choice, only the record can
+  // put them back. Written only when they differ: a fresh Set would notify
+  // every zone for nothing.
+  if (!sameMembers($hiddenTreePanes.get(), hidden)) {
+    $hiddenTreePanes.set(new Set(hidden))
+  }
+
+  if (!sameMembers($dismissedPanes.get(), dismissed)) {
+    $dismissedPanes.set(new Set(dismissed))
+  }
 
   return true
 }

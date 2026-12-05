@@ -169,5 +169,65 @@ it('ignores a stored record it cannot use instead of taking the window down', as
 
   const { lock } = await boot()
 
-  expect(lock.$layoutLock.get()).toEqual({ enabled: false, presetId: null, resting: [], tree: null })
+  expect(lock.$layoutLock.get()).toEqual({
+    dismissed: [],
+    enabled: false,
+    hidden: [],
+    presetId: null,
+    resting: [],
+    tree: null
+  })
+})
+
+it('restores the pinned visibility even when the tree already matches', async () => {
+  const { apply, lock, mode, tree } = await boot()
+
+  mode.setInterfaceMode('advanced')
+  apply('default')
+  tree.setTreePaneHidden('files', true)
+  lock.lockLayoutToCurrent()
+
+  // A window (or a scope) that never made that choice carries the same tree and
+  // preset but nothing hidden — the pin has to put the pane away again.
+  tree.setTreePaneHidden('files', false)
+  expect(lock.applyLockedLayout()).toBe(true)
+  expect(tree.$hiddenTreePanes.get().has('files')).toBe(true)
+})
+
+it('never writes a live tile id into the pinned record', async () => {
+  const { lock, model, tree } = await boot()
+  const liveId = 'session-tile:stored-1'
+
+  tree.$layoutTree.set(model.split('row', [model.group(['workspace', liveId]), model.group(['files'])]))
+  tree.setTreePaneHidden(liveId, true)
+  expect(lock.lockLayoutToCurrent()).toBe(true)
+
+  const record = lock.$layoutLock.get()
+  expect(model.allPaneIds(record.tree!)).not.toContain(liveId)
+  expect(record.resting).not.toContain(liveId)
+  expect(record.hidden).not.toContain(liveId)
+})
+
+it('follows a pin and an unlock made in another window', async () => {
+  const { lock, mode, registry, settle, tree } = await boot()
+
+  mode.setInterfaceMode('advanced')
+  const quad = registry.getArea('layouts').find(preset => preset.id === 'quad')!.data as LayoutNode
+
+  // Another window pins Quad: the key is a shared preference, so this window
+  // hears the storage event and follows.
+  window.localStorage.setItem(
+    'hermes.desktop.layoutLock.v1',
+    JSON.stringify({ dismissed: [], enabled: true, hidden: [], presetId: 'quad', resting: [], tree: quad })
+  )
+  window.dispatchEvent(new StorageEvent('storage', { key: 'hermes.desktop.layoutLock.v1' }))
+  expect(lock.$layoutLock.get().enabled).toBe(true)
+
+  await settle()
+  expect(tree.$activePresetId.get()).toBe('quad')
+
+  // …and its unlock reaches this window too, which then keeps what it shows.
+  window.localStorage.removeItem('hermes.desktop.layoutLock.v1')
+  window.dispatchEvent(new StorageEvent('storage', { key: 'hermes.desktop.layoutLock.v1' }))
+  expect(lock.$layoutLock.get().enabled).toBe(false)
 })

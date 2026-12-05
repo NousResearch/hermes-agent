@@ -3341,7 +3341,8 @@ export const ruOverrides = {
       updateFailed: 'Не удалось обновить опцию модели',
       fastFailed: 'Не удалось обновить быстрый режим',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Не удалось обновить Daybreak'
+      daybreakFailed: 'Не удалось обновить Daybreak',
+      extendedContext: (size: string) => `Контекст ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'Подключение',

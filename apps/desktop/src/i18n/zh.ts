@@ -4092,7 +4092,8 @@ export const zhOverrides = {
       updateFailed: '模型选项更新失败',
       fastFailed: '快速模式更新失败',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Daybreak 更新失败'
+      daybreakFailed: 'Daybreak 更新失败',
+      extendedContext: (size: string) => `${size} 上下文`
     },
     gatewayMenu: {
       connectionLabel: '连接',

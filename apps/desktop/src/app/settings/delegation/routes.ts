@@ -1,4 +1,8 @@
+import type { ModelOptionProvider } from '@hermes/shared'
+
 import type { DelegationModelMap, DelegationModelRoute, DelegationProfileRoutes } from '@/hermes'
+import { contextBudgetLabel } from '@/lib/context-variant'
+import { collapseModelFamilies, familyModelIds } from '@/store/model-visibility'
 
 /** The fields the route dialog edits; every other key of a stored route round-trips untouched. */
 export interface ModelRouteDraft {
@@ -38,6 +42,32 @@ export const draftFromRoute = (route: DelegationModelRoute): ModelRouteDraft => 
   service_tier: route.service_tier ?? '',
   daybreak: route.daybreak === true
 })
+
+/** How a route's model shows in the dialog: the provider's models with `…-900k` siblings folded into their base
+ *  (the main picker's collapse), the base row for `model`, and its large-context sibling when there is one. */
+export interface RouteModelChoice {
+  baseId: string
+  contextId: null | string
+  extended: boolean
+  models: string[]
+  /** The sibling's budget label (`872K`, else `900K`). */
+  size: string
+}
+
+/** The route stores the `…-900k` id itself, what the child agent runs, exactly as the main picker's toggle would. */
+export function routeModelChoice(provider: ModelOptionProvider | undefined, model: string): RouteModelChoice {
+  const families = collapseModelFamilies(provider?.models ?? [])
+  const family = families.find(candidate => familyModelIds(candidate).includes(model))
+  const contextId = family?.contextId ?? null
+
+  return {
+    baseId: family?.id ?? model,
+    contextId,
+    extended: contextId !== null && model === contextId,
+    models: families.map(candidate => candidate.id),
+    size: contextBudgetLabel(contextId ? provider?.capabilities?.[contextId]?.context_window : null)
+  }
+}
 
 /** Field → problem, empty when the draft can be saved. `taken` = names of the OTHER routes.
  *  A stored route with only a base_url (hand-written YAML) keeps it and needs no provider. */

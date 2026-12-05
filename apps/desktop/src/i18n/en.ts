@@ -4255,7 +4255,8 @@ export const en: Translations = {
       updateFailed: 'Model option update failed',
       fastFailed: 'Fast mode update failed',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Daybreak update failed'
+      daybreakFailed: 'Daybreak update failed',
+      extendedContext: (size: string) => `${size} context`
     },
     gatewayMenu: {
       connectionLabel: 'Connection',

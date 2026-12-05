@@ -3090,7 +3090,8 @@ export const jaOverrides = {
       updateFailed: 'モデルオプションの更新に失敗しました',
       fastFailed: '高速モードの更新に失敗しました',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Daybreak の更新に失敗しました'
+      daybreakFailed: 'Daybreak の更新に失敗しました',
+      extendedContext: (size: string) => `${size} コンテキスト`
     },
     gatewayMenu: {
       connectionLabel: '接続',

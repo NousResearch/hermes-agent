@@ -4679,7 +4679,8 @@ export const deOverrides = {
       updateFailed: 'Aktualisierung der Modelloptie schlug fehl',
       fastFailed: 'Aktualisierung des Schnell-Modus schlug fehl',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Aktualisierung von Daybreak schlug fehl'
+      daybreakFailed: 'Aktualisierung von Daybreak schlug fehl',
+      extendedContext: (size: string) => `${size} Kontext`
     },
     gatewayMenu: {
       connectionLabel: 'Verbindung',

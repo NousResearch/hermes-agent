@@ -874,6 +874,7 @@ export interface ModelCapabilities {
   fast: boolean
   ultrafast?: boolean
   daybreak?: boolean
+  context_window?: number | null
   reasoning: boolean
   can_disable_reasoning?: boolean | null
 }

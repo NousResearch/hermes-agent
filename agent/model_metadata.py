@@ -1669,48 +1669,65 @@ _CODEX_OAUTH_CONTEXT_FALLBACK: dict[str, int] = {
     "gpt-5.6-sol": 272_000, "gpt-5.6-terra": 272_000, "gpt-5.6-luna": 272_000, "gpt-daybreak-blue-latest": 272_000,
     "gpt-5.5": 272_000, "gpt-5.4": 272_000, "gpt-5.2": 272_000, "gpt-5": 272_000,
 }
-# Codex OAuth advertises 272K for these families but ACCEPTS ~900K+ (verified live; gpt-5.5 and
-# gpt-5.4-mini genuinely reject >272K). 900K keeps ≥11K margin. OPT-IN ONLY via explicit ``-900k``
-# picker variants (a 900K default burned subscription usage); the suffix is stripped before the wire.
-# The bump fires for an advertisement in the stale band, >= 272K and below the verified cap (6.1/6.2 Sol
-# now advertise 500K); below 272K is a real downgrade, trusted verbatim. ``gpt-5.6`` and the gpt-6 tiers
-# are FAMILY PREFIXES so dated snapshots inherit it (``-pro`` isn't routable on Codex); ``gpt-5.4`` is
-# EXACT (gpt-5.4-mini enforces 272K). The catalog's ``max_context_window`` caps the bump (#105443).
-_CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_PREFIXES: dict[str, int] = {
-    "gpt-5.6": 900_000, "gpt-6-sol": 900_000, "gpt-6-luna": 900_000,
-}
-# EXACT: each dotted slug is its own line. Live: gpt-6-astra 920,043 OK / 1,000,043 rejected (2026-09-04);
-# gpt-6.1-sol 918,137 OK / ~931K rejected (2026-09-29); 6.1-terra, 6.2-sol, 6.2-astra 860,021 OK / ~1M
-# rejected, catalog max 872K (2026-12-04).
-_CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_EXACT: dict[str, int] = dict.fromkeys(
-    ("gpt-5.4", "gpt-daybreak-blue-latest", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"), 900_000)
-_CODEX_OAUTH_STALE_ADVERTISED_FLOOR = 272_000  # lowest advertisement the bump may override
+# Codex OAuth's ``-900k`` picker variants opt a session into the account catalog's larger window. The
+# account catalog decides: a slug whose row publishes ``max_context_window`` > ``context_window`` gets one,
+# budget min(900K verified cap, catalog max) (#157241). The allowlist below is only the OFFLINE fallback
+# (no catalog, or a row without both windows) so saved ``-900k`` picks still resolve; there only a stale-band
+# advertisement (>= 272K, below the cap) is bumped. Live: 6-astra 920,043 OK / 1,000,043 rejected; 6.1-terra,
+# 6.2-sol/astra 860,021 OK / ~1M rejected, catalog max 872K (2026-12-04); gpt-5.5 and 5.4-mini reject >272K.
+CODEX_EXTENDED_CONTEXT_CAP = 900_000
+_CODEX_OAUTH_STALE_ADVERTISED_FLOOR = 272_000  # lowest advertisement the offline bump may override
 CODEX_CONTEXT_VARIANT_SUFFIX = "-900k"  # picker-only opt-in suffix; never sent on the wire
-# The ONLY bases eligible for ``-900k``: routable, live-verified. No family prefixing (it would synthesize
-# dead ``-pro`` variants); dated snapshots of the 5.6 / gpt-6 tier bases are allowed. gpt-daybreak-blue-latest is a verified Sol alias.
+# Offline allowlist: exact routable slugs, no family prefixing (it would synthesize dead ``-pro`` variants);
+# dated snapshots of the 5.6 / gpt-6 tier bases also qualify. gpt-daybreak-blue-latest is a verified Sol alias.
 _CODEX_900K_SNAPSHOT_BASES = ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna")
-_CODEX_900K_ELIGIBLE_BASES = frozenset({*_CODEX_900K_SNAPSHOT_BASES, *_CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_EXACT})
+_CODEX_900K_ELIGIBLE_BASES = frozenset({*_CODEX_900K_SNAPSHOT_BASES, "gpt-5.4", "gpt-daybreak-blue-latest", "gpt-6-astra",
+                                        "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"})
 _CODEX_900K_SNAPSHOT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _bare_codex_slug(model: Optional[str]) -> str:
-    """Lowercased slug without ``vendor/`` (display/auxiliary callers pass ``openai/gpt-5.6-sol-900k``).
-
-    Display/auxiliary callers pass ids like ``openai/gpt-5.6-sol-900k``; the main-agent path normalizes the
-    namespace away earlier, but this resolver must accept both shapes (#92797 review).
-    """
+    """Lowercased slug without ``vendor/`` (display/auxiliary callers pass ``openai/gpt-5.6-sol-900k``)."""
     return (model or "").strip().lower().rsplit("/", 1)[-1]
 
 
+def _allowlisted_900k_base(slug: str) -> bool:
+    return slug in _CODEX_900K_ELIGIBLE_BASES or any(
+        slug.startswith(base + "-") and _CODEX_900K_SNAPSHOT_RE.match(slug[len(base) + 1:]) for base in _CODEX_900K_SNAPSHOT_BASES)
+
+
+def codex_extended_window(slug: Optional[str], ctx: Any = None, max_ctx: Any = None) -> Optional[int]:
+    """THE ``-900k`` rule (picker synthesis and context budget both use it): the extended window for
+    ``slug`` given its catalog ``context_window``/``max_context_window``, or None when it has none.
+    Both windows published: min(cap, max) when that exceeds ``ctx``, else None — the catalog is
+    authoritative. Otherwise (offline, or a row missing/malforming either) only the allowlist qualifies."""
+    if type(ctx) is int and type(max_ctx) is int and ctx > 0 and max_ctx > 0:
+        window = min(CODEX_EXTENDED_CONTEXT_CAP, max_ctx)
+        return window if window > ctx else None
+    if not _allowlisted_900k_base(_bare_codex_slug(slug)):
+        return None
+    stale = type(ctx) is not int or _CODEX_OAUTH_STALE_ADVERTISED_FLOOR <= ctx < CODEX_EXTENDED_CONTEXT_CAP
+    return CODEX_EXTENDED_CONTEXT_CAP if stale else None
+
+
+def _catalog_extends(slug: str) -> bool:
+    """Any cached account catalog extends ``slug`` (token-free wire/validation only; budgets stay per account)."""
+    with MEMO_LOCK:
+        snapshots = [(ctxs, _codex_oauth_max_context_cache.get(key, {})) for key, (ctxs, _at) in _codex_oauth_context_cache.items()]
+    for ctxs, maxes in snapshots:
+        key = _codex_catalog_key(ctxs, slug)
+        if key is not None and codex_extended_window(key, ctxs[key], maxes.get(key)) is not None:
+            return True
+    return False
+
+
 def is_codex_900k_base(model: Optional[str]) -> bool:
-    """Single source of truth for ``-900k`` eligibility (picker, resolution, /model validation, wire stripping)."""
+    """Single source of truth for ``-900k`` VALIDITY (resolution, /model validation, wire stripping):
+    the offline allowlist, or any account catalog this process has read that extends the slug."""
     slug = _bare_codex_slug(model)
     if not slug or slug.endswith(CODEX_CONTEXT_VARIANT_SUFFIX):
         return False
-    # Dated snapshots of the routable tier bases (gpt-5.6-sol-2026-07-09, gpt-6-sol-2026-09-22) also qualify.
-    return slug in _CODEX_900K_ELIGIBLE_BASES or any(
-        slug.startswith(base + "-") and _CODEX_900K_SNAPSHOT_RE.match(slug[len(base) + 1:]) for base in _CODEX_900K_SNAPSHOT_BASES
-    )
+    return _allowlisted_900k_base(slug) or _catalog_extends(slug)
 
 
 def _codex_variant_base(model: Optional[str]) -> Optional[str]:
@@ -1732,25 +1749,17 @@ def strip_codex_context_variant_suffix(model: Optional[str]) -> str:
     return raw[: -len(CODEX_CONTEXT_VARIANT_SUFFIX)] if _codex_variant_base(raw) is not None else raw
 
 
-def has_codex_context_variant(model_bare: str) -> bool:
-    """Picker-side alias of :func:`is_codex_900k_base`."""
-    return is_codex_900k_base(model_bare)
+has_codex_context_variant = is_codex_900k_base  # picker-side alias
 
 
 def _verified_codex_ctx_for_slug(model_bare: str) -> Optional[int]:
-    """Live-verified cap for a VALID ``-900k`` variant only; base slugs and ineligible aliases -> None."""
+    """Offline (allowlist) cap for a VALID ``-900k`` variant only; base slugs and ineligible aliases -> None."""
     base = _codex_variant_base(model_bare)
-    if base is None:
-        return None
-    exact = _CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_EXACT.get(base)
-    if exact is not None:
-        return exact
-    return next((ctx for key, ctx in _CODEX_OAUTH_VERIFIED_ABOVE_ADVERTISED_PREFIXES.items() if base == key or base.startswith((key + "-", key + "."))), None)
+    return CODEX_EXTENDED_CONTEXT_CAP if base is not None and _allowlisted_900k_base(base) else None
 
 
 _codex_oauth_context_cache: dict[str, tuple[dict[str, int], float]] = {}
-# ``{slug: max_context_window}`` from the same fetch, keyed by the same token fingerprint. Only the
-# opted-in ``-900k`` bump reads it (#105443); a catalog without the field leaves the entry empty.
+# ``{slug: max_context_window}`` from the same fetch and token fingerprint; read by the ``-900k`` rule (#105443).
 _codex_oauth_max_context_cache: dict[str, dict[str, int]] = {}
 _CODEX_OAUTH_CONTEXT_CACHE_TTL = 3600  # 1 hour
 _CODEX_OAUTH_CONTEXT_NEGATIVE_TTL = 300  # a probe that found no catalog is retried after 5 minutes; must stay < TTL
@@ -1905,21 +1914,12 @@ def _resolve_codex_oauth_context_length_with_source(model: str, access_token: st
     if not model_bare:
         return None, ""
     def _apply_verified_bump(ctx: int, source: str, catalog_max: Optional[int] = None) -> tuple[int, str]:
-        """Lift a stale-band advertisement (>= 272K, below the verified cap) to that cap for opted-in
-        ``-900k`` variants only, never above the catalog's own ``max_context_window`` when it publishes
-        one (#105443). An advertisement below 272K is a real downgrade and is trusted as-is."""
-        bumped = _verified_codex_ctx_for_slug(model_bare)
-        if bumped is not None and _CODEX_OAUTH_STALE_ADVERTISED_FLOOR <= ctx < bumped:
-            bumped = min(bumped, catalog_max) if catalog_max else bumped
-            logger.debug("Codex OAuth context for %s: advertised %d raised to live-verified %d", model_bare, ctx, bumped)
-            return bumped, source
-        return ctx, source
-    # The Codex catalog only knows the base slug (no -900k, no vendor/).
-    # ``-900k`` variants are Hermes picker aliases — the Codex catalog only knows the base slug, so resolve
-    # against the stripped id. Also drop any ``vendor/`` namespace (``openai/gpt-5.6-sol-900k``): the
-    # main-agent path normalizes it away before reaching here, but display/auxiliary callers pass it through
-    # (#92797 review).
-    lookup_bare = _bare_codex_slug(strip_codex_context_variant_suffix(model_bare))
+        """Opted-in ``-900k`` variants only: :func:`codex_extended_window` over this account's windows."""
+        bumped = codex_extended_window(lookup_bare, ctx, catalog_max) if is_codex_context_variant(model_bare) else None
+        return (bumped or ctx), source
+    # The catalog knows only the base slug: drop ``-900k`` (validity is judged after the fetch, which may be
+    # what makes a catalog-derived variant valid) and any ``vendor/`` namespace display/aux callers pass.
+    lookup_bare = _bare_codex_slug(model_bare).removesuffix(CODEX_CONTEXT_VARIANT_SUFFIX)
     catalog_max = None
     if access_token:
         live, fresh_probe = _fetch_codex_oauth_context_lengths_with_source(access_token, base_url=base_url)

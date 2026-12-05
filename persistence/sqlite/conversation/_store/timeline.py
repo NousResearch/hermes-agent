@@ -10,6 +10,7 @@ from persistence.sqlite.conversation._store.messages import (
     _decode_content, _decode_display_metadata, _encode_content, _row_to_message_dict,
 )
 from persistence.sqlite.conversation._store.messages_sql import DISPLAY_VISIBLE_SQL
+from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
 
 
 _SYNTHETIC_PROMPT = re.compile(
@@ -101,7 +102,9 @@ def _register_functions(db, conn):
                          deterministic=True)
 
 
-def get_session_messages_around(db, session_id, row_id, *, limit=120):
+def get_session_messages_around(
+    db, session_id, row_id, *, limit=120, tool_preview_chars=None, extra_whole_tool_names=frozenset(),
+):
     """Read at most *limit* display rows starting at an exact human prompt.
 
     Existence probes/counts contain ids only. Full payloads are fetched only for
@@ -127,11 +130,17 @@ def get_session_messages_around(db, session_id, row_id, *, limit=120):
         counts = conn.execute(sql + """
             SELECT COUNT(*) AS total, COALESCE(SUM(sort_id < :start), 0) AS offset FROM display_rows
         """, params).fetchone()
-        rows = conn.execute(sql + """
-            SELECT m.* FROM (SELECT row_id, sort_id FROM display_rows
+        if tool_preview_chars is not None:
+            cols_sql, preview_params = build_tool_preview_select(
+                conn, "m", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names, named=True)
+            row_params = {**params, **preview_params}
+        else:
+            cols_sql, row_params = "m.*", params
+        rows = conn.execute(sql + f"""
+            SELECT {cols_sql} FROM (SELECT row_id, sort_id FROM display_rows
                             WHERE sort_id >= :start ORDER BY sort_id LIMIT :limit) AS page
             JOIN messages m ON m.id = page.row_id ORDER BY page.sort_id
-        """, params).fetchall()
+        """, row_params).fetchall()
     messages = [_row_to_message_dict(db, row, warn_context="timeline jump", summary_flag=True) for row in rows]
     return {"messages": messages, "pagination": {
         "row_id": row_id, "limit": limit, "returned": len(messages), "order": "oldest",

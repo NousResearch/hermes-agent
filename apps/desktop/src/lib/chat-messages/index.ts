@@ -1,4 +1,5 @@
 export { sameAttachmentTurn } from './attachment-turn'
+export { retireSupersededErrorCards } from './error-cards'
 export { toChatMessages } from './hydration'
 export {
   appendAssistantTextPart,
@@ -33,6 +34,7 @@ export {
   hasUnresolvedToolCall,
   isRedeliveredToolEvent,
   markQueuedPromptStarted,
+  parseStoredToolResult,
   QUESTION_CARD_TOOLS,
   queuedPromptAwaitsNextTurn,
   restorePendingBlockingToolCall,

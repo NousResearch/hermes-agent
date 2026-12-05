@@ -102,7 +102,6 @@ export const zhHantRedesign: RedesignOverlay = {
     },
     nav: {
       gateway: '機器',
-      archivedChats: '已封存對話',
       sessions: '對話'
     },
     plugins: {

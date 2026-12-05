@@ -1787,8 +1787,6 @@
   "settings.providers.removeExternalGeneric": ["ja","zh-hant"],
   "settings.providers.removeTerminalConfirm": ["ja","zh-hant"],
   "settings.providers.removeTerminalRunning": ["ja","zh-hant"],
-  "settings.search.pill": ["ar"],
-  "settings.search.placeholder": ["ar"],
   "settings.sessions.autoArchiveDaysLabel": ["ar"],
   "settings.sessions.autoArchiveDaysUnit": ["ar"],
   "settings.sessions.autoArchiveDesc": ["ar"],

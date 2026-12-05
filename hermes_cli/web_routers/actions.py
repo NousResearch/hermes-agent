@@ -301,8 +301,9 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
     current_version, behind (commits behind, 0 = up to date, -1 = unknown count,
     null = check could not run), update_available, can_apply (git only — the
     dashboard button can apply in place), update_command, message (guidance for
-    non-applyable methods) and, for git installs that are behind, commits
-    [{sha, summary, author, at}] (additive; existing consumers ignore it).
+    non-applyable methods), channel/branch/source_version/ahead_of_release when
+    the check completed, and for git installs that are behind, commits
+    [{sha, summary, author, at}] (additive; existing consumers ignore them).
     """
     if is_commit_build(_server_path("PROJECT_ROOT")):
         return {
@@ -350,26 +351,30 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
     payload["behind"] = behind
     if behind is None:
         payload["message"] = "Couldn't reach the update source — try again later."
-    elif behind == 0 and status.get("held"):
-        version = status.get("sourceVersion")
-        payload.update(held=status["held"], source_version=version,
-                       message=f"This build is newer than {_source_release_label(status)}, which predates the gateway "
-                               "runtime its sessions use. It stays on this build until a newer release ships.")
-    elif behind == 0:
-        payload["message"] = "You're on the latest version."
     else:
-        payload["update_available"] = True
-        if status.get("rollback"):
-            # A stable release this build already contains: applying it moves back.
-            payload.update(rollback_to=status.get("sourceVersion"),
-                           message=f"This build is newer than {_source_release_label(status)}. "
-                                   "Updating moves it back to that release.")
-        # "What's changed" for the desktop's remote update overlay; best-effort
-        # (empty list on any failure). Channel + release name pick its notes source.
-        payload.update(channel=status.get("channel"), branch=status.get("branch"),
-                       source_version=status.get("sourceVersion"))
-        payload["commits"] = [{**row, "sha": row["sha"][:7], "at": row["at"] // 1000}
-                              for row in status.get("commits", [])[:20]]
+        payload.update(
+            channel=status.get("channel"),
+            branch=status.get("branch"),
+            source_version=status.get("sourceVersion"),
+            ahead_of_release=status.get("aheadOfRelease"),
+        )
+        if behind == 0 and status.get("held"):
+            payload.update(
+                held=status["held"],
+                message=f"This build is newer than {_source_release_label(status)}, which predates the gateway "
+                        "runtime its sessions use. It stays on this build until a newer release ships.",
+            )
+        elif behind == 0:
+            payload["message"] = "You're on the latest version."
+        else:
+            payload["update_available"] = True
+            if status.get("rollback"):
+                # A stable release this build already contains: applying it moves back.
+                payload.update(rollback_to=status.get("sourceVersion"),
+                               message=f"This build is newer than {_source_release_label(status)}. "
+                                       "Updating moves it back to that release.")
+            payload["commits"] = [{**row, "sha": row["sha"][:7], "at": row["at"] // 1000}
+                                  for row in status.get("commits", [])[:20]]
     return payload
 
 

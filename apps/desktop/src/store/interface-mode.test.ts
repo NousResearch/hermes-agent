@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * Interface mode is a resolver input, never a preference writer. These tests
  * pin the precedence contract — sessionReveal ?? policy[mode] ?? userPref —

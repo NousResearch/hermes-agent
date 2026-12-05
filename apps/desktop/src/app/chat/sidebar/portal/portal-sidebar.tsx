@@ -20,6 +20,7 @@ import { $portalDensity } from '@/store/portal-density'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
+  $portalLocalProjectSessions,
   $portalOptimisticSessionProject,
   $portalProjectBackendSupport,
   $portalProjectExpanded,
@@ -34,9 +35,9 @@ import {
   observePortalBackendSessionsSupport,
   ownerSupportsProjectMembership,
   portalOptimisticKey,
-  portalProjectCacheKey,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
+import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
 import { $projects, $projectTree, refreshProjectTree } from '@/store/projects'
@@ -274,6 +275,7 @@ function buildAgentChatLimits(params: {
   backendSupport: Readonly<Record<string, boolean>>
   optimisticMap: Readonly<Record<string, string | null | undefined>>
   projectSessionsCache: ReturnType<typeof $portalProjectSessions.get>
+  localProjectSessions: ReturnType<typeof $portalLocalProjectSessions.get>
   removedIds: ReadonlySet<string>
   archivedIds: ReadonlySet<string>
   expanded: Record<string, boolean>
@@ -329,7 +331,12 @@ function buildAgentChatLimits(params: {
         agentProjects,
         allAgentSessionsById,
         archivedIds: params.archivedIds,
-        backendEntry: params.projectSessionsCache[portalProjectCacheKey(owner, project.id)],
+        backendEntry: portalProjectSessionsEntry(
+          project,
+          owner,
+          params.projectSessionsCache,
+          params.localProjectSessions
+        ),
         backendOwnerMap,
         backendSupportsProjectId,
         isPinned: (id, row) => isOwnerSessionPinned(params.pinnedKeys, owner, id, row),
@@ -506,6 +513,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const optimisticMap = useStore($portalOptimisticSessionProject)
   const expandedProjects = useStore($portalProjectExpanded)
   const projectSessionsCache = useStore($portalProjectSessions)
+  const localProjectSessions = useStore($portalLocalProjectSessions)
   const removedSessionIds = useStore($removedSessionIds)
   const archivedSessions = useStore($archivedSessions)
   const archivedSessionIds = new Set(archivedSessions.map(row => row.id))
@@ -682,6 +690,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       optimisticMap,
       pinnedKeys: shared.pinnedIds,
       pinnedRows: pinned.length,
+      localProjectSessions,
       projectSessionsCache,
       removedIds: removedSessionIds,
       screenChromePx: layoutMetrics.screenChromePx,
@@ -787,7 +796,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     agentProjects,
                     allAgentSessionsById,
                     archivedIds: archivedSessionIds,
-                    backendEntry: projectSessionsCache[portalProjectCacheKey(owner, project.id)],
+                    backendEntry: portalProjectSessionsEntry(
+                      project,
+                      owner,
+                      projectSessionsCache,
+                      localProjectSessions
+                    ),
                     backendOwnerMap,
                     backendSupportsProjectId,
                     filtering,

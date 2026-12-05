@@ -238,3 +238,102 @@ def test_same_sha_retry_adds_newly_stopped_unmapped_debt_to_an_existing_inventor
     assert fleet._fleet_restart_obligation_armed()
     fleet_rows.append({"profile": "work", "state": "current", "code_sha": "head", "pid": 9})
     assert fleet._marker_only_restart_obsolete() is True
+
+
+_ON_DEMAND = ["python", "-m", "hermes_cli.main", "--profile", "default", "gateway", "run", "--quiet", "--idle-exit"]
+
+
+@pytest.mark.parametrize("argv, record, idle", [
+    (_ON_DEMAND, {"pid": 49659, "gateway_state": "running", "active_agents": 0}, True),
+    (_ON_DEMAND, {"pid": 49659, "gateway_state": "running", "active_agents": 1}, False),  # a chat turn runs on it
+    (_ON_DEMAND, {"pid": 49659, "gateway_state": "draining", "active_agents": 0,
+                  "active_work": [{"kind": "chat"}]}, False),
+    (_ON_DEMAND, {"pid": 7, "gateway_state": "running", "active_agents": 0}, False),  # another process's record
+    (_ON_DEMAND, None, False),  # nothing says it is idle
+    (["python", "-m", "hermes_cli.main", "gateway", "run"], {"pid": 49659, "active_agents": 0}, False),  # by hand
+    (["python", "-m", "hermes_cli.main", "gateway", "run", "--replace"], {"pid": 49659, "active_agents": 0}, False),
+    (None, {"pid": 49659, "active_agents": 0}, False),  # command line not readable
+])
+def test_only_an_idle_on_demand_gateway_is_taken_as_one_that_may_end_by_itself(monkeypatch, tmp_path, argv, record,
+                                                                              idle):
+    from hermes_cli import gateway, update_cmd_fleet as fleet, update_fleet_scope
+    monkeypatch.setattr(gateway, "_capture_gateway_argv", lambda pid: argv)
+    monkeypatch.setattr(update_fleet_scope, "gateway_pid_home", lambda pid: str(tmp_path))
+    if record is not None:
+        (tmp_path / "gateway_state.json").write_text(json.dumps(record), encoding="utf-8")
+    assert fleet._idle_on_demand_gateways([49659]) == ({49659} if idle else set())
+    assert fleet._idle_on_demand_gateways(None) == set()
+
+
+@pytest.mark.parametrize("idle_on_demand, alive_again", [(True, False), (False, False), (True, True)],
+                         ids=["on-demand-idle-gone", "service-or-hand-started-gone", "on-demand-restarted"])
+def test_an_idle_on_demand_gateway_that_is_gone_is_not_a_failed_restart(monkeypatch, tmp_path, capsys,
+                                                                       idle_on_demand, alive_again):
+    """Measured on a host whose dashboard unit relays chats: the dashboard's own on-demand gateway lives in
+    the dashboard unit's cgroup, the update restarts that unit, the gateway dies with it and starts again on the
+    next chat. Nothing is down and nothing is owed. Any other gateway that is gone is DOWN and owed, as before."""
+    from hermes_cli import main, update_cmd, update_cmd_fleet as fleet, update_cmd_fleet_verify as fleet_verify, update_receipt
+
+    monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(fleet_verify, "_print_legacy_units_warning", lambda: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_maint._refresh_dashboard_after_update", lambda **kw: None)
+    monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
+    monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda: None)
+    monkeypatch.setattr("hermes_cli.update_backend_notice.print_old_backend_notice", lambda *a, **kw: None)
+    monkeypatch.setattr("gateway.status._pid_exists", lambda pid: False)  # the pre-update process is gone
+    now = [0.0]
+    monkeypatch.setattr(fleet_verify, "_time", types.SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
+
+    def collect(*, pre_restart_pids=None, **_kw):  # the real probe's verdict for a dead pre-update PID
+        if alive_again:
+            return [{"profile": "default", "pid": 50001, "state": "current", "code_sha": "head"}]
+        return [{"profile": "default", "pid": 49659, "state": "down", "code_sha": None}] \
+            if 49659 in (pre_restart_pids or ()) else []
+
+    monkeypatch.setattr(update_receipt, "collect_fleet_versions", collect)
+    cleared = []
+    monkeypatch.setattr(fleet, "_clear_fleet_restart_pending_marker", lambda: cleared.append(True))
+    restart = fleet._GatewayRestartOutcome(
+        incomplete=False, phase_errors=[], pre_restart_gateway_pids=[49659], restarted_services=[],
+        failed_or_stale_units=[], relaunched_profiles=["default"] if alive_again else [],
+        externally_supervised_profiles=[], killed_pids={49659} if alive_again else set(),
+    )
+    restart.idle_on_demand_pids = {49659} if idle_on_demand else set()  # what the restart phase noted at its start
+    plan = _plan([RuntimeRecord(kind="gateway", profile="default", pid=49659, supervisor="manual")])
+    update_receipt.begin_update_receipt()
+    fleet_verify._verify_fleet_after_update(restart, _pre_update_plan=plan, _windows_gateway_resume=None,
+                                            update_complete=True)
+    out = capsys.readouterr().out
+    receipt = json.loads((update_cmd.get_hermes_home() / "logs/update_receipts/latest.json").read_text())
+    steps = [f["step"] for f in receipt.get("followups", [])]
+    if idle_on_demand:
+        assert "DOWN" not in out and "still owed" not in out and "returned no rows" not in out
+        assert "never touched" not in out
+        assert restart.incomplete is False and steps == [] and cleared == [True]
+        assert now[0] == (2.0 if alive_again else 0.0)  # nothing to wait for when no row is expected
+        assert ("up to date" in out) is alive_again
+    else:
+        assert "DOWN (gateway was running before the update; pid 49659 is gone" in out
+        assert "Gateway restart still owed" in out
+        assert restart.incomplete is True and steps == ["gateway_restart"] and cleared == []
+
+
+@pytest.mark.parametrize("exists, started, now, settled", [
+    (False, 1000, None, True),   # no such pid any more
+    (True, 1000, 9000, True),    # the pid was reused by another process
+    (True, 1000, 1000, False),   # the same process is still running
+    (True, None, 9000, False),   # its start time was not readable when the update took stock
+    (True, 1000, None, False),   # the current start time is not readable
+], ids=["gone", "pid-reused", "still-running", "start-unknown-then", "start-unknown-now"])
+def test_a_reused_pid_does_not_keep_an_idle_on_demand_gateway_unaccounted(monkeypatch, exists, started, now, settled):
+    """The gateway is the process the update noted (pid and start time), not whatever holds that pid later."""
+    from hermes_cli import update_cmd_fleet_verify as fleet_verify
+
+    monkeypatch.setattr("gateway.status._pid_exists", lambda pid: exists)
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: now)
+    restart = types.SimpleNamespace(idle_on_demand_pids={49659}, idle_on_demand_started={49659: started})
+    runtimes = [RuntimeRecord(kind="gateway", profile="default", pid=49659, supervisor="manual")]
+    outcomes = [{"outcome": "unaccounted"}]
+    fleet_verify._settle_idle_on_demand_gone(restart, runtimes, outcomes)
+    assert outcomes[0]["outcome"] == ("stopped" if settled else "unaccounted")

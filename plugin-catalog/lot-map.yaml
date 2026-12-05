@@ -2,7 +2,7 @@ name: lot-map
 title: Lot Map for Hermes
 repo: https://github.com/thanhduy1706/lot-map-hermes
 sha: dc6962720d8c319645efb6d1759ac11f2c5c1a5a
-description: "Community MIT Lot Map port with account-grouped quota, Session/Weekly windows, selectable layouts and previewable settings. Disclosure: bounded local tool metadata; native limits RPC may contact providers via Hermes; opt-in cache uses fixed cli.exec quota status; no credential-store reads, telemetry or self-updater."
+description: "Community MIT Lot Map port with account-grouped quota, Session/Weekly windows, selectable layouts and previewable settings. Disclosure — bounded local tool metadata; native limits RPC may contact providers via Hermes; opt-in cache uses fixed cli.exec quota status; no credential-store reads, telemetry or self-updater."
 maintainer: thanhduy1706
 tier: community
 category: desktop

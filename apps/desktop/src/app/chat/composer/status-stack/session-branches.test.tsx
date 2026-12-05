@@ -131,4 +131,15 @@ describe('liveSessionBranches', () => {
 
     expect(branches.map(branch => branch.path)).toEqual(['/repo', '/repo/.worktrees/lane-1'])
   })
+
+  it('keeps a composer worktree nested under a recorded repo as its own checkout', () => {
+    const rows = [{ branch: 'main', goal: 'Look around', path: '/repo', repo: '/repo', subagent_id: 'sub-1' }]
+
+    const branches = liveSessionBranches(rows, {}, { branch: 'feat/current', path: '/repo/.worktrees/current' })
+
+    expect(branches.map(branch => [branch.path, branch.branch])).toEqual([
+      ['/repo/.worktrees/current', 'feat/current'],
+      ['/repo', 'main']
+    ])
+  })
 })

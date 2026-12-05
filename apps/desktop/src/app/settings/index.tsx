@@ -645,6 +645,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
             active: activeView === 'plugins',
             children: pluginSettingsNavChildren(plugins.entries, plugins.target, plugins.open),
             gapBefore: true,
+            hasOverview: true,
             icon: PLUGINS_NAV_ICON,
             id: 'plugins',
             label: t.settings.nav.plugins,
@@ -698,7 +699,8 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   const {
     groups: displayedGroups,
     headerGroup,
-    headerChild
+    headerChild,
+    headerGroupNavigable
   } = settingsNavigationPresentation(
     navGroups,
     simplified,
@@ -801,7 +803,12 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
           <SettingsBreadcrumbContext.Provider value>
             <SystemStatusItemsContext.Provider value={statusItems}>
               {headerGroup && (
-                <SettingsSubpageHeader child={headerChild} description={pageDescription} group={headerGroup} />
+                <SettingsSubpageHeader
+                  child={headerChild}
+                  description={pageDescription}
+                  group={headerGroup}
+                  groupNavigable={headerGroupNavigable}
+                />
               )}
               {needsSubpageRedirect ? (
                 <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />

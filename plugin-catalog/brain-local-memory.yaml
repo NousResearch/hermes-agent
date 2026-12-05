@@ -1,16 +1,16 @@
 name: brain-local-memory
 repo: https://github.com/dakshbhatia/hermes-brain-local-memory
-sha: 2bb8b1f4c79626a512cf40fd872790580204e63b
-version: "0.2.0"
-description: "Save direct personal terminal messages and visible final Hermes replies after approval. Recall a promise in a new chat with its speaker and cited Original. Open individual Originals, disable capture, or erase the profile's Brain memory from the dashboard."
+sha: fc02281dfb5d9021a94e3b972b1fe67d47c22c28
+version: "0.3.0"
+description: "Save direct personal terminal messages and visible final Hermes replies after approval. Recall a cited promise or a uniquely linked earlier answer on a named topic in a new chat. Open individual Originals, disable capture, or erase the profile's Brain memory from the dashboard."
 maintainer: dakshbhatia
 tier: community
 category: memory
 requires_hermes: ">=0.23.6"
-docs_url: https://github.com/dakshbhatia/hermes-brain-local-memory/blob/2bb8b1f4c79626a512cf40fd872790580204e63b/README.md
+docs_url: https://github.com/dakshbhatia/hermes-brain-local-memory/blob/fc02281dfb5d9021a94e3b972b1fe67d47c22c28/README.md
 known_issues:
   - "Capture supports foreground personal CLI chats on macOS and Linux. The configured model provider may receive matching quotations."
-  - "Hermes permits execution middleware to inspect or replace any model call and output hooks to rewrite replies. Brain uses session and turn metadata to return a cited Original for a matching promise lookup."
+  - "Hermes permits execution middleware to inspect or replace any model call and output hooks to rewrite replies. Brain uses session and turn metadata to return a cited Original for an eligible historical lookup."
 capabilities:
   provides_tools: []
   provides_hooks: [pre_llm_call, transform_llm_output, post_llm_call]

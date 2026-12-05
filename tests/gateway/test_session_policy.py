@@ -87,7 +87,11 @@ async def test_launch_options_reach_the_owner_frozen_and_hooks_consented(tmp_pat
         return restore_policy(authority.persistence.bindings.receipt(session_id).policy)
     policy = frozen(sid)
     assert 'LAUNCH_SKILL_BODY' in policy.skills_prompt and policy.pass_session_id and policy.checkpoints_enabled
-    assert str(hook) in (home / shell_hooks.ALLOWLIST_FILENAME).read_text()
+    allowlist = json.loads((home / shell_hooks.ALLOWLIST_FILENAME).read_text(encoding='utf-8'))
+    assert any(
+        entry['event'] == 'pre_tool_call' and entry['command'] == str(hook)
+        for entry in allowlist['approvals']
+    )
     assert len(get_plugin_manager()._hooks['pre_tool_call']) == 1
     # Retrying the request id resumes the frozen route; nothing re-renders or re-registers.
     assert await create('launch', **launch) == sid

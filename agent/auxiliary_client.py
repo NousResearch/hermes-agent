@@ -2902,9 +2902,9 @@ def _build_codex_client(model: str) -> tuple[Optional[Any], Optional[str]]:
     if not model:
         logger.warning(
             "Auxiliary client: openai-codex requested without a model; "
-            "pass model explicitly (auxiliary.<task>.model in config.yaml)."
-        )
+            "pass model explicitly (auxiliary.<task>.model in config.yaml).")
         return None, None
+    model = _normalize_resolved_model(model, "openai-codex")  # cooldowns are keyed by the canonical name
     codex_token, base_url = _resolve_codex_credential_and_base(model)
     if not codex_token:
         return None, None

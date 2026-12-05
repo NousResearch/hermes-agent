@@ -87,11 +87,19 @@ def _refresh_after_401(agent: Any, retry: Any, status_code: Optional[int]) -> Au
         notes.append(("nous_401", ""))
     if not retry.provider_auth_refresh_attempted and (profile := _credential_refresh_profile(agent)) is not None:
         retry.provider_auth_refresh_attempted = True
+        from agent.provider_route_hooks import ask_on_error_path
         if agent._try_refresh_provider_runtime_credentials(reason="unauthorized"):
-            from agent.provider_route_hooks import ask_on_error_path
             notice = ask_on_error_path(profile, "credential_refresh_notice", "", reason="unauthorized") or (
                 f"{profile.display_name or profile.name} credentials refreshed after 401. Retrying request...")
             return AuthRefresh(True, (*notes, ("status", "🔐 " + notice)))
+        # A cooldown-gated refresh (the CLI's 429 requestWithCooldown) is a wait-and-retry, not a
+        # dead-grant sign-in failure: wait out the recorded cooldown, then re-attempt the refresh.
+        cooldown = ask_on_error_path(profile, "credential_refresh_retry_after", None, reason="unauthorized")
+        if isinstance(cooldown, (int, float)) and cooldown > 0:
+            from agent.retry_utils import apply_refresh_cooldown_retry
+            notice = apply_refresh_cooldown_retry(
+                retry, cooldown, profile.display_name or profile.name)
+            return AuthRefresh(True, (*notes, ("status", notice)))
     if (agent.api_mode == "anthropic_messages" and hasattr(agent, "_anthropic_api_key")
             and not retry.anthropic_auth_retry_attempted):
         retry.anthropic_auth_retry_attempted = True

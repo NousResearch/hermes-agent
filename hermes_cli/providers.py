@@ -37,6 +37,9 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
                                base_url_override="https://api.x.ai/v1", base_url_env_var="XAI_BASE_URL"),
     "qwen-oauth": HermesOverlay(auth_type="oauth_external", base_url_override="https://portal.qwen.ai/v1",
                                 base_url_env_var="HERMES_QWEN_BASE_URL"),
+    "qwen-subscription": HermesOverlay(auth_type="oauth_external",
+                                       base_url_override="https://api.qwen.ai/compatible-mode/v1",
+                                       base_url_env_var="HERMES_QWEN_SUBSCRIPTION_BASE_URL"),
     "lmstudio": HermesOverlay(extra_env_vars=("LM_API_KEY",), base_url_override="http://127.0.0.1:1234/v1",
                               base_url_env_var="LM_BASE_URL"),
     "anthropic": HermesOverlay(transport="anthropic_messages", extra_env_vars=("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")),
@@ -151,6 +154,7 @@ _LABEL_OVERRIDES: dict[str, str] = {
     "nebius-token-factory": "Nebius Token Factory", "tencent-tokenplan": "Tencent TokenPlan", "lmstudio": "LM Studio",
     "custom": "Custom endpoint", "bedrock": "AWS Bedrock", "vertex": "Google Vertex AI", "ollama-cloud": "Ollama Cloud",
     "xai-oauth": "xAI Grok OAuth (SuperGrok / Premium+)",
+    "qwen-subscription": "Qwen Plus (Qwen CLI login)",
 }
 
 

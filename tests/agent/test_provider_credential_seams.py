@@ -18,7 +18,7 @@ class _OwnCreds(ProviderProfile):
     def remove_credential_source(self, source):
         return (("env:ACME_TOKEN", "acme_cli"), ("both gone",)) if source.startswith("env:") else None
 
-    def refresh_runtime_credentials(self, *, reason):
+    def refresh_runtime_credentials(self, *, reason, rejected_token=None):
         return ("fresh", None) if reason == "unauthorized" else None
 
     def request_rejection_hint(self, *, status_code, base_url):

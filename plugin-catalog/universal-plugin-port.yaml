@@ -1,14 +1,7 @@
 name: universal-plugin-port
 repo: https://github.com/friendly-neighborhood-coding-man/hermes-universal-plugin-port
 sha: f68b90aa971dbf33169e1c240030dc6a8ac25ffe
-description: >-
-  Inspect and stage supported foreign plugin packages in the active Hermes profile.
-  Use /universal-port probe-local for offline inspection or the local /universal-port
-  URL workflow, which asks before source access and possible model charges. Installation
-  of a validated portable package requires the local CLI or TUI install <run_id> --confirm
-  command and a staged-package integrity check. OpenClaw JavaScript inspection is
-  unsandboxed and requires a separate local approval. The optional bounded arXiv lookup
-  is off by default and requires profile opt-in and fresh local approval.
+description: "Inspect and stage supported foreign plugin packages in the active Hermes profile. Use /universal-port probe-local for offline inspection or the local /universal-port URL workflow, which asks before source access and possible model charges. Installation of a validated portable package requires the local CLI or TUI install <run_id> --confirm command and a staged-package integrity check. OpenClaw JavaScript inspection is unsandboxed and requires a separate local approval. The optional bounded arXiv lookup is off by default and requires profile opt-in and fresh local approval. Disclosure — on your approval it downloads public GitHub sources and stages converted packages in its own plugin data, can spend model calls adapting them, installs a validated port into the active profile's plugins folder only when you run `/universal-port install <run_id> --confirm`, and OpenClaw inspection or a ported OpenClaw tool runs the foreign JavaScript with Node outside any sandbox."
 maintainer: friendly-neighborhood-coding-man
 tier: community
 category: tools

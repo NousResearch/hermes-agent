@@ -907,6 +907,13 @@ def _stdin_console_mode_ok() -> bool | None:
     return bool(kernel32.GetConsoleMode(handle, ctypes.byref(ctypes.c_ulong())))
 
 
+def _console_can_answer() -> bool:
+    """Someone at a console can answer a prompt or a UAC offer; never a captured or closed stdio."""
+    from hermes_cli.setup import is_interactive_stdin, is_noninteractive
+    return not is_noninteractive() and _stdout_isatty() and _stdin_is_interactive(
+        isatty=is_interactive_stdin(), console_mode_ok=_stdin_console_mode_ok())
+
+
 def _install_choice_from_env(name: str) -> bool | None:
     raw = os.environ.get(name)
     if raw is None:
@@ -1003,12 +1010,13 @@ def _offer_elevated_install(headline: str, force: bool, start_now: bool, start_o
 
 def install(
     force: bool = False, *, start_now: bool | None = None, start_on_login: bool | None = None,
-    elevated_handoff: bool = False,
+    elevated_handoff: bool = False, offer_elevation: bool = True,
 ) -> None:
     """Install the gateway as a Windows Scheduled Task (with Startup fallback). Idempotent — we
     always reconcile; ``force`` exists for API parity with launchd/systemd."""
     _assert_windows()
     start_now, start_on_login = _prompt_install_choices(start_now, start_on_login)
+    offer_elevation = offer_elevation and _console_can_answer()  # else non-admin: Startup, no UAC
 
     if not start_on_login:
         print("ℹ Skipped Windows login auto-start install.")
@@ -1042,7 +1050,7 @@ def install(
     # On locked-down accounts schtasks can sit for the full timeout before returning Access Denied.
     # All intent questions were asked above, so ask for UAC before touching schtasks.
     if not _is_running_as_admin() and not elevated_handoff:
-        if _offer_elevated_install(
+        if offer_elevation and _offer_elevated_install(
             "↻ Scheduled Task install may need administrator approval on this Windows account.",
             force, start_now, start_on_login,
         ):
@@ -1070,7 +1078,7 @@ def install(
         return
 
     # Prefer a real Scheduled Task over the Startup fallback when elevation is the only blocker.
-    if _is_access_denied(detail) and not _is_running_as_admin() and _offer_elevated_install(
+    if _is_access_denied(detail) and not _is_running_as_admin() and offer_elevation and _offer_elevated_install(
         f"↻ Scheduled Task install needs administrator approval ({detail.splitlines()[0]})",
         force, start_now, start_on_login,
     ):
@@ -1799,12 +1807,10 @@ def start() -> None:
         # non-TTY default (#113977). Declining still starts the gateway; the command is ``start``.
         start_on_login = _install_choice_from_env("HERMES_GATEWAY_INSTALL_START_ON_LOGIN")
         if start_on_login is None:
-            from hermes_cli.setup import is_interactive_stdin, is_noninteractive, prompt_yes_no
+            from hermes_cli.setup import prompt_yes_no
 
             print("✗ Gateway service is not installed")
-            if is_noninteractive() or not _stdout_isatty() or not _stdin_is_interactive(
-                isatty=is_interactive_stdin(), console_mode_ok=_stdin_console_mode_ok()
-            ):
+            if not _console_can_answer():
                 start_on_login = False
             else:
                 start_on_login = prompt_yes_no("  Install it now so the gateway starts on login?", True)

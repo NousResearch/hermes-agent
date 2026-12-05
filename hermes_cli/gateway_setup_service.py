@@ -7,8 +7,12 @@ logger = logging.getLogger(__name__)
 
 SERVICE_INSTALL_QUESTION = (
     "Install the gateway service so Hermes starts automatically at login "
-    "and keeps scheduled jobs and messaging available?"
+    "and keeps mobile, messaging, and routines connected?"
 )
+SERVICE_LABEL = "Keep Hermes running in the background"
+SERVICE_DESCRIPTION = "Start at login so mobile, messaging, and routines stay connected."
+_NO_SERVICE_NOTE = ("Without a service, mobile, messaging, and routines stop at logout/reboot; "
+                    "routines cannot run while the host is off.")
 
 
 def record_service_choice(choice: str, config: dict | None = None) -> None:
@@ -35,10 +39,24 @@ def wants_service_install(*, interactive: bool, install: bool = False,
         return False
     choice = (config if config is not None else load_config()).get("gateway", {}).get("service_install_choice")
     if choice is None:
-        if prompt_yes_no(SERVICE_INSTALL_QUESTION, False):
+        if prompt_yes_no(SERVICE_INSTALL_QUESTION, True):
             return True
         record_service_choice("decline", config)
     return choice == "install"
+
+
+def with_service_choice(cmd_gateway):
+    """``gateway install|uninstall`` with ``--decline``: install records the opt-out and installs
+    nothing; uninstall records it once the service is gone. Without the flag: ``cmd_gateway``."""
+    def run(args):
+        if getattr(args, "decline", False) and args.gateway_command == "install":
+            record_service_choice("decline")
+            print("✓ Gateway service declined. Install it any time: hermes gateway install")
+            return
+        cmd_gateway(args)
+        if getattr(args, "decline", False):
+            record_service_choice("decline")
+    return run
 
 
 def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
@@ -68,7 +86,7 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
                 interactive=interactive, install=install, config=config
             ):
                 gw.print_info("No service installed. Run: hermes gateway run")
-                gw.print_info("Without a service, scheduled jobs and messaging stop at logout/reboot; jobs cannot run while the host is off.")
+                gw.print_info(_NO_SERVICE_NOTE)
                 return False
             if supports_systemd and gw.has_conflicting_systemd_units():
                 gw.print_systemd_scope_conflict_warning()
@@ -78,7 +96,8 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
             elif gw.is_macos():
                 gw.launchd_install(force=False)
             else:
-                gw._gw_windows().install(force=False, start_now=True, start_on_login=True)
+                # Setup's default-ON offer never springs a UAC prompt: non-admin falls back to Startup.
+                gw._gw_windows().install(force=False, start_now=True, start_on_login=True, offer_elevation=False)
             # Installers can refuse without raising (e.g. temporary-home guard).
             if not gw._is_service_installed():
                 gw.print_warning("Gateway service install did not complete. Retry: hermes gateway install")
@@ -90,7 +109,7 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
             gw.launchd_start()
         else:
             gw._gw_windows().start()
-        gw.print_success("Gateway service running (cron jobs + messaging platforms).")
+        gw.print_success("Gateway service running (mobile, messaging, and routines).")
         return True
     except gw.UserSystemdUnavailableError as exc:
         gw.print_warning("Could not reach user systemd to start the gateway service:")
@@ -120,16 +139,10 @@ def _requests_install_options(args) -> bool:
             or any(getattr(args, k, False) for k in ("system", "run_as_user", "force", "force_unit_path")))
 
 
-def _messaging_configured() -> bool:
-    """A messaging platform is connected the way the gateway itself loads it (env or config.yaml)."""
-    from gateway.config import load_gateway_config
-    return bool(load_gateway_config().get_connected_platforms())
-
-
 def install_after_setup(args) -> bool:
     """``hermes gateway install --if-missing``, the installers' step after setup: setup's one
-    consent question, never a second install path. A recorded decline installs nothing; an
-    unanswered question is asked once; a container or a host without a service manager gets
+    consent question (default Yes), never a second install path. A recorded decline installs
+    nothing; an unanswered question is asked once, with or without a connected platform; a container or a host without a service manager gets
     setup's guidance. True hands an install the user spelled out with options to the explicit
     install path, which honours them; a Yes whose install then fails exits 1 so the installer's
     gateway stage reports it."""
@@ -143,12 +156,13 @@ def install_after_setup(args) -> bool:
         gw.print_info("Gateway service skipped (declined in setup). Install it any time: hermes gateway install")
         return False
     if _requests_install_options(args):
+        # An installer's explicit opt-in (``--start-on-login --no-start-now``) is best-effort: a
+        # host that cannot run a login service gets guidance and exit 0, never a failed install.
+        unavailable = service_unavailable_reason()
+        if unavailable is not None:
+            gw.print_info(f"Gateway service not installed ({unavailable}). Run in the foreground: hermes gateway run")
+            return False
         return True
-    if _recorded_choice() is None and not _messaging_configured():
-        # First-run setup asks one question and connects no platform: nothing needs a service yet.
-        gw.print_info("No messaging platform connected, so no gateway service was installed. "
-                      "Connect one with: hermes setup gateway")
-        return False
     if ensure_gateway_service(context="setup", interactive=True):
         return False
     # A Yes (now or saved) that did not end in a running service is a failure: the install or its
@@ -157,6 +171,49 @@ def install_after_setup(args) -> bool:
     if attempted and _recorded_choice() != "decline":
         raise SystemExit(1)
     return False
+
+
+def service_unavailable_reason() -> str | None:
+    """Why this host cannot install a login gateway service (contract ``reason``), or None."""
+    from hermes_cli import gateway as gw
+    from hermes_cli.config import is_managed
+    from hermes_constants import is_container
+
+    if is_container():
+        return "container"
+    if is_managed():
+        return "managed"
+    if gw._service_mgmt_blocked():
+        return "termux"
+    backend = gw._service_backend()
+    if backend is None:
+        return "unsupported"
+    if backend == "windows":
+        try:
+            from hermes_cli.gateway_windows_store import autostart_problem
+            if autostart_problem() is not None:
+                return "alias_unavailable"
+        except Exception:
+            logger.debug("Store alias probe failed", exc_info=True)
+    return None
+
+
+def service_status() -> dict:
+    """``hermes gateway service-status --json``: read-only; never starts or installs anything."""
+    from hermes_cli import gateway as gw
+    from hermes_cli.config import is_managed
+
+    reason = service_unavailable_reason()
+    backend = gw._service_backend()
+    try:
+        installed = backend is not None and gw._is_service_installed()
+    except Exception:
+        logger.debug("service install probe failed", exc_info=True)
+        installed = False
+    choice = _recorded_choice()
+    return {"available": reason is None, "backend": backend, "installed": bool(installed),
+            "choice": choice if choice in ("install", "decline") else None,
+            "managed": bool(is_managed()), "reason": reason}
 
 
 def _wizard_install_service(backend: str) -> None:
@@ -169,7 +226,7 @@ def _wizard_install_service(backend: str) -> None:
         return
     start_now = gw.prompt_yes_no("  Start the gateway now?", True)
     if not wants_service_install(interactive=True):
-        gw.print_info("Without a service, messaging and scheduled jobs stop at logout/reboot; jobs cannot run while the host is off.")
+        gw.print_info(_NO_SERVICE_NOTE)
         if start_now:
             result = ensure_gateway_runtime(gw.get_hermes_home(), timeout=5.0)
             if result.state == "ready":

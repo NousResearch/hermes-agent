@@ -3,6 +3,7 @@ import { useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { ErrorBanner } from '@/components/ui/error-state'
+import { SheetCloseButton, SheetTitle } from '@/components/ui/sheet'
 import { installMessagingCatalogPlatform, type MessagingCatalogPlatform, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Download } from '@/lib/icons'
@@ -11,6 +12,7 @@ import { cn } from '@/lib/utils'
 import { notify } from '@/store/notifications'
 
 import { PlatformAvatar } from './platform-icon'
+import { CatalogInfoBadge } from './portal-list'
 
 /** Selection id of a catalog row; installed platforms keep their bare id. */
 export const catalogRowId = (row: MessagingCatalogPlatform) => `catalog:${row.name}`
@@ -114,14 +116,19 @@ export interface CatalogInstallHandlers {
  *  here and the command that does. The pane is reused across rows: an install still running for
  *  a row the user has left reports nothing here. */
 export function CatalogPlatformDetail({
+  onCancel,
   onInstallEnd,
   onInstallStart,
   onInstalled,
   row,
-  scopeProfile
+  scopeProfile,
+  variant = 'classic'
 }: CatalogInstallHandlers & {
+  /** The sheet's footer Cancel: closes the drawer without installing. */
+  onCancel?: () => void
   row: MessagingCatalogPlatform
   scopeProfile: ProfileScope | undefined
+  variant?: 'classic' | 'sheet'
 }) {
   const { t } = useI18n()
   const c = t.messaging.catalog
@@ -175,6 +182,82 @@ export function CatalogPlatformDetail({
   }
 
   const blockedReason = row.blocked === 'lazy_installs_off' ? c.lazyOff : row.blocked_reason
+
+  if (variant === 'sheet') {
+    return (
+      <>
+        <header className="msg-sheet-head">
+          <div className="msg-sheet-toprow">
+            <SheetCloseButton
+              aria-label={t.common.close}
+              asDialogClose
+              className="conn-sheet-close msg-sheet-close"
+              srLabel={t.common.close}
+            />
+          </div>
+          <div className="msg-sheet-identity">
+            <span className="msg-sheet-logo">
+              <PlatformAvatar className="conn-logo-mark" platformId={row.name} platformName={row.title} />
+            </span>
+            <div className="msg-sheet-heading">
+              <div className="msg-sheet-titlerow">
+                <SheetTitle asChild>
+                  <h2 className="msg-sheet-title">{row.title}</h2>
+                </SheetTitle>
+                <CatalogInfoBadge badge={row.badge} />
+              </div>
+              <p className="msg-sheet-desc">{row.summary}</p>
+              {row.disclosure && (
+                <p className="msg-sheet-help">
+                  <span className="font-medium">{c.disclosure}</span> {row.disclosure}
+                </p>
+              )}
+            </div>
+          </div>
+        </header>
+
+        <div className="msg-sheet-body">
+          {row.blocked ? (
+            <section className="msg-sheet-card msg-blocked" data-testid="catalog-blocked">
+              <p>{blockedReason}</p>
+              <p>
+                {c.runCommand} <code className="msg-code">{row.install_command}</code>
+              </p>
+            </section>
+          ) : (
+            <p className="msg-sheet-help">{c.intro(row.title)}</p>
+          )}
+
+          {failure && (
+            <ErrorBanner>
+              {failure.error}
+              {failure.command && (
+                <span className="block">
+                  {c.runCommand} <code>{failure.command}</code>
+                </span>
+              )}
+            </ErrorBanner>
+          )}
+
+          <footer className="msg-sheet-footer">
+            <button className="msg-sheet-cancel" onClick={onCancel} type="button">
+              {t.common.cancel}
+            </button>
+            {row.blocked ? null : (
+              <button
+                className="msg-sheet-save"
+                disabled={installing}
+                onClick={() => void install()}
+                type="button"
+              >
+                {installing ? c.installing : c.install}
+              </button>
+            )}
+          </footer>
+        </div>
+      </>
+    )
+  }
 
   return (
     <>

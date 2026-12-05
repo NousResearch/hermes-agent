@@ -2588,6 +2588,18 @@ export const en: Translations = {
   },
 
   messaging: {
+    sections: { setUp: 'Set up', notSetUp: 'Not set up' },
+    manage: 'Manage',
+    setUp: 'Set up',
+    filter: 'Filter',
+    filterShow: 'Show',
+    clearSearch: 'Clear search',
+    waitingChip: count => `${count} waiting`,
+    turnOn: name => `Turn on ${name}`,
+    noChanges: 'No changes to save',
+    emptyTitle: 'No messaging platforms found',
+    emptyQuery: query => `No platforms match “${query}”.`,
+    emptyBody: 'Try another search or filter.',
     catalog: {
       sectionTitle: 'Available to install',
       badges: { official: 'Official', verified: 'Verified' },

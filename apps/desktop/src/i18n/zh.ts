@@ -2523,6 +2523,18 @@ export const zhOverrides = {
   },
 
   messaging: {
+    sections: { setUp: '已设置', notSetUp: '未设置' },
+    manage: '管理',
+    setUp: '设置',
+    filter: '筛选',
+    filterShow: '显示',
+    clearSearch: '清除搜索',
+    waitingChip: count => `${count} 个等待中`,
+    turnOn: name => `开启 ${name}`,
+    noChanges: '没有要保存的更改',
+    emptyTitle: '未找到消息平台',
+    emptyQuery: query => `没有平台与“${query}”匹配。`,
+    emptyBody: '请尝试其他搜索或筛选条件。',
     catalog: {
       sectionTitle: '可安装',
       badges: { official: '官方', verified: '已验证' },

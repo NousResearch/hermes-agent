@@ -1883,6 +1883,18 @@ export const ruOverrides = {
     }
   },
   messaging: {
+    sections: { setUp: 'Настроено', notSetUp: 'Не настроено' },
+    manage: 'Управлять',
+    setUp: 'Настроить',
+    filter: 'Фильтр',
+    filterShow: 'Показать',
+    clearSearch: 'Очистить поиск',
+    waitingChip: count => `${count} ожидает`,
+    turnOn: name => `Включить ${name}`,
+    noChanges: 'Нет изменений для сохранения',
+    emptyTitle: 'Платформы обмена сообщениями не найдены',
+    emptyQuery: query => `Нет платформ, соответствующих «${query}».`,
+    emptyBody: 'Попробуйте другой запрос или фильтр.',
     catalog: {
       sectionTitle: 'Доступно для установки',
       badges: { official: 'Официальный', verified: 'Проверенный' },

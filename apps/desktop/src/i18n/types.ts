@@ -2337,6 +2337,18 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   }
 
   messaging: {
+    sections: { setUp: string; notSetUp: string }
+    manage: string
+    setUp: string
+    filter: string
+    filterShow: string
+    clearSearch: string
+    waitingChip: (count: number) => string
+    turnOn: (name: string) => string
+    noChanges: string
+    emptyTitle: string
+    emptyQuery: (query: string) => string
+    emptyBody: string
     catalog: {
       sectionTitle: string
       badges: { official: string; verified: string }

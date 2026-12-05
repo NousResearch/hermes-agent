@@ -153,6 +153,18 @@ export const zhHantCommandCenter = {
   },
 
   messaging: {
+    sections: { setUp: '已設定', notSetUp: '未設定' },
+    manage: '管理',
+    setUp: '設定',
+    filter: '篩選',
+    filterShow: '顯示',
+    clearSearch: '清除搜尋',
+    waitingChip: count => `${count} 個等待中`,
+    turnOn: name => `開啟 ${name}`,
+    noChanges: '沒有要儲存的變更',
+    emptyTitle: '找不到訊息平台',
+    emptyQuery: query => `沒有平台符合「${query}」。`,
+    emptyBody: '請嘗試其他搜尋或篩選條件。',
     catalog: {
       sectionTitle: '可安裝',
       badges: { official: '官方', verified: '已驗證' },

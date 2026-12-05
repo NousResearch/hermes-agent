@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { type ProfileScope } from '@/hermes'
+import { getMessagingPlatforms, type ProfileScope, profileScopeKey } from '@/hermes'
 import { getServers, serverEnabled } from '@/lib/mcp-servers'
 import {
   $agentPlugins,
@@ -11,6 +11,7 @@ import {
   isDesktopRelevantPlugin,
   loadAgentPlugins
 } from '@/store/agent-plugins'
+import { $platformsChangeTick } from '@/store/live-sync'
 import { $gatewayState } from '@/store/session'
 
 import { useHermesConfigRecord } from '../hooks/use-config-record'
@@ -77,6 +78,58 @@ export function useConnectorsCount(scope: ProfileScope, enabled = true): Capabil
   const cards = deriveCards({ hosted, local: [...configServers, ...pluginServers] })
 
   return { value: cards.filter(isConnectedCard).length, failed: false, retry }
+}
+
+/** Platforms this agent has set up — the Messaging tab's count (how many are usable). */
+export function useMessagingCount(scope: ProfileScope, enabled = true): CapabilityCount {
+  const platformsTick = useStore($platformsChangeTick)
+  const scopeKey = profileScopeKey(scope)
+  const scopeRef = useRef(scope)
+  scopeRef.current = scope
+  const [value, setValue] = useState<number | undefined>(undefined)
+  const [failed, setFailed] = useState(false)
+  const [tick, setTick] = useState(0)
+  const retry = useCallback(() => setTick(current => current + 1), [])
+  const [prevKey, setPrevKey] = useState(scopeKey)
+
+  // A new scope is a new backend: no count from the previous one may stand in for it.
+  if (prevKey !== scopeKey) {
+    setPrevKey(scopeKey)
+    setValue(undefined)
+    setFailed(false)
+  }
+
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
+    let cancelled = false
+
+    try {
+      getMessagingPlatforms(scopeRef.current)
+        .then(result => {
+          if (!cancelled) {
+            setValue(result.platforms.filter(platform => platform.configured).length)
+            setFailed(false)
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setFailed(true)
+          }
+        })
+    } catch {
+      // A window without the desktop bridge (tests, a shell without messaging) has no count.
+      setFailed(true)
+    }
+
+    return () => {
+      cancelled = true
+    }
+  }, [enabled, platformsTick, scopeKey, tick])
+
+  return { failed, retry, value }
 }
 
 const profileName = (scope: ProfileScope): null | string =>

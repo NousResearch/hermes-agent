@@ -2987,6 +2987,18 @@ export const frOverrides = {
     }
   },
   messaging: {
+    sections: { setUp: 'Configuré', notSetUp: 'Non configuré' },
+    manage: 'Gérer',
+    setUp: 'Configurer',
+    filter: 'Filtrer',
+    filterShow: 'Afficher',
+    clearSearch: 'Effacer la recherche',
+    waitingChip: count => `${count} en attente`,
+    turnOn: name => `Activer ${name}`,
+    noChanges: 'Aucune modification à enregistrer',
+    emptyTitle: 'Aucune plateforme de messagerie trouvée',
+    emptyQuery: query => `Aucune plateforme ne correspond à « ${query} ».`,
+    emptyBody: 'Essayez une autre recherche ou un autre filtre.',
     catalog: {
       sectionTitle: 'Disponibles à installer',
       badges: { official: 'Officiel', verified: 'Vérifié' },

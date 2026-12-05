@@ -889,6 +889,18 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-status-pending` | `var(--portal-raw-orange)` | `color-mix(in srgb, var(--portal-raw-orange) 70%, var(--portal-raw-black))` |  |
 | `--portal-status-attention` | `var(--portal-raw-amber)` | `var(--portal-raw-badge-amber)` |  |
 | `--portal-status-error-ink` | `var(--portal-raw-danger-soft)` | `var(--portal-raw-danger)` |  |
+| `--msg-chip-good-fill` | `#005a2e` | `var(--portal-raw-badge-green-tint)` | Messaging platform status chips (HADESK-411, Figma 2937:10668). |
+| `--msg-chip-good-ink` | `#e2f5ea` | `var(--portal-raw-badge-green)` |  |
+| `--msg-chip-warn-fill` | `#4d4a00` | `var(--portal-raw-badge-amber-tint)` |  |
+| `--msg-chip-warn-ink` | `#faf6c8` | `var(--portal-raw-badge-amber)` |  |
+| `--msg-chip-attention-fill` | `#6b4000` | `var(--portal-raw-badge-amber-tint)` |  |
+| `--msg-chip-attention-ink` | `#fdf0dc` | `var(--portal-raw-badge-amber)` |  |
+| `--msg-chip-danger-fill` | `#931a25` | `var(--portal-raw-badge-red-tint)` |  |
+| `--msg-chip-danger-ink` | `#fce7e8` | `var(--portal-raw-badge-red)` |  |
+| `--msg-chip-neutral-fill` | `#4a4a55` | `var(--portal-raw-badge-neutral-tint)` |  |
+| `--msg-chip-neutral-ink` | `#ededf0` | `var(--portal-raw-badge-neutral-ink-strong)` |  |
+| `--msg-chip-brand-fill` | `#0000f2` | `var(--portal-raw-brand-12)` |  |
+| `--msg-chip-brand-ink` | `#e8e8ff` | `var(--portal-raw-accent-ink-light)` |  |
 | `--portal-focus-ring-color` | `var(--portal-text-brand)` | ″ |  |
 | `--portal-surface-brand-pressed` | `color-mix(in srgb, var(--portal-surface-brand) 80%, var(--portal-raw-black))` | ″ | Interactive control state fills and strokes. |
 | `--portal-surface-brand-tile-hover` | `color-mix(in srgb, var(--portal-surface-brand) 85%, var(--portal-raw-black))` | ″ |  |
@@ -932,6 +944,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-font-mono` | `var(--dt-font-mono)` | ″ | Paths, ids, code and an agent's own words (the SOUL preview, 877:4245): the theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. |
 | `--portal-type-display-xl-size` | `2.5rem` | ″ | Page H1, agent name (1036:7378). |
 | `--portal-type-display-lg-size` | `1.875rem` | ″ | Panel title, sub-page H2, dialog and drawer title (1036:7476, 1038:7797). |
+| `--portal-type-display-md-size` | `2.25rem` | ″ | Messaging platform drawer title (HADESK-411, Figma 2937:10668: Oswald Light 36/44). |
 | `--portal-type-display-sm-size` | `1.25rem` | ″ | Global nav brand mark (HADESK-265 / Figma 2659:20401: Oswald Light 20/24, -1%). |
 | `--portal-type-section-size` | `0.875rem` | ″ | Section heading, stat value (1036:7481). |
 | `--portal-type-body-size` | `0.875rem` | ″ | Row label, button, tab, input value (label 500, body 400); a dialog's body, its field labels and its lists (design review 2026-11-17: 14px body in the redesign). |
@@ -1066,6 +1079,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-radius-control` | `3px` | ″ | Buttons, inputs, selects, checkboxes, keycaps, chrome buttons, page-panel rows (1036:7409). |
 | `--portal-radius-card` | `4px` | ″ | Cards, tables, banners, menus (1036:7576, 878:6044). |
 | `--portal-radius-tile` | `12px` | ″ | Media cards and the collections they sit beside (Library 1163:18113: 12px; its table draws 15, held to the card's step). |
+| `--portal-radius-sheet-tile` | `0.625rem` | ″ | Messaging platform drawer logo (HADESK-411, Figma 2936:10604: 57px tile, 10px radius). |
 | `--portal-radius-surface` | `6px` | ″ | Chat content (bubble, tool row, code card) and chat-sidebar rows (491:40655, 147:7470). |
 | `--portal-radius-floating` | `8px` | ″ | Popovers, dialogs, choice tiles (616:1685). |
 | `--portal-radius-panel` | `9px` | ″ | The outer top corner of panels, the stage and the composer (906:19804). |

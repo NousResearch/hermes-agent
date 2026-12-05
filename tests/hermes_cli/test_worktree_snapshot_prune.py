@@ -124,8 +124,21 @@ def test_removed_dirty_tree_restores_byte_for_byte_and_archiving_never_touches_t
     assert _git(["diff", "--cached"], wt) == staged
 
 
-def test_sweep_archives_idle_work_and_never_touches_live_kanban_or_young_trees(repo):
+def test_sweep_archives_idle_work_and_never_touches_live_kanban_or_young_trees(repo, tmp_path, monkeypatch):
     """I1/I2/I3/I4 on one board through the real pruner entry point."""
+    # Active kanban task in board DB must remain owned by kanban (fail-safe/active).
+    hermes_home = tmp_path / "hermes-home"
+    hermes_home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    import sqlite3
+
+    db = hermes_home / "kanban.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+    conn.execute("INSERT INTO tasks (id, status) VALUES (?, ?)", ("t_0abc12", "running"))
+    conn.commit()
+    conn.close()
+
     clean = _tree(repo, "lane-clean")
     dirty = _tree(repo, "lane-dirty", dirty=True)
     unpushed = _tree(repo, "hermes-unpushed", unpushed=True)
@@ -165,6 +178,57 @@ def test_sweep_archives_idle_work_and_never_touches_live_kanban_or_young_trees(r
     assert _git(["show", "refs/hermes/archive/lane-dirty:notes.md"], repo) == "uncommitted"
     for kept in (live_cwd, live_lock, kanban, young, unarchivable):
         assert kept.exists() and (kept / "notes.md").read_text(encoding="utf-8-sig") == "uncommitted\n", kept.name
+
+
+def test_sweep_reclaims_terminal_kanban_worktree(repo, tmp_path, monkeypatch):
+    """Terminal/orphan kanban t_* trees are eligible for native sweep reclaim."""
+    hermes_home = tmp_path / "hermes-home"
+    hermes_home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(hermes_home))
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    import sqlite3
+
+    db = hermes_home / "kanban.db"
+    conn = sqlite3.connect(db)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+    conn.execute("INSERT INTO tasks (id, status) VALUES (?, ?)", ("t_d0ae001", "done"))
+    conn.execute("INSERT INTO tasks (id, status) VALUES (?, ?)", ("t_a1b2c3d", "running"))
+    conn.commit()
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+
+    from hermes_cli import worktree_gc
+
+    assert worktree_gc.kanban_worktree_eligibility("t_d0ae001") == (
+        True,
+        "kanban task t_d0ae001 terminal in board DB (eligible for native sweep)",
+    )
+    assert worktree_gc.kanban_worktree_eligibility("t_a1b2c3d") == (
+        False,
+        "kanban task t_a1b2c3d is running (owned by kanban)",
+    )
+    assert worktree_gc.kanban_worktree_eligibility("t_0e0f001") == (
+        True,
+        "kanban task t_0e0f001 not found in board DBs (orphan; eligible for native sweep)",
+    )
+
+    done_tree = _tree(repo, "t_d0ae001", dirty=True)
+    running_tree = _tree(repo, "t_a1b2c3d", dirty=True)
+    orphan_tree = _tree(repo, "t_0e0f001", dirty=True)
+    _idle(done_tree)
+    _idle(running_tree)
+    _idle(orphan_tree)
+
+    worktree_ops._prune_stale_worktrees(str(repo))
+
+    assert not done_tree.exists(), "terminal kanban worktree should be sweep-eligible"
+    assert running_tree.exists(), "running kanban worktree must remain owned by kanban"
+    assert not orphan_tree.exists(), "orphan kanban worktree should be sweep-eligible"
+    archived = {ref.rsplit("/", 1)[-1] for ref in _archives(repo)}
+    assert "t_d0ae001" in archived
+    assert "t_0e0f001" in archived
 
 
 def test_a_tree_resumed_mid_sweep_is_never_removed(repo, monkeypatch, capsys):

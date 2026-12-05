@@ -968,7 +968,9 @@ def resumable_pins() -> dict:
 def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins: Optional[dict] = None) -> list:
     """Phase 1, stat-only age filter -> ``[(entry, mtime, force)]`` for trees past their soft cutoff.
 
-    Kanban trees (``t_<hex>``) belong to the kanban gc. Hermes-made trees age on *max_age_hours*,
+    Kanban ``t_<hex>`` trees are consulted against board DBs: active/non-terminal tasks
+    remain owned by kanban, while terminal/orphaned trees are eligible for native sweep reclaim
+    (``kanban_worktree_eligibility``; fix t_8c13185f). Hermes-made trees age on *max_age_hours*,
     deliberately named trees at 3x (``prune_tier_hours``); *force* marks the hard (3x) tier. A tree a
     resumable subagent pins (*pins*, default ``resumable_pins()``) is never a candidate while the pin lasts.
     """
@@ -977,8 +979,18 @@ def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins:
     pins = resumable_pins() if pins is None else pins
     candidates: list = []
     for entry in sorted(worktrees_dir.iterdir()):
-        if not entry.is_dir() or kanban_re.match(entry.name):
+        if not entry.is_dir():
             continue
+        if kanban_re.match(entry.name):
+            try:
+                from hermes_cli.worktree_gc import kanban_worktree_eligibility
+
+                eligible, _reason = kanban_worktree_eligibility(entry.name)
+            except Exception:
+                eligible = False
+            if not eligible:
+                logger.debug("Skipping kanban-owned worktree: %s", entry.name)
+                continue
         if pins and (why := pin_reason(str(entry), pins)):
             logger.info("Keeping worktree %s: %s", entry.name, why)
             continue

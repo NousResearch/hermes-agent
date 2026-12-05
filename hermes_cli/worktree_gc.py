@@ -3,6 +3,10 @@
 The startup pruner (``cli._prune_stale_worktrees``) is conservative and silent — clean, fully
 merged scratch past an age tier only. This module also reclaims trees whose only "dirt" is
 untracked scratch (archived first) and branches whose content is on upstream.
+
+Kanban ``t_<hex>`` worktrees are consulted against board DBs: active/non-terminal tasks stay
+owned by kanban, while terminal/orphaned trees are eligible for native sweep reclaim
+(``kanban_worktree_eligibility``, fix t_8c13185f).
 """
 
 from __future__ import annotations
@@ -12,6 +16,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -25,8 +30,111 @@ logger = logging.getLogger(__name__)
 # Branches never considered for deletion, in any mode.
 _PROTECTED_BRANCHES = {"main", "master", "develop", "dev", "trunk"}
 
-# Trees owned by another lifecycle (kanban dispatcher gc) — never touched.
+# Kanban task worktrees (`t_<hex>`): native sweep consults board DBs before
+# touching them. Active/non-terminal kanban tasks stay owned by kanban; terminal
+# or orphaned t_* trees are eligible for native sweep reclaim (fix t_8c13185f).
 _KANBAN_RE = re.compile(r"^t_[0-9a-f]+$")
+_KANBAN_TERMINAL_STATUSES = frozenset({"done", "archived", "failed", "cancelled"})
+
+
+def _kanban_board_db_paths() -> list[Path]:
+    """Existing kanban board DB files (default + named boards), best-effort.
+
+    Discovery goes through the kanban module's shared-root helpers so it
+    honours ``HERMES_KANBAN_HOME`` / ``HERMES_KANBAN_DB`` the same way the rest
+    of kanban does (not the profile-scoped ``get_hermes_home()``).
+    """
+    try:
+        from hermes_cli import kanban_db
+
+        home = kanban_db.kanban_home()
+        root = kanban_db.boards_root()
+        default_db = kanban_db.kanban_db_path("default")
+    except Exception:
+        return []
+
+    candidates = [default_db, home / "kanban.db"]
+    try:
+        if root.is_dir():
+            for child in root.iterdir():
+                if child.is_dir():
+                    candidates.append(child / "kanban.db")
+    except OSError:
+        pass
+
+    # Honour an explicit HERMES_KANBAN_DB pin even when it points somewhere
+    # outside the shared root (the dispatcher injects it into workers).
+    try:
+        import os
+
+        pinned = os.environ.get("HERMES_KANBAN_DB", "").strip()
+        if pinned:
+            candidates.append(Path(pinned).expanduser())
+    except Exception:
+        pass
+
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for path in candidates:
+        try:
+            if not path.is_file():
+                continue
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        found.append(resolved)
+    return found
+
+
+def kanban_worktree_eligibility(name: str) -> tuple[bool, str]:
+    """Whether a ``t_<hex>`` worktree is eligible for native sweep reclaim.
+
+    Fails safe (not eligible) on any DB read ambiguity. Eligible when no board DB
+    has a non-terminal row for the task (orphaned or fully terminal).
+    """
+    if not _KANBAN_RE.match(name):
+        return True, ""
+    db_paths = _kanban_board_db_paths()
+    if not db_paths:
+        # No board DBs discoverable: fail safe — we cannot prove orphaned.
+        return False, "kanban task tree (no board DB found; fail-safe keep)"
+
+    saw_terminal = False
+    saw_any = False
+    for db_path in db_paths:
+        try:
+            uri = db_path.resolve().as_uri() + "?mode=ro"
+        except Exception:
+            return False, "kanban task tree (board DB path unreadable; fail-safe keep)"
+        conn = None
+        try:
+            conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT status FROM tasks WHERE id = ? LIMIT 1", (name,)
+            ).fetchone()
+        except Exception:
+            if conn is not None:
+                with contextlib.suppress(Exception):
+                    conn.close()
+            return False, "kanban task tree (board DB unreadable; fail-safe keep)"
+        else:
+            with contextlib.suppress(Exception):
+                conn.close()
+        if row is None:
+            continue
+        saw_any = True
+        status = str(row["status"] or "")
+        if status not in _KANBAN_TERMINAL_STATUSES:
+            return False, f"kanban task {name} is {status} (owned by kanban)"
+        saw_terminal = True
+
+    if saw_any and saw_terminal:
+        return True, f"kanban task {name} terminal in board DB (eligible for native sweep)"
+    return True, f"kanban task {name} not found in board DBs (orphan; eligible for native sweep)"
 
 # Bounded cherry probe: a branch this far ahead of upstream is a stale-base
 # lane, not merged scratch; checking it is expensive and it stays preserved.
@@ -136,7 +244,9 @@ def _classify_tree(_ops, repo_root: str, entry: Path, merge_cache, remote_heads)
     """Return (verdict, reason, untracked) for one tree under ``.worktrees/``."""
     path = str(entry)
     if _KANBAN_RE.match(entry.name):
-        return "keep", "kanban task tree (owned by kanban gc)", []
+        eligible, reason = kanban_worktree_eligibility(entry.name)
+        if not eligible:
+            return "keep", reason, []
     if _ops._worktree_lock_is_live(repo_root, path, timeout=5) == "live":
         return "keep", "in use by a running hermes session", []
     tracked_dirty, untracked = _dirty_split(path)
@@ -425,14 +535,22 @@ def reclaim_branches(
 def worktrees_summary(repo_root: str, *, size_below_count: Optional[int] = None) -> tuple[int, Optional[int]]:
     """(tree_count, total_size_mb) for the escalation notice; size is best-effort with a timeout,
     and skipped (None) once the count reaches *size_below_count*: sizing walks every file of every
-    tree, node_modules included."""
+    tree, node_modules included. Kanban t_* trees are included only when board-DB eligibility says
+    they are native-sweep eligible (terminal/orphaned)."""
     worktrees_dir = Path(repo_root) / ".worktrees"
     if not worktrees_dir.exists():
         return 0, None
     try:
-        count = sum(1 for e in worktrees_dir.iterdir() if e.is_dir())
+        entries = [e for e in worktrees_dir.iterdir() if e.is_dir()]
     except Exception:
         return 0, None
+    count = 0
+    for entry in entries:
+        if _KANBAN_RE.match(entry.name):
+            eligible, _reason = kanban_worktree_eligibility(entry.name)
+            if not eligible:
+                continue
+        count += 1
     if size_below_count is not None and count >= size_below_count:
         return count, None
     return count, _tree_size_mb(worktrees_dir, timeout=20)

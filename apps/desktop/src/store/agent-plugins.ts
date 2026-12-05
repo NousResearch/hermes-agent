@@ -833,6 +833,10 @@ export async function removeAgentPlugin(
 ): Promise<boolean> {
   $agentPluginBusy.set(name)
   const generation = loadGeneration
+  const scope = profile ?? null
+  // The row's canonical key, read from the list the user removed it from: by the reply another owner's
+  // list may be loaded, and the pending restart is keyed by the canonical key, not the name.
+  const removedKey = $agentPlugins.get().find(row => row.name === name)?.key ?? name
 
   try {
     const result = await request<{ ok?: boolean }>('plugins.manage', withProfile({ action: 'remove', name }, profile))
@@ -840,9 +844,6 @@ export async function removeAgentPlugin(
     if (!result?.ok) {
       throw new Error(failMessage)
     }
-
-    const scope = profile ?? null
-    const removedKey = $agentPlugins.get().find(row => row.name === name)?.key ?? name
 
     clearAgentPluginPendingRestart(removedKey, scope, request.ownerKey)
 

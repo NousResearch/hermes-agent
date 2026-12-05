@@ -556,20 +556,35 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   pointer-events: none;
 }
 
-/* Drag feedback: one release hint, no width readout (HADESK-326 §4). */
+/* Drag feedback: one release hint beside the dragged edge, tracking pointer Y (HADESK-326 §4, HADESK-399). */
 :root[data-shell='portal'] .portal-nav-drag-pill {
   position: absolute;
-  inset-block-end: 1rem;
-  inset-inline-start: 0.75rem;
-  z-index: var(--portal-layer-stage-overlay);
+  inset-block-start: var(--nav-drag-pill-y, 50%);
+  inset-inline-start: calc(100% + var(--portal-space-tight));
+  z-index: var(--portal-layer-popover);
+  transform: translateY(-50%);
   padding: 0.25rem 0.5rem;
   border-radius: var(--portal-radius-control);
   background: var(--portal-surface-elevated);
   border: 1px solid var(--portal-stroke-floating);
+  box-shadow: var(--portal-shadow-floating);
   color: var(--portal-text-primary);
   font-size: var(--portal-type-micro-size);
   white-space: nowrap;
   pointer-events: none;
+}
+
+/* Short viewports set overflow-y: auto on .portal-rail, which would clip an absolute pill past its edge. */
+@media (max-height: 30rem) {
+  :root[data-shell='portal'] .portal-nav-drag-pill {
+    position: fixed;
+    inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) + var(--portal-space-tight));
+  }
+}
+
+:root[data-shell='portal'][data-viewport-short] .portal-nav-drag-pill {
+  position: fixed;
+  inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) + var(--portal-space-tight));
 }
 
 /* 240px Settings popover menu (HADESK-265 §5 / Figma 2663:16689). */

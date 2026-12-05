@@ -484,11 +484,29 @@ class GatewaySessionCommandsMixin:
         except Exception:
             return False
 
+    def _row_alt_matches(self, source: SessionSource, row: dict) -> bool:
+        """Whether the row's stored origin proves *source*'s alt participant (Signal/Feishu key on
+        ``user_id_alt or user_id``). The sessions table has no user_id_alt column, but every row
+        written by a messaging gateway carries ``origin_json`` with the alt it was created under,
+        so the proof is available without a migration: an alt-keyed caller matches only a row whose
+        own origin names the same alt (never user_id alone, CWE-639)."""
+        caller_alt = _sattr(source, "user_id_alt")
+        if not caller_alt:
+            return False
+        try:
+            origin = json.loads(row.get("origin_json") or "{}")
+        except (TypeError, ValueError):
+            origin = {}
+        if not isinstance(origin, dict):
+            return False
+        return str(origin.get("user_id_alt") or "") == caller_alt
+
     def _persisted_row_proves_owner(self, source: SessionSource, row: dict) -> bool:
         """Whether a persisted (inactive) session *row* provably belongs to *source*'s session key.
         Rows once stored only source + user_id, so the persisted chat/thread origin is compared too
         and legacy NULL rows fail closed.  The table has no user_id_alt column, so an alt-keyed
-        (Signal/Feishu) caller is never proven by user_id alone (CWE-639)."""
+        (Signal/Feishu) caller is never proven by user_id alone (CWE-639); the row's own
+        ``origin_json.user_id_alt`` is the alt-tier proof (see ``_row_alt_matches``)."""
         caller_src = source.platform.value if source.platform else None
         row_src = row.get("source")
         caller_uid = _sattr(source, "user_id")
@@ -510,6 +528,9 @@ class GatewaySessionCommandsMixin:
         # A no-chat_id DM is keyed PURELY on the participant (alt-keyed caller fails closed).
         dm_proven = (not (caller_keys_on_alt and not (row_chat and caller_chat))
                      and bool(row_uid) and row_uid == caller_uid and row_chat == caller_chat)
+        # The row's own origin may prove the alt participant when the stored user_id predates the
+        # caller's id upgrade (Feishu open_id -> tenant user_id); user_id alone never proves it.
+        dm_proven = dm_proven or (row_chat == caller_chat and self._row_alt_matches(source, row))
         chat_type = _sattr(source, "chat_type").lower()
         if chat_type in _DM_CHAT_TYPES:
             return dm_proven
@@ -526,7 +547,7 @@ class GatewaySessionCommandsMixin:
         if self._row_is_shared_session(source, row):
             return True
         if caller_keys_on_alt:
-            return False
+            return self._row_alt_matches(source, row)
         return bool(row_uid) and row_uid == caller_uid
 
     async def _resume_target_allowed(self, source: SessionSource, target_id: str,

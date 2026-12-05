@@ -4,6 +4,7 @@ Tests the _handle_resume_command handler (switch to a previously-named session)
 across gateway messenger platforms.
 """
 
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -1027,3 +1028,75 @@ class TestBlankChatTypeOwnershipProof:
         row = {"source": "telegram", "chat_id": "-100", "chat_type": "group", "user_id": "victim"}
         assert runner._persisted_row_proves_owner(self._src("mallory", chat_type), row) is False
         assert runner._persisted_row_proves_owner(self._src("victim", chat_type), row) is True
+
+
+class TestResumePersistedAltMigration:
+    """Feishu tenant user_id upgrade: rows created while the app only saw the open_id stored
+    ``user_id=ou_...``; the caller now keys on the tenant user_id with the union_id alt. The
+    persisted fallback must accept a row whose own ``origin_json.user_id_alt`` matches the
+    caller's alt (the row's stored identity, no migration needed), and still fail closed for
+    an attacker who shares the chat and user_id but has a different alt."""
+
+    _FEISHU_DM_ORIGIN = json.dumps({
+        "platform": "feishu", "chat_id": "oc_dm1", "chat_type": "dm",
+        "user_id": "ou_old_openid", "user_id_alt": "on_owner_union"})
+
+    @staticmethod
+    def _feishu_dm(user_id="55133", user_id_alt="on_owner_union"):
+        return SessionSource(platform=Platform.FEISHU, chat_id="oc_dm1", chat_type="dm",
+                             user_id=user_id, user_id_alt=user_id_alt)
+
+    @pytest.mark.asyncio
+    async def test_owner_resumes_row_created_under_old_open_id(self, tmp_path):
+        db = _storage_handle(tmp_path)
+        seed_session(db, "own_dm", "feishu", user_id="ou_old_openid", chat_id="oc_dm1",
+                     chat_type="dm", origin_json=self._FEISHU_DM_ORIGIN)
+        runner = _make_runner(session_db=db)
+        runner._gateway_session_origin_for_id = lambda sid: None  # persisted-only
+        assert await runner._resume_target_allowed(self._feishu_dm(), "own_dm",
+                                                   allow_override=False) is True
+        db.close()
+
+    @pytest.mark.asyncio
+    async def test_attacker_sharing_chat_and_user_id_but_not_alt_blocked(self, tmp_path):
+        db = _storage_handle(tmp_path)
+        seed_session(db, "victim_dm", "feishu", user_id="ou_old_openid", chat_id="oc_dm1",
+                     chat_type="dm", origin_json=self._FEISHU_DM_ORIGIN)
+        runner = _make_runner(session_db=db)
+        runner._gateway_session_origin_for_id = lambda sid: None
+        attacker = self._feishu_dm(user_id_alt="on_attacker_union")
+        assert await runner._resume_target_allowed(attacker, "victim_dm",
+                                                   allow_override=False) is False
+        db.close()
+
+    @pytest.mark.asyncio
+    async def test_row_without_origin_alt_still_fails_closed(self, tmp_path):
+        db = _storage_handle(tmp_path)
+        seed_session(db, "no_origin", "feishu", user_id="ou_old_openid", chat_id="oc_dm1",
+                     chat_type="dm")
+        runner = _make_runner(session_db=db)
+        runner._gateway_session_origin_for_id = lambda sid: None
+        assert await runner._resume_target_allowed(self._feishu_dm(), "no_origin",
+                                                   allow_override=False) is False
+        db.close()
+
+    @pytest.mark.asyncio
+    async def test_per_user_group_row_proved_by_origin_alt(self, tmp_path):
+        origin = json.dumps({
+            "platform": "feishu", "chat_id": "oc_group1", "chat_type": "group",
+            "user_id": "ou_old_openid", "user_id_alt": "on_owner_union"})
+        db = _storage_handle(tmp_path)
+        seed_session(db, "own_group", "feishu", user_id="ou_old_openid", chat_id="oc_group1",
+                     chat_type="group", origin_json=origin)
+        runner = _make_runner(session_db=db)
+        runner._gateway_session_origin_for_id = lambda sid: None
+        caller = SessionSource(platform=Platform.FEISHU, chat_id="oc_group1", chat_type="group",
+                               user_id="55133", user_id_alt="on_owner_union")
+        assert await runner._resume_target_allowed(caller, "own_group",
+                                                   allow_override=False) is True
+        # A different alt keeps the per-user row protected.
+        attacker = SessionSource(platform=Platform.FEISHU, chat_id="oc_group1", chat_type="group",
+                                 user_id="55133", user_id_alt="on_attacker_union")
+        assert await runner._resume_target_allowed(attacker, "own_group",
+                                                   allow_override=False) is False
+        db.close()

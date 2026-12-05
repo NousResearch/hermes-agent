@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import sqlite3
 
 import pytest
 
@@ -13,6 +14,7 @@ from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tui_gateway import server
+from tui_gateway.project_tree_paging import encode_cursor
 
 
 def _rpc(method: str, params: dict | None = None) -> dict:
@@ -558,3 +560,170 @@ def test_unchanged_project_keeps_identical_next_cursor_across_tree_refreshes(mon
         ]
         p2_ids = [s["id"] for r in p2["repos"] for g in r["groups"] for s in g["sessions"]]
         assert p2_ids == b_ids[25:]
+
+
+def test_paged_tree_and_drill_in_scan_past_5000_sessions_without_truncation(monkeypatch, tmp_path):
+    """Default paged projects.tree and projects.project_sessions cover >5,000 sessions without
+    legacy 2,000/5,000 caps: totals are exact, oldest chat is reachable, and its turn lease
+    surfaces in shelfSessions."""
+    home = tmp_path / "launch"
+    home.mkdir()
+    repo_dir = tmp_path / "huge"
+    (repo_dir / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Huge", "folders": [str(repo_dir)]})["project"]["id"]
+        # Initialize state.db schema and put an active turn lease on the oldest chat (#00001).
+        with open_persistence(profile_scope(home=home)) as db:
+            assert db.coordination.try_acquire_turn_lease(
+                session_id="huge-00001",
+                holder=f"canonical:{os.getpid()}:active",
+                ttl_seconds=120.0,
+            )
+
+        # Seed 5,005 sessions in one project (oldest is huge-00001, newest is huge-05005),
+        # plus message rows on page-1 (#05005), shelf (#00001), and an unshown middle chat (#02500).
+        conn = sqlite3.connect(str(home / "state.db"))
+        try:
+            base = 1_700_000_000.0
+            conn.executemany(
+                "INSERT INTO sessions (id, source, model, started_at, last_activity_at, title, "
+                "message_count, tool_call_count, input_tokens, output_tokens, cwd, git_branch, "
+                "git_repo_root, project_id, pinned, archived) "
+                "VALUES (?, 'desktop', 'test-model', ?, ?, ?, 1, 0, 0, 0, ?, 'main', ?, ?, 0, 0)",
+                [
+                    (f"huge-{i:05d}", base + i, base + i, f"Chat #{i:05d}", str(repo_dir), str(repo_dir), pid)
+                    for i in range(1, 5006)
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'user', ?, ?)",
+                [
+                    ("huge-05005", "newest page1 preview body", base + 5005),
+                    ("huge-02500", "unshown middle preview body", base + 2500),
+                    ("huge-00001", "oldest shelf preview body", base + 1),
+                ],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        from tui_gateway import project_tree_paging
+
+        hydrated_batches: list[list[str]] = []
+        orig_fetch = project_tree_paging._fetch_previews_for_db
+
+        def _spy_fetch(server_mod, db, sids):
+            hydrated_batches.append(list(sids))
+            return orig_fetch(server_mod, db, sids)
+
+        monkeypatch.setattr(project_tree_paging, "_fetch_previews_for_db", _spy_fetch)
+
+        tree = _ok_rpc("projects.tree", {"per_project_limit": 25})
+        node = next(p for p in tree["projects"] if p["id"] == pid)
+        assert node["sessionCount"] == 5005
+        assert node["hasMore"] is True
+        assert [s["id"] for s in node["shelfSessions"]] == ["huge-00001"]
+        # Returned page-1 and shelf rows receive real previews; only those 26 ids were hydrated.
+        assert node["previewSessions"][0]["preview"] == "newest page1 preview body"
+        assert node["shelfSessions"][0]["preview"] == "oldest shelf preview body"
+        assert len(hydrated_batches) == 1
+        assert len(hydrated_batches[0]) == 26
+        assert "huge-02500" not in hydrated_batches[0]
+        # Cached full-membership snapshot retains zero preview strings in memory.
+        for slot in project_tree_paging._SNAPSHOTS.values():
+            for snap in (slot.tree, slot.active_project):
+                if snap is not None:
+                    for entry in snap.projects.values():
+                        assert all(not r.get("preview") for r in entry.ordered_sessions)
+
+        # Keyset pagination starting right above the oldest 5 chats reaches huge-00001.
+        tail_cursor = encode_cursor(pid, {"id": "huge-00006", "last_active": base + 6}, "stale")
+        last_page = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25, "cursor": tail_cursor})[
+            "project"
+        ]
+        last_ids = [s["id"] for r in last_page["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert last_ids == ["huge-00005", "huge-00004", "huge-00003", "huge-00002", "huge-00001"]
+        assert last_page["hasMore"] is False
+        assert last_page["sessionCount"] == 5005
+        last_rows = [s for r in last_page["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert next(s for s in last_rows if s["id"] == "huge-00001")["preview"] == "oldest shelf preview body"
+
+
+def test_off_page_compressed_conversation_skips_tip_preview_scan_until_paged(monkeypatch, tmp_path):
+    """Compression-tip projection during full-membership paged scans must pass include_preview=False
+    to the tip batch query so off-page compressed chats do not scan message previews until paged."""
+    home = tmp_path / "launch"
+    home.mkdir()
+    repo_dir = tmp_path / "comp"
+    (repo_dir / ".git").mkdir(parents=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": home})
+
+    with _serve_home(home):
+        pid = _ok_rpc("projects.create", {"name": "Compressed", "folders": [str(repo_dir)]})["project"]["id"]
+        # Seed 30 newer chats so the compressed conversation sits strictly off page 1 (limit=25).
+        _seed_chats(
+            home,
+            30,
+            cwd=str(repo_dir),
+            prefix="new",
+            base_ts=1_700_010_000.0,
+            project_id=pid,
+            git_repo_root=str(repo_dir),
+        )
+        conn = sqlite3.connect(str(home / "state.db"))
+        try:
+            old_ts = 1_700_000_100.0
+            conn.execute(
+                "INSERT INTO sessions (id, source, model, started_at, ended_at, end_reason, last_activity_at, "
+                "title, message_count, tool_call_count, input_tokens, output_tokens, cwd, git_branch, "
+                "git_repo_root, project_id, pinned, archived) "
+                "VALUES ('comp-root', 'desktop', 'test-model', ?, ?, 'compression', ?, 'Compressed Chat', "
+                "2, 0, 10, 5, ?, 'main', ?, ?, 0, 0)",
+                (old_ts, old_ts + 1, old_ts + 1, str(repo_dir), str(repo_dir), pid),
+            )
+            conn.execute(
+                "INSERT INTO sessions (id, source, model, started_at, last_activity_at, parent_session_id, "
+                "title, message_count, tool_call_count, input_tokens, output_tokens, cwd, git_branch, "
+                "git_repo_root, project_id, pinned, archived) "
+                "VALUES ('comp-tip', 'desktop', 'test-model', ?, ?, 'comp-root', NULL, "
+                "2, 0, 10, 5, ?, 'main', ?, ?, 0, 0)",
+                (old_ts + 2, old_ts + 3, str(repo_dir), str(repo_dir), pid),
+            )
+            conn.execute(
+                "INSERT INTO messages (session_id, role, content, timestamp) VALUES ('comp-tip', 'user', ?, ?)",
+                ("compressed tip preview body", old_ts + 3),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        from persistence.sqlite.conversation._store import session_list as session_list_mod
+        from tui_gateway import project_tree_paging
+
+        batch_calls: list[bool] = []
+        orig_batch = session_list_mod._get_session_rich_rows_batch
+
+        def _spy_batch(db, sids, compact_rows=False, *, include_preview=True):
+            batch_calls.append(include_preview)
+            return orig_batch(db, sids, compact_rows=compact_rows, include_preview=include_preview)
+
+        monkeypatch.setattr(session_list_mod, "_get_session_rich_rows_batch", _spy_batch)
+
+        tree = _ok_rpc("projects.tree", {"per_project_limit": 25})
+        node = next(p for p in tree["projects"] if p["id"] == pid)
+        assert node["sessionCount"] == 31
+        assert batch_calls == [False]
+        # Cached entry keeps empty preview for the off-page projected tip.
+        for slot in project_tree_paging._SNAPSHOTS.values():
+            if slot.tree and pid in slot.tree.projects:
+                cached_tip = next(r for r in slot.tree.projects[pid].ordered_sessions if r["id"] == "comp-tip")
+                assert cached_tip["preview"] == ""
+
+        # Paging to page 2 hydrates the real tip preview on demand.
+        p2 = _ok_rpc("projects.project_sessions", {"project_id": pid, "limit": 25, "cursor": node["nextCursor"]})[
+            "project"
+        ]
+        p2_rows = [s for r in p2["repos"] for g in r["groups"] for s in g["sessions"]]
+        assert next(s for s in p2_rows if s["id"] == "comp-tip")["preview"] == "compressed tip preview body"

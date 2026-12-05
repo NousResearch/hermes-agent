@@ -1317,7 +1317,7 @@ def list_sessions_rich(
     id_query: str | None = None, search_query: str | None = None, compact_rows: bool = False,
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None,
+    workspace_key: str | None = None, include_preview: bool = True,
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1346,10 +1346,11 @@ def list_sessions_rich(
         heads = exclude_superseded_segments(holder, where_clauses, params)
     where_sql = _where_sql(where_clauses)
     # Shared projection head of the three list queries (whitespace is part of the SQL text).
+    preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
     select_head = (
         f"SELECT {_compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
         + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
-        + f",\n                    {_sql_preview_raw()},\n                    "
+        + f",\n                    {preview_expr},\n                    "
     )
     prompt_join = (
         "" if compact_rows else "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash"
@@ -1462,7 +1463,7 @@ def list_sessions_rich(
         from persistence.sqlite.conversation._store.session_list import (
             project_compression_tips as _project_compression_tips,
         )
-        sessions = _project_compression_tips(holder, sessions, compact_rows)
+        sessions = _project_compression_tips(holder, sessions, compact_rows, include_preview=include_preview)
     if heads:
         from persistence.sqlite.conversation._store.local import annotate_local_lineages
         sessions = annotate_local_lineages(sessions, heads)
@@ -1470,6 +1471,26 @@ def list_sessions_rich(
     for s in sessions:
         s["unread"] = session_unread(s)
     return sessions
+
+
+def session_previews_batch(holder: StoreHolder, session_ids: Sequence[str]) -> dict[str, str]:
+    """Return ``{session_id: preview}`` for the requested session ids only (batched under SQLite's variable cap)."""
+    unique = list(dict.fromkeys(str(sid) for sid in (session_ids or ()) if sid))
+    if not unique:
+        return {}
+    from persistence.sqlite._state.common import _shape_preview
+    from persistence.sqlite.conversation._store.sql_common import _id_chunks
+
+    out: dict[str, str] = {}
+    for chunk in _id_chunks(unique):
+        rows = holder._read_all(
+            f"SELECT s.id, {_sql_preview_raw('s.id')} FROM sessions s "
+            f"WHERE s.id IN ({_session_ids_placeholders(chunk)})",
+            list(chunk),
+        )
+        for row in rows:
+            out[str(row["id"])] = _shape_preview(row["_preview_raw"])
+    return out
 
 
 def session_lifecycle_statuses(holder: StoreHolder, session_ids: list[str]) -> dict[str, str]:

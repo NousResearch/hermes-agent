@@ -46,14 +46,20 @@ function botForStoredId(roster: readonly RosterRow[], storedId: string): null | 
   )
 }
 
-/** The bot a chat was opened as, from the Bot Mode scope the shell remembers
- *  for a stored id. Canonical Bot Chats are `hidden` and absent from
+/** The bot a canonical chat was opened as, from the Bot Mode scope the shell
+ *  remembers for a stored id. Canonical Bot Chats are `hidden` and absent from
  *  `$sessions`, so this — not a stored title — is how a surface that never sees
- *  the row still knows whose chat it is. */
+ *  the row still knows whose chat it is. A Bot Mode side-chat carries a scope
+ *  too, but its `workspaceTabTitle` is its own title (or unset), so only the
+ *  canonical title claims the header. */
 function botForBotScope(roster: readonly RosterRow[], storedId: string): null | RosterRow {
   const scope = storedId ? $botChatScopes.get()[storedId] : undefined
 
-  if (scope?.workspaceMode !== 'bots' || !scope.workspaceOwnerKey) {
+  if (
+    scope?.workspaceMode !== 'bots' ||
+    !scope.workspaceOwnerKey ||
+    scope.workspaceTabTitle !== CANONICAL_CHAT_TITLE
+  ) {
     return null
   }
 

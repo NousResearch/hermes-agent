@@ -126,12 +126,27 @@ describe('bot chat header identity', () => {
   it('resolves a hidden bot chat through the Bot Mode workspace scope', () => {
     $sessions.set([])
     $botChatScopes.set({
-      'scoped-bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada' }
+      'scoped-bot-chat': {
+        workspaceMode: 'bots',
+        workspaceOwnerKey: 'bot:ada',
+        workspaceTabTitle: 'Bot Chat'
+      }
     })
 
     const identity = botChatHeaderIdentity({ sessionId: 'scoped-bot-chat', title: 'New session' })
 
     expect(identity?.title).toBe('Ada Lovelace')
+  })
+
+  it('keeps a Bot Mode side-chat on its own title', () => {
+    $sessions.set([])
+    $botChatScopes.set({
+      'side-chat-scope': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Plan the launch' }
+    })
+
+    const identity = botChatHeaderIdentity({ sessionId: 'side-chat-scope', title: 'Plan the launch' })
+
+    expect(identity).toBeNull()
   })
 
   it('paints the compact badge in the portal shell as the agent orb', () => {

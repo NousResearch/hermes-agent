@@ -188,15 +188,60 @@ def _peer_subject(handle, *, server: bool) -> str:
     return 'sid:' + sid
 
 
+# A peer that opened the instance and left again. None of these is a server error: the instance
+# is still listening and the loop serves whoever comes next. 109 ERROR_BROKEN_PIPE,
+# 232 ERROR_NO_DATA, 233 ERROR_PIPE_NOT_CONNECTED.
+_PEER_GONE_ERRORS = frozenset({109, 232, 233})
+# ConnectNamedPipe outcomes that mean a client is connected: 0 completed, 535 ERROR_PIPE_CONNECTED
+# (the client opened the instance before the accept was issued).
+_CONNECTED_ERRORS = frozenset({0, 535})
+# A cancelled accept that found nobody: 995 ERROR_OPERATION_ABORTED, plus the peer that came and
+# went while the accept was pending.
+_IDLE_ERRORS = frozenset({995}) | _PEER_GONE_ERRORS
+
+
 def _disconnect_pipe(handle) -> None:
     """``DisconnectNamedPipe`` via kernel32: CPython's ``_winapi`` does not export it, and the
     server thread must outlive its first client (a dead pipe leaves the gateway stuck in
-    ``starting`` for every later ``identify``)."""
+    ``starting`` for every later ``identify``).
+
+    A peer that already left is not a failure: DisconnectNamedPipe then reports one of
+    ``_PEER_GONE_ERRORS`` and the instance is free for the next client either way.
+    """
     k = ctypes.WinDLL('kernel32', use_last_error=True)
     disconnect = _api(k, 'DisconnectNamedPipe', wintypes.BOOL, [wintypes.HANDLE])
     if not disconnect(handle):
         error = ctypes.get_last_error()
-        raise OSError(None, 'DisconnectNamedPipe failed', None, error)
+        if error not in _PEER_GONE_ERRORS:
+            raise OSError(None, 'DisconnectNamedPipe failed', None, error)
+
+
+def _drain_reply(handle, deadline) -> None:
+    """Wait, bounded by ``deadline``, until the peer has read the reply.
+
+    DisconnectNamedPipe discards unread output, so the server must not disconnect while the reply
+    still sits in the pipe buffer. Draining it with a *read* (what this replaces) only completes
+    once the CLIENT writes again, so it waits on the peer instead of on delivery; PeekNamedPipe
+    reports how much the client has left to read without consuming anything.
+    """
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    peek = _api(k, 'PeekNamedPipe', wintypes.BOOL,
+                [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                 ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+                 ctypes.POINTER(wintypes.DWORD)])
+    available = wintypes.DWORD()
+    while True:
+        if not peek(handle, None, 0, None, None, ctypes.byref(available)):
+            error = ctypes.get_last_error()
+            if error in _PEER_GONE_ERRORS:
+                return  # the peer left without collecting it; the bytes go with the disconnect
+            raise OSError(None, 'PeekNamedPipe failed', None, error)
+        if not available.value:
+            return
+        if time.monotonic() >= deadline:
+            logger.debug('runtime control pipe: peer left %d byte(s) unread', available.value)
+            return
+        time.sleep(0.01)
 
 
 def _remaining_ms(deadline):
@@ -227,19 +272,25 @@ def _accept(handle, budget) -> bool:
     """Wait up to ``budget`` seconds for a client; True once one is connected.
 
     A client can connect between the wait timing out and the cancel reaching the kernel; the
-    reaped result then reports success and that client is served. ERROR_OPERATION_ABORTED (995)
-    is the only idle outcome. A client that is already connected completes the accept at once.
+    reaped result then reports success and that client is served. A client that opened the
+    instance and left again before its accept completed reports ERROR_NO_DATA (232),
+    ERROR_PIPE_NOT_CONNECTED (233) or ERROR_BROKEN_PIPE (109): the instance is still listening, so
+    that is an idle outcome. It used to be raised, and the caller's ``connected = True`` fallback
+    then ran the serve path against an empty instance, recycled it, and killed the serving thread
+    on the following disconnect -- after which every ``identify`` failed until the gateway
+    restarted. ERROR_OPERATION_ABORTED (995) is cancelled-idle; ERROR_PIPE_CONNECTED (535) means
+    the client is already there and completes the accept at once.
     """
     win = _native()
     ov = win.ConnectNamedPipe(handle, overlapped=True)
     if win.WaitForSingleObject(ov.event, max(1, int(budget * 1000))) != win.WAIT_OBJECT_0:
         ov.cancel()
     _, error = ov.GetOverlappedResult(True)
-    if error == 995:
+    if error in _IDLE_ERRORS:
         return False
-    if error:
-        raise OSError(None, 'runtime pipe accept failed', None, error)
-    return True
+    if error in _CONNECTED_ERRORS:
+        return True
+    raise OSError(None, 'runtime pipe accept failed', None, error)
 
 
 def _read_line(handle, deadline, maximum):
@@ -370,10 +421,13 @@ class NativeControlServer:
             while not self._stop.is_set():
                 try:
                     connected = _accept(handle, 0.5)
-                except OSError:
-                    # e.g. ERROR_NO_DATA: a client came and went. Fall through so the serve path
-                    # fails fast and the instance is recycled by DisconnectNamedPipe below.
-                    connected = True
+                except OSError as exc:
+                    # An accept that fails is not a client. Running the serve path here recycled the
+                    # instance and the following disconnect raised out of the loop, killing the
+                    # control surface for the rest of the gateway's life (see _accept).
+                    logger.debug('runtime control pipe accept failed: %s', exc)
+                    time.sleep(0.05)
+                    continue
                 if not connected:
                     # Idle: the instance is still listening and a client may have opened it after
                     # the cancel. DisconnectNamedPipe here dropped that client mid-request (233).
@@ -387,17 +441,18 @@ class NativeControlServer:
                     # The I/O budget bounds the peer, not the handler's own (client-bounded) work.
                     deadline = time.monotonic() + 2
                     _write(handle, response, deadline)
-                    # DisconnectNamedPipe discards unread output. Let the client
-                    # consume and close, bounded by the same I/O deadline.
-                    _read_line(handle, deadline, 64 * 1024)
-                except (OSError, TimeoutError, ConnectionError):
-                    pass
+                    # DisconnectNamedPipe discards unread output: hold the instance until the peer
+                    # has collected the reply, bounded by the same I/O deadline.
+                    _drain_reply(handle, deadline)
+                except Exception as exc:
+                    # One peer, or one handler bug, must not take this thread down: it is the
+                    # gateway's only local control path.
+                    logger.warning('runtime control pipe request failed: %s', exc, exc_info=True)
                 finally:
                     try:
                         _disconnect_pipe(handle)
                     except OSError as exc:
-                        if exc.winerror != 233:  # ERROR_PIPE_NOT_CONNECTED: the client already left
-                            raise
+                        logger.debug('runtime control pipe disconnect failed: %s', exc)
         except BaseException as exc:
             # Hand-off to the owning thread: start() re-raises the stored error.
             logger.debug('runtime control pipe stopped', exc_info=True)

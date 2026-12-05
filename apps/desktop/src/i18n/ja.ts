@@ -33,6 +33,7 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  transcriptAudio: { play: '再生', pause: '一時停止', position: '再生位置', controls: '音声コントロール' },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
   keybinds: {
     actions: { 'agents.new': '新しいプロファイル（プロファイルページ）', 'nav.back': '戻る', 'nav.forward': '進む' }

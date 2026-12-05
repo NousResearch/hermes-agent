@@ -151,6 +151,23 @@ describe('MarkdownImage media routing', () => {
     expect(container.querySelector('img')).toBeNull()
   })
 
+  it('seeks the attachment through its waveform and reflects playback from the media element', async () => {
+    const { container } = render(<MarkdownImage alt="note" src="file:///tmp/note.mp3" />)
+    const slider = await screen.findByRole('slider', { name: 'Playback position' })
+    const audio = container.querySelector('audio')!
+    Object.defineProperty(audio, 'duration', { configurable: true, value: 20 })
+    fireEvent.durationChange(audio)
+    fireEvent.change(slider, { target: { value: '12' } })
+    expect(audio.currentTime).toBe(12)
+    fireEvent.play(audio)
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy()
+    audio.currentTime = 15
+    fireEvent.timeUpdate(audio)
+    expect(slider.getAttribute('aria-valuetext')).toBe('0:15 / 0:20')
+    fireEvent.ended(audio)
+    expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy()
+  })
+
   it('still renders an <img> for an image source', () => {
     const { container } = render(<MarkdownImage alt="pic" src="file:///tmp/pic.png" />)
 

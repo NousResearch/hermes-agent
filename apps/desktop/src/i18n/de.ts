@@ -33,6 +33,12 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
+  transcriptAudio: {
+    play: 'Abspielen',
+    pause: 'Pausieren',
+    position: 'Wiedergabeposition',
+    controls: 'Audiosteuerung'
+  },
   simplifiedAgents: simplifiedAgentsCopy['de'],
   gatewayGroupOpen: {
     opening: 'Gruppenchat wird geöffnet…',

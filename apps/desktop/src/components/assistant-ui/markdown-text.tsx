@@ -28,6 +28,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlighter'
+import { TranscriptAudio } from '@/components/chat/transcript-audio'
 import { TranscriptVideo } from '@/components/chat/transcript-video'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
@@ -189,18 +190,9 @@ function MediaPlaybackAttachment({ path }: { path: string }) {
 
   if (kind === 'audio' && src) {
     return (
-      <span className="my-3 block max-w-md rounded-xl border border-(--ui-stroke-tertiary) bg-muted/35 p-3">
-        <span className="mb-2 block truncate text-xs font-medium text-muted-foreground">{name}</span>
-        <audio
-          className="block w-full"
-          controls
-          onError={onError}
-          onLoadedMetadata={onLoadedMetadata}
-          preload="metadata"
-          src={src}
-        />
+      <TranscriptAudio name={name} src={src} failed={failed} onError={onError} onLoadedMetadata={onLoadedMetadata}>
         {failed && <OpenMediaButton kind="audio" path={path} />}
-      </span>
+      </TranscriptAudio>
     )
   }
 

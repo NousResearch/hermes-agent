@@ -16,6 +16,7 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  transcriptAudio: { play: 'تشغيل', pause: 'إيقاف مؤقت', position: 'موضع التشغيل', controls: 'عناصر التحكم بالصوت' },
   simplifiedAgents: simplifiedAgentsCopy['ar'],
   gatewayGroupOpen: {
     opening: 'جارٍ فتح محادثة المجموعة…',

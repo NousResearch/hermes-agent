@@ -163,13 +163,13 @@ def test_scratch_env_follows_home_and_respects_user_tmpdir(tmp_path):
     assert "TMP" not in user_env  # a partially user-set triple is left exactly as found
 
 
+@pytest.mark.platforms("posix")
 def test_boot_hook_still_prunes_when_a_user_tmpdir_wins(scratch_prune_spawns, tmp_path, monkeypatch):
     """A boot env that already carries a temp value still gets its scratch root pruned.
 
-    macOS exports ``TMPDIR=/var/folders/...`` to every process and git-bash exports
-    ``TMPDIR=TMP=TEMP=/tmp``, so the boot hook leaves the temp vars alone. Stopping there left
-    the 24h cleanup without a trigger on such a host: nothing else on the boot path asks for
-    the scratch dir.
+    macOS exports ``TMPDIR=/var/folders/...`` to every process, so the boot hook leaves the
+    temp vars alone. Stopping there left the 24h cleanup without a trigger on such a host:
+    nothing else on the boot path asks for the scratch dir.
     """
     import hermes_constants as hc
 
@@ -187,6 +187,27 @@ def test_boot_hook_still_prunes_when_a_user_tmpdir_wins(scratch_prune_spawns, tm
     assert hc.export_scratch_tmp_env() is False
     assert os.environ["TMPDIR"] == user_tmp  # the user's value still wins for the temp vars
     assert scratch_prune_spawns == [scratch]
+
+
+@pytest.mark.platforms("windows")
+def test_boot_hook_starts_no_pass_on_windows(scratch_prune_spawns, tmp_path, monkeypatch):
+    """Windows refuses to rename or delete a folder while a process holds a file in it, and a
+    prune pass holds one in the home for as long as it runs. A helper booted for a profile (a
+    plugin host, a profile hook) is often followed at once by a rename or delete of that profile,
+    so a boot starts no pass there, however stale the stamp; sessions and the gateway still do.
+    """
+    import hermes_constants as hc
+
+    monkeypatch.setattr(hc, "_scratch_pruned_roots", set(), raising=False)
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for key in ("TMPDIR", "TMP", "TEMP"):  # the OS sets TEMP and TMP for every Windows process
+        monkeypatch.setenv(key, str(tmp_path / "os-temp"))
+    monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+    scratch = get_scratch_dir(home, prune=False)
+
+    assert hc.export_scratch_tmp_env() is False
+    assert scratch_prune_spawns == [] and not (scratch / ".last_prune").exists()
 
 
 def test_bootstrap_import_exports_scratch_to_process_and_children(tmp_path):

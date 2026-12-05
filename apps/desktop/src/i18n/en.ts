@@ -1757,7 +1757,9 @@ export const en: Translations = {
           }
         },
         buyCredits: {
-          description: 'A single charge on your card, added to your balance today.'
+          description: 'A single charge on your card, added to your balance today.',
+          managedPaymentsDescription: payer =>
+            `A single charge to ${payer}, plus any sales tax or VAT, added to your balance today.`
         },
         autoRefill: {
           title: 'Refill when low',

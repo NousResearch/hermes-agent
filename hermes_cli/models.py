@@ -1265,9 +1265,9 @@ def _fast_mode_route_supported(
 
 def model_supports_ultrafast(model_id: Optional[str]) -> bool:
     """OpenAI Ultrafast (``service_tier: "ultrafast"``) is published per model, not per family."""
-    from agent.model_metadata import codex_variant_lookup_slug
+    from agent.model_metadata import strip_codex_context_variant_suffix
 
-    base = _strip_vendor_prefix(codex_variant_lookup_slug(str(model_id or ""))).split(":")[0]
+    base = _strip_vendor_prefix(strip_codex_context_variant_suffix(str(model_id or ""))).split(":")[0]
     return base in _OPENAI_ULTRAFAST_MODELS
 
 

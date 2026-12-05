@@ -234,6 +234,8 @@ def test_without_the_relay_run_now_stays_in_process(monkeypatch, worker_home, in
 
     monkeypatch.setattr(control_socket, "query_gateway_control",
                         lambda *a, **k: pytest.fail("the gateway must not be asked"))
+    monkeypatch.setattr(control_socket, "query_gateway_control_checked",
+                        lambda *a, **k: pytest.fail("the gateway must not be asked"))
     kwargs = {"legacy": {"mode": "legacy"}, "attach_only_local": {"attach_only": "managed_install"},
               "desktop_pool": {"desktop_pool": True}, "gateway_served_app": {"authority": object()},
               "no_request": {}}[case]
@@ -261,6 +263,8 @@ def test_a_serve_started_without_the_relay_keeps_run_now_after_a_config_edit(mon
     from gateway import control_socket
 
     monkeypatch.setattr(control_socket, "query_gateway_control",
+                        lambda *a, **k: pytest.fail("the gateway must not be asked"))
+    monkeypatch.setattr(control_socket, "query_gateway_control_checked",
                         lambda *a, **k: pytest.fail("the gateway must not be asked"))
     request = _request(monkeypatch, mode="legacy")
     monkeypatch.setattr(relay_mod, "sessions_mode", lambda: "gateway")  # edited after startup
@@ -532,10 +536,10 @@ def test_run_now_retry_targets_resolved_control_home(monkeypatch, worker_home, i
     def fake_query(listener_home, verb, *, params=None, timeout=None):
         queried.append(Path(listener_home))
         if len(queried) == 1:
-            return None  # initial fast-path miss
-        return {"status": 202, "body": {"claimed": True, "job_id": job["id"]}}
+            return None, False  # initial fast-path miss: no gateway listening
+        return {"status": 202, "body": {"claimed": True, "job_id": job["id"]}}, True
 
-    monkeypatch.setattr(control_socket, "query_gateway_control", fake_query)
+    monkeypatch.setattr(control_socket, "query_gateway_control_checked", fake_query)
     monkeypatch.setattr(relay_mod, "_resolve_gateway",
                         lambda home, *a, **k: GatewayDiscovery("ready", _ready_endpoint(home, control_home=control_home)))
 
@@ -590,7 +594,7 @@ def test_named_profile_retry_miss_does_not_leak_launch_home_relay_reason(monkeyp
     relay._note("gateway_inaccessible:service_masked")
     request = _request(monkeypatch)
     request.app.state.session_relay = relay
-    monkeypatch.setattr(_web_server_cron, "_ask_gateway_cron", lambda *a, **k: None)
+    monkeypatch.setattr(_web_server_cron, "_ask_gateway_cron_checked", lambda *a, **k: (None, False))
     monkeypatch.setattr(relay_mod, "_resolve_gateway",
                         lambda home, *a, **k: GatewayDiscovery("ready", _ready_endpoint(home)))
 
@@ -599,4 +603,52 @@ def test_named_profile_retry_miss_does_not_leak_launch_home_relay_reason(monkeyp
 
     assert exc_info.value.status_code == 503
     assert exc_info.value.detail == "gateway_unavailable: control_socket_no_answer"
+    assert in_process == []
+
+
+def test_run_now_timeout_after_connect_does_not_retry_or_start_gateway(monkeypatch, worker_home, in_process):
+    """If the fast-path ``cron-run-now`` connects to a live gateway and then times out waiting for
+    a reply, Run now must NOT call ``_resolve_gateway`` or send a second ``cron-run-now`` (which
+    could run a manual job twice on one click)."""
+    from gateway.control_socket import GatewayControlServer
+    from gateway.cron_fire import RUN_NOW_VERB
+
+    job = _job()
+    relay = relay_mod.SessionRelay(worker_home)
+    relay._note("gateway_inaccessible:stale_reason", "stale")
+    request = _request(monkeypatch, relay=relay)
+    received: list[dict] = []
+    release_handler = threading.Event()
+
+    def slow_run_now(params):
+        received.append(dict(params))
+        release_handler.wait(5)
+        return {"status": 202, "body": {"claimed": True, "job_id": params.get("job_id")}}
+
+    monkeypatch.setattr(_web_server_cron, "_FIRE_HANDOFF_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(
+        relay_mod, "_resolve_gateway",
+        lambda *a, **k: pytest.fail("post-connect timeout must not invoke _resolve_gateway or retry"),
+    )
+
+    async def scenario():
+        server = GatewayControlServer(
+            Path(get_hermes_home()),
+            verb_handlers={RUN_NOW_VERB: slow_run_now},
+        )
+        assert await server.start()
+        try:
+            with pytest.raises(HTTPException) as refused:
+                await _rt_cron.trigger_cron_job(job["id"], profile="worker_alpha", request=request)
+            return refused.value
+        finally:
+            release_handler.set()
+            await server.stop()
+
+    exc = asyncio.run(scenario())
+
+    assert exc.status_code == 503
+    assert exc.detail == "gateway_unavailable: control_socket_no_answer"
+    assert len(received) == 1
+    assert received[0]["job_id"] == job["id"]
     assert in_process == []

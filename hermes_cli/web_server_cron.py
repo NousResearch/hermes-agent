@@ -532,6 +532,31 @@ def _hand_fire_to_gateway(
     return _ask_gateway_cron(profile, home, "cron-fire", params)
 
 
+def _ask_gateway_cron_checked(
+    profile: str,
+    home: Path,
+    verb: str,
+    params: dict,
+    *,
+    listener_home: Optional[Path] = None,
+) -> tuple[Optional[tuple[int, dict[str, Any]]], bool]:
+    """``((status, body) | None, reached)`` from a cron *verb* on the control socket of the gateway
+    serving *profile*. ``reached`` is False only when the transport could not connect (zero bytes
+    sent), so non-idempotent callers such as ``cron-run-now`` know whether retrying is safe."""
+    from gateway.control_socket import query_gateway_control_checked
+    if listener_home is None:
+        _multiplex, _listener_profile, listener_home = _gateway_listener(profile, home)
+    answer, reached = query_gateway_control_checked(
+        listener_home, verb, params=params, timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS,
+    )
+    status, body = (answer or {}).get("status"), (answer or {}).get("body")
+    if not isinstance(status, int) or not isinstance(body, dict):
+        _log.warning("cron %s hand-off to the gateway serving %s got no answer from its control socket (%s)",
+                     verb, profile, listener_home)
+        return None, reached
+    return (status, body), True
+
+
 def _ask_gateway_cron(
     profile: str,
     home: Path,
@@ -542,16 +567,7 @@ def _ask_gateway_cron(
 ) -> Optional[tuple[int, dict[str, Any]]]:
     """``(status, body)`` from a cron *verb* on the control socket of the gateway serving *profile*;
     None when it does not answer."""
-    from gateway.control_socket import query_gateway_control
-    if listener_home is None:
-        _multiplex, _listener_profile, listener_home = _gateway_listener(profile, home)
-    answer = query_gateway_control(listener_home, verb, params=params, timeout=_FIRE_HANDOFF_TIMEOUT_SECONDS)
-    status, body = (answer or {}).get("status"), (answer or {}).get("body")
-    if not isinstance(status, int) or not isinstance(body, dict):
-        _log.warning("cron %s hand-off to the gateway serving %s got no answer from its control socket (%s)",
-                     verb, profile, listener_home)
-        return None
-    return status, body
+    return _ask_gateway_cron_checked(profile, home, verb, params, listener_home=listener_home)[0]
 
 
 def _gateway_discovery_reason(found: Any) -> str:
@@ -566,8 +582,10 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
     When the target profile's owner home is attach-only (``attach_only_reason(owner_home)``), only
     discover an already-running gateway (never start one): relay if one is answering, otherwise fall
     back to in-process execution, matching ``/api/ws``. Otherwise try the control socket directly
-    first; if no gateway answers, ensure/start that profile's gateway via
-    ``_resolve_gateway(home, start=True)`` and retry once. Any other unavailable gateway raises 503
+    first; if no listener could be connected (zero bytes sent), ensure/start that profile's gateway
+    via ``_resolve_gateway(home, start=True)`` and retry once. If the fast-path request already
+    connected to a gateway and timed out or got no valid reply, raise 503 immediately without
+    retrying so a manual click cannot run the job twice. Any other unavailable gateway raises 503
     naming the discovery/relay reason and runs nothing in ``serve``."""
     from hermes_cli import web_server_session_relay as session_relay
     from hermes_cli.gateway_runtime import attachable, control_home_for, gateway_profile_home
@@ -577,8 +595,11 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
     params = {"job_id": job_id, "home": str(home), "force": force}
 
     attach_only = session_relay.attach_only_reason(owner_home) is not None
-    answer = None if attach_only else _ask_gateway_cron(profile_name, home, "cron-run-now", params)
-    if answer is None:
+    if attach_only:
+        answer, reached = None, False
+    else:
+        answer, reached = _ask_gateway_cron_checked(profile_name, home, "cron-run-now", params)
+    if answer is None and not reached:
         found = (
             session_relay._resolve_gateway(home, 0.0, start=False)
             if attach_only
@@ -598,7 +619,12 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
     if answer is None:
         relay_home = getattr(relay, "home", None)
         same_home = relay_home is None or gateway_profile_home(relay_home) == owner_home
-        reason = (relay.snapshot().get("reason") if relay is not None and same_home else None) or "control_socket_no_answer"
+        reason = (
+            "control_socket_no_answer"
+            if reached
+            else (relay.snapshot().get("reason") if relay is not None and same_home else None)
+            or "control_socket_no_answer"
+        )
         raise HTTPException(status_code=503, detail=f"gateway_unavailable: {reason}")
     status, body = answer
     if status in (200, 202):

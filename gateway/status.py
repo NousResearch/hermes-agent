@@ -1204,6 +1204,16 @@ def publish_runtime_status(**fields: Any) -> int:
     return generation
 
 
+def publish_active_agents(count: Any) -> None:
+    """Publish the in-flight count unless the canonical snapshot already holds it: turn boundaries call
+    this many times per turn, mostly unchanged. Checked under the snapshot lock, so the value stays exact."""
+    value = parse_active_agents(count)
+    with _runtime_status_state_lock:
+        if (_runtime_status_state is None or _runtime_status_state_path != _get_runtime_status_path()
+                or _runtime_status_state.get("active_agents") != value):
+            publish_runtime_status(active_agents=value)
+
+
 def read_runtime_status(path: Optional[Path] = None) -> Optional[dict[str, Any]]:
     """Read ``gateway_state.json``; ``path`` lets callers inspect another profile's file."""
     return _read_json_file(path or _get_runtime_status_path())

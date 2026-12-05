@@ -179,28 +179,41 @@ def _apply_request_middleware(
 
 
 def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip_pre_tool_call_hook: bool,
-                         ids: CallIds, middleware_trace: list[dict[str, Any]],
-                         ) -> tuple[dict[str, Any], Optional[tuple[Any, str, Optional[str]]]]:
+                        ids: CallIds, middleware_trace: list[dict[str, Any]],
+                        ) -> tuple[dict[str, Any], Optional[tuple[Any, str, Optional[str]]], Optional[Any]]:
     """Plugin pre_tool_call hook, then ACP edit approval.
 
-    ``(args, None)`` to proceed (args possibly plugin-modified), or
-    ``(args, (result, error_type, error_message))`` when blocked.
+    Return plugin-modified args, an immediate block if any, and an approval directive
+    deferred until execution middleware has produced the payload that will be dispatched.
     """
     # pre_tool_call fires exactly once per execution: one invoke_hook pass yields
     # both the block message and modified args. skip=True: caller already fired it.
     if not skip_pre_tool_call_hook:
         block_message: Optional[str] = None
+        pending_approval = None
         try:
-            from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
-            block_message, modified_args = _dispatch_pre_tool_call_hooks(
+            from hermes_cli.plugins import _prepare_pre_tool_call_hooks_for_dispatch
+            block_message, modified_args, pending_approval = _prepare_pre_tool_call_hooks_for_dispatch(
                 function_name, function_args, middleware_trace=list(middleware_trace), **ids.hook_kwargs(),
             )
             if modified_args is not None:
                 function_args = modified_args
         except Exception as _hook_err:
-            logger.debug("pre_tool_call hook error: %s", _hook_err)
+            logger.debug(
+                "pre_tool_call approval preparation failed for %s (%s)",
+                function_name,
+                type(_hook_err).__name__,
+            )
+            block_message = f"BLOCKED: plugin approval gate failed for {function_name}"
+            return (
+                function_args,
+                (tool_error(block_message), "plugin_block", block_message),
+                None,
+            )
         if block_message is not None:
-            return function_args, (tool_error(block_message), "plugin_block", block_message)
+            return function_args, (tool_error(block_message), "plugin_block", block_message), None
+    else:
+        pending_approval = None
 
     # ACP/Zed edit approval before any file mutation. The requester is bound
     # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.
@@ -208,12 +221,12 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
         from acp_adapter.edit_approval import maybe_require_edit_approval
         edit_block_message = maybe_require_edit_approval(function_name, function_args)
         if edit_block_message is not None:
-            return function_args, (edit_block_message, "edit_approval_denied", None)
+            return function_args, (edit_block_message, "edit_approval_denied", None), None
     except Exception as _edit_approval_err:
         logger.debug("ACP edit approval guard error: %s", _edit_approval_err)
         if function_name in {"write_file", "patch"}:
-            return function_args, (tool_error("Edit approval denied: approval guard failed"), "edit_approval_error", None)
-    return function_args, None
+            return function_args, (tool_error("Edit approval denied: approval guard failed"), "edit_approval_error", None), None
+    return function_args, None, pending_approval
 
 
 @contextmanager
@@ -236,7 +249,8 @@ def _approval_observability(ids: CallIds):
 
 
 def _execute_tool(function_name: str, function_args: dict[str, Any], original_args: dict[str, Any], ids: CallIds,
-                  *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool) -> Any:
+                  *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
+                  pending_approval: Any = None) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
     with the approval observability context bound for the duration."""
     dispatch_kwargs: dict[str, Any] = {
@@ -254,18 +268,38 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         # refuse calls the live agent makes; live-turn handlers see no new kwarg.
         dispatch_kwargs["turn_origin"] = turn_origin
 
+    approval_blocked = False
+
     def _dispatch(next_args: dict[str, Any]) -> Any:
+        nonlocal approval_blocked
+        final_args = next_args if isinstance(next_args, dict) else function_args
+        if pending_approval is not None:
+            # Execution middleware may change types or replace nested fields. Normalize the
+            # exact payload after that rewrite, then bind approval and dispatch to one snapshot.
+            snapshot = json.dumps(final_args, allow_nan=False)
+            from tools.arg_coercion import ApprovedToolArgs, coerce_tool_args
+            final_args = coerce_tool_args(function_name, json.loads(snapshot))
+            snapshot = json.dumps(final_args, allow_nan=False)
+            from hermes_cli.plugins import _resolve_pending_pre_tool_approval
+            block_message = _resolve_pending_pre_tool_approval(
+                pending_approval, function_name, final_args, **ids.hook_kwargs())
+            if block_message is not None:
+                approval_blocked = True
+                return tool_error(block_message)
+            final_args = ApprovedToolArgs(function_name, snapshot)
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
-            return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
-        return registry.dispatch(function_name, next_args, **dispatch_kwargs)
+            return dispatch_connector_call(function_name, final_args, ids.tool_call_id, ids.turn_id, ids.task_id)
+        return registry.dispatch(function_name, final_args, **dispatch_kwargs)
 
     with _approval_observability(ids):
         if skip_tool_execution_middleware:
-            return _dispatch(function_args)
-        from hermes_cli.middleware import run_tool_execution_middleware
-        return run_tool_execution_middleware(function_name, function_args, _dispatch, original_args=original_args,
-                                             **ids.hook_kwargs())
+            result = _dispatch(function_args)
+        else:
+            from hermes_cli.middleware import run_tool_execution_middleware
+            result = run_tool_execution_middleware(function_name, function_args, _dispatch, original_args=original_args,
+                                                   **ids.hook_kwargs())
+    return result, approval_blocked
 
 
 def _apply_transform_tool_result_hook(function_name: str, function_args: dict[str, Any], result: Any, duration_ms: int,
@@ -369,7 +403,8 @@ def handle_function_call(
         if function_name in _AGENT_LOOP_TOOLS:
             return tool_error(f"{function_name} must be handled by the agent loop")
 
-        function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook, ids, trace)
+        function_args, blocked, pending_approval = _pre_dispatch_guards(
+            function_name, function_args, skip_pre_tool_call_hook, ids, trace)
         if blocked is not None:
             result, error_type, error_message = blocked
             return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
@@ -386,10 +421,14 @@ def handle_function_call(
         start = time.monotonic()
         if function_name == "execute_code" and enabled_tools is not None:
             enabled_tools = _execute_code_tool_names(enabled_tools, enabled_toolsets, disabled_toolsets)
-        result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
-                               enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware)
+        result, approval_blocked = _execute_tool(
+            function_name, function_args, original_args, ids, user_task=user_task,
+            enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware,
+            pending_approval=pending_approval)
         duration_ms = _elapsed_ms(start)
         _emit(result, duration_ms=duration_ms)
+        if approval_blocked:
+            return result
         return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)
 
     except Exception as e:

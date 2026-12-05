@@ -573,12 +573,16 @@ def test_tool_results_without_a_name_stay_whole(preview_client):
     ({"id": "call_10"}, "call_10", "call_1"),
     ({"id": "call_9|fc_9"}, "call_9", "call_90"),
     ({"call_id": "call_5", "id": "fc_5"}, "call_5", "fc"),
+    ({"id": "call_ABC", "call_id": "call_ABC", "response_item_id": "fc_123"}, "fc_123", "call_AB"),
+    ({"call_id": "call_7"}, "call_7|fc_7", "call_77"),
+    ({"id": "call_3|"}, "call_3", "ls_3|"),
 ])
 def test_agent_delivery_keeps_only_its_own_result_whole(preview_client, delivery_ids, deliver_id, ls_id):
     """A delivery issued beside an ordinary terminal call in one assistant message keeps only the
     delivery's result whole; the ordinary command's long output is still previewed, on both backends.
-    The call is found by its exact id (``call_id``, ``id``, or a bridged ``call_id|item`` id), so one
-    id that prefixes another (``call_1`` and ``call_10``) never borrows the delivery's exemption."""
+    The call is found by its pairing ids (``call_id``, ``id``, ``response_item_id`` and either half of a
+    bridged ``call_id|response_item_id``), so one id that prefixes another (``call_1`` and ``call_10``)
+    never borrows the delivery's exemption."""
     from tests.contracts._reference.conversation._tool_preview import apply_tool_preview_python
 
     db, client, _ = preview_client

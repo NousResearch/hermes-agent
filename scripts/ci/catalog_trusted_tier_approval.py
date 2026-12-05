@@ -10,8 +10,8 @@ that cannot be read, or a PR file list GitHub truncated, is gated (fail closed).
 
 The verdict is a commit status (``CONTEXT``) on the head commit, so it is shared by every open PR
 with that head: it is green only when each of them passes. It is posted by
-plugin-catalog-trusted-tier.yml, which runs from the default branch (``pull_request_target`` and
-``workflow_run``): everything here reads the PR through the API and never checks out or runs PR
+plugin-catalog-trusted-tier.yml, which runs from the default branch (``workflow_run``, woken by
+plugin-catalog-review-relay.yml on every PR push and review): everything here reads the PR through the API and never checks out or runs PR
 code, so a PR cannot rewrite the gate judging it.
 
     catalog_trusted_tier_approval.py --head OWNER:BRANCH --sha SHA

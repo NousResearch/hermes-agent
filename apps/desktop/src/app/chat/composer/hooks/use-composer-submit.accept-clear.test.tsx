@@ -2,6 +2,8 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { clearSessionDraft, mainComposerScope, takeSessionDraft } from '@/store/composer'
+import { $notifications, clearNotifications } from '@/store/notifications'
+import { $connection } from '@/store/session'
 
 import { DRAFT_PERSIST_DEBOUNCE_MS, type QueueEditState } from '../composer-utils'
 import { composerPlainText, RICH_INPUT_SLOT } from '../rich-editor'
@@ -48,7 +50,15 @@ const queueEditRef = { current: null as QueueEditState | null }
 let submitDraft: () => void
 let accept: (accepted: boolean) => void
 
-function Harness({ scope }: { scope: string }) {
+const submitToGateway = vi.fn(() => new Promise<boolean>(resolve => (accept = resolve)))
+
+function Harness({
+  attachments = [],
+  scope
+}: {
+  attachments?: Parameters<typeof useComposerSubmit>[0]['attachments']
+  scope: string
+}) {
   const draft = useComposerDraft({
     activeQueueSessionKey: scope,
     focusKey: null,
@@ -60,7 +70,7 @@ function Harness({ scope }: { scope: string }) {
   const submit = useComposerSubmit({
     ...draft,
     activeQueueSessionKey: scope,
-    attachments: [],
+    attachments,
     busy: false,
     disabled: false,
     drainNextQueued: async () => false,
@@ -69,7 +79,7 @@ function Harness({ scope }: { scope: string }) {
     onCancel: () => {},
     onSteer: async () => true,
     onSteerHidden: async () => true,
-    onSubmit: () => new Promise<boolean>(resolve => (accept = resolve)),
+    onSubmit: submitToGateway,
     queueCurrentDraft: () => false,
     queueEdit: null,
     queuedPrompts: [],
@@ -101,14 +111,45 @@ function typeAndSave(editor: HTMLElement, text: string) {
 beforeEach(() => {
   vi.useFakeTimers()
   runtime.reset()
+  submitToGateway.mockClear()
 })
 
 afterEach(() => {
   cleanup()
+  clearNotifications()
+  $connection.set(null)
   vi.useRealTimers()
   mainComposerScope.clear()
   clearSessionDraft(SCOPE)
   clearSessionDraft(OTHER)
+})
+
+it('keeps the draft when 11 images are attached and sends after one is removed', () => {
+  $connection.set({ connectionId: 'local', wsUrl: 'ws://localhost/ws?native_dial=1' } as never)
+
+  const imageAttachments = Array.from({ length: 11 }, (_, index) => ({
+    id: 'same-image',
+    occurrenceId: String(index),
+    kind: 'image' as const,
+    label: 'photo.png',
+    path: '/cache/photo.png'
+  }))
+
+  const document = { id: 'doc', kind: 'file' as const, label: 'report.pdf', path: '/cache/report.pdf' }
+  const { getByTestId, rerender } = render(<Harness attachments={[...imageAttachments, document]} scope={SCOPE} />)
+  const editor = getByTestId('editor')
+
+  typeAndSave(editor, 'compare these images')
+  act(() => submitDraft())
+  expect(submitToGateway).not.toHaveBeenCalled()
+  expect(composerPlainText(editor).trim()).toBe('compare these images')
+  expect($notifications.get().map(notice => notice.message)).toContain(
+    'A message can include up to 10 images. Remove extras and send again.'
+  )
+
+  rerender(<Harness attachments={[...imageAttachments.slice(0, 10), document]} scope={SCOPE} />)
+  act(() => submitDraft())
+  expect(submitToGateway).toHaveBeenCalledOnce()
 })
 
 it('a send accepted after the next message was typed and saved keeps that message', async () => {

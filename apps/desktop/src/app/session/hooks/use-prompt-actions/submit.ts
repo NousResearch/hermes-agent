@@ -7,6 +7,7 @@ import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/c
 import { optimisticAttachmentRef } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { setMutableRef } from '@/lib/mutable-ref'
+import { warnIfTooManyPromptImages } from '@/lib/prompt-image-limit'
 import {
   isVoicePlaybackActive,
   markVoicePlaybackInterrupted,
@@ -349,6 +350,30 @@ function isPreAdmissionRefusal(error: unknown): boolean {
   return code === 4094 || (code === 4000 && typeof message === 'string' && /submission_id/.test(message))
 }
 
+async function recoverPreparedSubmission(
+  submissionId: string,
+  intentKey: () => string,
+  failureTitle: string
+): Promise<{ key: string; entry: PreparedSubmission } | undefined | null> {
+  try {
+    const adopted = await adoptPreparedSubmission(intentKey(), submissionId)
+
+    if (!adopted?.entry.legacyAttempted) {
+      return adopted
+    }
+
+    // A legacy send has no deduplication identity, even after a server upgrade.
+    await removePreparedSubmission(adopted.key, adopted.entry.id).catch(error =>
+      console.warn('[prepared-submission-retire]', error)
+    )
+    notify({ kind: 'warning', title: failureTitle, message: translateNow('promptNotices.legacySendUnconfirmed') })
+  } catch (err) {
+    notifyError(err, failureTitle)
+  }
+
+  return null
+}
+
 function noteAcceptedPromptSubmit(receiptSessionId: string): void {
   noteDesktopChatSession(receiptSessionId)
   const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === receiptSessionId)
@@ -621,35 +646,17 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         )
 
       let startingRouteToken = getRouteToken()
-      let retained: PreparedSubmission | undefined
-      let retainedKey: string | undefined
+      // Only an explicit retry can reuse an uncertain send. Identical text starts a new turn.
+      const adopted = options?.submission_id
+        ? await recoverPreparedSubmission(options.submission_id, retryKeyForTarget, copy.promptFailed)
+        : undefined
 
-      try {
-        // Only an explicit retry (the caller names the uncertain send's identity) reuses a
-        // retained entry; a new message with the same text is a new turn.
-        const adopted = options?.submission_id
-          ? await adoptPreparedSubmission(retryKeyForTarget(), options.submission_id)
-          : undefined
-
-        retained = adopted?.entry
-        retainedKey = adopted?.key
-
-        // A legacy send has no deduplication identity. After an ambiguous ACK
-        // even an upgraded server cannot safely admit it under the saved ID, so
-        // the retry is refused once, visibly, and the entry is retired: sending
-        // the words again afterwards is the user's informed new turn.
-        if (retained?.legacyAttempted && retainedKey) {
-          await removePreparedSubmission(retainedKey, retained.id).catch(error => console.warn('[prepared-submission-retire]', error))
-          notify({ kind: 'warning', title: copy.promptFailed, message: translateNow('promptNotices.legacySendUnconfirmed') })
-
-          return false
-        }
-      } catch (err) {
-        notifyError(err, copy.promptFailed)
-
+      if (adopted === null || (!adopted && warnIfTooManyPromptImages(attachments, serverQueue))) {
         return false
       }
 
+      const retained = adopted?.entry
+      const retainedKey = adopted?.key
       let destination = retained
         ? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway, retained)
         : captured

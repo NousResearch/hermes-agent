@@ -82,6 +82,27 @@ afterEach(() => {
 })
 
 describe('submission intent destinations', () => {
+  it('refuses an older queued draft with too many images before staging or submitting it', async () => {
+    const { deps, requestGateway } = setup()
+    $connection.set({ connectionId: 'local', wsUrl: 'ws://localhost/ws?native_dial=1' } as never)
+
+    const attachments = Array.from({ length: 11 }, (_, index) => ({
+      id: String(index),
+      kind: 'image' as const,
+      label: 'photo.png',
+      path: '/cache/photo.png'
+    }))
+
+    const { result } = renderHook(() => useSubmitPrompt(deps))
+
+    await act(async () => {
+      expect(await result.current('queued images', { attachments, fromQueue: true })).toBe(false)
+    })
+    expect(deps.syncAttachmentsForSubmit).not.toHaveBeenCalled()
+    expect(requestGateway.mock.calls.some(call => call[0] === 'prompt.submit')).toBe(false)
+    expect(storedJournal()).toEqual({})
+  })
+
   // N7 (ported from #135061): two panes in one window are enough. The owner replays a known
   // submission id as `terminal`, so a new message adopting the uncertain send's id would vanish.
   it('separate mounted composers submit identical text as distinct intents while an explicit retry retains its payload', async () => {

@@ -6,6 +6,7 @@ import { translateNow, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { isSideTaskSlashCommand, queueSlashPrompt, slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
+import { warnIfTooManyPromptImages } from '@/lib/prompt-image-limit'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { type BackendTransitionKind, changesBackend } from '@/store/backend-transition'
 import type { BusyInputMode } from '@/store/busy-input-mode'
@@ -142,6 +143,9 @@ export function useComposerSubmit({
   const { t } = useI18n()
   const copy = t.desktop
   const replyPaused = useReplyPaused(activeQueueSessionKey, sessionId)
+
+  const exceedsImageLimit = () =>
+    warnIfTooManyPromptImages(attachments, serverOwnsComposerQueue(activeQueueSessionKey ?? sessionId))
 
   // Shared send primitive: fire onSubmit, and if the gateway rejects (accepted
   // === false) or throws, re-stash the draft so the words survive. Repaint it
@@ -612,7 +616,7 @@ export function useComposerSubmit({
 
     const hold = holdsForContinuation(text, payloadPresent)
 
-    if (disabled && !hold) {
+    if ((disabled && !hold) || exceedsImageLimit()) {
       return
     }
 
@@ -678,6 +682,10 @@ export function useComposerSubmit({
 
     if (prompt === null) {
       return false
+    }
+
+    if (exceedsImageLimit()) {
+      return true
     }
 
     if (busy || replyPaused) {
@@ -777,7 +785,7 @@ export function useComposerSubmit({
     }
 
     // Nothing is queued across a backend change either (staysInComposer).
-    if (changesBackend(backendTransition)) {
+    if (changesBackend(backendTransition) || exceedsImageLimit()) {
       return
     }
 

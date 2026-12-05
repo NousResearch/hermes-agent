@@ -34,7 +34,10 @@ describe('visitor access', () => {
 
 describe('the way to sign up and back', () => {
   it('comes back to the same place, without a previous attempt’s outcome', () => {
-    const href = signUpHref('https://portal.example/sign-up?plan=plus', 'https://hermes.example/?hermes_sign_in=failed#/chat')
+    const href = signUpHref(
+      'https://portal.example/sign-up?plan=plus',
+      'https://hermes.example/?hermes_sign_in=failed#/chat'
+    )
     const url = new URL(href)
 
     expect(url.origin + url.pathname).toBe('https://portal.example/sign-up')

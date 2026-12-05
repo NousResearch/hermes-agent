@@ -124,7 +124,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
     expect(getSessionMock).toHaveBeenCalledTimes(1)
     expect(getSessionMock).toHaveBeenCalledWith('s1', { connectionId: 'local', profile: 'default' })
 
@@ -163,7 +163,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
     expect(getSessionMock).not.toHaveBeenCalled()
     expect($sessions.get().map(r => r.id)).toEqual(['s2'])
   })
@@ -228,7 +228,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: true })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: true })
     expect($sessions.get()).toEqual([])
     expect($messagingSessions.get().map(r => r.id)).toEqual(['tg-1'])
     expect($cronSessions.get().map(r => r.id)).toEqual(['cron-1'])
@@ -301,7 +301,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
     expect($sessions.get().find(r => r.id === 's-read-1')?.unread).toBe(true)
     expect($sessions.get().find(r => r.id === 's-read-2')?.unread).toBe(true)
   })
@@ -447,7 +447,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: true })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: true })
     expect($archivedSessions.get().map(r => r.id)).toEqual(['s-arch-keep'])
     expect($sessions.get().map(r => r.id)).toEqual(['s-arch-unarch'])
   })
@@ -471,7 +471,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'homelab'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
     expect(getSessionMock).toHaveBeenCalledWith('s-new-local', { connectionId: 'local', profile: 'default' })
     const inserted = $sessions.get().find(r => r.id === 's-new-local')
     expect(inserted?.connection_id).toBe('local')
@@ -514,7 +514,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
     expect($sessions.get().find(r => r.id === 's-mark-read')?.unread).toBe(false)
   })
 
@@ -556,7 +556,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
     const updatedProject = $projectTree.get()[0]
     expect(updatedProject?.lastActive).toBe(3500)
     expect(updatedProject?.previewSessions?.map(r => r.id)).toEqual(['s-older', 's-top'])
@@ -684,7 +684,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     resolveFirst(makeSession({ id: 's-old-1', last_active: 2000, title: 'Outgoing conn row 1' }))
     const result = await pendingBatch
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
     // Neither row 1 nor row 2 from the outgoing connection should be fetched/inserted, and s-new-conn must remain intact.
     expect(getSessionMock).toHaveBeenCalledTimes(1)
     expect($sessions.get().map(r => r.id)).toEqual(['s-new-conn'])
@@ -759,7 +759,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
     expect($sessions.get().map(r => r.id)).toEqual(['s-tg-desk', 's-keep'])
     expect($messagingSessions.get().map(r => r.id)).toEqual(['s-cli-tg'])
     expect($cronSessions.get().map(r => r.id)).toEqual(['s-cli-cron'])
@@ -833,7 +833,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
 
-    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
     expect($sessions.get()).toEqual([])
     expect($projectTree.get()[0]?.previewSessions?.[0]?.title).toBe('ACP updated')
     expect($projectTree.get()[0]?.repos[0]?.groups[0]?.sessions[0]?.title).toBe('ACP updated')
@@ -924,5 +924,146 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect($messagingSessions.get().map(r => r.id)).toEqual(['s-guard', 's-unfenced'])
     expect($sessions.get().map(r => r.id)).toEqual(['s-guard'])
     expect($portalNonExplicitShelfSessions.get()[ownerKey]?.[0]?.title).toBe('Fresh shelf row')
+  })
+
+  it('reconciles unhydrated paged overview counts when group.sessions is empty and flags ambiguous multi-lane trees', async () => {
+    const onlyRow = makeSession({ id: 's-only', last_active: 1000, source: 'cli', title: 'Only project chat' })
+    const multiA = makeSession({ id: 's-m1', last_active: 1000, source: 'cli', title: 'Multi 1' })
+    const multiB = makeSession({ id: 's-m2', last_active: 1100, source: 'cli', title: 'Multi 2' })
+    setSessions([onlyRow, multiA, multiB])
+
+    // 1. Single-lane unhydrated paged overview (`group.sessions: []`, `sessionCount: 1`).
+    $projectTree.set([
+      {
+        id: 'proj-single',
+        label: 'Single',
+        path: '/single',
+        previewSessions: [onlyRow],
+        repos: [
+          {
+            groups: [{ id: 'g1', label: 'main', path: '/single', sessionCount: 1, sessions: [] }],
+            id: 'r1',
+            label: 'single-repo',
+            path: '/single',
+            sessionCount: 1
+          }
+        ],
+        sessionCount: 1,
+        sessionIds: ['s-only']
+      }
+    ])
+
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({ id: 's-only', last_active: 2000, source: 'telegram', title: 'Moved to TG' })
+    )
+    const singleResult = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-only']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(singleResult).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect($projectTree.get()[0]?.sessionCount).toBe(0)
+    expect($projectTree.get()[0]?.repos[0]?.sessionCount).toBe(0)
+    expect($projectTree.get()[0]?.repos[0]?.groups[0]?.sessionCount).toBe(0)
+
+    // 2. Multi-repo unhydrated paged overview where membership lane cannot be determined client-side.
+    $projectTree.set([
+      {
+        id: 'proj-multi',
+        label: 'Multi',
+        path: '/multi',
+        previewSessions: [multiA, multiB],
+        repos: [
+          {
+            groups: [{ id: 'ga', label: 'main', path: '/multi/a', sessionCount: 1, sessions: [] }],
+            id: 'ra',
+            label: 'repo-a',
+            path: '/multi/a',
+            sessionCount: 1
+          },
+          {
+            groups: [{ id: 'gb', label: 'main', path: '/multi/b', sessionCount: 1, sessions: [] }],
+            id: 'rb',
+            label: 'repo-b',
+            path: '/multi/b',
+            sessionCount: 1
+          }
+        ],
+        sessionCount: 2,
+        sessionIds: ['s-m1', 's-m2']
+      }
+    ])
+
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({ id: 's-m1', last_active: 2500, source: 'telegram', title: 'Multi 1 moved' })
+    )
+    const multiResult = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-m1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(multiResult).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: true, touchedArchived: false })
+    expect($projectTree.get()[0]?.sessionCount).toBe(1)
+  })
+
+  it('does not double-decrement portal sessionCount when evicting a stale row already dropped from sessionIds', async () => {
+    const surviving = makeSession({ id: 's-keep', last_active: 1000, source: 'cli', title: 'Surviving chat' })
+    const movedStale = makeSession({ id: 's-moved', last_active: 1100, source: 'cli', title: 'Stale moved row' })
+    const portalKey = portalProjectCacheKey({ connectionId: 'local', profile: 'default' }, 'proj-nonpaged')
+
+    // Simulates a non-paged `applyBackendProjectTreeCounts` refresh that already lowered
+    // `sessionIds` and `sessionCount` to 1 while retaining stale hydrated rows.
+    $portalProjectSessions.set({
+      [portalKey]: {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: ['s-keep'],
+        sessions: [surviving, movedStale],
+        shelfSessions: [movedStale]
+      }
+    })
+
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({ id: 's-moved', last_active: 2000, source: 'telegram', title: 'Now on Telegram' })
+    )
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-moved']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false })
+    expect($portalProjectSessions.get()[portalKey]?.sessions?.map(r => r.id)).toEqual(['s-keep'])
+    expect($portalProjectSessions.get()[portalKey]?.shelfSessions).toEqual([])
+    expect($portalProjectSessions.get()[portalKey]?.sessionIds).toEqual(['s-keep'])
+    expect($portalProjectSessions.get()[portalKey]?.sessionCount).toBe(1)
   })
 })

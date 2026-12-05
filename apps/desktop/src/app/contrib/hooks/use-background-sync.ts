@@ -1189,6 +1189,12 @@ function executeScopedSessionsChangeBatch(
   const treeScope = $profileScope.get() === ALL_PROFILES ? 'all' : ctx.activeGatewayProfile
   const visibleConnections = visibleListConnectionIds(ctx.activeConnectionId)
   const listMatch = matchingBatchEntries(batch, visibleConnections, listScope)
+  const treeMatch = matchingBatchEntries(
+    batch,
+    new Set([normalizeChangeConnectionId(ctx.activeConnectionId)]),
+    treeScope
+  )
+  const treeAlreadyRefreshed = treeMatch.fullRefresh || treeMatch.treeChanged
 
   if (listMatch.fullRefresh) {
     runFullListRefresh()
@@ -1200,7 +1206,11 @@ function executeScopedSessionsChangeBatch(
     )
 
     if (siblingDeltas.length > 0) {
-      void applySessionsChangeDelta(siblingDeltas, ctx.activeConnectionId)
+      void applySessionsChangeDelta(siblingDeltas, ctx.activeConnectionId).then(result => {
+        if (result.needsProjectTreeRefresh && !treeAlreadyRefreshed) {
+          void refreshProjectTree()
+        }
+      })
     }
   } else if (listMatch.entries.length > 0) {
     void applySessionsChangeDelta(listMatch.entries, ctx.activeConnectionId).then(result => {
@@ -1209,16 +1219,14 @@ function executeScopedSessionsChangeBatch(
       } else if (result.touchedArchived && $sidebarShowArchived.get()) {
         void loadArchivedSessions()
       }
+
+      if (result.needsProjectTreeRefresh && !treeAlreadyRefreshed) {
+        void refreshProjectTree()
+      }
     })
   }
 
-  const treeMatch = matchingBatchEntries(
-    batch,
-    new Set([normalizeChangeConnectionId(ctx.activeConnectionId)]),
-    treeScope
-  )
-
-  if (treeMatch.fullRefresh || treeMatch.treeChanged) {
+  if (treeAlreadyRefreshed) {
     void refreshProjectTree()
   }
 

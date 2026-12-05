@@ -114,19 +114,23 @@ export function removePortalProjectSessionRow(
       continue
     }
 
-    const evictedKeys = new Set<string>()
+    const evictedMemberIds = new Set<string>([sessionId])
     const keepRow = (row: SessionInfo) => {
       if (row.id !== sessionId && row._lineage_root_id !== sessionId) {
         return true
       }
 
-      evictedKeys.add(row._lineage_root_id || row.id)
+      evictedMemberIds.add(row.id)
+
+      if (row._lineage_root_id) {
+        evictedMemberIds.add(row._lineage_root_id)
+      }
 
       return false
     }
     const sessions = entry.sessions ? entry.sessions.filter(keepRow) : entry.sessions
     const shelfSessions = entry.shelfSessions ? entry.shelfSessions.filter(keepRow) : entry.shelfSessions
-    const sessionIds = entry.sessionIds.filter(id => id !== sessionId)
+    const sessionIds = entry.sessionIds.filter(id => !evictedMemberIds.has(id))
     const idRemoved = sessionIds.length !== entry.sessionIds.length
     const changed =
       (entry.sessions !== null && sessions?.length !== entry.sessions.length) ||
@@ -134,7 +138,11 @@ export function removePortalProjectSessionRow(
       idRemoved
 
     if (changed) {
-      const removedCount = evictedKeys.size > 0 ? evictedKeys.size : idRemoved ? 1 : 0
+      // Remove stale row copies independently, but decrement `sessionCount` only when
+      // the evicted member was still represented in `entry.sessionIds` (a non-paged
+      // `applyBackendProjectTreeCounts` refresh can already have updated `sessionIds`
+      // and `sessionCount` while retaining stale hydrated rows).
+      const removedCount = idRemoved ? 1 : 0
       removed = true
       next[key] = {
         ...entry,

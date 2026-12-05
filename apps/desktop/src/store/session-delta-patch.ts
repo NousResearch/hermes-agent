@@ -1,4 +1,3 @@
-import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
 import { sameCronSignature } from '@/lib/session-signatures'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
@@ -22,7 +21,7 @@ import {
 import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-project-delta'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { ALL_PROFILES } from '@/store/profile'
-import { updateProjectTreeForOwner } from '@/store/projects'
+import { patchProjectTreeSessionRow, removeProjectTreeSessionRow } from '@/store/project-tree-delta'
 import {
   $cronSessions,
   $messagingSessions,
@@ -168,270 +167,12 @@ function removeFromArchivedSlice(owner: { connectionId: null | string; profile: 
   return true
 }
 
-const DEFAULT_PROJECT_PREVIEW_CAP = 5
-
-function projectNodeMatchesOwner(
-  project: SidebarProjectTree,
-  owner: { connectionId: null | string; profile: string }
-): boolean {
-  if (project.connectionId && !changeNoticeConnectionMatches(project.connectionId, owner.connectionId)) {
-    return false
-  }
-
-  if (project.profile) {
-    return normalizeChangeProfile(project.profile) === normalizeChangeProfile(owner.profile)
-  }
-
-  const sampleRow = project.previewSessions?.[0] ?? project.repos[0]?.groups[0]?.sessions[0]
-
-  return sampleRow ? rowMatchesOwner(sampleRow, owner) : true
-}
-
-function upsertProjectPreviewRow(
-  project: SidebarProjectTree,
-  owner: { connectionId: null | string; profile: string },
-  updated: SessionInfo,
-  claimedByProject: boolean
-): SessionInfo[] | undefined {
-  const prev = project.previewSessions
-  const existingIndex = prev
-    ? prev.findIndex(row => sessionMatchesStoredId(row, updated.id) && rowMatchesOwner(row, owner))
-    : -1
-
-  if (existingIndex < 0 && !claimedByProject) {
-    return prev
-  }
-
-  const base = prev ?? []
-  const merged =
-    existingIndex >= 0
-      ? base.map((row, idx) => (idx === existingIndex ? { ...row, ...updated } : row))
-      : [...base, updated]
-  merged.sort((a, b) => recencyOf(b) - recencyOf(a))
-
-  const cap =
-    base.length > 0
-      ? project.sessionCount > base.length
-        ? base.length
-        : Math.max(base.length, DEFAULT_PROJECT_PREVIEW_CAP)
-      : DEFAULT_PROJECT_PREVIEW_CAP
-
-  return merged.slice(0, cap)
-}
-
-function mapProjectRepos(
-  repos: SidebarProjectTree['repos'],
-  transformList: (list: SessionInfo[]) => SessionInfo[]
-): { changed: boolean; repos: SidebarProjectTree['repos'] } {
-  let anyChanged = false
-  const nextRepos = repos.map(repo => {
-    let repoChanged = false
-    const groups = repo.groups.map(group => {
-      if (!group.sessions.length) {
-        return group
-      }
-
-      const sessions = transformList(group.sessions)
-
-      if (sessions === group.sessions) {
-        return group
-      }
-
-      repoChanged = true
-      anyChanged = true
-
-      return { ...group, sessions }
-    })
-
-    return repoChanged ? { ...repo, groups } : repo
-  })
-
-  return { changed: anyChanged, repos: anyChanged ? nextRepos : repos }
-}
-
-function patchProjectTreeSessionRow(
-  owner: { connectionId: null | string; profile: string },
-  updated: SessionInfo
-): boolean {
-  const bumpedLastActive = recencyOf(updated)
-
-  return updateProjectTreeForOwner(owner, current => {
-    let changedAny = false
-    const next = current.map(project => {
-      const claimed = Boolean(
-        project.sessionIds?.some(id => sessionMatchesStoredId(updated, id)) && projectNodeMatchesOwner(project, owner)
-      )
-      const previewSessions = upsertProjectPreviewRow(project, owner, updated, claimed)
-      const shelfSessions = project.shelfSessions?.length
-        ? (() => {
-            let changed = false
-            const out = project.shelfSessions.map(row => {
-              if (!sessionMatchesStoredId(row, updated.id) || !rowMatchesOwner(row, owner)) {
-                return row
-              }
-
-              changed = true
-
-              return { ...row, ...updated }
-            })
-
-            return changed ? out : project.shelfSessions
-          })()
-        : project.shelfSessions
-      const mapped = mapProjectRepos(project.repos, list => {
-        let changed = false
-        const out = list.map(row => {
-          if (!sessionMatchesStoredId(row, updated.id) || !rowMatchesOwner(row, owner)) {
-            return row
-          }
-
-          changed = true
-
-          return { ...row, ...updated }
-        })
-
-        return changed ? out : list
-      })
-      const nextLastActive =
-        bumpedLastActive &&
-        (previewSessions !== project.previewSessions ||
-          shelfSessions !== project.shelfSessions ||
-          mapped.changed ||
-          claimed)
-          ? Math.max(project.lastActive ?? 0, bumpedLastActive)
-          : project.lastActive
-
-      if (
-        previewSessions === project.previewSessions &&
-        shelfSessions === project.shelfSessions &&
-        !mapped.changed &&
-        nextLastActive === project.lastActive
-      ) {
-        return project
-      }
-
-      changedAny = true
-
-      return {
-        ...project,
-        ...(nextLastActive !== undefined ? { lastActive: nextLastActive } : {}),
-        ...(previewSessions ? { previewSessions } : {}),
-        ...(shelfSessions ? { shelfSessions } : {}),
-        repos: mapped.repos
-      }
-    })
-
-    return changedAny ? next : current
-  })
-}
-
-function removeProjectTreeSessionRow(
-  owner: { connectionId: null | string; profile: string },
-  sessionId: string
-): boolean {
-  const stripRow = (list: SessionInfo[], evictedKeys?: Set<string>) => {
-    const kept = list.filter(row => {
-      if (!(sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner))) {
-        return true
-      }
-
-      evictedKeys?.add(row._lineage_root_id || row.id)
-
-      return false
-    })
-
-    return kept.length === list.length ? list : kept
-  }
-
-  return updateProjectTreeForOwner(owner, current => {
-    let changedAny = false
-    const next = current.map(project => {
-      const removedInProject = new Set<string>()
-      const previewSessions = project.previewSessions?.length
-        ? stripRow(project.previewSessions, removedInProject)
-        : project.previewSessions
-      const shelfSessions = project.shelfSessions?.length
-        ? stripRow(project.shelfSessions, removedInProject)
-        : project.shelfSessions
-
-      let reposChanged = false
-      const nextRepos = project.repos.map(repo => {
-        const removedInRepo = new Set<string>()
-        let repoChanged = false
-        const groups = repo.groups.map(group => {
-          const removedInGroup = new Set<string>()
-          const sessions = stripRow(group.sessions, removedInGroup)
-
-          if (sessions === group.sessions) {
-            return group
-          }
-
-          repoChanged = true
-          reposChanged = true
-
-          for (const key of removedInGroup) {
-            removedInRepo.add(key)
-            removedInProject.add(key)
-          }
-
-          return {
-            ...group,
-            ...(typeof group.sessionCount === 'number'
-              ? { sessionCount: Math.max(0, group.sessionCount - removedInGroup.size) }
-              : {}),
-            sessions
-          }
-        })
-
-        if (!repoChanged) {
-          return repo
-        }
-
-        return {
-          ...repo,
-          groups,
-          sessionCount: Math.max(0, repo.sessionCount - removedInRepo.size)
-        }
-      })
-
-      const nextSessionIds =
-        project.sessionIds?.length && projectNodeMatchesOwner(project, owner)
-          ? project.sessionIds.filter(id => id !== sessionId)
-          : project.sessionIds
-      const idsChanged = nextSessionIds !== project.sessionIds && nextSessionIds?.length !== project.sessionIds?.length
-
-      if (
-        previewSessions === project.previewSessions &&
-        shelfSessions === project.shelfSessions &&
-        !reposChanged &&
-        !idsChanged
-      ) {
-        return project
-      }
-
-      const projectRemovedCount = removedInProject.size > 0 ? removedInProject.size : idsChanged ? 1 : 0
-      changedAny = true
-
-      return {
-        ...project,
-        ...(previewSessions ? { previewSessions } : {}),
-        ...(shelfSessions ? { shelfSessions } : {}),
-        ...(idsChanged && nextSessionIds ? { sessionIds: nextSessionIds } : {}),
-        repos: reposChanged ? nextRepos : project.repos,
-        sessionCount: Math.max(0, project.sessionCount - projectRemovedCount)
-      }
-    })
-
-    return changedAny ? next : current
-  })
-}
-
 function removeSessionEverywhere(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
   includeArchived = false,
   allow: AllowedDeltaTargets = ALL_DELTA_TARGETS
-): boolean {
+): { needsProjectTreeRefresh: boolean; removedArchived: boolean } {
   if (allow.recents) {
     removeFromSlice(setSessions, owner, sessionId)
   }
@@ -444,17 +185,13 @@ function removeSessionEverywhere(
     removeFromSlice(setMessagingSessions, owner, sessionId)
   }
 
-  if (allow.projectTree) {
-    removeProjectTreeSessionRow(owner, sessionId)
-  }
+  const needsProjectTreeRefresh = allow.projectTree ? removeProjectTreeSessionRow(owner, sessionId).ambiguous : false
 
   removePortalProjectSessionRow(owner, sessionId, allow.isPortalProjectCurrent)
 
-  if (!includeArchived || !allow.archived) {
-    return false
-  }
+  const removedArchived = includeArchived && allow.archived ? removeFromArchivedSlice(owner, sessionId) : false
 
-  return removeFromArchivedSlice(owner, sessionId)
+  return { needsProjectTreeRefresh, removedArchived }
 }
 
 function recencyOf(row: SessionInfo): number {
@@ -609,6 +346,7 @@ function normalizePatchedRow(
 
 export interface SessionDeltaPatchResult {
   fallbackToFullRefresh: boolean
+  needsProjectTreeRefresh: boolean
   touchedArchived: boolean
 }
 
@@ -657,14 +395,16 @@ function removeFromNonTargetSlices(
   sessionId: string,
   destination: 'cron' | 'messaging' | 'recents',
   allow: AllowedDeltaTargets
-): void {
+): boolean {
+  let needsProjectTreeRefresh = false
+
   if (destination !== 'recents') {
     if (allow.recents) {
       removeFromSlice(setSessions, owner, sessionId)
     }
 
     if (allow.projectTree) {
-      removeProjectTreeSessionRow(owner, sessionId)
+      needsProjectTreeRefresh = removeProjectTreeSessionRow(owner, sessionId).ambiguous
     }
 
     removePortalProjectSessionRow(owner, sessionId, allow.isPortalProjectCurrent)
@@ -677,6 +417,8 @@ function removeFromNonTargetSlices(
   if (destination !== 'messaging' && allow.messaging) {
     removeFromSlice(setMessagingSessions, owner, sessionId)
   }
+
+  return needsProjectTreeRefresh
 }
 
 function routeNonSidebarLocalSource(
@@ -684,11 +426,9 @@ function routeNonSidebarLocalSource(
   row: SessionInfo,
   source: string,
   allow: AllowedDeltaTargets
-): void {
+): boolean {
   if (NON_PROJECT_LOCAL_SOURCES.has(source)) {
-    removeSessionEverywhere(owner, row.id, false, allow)
-
-    return
+    return removeSessionEverywhere(owner, row.id, false, allow).needsProjectTreeRefresh
   }
 
   // Top-level ACP chats stay excluded from flat Recents/Cron/Messaging lists
@@ -710,6 +450,8 @@ function routeNonSidebarLocalSource(
   if (allow.projectTree) {
     patchProjectTreeSessionRow(owner, row)
   }
+
+  return false
 }
 
 function upsertInDestinationSlice(
@@ -755,23 +497,23 @@ function routePatchedSessionRow(
   const touchedArchived = reconcileArchivedForDelta(owner, row, allow.archived)
 
   if (shouldRemoveFromSidebar(row, hidden)) {
-    removeSessionEverywhere(owner, row.id, !row.archived, allow)
+    const { needsProjectTreeRefresh } = removeSessionEverywhere(owner, row.id, !row.archived, allow)
 
-    return { fallbackToFullRefresh: false, touchedArchived }
+    return { fallbackToFullRefresh: false, needsProjectTreeRefresh, touchedArchived }
   }
 
   const source = normalizeSessionSource(row.source ?? '')
 
   if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source)) {
-    routeNonSidebarLocalSource(owner, row, source, allow)
+    const needsProjectTreeRefresh = routeNonSidebarLocalSource(owner, row, source, allow)
 
-    return { fallbackToFullRefresh: false, touchedArchived }
+    return { fallbackToFullRefresh: false, needsProjectTreeRefresh, touchedArchived }
   }
 
   const destination: 'cron' | 'messaging' | 'recents' =
     source === 'cron' ? 'cron' : isMessagingSource(source) ? 'messaging' : 'recents'
 
-  removeFromNonTargetSlices(owner, row.id, destination, allow)
+  const needsProjectTreeRefresh = removeFromNonTargetSlices(owner, row.id, destination, allow)
 
   // A brand-new untitled chat needs its first-message preview from the list endpoint,
   // unless a fresher refresh for that destination slice has already fenced this owner.
@@ -779,12 +521,12 @@ function routePatchedSessionRow(
     const destinationAllowed =
       destination === 'cron' ? allow.cron : destination === 'messaging' ? allow.messaging : allow.recents
 
-    return { fallbackToFullRefresh: destinationAllowed, touchedArchived }
+    return { fallbackToFullRefresh: destinationAllowed, needsProjectTreeRefresh, touchedArchived }
   }
 
   upsertInDestinationSlice(owner, row, destination, allow)
 
-  return { fallbackToFullRefresh: false, touchedArchived }
+  return { fallbackToFullRefresh: false, needsProjectTreeRefresh, touchedArchived }
 }
 
 function anyListTargetAllowed(allow: AllowedDeltaTargets): boolean {
@@ -814,40 +556,40 @@ async function applySingleSessionDelta(
       fetched = await getSession(sessionId, fetchScopeFor(owner, activeConnectionId))
     } catch (err) {
       if (!isCoreDeltaWriteCurrent(owner, sessionId, stamp)) {
-        return { fallbackToFullRefresh: false, touchedArchived: false }
+        return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
       }
 
       const allow = allowedTargetsFor(owner, stamp, sessionId)
 
       if (isNotFoundError(err)) {
-        const removedArchived = removeSessionEverywhere(owner, sessionId, true, allow)
+        const { needsProjectTreeRefresh, removedArchived } = removeSessionEverywhere(owner, sessionId, true, allow)
 
-        return { fallbackToFullRefresh: false, touchedArchived: removedArchived }
+        return { fallbackToFullRefresh: false, needsProjectTreeRefresh, touchedArchived: removedArchived }
       }
 
-      return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
+      return { fallbackToFullRefresh: anyListTargetAllowed(allow), needsProjectTreeRefresh: false, touchedArchived: false }
     }
 
     if (!isCoreDeltaWriteCurrent(owner, sessionId, stamp)) {
-      return { fallbackToFullRefresh: false, touchedArchived: false }
+      return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
     }
 
     const allow = allowedTargetsFor(owner, stamp, sessionId)
 
     if (!fetched || typeof fetched !== 'object') {
-      return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
+      return { fallbackToFullRefresh: anyListTargetAllowed(allow), needsProjectTreeRefresh: false, touchedArchived: false }
     }
 
     const raw = fetched as SessionInfo & { end_reason?: null | string; hidden?: boolean | number }
 
     if (raw.end_reason === 'compression' || (fetched.parent_session_id && !existing)) {
-      return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }
+      return { fallbackToFullRefresh: anyListTargetAllowed(allow), needsProjectTreeRefresh: false, touchedArchived: false }
     }
 
     const normalized = normalizePatchedRow(fetched, existing, owner, activeConnectionId)
 
     if (tombstoneLifecycleChanged(tombstoneSnapshot, [sessionId, ...tombstoneRowIds(normalized)])) {
-      return { fallbackToFullRefresh: false, touchedArchived: false }
+      return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
     }
 
     const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)
@@ -868,17 +610,20 @@ export async function applySessionsChangeDelta(
 ): Promise<SessionDeltaPatchResult> {
   const batchBootGeneration = $gatewayBootGeneration.get()
   let touchedArchived = false
+  let needsProjectTreeRefresh = false
 
   for (const entry of entries) {
     const owner = { connectionId: entry.connectionId, profile: entry.profile }
 
     for (const deletedId of entry.deletedIds) {
       if ($gatewayBootGeneration.get() !== batchBootGeneration) {
-        return { fallbackToFullRefresh: false, touchedArchived: false }
+        return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
       }
 
       advanceDeltaWriteFence(owner, deletedId)
-      touchedArchived = removeSessionEverywhere(owner, deletedId, true) || touchedArchived
+      const removed = removeSessionEverywhere(owner, deletedId, true)
+      touchedArchived ||= removed.removedArchived
+      needsProjectTreeRefresh ||= removed.needsProjectTreeRefresh
     }
 
     for (const sessionId of entry.sessionIds) {
@@ -887,24 +632,25 @@ export async function applySessionsChangeDelta(
       }
 
       if ($gatewayBootGeneration.get() !== batchBootGeneration) {
-        return { fallbackToFullRefresh: false, touchedArchived: false }
+        return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
       }
 
       const single = await applySingleSessionDelta(owner, sessionId, activeConnectionId, batchBootGeneration)
 
       if ($gatewayBootGeneration.get() !== batchBootGeneration) {
-        return { fallbackToFullRefresh: false, touchedArchived: false }
+        return { fallbackToFullRefresh: false, needsProjectTreeRefresh: false, touchedArchived: false }
       }
 
       touchedArchived ||= single.touchedArchived
+      needsProjectTreeRefresh ||= single.needsProjectTreeRefresh
 
       if (single.fallbackToFullRefresh) {
-        return { fallbackToFullRefresh: true, touchedArchived }
+        return { fallbackToFullRefresh: true, needsProjectTreeRefresh, touchedArchived }
       }
     }
   }
 
-  return { fallbackToFullRefresh: false, touchedArchived }
+  return { fallbackToFullRefresh: false, needsProjectTreeRefresh, touchedArchived }
 }
 
 /** Connections whose chat rows are currently represented in the sidebar session lists.

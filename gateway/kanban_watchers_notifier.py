@@ -485,6 +485,19 @@ def _fmt_timed_out(ev, n) -> tuple:
     return t("gateway.kanban.ping.timed_out", head=n.head, span=span), None, None
 
 
+# ``ping.timed_out`` / ``ping.crashed`` promise "it will be retried automatically".
+# That holds only while the breaker still has budget: when this very attempt spent the
+# last one, ``_record_task_failure`` blocks the card and emits ``gave_up`` for the same
+# task in the same dispatcher tick, so both events are unpublished when the notifier
+# claims (``unseen_events_for_sub`` selects every unseen row, no LIMIT) and land in one
+# batch. The promise is then false. It is dropped rather than reworded — ``gave_up``
+# already names the cause, since its ``{last}`` is the same error text this event
+# reports ("elapsed 3600s > limit 1800s", "pid 4242 exited with code 1") — so the owner
+# gets one actionable ping instead of two contradicting ones. Rewording would have
+# required a new key in all 17 bundled ``locales/*.yaml``.
+_PROMISES_A_RETRY = ("timed_out", "crashed")
+
+
 # archived / unblocked are claimed (so the cursor advances past them) but
 # intentionally silent (no formatter), and excluded from _WAKE_KINDS so they
 # never wake the creator.
@@ -543,6 +556,11 @@ class _KanbanNotification:
         self.adapter: Any = None
         self.is_push_adapter = True
         self.wake_kinds: set = set()
+        # This batch also carries ``gave_up``: the breaker blocked the card on the very
+        # attempt a ``crashed`` / ``timed_out`` event describes, so that event's
+        # "it will be retried automatically" wording is no longer true. Computed once
+        # from the claimed batch (one task per subscription) — see ``_PROMISES_A_RETRY``.
+        self.breaker_tripped = any(ev.kind == "gave_up" for ev in d["events"])
 
     # -- cursor / subscription ops (blocking, run in a fresh-context thread) --
 
@@ -582,6 +600,11 @@ class _KanbanNotification:
         """Render one event; accumulates wake handoff/review detail. None → silent kind."""
         formatter = _EVENT_FORMATTERS.get(ev.kind)
         if formatter is None:
+            return None
+        if ev.kind in _PROMISES_A_RETRY and self.breaker_tripped:
+            # The batch also carries ``gave_up`` for this attempt: the card is Blocked,
+            # so the "will be retried automatically" ping would be a lie. See
+            # ``_PROMISES_A_RETRY``.
             return None
         msg, handoff, review_detail = formatter(ev, self)
         if handoff is not None:

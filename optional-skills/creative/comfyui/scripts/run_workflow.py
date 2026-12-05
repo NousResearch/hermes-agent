@@ -444,7 +444,7 @@ class ComfyRunner:
 
 def _inline_schema(workflow: dict) -> dict:
     """Generate schema using the sibling extract_schema module."""
-    from extract_schema import extract_schema  # noqa: WPS433
+    from extract_schema import extract_schema
     return extract_schema(workflow)
 
 

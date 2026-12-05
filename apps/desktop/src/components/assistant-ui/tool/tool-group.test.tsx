@@ -415,7 +415,7 @@ describe('a file edit among ordinary activity', () => {
 })
 
 describe('live tool run', () => {
-  it('honors explicit disclosure across live updates and completion', async () => {
+  it('honors a user-opened drawer until the agent moves on', async () => {
     const message = groupedPendingMessage()
     const { container, rerender } = render(<GroupHarness message={message} />)
     const toggle = () => container.querySelector('[data-tool-summary] button[aria-expanded]') as HTMLButtonElement
@@ -444,12 +444,15 @@ describe('live tool run', () => {
       ]
     } as ThreadMessage
 
+    // Another call in the same run is not a new step: the open row stays open.
     rerender(<GroupHarness message={next} />)
     await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3))
+    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+
+    // The turn settling is the last step: every open drawer retracts on its own.
     rerender(<GroupHarness message={{ ...next, status: { type: 'complete', reason: 'stop' } }} />)
-    await waitFor(() => expect(toggle().getAttribute('aria-expanded')).toBe('true'))
-    fireEvent.click(toggle())
-    expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
+    await waitFor(() => expect(toggle().getAttribute('aria-expanded')).toBe('false'))
+    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0), { timeout: 2000 })
   })
 
   it('updates named skill summaries when identifying arguments arrive late', async () => {

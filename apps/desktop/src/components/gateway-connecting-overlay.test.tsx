@@ -1,10 +1,14 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { en } from '@/i18n/en'
 import { $desktopBoot } from '@/store/boot'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $desktopOnboarding } from '@/store/onboarding'
+import { $introView } from '@/store/onboarding-intro'
+import { markOnboardingDecided } from '@/store/onboarding-presence'
 import { setGatewayState } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { BootFailureOverlay } from './boot-failure-overlay'
 import { GatewayConnectingOverlay } from './gateway-connecting-overlay'
@@ -23,6 +27,7 @@ import { GatewayConnectingOverlay } from './gateway-connecting-overlay'
 // reconnects, leaving chat/settings usable while the reconnect loop runs.
 
 function resetStores() {
+  $shellChoice.set(false)
   setGatewayState('idle')
   $gatewaySwitching.set(false)
   $desktopBoot.set({
@@ -59,7 +64,11 @@ const isConnectingShown = () =>
   screen.queryAllByText((_, el) => /^CONN[/\\|\-_=+<>~:*A-Z]*$/.test(el?.textContent?.trim() ?? '')).length > 0
 
 const isRecoveryShown = () =>
-  Boolean(screen.queryByText(/use local gateway/i) || screen.queryByText(/retry/i) || screen.queryByText(/sign in/i))
+  Boolean(
+    screen.queryByText(en.boot.failure.useLocalGateway) ||
+    screen.queryByText(/retry/i) ||
+    screen.queryByText(/sign in/i)
+  )
 
 describe('connecting overlay vs recovery surface', () => {
   it('post-boot socket drops do not re-cover the app with the initial CONNECTING overlay', async () => {
@@ -170,7 +179,37 @@ describe('connecting overlay vs recovery surface', () => {
 
     // Escape hatch is reachable; the connecting overlay bows out.
     expect(isRecoveryShown()).toBe(true)
-    expect(screen.getByRole('button', { name: /gateway settings/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.boot.failure.gatewaySettings })).toBeTruthy()
+    expect(isConnectingShown()).toBe(false)
+  })
+})
+
+describe('first-run starting screen', () => {
+  afterEach(() => {
+    $introView.set('off')
+    vi.useRealTimers()
+  })
+
+  it('comes back over a booted app while Run onboarding again opens its chat, then leaves', async () => {
+    vi.useFakeTimers()
+    setGatewayState('open')
+    markOnboardingDecided()
+
+    await act(async () => {
+      render(<GatewayConnectingOverlay />)
+    })
+    expect(isConnectingShown()).toBe(false)
+
+    await act(async () => $introView.set('starting'))
+    expect(isConnectingShown()).toBe(true)
+
+    await act(async () => $introView.set('intro'))
+
+    // The exit choreography: text out, then the overlay fades.
+    for (let step = 0; step < 3; step += 1) {
+      await act(async () => vi.advanceTimersByTime(1_000))
+    }
+
     expect(isConnectingShown()).toBe(false)
   })
 })

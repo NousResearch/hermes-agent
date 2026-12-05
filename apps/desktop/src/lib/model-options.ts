@@ -19,6 +19,18 @@ export function catalogProviderMatches(provider: CatalogProviderIdentity, curren
   )
 }
 
+/** A row connected by pasting a key: the onboarding key catalog's rule (no auth type, or `api_key`). */
+export function connectsWithApiKey(row: Pick<ModelOptionProvider, 'auth_type'>): boolean {
+  return !row.auth_type || row.auth_type === 'api_key'
+}
+
+/** A row the Providers connect flow can set up itself: a pasted key or a sign-in (`oauth_*`). Cloud
+ *  SDK or ambient credentials (`aws_sdk`, `vertex`), local and external-process providers are set
+ *  up outside it, so their rows cannot say whether anything is missing. */
+export function connectableInProviders(row: Pick<ModelOptionProvider, 'auth_type'>): boolean {
+  return !!row.auth_type && (connectsWithApiKey(row) || row.auth_type.startsWith('oauth'))
+}
+
 /** The catalog row for `currentProvider`, matched the same way as
  *  `catalogProviderMatches` (so a saved `custom:<key>` finds its row). */
 export function findCatalogProvider<T extends CatalogProviderIdentity>(
@@ -170,7 +182,11 @@ export async function requestModelOptions({
 
     const profileKey = (profile ?? '').trim()
 
-    if (profileKey) {
+    // An owner-routed session read is scoped by its session_id. The backend lets
+    // an explicit `profile` override that, and callers hand in the window's
+    // ambient profile, so sending it built the launch profile's catalog; the
+    // router adds the owner's own profile where its socket needs one.
+    if (profileKey && !(request && sessionId)) {
       params.profile = profileKey
     }
 

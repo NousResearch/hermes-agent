@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { JsonRpcGatewayError } from '@hermes/shared'
+import { describe, expect, it, vi } from 'vitest'
 
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -9,11 +10,14 @@ import {
   applyRewindOptimistic,
   finalizeStoppedMessages,
   finalizeUserInterruptedMessages,
+  planConfirmedEdit,
+  planConfirmedReload,
   planEdit,
   planReload,
   planRestore,
   rebindSurvivorRowIds,
   resolveDurableRowId,
+  revalidateEditPlan,
   runRewindSubmit,
   survivorRowIdsFrom,
   truncateSubmitParams
@@ -421,6 +425,25 @@ describe('failed-turn-aware ordinal space', () => {
     expect(plan?.sourceText).toBe('text u1')
   })
 
+  it('rewinds a stored prompt whose turn failed instead of appending a copy below the card', () => {
+    // The gateway stores the prompt before its turn runs (#111868), so a rejected
+    // key leaves a real row. Retry must replace that turn, not add a second one.
+    const messages: ChatMessage[] = [
+      user('u0', 11),
+      assistant('a0', 12),
+      user('u1', 13),
+      { ...failedAssistant('a1'), errorSurface: { code: 'auth', layer: 'auth', retryable: false } }
+    ]
+
+    const plan = planReload(messages, 'a1')
+
+    expect(plan).toMatchObject({ truncateOrdinal: 1, truncateRowId: 13 })
+
+    const optimistic = applyReloadOptimistic(createClientSessionState(null, messages), plan!)
+
+    expect(optimistic.messages.map(m => m.id)).toEqual(['u0', 'a0', `user-${plan!.submissionId}`])
+  })
+
   it('planReload degrades a failed turn to a plain resubmit (#86623)', () => {
     const messages: ChatMessage[] = [user('u0', 11), assistant('a0', 12), user('u1', undefined), failedAssistant('a1')]
 
@@ -430,6 +453,50 @@ describe('failed-turn-aware ordinal space', () => {
     expect(reload?.truncateOrdinal).toBeUndefined()
     expect(reload?.truncateRowId).toBeUndefined()
     expect(reload?.truncateMessageId).toBeUndefined()
+  })
+
+  it('rewinds only the admitted free-limit prompt, never its earlier identical neighbor', async () => {
+    const messages = [
+      row('u0', 'user', 'same question', { rowId: 11 }),
+      assistant('a0', 12),
+      row('u1', 'user', 'same question', { rowId: 13 }),
+      row('a1', 'assistant', '', {
+        error: '429',
+        errorSurface: { code: 'free_plan_limit', layer: 'provider', retryable: true }
+      })
+    ]
+    const confirm = vi.fn(async () => false)
+    const plan = await planConfirmedReload(messages, 'a1', confirm)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(plan).toMatchObject({ truncateOrdinal: 1, truncateRowId: 13, confirmDeepTruncate: false })
+    const optimistic = applyReloadOptimistic(createClientSessionState(null, messages), plan!)
+    expect(optimistic.messages.map(m => m.id)).toEqual(['u0', 'a0', `user-${plan!.submissionId}`])
+    expect(optimistic.messages.at(-1)?.rowId).toBeUndefined()
+    expect(optimistic.pendingBranchGroup).toBeNull()
+
+    const request = vi.fn().mockResolvedValue({ status: 'streaming' })
+    await runRewindSubmit(
+      request,
+      'session',
+      plan!.text,
+      plan!.truncateOrdinal,
+      plan!.truncateMessageId,
+      false,
+      undefined,
+      plan!.truncateRowId,
+      plan!.sourceText,
+      undefined,
+      plan!.confirmDeepTruncate,
+      plan!.submissionId
+    )
+
+    const [method, params] = request.mock.calls[0]
+    expect(params.submission_id).toBe(optimistic.messages.at(-1)?.submissionId)
+    expect(method).toBe('prompt.submit')
+    expect(params.truncate_before_row_id).toBe(13)
+    expect(params.confirm_deep_truncate).toBeUndefined()
+    expect(params.truncate_before_user_ordinal).toBeUndefined()
+    expect(request).toHaveBeenCalledTimes(1)
   })
 
   it('planRestore degrades a failed turn to a plain resubmit', () => {
@@ -443,11 +510,12 @@ describe('failed-turn-aware ordinal space', () => {
   })
 
   it('rebindSurvivorRowIds skips failed turns — they hold no survivor slot', () => {
-    const messages: ChatMessage[] = [user('u0', 1), failedAssistant('a0'), user('u1', 3), assistant('a1', 4)]
+    // A prompt that never reached the gateway has no stored row, so no row id.
+    const messages: ChatMessage[] = [user('u0', undefined), failedAssistant('a0'), user('u1', 3), assistant('a1', 4)]
     const rebound = rebindSurvivorRowIds(messages, [9])
 
     // u0 failed: untouched. u1 is survivor ordinal 0.
-    expect(rebound[0].rowId).toBe(1)
+    expect(rebound[0].rowId).toBeUndefined()
     expect(rebound[2].rowId).toBe(9)
   })
 })
@@ -666,6 +734,128 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
     expect(submit?.params?.truncate_before_row_id).toBe(13)
     expect(submit?.params?.truncate_before_user_ordinal).toBeUndefined()
   })
+
+  it('retries once without confirm_deep_truncate when an older backend rejects only that field', async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new JsonRpcGatewayError(
+          'invalid params for prompt.submit: confirm_deep_truncate: Extra inputs are not permitted',
+          { code: 4000 }
+        )
+      )
+      .mockResolvedValueOnce({ status: 'streaming' })
+
+    await runRewindSubmit(
+      request as never,
+      'sid',
+      'fixed prompt',
+      1,
+      undefined,
+      false,
+      undefined,
+      13,
+      'typo prompt',
+      undefined,
+      true
+    )
+
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(request.mock.calls[0][1]).toMatchObject({
+      confirm_deep_truncate: true,
+      confirm_truncate: true,
+      truncate_before_row_id: 13
+    })
+    expect(request.mock.calls[1][1]).toMatchObject({
+      confirm_truncate: true,
+      truncate_before_row_id: 13
+    })
+    expect(request.mock.calls[1][1]).not.toHaveProperty('confirm_deep_truncate')
+  })
+
+  it('does not retry a different 4000 admission failure', async () => {
+    const failure = new JsonRpcGatewayError(
+      'invalid params for prompt.submit: some_other_field: Extra inputs are not permitted',
+      { code: 4000 }
+    )
+
+    const request = vi.fn().mockRejectedValue(failure)
+
+    await expect(
+      runRewindSubmit(
+        request as never,
+        'sid',
+        'fixed prompt',
+        1,
+        undefined,
+        false,
+        undefined,
+        13,
+        'typo prompt',
+        undefined,
+        true
+      )
+    ).rejects.toBe(failure)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  const DEEP_CONFIRM_REJECTED =
+    'invalid params for prompt.submit: confirm_deep_truncate: Extra inputs are not permitted'
+
+  it.each([
+    ['another code with the same message', DEEP_CONFIRM_REJECTED, 4018, true],
+    ['a 4000 that only mentions the field', 'prompt.submit failed near confirm_deep_truncate', 4000, true],
+    ['a submit that never sent the field', DEEP_CONFIRM_REJECTED, 4000, false]
+  ])('does not retry %s', async (_label, message, code, confirmDeep) => {
+    const failure = new JsonRpcGatewayError(message, { code })
+    const request = vi.fn().mockRejectedValue(failure)
+
+    await expect(
+      runRewindSubmit(
+        request as never,
+        'sid',
+        'fixed prompt',
+        1,
+        undefined,
+        false,
+        undefined,
+        13,
+        'typo prompt',
+        undefined,
+        confirmDeep
+      )
+    ).rejects.toBe(failure)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('a busy retry after the fallback leaves the rejected field out', async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new JsonRpcGatewayError(DEEP_CONFIRM_REJECTED, { code: 4000 }))
+      .mockRejectedValueOnce(new JsonRpcGatewayError('session busy', { code: 4009 }))
+      .mockResolvedValue({ status: 'streaming' })
+
+    await runRewindSubmit(
+      request as never,
+      'sid',
+      'fixed prompt',
+      1,
+      undefined,
+      false,
+      undefined,
+      13,
+      'typo prompt',
+      undefined,
+      true
+    )
+
+    // Field rejected, then busy without it, then accepted: no second rejected round trip.
+    const submits = request.mock.calls.filter(([method]) => method === 'prompt.submit').map(([, params]) => params)
+
+    expect(submits).toHaveLength(3)
+    expect(submits[2]).toMatchObject({ confirm_truncate: true, truncate_before_row_id: 13 })
+    expect(submits[2]).not.toHaveProperty('confirm_deep_truncate')
+  })
 })
 
 describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
@@ -703,5 +893,130 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
     expect(next.busy).toBe(true)
     expect(next.turnLive).toBe(false)
     expect(next.turnStartedAt).toBeGreaterThanOrEqual(before)
+  })
+})
+
+describe('planConfirmedReload (#133716)', () => {
+  const transcript = [
+    row('u1', 'user', 'old prompt', { rowId: 11 }),
+    row('a1', 'assistant', 'old reply'),
+    row('u2', 'user', 'latest prompt', { rowId: 13 }),
+    row('a2', 'assistant', 'latest reply')
+  ]
+
+  const submitPlan = async (plan: Awaited<ReturnType<typeof planConfirmedReload>>) => {
+    const submits: Record<string, unknown>[] = []
+
+    const gateway = (async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'prompt.submit') {
+        submits.push(params ?? {})
+      }
+
+      return { status: 'streaming' }
+    }) as <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+
+    if (plan) {
+      await runRewindSubmit(
+        gateway,
+        'sid',
+        plan.text,
+        plan.truncateOrdinal,
+        plan.truncateMessageId,
+        false,
+        undefined,
+        plan.truncateRowId,
+        plan.sourceText,
+        undefined,
+        plan.confirmDeepTruncate
+      )
+    }
+
+    return submits[0]
+  }
+
+  it('confirms a stale/deep regenerate before archiving later user turns; tail regenerate is unchanged', async () => {
+    let asked = 0
+
+    const askAndDecline = async () => {
+      asked += 1
+
+      return false
+    }
+
+    expect(await submitPlan(await planConfirmedReload(transcript, 'a1', askAndDecline))).toBeUndefined()
+    expect(asked).toBe(1)
+
+    expect(await submitPlan(await planConfirmedReload(transcript, 'a1', async () => true))).toMatchObject({
+      truncate_before_row_id: 11,
+      confirm_deep_truncate: true
+    })
+
+    const tail = await submitPlan(await planConfirmedReload(transcript, 'a2', askAndDecline))
+
+    expect(asked).toBe(1)
+    expect(tail).toMatchObject({ confirm_truncate: true, truncate_before_row_id: 13 })
+    expect(tail?.confirm_deep_truncate).toBeUndefined()
+
+    // A failed later turn is still a persisted user row the gateway counts.
+    const failedLater = [...transcript.slice(0, 3), { ...transcript[3], error: 'provider down' }]
+
+    expect(await submitPlan(await planConfirmedReload(failedLater, 'a1', askAndDecline))).toBeUndefined()
+    expect(asked).toBe(2)
+  })
+})
+
+describe('edit and server-refusal confirms (#133716 review)', () => {
+  const transcript = [
+    row('u1', 'user', 'old prompt', { rowId: 11 }),
+    row('a1', 'assistant', 'old reply'),
+    row('u2', 'user', 'latest prompt', { rowId: 13 }),
+    row('a2', 'assistant', 'latest reply')
+  ]
+
+  const editOf = (sourceId: string) =>
+    ({ role: 'user', sourceId, parentId: null, content: [{ type: 'text', text: 'edited' }] }) as never
+
+  it('asks before an edit that archives later user turns; a tail edit sends no deep confirm', async () => {
+    let asked = 0
+
+    const decline = async () => {
+      asked += 1
+
+      return false
+    }
+
+    expect(await planConfirmedEdit(transcript, editOf('u1'), decline)).toBeNull()
+    expect(asked).toBe(1)
+    expect(await planConfirmedEdit(transcript, editOf('u1'), async () => true)).toMatchObject({
+      confirmDeepTruncate: true,
+      truncateRowId: 11
+    })
+
+    expect(await planConfirmedEdit(transcript, editOf('u2'), decline)).toMatchObject({ confirmDeepTruncate: false })
+    expect(asked).toBe(1)
+  })
+})
+
+describe('revalidateEditPlan (#133716)', () => {
+  const planned = [
+    row('u1', 'user', 'old prompt', { rowId: 11 }),
+    row('a1', 'assistant', 'old reply'),
+    row('u2', 'user', 'latest prompt', { rowId: 13 }),
+    row('a2', 'assistant', 'latest reply')
+  ]
+
+  const edit = { role: 'user', sourceId: 'u1', parentId: null, content: [{ type: 'text', text: 'edited' }] } as never
+
+  it('follows a transcript a stream grew; refuses one that gained a later user turn', () => {
+    const plan = { ...planEdit(planned, edit)!, confirmDeepTruncate: true }
+    const streamed = [...planned, row('a2b', 'assistant', 'more')]
+
+    expect(revalidateEditPlan(plan, planned, streamed, edit)).toMatchObject({
+      confirmDeepTruncate: true,
+      truncateRowId: 11
+    })
+    expect(
+      revalidateEditPlan(plan, planned, [...streamed, row('u3', 'user', 'unseen', { rowId: 15 })], edit)
+    ).toBeNull()
   })
 })

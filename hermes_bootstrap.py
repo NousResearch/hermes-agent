@@ -14,6 +14,7 @@ here may pull in a Hermes package that a project-local directory could shadow.
 """
 
 from __future__ import annotations
+from typing import Any
 
 import errno
 import importlib.abc
@@ -215,7 +216,8 @@ def install_happy_eyeballs_socket_connect() -> None:
         return _happy_eyeballs_create_connection(address, effective, source_address=source_address)
 
     _socket_racer._hermes_happy_eyeballs = True  # type: ignore[attr-defined]
-    socket.create_connection = _socket_racer
+    socket_mod: Any = socket
+    socket_mod.create_connection = _socket_racer
 
     urllib3_connection = sys.modules.get(_URLLIB3_CONNECTION_MODULE)
     if urllib3_connection is not None:
@@ -412,9 +414,9 @@ def install_never_free_environ() -> None:
             # order on x86-64 (TSO). aarch64 may reorder them, which is theoretical there and
             # matches glibc < 2.41's own plain-store publish; Python has no cheap portable fence.
             gen[0] += 1
-            if hit:
+            if hit and live is not None:
                 live[n] = entry  # replace in place, as glibc does
-            elif not grow:
+            elif not grow and own is not None:
                 own[n + 1] = None  # terminator first, so a walker never runs past the new entry
                 own[n] = entry
             else:
@@ -428,7 +430,8 @@ def install_never_free_environ() -> None:
 
     _putenv._hermes_never_free_environ = True  # type: ignore[attr-defined]
     _unsetenv._hermes_never_free_environ = True  # type: ignore[attr-defined]
-    os.putenv, os.unsetenv = _putenv, _unsetenv
+    os_mod: Any = os
+    os_mod.putenv, os_mod.unsetenv = _putenv, _unsetenv
 
 
 def harden_import_path(src_root: str | None = None) -> None:
@@ -440,11 +443,10 @@ def harden_import_path(src_root: str | None = None) -> None:
     absolute path (venv activation, PYTHONPATH), so both are handled: relative forms are
     dropped and the Hermes root is *relocated* to the front, not merely inserted when
     absent. ``src_root`` defaults to this module's directory (the repo root for every
-    shipped entry point), so no spawner env var is required.
+    shipped entry point), never an inherited ``HERMES_PYTHON_SRC_ROOT``: a checkout's dev
+    shell exports that, and an install started from it would import the checkout's code.
     """
-    root = src_root or os.environ.get("HERMES_PYTHON_SRC_ROOT") or os.path.dirname(
-        os.path.abspath(__file__)
-    )
+    root = src_root or os.path.dirname(os.path.abspath(__file__))
 
     sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 
@@ -543,6 +545,11 @@ def _settle_interrupted_update() -> None:
 
 _settle_interrupted_update()
 
+# After the repair above: a merge killed while writing hermes_agent/ must not keep the repair from running.
+from hermes_agent.compat import install as _install_compat
+
+_install_compat()
+
 
 def _pin_launcher_home() -> None:
     """A minted launcher (``hermes_cli._launchers``) pins ``HERMES_HOME`` to the install's default
@@ -593,9 +600,10 @@ if not _pm_repair:
                 getattr(_main_spec, "name", None),
             )
             if os.name == "nt":
-                import subprocess
+                # Not a bare subprocess.call: the child must keep the launcher's job (see helper).
+                from hermes_cli.update_lock import call_relaunched
 
-                raise RelaunchExit(subprocess.call(_command))
+                raise RelaunchExit(call_relaunched(_command))
             os.execv(str(_launch_python), _command)
     except Exception as exc:
         if isinstance(exc, PermissionError) and (message := install_state_permission_message(_root, exc)):
@@ -616,7 +624,9 @@ if not _pm_repair:
             print(f"hermes: {message}", file=sys.stderr)
             raise SystemExit(1) from None
         if command_argv(sys.argv[1:])[:1] != ["pm"]:
+            from hermes_cli.venv_sync import unbootable_launch_exit_code
+
             print(f"hermes: {exc}; run `hermes pm repair`", file=sys.stderr)
-            raise SystemExit(1) from None
+            raise SystemExit(unbootable_launch_exit_code(_root)) from None
 install_happy_eyeballs_socket_connect()
 export_scratch_tmp_env()

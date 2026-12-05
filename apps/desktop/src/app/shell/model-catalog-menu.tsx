@@ -1,5 +1,13 @@
 import type { ModelOptionProvider, ModelOptionsResult, ModelPricing } from '@hermes/shared'
-import { DEFAULT_REASONING_EFFORT } from '@hermes/shared'
+import {
+  DEFAULT_REASONING_EFFORT,
+  planBlocks,
+  providerUsageBasis,
+  sectionAt,
+  splitRecommended,
+  usageBasis,
+  usageChip
+} from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -14,6 +22,7 @@ import {
   useState
 } from 'react'
 
+import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
 import { Badge } from '@/components/ui/badge'
 import { Codicon } from '@/components/ui/codicon'
@@ -34,6 +43,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tip, TipHintLabel } from '@/components/ui/tooltip'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { contextBudgetLabel } from '@/lib/context-variant'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
@@ -43,7 +53,7 @@ import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { foldIncludes, normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { $customModels, addCustomModel, customModelCandidate, withCustomModels } from '@/store/custom-models'
-import { $favoriteModels, favoriteModelKey, toggleFavoriteModel } from '@/store/favorite-models'
+import { $favoriteModels, favoriteModelKey, foldFavoriteKeys, toggleFavoriteModel } from '@/store/favorite-models'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import {
   type LocalModelsOwner,
@@ -58,6 +68,7 @@ import {
   collapseModelFamilies,
   DEFAULT_VISIBLE_PER_PROVIDER,
   effectiveVisibleKeys,
+  familyModelIds,
   type ModelFamily,
   modelVisibilityKey,
   seedKnownModels,
@@ -67,7 +78,13 @@ import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-c
 import { $defaultReasoningEffort } from '@/store/session'
 import type { LocalModelLoadProgress, LocalRuntimeJob } from '@/types/hermes'
 
-import { type FastControl, ModelEditSubmenu, resolveFastControl } from './model-edit-submenu'
+import {
+  type DaybreakControl,
+  type FastControl,
+  ModelEditSubmenu,
+  resolveContextControl,
+  resolveFastControl
+} from './model-edit-submenu'
 import { ModelMenuRowIcon, useModelMenuRowDecoration } from './model-menu-row-decorations'
 
 // Lets the host dropdown (model-pill, a kanban field trigger, …) hand the panel
@@ -93,7 +110,11 @@ function ModelPrice({ pricing }: { pricing: ModelPricing }) {
   const cache = pricing.cache || null
 
   if (pricing.free) {
-    return <span className="shrink-0 pl-2 text-[0.625rem] text-(--ui-green)">{copy.free}</span>
+    return (
+      <span className="shrink-0 pl-2 text-[0.625rem] text-(--ui-green)" data-slot="model-price">
+        {copy.free}
+      </span>
+    )
   }
 
   if (!input && !output) {
@@ -106,6 +127,7 @@ function ModelPrice({ pricing }: { pricing: ModelPricing }) {
   return (
     <span
       className="flex shrink-0 items-center gap-1.5 pl-2 text-[0.625rem] tabular-nums text-(--ui-text-tertiary)"
+      data-slot="model-price"
       title={copy.priceTitle(input ?? '—', output ?? '—', cache ?? '')}
     >
       <span>
@@ -148,18 +170,25 @@ export interface ModelChoice {
 export interface ModelMenuController {
   /** Detached task pickers can edit effort but have no speed write path. */
   allowSpeed?: boolean
+  /** OpenAI Daybreak, one profile-wide switch. Absent on surfaces that can't write it; shown only on
+   *  rows whose `capabilities.daybreak` says this account's catalog lists the model. */
+  daybreak?: DaybreakControl
   /** Restore a model's remembered settings after it is selected. Separate from
    *  `setOptions` because it is one atomic "apply this model's preset" write,
    *  not a user editing one control — surfaces that write through to a session
    *  need to batch it. Values are already capability-gated by the menu. */
   applyPreset: (
     preset: { effort?: string; fast?: boolean; serviceTier?: string },
-    row: { model: string; provider: string }
+    row: { model: string; provider: string },
+    pickToken?: number
   ) => void
+  /** Allocate an ownership token for a model pick so its trailing applyPreset
+   *  can verify no newer pick started on the same surface while it was in flight. */
+  beginSelect?: () => number
   current: ModelChoice
   presetFor: (provider: string, model: string) => { effort?: string; fast?: boolean; serviceTier?: string }
   /** Commit a model row. Return false to abort (a failed session switch). */
-  select: (model: string, provider: string) => Promise<boolean | void> | void
+  select: (model: string, provider: string, pickToken?: number) => Promise<boolean | void> | void
   /** Edit ONE option on a row. `isActive` says whether it's the current model. */
   setOptions: (
     patch: { effort?: string; fast?: boolean; serviceTier?: string },
@@ -232,6 +261,7 @@ function useDownloadRows(owner: LocalModelsOwner, localModelsEnabled: boolean) {
  * plugin surfaces that pick a model without a session behind it — so the two
  * can never drift apart.
  */
+// health: allow CC -- usage-window plans: section headings and the limit line in the existing list render; this component was over target on main
 export function ModelCatalogMenu({
   controller,
   footer,
@@ -261,17 +291,15 @@ export function ModelCatalogMenu({
   // and the composer would end up disagreeing about what "my models" means.
   const visibleModels = useStore($visibleModels)
   const customModels = useStore($customModels)
-  // Favorite models, same reasoning as the shortlist above: one global
-  // preference owned by the catalog, so the composer pill, session tiles and
-  // the kanban override all show the same Favorites section.
-  const favoriteKeys = useStore($favoriteModels)
 
   const modelOptions = useQuery({
     queryKey: modelOptionsQueryKey(profile, sessionId, ownerConnectionId),
     // Gateway-first even with no session: a connected (possibly remote)
     // gateway owns the model catalog, including virtual providers the local
     // REST fallback can't know about (#53817).
-    queryFn: (): Promise<ModelOptionsResult> => requestModelOptions({ gateway, profile, request, sessionId })
+    queryFn: (): Promise<ModelOptionsResult> => requestModelOptions({ gateway, profile, request, sessionId }),
+    refetchOnMount: query => nousRefetchOnMount(query.state.data),
+    refetchInterval: query => nousPricingPoll(query.state.data, query.state.dataUpdateCount)
   })
 
   const loading = modelOptions.isPending && !modelOptions.data
@@ -354,6 +382,10 @@ export function ModelCatalogMenu({
   // Favorites ignore the Edit Models shortlist on purpose: a star IS an
   // explicit "always show me this one". A search turns the section off — a
   // query means "show me every match", listed in their provider's place.
+  // Favorite models, same reasoning as the shortlist above: one global preference owned by the catalog,
+  // so the composer pill, session tiles and the kanban override all show the same Favorites section.
+  const favoriteKeys = useFavoriteKeys(pickerProviders)
+
   const favoriteRows = useMemo(
     () => (q ? [] : resolveFavoriteRows(pickerProviders, favoriteKeys)),
     [pickerProviders, favoriteKeys, q]
@@ -427,8 +459,9 @@ export function ModelCatalogMenu({
     // is applied through setOptions below instead.
     const variantFast = !(caps?.fast ?? false) && !!family.fastId
     const targetId = variantFast && preset.fast === true ? family.fastId! : family.id
+    const pickToken = controller.beginSelect?.()
 
-    if ((await controller.select(targetId, provider.slug)) === false) {
+    if ((await controller.select(targetId, provider.slug, pickToken)) === false) {
       return false
     }
 
@@ -448,7 +481,8 @@ export function ModelCatalogMenu({
         effort: (caps?.reasoning ?? true) ? (preset.effort ?? defaultEffort) : undefined,
         ...(controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
       },
-      { model: family.id, provider: provider.slug }
+      { model: family.id, provider: provider.slug },
+      pickToken
     )
 
     return true
@@ -524,7 +558,7 @@ export function ModelCatalogMenu({
       : row.kind === 'custom'
         ? false
         : catalogProviderMatches(row.provider, current.provider) &&
-          (row.family.id === current.model || row.family.fastId === current.model)
+          familyModelIds(row.family).includes(current.model)
 
   const autoIndex = q ? (kbRows.length > 0 ? 0 : -1) : kbRows.findIndex(row => rowIsCurrent(row))
 
@@ -580,7 +614,7 @@ export function ModelCatalogMenu({
 
     setKbOverride(row.key)
     triggerHaptic('selection')
-    toggleFavoriteModel(row.provider.slug, row.family.id)
+    toggleFavoriteModel(row.provider.slug, row.family.id, row.family.contextId ? [row.family.contextId] : [])
   }
 
   // ── Keyboard path into a row's edit submenu (#86966) ─────────────────────
@@ -662,12 +696,18 @@ export function ModelCatalogMenu({
     })
   }
 
-  // Keep the selected row in view while arrowing through the scrollable list.
+  // Keep the selected row in view while arrowing through the scrollable list. Window plans open at
+  // the top (their Recommended picks); the current row stays highlighted and is scrolled to once the
+  // user arrows or searches. Every other account keeps opening on the current model.
   const listRef = useRef<HTMLDivElement>(null)
+  const opensAtTop = Boolean(providers?.some(p => p.plan_usage))
+  const followKb = !opensAtTop || kbOverride !== null || Boolean(q)
 
   useEffect(() => {
-    listRef.current?.querySelector('[data-kb-active]')?.scrollIntoView({ block: 'nearest' })
-  }, [kbActiveKey])
+    if (followKb) {
+      listRef.current?.querySelector('[data-kb-active]')?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [followKb, kbActiveKey])
 
   const kbRowProps = (key: string) => {
     const active = kbActiveKey === key
@@ -744,7 +784,7 @@ export function ModelCatalogMenu({
           {copy.noModels}
         </DropdownMenuItem>
       ) : hasList ? (
-        <div className="max-h-[max(150px,30dvh)] overflow-y-auto py-0.5" ref={listRef}>
+        <div className="max-h-[max(150px,30dvh)] overflow-y-auto py-0.5" data-slot="model-catalog-menu" ref={listRef}>
           {/* Favorites first — the shortcut the star exists for. The section
               paints nothing with no favorites, and nothing while searching,
               where every match is listed in its provider's place instead. */}
@@ -785,7 +825,7 @@ export function ModelCatalogMenu({
                 <DropdownMenuItem
                   className={cn(
                     catalogGroupLabel,
-                    'group/label flex w-full cursor-pointer items-center gap-1 !bg-transparent focus:!bg-transparent'
+                    'group/label flex w-full cursor-pointer items-center gap-1 !bg-transparent focus:!bg-transparent focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:-outline-offset-2'
                   )}
                   onSelect={event => {
                     event.preventDefault()
@@ -803,22 +843,33 @@ export function ModelCatalogMenu({
                   />
                   <ProviderStatusChip className="ml-auto mr-0.5" provider={group.provider} />
                 </DropdownMenuItem>
+                {/* Window plans past an allowance: one line saying what happens next (pay as you go
+                    or wait for the reset) instead of a note on every row. */}
+                {!collapsed && !search ? <PlanLimitLine className="px-2 pb-1" provider={group.provider} /> : null}
+                {/* Window plans: what every multiplier is against, once under the group heading. */}
+                {!collapsed && !search ? <GroupUsageBasis group={group} /> : null}
                 {!collapsed &&
-                  group.families.map(family => (
-                    <ModelFamilyRow
-                      controller={controller}
-                      current={current}
-                      defaultEffort={defaultEffort}
-                      family={family}
-                      favorite={favoriteSet.has(favoriteModelKey(group.provider.slug, family.id))}
-                      kbProps={kbRowProps(`${group.provider.slug}:${family.id}`)}
-                      key={`${group.provider.slug}:${family.id}`}
-                      loadingModels={loadingModels}
-                      onSelect={selectFamily}
-                      onSubOpenChange={handleSubOpenChange}
-                      provider={group.provider}
-                      search={search}
-                    />
+                  group.families.map((family, familyIdx) => (
+                    <Fragment key={`${group.provider.slug}:${family.id}`}>
+                      {!search && sectionTitle(group, familyIdx, copyPicker) ? (
+                        <DropdownMenuLabel className="px-2 pb-0.5 pt-1.5 text-[0.6rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)">
+                          {sectionTitle(group, familyIdx, copyPicker)}
+                        </DropdownMenuLabel>
+                      ) : null}
+                      <ModelFamilyRow
+                        controller={controller}
+                        current={current}
+                        defaultEffort={defaultEffort}
+                        family={family}
+                        favorite={favoriteSet.has(favoriteModelKey(group.provider.slug, family.id))}
+                        kbProps={kbRowProps(`${group.provider.slug}:${family.id}`)}
+                        loadingModels={loadingModels}
+                        onSelect={selectFamily}
+                        onSubOpenChange={handleSubOpenChange}
+                        provider={group.provider}
+                        search={search}
+                      />
+                    </Fragment>
                   ))}
                 {!collapsed &&
                   slug === LOCAL_PROVIDER_SLUG &&
@@ -982,10 +1033,36 @@ interface ModelFamilyRowProps {
   search: string
 }
 
+function rowSpeedSetting(
+  fastControl: FastControl,
+  tier: string | undefined,
+  ultrafastSupported: boolean,
+  labels: { fast: string; ultrafast: string }
+): string | null {
+  if (fastControl.kind === 'none' || !fastControl.on) {
+    return null
+  }
+
+  if (fastControl.kind === 'variant') {
+    return labels.fast
+  }
+
+  if (fastControl.canEnable === false) {
+    return null
+  }
+
+  if (tier === 'ultrafast') {
+    return ultrafastSupported ? labels.ultrafast : null
+  }
+
+  return labels.fast
+}
+
 /** One model family row: the favorite star, the trigger that commits the
  *  model, plus the hover-revealed options submenu. Shared by the Favorites
  *  section and the provider groups, so the two can never paint a model
  *  differently. */
+// health: allow CC -- usage-window plans: the multiplier/Free chip replaces the price on window rows; this row was over target on main
 function ModelFamilyRow({
   controller,
   current,
@@ -1007,11 +1084,10 @@ function ModelFamilyRow({
 
   const rowKey = `${provider.slug}:${family.id}`
 
-  // The active id may be the base or its -fast sibling; either way this one
-  // family row represents both.
+  // The active id may be the base or its -fast / -900k sibling; either way this
+  // one family row represents them all.
   const activeId =
-    catalogProviderMatches(provider, current.provider) &&
-    (current.model === family.id || current.model === family.fastId)
+    catalogProviderMatches(provider, current.provider) && familyModelIds(family).includes(current.model)
       ? current.model
       : null
 
@@ -1025,6 +1101,10 @@ function ModelFamilyRow({
   // it). A `-fast` sibling shares the base id's price: the collapsed row
   // fronts the base, so fall back to it when only the fast variant is unpriced.
   const pricing = provider.pricing?.[family.id] ?? (family.fastId ? provider.pricing?.[family.fastId] : undefined)
+
+  // Window plans: no price (the plan covers it); the gateway's multiplier or Free instead.
+  const windowPlan = provider.plan_usage?.kind === 'usage_window'
+  const chip = usageChip(provider, family.id)
 
   // Managed local model loading into memory right now: real load percent,
   // keyed by exact model id (remote providers never collide with GGUF stems).
@@ -1043,6 +1123,9 @@ function ModelFamilyRow({
       ? { kind: 'none' }
       : resolveFastControl(activeId ?? family.id, provider.models ?? [], caps?.fast ?? false, effFast)
 
+  const daybreak = caps?.daybreak ? controller.daybreak : undefined
+  const contextControl = resolveContextControl(family, activeId, provider.capabilities)
+
   // Identity on the left, settings on the right. The name and its variant tag
   // (`…-flash`, `…-preview`: WHICH model) lead; fast and effort are how this
   // row is SET, so they sit by the caret that edits them instead of queueing
@@ -1051,15 +1134,27 @@ function ModelFamilyRow({
   // be the same chip on every row, so it shows only on the active model and
   // on a row whose remembered preset chose one.
   const settings = [
-    fastControl.kind !== 'none' && fastControl.on && !(fastControl.kind === 'param' && fastControl.canEnable === false)
-      ? effTier === 'ultrafast'
-        ? t.shell.modelOptions.ultrafast
-        : copy.fast
-      : null,
+    rowSpeedSetting(fastControl, effTier, Boolean(caps?.ultrafast), {
+      fast: copy.fast,
+      ultrafast: t.shell.modelOptions.ultrafast
+    }),
+    daybreak?.on ? t.shell.modelOptions.daybreak : null,
+    contextControl?.on ? contextBudgetLabel(contextControl.tokens) : null,
     (caps?.reasoning ?? true) && (isCurrent ? !current.effortPending : Boolean(effEffort))
       ? reasoningEffortLabel(effEffort || defaultEffort, isCurrent ? current.effortWire : undefined)
       : null
   ].filter((setting): setting is string => Boolean(setting))
+
+  // `ModelPrice` paints nothing for a payload with no rates: treat that as an
+  // absent fact so the right-hand column does not reserve an empty gap.
+  const priceShown =
+    showPricing && Boolean(pricing) && !windowPlan && Boolean(pricing?.free || pricing?.input || pricing?.output)
+
+  // The row's right-hand column exists only when it has something to say:
+  // otherwise its `gap-2` would leave a spacer between the name and the
+  // checkmark/chevron.
+  const hasSecondaryFacts =
+    limit.reset !== null || Boolean(loadProgress) || priceShown || Boolean(windowPlan && chip) || settings.length > 0
 
   // Clicking the row commits the model and closes; the edit submenu
   // (reasoning/fast) is reached by HOVER, so you can tweak those without
@@ -1076,7 +1171,7 @@ function ModelFamilyRow({
 
   const toggleFavorite = () => {
     triggerHaptic('selection')
-    toggleFavoriteModel(provider.slug, family.id)
+    toggleFavoriteModel(provider.slug, family.id, family.contextId ? [family.contextId] : [])
   }
 
   const favoriteLabel = favorite ? copy.removeFavorite : copy.addFavorite
@@ -1116,7 +1211,7 @@ function ModelFamilyRow({
             className={cn(
               '-mx-0.5 grid size-4 shrink-0 place-items-center rounded-sm transition-colors duration-100 hover:text-foreground hover:transition-none',
               favorite
-                ? 'text-(--ui-text-secondary)'
+                ? 'text-(--ui-text-primary)'
                 : 'text-(--ui-text-quaternary) group-hover/model:text-(--ui-text-tertiary) group-hover/model:transition-none group-data-[kb-active]/model:text-(--ui-text-tertiary)'
             )}
             onClick={event => {
@@ -1130,7 +1225,7 @@ function ModelFamilyRow({
             <Codicon name={favorite ? 'star-full' : 'star-empty'} size="0.75rem" />
           </button>
         </Tip>
-        <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', limit.tone)}>
+        <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)}>
           {decoration.icon !== undefined ? <ModelMenuRowIcon icon={decoration.icon} /> : null}
           <span className="min-w-0 truncate">
             <HighlightMatches foldSeparators query={search} text={name} />
@@ -1142,28 +1237,39 @@ function ModelFamilyRow({
             </Badge>
           ) : null}
         </span>
-        <ModelResetBadge time={limit.reset} />
-        {loadProgress ? (
-          <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
-            <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
-              <span
-                className="block h-full rounded-full bg-primary transition-[width] duration-500"
-                style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
-              />
-            </span>
-            <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
+        {/* Secondary facts (reset, price, effort…) may wrap inside this column
+            while the name above keeps its floor: a wide price or sale tag must
+            never squeeze the model name to a stub (#163445). The column is
+            absent when empty so it cannot push the name off the checkmark. */}
+        {hasSecondaryFacts ? (
+          <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+            <ModelResetBadge time={limit.reset} />
+            {loadProgress ? (
+              <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
+                <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
+                  <span
+                    className="block h-full rounded-full bg-primary transition-[width] duration-500"
+                    style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
+                  />
+                </span>
+                <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
+              </span>
+            ) : null}
+            {priceShown && pricing ? <ModelPrice pricing={pricing} /> : null}
+            {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
+            {settings.map((setting) => (
+              <ModelChip key={setting} setting>
+                {setting}
+              </ModelChip>
+            ))}
           </span>
         ) : null}
-        {showPricing && pricing ? <ModelPrice pricing={pricing} /> : null}
-        {settings.map(setting => (
-          <ModelChip key={setting} setting>
-            {setting}
-          </ModelChip>
-        ))}
         {isCurrent ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
       </DropdownMenuSubTrigger>
       <ModelEditSubmenu
         canDisableReasoning={caps?.can_disable_reasoning ?? undefined}
+        contextControl={contextControl}
+        daybreak={daybreak}
         defaultEffort={defaultEffort}
         effort={effEffort}
         effortWire={isCurrent ? current.effortWire : undefined}
@@ -1226,7 +1332,8 @@ function familyLimit(
 ): { reset: null | string; tone?: string } {
   const ms = modelResetMs(provider, family.id) ?? (family.fastId ? modelResetMs(provider, family.fastId) : null)
   const reset = ms === null ? null : formatReset(ms)
-  const dim = !isCurrent && (reset !== null || accountResetMs(provider) !== null)
+  // Window plans: a model a full allowance stops dims too; the limit line under the provider says why.
+  const dim = !isCurrent && (reset !== null || accountResetMs(provider) !== null || planBlocks(provider, family.id))
 
   return { reset, tone: dim ? 'text-(--ui-text-tertiary)' : undefined }
 }
@@ -1329,17 +1436,15 @@ function groupModels(
   for (const provider of providers) {
     let allFamilies = collapseModelFamilies(provider.models ?? [])
 
-    // The catalog row is a hint, not the authority: an OpenRouter current
-    // model the returned catalog omits must still render and stay selectable,
-    // or the picker has no active-model row at all (#57534). The backend
-    // injects current_model into the row when it can, but the renderer cannot
-    // rely on that — the row may arrive from a cache that predates the switch.
+    // Keep the OpenRouter/custom fallback (#57534), but don't synthesize
+    // Codex choices the backend omitted. The composer still shows the current model.
     if (
+      (provider.slug !== 'openai-codex' || provider.is_user_defined) &&
       catalogProviderMatches(provider, current.provider) &&
       current.model &&
-      !allFamilies.some(family => family.id === current.model || family.fastId === current.model)
+      !allFamilies.some(family => familyModelIds(family).includes(current.model))
     ) {
-      allFamilies = [{ fastId: null, id: current.model }, ...allFamilies]
+      allFamilies = recommendedFirst(provider, [{ fastId: null, id: current.model }, ...allFamilies])
     }
 
     if (allFamilies.length === 0) {
@@ -1348,7 +1453,7 @@ function groupModels(
 
     const matches = (family: ModelFamily) =>
       foldIncludes(
-        `${family.id} ${family.fastId ?? ''} ${provider.name} ${provider.slug} ${displayModelName(family.id)}`,
+        `${familyModelIds(family).join(' ')} ${provider.name} ${provider.slug} ${displayModelName(family.id)}`,
         q
       )
 
@@ -1371,7 +1476,7 @@ function groupModels(
     // SEARCHING the pin is skipped: a query means "show me matches".
     const activeId =
       !q && catalogProviderMatches(provider, current.provider) && current.model
-        ? allFamilies.find(family => family.id === current.model || family.fastId === current.model)?.id
+        ? allFamilies.find(family => familyModelIds(family).includes(current.model))?.id
         : undefined
 
     // Favorites already paint in the Favorites section, so drop them here:
@@ -1393,7 +1498,77 @@ function groupModels(
   return groups
 }
 
+// The Nous row: the only one the menu re-reads on open or while its pricing warms (window-plan labels).
+function isNous(provider: ModelOptionProvider): boolean {
+  return provider.slug === 'nous'
+}
+
+// Nous only: re-read on every open (cached list shows instantly, the re-read swaps in when it
+// lands). The plan (usage-window labels, used-up notes) loads with the first turn, after the
+// list was first fetched at boot, so the 60s cache would hide it until "Refresh models".
+// A cheap local cache-only read (the plan may not be known yet, so any Nous row); every other
+// provider keeps the 60s cache.
+function nousRefetchOnMount(data: ModelOptionsResult | undefined): 'always' | true {
+  return data?.providers?.some(isNous) ? 'always' : true
+}
+
+// A cache-only open on a fresh backend ships rows marked pending while pricing warms in the
+// background; re-read a few times so window-plan labels appear without "Refresh models".
+// Bounded (~10s): a failed pricing fetch can leave rows pending, and an open menu must not
+// poll forever. Only runs while the menu is mounted and a row is pending.
+function nousPricingPoll(data: ModelOptionsResult | undefined, updates: number): false | number {
+  return updates < 6 && data?.providers?.some(p => isNous(p) && p.pricing_pending) ? 2_000 : false
+}
+
+// Window plans: the plan's featured picks lead (the backend lists them first). Re-applied after the
+// current-model pin above, so a pinned custom model lands under "Other models" instead of taking the
+// first pick's "Recommended" heading.
+function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]): ModelFamily[] {
+  const split = splitRecommended(
+    provider,
+    families.map(family => family.id)
+  )
+
+  if (!split) {
+    return families
+  }
+
+  const byId = new Map(families.map(family => [family.id, family]))
+
+  return [...split.recommended, ...split.other].flatMap(id => byId.get(id) ?? [])
+}
+
+// Window plans: the `1× = <base model> price` line when any family in the group shows a multiplier.
+function GroupUsageBasis({ group }: { group: ProviderGroup }): ReactElement | null {
+  const basis = usageBasis(group.provider, group.families.map(family => family.id))
+
+  return basis ? <UsageBasisLine basis={basis} className="px-2 pb-0.5" /> : null
+}
+
+// Window plans, no query: "Recommended" above the first of the plan's featured families and
+// "Other models" above the first family after them. The backend already lists the picks first.
+function sectionTitle(
+  group: ProviderGroup,
+  familyIdx: number,
+  words: { sectionOther: string; sectionRecommended: string }
+): null | string {
+  const section = sectionAt(
+    group.provider,
+    group.families.map(family => family.id),
+    familyIdx
+  )
+
+  return section === 'recommended' ? words.sectionRecommended : section === 'other' ? words.sectionOther : null
+}
+
 // Small hooks kept at the bottom so the component reads top-down.
+// A star saved on a `…-900k` row before it folded into its base row is that row's star.
+function useFavoriteKeys(providers: readonly ModelOptionProvider[]): string[] {
+  const stored = useStore($favoriteModels)
+
+  return useMemo(() => foldFavoriteKeys(stored, providers), [stored, providers])
+}
+
 function useStoreCollapsed(): string[] {
   return useStore($collapsedProviders)
 }

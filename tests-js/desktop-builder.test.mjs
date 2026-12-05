@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -28,7 +29,7 @@ test('desktop development composition restages native inputs only when their rec
   const { buildSourceDesktop } = await import('../apps/desktop/scripts/build.mjs')
   const { recordNativeInputs } = await import('../apps/desktop/scripts/prepared-native-deps.mjs')
   const input = fixture()
-  put(join(input.source, 'package-lock.json'), '{}')
+  put(join(input.source, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n")
   const nativeDeps = join(input.source, 'apps/desktop/build/native-deps')
   cpSync(input.nativeDeps, nativeDeps, { recursive: true })
   const staged = () => {
@@ -44,7 +45,7 @@ test('desktop development composition restages native inputs only when their rec
   recordNativeInputs({ source: input.source, out: nativeDeps, platform: process.platform, arch: process.arch, degraded: true })
   expect(staged()).toBe(true) // a soft-failed component restages until the host can complete it
   recordNativeInputs({ source: input.source, out: nativeDeps, platform: process.platform, arch: process.arch })
-  put(join(input.source, 'package-lock.json'), '{"lockfileVersion":3}')
+  put(join(input.source, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n\nimporters: {}\n")
   expect(staged()).toBe(true) // a dependency pin moved
 })
 function put(path, text) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text) }
@@ -68,13 +69,19 @@ function fixture() {
   for (const helper of ['scripts/msix-shared.mjs', 'scripts/release-content-types.json']) {
     cpSync(join(repo, helper), join(source, helper))
   }
-  symlinkSync(join(repo, 'node_modules'), join(app, 'node_modules'), 'junction')
+  // Mirror both install trees so the fixture app resolves its dependencies
+  // exactly as the checkout's desktop does, hoisted or not.
+  for (const dir of ['', 'apps/desktop']) {
+    if (existsSync(join(repo, dir, 'node_modules'))) {
+      symlinkSync(join(repo, dir, 'node_modules'), join(source, dir, 'node_modules'), 'junction')
+    }
+  }
   const icons = join(root, 'icons')
   put(join(icons, 'apps/desktop/public/apple-touch-icon.png'), 'fresh icon')
   put(join(app, 'public/apple-touch-icon.png'), 'stale icon')
   const nativeDeps = join(root, 'native')
   // The native input is the real host binding, not a fake compiler/dependency.
-  stageNodePtyInto(join(repo, 'node_modules/node-pty'), join(nativeDeps, 'node-pty'))
+  stageNodePtyInto(dirname(createRequire(join(repo, 'apps/desktop/package.json')).resolve('node-pty/package.json')), join(nativeDeps, 'node-pty'))
   stageGetWindows({ source: repo, out: nativeDeps })
   put(join(nativeDeps, 'native/helper-fixture'), 'prepared executable resource')
   const stamp = join(root, 'install-stamp.json')
@@ -124,7 +131,7 @@ test('desktop compiler consumes explicit immutable inputs, replaces variants, an
   put(input.stamp, JSON.stringify({ schemaVersion: 1, payload: 'bundled', updateMechanism: 'microsoft-store', commit: 'b'.repeat(40), tag: null }))
   // Ambient variant/tag must not override explicit stamp inputs or cached CJS identity.
   execFileSync(process.execPath, [join(repo, 'scripts/build/desktop.mjs'), ...Object.entries(input).flatMap(([key, value]) => [`--${key === 'nativeDeps' ? 'native-deps' : key}`, value])], {
-    cwd: tmpdir(), env: { ...process.env, PATH: '', HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: 'v1.0.0+canary.20260911T000000Z' }, stdio: 'pipe',
+    cwd: tmpdir(), env: { ...process.env, PATH: '', HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: 'canary.20260911T000000Z-v1.0.0' }, stdio: 'pipe',
   })
   expect(run().identity.store).toBe(true)
   expect(run().identity.light).toBe(false)
@@ -134,6 +141,36 @@ test('desktop compiler consumes explicit immutable inputs, replaces variants, an
   await expect(buildDesktop(input)).rejects.toThrow()
   expect(files(input.out)).toEqual(built)
   expect(files(input.source).some(([name]) => name.includes('.vite') || name.endsWith('tsbuildinfo'))).toBe(false)
+}, 60000)
+
+// validateNativeTree checks get-windows only for darwin; run that branch on every host by giving the
+// fixture's host node-pty bindings a Mach-O header.
+function asDarwin(input) {
+  const pty = join(input.nativeDeps, 'node-pty')
+  for (const name of readdirSync(pty, { recursive: true }).filter(name => String(name).endsWith('.node'))) {
+    writeFileSync(join(pty, name), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]))
+  }
+  return { ...input, platform: 'darwin' }
+}
+
+test('desktop compiler ships a native tree without get-windows, as stage-native-deps degrades it', async () => {
+  // An interrupted install can leave get-windows absent (#90829), as pnpm's name-based skip of
+  // the optional declaration did (#149861); staging then leaves it out and the app ships
+  // without read_window_below instead of failing the build.
+  const { buildDesktop } = await import('../scripts/build/desktop.mjs')
+  const input = asDarwin(fixture())
+  rmSync(join(input.nativeDeps, 'get-windows'), { recursive: true, force: true })
+  await buildDesktop(input)
+  expect(existsSync(join(input.out, 'electron-main.mjs'))).toBe(true)
+  expect(existsSync(join(input.out, 'node_modules/get-windows'))).toBe(false)
+}, 60000)
+
+test('desktop compiler refuses a staged get-windows without its macOS helper', async () => {
+  const { buildDesktop } = await import('../scripts/build/desktop.mjs')
+  const input = asDarwin(fixture())
+  rmSync(join(input.nativeDeps, 'get-windows'), { recursive: true, force: true })
+  put(join(input.nativeDeps, 'get-windows/package.json'), '{"name":"get-windows"}')
+  await expect(buildDesktop(input)).rejects.toThrow(/missing its macOS helper/)
 }, 60000)
 
 test('desktop output cannot overlap a source directory symlinked outside the checkout', async () => {
@@ -293,6 +330,14 @@ test('a desktop build that another build restamps mid-compile still publishes, a
   await expect(buildDesktop(input)).rejects.toThrow(/inputs changed/)
 }, 60000)
 
+function readBakedMainBundle(outDir) {
+  const parts = [readFileSync(join(outDir, 'electron-main.mjs'), 'utf8')]
+  for (const name of readdirSync(outDir).filter(f => f.startsWith('electron-chunk-') && f.endsWith('.mjs')).sort()) {
+    parts.push(readFileSync(join(outDir, name), 'utf8'))
+  }
+  return parts.join('\n')
+}
+
 test('the pre-build gate still notices a restamp, so packaging cannot ship a bundle whose clock disagrees with the baked one', async () => {
   const { buildDesktop } = await import('../scripts/build/desktop.mjs')
   const { productCurrent } = await import('../scripts/build/freshness.mjs')
@@ -300,7 +345,7 @@ test('the pre-build gate still notices a restamp, so packaging cannot ship a bun
   await buildDesktop(input)
   expect(productCurrent({ ...input, product: 'desktop' })).toBe(true)
   // What actually gets baked into the shipped main, read from the real bundle.
-  const baked = readFileSync(join(input.out, 'electron-main.mjs'), 'utf8')
+  const baked = readBakedMainBundle(input.out)
     .match(/builtAt:\s*"([^"]*)"/)?.[1] ?? null
   expect(baked).toBeTruthy()
   // A second build's write-build-stamp moves the LIVE stamp. electron-builder's
@@ -313,7 +358,7 @@ test('the pre-build gate still notices a restamp, so packaging cannot ship a bun
   // And rebuilding restores agreement, which is what the next `hermes desktop` does.
   await buildDesktop(input)
   expect(productCurrent({ ...input, product: 'desktop' })).toBe(true)
-  const rebaked = readFileSync(join(input.out, 'electron-main.mjs'), 'utf8')
+  const rebaked = readBakedMainBundle(input.out)
     .match(/builtAt:\s*"([^"]*)"/)?.[1] ?? null
   expect(rebaked).toBe(restamped.builtAt)
 }, 60000)
@@ -325,7 +370,7 @@ test('the receipt records the clock the output BAKED, so a restamp between the b
   await buildDesktop(input)
   const paths = { icons: join(input.icons, 'apps/desktop/public'), stamp: input.stamp, nativeDeps: input.nativeDeps }
   const inputs = buildInputs(input.source, 'desktop', paths)
-  const baked = readFileSync(join(input.out, 'electron-main.mjs'), 'utf8').match(/builtAt:\s*"([^"]*)"/)?.[1]
+  const baked = readBakedMainBundle(input.out).match(/builtAt:\s*"([^"]*)"/)?.[1]
   // The window that matters: electron-builder's extraResources copies the LIVE
   // stamp after the receipt exists, so a restamp landing between bundleElectronMain
   // and recordProduct would otherwise be recorded as if this output had baked it.
@@ -379,7 +424,7 @@ test('a prepared input changing during desktop compilation cannot publish a curr
 test('native preparation stages the selected source into an explicit tree before compilation', async () => {
   const { prepareDesktopNativeDependencies } = await import('../apps/desktop/scripts/stage-native-deps.mjs')
   const input = fixture()
-  cpSync(join(repo, 'package-lock.json'), join(input.source, 'package-lock.json'))
+  cpSync(join(repo, 'pnpm-lock.yaml'), join(input.source, 'pnpm-lock.yaml'))
   const nativeOut = join(dirname(input.out), 'prepared-native')
   await prepareDesktopNativeDependencies({ source: input.source, out: nativeOut })
   expect(existsSync(join(nativeOut, 'node-pty/package.json'))).toBe(true)

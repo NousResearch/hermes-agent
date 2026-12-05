@@ -1,13 +1,14 @@
 import { PassThrough } from 'stream'
 
 import { renderSync } from '@hermes/ink'
+import type { SessionInfo } from '@hermes/shared/gateway-types'
 import React from 'react'
 import { describe, expect, it } from 'vitest'
 
 import { SessionPanel } from '../components/branding.js'
 import { messages } from '../i18n/runtime.js'
 import { DEFAULT_THEME } from '../theme.js'
-import type { McpServerStatus, SessionInfo } from '../types.js'
+import type { McpServerStatus } from '../types.js'
 
 // Invariant under test: the TUI banner's MCP headline counts *connected*
 // servers, never configured-but-disabled ones. This mirrors the classic CLI
@@ -45,7 +46,7 @@ const mcp = (over: Partial<McpServerStatus> & Pick<McpServerStatus, 'name'>): Mc
 })
 
 const baseInfo = (mcp_servers: McpServerStatus[]): SessionInfo => ({
-  mcp_servers,
+  mcp_servers: mcp_servers.map(s => ({ ...s })),
   model: 'test-model',
   skills: { core: ['a', 'b'] },
   tools: { file: ['read_file', 'write_file'] }
@@ -56,9 +57,9 @@ async function renderFooter(info: SessionInfo): Promise<string> {
 
   const instance = renderSync(React.createElement(SessionPanel, { info, sid: 'test', t: DEFAULT_THEME }), {
     patchConsole: false,
-    stderr: streams.stderr as NodeJS.WriteStream,
-    stdin: streams.stdin as NodeJS.ReadStream,
-    stdout: streams.stdout as NodeJS.WriteStream
+    stderr: streams.stderr as unknown as NodeJS.WriteStream,
+    stdin: streams.stdin as unknown as NodeJS.ReadStream,
+    stdout: streams.stdout as unknown as NodeJS.WriteStream
   })
 
   try {

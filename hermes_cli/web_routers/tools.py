@@ -6,7 +6,6 @@ monkeypatching on web_server stays authoritative.
 """
 
 import asyncio
-import shutil
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
@@ -19,8 +18,9 @@ from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
     TerminalBackendSelect, ToolsetEnvUpdate, ToolsetModelSelect, ToolsetPostSetup,
     ToolsetProviderSelect, ToolsetToggle)
+from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
-    _CONFIG_MUTATION_LOCK, _profile_cli_args, _profile_scope, _spawn_hermes_action,
+    _profile_cli_args, _profile_scope, _spawn_hermes_action,
     config_write_scope, log as _log, scoped_to_thread, spawn_profile_action)
 
 router = APIRouter()
@@ -62,30 +62,34 @@ def _probe_docker_backend(_cfg) -> tuple:
     because Podman has no ServerVersion field and the agent already probes with
     ``version``.
     """
-    from tools.environments.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
-    from tools.environments.remote_common import run_capture
+    from hermes_constants import is_container
+    from terminal_backends.docker import docker_runtime_name, docker_runtime_start_hint, find_docker
+    from terminal_backends.remote_common import run_capture
 
     docker_exe = find_docker()
-    if not docker_exe:
+    if docker_exe:
+        runtime = docker_runtime_name(docker_exe)
+        try:
+            if run_capture([docker_exe, "version"], timeout=2).returncode == 0:
+                return ("ready", "")
+            if not is_container():
+                return ("needs_setup", f"{runtime} not reachable — {docker_runtime_start_hint(docker_exe)}.")
+        except subprocess.TimeoutExpired:
+            return ("needs_setup", f"{runtime} not responding (timed out).")
+        except Exception as exc:
+            return ("unavailable", f"{runtime} probe failed: {exc}")
+    elif not is_container():
         return (
             "needs_setup",
             "Docker CLI not found — install Docker Desktop, docker-ce, or Podman.",
         )
-    runtime = docker_runtime_name(docker_exe)
-    try:
-        if run_capture([docker_exe, "version"], timeout=2).returncode == 0:
-            return ("ready", "")
-        return ("needs_setup", f"{runtime} not reachable — {docker_runtime_start_hint(docker_exe)}.")
-    except subprocess.TimeoutExpired:
-        return ("needs_setup", f"{runtime} not responding (timed out).")
-    except Exception as exc:
-        return ("unavailable", f"{runtime} probe failed: {exc}")
-
-
-def _probe_singularity_backend(_cfg) -> tuple:
-    if shutil.which("singularity") or shutil.which("apptainer"):
-        return ("ready", "")
-    return ("needs_setup", "Neither singularity nor apptainer found on PATH.")
+    # Inside a container (the Docker image, a cloud agent) there is nothing to install or start:
+    # an engine only exists if the host's socket was mounted in when the container was created.
+    return (
+        "unavailable",
+        "Hermes runs inside a container with no Docker engine attached, so it cannot start Docker "
+        "sandboxes. Run the container with the host's Docker socket mounted to use this backend.",
+    )
 
 
 def _probe_ssh_backend(terminal_cfg: dict) -> tuple:
@@ -125,7 +129,6 @@ def _probe_daytona_backend(_cfg) -> tuple:
 _BACKEND_PROBES = {
     "local": lambda _cfg: ("ready", ""),
     "docker": _probe_docker_backend,
-    "singularity": _probe_singularity_backend,
     "ssh": _probe_ssh_backend,
     "modal": _probe_modal_backend,
     "daytona": _probe_daytona_backend,
@@ -203,7 +206,8 @@ def _find_toolset_provider_row(
 
 
 def _require_known_toolset(name: str) -> None:
-    """400 for toolset keys outside the effective configurable set."""
+    """400 for toolset keys outside the effective configurable set. Call it inside the target
+    profile's scope, like ``GET /api/tools/toolsets``: plugin toolsets are registered per profile."""
     from hermes_cli.tools_config import _get_effective_configurable_toolsets
 
     if name not in {ts_key for ts_key, _, _ in _get_effective_configurable_toolsets()}:
@@ -230,11 +234,11 @@ def _no_models(name: str) -> dict:
 @router.get("/api/tools/toolsets")
 async def get_toolsets(profile: Optional[str] = None):
     from hermes_cli.tools_config import (
-        _CONFIG_ONLY_TOOLSETS, _get_effective_configurable_toolsets, _get_platform_tools,
-        _toolset_configuration_platform, _toolset_has_keys, get_nous_subscription_features,
-        gui_toolset_label)
+        _CONFIG_ONLY_TOOLSETS, _get_effective_configurable_toolsets, _toolset_configuration_platform,
+        _toolset_has_keys, get_nous_subscription_features, gui_toolset_label)
+    from tools.toolsets import _get_platform_tools
     from hermes_cli.platforms import platform_label
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
     from utils import is_truthy_value
 
     def _read():
@@ -282,16 +286,15 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
     """Enable/disable a configurable toolset for its configuration platform
     (``platform_toolsets.cli`` for most; platform-restricted toolsets target
     their own platform) via the same ``_save_platform_tools`` the CLI uses."""
-    from hermes_cli.tools_config import (
-        _CONFIG_ONLY_TOOLSETS, _get_platform_tools, _save_platform_tools,
-        _toolset_configuration_platform)
+    from hermes_cli.tools_config import _CONFIG_ONLY_TOOLSETS, _save_platform_tools, _toolset_configuration_platform
+    from tools.toolsets import _get_platform_tools
 
-    _require_known_toolset(name)
     target_platform = _toolset_configuration_platform(name)
     scope_profile = body.profile or profile
 
     def _run():
         with config_write_scope(scope_profile):
+            _require_known_toolset(name)
             config = load_config()
             if name in _CONFIG_ONLY_TOOLSETS:
                 # Config-only capabilities (stt) toggle their own section's
@@ -352,10 +355,9 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
     from hermes_cli.config import get_env_value
     from hermes_cli.nous_subscription import get_nous_subscription_features
 
-    _require_known_toolset(name)
-
     def _read():
         with _profile_scope(profile):
+            _require_known_toolset(name)
             config = load_config()
             cat = TOOL_CATEGORIES.get(name)
             providers = []
@@ -517,8 +519,6 @@ async def select_toolset_provider(
     from hermes_cli.nous_subscription import (
         MANAGED_FEATURE_COVERAGE_CATEGORY, get_nous_subscription_features)
 
-    _require_known_toolset(name)
-
     if body.capability is not None:
         if name != "web":
             raise _bad_request("capability selection is only supported for the web toolset")
@@ -532,7 +532,8 @@ async def select_toolset_provider(
 
     def _run():
         with _profile_scope(body.profile or profile):
-            with _CONFIG_MUTATION_LOCK:
+            _require_known_toolset(name)
+            with CONFIG_MUTATION_LOCK:
                 config = load_config()
                 if body.capability is not None:
                     # Per-capability path writes web.<capability>_backend only —
@@ -594,10 +595,9 @@ async def save_toolset_env(name: str, body: ToolsetEnvUpdate, profile: Optional[
     can't write arbitrary env vars; a blank value means "leave unchanged"."""
     from hermes_cli.config import get_env_value, save_env_value
 
-    _require_known_toolset(name)
-
     def _run():
         with _profile_scope(body.profile or profile):
+            _require_known_toolset(name)
             config = load_config()
             allowed: set[str] = {
                 e["key"]
@@ -636,12 +636,17 @@ async def run_toolset_post_setup(
     ``profile`` is threaded so hooks see the drawer's HERMES_HOME."""
     from hermes_cli.tools_config import valid_post_setup_keys
 
-    _require_known_toolset(name)
-    if body.key not in valid_post_setup_keys():
-        raise _bad_request(f"Unknown post-setup key: {body.key}")
+    scope_profile = body.profile or profile
 
+    def _validate():
+        # Plugin toolsets and plugin providers' post-setup keys are both per profile.
+        _require_known_toolset(name)
+        if body.key not in valid_post_setup_keys():
+            raise _bad_request(f"Unknown post-setup key: {body.key}")
+
+    await scoped_to_thread(scope_profile, _validate)
     result = spawn_profile_action(
-        body.profile or profile, ["tools", "post-setup", body.key], "tools-post-setup",
+        scope_profile, ["tools", "post-setup", body.key], "tools-post-setup",
         log_msg="Failed to spawn tools post-setup", prefix="Failed to run post-setup")
     result["key"] = body.key
     return result
@@ -678,16 +683,18 @@ async def get_terminal_backends(profile: Optional[str] = None):
 async def select_terminal_backend(
     body: TerminalBackendSelect, profile: Optional[str] = None):
     """Persist ``terminal.backend``.  A backend that still needs setup is
-    allowed — the picker shows guidance instead of blocking, like the CLI."""
+    allowed — the picker shows guidance instead of blocking, like the CLI.
+    Validated inside the target profile's scope, like the GET: plugin backends
+    are registered per profile."""
     backend = (body.backend or "").strip().lower()
-    valid_names = {row["name"] for row in _terminal_backend_rows()}
-    if backend not in valid_names:
-        raise _bad_request(
-            f"Unknown terminal backend: {body.backend!r}. "
-            f"Use one of: {', '.join(sorted(valid_names))}")
 
     def _run():
         with config_write_scope(body.profile or profile):
+            valid_names = {row["name"] for row in _terminal_backend_rows()}
+            if backend not in valid_names:
+                raise _bad_request(
+                    f"Unknown terminal backend: {body.backend!r}. "
+                    f"Use one of: {', '.join(sorted(valid_names))}")
             config = load_config()
             _dict_section(config, "terminal")["backend"] = backend
             save_config(config)

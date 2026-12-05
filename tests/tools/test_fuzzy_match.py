@@ -1,5 +1,7 @@
 """Tests for the fuzzy matching module."""
 
+import pytest
+
 from tools.fuzzy_match import IDENTICAL_STRINGS_ERROR, fuzzy_find_and_replace
 
 
@@ -92,6 +94,50 @@ class TestWhitespaceDifference:
         assert "XY" in new and "bar" in new
 
 
+class TestWrappedProse:
+    """Regression for #160567: hard wrapping must not hide a precise prose match."""
+
+    @pytest.mark.parametrize("separator", ["\n    ", "\r\n\t", " \n  \t"])
+    def test_replacement_preserves_text_outside_wrapped_span(self, separator):
+        prefix = "# Notes\r\n\r\n- \t "
+        suffix = "  \t remains unchanged.\r\n\r\nEnd.\r\n"
+        content = prefix + "Keep the original" + separator + "sentence intact." + suffix
+        out, count, _, err = fuzzy_find_and_replace(content, "Keep the original sentence intact.", "Updated sentence.")
+        assert err is None
+        assert count == 1
+        assert out.encode() == (prefix + "Updated sentence." + suffix).encode()
+
+    def test_boundary_newline_never_swallows_the_next_lines_indentation(self, tmp_path, monkeypatch):
+        """A trailing ``\\n`` in old_string on a CRLF file would collapse onto the whole
+        ``\\r\\n        `` run: the next line lost its indentation (the real patch tool)."""
+        import json
+
+        from tools.file_tools import patch_tool
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+        target = tmp_path / "a.py"
+        original = b"class A:\r\n    def a(self):\r\n        pass\r\n"
+        target.write_bytes(original)
+        json.loads(patch_tool(mode="replace", path=str(target), old_string="def a(self):\n",
+                              new_string="def b(self):\n"))
+        assert target.read_bytes() in (original, original.replace(b"def a", b"def b"))
+
+    def test_repeated_wrapped_sentences_require_explicit_replace_all(self):
+        first = "Keep the original\n    sentence intact."
+        second = "Keep the\r\n\toriginal sentence intact."
+        prefix, middle, suffix = "- ", "\n\n- ", "  tail\n"
+        content = prefix + first + middle + second + suffix
+        old = "Keep the original sentence intact."
+        out, count, strategy, err = fuzzy_find_and_replace(content, old, "Updated.")
+        assert out == content
+        assert count == 0 and strategy is None
+        assert err is not None and "Found 2 matches" in err
+
+        out, count, _, err = fuzzy_find_and_replace(content, old, "Updated.", replace_all=True)
+        assert err is None and count == 2
+        assert out == prefix + "Updated." + middle + "Updated." + suffix
+
+
 class TestIndentDifference:
     def test_different_indentation(self):
         content = "    def foo():\n        pass"
@@ -145,6 +191,33 @@ class TestIndentationPreservation:
         assert lines[0] == "    a = 1"
         assert lines[1] == ""
         assert lines[2] == "    b = 99"
+
+    @pytest.mark.parametrize("anchor_indent", ["", "    ", "\t"])
+    def test_mid_line_anchor_keeps_new_string_indentation(self, anchor_indent):
+        # Whitespace-bearing anchors match the separator after '='. Their indentation
+        # differs from that separator, so the old re-anchoring shifts continuation lines.
+        content = "def f():\n        total = compute(a,  b)\n"
+        old = anchor_indent + "compute(a, b)"
+        new = anchor_indent + "compute(\n            a, b)"
+        out, count, strategy, err = fuzzy_find_and_replace(content, old, new)
+        assert err is None and count == 1 and strategy != "exact"
+        assert out.splitlines()[-1] == new.splitlines()[-1]
+        compile(out, "<patched>", "exec")
+
+    @pytest.mark.parametrize("leading_breaks", ["\n", "\n\n", "\n \t\n", "\r\n", "\r\n\r\n"])
+    @pytest.mark.parametrize("anchor_indent", ["    ", "\t"])
+    def test_match_starting_with_line_break_is_reindented(self, leading_breaks, anchor_indent):
+        # old_string starts with the line break that ends the previous line, so the
+        # match starts at the end of a line, but every code line in it is whole.
+        line_break = "\r\n" if leading_breaks.startswith("\r\n") else "\n"
+        prefix = line_break.join(("class A:", "    def f(self):", "        x = 1"))
+        content = prefix + leading_breaks + "        return x" + line_break
+        old = leading_breaks + anchor_indent + "return x"
+        new = leading_breaks + anchor_indent + "return x + 1"
+        out, count, strategy, err = fuzzy_find_and_replace(content, old, new)
+        assert err is None and count == 1 and strategy != "exact"
+        assert out == prefix + leading_breaks + "        return x + 1" + line_break
+        compile(out, "<patched>", "exec")
 
 
 class TestReplaceAll:
@@ -634,6 +707,34 @@ class TestEscapeNormalizedNewString:
         assert count == 1
         assert "return 2" in new
 
+    @pytest.mark.parametrize("original, old_string", [
+        (b"# Notes\r\n\r\nKeep the original\r\n  sentence intact.\r\nEnd.\r\n",
+         "Keep the original sentence intact."),  # whitespace_collapsed absorbs the CRLF
+        (b"x\nKeep the\n\toriginal sentence intact.\ny\n",
+         "Keep the original sentence intact."),  # ...and the wrap's tab
+        (b"# Notes\r\n\r\nKeep the original\r\nsentence intact.\r\nEnd.\r\n",
+         "Keep the original\nsentence intact."),  # line_trimmed: LF old_string on CRLF lines
+    ])
+    def test_literal_backslashes_survive_absorbed_whitespace(self, tmp_path, monkeypatch,
+                                                            original, old_string):
+        """A tab or CR the match absorbed (wrap whitespace, a CRLF line ending) is no
+        evidence of escape drift: ``C:\\reports\\tmp`` must land verbatim (the real patch
+        tool wrote ``C:`` + line break + ``eports``)."""
+        import json
+
+        from tools.file_tools import patch_tool
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+        target = tmp_path / "notes.md"
+        target.write_bytes(original)
+        new_string = "Use C:\\reports\\tmp for notes."
+        result = json.loads(patch_tool(mode="replace", path=str(target), old_string=old_string,
+                                       new_string=new_string))
+        assert result.get("success") is True, result
+        start = original.index(b"Keep")
+        end = original.index(b"intact.") + len(b"intact.")
+        assert target.read_bytes() == original[:start] + new_string.encode() + original[end:]
+
 
 class TestContextAwareCorrectness:
     """Strategy 9 must not silently replace half-matching (wrong) blocks."""
@@ -722,7 +823,7 @@ class TestBackslashDoublingDrift:
         new = old + ' # touched'
         result, count, _strategy, err = self.replace(content, old, new)
         assert count == 0
-        assert err is not None and "twice as long" in err
+        assert err is not None and "intentional backslashes" in err
         assert result == content  # untouched
 
     def test_matching_backslashes_apply(self):
@@ -743,16 +844,14 @@ class TestBackslashDoublingDrift:
         assert count == 1 and err is None
         assert strategy == "exact"
 
-    def test_model_corrected_new_string_allowed(self):
-        """Doubled old_string but corrected new_string writes the right bytes."""
+    def test_model_corrected_new_string_requires_clean_anchor(self):
+        """A corrected replacement is still unverifiable beside a doubled anchor."""
         b = "\\"
         content, old = self._make(n_file=2, n_args=4)
         new = old.replace(b * 4, b * 2).replace("next line", "corrected")
         result, count, _strategy, err = self.replace(content, old, new)
-        assert count == 1 and err is None
-        assert "corrected" in result
-        # No doubling in the output
-        assert b * 4 not in result
+        assert count == 0 and "intentional backslashes" in err
+        assert result == content
 
     def test_single_prose_backslash_not_blocked(self):
         """A lone ``\\`` vs ``\\`` in prose is too weak a signal to block."""
@@ -763,12 +862,12 @@ class TestBackslashDoublingDrift:
         _result, _count, _strategy, err = self.replace(content, old, new)
         assert err is None or "twice" not in err
 
-    def test_quote_drift_guard_still_fires(self):
-        """The pre-existing apostrophe escape-drift guard must keep working."""
+    def test_verified_quote_drift_is_corrected(self):
+        """Shared matching corrects quote drift when its anchor is verified."""
         b = "\\"
         content = "print('hello world')\nrest = 1\n"
         old = "print(" + b + "'hello world" + b + "')\nrest = 1"
         new = "print(" + b + "'hello there" + b + "')\nrest = 1"
-        _result, count, _strategy, err = self.replace(content, old, new)
-        assert count == 0
-        assert err is not None and "apostrophe" in err
+        result, count, _strategy, err = self.replace(content, old, new)
+        assert count == 1 and err is None
+        assert result == "print('hello there')\nrest = 1\n"

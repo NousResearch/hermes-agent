@@ -132,6 +132,26 @@ def test_resume_waits_for_a_whole_tree(tmp_path):
     assert pause_record.tree_is_whole(token, root) == (True, "")
 
 
+def test_a_set_paused_on_an_already_unreadable_head_resumes_until_a_move_is_bound(tmp_path):
+    """A .git git rejects (HEAD lost) before the pause: the gateways were serving this exact tree
+    and nothing the update did could write it, so the set resumes instead of waiting for a repair
+    no update can make. A bound move, or a HEAD that was readable at the pause, still holds it."""
+    root = tmp_path / "checkout"
+    root.mkdir()
+    _git(root, "init", "-q")
+    (root / "a.py").write_text("v1\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "v1")
+    readable_at_pause = pause_record.stamp_tree({"resume_needed": True}, root)
+    (root / ".git" / "HEAD").unlink()
+
+    token = pause_record.stamp_tree({"resume_needed": True}, root)
+    assert pause_record.tree_is_whole(token, root) == (True, "")
+    token["baselines"][0]["move_targets"] = ["0" * 40]
+    assert pause_record.tree_is_whole(token, root) == (False, "the checkout HEAD is unreadable")
+    assert pause_record.tree_is_whole(readable_at_pause, root) == (False, "the checkout HEAD is unreadable")
+
+
 def test_an_update_adopting_an_orphan_never_certifies_the_tree_it_left_torn(tmp_path, monkeypatch):
     root = tmp_path / "checkout"
     root.mkdir()
@@ -264,6 +284,9 @@ def test_recovery_never_starts_gateways_under_an_update_that_took_the_checkout(t
 ])
 def test_startup_recovery_follows_the_parsed_command_not_raw_argv(tmp_path, argv, recovers):
     _orphan(tmp_path, {})  # nothing to start: a recovering launch just retires it
+    # ``--version`` runs the passive update check, which asks the real git remote (2-40 s, and off
+    # this machine); the check's own opt-out keeps the child local.
+    (tmp_path / "config.yaml").write_text("updates:\n  check: false\n", encoding="utf-8")
     cli = _child("""
         import sys
         from hermes_cli.main import main
@@ -363,7 +386,11 @@ def _record_files(tmp_path: Path) -> list[str]:
 @pytest.mark.live_system_guard_bypass
 def test_a_claim_in_transfer_cannot_be_taken_by_a_second_launch(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(pause_record, "_MUTEX_WAIT_S", 0.5)
+    # Each rival waits out the paused child's record mutex. ``_mutex`` binds its 10 s default at import,
+    # so patching ``_MUTEX_WAIT_S`` never reached it: shorten only the default, so callers passing their
+    # own wait (positionally, as gateway/status.py does) keep it.
+    real_mutex = pause_record._mutex
+    monkeypatch.setattr(pause_record, "_mutex", lambda wait_s=0.5: real_mutex(wait_s))
     _orphan(tmp_path, {"default": 4242})
     src = pause_record.record_path()
     flag = tmp_path / "go"
@@ -573,7 +600,11 @@ def test_our_own_pid_is_ours_only_at_our_exact_creation_time():
     me = pause_record.identity()
     assert me["ct"].startswith("ct:") and pause_record.identity_is_live(me)
     created = float(me["ct"][3:])
-    reused = {"pid": os.getpid(), "ct": f"ct:{created - 0.5:.3f}"}  # inside the cross-writer skew
+    # Half a second earlier is inside the cross-writer skew. When we started at exactly X.500 that
+    # lands on a whole second, which the macOS `ps -o lstart` rule rightly calls ours (1 run in 100
+    # on Linux's 10 ms clock), so step a further quarter second off it.
+    earlier = created - 0.5 if not (created - 0.5).is_integer() else created - 0.75
+    reused = {"pid": os.getpid(), "ct": f"ct:{earlier:.3f}"}
     assert not pause_record.identity_is_live(reused), "a killed update's record became ours by pid reuse"
 
 
@@ -832,6 +863,81 @@ def test_a_moved_head_holds_gateways_for_dependencies_only_where_a_launch_syncs_
     whole, why = pause_record.tree_is_whole(token, root)
     assert whole is not holds, why
     assert not holds or "dependencies" in why
+
+
+def _fail_update_dependency_step(root: Path) -> None:
+    """The completion bootstrap's PM step, run as the update runs it after the tree moved."""
+    from hermes_cli import update_completion
+    request = {"source": str(root), "receipt": {"update_id": "u1"}, "bytecode_cache": str(root / "bc")}
+    update_completion._prepare(request, root / "request.json", root / "result.json")
+
+
+def _fail_launch_dependency_sync(root: Path) -> None:
+    """A later launch's own sync (``hermes_bootstrap`` runs ``prepare_launch`` before anything)."""
+    from hermes_cli import venv_sync
+    venv_sync.prepare_launch(root, ["status"])
+
+
+@pytest.mark.parametrize("fail_sync", [_fail_update_dependency_step, _fail_launch_dependency_sync],
+                         ids=["the update's dependency step", "a later launch's sync"])
+def test_a_failed_dependency_sync_does_not_keep_paused_gateways_stopped(tmp_path, monkeypatch, capsys, fail_sync):
+    """#145470: the update's dependency step failed after the code swap (a timed-out download, a
+    misdetected libc). The update exits 0 (C3) and the hold left the paused gateways stopped until
+    another `hermes` command; on a cron/messaging host none comes. Every launch whose sync fails
+    runs on the previous dependency generation (a failed sync commits nothing), so the paused set
+    resumes on it too instead of waiting for a retry that may fail the same way."""
+    import pm
+    from pm import client, receipt
+    from hermes_cli import gitlock
+    root = tmp_path / "checkout"
+    root.mkdir()
+    _git(root, "init", "-q")
+    (root / "pyproject.toml").write_text("[project]\nname = 'x'\n", encoding="utf-8")
+    (root / ".gitignore").write_text("install-stamp.json\nbc/\n*.json\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "v1")
+    (root / "install-stamp.json").write_text(json.dumps({"updateMechanism": "self"}), encoding="utf-8")
+    token = pause_record.stamp_tree({"resume_needed": True}, root)
+    _git(root, "commit", "-q", "--allow-empty", "-m", "v2")  # the update moved HEAD
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: False)  # the failed sync committed nothing
+    monkeypatch.setattr(client, "ensure_tools_for_sync", lambda: None)
+    monkeypatch.setattr(pm, "sync_venv", lambda *a, **kw: (_ for _ in ()).throw(
+        RuntimeError("Failed to download `pydantic==2.14.1`: operation timed out")))
+    monkeypatch.setattr(gitlock, "convert_treeless_checkout_first", lambda root: None)
+    monkeypatch.setattr(receipt, "last_for_update", lambda update_id: None)
+    assert pause_record.tree_is_whole(token, root)[0] is False, "premise: stale dependencies hold the set"
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        fail_sync(root)
+    assert pause_record.tree_is_whole(token, root) == (True, "")
+    # The resume says which dependencies they run on and how to finish the sync.
+    from hermes_cli import update_cmd_windows
+    monkeypatch.setattr(pause_record, "install_root", lambda: root)
+    monkeypatch.setattr(update_cmd_windows, "_resume_paused_set", lambda token: token.update(resume_needed=False))
+    update_cmd_windows._resume_unless_torn(dict(token))
+    out = capsys.readouterr().out
+    assert "left stopped" not in out
+    assert "run on the previous dependencies" in out and "`hermes gateway restart`" in out
+
+    def partial(token):  # one gateway restarted, another did not
+        print("  ▶ Restarted paused gateway(s): hermes-gateway.service")
+        raise RuntimeError("Could not restart every paused gateway: gateway PID 7")
+    monkeypatch.setattr(update_cmd_windows, "_resume_paused_set", partial)
+    with pytest.raises(RuntimeError, match="Could not restart"):
+        update_cmd_windows._resume_unless_torn(dict(token))
+    assert "run on the previous dependencies" in capsys.readouterr().out
+    monkeypatch.setattr(update_cmd_windows, "_resume_paused_set", lambda token: token.update(resume_needed=False))
+    # The next update's sync succeeded and the tail has not cleared the record yet: no notice.
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: True)
+    update_cmd_windows._resume_unless_torn(dict(token))
+    assert "previous dependencies" not in capsys.readouterr().out
+    monkeypatch.setattr(pm, "venv_is_current", lambda **kw: False)
+
+    # A later update brings other dependency inputs: the old failure is no reason to skip their sync.
+    (root / "pyproject.toml").write_text("[project]\nname = 'x'\nversion = '2'\n", encoding="utf-8")
+    _git(root, "commit", "-qam", "v3")
+    assert pause_record.tree_is_whole(token, root)[0] is False
 
 
 def test_an_unmoved_head_holds_gateways_only_for_paths_the_updates_move_could_write(tmp_path):

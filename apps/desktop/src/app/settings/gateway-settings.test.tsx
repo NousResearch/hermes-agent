@@ -2,11 +2,16 @@ import { GatewayReauthRequiredError } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { en } from '@/i18n/en'
+import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $notifications } from '@/store/notifications'
+import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
+import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 // Collect the component graph before the behavioral test deadline starts.
 import { GatewaySettings } from './gateway-settings'
+import { SETTING_IDS, settingElementId } from './settings-manifest'
 
 const { registry, activeId, selectConnection } = vi.hoisted(() => ({
   registry: { value: null as any },
@@ -14,7 +19,7 @@ const { registry, activeId, selectConnection } = vi.hoisted(() => ({
   selectConnection: vi.fn().mockResolvedValue(undefined)
 }))
 
-vi.mock('@nanostores/react', () => ({ useStore: (store: any) => store.value }))
+vi.mock('@nanostores/react', () => ({ useStore: (store: any) => (typeof store.get === 'function' ? store.get() : store.value) }))
 vi.mock('@/store/connections', () => ({
   $connectionsRegistry: registry,
   $activeConnectionId: activeId,
@@ -22,10 +27,24 @@ vi.mock('@/store/connections', () => ({
   selectConnection,
   setConnectionsRegistry: vi.fn()
 }))
-vi.mock('./connections-registry', async importOriginal => ({
-  ...(await importOriginal<any>()),
-  ConnectionsRegistrySection: () => null
-}))
+const machineRegistry = vi.hoisted(() => ({ render: false }))
+
+vi.mock('./connections-registry', async importOriginal => {
+  const actual = await importOriginal<any>()
+
+  return {
+    ...actual,
+    ConnectionsRegistrySection: (props: any) => {
+      if (!machineRegistry.render) {
+        return null
+      }
+
+      const Registry = actual.ConnectionsRegistrySection
+
+      return <Registry {...props} />
+    }
+  }
+})
 
 // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
 beforeAll(() => {
@@ -57,6 +76,9 @@ const localConnection = {
 }
 
 beforeEach(() => {
+  $shellChoice.set(false)
+  registry.value = null
+  selectConnection.mockReset().mockResolvedValue(undefined)
   getConnectionConfig.mockResolvedValue(localConnection)
   saveConnectionConfig.mockResolvedValue(localConnection)
   cloudStatus.mockResolvedValue({ portalBaseUrl: 'https://portal.nousresearch.com', signedIn: true })
@@ -76,10 +98,57 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
+  Reflect.deleteProperty(window, '__HERMES_AUTH_REQUIRED__')
+  Reflect.deleteProperty(window, 'hermesDesktop')
+  window.document.documentElement.removeAttribute('data-hermes-desktop-host')
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   vi.clearAllMocks()
 })
 
 describe('GatewaySettings', () => {
+  it('keeps Saved connections and Advanced on the redesign overview and links Web access', async () => {
+    $shellChoice.set(true)
+    machineRegistry.render = true
+    Object.assign(window.hermesDesktop, {
+      connections: {
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            {
+              authMode: 'token',
+              headerNames: [],
+              id: 'saved-b',
+              kind: 'remote',
+              label: 'Saved gateway',
+              tokenSet: true,
+              url: 'https://saved.example'
+            }
+          ],
+          launchMode: 'primary',
+          primary: 'saved-b',
+          secureTokenStorage: true,
+          version: 1
+        }),
+        onChanged: vi.fn(() => () => {})
+      }
+    })
+
+    try {
+      const { container } = render(<GatewaySettings />)
+
+      expect(await screen.findByText('Saved connections')).toBeTruthy()
+      const overview = container.querySelector('.global-settings-overview')
+      expect(overview).toBeTruthy()
+      expect(within(overview as HTMLElement).getByText('Saved connections')).toBeTruthy()
+      expect(within(overview as HTMLElement).getByText('Advanced')).toBeTruthy()
+      expect(within(overview as HTMLElement).getAllByText('Web access').length).toBeGreaterThan(0)
+    } finally {
+      machineRegistry.render = false
+      $shellChoice.set(null)
+    }
+  })
+
   it('releases a pending save after a late probe invalidates its response', async () => {
     const saved = { ...localConnection, mode: 'remote', remoteUrl: 'https://a.example', remoteTokenSet: true }
     getConnectionConfig.mockResolvedValue(saved)
@@ -182,7 +251,7 @@ describe('GatewaySettings', () => {
     expect(tokenInput.isConnected, 'saved credential control must survive the refresh probe').toBe(true)
     fireEvent.change(tokenInput, { target: { value: 'replacement' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save for next restart' }))
-    await screen.findByText('Store the gateway token in plain text?')
+    await screen.findByText(en.settings.gateway.plainTextConfirmTitle)
     expect(saveConnectionConfig).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Save as plain text' }))
     await waitFor(() =>
@@ -277,10 +346,10 @@ describe('GatewaySettings', () => {
       agents: [{ id: 'moved', name: 'Moved agent', dashboardUrl: saved.url }],
       org: { id: 'new-team' }
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Select', exact: true }))
-    await screen.findByRole('button', { name: 'Use gateway' })
+    fireEvent.click(screen.getByRole('button', { name: /^Select$/ }))
+    await screen.findByRole('button', { name: en.settings.gateway.cloudUseSaved })
     expect(save).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Use gateway' }))
+    fireEvent.click(screen.getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
     await waitFor(() => expect(selectConnection).toHaveBeenCalledWith(saved.id))
     expect(calls).toEqual(['logout', 'login', 'save'])
     expect(agentSignIn).toHaveBeenCalledWith(saved.url)
@@ -308,12 +377,37 @@ describe('GatewaySettings', () => {
     render(<GatewaySettings embedded />)
     const research = await screen.findByText('Research')
     const row = research.closest('[data-slot]') ?? research.parentElement!.parentElement!
-    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'Use gateway' }))
+    fireEvent.click(within(row as HTMLElement).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
     await waitFor(() => expect(selectConnection).toHaveBeenCalledWith('saved-a'))
     expect(screen.getByText('Active in this window')).toBeTruthy()
     expect(agentSignIn).not.toHaveBeenCalled()
     expect(applyConnectionConfig).not.toHaveBeenCalled()
     registry.value = null
+  })
+  it('edits the primary connection while this window is on another one', async () => {
+    getConnectionConfig.mockResolvedValue({
+      ...localConnection,
+      mode: 'remote',
+      remoteUrl: 'http://studio:9119'
+    })
+    registry.value = {
+      primary: 'studio',
+      connections: [
+        { id: 'studio', kind: 'remote', label: 'Studio', url: 'http://studio:9119', authMode: 'token' },
+        { id: 'homelab', kind: 'remote', label: 'Homelab', url: 'http://homelab:9119', authMode: 'token' }
+      ]
+    }
+    activeId.value = 'homelab'
+
+    try {
+      render(<GatewaySettings embedded />)
+
+      expect(await screen.findByDisplayValue('http://studio:9119')).toBeTruthy()
+      expect(screen.queryByDisplayValue('http://homelab:9119')).toBeNull()
+    } finally {
+      registry.value = null
+      activeId.value = 'saved-b'
+    }
   })
   it('authenticates and saves only the chosen discovered instance with its friendly name', async () => {
     registry.value = null
@@ -335,7 +429,7 @@ describe('GatewaySettings', () => {
       }
     })
     render(<GatewaySettings embedded />)
-    const buttons = await screen.findAllByRole('button', { name: 'Connect', exact: true })
+    const buttons = await screen.findAllByRole('button', { name: /^Connect$/ })
     expect(agentSignIn).not.toHaveBeenCalled()
     expect(applyConnectionConfig).not.toHaveBeenCalled()
     fireEvent.click(buttons[0])
@@ -413,9 +507,65 @@ describe('GatewaySettings', () => {
     })
   })
 
+  // The Webapp is served by one Hermes host and can only reach that host, so no
+  // mode switch, Cloud sign-in or saved connection can act there. What applies
+  // is which host this is and, behind the sign-in gate, signing out of it.
+  describe('in the Webapp', () => {
+    // A gated host signs its browser in with a cookie; an unauthenticated one through its private launch link.
+    const installWebapp = (credential: 'gated' | 'launch-link') => {
+      Reflect.deleteProperty(window, 'hermesDesktop')
+
+      if (credential === 'gated') {
+        Object.assign(window, { __HERMES_AUTH_REQUIRED__: true })
+      } else {
+        seedWebappSession('served-token')
+      }
+
+      const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 200 }))
+      vi.stubGlobal('fetch', fetchMock)
+      expect(installBrowserDesktopBridge()).toBe(true)
+
+      return fetchMock
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(window, '__HERMES_AUTH_REQUIRED__')
+      clearWebappSession()
+    })
+
+    it.each([false, true])('offers the serving host and its sign-out only (embedded: %s)', async embedded => {
+      const fetchMock = installWebapp('gated')
+      const toLogin = vi.fn((event: Event) => event.preventDefault())
+      window.addEventListener('hermes:browser-reauth-required', toLogin, { once: true })
+
+      render(<GatewaySettings embedded={embedded} />)
+
+      const signOut = await screen.findByRole('button', { name: 'Sign out' })
+      expect(screen.getByText(window.location.origin)).toBeTruthy()
+      expect(screen.getAllByRole('button')).toEqual([signOut])
+      expect(fetchMock).not.toHaveBeenCalled()
+
+      fireEvent.click(signOut)
+
+      await waitFor(() => expect(toLogin).toHaveBeenCalledTimes(1))
+      const [requestUrl, init] = fetchMock.mock.calls[0] as [URL, RequestInit]
+      expect(requestUrl.pathname).toBe('/auth/logout')
+      expect(init.method).toBe('POST')
+    })
+
+    it('has nothing to sign out of on a launch-link host', async () => {
+      installWebapp('launch-link')
+
+      render(<GatewaySettings />)
+
+      expect(await screen.findByText(window.location.origin)).toBeTruthy()
+      expect(screen.queryAllByRole('button')).toEqual([])
+    })
+  })
+
   it('loads the machine-level connection config (no profile scoping)', async () => {
     render(<GatewaySettings />)
-    expect(await screen.findByText('Local gateway')).toBeTruthy()
+    expect(await screen.findByText(en.settings.gateway.localTitle)).toBeTruthy()
 
     // The page manages the machine's gateway connections; it must load the
     // global config, never a per-profile override.
@@ -426,6 +576,26 @@ describe('GatewaySettings', () => {
     expect(screen.queryByText('Applies to')).toBeNull()
     expect(screen.queryByText('All profiles')).toBeNull()
     expect(screen.queryByText('Use default gateway')).toBeNull()
+
+    // Browser-host mode has no native secret store, so a bridge without that
+    // capability must not advertise a keychain toggle that cannot work.
+    expect(screen.queryByText('Encrypt saved secrets with the OS keychain')).toBeNull()
+  }, 30_000)
+
+  it('keeps native keychain encryption writable at its settings deep-link target', async () => {
+    const setSecretStorageEncryption = vi.fn().mockResolvedValue({ on: true })
+    Object.assign(window.hermesDesktop, {
+      getSecretStorageEncryption: vi.fn().mockResolvedValue({ on: false }),
+      setSecretStorageEncryption
+    })
+
+    render(<GatewaySettings />)
+    const toggle = await screen.findByRole('switch', { name: 'Encrypt saved secrets with the OS keychain' })
+    const target = window.document.getElementById(settingElementId(SETTING_IDS.gateway.keychainEncryption))
+    expect(target?.contains(toggle)).toBe(true)
+    fireEvent.click(toggle)
+    await waitFor(() => expect(setSecretStorageEncryption).toHaveBeenCalledExactlyOnceWith(true))
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
   })
 
   // A saved cloud connection on a local-primary device has exactly one
@@ -464,7 +634,7 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Research')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: 'Use gateway' }))
+      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(2))
       expect(selectConnection).toHaveBeenNthCalledWith(1, saved.id)
@@ -500,7 +670,7 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Incomplete')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: 'Use gateway' }))
+      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(1))
       expect(oauthLogoutConnectionConfig).not.toHaveBeenCalled()
@@ -520,7 +690,7 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Research')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: 'Use gateway' }))
+      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(1))
       expect(oauthLogoutConnectionConfig).not.toHaveBeenCalled()
@@ -540,13 +710,45 @@ describe('GatewaySettings', () => {
 
       render(<GatewaySettings embedded />)
       const row = (await screen.findByText('Research')).closest('[data-slot]') as HTMLElement
-      fireEvent.click(within(row).getByRole('button', { name: 'Use gateway' }))
+      fireEvent.click(within(row).getByRole('button', { name: en.settings.gateway.cloudUseSaved }))
 
       await waitFor(() => expect(selectConnection).toHaveBeenCalledTimes(2))
       expect(window.hermesDesktop!.cloud!.login).toHaveBeenCalledTimes(1)
       expect(window.hermesDesktop!.cloud!.agentSignIn).toHaveBeenCalledWith(saved.url)
       registry.value = null
     })
+  })
+
+  it('shows the remote cause for an unclassified SSH test failure, not the generic copy', async () => {
+    getConnectionConfig.mockResolvedValue({
+      ...localConnection,
+      mode: 'ssh',
+      sshHost: 'build-box',
+      sshUser: '',
+      sshPort: 22,
+      sshKeyPath: '',
+      sshRemoteHermesPath: '',
+      sshRemoteProfile: ''
+    })
+    const cause = 'The Windows remote probe failed. (probe: Path was not found: C:\\h\\bin\\python.exe)'
+    const testConnectionConfig = vi.fn().mockResolvedValue({ reachable: false, sshError: 'unknown', error: cause })
+    Object.assign(window.hermesDesktop, { testConnectionConfig })
+
+    render(<GatewaySettings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Test SSH' }))
+
+    try {
+      await waitFor(() =>
+        expect($notifications.get()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ kind: 'error', message: expect.stringContaining('Path was not found') })
+          ])
+        )
+      )
+      expect($notifications.get().some((n: { message?: string }) => n.message === 'SSH connection failed.')).toBe(false)
+    } finally {
+      $notifications.set([])
+    }
   })
 
   it('surfaces the Tailscale browser-check guidance for an interactive-auth SSH test failure', async () => {

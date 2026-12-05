@@ -28,7 +28,6 @@ will mutate, and is idempotent: a second run finds nothing.
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 from dataclasses import dataclass, field
@@ -50,7 +49,10 @@ class Store:
 
     @property
     def db_path(self) -> Path:
-        return self.home / "state.db"
+        from persistence_assembly import profile_scope, store_location
+        loc = store_location(profile_scope(home=self.home))
+        assert loc is not None
+        return loc
 
 
 @dataclass
@@ -80,25 +82,19 @@ class _Session:
         self._dbs: dict[Path, Any] = {}
 
     def db(self, store: Store):
-        """The store's SessionDB. Read-only runs never create a file: a live profile that has no
-        ``state.db`` yet reads as empty; an apply run opens it for real when a move lands there."""
+        """The store's crossed-profile repair handle. Read-only runs never create a file: a live profile that has
+        no ``state.db`` yet reads as empty; an apply run opens it for real when a move lands there. A backend
+        without the admin capability reads as empty."""
         path = store.db_path
         if path not in self._dbs:
-            if self.read_only:
-                from hermes_state import SessionDB
-                self._dbs[path] = SessionDB(path, read_only=True) if path.exists() else _EMPTY_STORE
-            else:
-                from hermes_state_registry import acquire
-                self._dbs[path] = acquire(path)
+            from persistence.core.admin import AdminUnsupported
+            from persistence_assembly import open_profile_repair, profile_scope
+            repair = (open_profile_repair(profile_scope(home=store.home), read_only=self.read_only)
+                      if path.exists() or not self.read_only else _EMPTY_STORE)
+            self._dbs[path] = _EMPTY_STORE if isinstance(repair, AdminUnsupported) else repair
         return self._dbs[path]
 
     def close(self) -> None:
-        from hermes_state_registry import release_or_close
-        for db in self._dbs.values():
-            if db is _EMPTY_STORE:
-                continue
-            with contextlib.suppress(Exception):
-                release_or_close(db) if not self.read_only else db.close()
         self._dbs.clear()
 
 
@@ -113,11 +109,23 @@ class _EmptyStore:
     def list_gateway_routing_rows(self):
         return []
 
+    def stale_legacy_receipt_ids(self, profile):
+        return []
+
     def key_profiles_for_chat(self, platform, chat_id):
         return set()
 
 
 _EMPTY_STORE = _EmptyStore()
+
+
+def _rekey_stale_receipt(db, sid: str, profile: str) -> dict[str, int]:
+    """Align one stale receipt. ``rekey_legacy_main_sessions`` counts only session rows it renamed
+    (none here: the row moved already); its transaction rewrites every ``agent:main:`` route in
+    *sid*'s receipts, and ``--apply`` runs with no gateway owning the store, so the planned stale
+    receipt is the one rewritten."""
+    db.rekey_legacy_main_sessions([sid], profile)
+    return {"receipts_rekeyed": 1}
 
 
 # ── enumeration ───────────────────────────────────────────────────────────────
@@ -166,6 +174,11 @@ class RepairPlan:
         self.routing_store = next((s for s in stores if s.routing), None)
         self.legacy_main = legacy_main
         self.multiplexes = _gateway_multiplexes(self.routing_store.home) if self.routing_store else False
+        from hermes_cli.profiles import profile_is_standalone
+        # A profile that still opts out of the host multiplexer is an island: its agent:main rows
+        # and routing index are its own live gateway's state, never strays for this command.
+        self.standalone_profiles = {
+            s.profile: s.profile != "default" and profile_is_standalone(s.home) for s in stores}
         self.findings: list[Finding] = []
         self._moves: dict[tuple[Path, Path], _MoveBatch] = {}
 
@@ -193,11 +206,24 @@ class RepairPlan:
         db = session.db(store)
         crossed = db.find_crossed_profile_sessions(store.profile)
         moving: set[str] = set()
+        held = _ledgered_lineages([r for r in crossed["foreign"] if self._would_move(store, r)])
         for row in crossed["foreign"]:
+            if row["id"] in held:
+                moving.add(row["id"])  # neither relabelled nor severed in place: it is a stray
+                self._add(Finding(
+                    "wrong_store", store.profile, row["id"],
+                    f"key {row['session_key']!r} ({row['message_count']} messages) sits in the "
+                    f"{store.profile} store", reason=held[row["id"]]))
+                continue
             self._plan_foreign_row(store, row, moving)
+        self._plan_stale_receipts(db, store)
         for row in crossed["mislabelled"]:
             if row["id"] in moving:
                 continue  # the move stamps the right label
+            if store.profile != "default" and row["session_key"].startswith("agent:main:"):
+                # The named profile may own this standalone gateway's legacy chat.
+                # Never relabel it to default without an explicit legacy-main decision.
+                continue
             self._add(Finding(
                 "mislabelled", store.profile, row["id"],
                 f"profile_name={row['profile_name']!r} but key {row['session_key']!r} belongs to "
@@ -212,6 +238,14 @@ class RepairPlan:
                 f"{row['key_profile']!r} row inherits from parent {row['parent_session_id']} keyed under "
                 f"{row['parent_profile']!r}", action="sever parent_session_id",
                 _fix=lambda s, st=store, sid=row["id"]: {"severed": s.db(st).sever_crossed_parents([sid])}))
+
+    def _would_move(self, store: Store, row: dict[str, Any]) -> bool:
+        """Mirror of :meth:`_plan_foreign_row`: does the plan copy this row to another store?"""
+        if row["key_profile"] == "default" and store.profile != "default":
+            if self.standalone_profiles.get(store.profile, False):
+                return False
+            return self.legacy_main == "move" and self.routing_store is not None
+        return row["key_profile"] in self.claimed
 
     def _plan_foreign_row(self, store: Store, row: dict[str, Any], moving: set[str]) -> None:
         key_profile, sid = row["key_profile"], row["id"]
@@ -230,7 +264,24 @@ class RepairPlan:
             "wrong_store", store.profile, sid, detail, action=f"move to the {key_profile} store",
             _fix=self._move_batch(store, self.by_profile[key_profile]).fix_for(sid)))
 
+    def _plan_stale_receipts(self, db, store: Store) -> None:
+        """Receipts an older ``--legacy-main rekey`` left on ``agent:main:`` while their row moved
+        on: the row already says whose chat it is, so aligning the receipt is not a choice. Resume
+        reads past them, but every write (reset, compression) rereads the stored receipt."""
+        if store.profile == "default" or self.standalone_profiles.get(store.profile, False):
+            return
+        for sid in db.stale_legacy_receipt_ids(store.profile):
+            self._add(Finding(
+                "stale_receipt", store.profile, sid,
+                f"session row is on agent:{store.profile}: but its receipt still routes agent:main:",
+                action=f"rekey the receipt to agent:{store.profile}:",
+                _fix=lambda s, st=store, i=sid: _rekey_stale_receipt(s.db(st), i, st.profile)))
+
     def _plan_legacy_main_row(self, store: Store, row: dict[str, Any], moving: set[str]) -> None:
+        if self.standalone_profiles.get(store.profile, False):
+            # The store belongs to a profile that still runs its own gateway: agent:main is the
+            # namespace its own standalone launcher minted, not a default-profile leak.
+            return
         sid = row["id"]
         detail = (f"legacy default-namespace key {row['session_key']!r} ({row['message_count']} messages) "
                   f"in the {store.profile} store")
@@ -262,7 +313,9 @@ class RepairPlan:
                 _fix=lambda s, st=store, r=row: s.db(st).relabel_telegram_topic_rows([r])))
 
     def _scan_routing(self, session: _Session, store: Store) -> None:
-        from hermes_state_profile_repair import session_key_profile
+        from persistence.core.keys import session_key_profile
+        if self.standalone_profiles.get(store.profile, False):
+            return  # an opted-out profile owns its routing index; never move or delete its rows
         rows = session.db(store).list_gateway_routing_rows()
         for row in rows:
             key_profile = session_key_profile(row["session_key"])
@@ -278,6 +331,10 @@ class RepairPlan:
                         _fix=lambda s, st=store, r=row: {
                             "routing_deleted": s.db(st).delete_gateway_routing_rows([(r["scope"], r["session_key"])])}))
                 continue
+            if not row["scope"] and not (key_profile == "default" and self.legacy_main == "move"):
+                # Un-scoped local/API routes live in the owning profile's store: a rekey keeps a
+                # legacy route here, but a legacy-main move hands its session (and route) to default.
+                continue
             if key_profile == store.profile and not self.multiplexes:
                 continue  # a standalone gateway's own index lives in its own store
             routing_store = self.routing_store
@@ -291,9 +348,23 @@ class RepairPlan:
 
     def _move_routing_row(self, session: _Session, store: Store, routing_store: Store,
                           row: dict[str, Any]) -> dict[str, int]:
+        """Move the row as it exists at apply time, not as the scan saw it.
+
+        A legacy-main rekey in the same run has already renamed the key inside the source store;
+        re-reading lets one pass finish both repairs instead of re-adopting the old key into the
+        routing index and leaving the renamed row behind for a second run.
+        """
+        from session_rules.route_entries import _session_key_namespace
+        candidates = [row["session_key"]]
+        if candidates[0].startswith("agent:main:"):
+            candidates.append(_session_key_namespace(store.profile) + candidates[0][len("agent:main"):])
+        source = session.db(store)
+        current = source.gateway_routing_row(row["scope"], candidates)
+        if current is None:
+            return {}
         adopted = session.db(routing_store).insert_gateway_routing_rows_if_absent(
-            [(row["scope"], row["session_key"], row["entry_json"], row["updated_at"])])
-        deleted = session.db(store).delete_gateway_routing_rows([(row["scope"], row["session_key"])])
+            [(current["scope"], current["session_key"], current["entry_json"], current["updated_at"])])
+        deleted = source.delete_gateway_routing_rows([(current["scope"], current["session_key"])])
         return {"routing_adopted": adopted, "routing_deleted": deleted}
 
     def _scan_voice_modes(self, session: _Session, store: Store) -> None:
@@ -325,7 +396,7 @@ class RepairPlan:
                 _fix=lambda s, p=path, k=key, o=owner: _rekey_voice_mode_entry(p, k, o)))
 
     def _scan_sessions_json(self, store: Store) -> None:
-        from hermes_state_profile_repair import session_key_profile
+        from persistence.core.keys import session_key_profile
         path = store.home / "sessions" / "sessions.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -357,9 +428,10 @@ class RepairPlan:
                 for key, count in (fix(session) or {}).items():
                     totals[key] = totals.get(key, 0) + int(count)
             except Exception as exc:  # one bad row must not abandon the rest of the plan
+                from storage_user_copy import error_type_name
                 logger.warning("repair-profiles: %s on %s failed", finding.kind, finding.subject, exc_info=True)
                 failures.append({"kind": finding.kind, "subject": finding.subject,
-                                 "error": f"{type(exc).__name__}: {exc}"})
+                                 "error": f"{error_type_name(exc)}: {exc}"})
         return {"snapshots": snapshots, "totals": totals, "failures": failures}
 
 
@@ -392,9 +464,16 @@ class _MoveBatch:
         if self._result is not None:
             return self._result
         src_db, dst_db = session.db(self.src), session.db(self.dst)
-        payloads = {sid: src_db.export_session_for_move(sid) for sid in self.ids}
+        from persistence import SessionLedgered
+        payloads: dict[str, Optional[dict[str, Any]]] = {}
+        for sid in self.ids:
+            try:
+                payloads[sid] = src_db.export_session_for_move(sid)
+            except SessionLedgered as exc:  # gained ledger rows since the scan: never copied
+                self._errors[sid] = exc
         ordered = _parents_first([p for p in payloads.values() if p is not None])
-        result: dict[str, dict[str, int]] = {sid: {"missing": 1} for sid, p in payloads.items() if p is None}
+        result: dict[str, dict[str, int]] = {sid: {"missing": 1} for sid, p in payloads.items()
+                                             if p is None and sid not in self._errors}
         for payload in ordered:
             sid, parent = payload["session"]["id"], payload["session"].get("parent_session_id")
             if parent in self._errors:
@@ -427,6 +506,30 @@ class _MoveBatch:
                 self._errors[sid] = exc
         self._result = result
         return result
+
+
+def _ledgered_lineages(foreign: list[dict[str, Any]]) -> dict[str, str]:
+    """Stray rows that must stay put, each with the reason. A row the gateway ledger references
+    (admissions/workers, ``ON DELETE RESTRICT``) cannot be deleted from its store, so copying it
+    would leave the session in both; the stray rows linked to it by ``parent_session_id`` stay
+    with it, since moving a parent detaches the child left behind and a moved child loses its
+    parent. Whether a move should carry the ledger is a separate policy decision."""
+    by_id = {row["id"]: row for row in foreign}
+    groups: dict[str, set[str]] = {sid: {sid} for sid in by_id}
+    for row in foreign:
+        parent = row.get("parent_session_id")
+        if parent in by_id and groups[parent] is not groups[row["id"]]:
+            merged = groups[parent] | groups[row["id"]]
+            for sid in merged:
+                groups[sid] = merged
+    held: dict[str, str] = {}
+    for sid, row in by_id.items():
+        anchors = sorted(m for m in groups[sid] if by_id[m].get("ledgered"))
+        if row.get("ledgered"):
+            held[sid] = "has gateway admission/worker history, which a move cannot carry"
+        elif anchors:
+            held[sid] = f"its lineage holds {anchors[0]}, which has gateway admission/worker history"
+    return held
 
 
 def _parents_first(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -125,6 +125,26 @@ def _canon(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
+_HANDSHAKE = {"initialize", "notifications/initialized", "server/discover"}
+
+
+def _handshake_completed(wire: list[dict[str, Any]]) -> bool:
+    """The client finished an MCP handshake with the server that logged this inbound ``wire``.
+
+    v1: the client sends ``notifications/initialized`` only after the ``initialize`` reply. v2's
+    ``server/discover`` has no acknowledgement and the fixture logs it before answering, so it also
+    needs a later request (an ``id`` and a non-handshake method): the client sends ``tools/list``
+    only once negotiation returned, while an unanswered discover leaves at most the fallback
+    ``initialize`` or a retried discover behind it."""
+    methods = [m.get("method") for m in wire]
+    if "initialize" in methods and "notifications/initialized" in methods:
+        return True
+    if "server/discover" not in methods:
+        return False
+    later = wire[methods.index("server/discover") + 1:]
+    return any("id" in m and m.get("method") not in (None, *_HANDSHAKE) for m in later)
+
+
 def _toggle_on(host, key: str) -> list[dict[str, Any]]:
     result = host.rpc.call("plugins.manage", {"action": "toggle", "key": key, "enable": True}, timeout=180)
     assert result.get("ok") and not result.get("unchanged"), result
@@ -137,7 +157,7 @@ def test_plugin_sandbox_selects_real_pm_tools_offline(tmp_path: Path) -> None:
     child = subprocess.run([sys.executable, "-c",
                             "from pm._uv import _toolchain; assert _toolchain(realize=False) is not None"],
                            env=eh.env({"HERMES_DISABLE_LAZY_INSTALLS": "1"}), cwd=eh.project,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, timeout=30, check=False)
     assert child.returncode == 0, child.stderr
 
 
@@ -176,7 +196,7 @@ def test_plugin_enabled_mid_chat_is_usable_in_that_chat_with_an_unchanged_tools_
             assert _canon(after["messages"][0]) == _canon(before["messages"][0]), (
                 "enabling a plugin mid-chat rewrote the open chat's system prompt (prompt-cache prefix)")
             # The open chat is told what just became usable (one-shot turn note), outside the prefix.
-            assert f"[plugin installed: {PLUGIN}]" in _canon(after["messages"][1:]), (
+            assert f"[System note: plugin {PLUGIN} was installed" in _canon(after["messages"][1:]), (
                 f"the open chat was never told the plugin went live; its turn ended with {after['messages'][-1]}")
 
             fresh = host.new_session()
@@ -196,9 +216,9 @@ def test_resource_only_plugin_activated_live_is_reported_connected(tmp_path: Pat
         with tui_host(eh) as host:
             host.new_session()
             rows = _toggle_on(host, PLUGIN)
-            methods = [m.get("method") for m in inbound(log) if isinstance(m, dict)]
+            wire = [m for m in inbound(log) if isinstance(m, dict)]
             # Guard: the server really completed the MCP handshake with this host.
-            assert "initialize" in methods and "notifications/initialized" in methods, methods
+            assert _handshake_completed(wire), [m.get("method") for m in wire]
             assert [r["name"] for r in rows] == [SERVER], rows
             with known_gate(KNOWN, request.node.name, raises=KnownSymptom):
                 symptom(rows[0]["connected"] is True and not rows[0].get("error"),
@@ -284,7 +304,7 @@ def name_collision(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         backup = write_portable_plugin(eh, "foo.bak-x", {"srv": portable_stdio(
             root / "backup.jsonl", eh.tag, MCPE2E_CANARY="CANARY-BACKUP")}, name="foo", version="1.0.0")
         listing = subprocess.run(hermes_argv("plugins", "list", "--plain", "--no-bundled"), cwd=eh.project,
-                                 env=eh.env(), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+                                 env=eh.env(), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, check=False)
         assert listing.returncode == 0, listing.stderr[-2000:]
         try:
             turn = run_chat_q(eh, "Use the foo plugin.")

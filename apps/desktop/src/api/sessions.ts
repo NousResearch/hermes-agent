@@ -1,14 +1,22 @@
-import { isMissingRestEndpoint } from '@/lib/gateway-rpc'
+import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { pageHonorsLatestOrder, recordTranscriptTail } from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
+  ProjectMembershipEdit,
   SessionInfo,
   SessionMessage,
+  SessionMessageResponse,
   SessionMessagesResponse,
   SessionSearchResponse
 } from '@/types/hermes'
+
+import {
+  createSessionMutationClient,
+  type SessionMutationIdentity,
+  type SessionMutationSnapshot
+} from '../../../shared/src/session-http-mutations'
 
 import {
   ambientOwnerConnectionId,
@@ -55,6 +63,17 @@ function sessionWriteProfile(profile?: null | string): string | undefined {
   return String(profile ?? '').trim() || getApiRequestProfile() || undefined
 }
 
+/** Request scope for a list read that names ONE profile: the named profile
+ *  rides the request too, so a Bot Mode read of a bot other than the ambient
+ *  profile never pairs `?profile=<ambient>` with the bot's selector (the
+ *  gateway's grant check refuses the pair: 403 profile_scope_mismatch). */
+function listProfileScoped(profile: string): { profile?: string } {
+  const { priority: _priority, ...ambient } = profileScoped()
+  const named = String(profile || '').trim()
+
+  return named && named !== 'all' && named !== ambient.profile ? { ...ambient, profile: named } : ambient
+}
+
 function sessionScopeQuery(scope?: ProfileScope): string {
   const profile = sessionScoped(scope).profile
 
@@ -62,21 +81,21 @@ function sessionScopeQuery(scope?: ProfileScope): string {
 }
 
 /**
- * The active registered gateway owns every row it returns, but its HTTP APIs
- * correctly know nothing about this Desktop-local registry id. Preserve an
- * explicit owner from a multi-source response; otherwise stamp the active
- * non-local source so a later resume cannot fall back to a same-named local
- * profile. Delegates to the canonical row-stamp helper so this stays the ONE
- * write shape for connection_id on backend-returned rows.
+ * The registry source a list request is pinned to, captured before it is
+ * awaited: a response must never inherit the gateway selected while it was in
+ * flight. An explicit `local` pin names this machine and is stamped like any
+ * other source; an unpinned list rides the legacy profile door, which Electron
+ * may resolve to a per-profile remote override, so its rows stay untagged —
+ * the ambient `local` would misname the machine that served them.
  */
-function stampActiveConnectionOwner(sessions: SessionInfo[]): SessionInfo[] {
+function captureListOwner(): null | string {
   // Durable half of the same ownership contract (#94724): enumeration under
   // registry topology triggers the one-shot server-side owner backfill for
   // the serving store when its owner is a single match. Fire-and-forget;
   // idempotent server-side; never blocks or fails the list that triggered it.
   maybeBackfillLegacySessionOwners()
 
-  return stampRowsWithOwningConnection(sessions, getApiRequestConnection())
+  return getApiRequestConnection()
 }
 
 /**
@@ -105,6 +124,8 @@ export async function listSessions(
   archived: 'exclude' | 'include' | 'only' = 'exclude',
   order: 'created' | 'recent' = 'recent'
 ): Promise<PaginatedSessions> {
+  const owner = captureListOwner()
+
   const result = await hermesApi<PaginatedSessions>({
     ...profileScoped(),
     path:
@@ -115,7 +136,7 @@ export async function listSessions(
 
   return {
     ...result,
-    sessions: pageWindow(stampActiveConnectionOwner(result.sessions), limit),
+    sessions: pageWindow(stampRowsWithOwningConnection(result.sessions, owner, true), limit),
     offset: 0
   }
 }
@@ -142,6 +163,7 @@ export async function listAllProfileSessions(
   filter: SessionSourceFilter = {},
   offset = 0
 ): Promise<PaginatedSessions> {
+  const owner = captureListOwner()
   const sourceParam = filter.source ? `&source=${encodeURIComponent(filter.source)}` : ''
 
   const excludeParam = filter.excludeSources?.length
@@ -149,7 +171,7 @@ export async function listAllProfileSessions(
     : ''
 
   const result = await hermesApi<PaginatedSessions>({
-    ...profileScoped(),
+    ...listProfileScoped(profile),
     path:
       `/api/profiles/sessions?limit=${limit}&offset=${Math.max(0, offset)}&min_messages=${Math.max(0, minMessages)}` +
       `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${excludeParam}`,
@@ -158,7 +180,7 @@ export async function listAllProfileSessions(
 
   return {
     ...result,
-    sessions: pageWindow(stampActiveConnectionOwner(result.sessions), limit),
+    sessions: pageWindow(stampRowsWithOwningConnection(result.sessions, owner, true), limit),
     offset: Math.max(0, offset)
   }
 }
@@ -175,7 +197,7 @@ export interface SidebarSessionSlice {
   profiles_truncated?: Record<string, boolean>
   /** Per-profile tokens and spend over every session, not just this window.
    *  Absent from the legacy per-slice endpoint, which has no aggregate. */
-  profiles_usage?: Record<string, { cost_usd: number; tokens: number }>
+  profiles_usage?: Record<string, { cost_usd: number; sessions?: number; tokens: number }>
   /** This slice is a failed load, not a successful empty session list. */
   failed?: boolean
   /** Ask the sidebar to offer Retry instead of rendering "No sessions yet". */
@@ -187,6 +209,8 @@ export interface SidebarSessionSlice {
    *  stamp only the slice that actually failed, so a cron I/O error cannot
    *  carry-forward recents. */
   errors?: Array<{ profile: string; error: string }>
+  /** Saved gateways this slice holds no rows from (see `PaginatedSessions.uncovered_connections`). */
+  uncovered_connections?: string[]
 }
 
 /** Which profiles filled their per-profile window in a returned page. The
@@ -231,18 +255,19 @@ export interface SidebarSessionsRequest {
 // The batched /sidebar endpoint shipped later than the per-slice route, so a
 // newer desktop can meet an older backend that 404s it ("No such API
 // endpoint"). Endpoint-missing is a capability signal, not a transient
-// failure: remember it (per renderer lifetime — a runtime home change reloads
-// the window and re-probes) and serve every subsequent refresh straight from
-// the three proven per-slice calls instead of re-probing a known-dead route
-// once per turn/broadcast.
-let sidebarBatchEndpointMissing = false
+// failure: remember it and serve every subsequent refresh straight from the
+// three proven per-slice calls instead of re-probing a known-dead route once
+// per turn/broadcast. It is a fact about ONE backend, so it is keyed by the
+// connection the request rode: a gateway pick re-scopes requests in place
+// (no reload, no list wipe), and the next gateway may well have the route.
+// Keyed at request time, a late 404 from the gateway just left still lands on
+// that gateway, not on the one now in front.
+const sidebarBatchEndpointMissing = new Set<string>()
 
-// Capability flags are per-backend facts. A hard re-home reloads the window
-// (module state resets naturally), but a soft gateway switch re-dials in
-// place — the next backend may well have the batched route, so the switch
-// paths call this to re-probe rather than leak the old backend's capability.
+// A Settings apply can re-point a connection id at a different backend, so it
+// forgets every remembered capability and re-probes.
 export function resetSidebarBatchCapability() {
-  sidebarBatchEndpointMissing = false
+  sidebarBatchEndpointMissing.clear()
 }
 
 // Compatibility fallback: reassemble the three sidebar slices from the
@@ -308,9 +333,13 @@ export function scanSessionPullRequests(
 }
 
 export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<SidebarSessionsResponse> {
-  if (sidebarBatchEndpointMissing) {
+  const capabilityKey = getApiRequestConnection() ?? ''
+
+  if (sidebarBatchEndpointMissing.has(capabilityKey)) {
     return listSidebarSessionsLegacy(req)
   }
+
+  const owner = captureListOwner()
 
   const params = new URLSearchParams({
     recents_profile: req.recentsProfile,
@@ -331,7 +360,7 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
 
   try {
     result = await hermesApi<SidebarSessionsResponse>({
-      ...profileScoped(),
+      ...listProfileScoped(req.recentsProfile),
       path: `/api/profiles/sessions/sidebar?${params.toString()}`,
       timeoutMs: SESSION_LIST_REQUEST_TIMEOUT_MS
     })
@@ -343,7 +372,7 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
     }
 
     // Older backend without the batched route (desktop/runtime version skew).
-    sidebarBatchEndpointMissing = true
+    sidebarBatchEndpointMissing.add(capabilityKey)
 
     return listSidebarSessionsLegacy(req)
   }
@@ -351,17 +380,17 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
   return {
     recents: {
       ...result.recents,
-      sessions: stampActiveConnectionOwner(result.recents?.sessions ?? []),
+      sessions: stampRowsWithOwningConnection(result.recents?.sessions ?? [], owner, true),
       ...(result.errors?.length ? { errors: result.errors } : {})
     },
     cron: {
       ...result.cron,
-      sessions: stampActiveConnectionOwner(result.cron?.sessions ?? []),
+      sessions: stampRowsWithOwningConnection(result.cron?.sessions ?? [], owner, true),
       ...(result.errors?.length ? { errors: result.errors } : {})
     },
     messaging: {
       ...result.messaging,
-      sessions: stampActiveConnectionOwner(result.messaging?.sessions ?? []),
+      sessions: stampRowsWithOwningConnection(result.messaging?.sessions ?? [], owner, true),
       ...(result.errors?.length ? { errors: result.errors } : {})
     },
     errors: result.errors,
@@ -370,60 +399,194 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
   }
 }
 
-// Mutations take the owning `profile` so Electron can route them to the correct
-// remote backend or local profile scope. Omit for the current/default profile.
-export function setSessionArchived(id: string, archived: boolean, profile?: string | null): Promise<{ ok: boolean }> {
-  // Carry the owning profile IN THE PATCH BODY, mirroring renameSession — the
-  // backend reads its target DB from body.profile (_open_session_db_for_profile).
-  // Passing it only as request.profile (Electron routing) is not enough on a
-  // remote gateway with no remoteProfile alias: the archive lands on the wrong
-  // (default) state.db, no-ops on a missing row, and the archived/unarchived
-  // state silently fails to stick — the same class as the unscoped DELETE.
-  const owner = sessionWriteProfile(profile)
+const runSessionMutation = createSessionMutationClient()
 
-  return hermesApi<{ ok: boolean }>({
-    ...(owner ? { profile: owner } : {}),
-    path: `/api/sessions/${encodeURIComponent(id)}`,
-    method: 'PATCH',
-    body: { archived, ...(owner ? { profile: owner } : {}) }
+class MissingMutationSnapshotRoute extends Error {}
+
+/** Run one fenced session edit. The fencing protocol is a backend capability: an older
+ *  standalone runtime has no snapshot route and keeps its base write. Only that route-level
+ *  verdict on the read, before any write was attempted, selects it; a session/profile 404,
+ *  refusal, conflict, timeout or failed write keeps the canonical CAS path and its retained
+ *  identity. */
+export function mutateSessionFenced<T>(
+  key: string,
+  read: () => Promise<SessionMutationSnapshot>,
+  send: (identity: Partial<SessionMutationIdentity>) => Promise<T>
+): Promise<T> {
+  return runSessionMutation(
+    key,
+    () =>
+      read().catch(error => {
+        // The prepared read is shared by equal concurrent edits; its verdict must
+        // travel with that rejection, rather than one caller's local closure.
+        if (isUnroutedRestPath(error)) {
+          throw new MissingMutationSnapshotRoute(String(error), { cause: error })
+        }
+
+        throw error
+      }),
+    send
+  ).catch(error => {
+    if (!(error instanceof MissingMutationSnapshotRoute)) {
+      throw error
+    }
+
+    return send({})
   })
 }
 
-// Mirror a sidebar pin to the backend "keep" flag so the sessions.auto_archive
-// sweep (which runs backend-side, blind to Desktop localStorage) never hides a
-// pinned chat. Best-effort: the sidebar stays localStorage-driven for its own
-// display; this only feeds the backend policy.
+export function mutateSessionHttp<T>(
+  id: string,
+  method: 'PATCH' | 'DELETE',
+  payload: Record<string, unknown>,
+  profile?: ProfileScope,
+  beforeSend?: (identity: Partial<SessionMutationIdentity>) => void,
+  revalidate?: () => Promise<void>
+): Promise<T> {
+  // Null is the window's v1 route (its primary, local or remote); defaulting it to
+  // the registry's 'local' source would pin a remote primary's edits to this machine.
+  const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(profile) }
+  const path = `/api/sessions/${encodeURIComponent(id)}`
+  const query = new URLSearchParams(scope.profile ? { profile: scope.profile } : {})
+  const suffix = query.size ? `?${query}` : ''
+  const key = JSON.stringify([scope, id, method, payload])
+
+  const send = async (identity: Partial<SessionMutationIdentity>) => {
+    // Revalidation may read the row after the fenced snapshot. Any newer edit
+    // then conflicts instead of becoming part of a stale destructive decision.
+    if (revalidate) {
+      await revalidate()
+    }
+
+    beforeSend?.(identity)
+
+    if (method === 'DELETE') {
+      const params = new URLSearchParams(query)
+
+      for (const [name, value] of Object.entries(identity)) {
+        params.set(name, String(value))
+      }
+
+      return hermesApi<T>({ ...scope, path: params.size ? `${path}?${params}` : path, method })
+    }
+
+    return hermesApi<T>({
+      ...scope,
+      path,
+      method,
+      body: { ...payload, ...identity, ...(scope.profile ? { profile: scope.profile } : {}) }
+    })
+  }
+
+  return mutateSessionFenced(
+    key,
+    () => hermesApi<SessionMutationSnapshot>({ ...scope, path: `${path}/mutation-snapshot${suffix}` }),
+    send
+  )
+}
+
+export function setSessionArchived(id: string, archived: boolean, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return mutateSessionHttp(
+    id,
+    'PATCH',
+    { archived, ...(archived ? { pinned: false } : {}) },
+    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+  )
+}
+
 export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: string | null): Promise<{ ok: boolean }> {
-  // Owning profile in the PATCH body (see setSessionArchived / renameSession):
-  // the handler reads its target DB from body.profile, so a remote/foreign
-  // profile's pin must travel in the body or it no-ops on the wrong state.db.
-  const owner = sessionWriteProfile(profile)
+  return mutateSessionHttp(id, 'PATCH', { pinned }, sessionWriteProfile(profile))
+}
 
-  return hermesApi<{ ok: boolean }>({
-    ...(owner ? { profile: owner } : {}),
-    path: `/api/sessions/${encodeURIComponent(id)}`,
-    method: 'PATCH',
-    body: { pinned, ...(owner ? { profile: owner } : {}) }
+export function setSessionUnreadRemote(id: string, unread: boolean, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return mutateSessionHttp(
+    id,
+    'PATCH',
+    { unread },
+    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+  )
+}
+
+export class UnsupportedProjectMembershipError extends Error {
+  constructor(message = 'Backend does not support project membership persistence') {
+    super(message)
+    this.name = 'UnsupportedProjectMembershipError'
+  }
+}
+
+export function isInvalidProjectError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error ?? '')
+
+  return /\binvalid_project\b/.test(text)
+}
+
+export function isUnsupportedProjectMembershipError(error: unknown): boolean {
+  if (error instanceof UnsupportedProjectMembershipError) {
+    return true
+  }
+
+  if (isInvalidProjectError(error)) {
+    return false
+  }
+
+  const text = error instanceof Error ? error.message : String(error ?? '')
+
+  return isMissingRestEndpoint(error) || /\binvalid_params\b/.test(text)
+}
+
+export interface SessionProjectMembershipResult {
+  ok: boolean
+  project_id?: null | string
+  project_membership?: ProjectMembershipEdit
+  revision?: number
+}
+
+export function getSessionMutationSnapshot(id: string, profile?: ProfileScope): Promise<SessionMutationSnapshot> {
+  const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(profile) }
+  const query = new URLSearchParams(scope.profile ? { profile: scope.profile } : {})
+  const suffix = query.size ? `?${query}` : ''
+
+  return hermesApi<SessionMutationSnapshot>({
+    ...scope,
+    path: `/api/sessions/${encodeURIComponent(id)}/mutation-snapshot${suffix}`
   })
 }
 
-// Mirror a sidebar unread toggle to the backend read-state watermark
-// (sessions.last_read_at via SessionDB.set_session_read). Same profile
-// routing as the other session mutations: a remote session's row lives only
-// on its remote host, so the owning profile must travel with the request.
-export function setSessionUnreadRemote(id: string, unread: boolean, profile?: string | null): Promise<{ ok: boolean }> {
-  // Owning profile in the PATCH body (see setSessionArchived / renameSession):
-  // the handler reads its target DB from body.profile, so a remote/foreign
-  // profile's unread toggle must travel in the body or it no-ops on the wrong
-  // state.db.
-  const owner = sessionWriteProfile(profile)
+export async function setSessionProjectMembershipRemote(
+  id: string,
+  membership: ProjectMembershipEdit,
+  profile?: ProfileScope,
+  options?: { identity?: SessionMutationIdentity }
+): Promise<SessionProjectMembershipResult> {
+  const resolvedProfile = profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+  let response: SessionProjectMembershipResult
 
-  return hermesApi<{ ok: boolean }>({
-    ...(owner ? { profile: owner } : {}),
-    path: `/api/sessions/${encodeURIComponent(id)}`,
-    method: 'PATCH',
-    body: { unread, ...(owner ? { profile: owner } : {}) }
-  })
+  if (options?.identity) {
+    const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(resolvedProfile) }
+    response = await hermesApi<SessionProjectMembershipResult>({
+      ...scope,
+      path: `/api/sessions/${encodeURIComponent(id)}`,
+      method: 'PATCH',
+      body: {
+        project_membership: membership,
+        ...options.identity,
+        ...(scope.profile ? { profile: scope.profile } : {})
+      }
+    })
+  } else {
+    response = await mutateSessionHttp<SessionProjectMembershipResult>(
+      id,
+      'PATCH',
+      { project_membership: membership },
+      resolvedProfile
+    )
+  }
+
+  if (!response || !('project_id' in response || 'project_membership' in response)) {
+    throw new UnsupportedProjectMembershipError()
+  }
+
+  return response
 }
 
 // Full-text search over one profile's sessions. Pass the profile the caller is
@@ -464,7 +627,13 @@ export function getSession(id: string, profile?: ProfileScope): Promise<SessionI
 export function getSessionMessages(
   id: string,
   profile?: ProfileScope,
-  page: { limit?: number; offset?: number; order?: 'latest' | 'oldest'; includeCompacted?: boolean } = {},
+  page: {
+    limit?: number
+    offset?: number
+    order?: 'latest' | 'oldest'
+    includeCompacted?: boolean
+    toolPreviewChars?: number
+  } = {},
   options: { passive?: boolean } = {}
 ): Promise<SessionMessagesResponse> {
   const query = new URLSearchParams()
@@ -492,6 +661,10 @@ export function getSessionMessages(
     query.set('include_compacted', String(page.includeCompacted))
   }
 
+  if (page.toolPreviewChars !== undefined && page.toolPreviewChars > 0) {
+    query.set('tool_preview_chars', String(page.toolPreviewChars))
+  }
+
   const suffix = query.size ? `?${query.toString()}` : ''
 
   return hermesApi<SessionMessagesResponse>({
@@ -500,6 +673,37 @@ export function getSessionMessages(
     ...(options.passive ? { passive: true } : {})
   })
 }
+
+/**
+ * Fetch one display-visible message row with its full, untruncated body.
+ * Used when the user expands or copies a tool output that arrived as a 2 KB preview.
+ */
+export function getSessionMessage(
+  id: string,
+  messageId: number,
+  profile?: ProfileScope
+): Promise<SessionMessageResponse> {
+  const query = new URLSearchParams()
+  const sessionScope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
+
+  if (sessionScope.profile) {
+    query.set('profile', sessionScope.profile)
+  }
+
+  const suffix = query.size ? `?${query.toString()}` : ''
+
+  return hermesApi<SessionMessageResponse>({
+    ...sessionScope,
+    path: `/api/sessions/${encodeURIComponent(id)}/messages/${messageId}${suffix}`
+  })
+}
+
+/**
+ * Opt-in preview size (chars) for long generic tool outputs on paged transcript
+ * loads. Structured card tool results stay whole; truncated rows carry their
+ * full size and expand on demand via `getSessionMessage`.
+ */
+export const TOOL_OUTPUT_PREVIEW_CHARS = 2048
 
 /**
  * The initial hydration page: enough tail to fill the transcript window a few
@@ -533,7 +737,8 @@ export function getLatestSessionMessages(
     {
       limit: LATEST_SESSION_MESSAGES_LIMIT,
       order: 'latest',
-      includeCompacted: true
+      includeCompacted: true,
+      toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
     },
     options
   ).then(async page => {
@@ -640,8 +845,8 @@ export async function fetchStoredTranscriptAcrossBackends(id: string): Promise<S
 /**
  * One page of messages OLDER than the `offset` newest rows.
  *
- * Backend semantics (`_handle_session_messages` → `SessionDB.get_messages`
- * with `latest=True`): the offset is measured back from the NEWEST message
+ * Backend semantics (`_handle_session_messages` → `messages.read_transcript`
+ * with `TranscriptRead(latest=True)`): the offset is measured back from the NEWEST message
  * and the selected page is returned in chronological order. So after a tail
  * hydration of N rows, `getOlderSessionMessages(id, profile, N)` returns the
  * page immediately preceding it, ready to prepend.
@@ -656,7 +861,13 @@ export function getOlderSessionMessages(
   offset: number,
   limit: number = LATEST_SESSION_MESSAGES_LIMIT
 ): Promise<SessionMessagesResponse> {
-  return getSessionMessages(id, profile, { includeCompacted: true, limit, offset, order: 'latest' })
+  return getSessionMessages(id, profile, {
+    includeCompacted: true,
+    limit,
+    offset,
+    order: 'latest',
+    toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
+  })
 }
 
 export async function getAllSessionMessages(
@@ -707,25 +918,7 @@ export async function getAllSessionMessages(
 }
 
 export function deleteSession(id: string, profile?: ProfileScope): Promise<{ ok: boolean }> {
-  // Scope the DELETE to the owning profile IN THE URL, mirroring getSession /
-  // getSessionMessages. Passing the profile only via request.profile (which the
-  // Electron main process consumes for backend routing) is NOT enough: on a
-  // remote gateway whose connection has no remoteProfile alias, the main-process
-  // path rewrite leaves the URL unscoped, so the backend opens its OWN (default)
-  // state.db, fails to find another profile's session, and returns
-  // {ok:true, already_absent:true}. The row then vanishes optimistically but was
-  // never deleted and reappears on the next sidebar refresh — the "All Profiles
-  // delete doesn't stick" report. The endpoint already honours ?profile=
-  // (get/rename/messages all send it); DELETE was the one mutation that dropped
-  // it after the api/ split. request.profile stays on for per-profile remote
-  // override + global-remote routing (both re-read/re-append the param).
-  const suffix = sessionScopeQuery(profile)
-
-  return hermesApi<{ ok: boolean }>({
-    ...sessionScoped(profile),
-    path: `/api/sessions/${encodeURIComponent(id)}${suffix}`,
-    method: 'DELETE'
-  })
+  return mutateSessionHttp(id, 'DELETE', {}, profile)
 }
 
 export function renameSession(
@@ -733,12 +926,5 @@ export function renameSession(
   title: string,
   profile?: string | null
 ): Promise<{ ok: boolean; title: string }> {
-  const owner = sessionWriteProfile(profile)
-
-  return hermesApi<{ ok: boolean; title: string }>({
-    ...(owner ? { profile: owner } : {}),
-    path: `/api/sessions/${encodeURIComponent(id)}`,
-    method: 'PATCH',
-    body: { title, ...(owner ? { profile: owner } : {}) }
-  })
+  return mutateSessionHttp(id, 'PATCH', { title }, sessionWriteProfile(profile))
 }

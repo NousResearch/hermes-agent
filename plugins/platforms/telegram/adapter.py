@@ -2762,9 +2762,15 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         direct DNS; the getUpdates request is instrumented for polling-progress tracking."""
         disable_fallback = os.getenv("HERMES_TELEGRAM_DISABLE_FALLBACK_IPS", "").strip().lower() in {"1", "true", "yes", "on"}
         fallback_ips = [] if disable_fallback else self._fallback_ips()
+        # Resolve the selected route before discovery: a proxied connection does not need a direct DoH request.
+        proxy_url = self._ptb_proxy_url = resolve_proxy_url(
+            "TELEGRAM_PROXY", target_hosts=proxy_target_hosts(self.config.extra.get("base_url"), fallback_ips),
+            configured=self.config.extra.get("proxy_url"))
+        if proxy_url:
+            fallback_ips = []
         default_verify = platform_ssl_context()
         verify = telegram_verify(self.config.extra, default_verify)
-        if not fallback_ips and not disable_fallback:
+        if not proxy_url and not fallback_ips and not disable_fallback:
             discovery_timeout = self._env_float_clamped("HERMES_TELEGRAM_FALLBACK_DISCOVERY_TIMEOUT", 5.0, min_value=0.0)
             logger.warning("[%s] Discovering Telegram API fallback IPs via DNS-over-HTTPS…", self.name)
             # DoH discovery handshakes with the opt-in context too (a default call when it is off).
@@ -2779,9 +2785,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 fallback_ips = list(SEED_FALLBACK_IPS)
             else:
                 logger.info("[%s] Auto-discovered Telegram fallback IPs: %s", self.name, ", ".join(fallback_ips))
-        proxy_url = self._ptb_proxy_url = resolve_proxy_url(
-            "TELEGRAM_PROXY", target_hosts=proxy_target_hosts(self.config.extra.get("base_url"), fallback_ips),
-            configured=self.config.extra.get("proxy_url"))
 
         if fallback_ips and not proxy_url:
             logger.info("[%s] Telegram fallback IPs active: %s", self.name, ", ".join(fallback_ips))

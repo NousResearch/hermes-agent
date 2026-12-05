@@ -656,7 +656,7 @@ def _wa_video_duration(path: str) -> float:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration",
              "-of", "csv=p=0", path],
-            capture_output=True, text=True, timeout=30, check=False)
+            capture_output=True, text=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
         return float(out.stdout.strip() or 0.0)
     except (OSError, ValueError, subprocess.SubprocessError):
         return 0.0
@@ -692,7 +692,7 @@ def _wa_compress_video(path: str, max_bytes: int = _WA_VIDEO_MAX_BYTES, crf: int
                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
                "-movflags", "+faststart", out]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, check=False)
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, check=False, stdin=subprocess.DEVNULL)
             return r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 0
         except (OSError, subprocess.SubprocessError):
             return False

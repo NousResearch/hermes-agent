@@ -102,6 +102,18 @@ def _account_catalog_token(access_token: Any) -> str | None:
     return token if isinstance(token, str) and token else None
 
 
+def warm_cold_catalog() -> bool:
+    """In a process that has tried no Codex catalog read yet, read this profile's own (stored login, official
+    endpoint) through the cached probe. True when one was read. Lets a catalog-only ``-900k`` alias that
+    reaches the wire before any context resolution (an auxiliary model, say) still be recognised."""
+    from agent import model_metadata as metadata
+    from agent.codex_headers import CODEX_AUX_BASE_URL
+    if metadata._codex_oauth_context_cache:  # a read was already attempted (a miss is negative-cached)
+        return False
+    token = _account_catalog_token(None)
+    return bool(token) and bool(metadata._fetch_codex_oauth_context_lengths_with_source(token, CODEX_AUX_BASE_URL)[0])
+
+
 def codex_account_offers_tier(
     model: Any, tier: str, *, base_url: Any = None, access_token: Any = None,
 ) -> bool | None:

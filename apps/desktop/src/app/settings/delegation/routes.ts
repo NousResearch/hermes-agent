@@ -1,8 +1,7 @@
 import type { ModelOptionProvider } from '@hermes/shared'
 
 import type { DelegationModelMap, DelegationModelRoute, DelegationProfileRoutes } from '@/hermes'
-import { contextBudgetLabel } from '@/lib/context-variant'
-import { collapseModelFamilies, familyModelIds } from '@/store/model-visibility'
+import { CONTEXT_VARIANT_SUFFIX, contextBudgetLabel } from '@/lib/context-variant'
 
 /** The fields the route dialog edits; every other key of a stored route round-trips untouched. */
 export interface ModelRouteDraft {
@@ -54,17 +53,25 @@ export interface RouteModelChoice {
   size: string
 }
 
-/** The route stores the `…-900k` id itself, what the child agent runs, exactly as the main picker's toggle would. */
+/** The route stores the `…-900k` id itself, what the child agent runs, exactly as the main picker's toggle would.
+ *  Only the context sibling folds: a `…-fast` or dated id is a model the route may name, so it stays listed. */
 export function routeModelChoice(provider: ModelOptionProvider | undefined, model: string): RouteModelChoice {
-  const families = collapseModelFamilies(provider?.models ?? [])
-  const family = families.find(candidate => familyModelIds(candidate).includes(model))
-  const contextId = family?.contextId ?? null
+  const models = provider?.models ?? []
+  const present = new Set(models)
+
+  const baseOf = (id: string) =>
+    id.toLowerCase().endsWith(CONTEXT_VARIANT_SUFFIX) && present.has(id.slice(0, -CONTEXT_VARIANT_SUFFIX.length))
+      ? id.slice(0, -CONTEXT_VARIANT_SUFFIX.length)
+      : null
+
+  const baseId = baseOf(model) ?? model
+  const contextId = present.has(`${baseId}${CONTEXT_VARIANT_SUFFIX}`) ? `${baseId}${CONTEXT_VARIANT_SUFFIX}` : null
 
   return {
-    baseId: family?.id ?? model,
+    baseId,
     contextId,
     extended: contextId !== null && model === contextId,
-    models: families.map(candidate => candidate.id),
+    models: models.filter(id => baseOf(id) === null),
     size: contextBudgetLabel(contextId ? provider?.capabilities?.[contextId]?.context_window : null)
   }
 }

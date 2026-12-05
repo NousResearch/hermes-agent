@@ -15,7 +15,7 @@ const CATALOG = {
     {
       slug: 'openai-codex',
       name: 'OpenAI Codex',
-      models: ['gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-sol-900k'],
+      models: ['gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.2-sol-900k', 'gpt-6.2-sol-fast'],
       capabilities: {
         'gpt-6-sol': { fast: true, reasoning: true, daybreak: true },
         'gpt-6.1-sol': { fast: true, reasoning: true },
@@ -140,6 +140,8 @@ describe('model route dialog: Context', () => {
     fireEvent.click(modelField())
     await screen.findByRole('option', { name: 'gpt-6.2-sol' })
     expect(screen.queryByRole('option', { name: 'gpt-6.2-sol-900k' })).toBeNull()
+    // Only the context sibling folds: a `-fast` id is its own model a route may name.
+    expect(screen.getByRole('option', { name: 'gpt-6.2-sol-fast' })).toBeTruthy()
     fireEvent.click(screen.getByRole('option', { name: 'gpt-6.2-sol' }))
 
     fireEvent.click(contextField()!)

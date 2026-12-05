@@ -1,3 +1,4 @@
+import { isGatewayReauthRequired } from '@hermes/shared'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -18,6 +19,7 @@ import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { useGatewayBoot } from './use-gateway-boot'
+import { useGatewayRequest } from './use-gateway-request'
 
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
@@ -864,5 +866,291 @@ describe('useGatewayBoot tab-wake recovery', () => {
 
     expect(configCalls).toBe(1)
     expect(sessionCalls).toBe(1)
+  })
+
+  it('coalesces concurrent useGatewayRequest recoveries and paired tab wakes behind one primary ticket mint', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(1)
+
+    const oauthConn = { ...primaryConn, authMode: 'oauth' as const }
+    const desktop = fakeDesktop()
+    const attempt1Mint = deferred<string>()
+    const heldConfigRefresh = deferred<void>()
+    let mintCalls = 0
+    let configCalls = 0
+    let sessionCalls = 0
+
+    desktop.getConnection.mockResolvedValue(oauthConn)
+    desktop.getGatewayWsUrl.mockImplementation(() => {
+      mintCalls += 1
+
+      if (mintCalls === 1) {
+        return Promise.resolve(oauthConn.wsUrl)
+      }
+
+      if (mintCalls === 2) {
+        return attempt1Mint.promise
+      }
+
+      return Promise.resolve(oauthConn.wsUrl)
+    })
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    const refreshHermesConfig = vi.fn(async () => {
+      configCalls += 1
+
+      if (configCalls === 2) {
+        await heldConfigRefresh.promise
+      }
+    })
+
+    const refreshSessions = vi.fn(async () => {
+      sessionCalls += 1
+    })
+
+    let requestA!: ReturnType<typeof useGatewayRequest>['requestGateway']
+    let requestB!: ReturnType<typeof useGatewayRequest>['requestGateway']
+
+    function RequesterA() {
+      requestA = useGatewayRequest().requestGateway
+
+      return null
+    }
+
+    function RequesterB() {
+      requestB = useGatewayRequest().requestGateway
+
+      return null
+    }
+
+    render(
+      <>
+        <Harness refreshHermesConfig={refreshHermesConfig} refreshSessions={refreshSessions} />
+        <RequesterA />
+        <RequesterB />
+      </>
+    )
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+    expect(mintCalls).toBe(1)
+
+    const originalRequest = HermesGateway.prototype.request
+    const inFlightA = deferred<unknown>()
+    const inFlightB = deferred<unknown>()
+
+    vi.spyOn(HermesGateway.prototype, 'request').mockImplementation(function (
+      this: HermesGateway,
+      method: string,
+      params?: Record<string, unknown>,
+      timeoutMs?: number
+    ) {
+      if (method === 'session.active_list') {
+        return inFlightA.promise
+      }
+
+      if (method === 'pet.info') {
+        return inFlightB.promise
+      }
+
+      return originalRequest.call(this, method, params, timeoutMs)
+    })
+
+    const callA = requestA('session.active_list').catch(err => err)
+    const callB = requestB('pet.info').catch(err => err)
+
+    act(() => {
+      FakeWebSocket.instances[0].drop()
+      inFlightA.reject(new Error('Hermes gateway connection closed'))
+      inFlightB.reject(new Error('Hermes gateway connection closed'))
+    })
+    await flushAsync()
+
+    expect(mintCalls).toBe(2)
+
+    act(() => dispatchPairedTabWake())
+    await flushAsync()
+    expect(mintCalls).toBe(2)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+
+    await act(async () => {
+      attempt1Mint.reject(new Error('simulated background wake failure'))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    await expect(callA).resolves.toBeInstanceOf(Error)
+    await expect(callB).resolves.toBeInstanceOf(Error)
+    expect(mintCalls).toBe(3)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    expect($gatewayState.get()).toBe('open')
+    expect(configCalls).toBe(2)
+    expect(sessionCalls).toBe(2)
+
+    await act(async () => {
+      heldConfigRefresh.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  })
+
+  it('joins an active boot reconnect from multiple useGatewayRequest callers without blocking on post-reconnect refreshes', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(1)
+
+    const oauthConn = { ...primaryConn, authMode: 'oauth' as const }
+    const desktop = fakeDesktop()
+    const attempt1Mint = deferred<string>()
+    const heldConfigRefresh = deferred<void>()
+    let mintCalls = 0
+    let configCalls = 0
+
+    desktop.getConnection.mockResolvedValue(oauthConn)
+    desktop.getGatewayWsUrl.mockImplementation(() => {
+      mintCalls += 1
+
+      if (mintCalls === 1) {
+        return Promise.resolve(oauthConn.wsUrl)
+      }
+
+      if (mintCalls === 2) {
+        return attempt1Mint.promise
+      }
+
+      return Promise.resolve(oauthConn.wsUrl)
+    })
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    const refreshHermesConfig = vi.fn(async () => {
+      configCalls += 1
+
+      if (configCalls === 2) {
+        await heldConfigRefresh.promise
+      }
+    })
+
+    let requestA!: ReturnType<typeof useGatewayRequest>['requestGateway']
+    let requestB!: ReturnType<typeof useGatewayRequest>['requestGateway']
+
+    function RequesterA() {
+      requestA = useGatewayRequest().requestGateway
+
+      return null
+    }
+
+    function RequesterB() {
+      requestB = useGatewayRequest().requestGateway
+
+      return null
+    }
+
+    render(
+      <>
+        <Harness refreshHermesConfig={refreshHermesConfig} />
+        <RequesterA />
+        <RequesterB />
+      </>
+    )
+    await flushAsync()
+    expect(mintCalls).toBe(1)
+
+    const originalRequest = HermesGateway.prototype.request
+
+    vi.spyOn(HermesGateway.prototype, 'request').mockImplementation(function (
+      this: HermesGateway,
+      method: string,
+      params?: Record<string, unknown>,
+      timeoutMs?: number
+    ) {
+      if ((method === 'session.active_list' || method === 'pet.info') && this.connectionState === 'open') {
+        return Promise.resolve({ ok: method })
+      }
+
+      return originalRequest.call(this, method, params, timeoutMs)
+    })
+
+    act(() => FakeWebSocket.instances[0].drop())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(mintCalls).toBe(2)
+
+    const callA = requestA('session.active_list')
+    const callB = requestB('pet.info')
+    await flushAsync()
+    expect(mintCalls).toBe(2)
+
+    await act(async () => {
+      attempt1Mint.resolve(oauthConn.wsUrl)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    await expect(callA).resolves.toEqual({ ok: 'session.active_list' })
+    await expect(callB).resolves.toEqual({ ok: 'pet.info' })
+    expect(mintCalls).toBe(2)
+    expect(configCalls).toBe(2)
+
+    await act(async () => {
+      heldConfigRefresh.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  })
+
+  it('surfaces primary reauth failure to joined useGatewayRequest callers without minting again', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(1)
+
+    const oauthConn = { ...primaryConn, authMode: 'oauth' as const }
+    const desktop = fakeDesktop()
+    const attempt1Mint = deferred<string>()
+    let mintCalls = 0
+
+    desktop.getConnection.mockResolvedValue(oauthConn)
+    desktop.getGatewayWsUrl.mockImplementation(() => {
+      mintCalls += 1
+
+      return mintCalls === 1 ? Promise.resolve(oauthConn.wsUrl) : attempt1Mint.promise
+    })
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    let requestA!: ReturnType<typeof useGatewayRequest>['requestGateway']
+
+    function RequesterA() {
+      requestA = useGatewayRequest().requestGateway
+
+      return null
+    }
+
+    render(
+      <>
+        <Harness />
+        <RequesterA />
+      </>
+    )
+    await flushAsync()
+    expect(mintCalls).toBe(1)
+
+    act(() => FakeWebSocket.instances[0].drop())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(mintCalls).toBe(2)
+
+    const callA = requestA('session.active_list').catch(err => err)
+    await flushAsync()
+    expect(mintCalls).toBe(2)
+
+    const reauthErr = Object.assign(new Error('Sign in again'), { needsOauthLogin: true })
+
+    await act(async () => {
+      attempt1Mint.reject(reauthErr)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    const firstError = await callA
+    expect(isGatewayReauthRequired(firstError)).toBe(true)
+    expect((firstError as Error).message).toContain('session has expired')
+    expect(mintCalls).toBe(2)
+
+    const callAfterReauth = requestA('session.active_list').catch(err => err)
+    await flushAsync()
+    const secondError = await callAfterReauth
+    expect(isGatewayReauthRequired(secondError)).toBe(true)
+    expect((secondError as Error).message).toContain('session has expired')
+    expect(mintCalls).toBe(2)
   })
 })

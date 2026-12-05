@@ -504,6 +504,21 @@ def _decode_spelled(glyphs: str) -> str:
     return ""
 
 
+def _spells_untyped_letter(text: str, typed: set[str]) -> bool:
+    """True when two glyphs, the first one never typed by the user, spell the UTF-8 bytes of a letter from
+    U+00C0 to U+01FF (lead byte C3 to C7). Anthropic models under ``json_schema`` spell accents they add on
+    their own this way (``SaudaĂ§ĂŁo`` for a "como está?" opener), so no typed character vouches for a repair,
+    and the code page is a guess: cp1250 reads ``ĂĄ`` as ``å`` where ISO-8859-2 reads ``á``. Clean Romanian
+    ``Ăş`` matches when the user never typed ``Ă``, and the caller then keeps the derived title."""
+    for lead, continuation in itertools.pairwise(text):
+        if lead in typed:
+            continue
+        letter = _decode_spelled(lead + continuation)
+        if letter.isalpha() and 0xC0 <= ord(letter) <= 0x1FF:
+            return True
+    return False
+
+
 def _repair_spelled_chars(text: str, typed: set[str]) -> Optional[str]:
     """``text`` with each character the user typed restored where the model spelled out its UTF-8 bytes
     (a model can emit that mixed with intact words, so a whole-string round trip cannot undo it, #149025).
@@ -511,7 +526,8 @@ def _repair_spelled_chars(text: str, typed: set[str]) -> Optional[str]:
     Only characters in ``typed`` (``_typed_chars`` of the title input) count as repairs, so ordinary text whose letters happen to form a
     UTF-8 sequence (Turkish ``İş``) stays as is. Once a repair proves the output is byte-damaged, a leftover
     letter or symbol the user never typed is undecodable residue (``μƒ``): None, so the caller keeps the
-    title derived from the user's own words."""
+    title derived from the user's own words. With nothing to repair, a letter spelled from glyphs the user
+    never typed (``_spells_untyped_letter``) is rejected the same way."""
     out: list[str] = []
     i, repaired = 0, False
     while i < len(text):
@@ -524,6 +540,9 @@ def _repair_spelled_chars(text: str, typed: set[str]) -> Optional[str]:
             out.append(text[i])
             i += 1
     if not repaired:
+        if _spells_untyped_letter(text, typed):
+            logger.debug("Rejecting title with byte-spelled letters the user never typed: %r", text)
+            return None
         return text
     fixed = "".join(out)
     if any(c not in typed and ord(c) > 0x7F and unicodedata.category(c)[0] in "LS" for c in fixed):

@@ -1522,6 +1522,38 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
     expect(runGatewayRestart).toHaveBeenCalledWith('workbot')
   })
 
+  it('badges a package whose agent half waits on a restart while its desktop half stays off (classic)', async () => {
+    $shellChoice.set(false)
+    $pluginDecisions.set({ 'meter-ui': false })
+    publishPlugin(
+      { id: 'meter-ui', name: 'Meter', kind: 'disk', status: 'disabled', packageName: 'meter' },
+      { activate: () => patchPlugin('meter-ui', { status: 'loaded' }), deactivate: () => undefined }
+    )
+    const meter = { description: '', key: 'meter', name: 'meter', source: 'git', version: '1' }
+    let status: 'enabled' | 'not enabled' = 'not enabled'
+
+    $agentPlugins.set([{ ...meter, status }])
+    requestGateway.mockImplementation(async (_method, params) => {
+      if (params?.action === 'toggle') {
+        status = params.enable ? 'enabled' : 'not enabled'
+
+        return { ok: true, restart_required: true, plugin: { ...meter, status } }
+      }
+
+      return { plugins: [{ ...meter, status }] }
+    })
+
+    const rendered = renderScopedPlugins({ agentControls: true, profile: null })
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'Agent: Meter' }))
+
+    await waitFor(() => expect(rendered.container.querySelector('[data-slot="plugin-restart-banner"]')).not.toBeNull())
+    // The package switch stays off (its desktop half is off by the user's choice); the badge still shows.
+    expect(screen.getByRole('switch', { name: 'Meter' }).getAttribute('aria-checked')).toBe('false')
+    expect(rendered.container.querySelector('[data-slot="plugin-restart-badge"]')).not.toBeNull()
+    $pluginDecisions.set({})
+  })
+
   it('raises no restart toast for a toggle reply that lands after the gateway connection was torn down', async () => {
     $shellChoice.set(true)
     let reply: (value: unknown) => void = () => undefined

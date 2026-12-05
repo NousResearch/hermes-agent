@@ -1154,10 +1154,12 @@ export const PluginsTab = memo(function PluginsTab({
         return null
       }
 
+      // The badge follows the agent half, as the banner and the detail notice do: a desktop half the user
+      // left off keeps the package switch off, but the agent half still waits on the restart.
       const needsRestart = Boolean(
-        on &&
-          agent?.key &&
-          isAgentPluginRestartRequired(pendingRestart, agent.key, scope, requestGateway.ownerKey)
+        agent?.status === 'enabled' &&
+        agent.key &&
+        isAgentPluginRestartRequired(pendingRestart, agent.key, scope, requestGateway.ownerKey)
       )
 
       const control = (

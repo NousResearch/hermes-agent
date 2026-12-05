@@ -211,6 +211,14 @@ def drop_other_access(path: Path) -> None:
         pass
 
 
+class _StatVersion(tuple):
+    """A file backend ``version``: the file's own stat signature, marked so ``cache_version`` can
+    take its racy decision from it instead of stat-ing the file a second time. Compares and hashes
+    as the plain signature tuple."""
+
+    __slots__ = ()
+
+
 class FileBackend:
     """The user layer is ``<home>/config.yaml`` on local disk."""
 
@@ -222,7 +230,7 @@ class FileBackend:
     def version_path(path: Path) -> tuple[int, int, int, int]:
         st = path.stat()  # before the import: a missing file must not need the utils stack (PM runtime)
         from utils import file_signature
-        return file_signature(st)
+        return _StatVersion(file_signature(st))
 
     @staticmethod
     def read_path(path: Path) -> Any:
@@ -260,13 +268,15 @@ class FileBackend:
 
     def cache_version(self, home: Path, version: tuple[Any, ...]) -> tuple[Any, ...]:
         # utils.file_cache_version's rule. ``version`` is config_version's opaque token, so the
-        # racy test takes the file's own signature. A worker whose config is a frozen snapshot
-        # never opens its profile's config.yaml, so its key stays stat-only.
+        # racy test takes the file's own signature: the token itself when this backend just took
+        # it (one stat per cache check), else a fresh one. A worker whose config is a frozen
+        # snapshot never opens its profile's config.yaml, so its key stays stat-only.
         from agent.safe_worker_policy import worker_config_snapshot
         from utils import racy_content_digest
         if worker_config_snapshot() is not None:
             return (*version, "")
-        return (*version, racy_content_digest(self.config_path(home), self.version(home)))
+        signature = version if isinstance(version, _StatVersion) else self.version(home)
+        return (*version, racy_content_digest(self.config_path(home), signature))
 
     def exists(self, home: Path) -> bool:
         return self.config_path(home).exists()

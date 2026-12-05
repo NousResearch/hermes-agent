@@ -273,6 +273,25 @@ def test_rotated_lineage_pages_in_display_order_after_a_transcript_rewrite(timel
     assert stale["entries"] == whole[:2] and stale["pagination"]["has_more"] is True
 
 
+def test_cursor_and_prompt_marks_survive_a_rotation_between_pages(timeline_store):
+    from agent.context_compressor import SUMMARY_PREFIX
+
+    db, client, _ = timeline_store
+    a, b, c = _turn("A", 10), _turn("B", 20), _turn("C", 30)
+    _append_batch(db, "timeline-root", [*a, *b, *c])
+    first = client.get("/api/sessions/timeline-root/timeline?limit=2").json()
+    assert [e["preview"] for e in first["entries"]] == ["A", "B"]
+    # The rotation carries B into the child, so B's representative row moves; its cursor must not.
+    _rotate(db, "timeline-root", "timeline-tip", [*b, *c])
+    _append_batch(db, "timeline-tip", _turn("D", 40))
+    rest = client.get("/api/sessions/timeline-root/timeline", params={
+        "limit": 2, "after_row_id": first["pagination"]["next_cursor"]}).json()
+    assert [e["preview"] for e in rest["entries"]] == ["C", "D"] and rest["pagination"]["has_more"] is False
+    display = client.get("/api/sessions/timeline-tip/messages?include_compacted=true").json()["messages"]
+    summary = next(m["id"] for m in display if str(m["content"]).startswith(SUMMARY_PREFIX))
+    assert client.get(f"/api/sessions/timeline-tip/messages/around?row_id={summary}").status_code == 404
+
+
 def test_lineage_jump_reads_one_snapshot_when_a_rewrite_lands_mid_read(timeline_store, monkeypatch):
     from persistence import MessageId, SessionId
     from persistence.sqlite.conversation._store import timeline
@@ -291,7 +310,8 @@ def test_lineage_jump_reads_one_snapshot_when_a_rewrite_lands_mid_read(timeline_
         return shown
 
     monkeypatch.setattr(timeline, "_lineage_display_rows", rewrite_once)
-    rewrites.append(([*_turn("A", 10), *_turn("D", 40)],))
+    # The rewrite deletes the listed rows: only the pinned snapshot still has their payloads.
+    rewrites.append(([*_turn("A", 10), *_turn("D", 40)], "PRESERVE_EXISTING_ARCHIVE"))
     page = db.messages.read_prompt_page(SessionId("timeline-tip"), MessageId(marks["C"]), limit=2)
     assert not rewrites and page is not None  # the old snapshot's whole page
     assert [m.as_wire_row()["content"] for m in page.messages] == ["C", "reply C"]

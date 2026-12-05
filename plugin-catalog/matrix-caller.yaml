@@ -1,0 +1,19 @@
+name: matrix-caller
+title: Matrix Caller
+repo: https://github.com/Iamlel/hermes-matrix-caller
+sha: f84862e73c7ff0e510d4183df9ebe5c294a49f3f
+description: Owner-only Matrix voice calls with Hermes in opt-in encrypted rooms. Requires self-hosted Synapse and LiveKit.
+maintainer: Iamlel
+tier: community
+category: voice
+version: "0.1.0"
+platforms: [linux]
+docs_url: https://github.com/Iamlel/hermes-matrix-caller#readme
+known_issues:
+  - Tested with Hermes v0.23.0. The companion controller uses private gateway APIs and may need changes for other versions.
+  - Requires a self-hosted Synapse server with the included broker, LiveKit, and a separately configured voice controller.
+capabilities:
+  provides_tools: [call_me_matrix, call_status]
+  provides_hooks: [pre_tool_call, pre_llm_call, post_compaction, on_session_reset, on_session_delete]
+  provides_middleware: []
+  requires_env: []

@@ -7,14 +7,12 @@ import {
   $gatewayBootGeneration,
   changeNoticeConnectionMatches,
   changeNoticeOwnerKey,
-  type DeltaWriteTarget,
   isDeltaTargetCurrent,
   type MergedOwnerSessionsDelta,
   type MergedSessionsChangeBatch,
   nextDeltaFenceTick,
   normalizeChangeConnectionId,
-  normalizeChangeProfile,
-  recordDeltaRefreshCommit
+  normalizeChangeProfile
 } from '@/store/live-sync'
 import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-projects'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
@@ -42,37 +40,8 @@ const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent
 const MAX_DELTA_FENCE_KEYS = 2048
 const deltaWriteEpochBySession = new Map<string, number>()
 
-export type DeltaWriteInvalidationScope =
-  | { connectionId: null | string; kind: 'connection' }
-  | { connectionId: null | string; kind: 'owner'; profile: string }
-  | { kind: 'all' }
-
 function deltaFenceKey(owner: { connectionId: null | string; profile: string }, sessionId: string): string {
   return `${changeNoticeOwnerKey(owner.connectionId, owner.profile)}\u0000${sessionId}`
-}
-
-/** Fence out already-in-flight single-row delta writes into the specified sidebar
- *  target(s) for the refreshed owners/connections so a slower pre-refresh GET cannot
- *  overwrite fresher rows, while keeping unrelated targets and owners intact. */
-export function invalidateSessionDeltaWrites(
-  scopes?: readonly DeltaWriteInvalidationScope[],
-  targets: readonly DeltaWriteTarget[] = ['recents', 'cron', 'messaging']
-): void {
-  const startedAt = nextDeltaFenceTick()
-  const effectiveScopes: readonly DeltaWriteInvalidationScope[] =
-    scopes && scopes.length > 0 ? scopes : [{ kind: 'all' }]
-
-  for (const target of targets) {
-    for (const scope of effectiveScopes) {
-      recordDeltaRefreshCommit({
-        ...(scope.kind !== 'all' ? { connectionId: scope.connectionId } : {}),
-        kind: scope.kind,
-        ...(scope.kind === 'owner' ? { profile: scope.profile } : {}),
-        startedAt,
-        target
-      })
-    }
-  }
 }
 
 function advanceDeltaWriteFence(owner: { connectionId: null | string; profile: string }, sessionId: string): number {

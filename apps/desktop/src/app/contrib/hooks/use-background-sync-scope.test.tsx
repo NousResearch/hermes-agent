@@ -15,9 +15,11 @@ import {
   $changeEventsAvailable,
   $projectsChangeTick,
   $sessionsChangeTick,
+  nextDeltaFenceTick,
   notifyProjectsChanged,
   notifySessionsChanged,
   projectsChangeNoticeForTick,
+  recordDeltaRefreshCommit,
   resetLiveSync,
   sessionsChangeNoticeForTick
 } from '@/store/live-sync'
@@ -792,8 +794,16 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
     )
 
     const refreshSessions = vi.fn(() => {
-      // Full refresh observes that s-def-2 was deleted.
+      const startedAt = nextDeltaFenceTick()
+      // Full refresh observes that s-def-2 was deleted and commits its recents watermark.
       setSessions([makeSession({ id: 's-def-1', last_active: 1000, title: 'Chat 1' })])
+      recordDeltaRefreshCommit({
+        connectionId: 'local',
+        kind: 'owner',
+        profile: 'default',
+        startedAt,
+        target: 'recents'
+      })
     })
 
     const { unmount } = renderHook(() =>
@@ -1118,6 +1128,107 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
 
     expect(refreshSessions).toHaveBeenCalledTimes(1)
     expect($sessions.get().find(r => r.id === 's-local-2')?.title).toBe('Local 2 renamed')
+
+    unmount()
+  })
+
+  it('does not discard an uncovered secondary delta when a legacy unscoped notice triggers a partial full refresh', async () => {
+    $shellChoice.set(true)
+    setSessions([
+      makeSession({ id: 's-local-1', last_active: 1000, profile: 'default', title: 'Local 1' }),
+      makeSession({
+        connection_id: 'homelab',
+        id: 's-sec-1',
+        last_active: 1000,
+        profile: 'default',
+        title: 'Homelab before'
+      })
+    ])
+
+    let resolveSecDelta!: (row: SessionInfo) => void
+    mockState.getSession.mockReset()
+    mockState.getSession.mockImplementationOnce(
+      () =>
+        new Promise<SessionInfo>(resolve => {
+          resolveSecDelta = resolve
+        })
+    )
+
+    const refreshSessions = vi.fn(() => {
+      const startedAt = nextDeltaFenceTick()
+      // Simulated unified list refresh that covers local but leaves homelab uncovered.
+      recordDeltaRefreshCommit({
+        connectionId: 'local',
+        excludedConnections: ['homelab'],
+        kind: 'all',
+        startedAt,
+        target: 'recents'
+      })
+    })
+
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: 'rt-1',
+        activeStoredSessionId: 's-local-1',
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript: noop,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions: noop,
+        refreshSessions,
+        requestGateway: vi.fn().mockResolvedValue({ sessions: [] }),
+        updateSessionState: vi.fn()
+      })
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    refreshSessions.mockClear()
+
+    // 1. Homelab starts a steady-state delta GET for s-sec-1.
+    await act(async () => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'sec-uncov-1',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s-sec-1'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'homelab', replayEpoch: 'ep-homelab' }
+      )
+      await Promise.resolve()
+    })
+    expect(mockState.getSession).toHaveBeenCalledTimes(1)
+
+    // 2. A legacy unscoped {} notice arrives; refreshSessions covers local only (homelab uncovered).
+    await act(async () => {
+      vi.advanceTimersByTime(10_100)
+      notifySessionsChanged({})
+      await Promise.resolve()
+    })
+    expect(refreshSessions).toHaveBeenCalledTimes(1)
+
+    // 3. Homelab's delta GET resolves: because homelab was uncovered, its rename must still land.
+    await act(async () => {
+      resolveSecDelta(
+        makeSession({
+          connection_id: 'homelab',
+          id: 's-sec-1',
+          last_active: 2500,
+          profile: 'default',
+          title: 'Homelab renamed while uncovered'
+        })
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect($sessions.get().find(r => r.id === 's-sec-1')?.title).toBe('Homelab renamed while uncovered')
 
     unmount()
   })

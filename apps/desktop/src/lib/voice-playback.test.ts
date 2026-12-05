@@ -31,6 +31,25 @@ vi.mock('@hermes/shared', async importOriginal => {
   }
 })
 
+const directVoice = vi.hoisted(() => ({
+  config: null as null | {
+    api_key: string
+    base_url: string
+    min_len: number
+    mode: 'direct'
+    model: string
+    provider: string
+    voice: string
+    wire: 'openai-tts'
+  },
+  synthesize: vi.fn<(tts: unknown, text: string) => Promise<ArrayBuffer>>(async () => new ArrayBuffer(16))
+}))
+
+vi.mock('@/lib/voice-client-direct', () => ({
+  directTtsConfig: async () => directVoice.config,
+  synthesizeSpeechClientDirect: (tts: unknown, text: string) => directVoice.synthesize(tts, text)
+}))
+
 vi.mock('@/hermes', () => ({
   getApiRequestProfile: () => null,
   getApiRequestConnection: () => null,
@@ -159,6 +178,8 @@ describe('voice-playback teardown (#91991)', () => {
     FakeSocket.instances = []
     FakeAudioContext.instances = []
     FakeAudio.instances = []
+    directVoice.config = null
+    directVoice.synthesize.mockReset().mockImplementation(async () => new ArrayBuffer(16))
     gateway.setNextUrl('ws://gateway.test/api/ws')
     vi.stubGlobal('WebSocket', FakeSocket)
     vi.stubGlobal('AudioContext', FakeAudioContext)
@@ -299,5 +320,102 @@ describe('voice-playback teardown (#91991)', () => {
     expect(secondWs.close).toHaveBeenCalled()
     expect(FakeAudioContext.instances[1]?.closed).toBe(true)
     expect($voicePlayback.get().status).toBe('idle')
+  })
+
+  it('ignores late WebSocket start and PCM frames delivered after stopVoicePlayback()', async () => {
+    const session = await liveSession()
+    const ws = FakeSocket.instances[0]
+    const savedOnMessage = ws.onmessage
+
+    stopVoicePlayback()
+    await expect(session.done).resolves.toBe('done')
+
+    // Even if a queued message callback fires after close, it must not open a
+    // new AudioContext or flip playback state back to speaking.
+    savedOnMessage?.({ data: JSON.stringify({ sample_rate: 24_000, type: 'start' }) })
+    savedOnMessage?.({ data: new ArrayBuffer(64) })
+
+    expect(FakeAudioContext.instances).toHaveLength(0)
+    expect($voicePlayback.get().status).toBe('idle')
+  })
+
+  it('settles a client-direct session as done (not fallback) when barged before the first audio arrives', async () => {
+    directVoice.config = {
+      api_key: 'k',
+      base_url: 'https://tts.test/v1',
+      min_len: 10,
+      mode: 'direct',
+      model: 'tts-1',
+      provider: 'openai',
+      voice: 'alloy',
+      wire: 'openai-tts'
+    }
+
+    let resolveSynthesis!: (bytes: ArrayBuffer) => void
+    directVoice.synthesize.mockImplementationOnce(
+      () =>
+        new Promise<ArrayBuffer>(resolve => {
+          resolveSynthesis = resolve
+        })
+    )
+
+    const session = await liveSession()
+    session.append('First sentence ready for synthesis. Second sentence queued.')
+    session.finish()
+
+    // Barge arrives before the first provider response lands (started === false).
+    stopVoicePlayback()
+
+    await expect(session.done).resolves.toBe('done')
+    expect($voicePlayback.get().status).toBe('idle')
+
+    // Late synthesis completion must not play audio or synthesize the queued second sentence.
+    resolveSynthesis(new ArrayBuffer(32))
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(FakeAudio.instances).toHaveLength(0)
+    expect(directVoice.synthesize).toHaveBeenCalledTimes(1)
+  })
+
+  it('cuts current client-direct audio and drops queued sentences on stopVoicePlayback()', async () => {
+    directVoice.config = {
+      api_key: 'k',
+      base_url: 'https://tts.test/v1',
+      min_len: 10,
+      mode: 'direct',
+      model: 'tts-1',
+      provider: 'openai',
+      voice: 'alloy',
+      wire: 'openai-tts'
+    }
+
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sentence-1')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+
+    try {
+      const session = await liveSession()
+      session.append('First sentence to play aloud. Second sentence should stay silent.')
+      session.finish()
+
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(FakeAudio.instances).toHaveLength(1)
+      expect($voicePlayback.get().status).toBe('speaking')
+
+      stopVoicePlayback()
+
+      await expect(session.done).resolves.toBe('done')
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(FakeAudio.instances[0]?.pause).toHaveBeenCalled()
+      expect(FakeAudio.instances[0]?.src).toBe('')
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:sentence-1')
+      expect(directVoice.synthesize).toHaveBeenCalledTimes(1)
+      expect(FakeAudio.instances).toHaveLength(1)
+      expect($voicePlayback.get().status).toBe('idle')
+    } finally {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+    }
   })
 })

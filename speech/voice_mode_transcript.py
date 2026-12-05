@@ -32,12 +32,91 @@ WHISPER_HALLUCINATIONS = {
 _HALLUCINATION_REPEAT_RE = re.compile(r'^(?:thank you|thanks|bye|you|ok|okay|the end|\.|\s|,|!)+$',
                                       flags=re.IGNORECASE)
 
+_MIN_REPETITIVE_TOKENS = 6
+_MAX_PHRASE_TOKENS = 12
+_MIN_PHRASE_REPEATS = 4
+_MIN_SINGLE_TOKEN_REPEATS = 6
+_LONG_SINGLE_WORD_CLAUSE_CHARS = 8
+_TOKEN_RE = re.compile(r"[^\W_]+", flags=re.UNICODE)
+_CLAUSE_SPLIT_RE = re.compile(r"[.!?,;:\n。！？、،]+")
+_EDGE_NOISE_RE = re.compile(r"""^[\s"'«»“”‘’\-—–]+|[\s"'«»“”‘’\-—–]+$""")
+
+
+def _has_consecutive_token_loop(tokens: list[str]) -> bool:
+    n = len(tokens)
+    if n < _MIN_REPETITIVE_TOKENS:
+        return False
+
+    min_covered = (n * 4 + 4) // 5
+    max_start = n - min_covered
+    max_phrase_len = min(_MAX_PHRASE_TOKENS, n // _MIN_PHRASE_REPEATS)
+
+    for phrase_len in range(1, max_phrase_len + 1):
+        min_repeats = _MIN_SINGLE_TOKEN_REPEATS if phrase_len == 1 else _MIN_PHRASE_REPEATS
+        for start in range(max_start + 1):
+            phrase = tokens[start : start + phrase_len]
+            repeats = 1
+            while start + (repeats + 1) * phrase_len <= n:
+                nxt = start + repeats * phrase_len
+                if tokens[nxt : nxt + phrase_len] != phrase:
+                    break
+                repeats += 1
+            if repeats >= min_repeats and repeats * phrase_len >= min_covered:
+                return True
+
+    return False
+
+
+def _has_repeated_clause_loop(cleaned: str) -> bool:
+    clauses = []
+    for part in _CLAUSE_SPLIT_RE.split(cleaned):
+        normalized = re.sub(r"\s+", " ", _EDGE_NOISE_RE.sub("", part)).strip()
+        if normalized:
+            clauses.append(normalized)
+
+    if len(clauses) < _MIN_PHRASE_REPEATS:
+        return False
+
+    counts: dict[str, int] = {}
+    total_chars = 0
+    for clause in clauses:
+        counts[clause] = counts.get(clause, 0) + 1
+        total_chars += len(clause)
+
+    if total_chars == 0:
+        return False
+
+    min_covered_chars = (total_chars * 4 + 4) // 5
+    for clause, count in counts.items():
+        word_count = len(_TOKEN_RE.findall(clause))
+        min_count = (
+            _MIN_PHRASE_REPEATS
+            if word_count >= 2 or len(clause) >= _LONG_SINGLE_WORD_CLAUSE_CHARS
+            else _MIN_SINGLE_TOKEN_REPEATS
+        )
+        if count >= min_count and count * len(clause) >= min_covered_chars:
+            return True
+
+    return False
+
+
+def is_repetitive_hallucination(transcript: str) -> bool:
+    """True when *transcript* is dominated (>=80%) by a repeated phrase loop
+    (common Whisper decoding drift on background video/music/ambient audio)."""
+    cleaned = (transcript or "").strip().lower()
+    if not cleaned:
+        return False
+    tokens = _TOKEN_RE.findall(cleaned)
+    return _has_consecutive_token_loop(tokens) or _has_repeated_clause_loop(cleaned)
+
 
 def is_whisper_hallucination(transcript: str) -> bool:
-    """Check if a transcript is a known Whisper hallucination on silence."""
+    """Check if a transcript is a known Whisper hallucination on silence
+    or a runaway repetitive decoding loop."""
     cleaned = transcript.strip().lower()
     return (not cleaned or cleaned.rstrip('.!') in WHISPER_HALLUCINATIONS
-            or bool(_HALLUCINATION_REPEAT_RE.match(cleaned)))
+            or bool(_HALLUCINATION_REPEAT_RE.match(cleaned))
+            or is_repetitive_hallucination(cleaned))
 
 
 DEFAULT_VOICE_STOP_PHRASES = ("stop",)

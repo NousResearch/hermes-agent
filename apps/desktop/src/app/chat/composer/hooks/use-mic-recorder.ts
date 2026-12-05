@@ -7,6 +7,106 @@ import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
 
 type BrowserAudioContext = typeof AudioContext
 
+const ADAPTIVE_FLOOR_CALIBRATION_MS = 400
+const ADAPTIVE_FLOOR_SAMPLE_CAP = 200
+const ADAPTIVE_FLOOR_MULTIPLIER = 2.2
+const ADAPTIVE_THRESHOLD_CEILING = 0.35
+const SUSTAINED_SPEECH_MAJORITY = 0.75
+
+function medianLevel(samples: readonly number[]): number {
+  if (samples.length === 0) {
+    return 0
+  }
+
+  return [...samples].sort((a, b) => a - b)[samples.length >> 1] ?? 0
+}
+
+function createSpeechDetector(
+  options: Pick<MicRecorderOptions, 'adaptiveFloor' | 'silenceLevel' | 'sustainedSpeechMs'>
+) {
+  const speechThreshold = options.silenceLevel ?? 0
+  const adaptiveFloor = Boolean(options.adaptiveFloor)
+  const sustainedSpeechMs = options.sustainedSpeechMs ?? 0
+  const floorSamples: number[] = []
+  const recentAbove: { above: boolean; at: number }[] = []
+  let calibratedSince: number | null = null
+  let floorLocked = !adaptiveFloor
+  let ambientFloor = 0
+
+  const pushFloorSample = (level: number) => {
+    floorSamples.push(level)
+
+    if (floorSamples.length > ADAPTIVE_FLOOR_SAMPLE_CAP) {
+      floorSamples.shift()
+    }
+
+    ambientFloor = medianLevel(floorSamples)
+  }
+
+  const currentThreshold = (normalized: number, now: number, heardSpeech: boolean) => {
+    if (!adaptiveFloor) {
+      return speechThreshold
+    }
+
+    if (!floorLocked) {
+      calibratedSince ??= now
+      pushFloorSample(normalized)
+
+      if (now - calibratedSince >= ADAPTIVE_FLOOR_CALIBRATION_MS) {
+        floorLocked = true
+      }
+    }
+
+    let threshold = Math.min(
+      Math.max(speechThreshold, ambientFloor * ADAPTIVE_FLOOR_MULTIPLIER),
+      ADAPTIVE_THRESHOLD_CEILING
+    )
+
+    if (floorLocked && !heardSpeech && normalized < threshold) {
+      pushFloorSample(normalized)
+      threshold = Math.min(
+        Math.max(speechThreshold, ambientFloor * ADAPTIVE_FLOOR_MULTIPLIER),
+        ADAPTIVE_THRESHOLD_CEILING
+      )
+    }
+
+    return threshold
+  }
+
+  const isSustainedSpeech = (above: boolean, now: number) => {
+    if (sustainedSpeechMs <= 0) {
+      return above
+    }
+
+    recentAbove.push({ above, at: now })
+
+    while (recentAbove.length && now - recentAbove[0].at > sustainedSpeechMs) {
+      recentAbove.shift()
+    }
+
+    const aboveCount = recentAbove.reduce((count, sample) => count + (sample.above ? 1 : 0), 0)
+    const spanMs = recentAbove.length ? now - recentAbove[0].at : 0
+
+    return (
+      above &&
+      spanMs >= sustainedSpeechMs * SUSTAINED_SPEECH_MAJORITY &&
+      aboveCount >= recentAbove.length * SUSTAINED_SPEECH_MAJORITY
+    )
+  }
+
+  return (normalized: number, now: number, heardSpeech: boolean): boolean => {
+    const threshold = currentThreshold(normalized, now, heardSpeech)
+
+    if (heardSpeech) {
+      return normalized >= threshold
+    }
+
+    const above = floorLocked && normalized >= threshold
+
+    return isSustainedSpeech(above, now)
+  }
+}
+
 export interface MicRecorderOptions {
   onLevel?: (level: number) => void
   onError?: (error: Error) => void
@@ -17,6 +117,14 @@ export interface MicRecorderOptions {
   silenceLevel?: number
   silenceMs?: number
   idleSilenceMs?: number
+  /** Calibrate a rolling ambient noise floor so steady background playback
+   *  (e.g. a video playing while the user is silent) raises the speech trigger
+   *  instead of latching `heardSpeech`. Off by default. */
+  adaptiveFloor?: boolean
+  /** Require speech to remain above threshold for this long (windowed
+   *  majority) before latching `heardSpeech`. Omitted/0 keeps single-frame
+   *  detection. */
+  sustainedSpeechMs?: number
   /** Live PCM tap (streaming dictation): mono s16le chunks at the meter context's rate, which
    *  `onPcmRate` reports once before the first chunk. The MediaRecorder blob is unaffected. */
   onPcm?: (chunk: ArrayBuffer) => void
@@ -217,6 +325,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       const audioContext = new AudioContextCtor()
       let meterStartedAt = audioContext.currentTime * 1_000
       const source = audioContext.createMediaStreamSource(stream)
+      const isSpeechFrame = createSpeechDetector(options)
 
       audioContextRef.current = audioContext
 
@@ -249,7 +358,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
           const speechThreshold = options.silenceLevel ?? 0
 
           if (speechThreshold > 0 && options.onSilence && !silenceTriggeredRef.current) {
-            if (normalized >= speechThreshold) {
+            if (isSpeechFrame(normalized, now, heardSpeechRef.current)) {
               heardSpeechRef.current = true
               silenceStartedAtRef.current = null
 

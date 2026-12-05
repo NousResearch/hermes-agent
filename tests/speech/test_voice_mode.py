@@ -534,6 +534,31 @@ class TestWhisperHallucinationFilter:
         assert is_whisper_hallucination("Hello, how are you?") is False
         assert is_whisper_hallucination("Thank you for your help with the project.") is False
         assert is_whisper_hallucination("Can you explain this code?") is False
+        assert is_whisper_hallucination("no no no") is False
+        assert is_whisper_hallucination("wait wait wait") is False
+        assert is_whisper_hallucination("Wait. Wait. Wait. Wait.") is False
+        assert is_whisper_hallucination("Than-k you. thank! you") is False
+        assert is_whisper_hallucination(
+            "Check file one. Check file two. Check file three. Check file four."
+        ) is False
+        assert is_whisper_hallucination(
+            "Please check why the log prints hello world hello world hello world hello world at startup"
+        ) is False
+
+    def test_repetitive_loop_hallucinations_filtered(self):
+        from speech.voice_mode_transcript import is_repetitive_hallucination, is_whisper_hallucination
+
+        loops = [
+            "Thank you for watching. " * 12,
+            "I'll be right back. " * 20,
+            "Subscribe now. Subscribe now. Uh. Subscribe now. Subscribe now. Subscribe now.",
+            "yeah yeah yeah yeah yeah yeah",
+            "ご視聴ありがとうございました。" * 4,
+            "شكرا جزيلا. " * 4,
+        ]
+        for transcript in loops:
+            assert is_repetitive_hallucination(transcript) is True
+            assert is_whisper_hallucination(transcript) is True
 
 
 # ============================================================================

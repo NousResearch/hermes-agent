@@ -476,6 +476,7 @@ export const frOverrides = {
         "Le micro nécessite une connexion sécurisée. Ouvrez la Webapp en HTTPS, ou via un tunnel SSH vers 127.0.0.1, pour l'utiliser.",
       microphonePermissionDenied: "L'autorisation du microphone a été refusée.",
       microphoneStartFailed: "Impossible de démarrer l'enregistrement du microphone.",
+      bargeInUnavailable: "L'interruption vocale n'est pas disponible pour cette réponse.",
       microphoneUnsupported: "Ce runtime ne prend pas en charge l'enregistrement micro.",
       noMicrophone: "Aucun microphone n'a été trouvé.",
       noSpeechDetected: 'Aucune parole détectée',

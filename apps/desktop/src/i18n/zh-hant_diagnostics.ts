@@ -58,6 +58,7 @@ export const zhHantDiagnostics = {
       microphoneNeedsHttps: '麥克風需要安全連線。請透過 HTTPS 或到 127.0.0.1 的 SSH 通道開啟 Webapp 後使用。',
       microphonePermissionDenied: '麥克風權限被拒絕。',
       microphoneStartFailed: '無法開始麥克風錄音。',
+      bargeInUnavailable: '此回覆暫時無法使用語音打斷。',
       microphoneUnsupported: '目前執行環境不支援麥克風錄音。',
       noMicrophone: '找不到麥克風。',
       noSpeechDetected: '未偵測到語音',

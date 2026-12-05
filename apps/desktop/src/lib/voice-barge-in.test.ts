@@ -434,4 +434,82 @@ describe('barge capture on the audio clock', () => {
 
     expect(onUtterance).not.toHaveBeenCalled()
   })
+
+  it('notifies onFailure when the meter fails before speech detection without triggering onUtterance', async () => {
+    const onFailure = vi.fn()
+    const onUtterance = vi.fn()
+    monitorSpeechDuringPlayback({ isPlaying: () => true, onFailure, onSpeech: vi.fn(), onUtterance })
+    await flushMicrotasks()
+    advance(600)
+
+    const fail = meter.onError!
+    fail()
+    fail()
+    await flushMicrotasks()
+
+    expect(onFailure).toHaveBeenCalledOnce()
+    expect(onUtterance).not.toHaveBeenCalled()
+    expect(CaptureRecorder.instances[0].stops).toBe(1)
+  })
+
+  it('notifies onFailure on getUserMedia failure unless explicitly stopped first', async () => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => Promise.reject(new Error('device busy'))) }
+    })
+
+    const onFailure = vi.fn()
+    monitorSpeechDuringPlayback({ isPlaying: () => true, onFailure, onSpeech: vi.fn() })
+    await flushMicrotasks()
+    expect(onFailure).toHaveBeenCalledOnce()
+
+    const onCancelledFailure = vi.fn()
+    const stop = monitorSpeechDuringPlayback({
+      isPlaying: () => true,
+      onFailure: onCancelledFailure,
+      onSpeech: vi.fn()
+    })
+    stop()
+    await flushMicrotasks()
+    expect(onCancelledFailure).not.toHaveBeenCalled()
+  })
+
+  it('notifies onFailure when an audio track ends before speech detection', async () => {
+    const track = new EventTarget() as EventTarget & { readyState: string; stop: () => void }
+    track.readyState = 'live'
+    track.stop = vi.fn()
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: async () => ({ getTracks: () => [track] }) }
+    })
+
+    const onFailure = vi.fn()
+    monitorSpeechDuringPlayback({ isPlaying: () => true, onFailure, onSpeech: vi.fn() })
+    await flushMicrotasks()
+    advance(600)
+
+    track.readyState = 'ended'
+    track.dispatchEvent(new Event('ended'))
+    await flushMicrotasks()
+
+    expect(onFailure).toHaveBeenCalledOnce()
+    expect(track.stop).toHaveBeenCalled()
+  })
+
+  it('does not call onFailure when the meter fails after speech has already tripped', async () => {
+    const onFailure = vi.fn()
+    const onUtterance = vi.fn()
+    monitorSpeechDuringPlayback({ isPlaying: () => false, onFailure, onSpeech: vi.fn(), onUtterance })
+    await flushMicrotasks()
+    advance(600)
+    micLevel = 0.2
+    advance(500)
+
+    meter.onError?.()
+    await flushMicrotasks()
+
+    expect(onFailure).not.toHaveBeenCalled()
+    expect(onUtterance.mock.calls).toEqual([[null]])
+  })
 })

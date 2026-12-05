@@ -886,9 +886,9 @@
   min-width: 0;
   /* The directory follows the pane, not the window: with the sidebar open or a split stage the
      card narrows while the viewport stays wide, so the grid asks its own wrapper how much room
-     it has. (`container-type` here establishes layout containment; `.conn-sections` holds no
+     it has. (A named `container` here establishes layout containment; `.conn-sections` holds no
      fixed or sticky descendants — the sheet portals to `<body>` — so that is inert.) */
-  container-type: inline-size;
+  container: conn-sections / inline-size;
 }
 
 :root[data-shell='portal'] .conn-section-link {
@@ -929,7 +929,7 @@
    sidebar open (or a split stage) collapses exactly as a narrow window does. A one-item
    section keeps its half-width card in the wide grid, and the fold leaves it full width, as
    the 640px viewport rule below already does. */
-@container (max-width: 40rem) {
+@container conn-sections (max-width: 40rem) {
   :root[data-shell='portal'] .conn-grid {
     grid-template-columns: minmax(0, 1fr);
   }

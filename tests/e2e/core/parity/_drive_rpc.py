@@ -40,19 +40,13 @@ READY_TIMEOUT = 120.0
 class RpcClient:
     """Minimal JSON-RPC 2.0 client over a line/frame transport (``send`` + ``recv`` callables)."""
 
-    def __init__(
-        self,
-        send: Callable[[str], None],
-        frames: queue.Queue[str | None],
-        *,
-        on_server_request: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
-    ) -> None:
+    def __init__(self, send: Callable[[str], None], frames: queue.Queue[str | None]) -> None:
         self._send = send
         self._frames = frames
         self._next_id = 0
         self.events: list[dict[str, Any]] = []
         self._responses: dict[Any, dict[str, Any]] = {}
-        self.on_server_request = on_server_request
+        self.on_server_request: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None
 
     def _pump(self, timeout: float) -> bool:
         try:

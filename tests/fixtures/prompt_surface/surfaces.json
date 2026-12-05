@@ -5,7 +5,7 @@
       "stable": 1836,
       "volatile": 1268
     },
-    "tool_tokens": 9444,
+    "tool_tokens": 9845,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -15,6 +15,7 @@
       "execute_code",
       "memory",
       "patch",
+      "process_manage",
       "read_file",
       "search_files",
       "skill_manage",
@@ -36,7 +37,7 @@
       "stable": 1225,
       "volatile": 1268
     },
-    "tool_tokens": 9444,
+    "tool_tokens": 9845,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -46,6 +47,7 @@
       "execute_code",
       "memory",
       "patch",
+      "process_manage",
       "read_file",
       "search_files",
       "skill_manage",
@@ -67,7 +69,7 @@
       "stable": 1646,
       "volatile": 1266
     },
-    "tool_tokens": 9444,
+    "tool_tokens": 9845,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -77,6 +79,7 @@
       "execute_code",
       "memory",
       "patch",
+      "process_manage",
       "read_file",
       "search_files",
       "skill_manage",
@@ -98,7 +101,7 @@
       "stable": 2420,
       "volatile": 1264
     },
-    "tool_tokens": 9524,
+    "tool_tokens": 9925,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -108,6 +111,7 @@
       "execute_code",
       "memory",
       "patch",
+      "process_manage",
       "read_file",
       "search_files",
       "skill_manage",
@@ -129,7 +133,7 @@
       "stable": 1225,
       "volatile": 1268
     },
-    "tool_tokens": 9444,
+    "tool_tokens": 9845,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -139,6 +143,7 @@
       "execute_code",
       "memory",
       "patch",
+      "process_manage",
       "read_file",
       "search_files",
       "skill_manage",
@@ -160,7 +165,7 @@
       "stable": 1018,
       "volatile": 1268
     },
-    "tool_tokens": 9444,
+    "tool_tokens": 9845,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -170,6 +175,7 @@
       "execute_code",
       "memory",
       "patch",
+      "process_manage",
       "read_file",
       "search_files",
       "skill_manage",
@@ -191,7 +197,7 @@
       "stable": 1552,
       "volatile": 1269
     },
-    "tool_tokens": 10100,
+    "tool_tokens": 10501,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -201,6 +207,7 @@
       "execute_code",
       "memory",
       "patch",
+      "process_manage",
       "react_to_message",
       "read_file",
       "search_files",
@@ -223,7 +230,7 @@
       "stable": 1244,
       "volatile": 1269
     },
-    "tool_tokens": 9444,
+    "tool_tokens": 9845,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -233,6 +240,7 @@
       "execute_code",
       "memory",
       "patch",
+      "process_manage",
       "read_file",
       "search_files",
       "skill_manage",
@@ -254,7 +262,7 @@
       "stable": 1330,
       "volatile": 1269
     },
-    "tool_tokens": 9444,
+    "tool_tokens": 9845,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -264,6 +272,7 @@
       "execute_code",
       "memory",
       "patch",
+      "process_manage",
       "read_file",
       "search_files",
       "skill_manage",

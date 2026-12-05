@@ -299,6 +299,40 @@ function pruneClosedTileSignatures(
   }
 }
 
+function pruneClosedTileRequestSequences(
+  tileRequestSequencesRef: MutableRefObject<Map<string, number>> | undefined,
+  tiles: readonly TileTranscriptTarget[]
+): void {
+  if (!tileRequestSequencesRef) {
+    return
+  }
+
+  const openKeys = new Set(tiles.map(tileTranscriptSignatureKey))
+
+  for (const key of tileRequestSequencesRef.current.keys()) {
+    if (!openKeys.has(key)) {
+      tileRequestSequencesRef.current.delete(key)
+    }
+  }
+}
+
+function beginTileTranscriptRequest(
+  signatureKey: string,
+  requestSequenceRef: MutableRefObject<number>,
+  tileRequestSequencesRef: MutableRefObject<Map<string, number>> | undefined
+): () => boolean {
+  if (!tileRequestSequencesRef) {
+    const requestId = ++requestSequenceRef.current
+
+    return () => requestId !== requestSequenceRef.current
+  }
+
+  const requestId = (tileRequestSequencesRef.current.get(signatureKey) ?? 0) + 1
+  tileRequestSequencesRef.current.set(signatureKey, requestId)
+
+  return () => tileRequestSequencesRef.current.get(signatureKey) !== requestId
+}
+
 export async function reconcileTileTranscripts({
   preserveOtherSignatures = false,
   requestSequenceRef,
@@ -324,16 +358,7 @@ export async function reconcileTileTranscripts({
 
   if (!preserveOtherSignatures) {
     pruneClosedTileSignatures(signatureRef, tiles)
-
-    if (tileRequestSequencesRef) {
-      const openKeys = new Set(tiles.map(tileTranscriptSignatureKey))
-
-      for (const key of tileRequestSequencesRef.current.keys()) {
-        if (!openKeys.has(key)) {
-          tileRequestSequencesRef.current.delete(key)
-        }
-      }
-    }
+    pruneClosedTileRequestSequences(tileRequestSequencesRef, tiles)
   }
 
   for (const tile of tiles) {
@@ -383,18 +408,7 @@ export async function reconcileTileTranscripts({
       }
     }
 
-    const requestId = tileRequestSequencesRef
-      ? (tileRequestSequencesRef.current.get(signatureKey) ?? 0) + 1
-      : ++requestSequenceRef.current
-
-    if (tileRequestSequencesRef) {
-      tileRequestSequencesRef.current.set(signatureKey, requestId)
-    }
-
-    const requestSuperseded = () =>
-      tileRequestSequencesRef
-        ? tileRequestSequencesRef.current.get(signatureKey) !== requestId
-        : requestId !== requestSequenceRef.current
+    const requestSuperseded = beginTileTranscriptRequest(signatureKey, requestSequenceRef, tileRequestSequencesRef)
 
     try {
       const replay = pendingSessionReplay(runtimeSessionId)

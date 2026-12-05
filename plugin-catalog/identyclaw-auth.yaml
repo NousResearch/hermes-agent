@@ -1,18 +1,20 @@
 name: identyclaw-auth
 title: IdentyClaw Auth
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 049ae1eced8c943b3d9529ca3ed03e307acc5ea0
+sha: 7721bb0bbe59aec10a5fb5856e955ad1588cdaf2
 subdir: packages/auth
-version: "0.4.1"
+version: "0.4.5"
 description: >-
   Passport identity for Hermes: enroll a NEAR account, host-login JWT sessions,
-  HOLA peer handshake, and detached file hash/sign/verify (identyclaw.filesign.v1)
-  including API quorum timestamps (holanonce16ts / filesign sign-hash) and WITNESS
-  packages. Bundles the identyclaw skill, hermes identyclaw CLI, and a localhost
-  Node RODiT sidecar used by the optional identyclaw-webhooks and identyclaw-a2a
-  peer packages in the same monorepo (Passport A2A Path A sits beside core a2a).
-  Disclosure — after install run `hermes identyclaw install-deps` (npm ci in the
-  plugin directory; needs Node ≥22.19); may create one NEAR implicit account under
+  HOLA peer handshake, thin QR/MFSK encode-decode channel tools (@rodit/hola-*),
+  optional presence-control stub, and detached file hash/sign/verify
+  (identyclaw.filesign.v1) including API quorum timestamps (holanonce16ts /
+  filesign sign-hash) and WITNESS packages. Bundles the identyclaw skill, hermes
+  identyclaw CLI, and a localhost Node RODiT sidecar used by the optional
+  identyclaw-webhooks and identyclaw-a2a peer packages in the same monorepo
+  (Passport A2A Path A sits beside core a2a). Disclosure — after install run
+  `hermes identyclaw install-deps` (npm ci in the plugin directory; needs
+  Node ≥22.19); may create one NEAR implicit account under
   $HERMES_HOME/secrets/near-credentials/ and cache API JWTs under
   $HERMES_HOME/secrets/identyclaw/; HTTPS calls to https://api.identyclaw.com
   (login, holanonce, sign-hash, HOLA verify, filesign api-pubkey/check-hmac,
@@ -40,6 +42,11 @@ capabilities:
     - identyclaw_request
     - identyclaw_create_hola
     - identyclaw_verify_hola
+    - identyclaw_encode_qr
+    - identyclaw_decode_qr
+    - identyclaw_encode_mfsk
+    - identyclaw_decode_mfsk
+    - identyclaw_presence_status
     - identyclaw_hash_file
     - identyclaw_fetch_timestamp
     - identyclaw_sign_file

@@ -1,0 +1,552 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { selectPortalOwnersForChangeBatches } from '@/app/chat/sidebar/portal/portal-sidebar'
+import { handleLifecycleEvent } from '@/app/session/hooks/use-message-stream/gateway-event/lifecycle'
+import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
+import type { SessionInfo } from '@/hermes'
+import {
+  $changeEventsAvailable,
+  $projectsChangeTick,
+  $sessionsChangeTick,
+  createProjectsChangeBatch,
+  createSessionsChangeBatch,
+  mergeProjectsChangeBatch,
+  mergeSessionsChangeBatch,
+  notifyProjectsChanged,
+  notifySessionsChanged,
+  projectsChangeNoticeForTick,
+  resetLiveSync,
+  sessionsChangeNoticeForTick
+} from '@/store/live-sync'
+import { $activeGatewayProfile, setShowAllProfiles } from '@/store/profile'
+import { $sessions, setSessions } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
+
+const mockState = vi.hoisted(() => ({
+  getLatestSessionMessages: vi.fn(),
+  getSession: vi.fn(),
+  refreshProjects: vi.fn(),
+  refreshProjectTree: vi.fn(),
+  sharedPrimaryRoute: vi.fn()
+}))
+
+vi.mock('@/hermes', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return {
+    ...actual,
+    getLatestSessionMessages: (...args: unknown[]) => mockState.getLatestSessionMessages(...args),
+    getSession: (...args: unknown[]) => mockState.getSession(...args)
+  }
+})
+
+vi.mock('@/store/gateway-shared-route', () => ({
+  sharedPrimaryRoute: (...args: unknown[]) => mockState.sharedPrimaryRoute(...args)
+}))
+
+vi.mock('@/store/projects', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return {
+    ...actual,
+    refreshProjects: (...args: unknown[]) => mockState.refreshProjects(...args),
+    refreshProjectTree: (...args: unknown[]) => mockState.refreshProjectTree(...args)
+  }
+})
+
+import { resetLiveRuntimeTracking, useBackgroundSync } from './use-background-sync'
+
+const noop = () => undefined
+
+function makeSession(overrides: Partial<SessionInfo> & { id: string }): SessionInfo {
+  return {
+    archived: false,
+    ended_at: null,
+    input_tokens: 0,
+    is_active: true,
+    last_active: 1000,
+    message_count: 2,
+    model: 'claude',
+    output_tokens: 0,
+    pinned: false,
+    preview: 'Hello',
+    profile: 'default',
+    source: 'desktop',
+    started_at: 1000,
+    title: 'Chat',
+    tool_call_count: 0,
+    ...overrides
+  }
+}
+
+function makeLifecycleCtx(
+  event: Record<string, unknown>,
+  fromActiveSource: boolean
+): GatewayEventContext {
+  return {
+    deps: {
+      activeSessionIdRef: { current: null },
+      activeStoredSessionIdRef: { current: null },
+      requestActiveTranscriptRefresh: vi.fn(),
+      setActiveSessionState: vi.fn(),
+      setSessions: vi.fn(),
+      updateSessionState: vi.fn()
+    },
+    event: event as unknown as GatewayEventContext['event'],
+    fromActiveSource: () => fromActiveSource,
+    payload: event.payload,
+    sessionId: null,
+    updateSession: vi.fn()
+  } as unknown as GatewayEventContext
+}
+
+describe('HADESK-357 scoped change-notice routing in Desktop', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.clearAllMocks()
+    resetLiveSync()
+    resetLiveRuntimeTracking()
+    $sessionsChangeTick.set(0)
+    $projectsChangeTick.set(0)
+    $changeEventsAvailable.set(true)
+    $activeGatewayProfile.set('default')
+    setShowAllProfiles(false)
+    $shellChoice.set(false)
+    $sessionTiles.set([])
+    setSessions([
+      makeSession({ id: 's-def-1', last_active: 1000, preview: 'Hello', title: 'Default chat 1' }),
+      makeSession({ id: 's-def-2', last_active: 900, preview: 'World', title: 'Default chat 2' })
+    ])
+    mockState.sharedPrimaryRoute.mockResolvedValue(false)
+    mockState.refreshProjects.mockResolvedValue(undefined)
+    mockState.refreshProjectTree.mockResolvedValue(undefined)
+    mockState.getLatestSessionMessages.mockResolvedValue({ messages: [] })
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  it('ignores sessions.changed for an untouched profile and remote connection (0 RPCs)', async () => {
+    const refreshSessions = vi.fn().mockResolvedValue(undefined)
+    const refreshMessagingSessions = vi.fn().mockResolvedValue(undefined)
+    const refreshActiveTranscript = vi.fn()
+    const requestGateway = vi.fn().mockResolvedValue({ sessions: [] })
+
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: 'rt-1',
+        activeStoredSessionId: 's-def-1',
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions,
+        refreshSessions,
+        requestGateway,
+        updateSessionState: vi.fn()
+      })
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    refreshSessions.mockClear()
+    refreshMessagingSessions.mockClear()
+    refreshActiveTranscript.mockClear()
+    mockState.refreshProjectTree.mockClear()
+    requestGateway.mockClear()
+
+    // Unrelated profile on local gateway.
+    act(() => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'other-prof-1',
+          changes: [{ profile: 'coder', seq: 1, session_ids: ['s-coder-1'], tree_changed: false }],
+          profiles: ['coder']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      vi.advanceTimersByTime(6_000)
+    })
+
+    // Unrelated remote connection even for profile='default'.
+    act(() => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'remote-1',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s-home-1'], tree_changed: true }],
+          profiles: ['default']
+        },
+        { connectionId: 'homelab', replayEpoch: 'ep-home' }
+      )
+      vi.advanceTimersByTime(6_000)
+    })
+
+    expect(refreshSessions).not.toHaveBeenCalled()
+    expect(refreshMessagingSessions).not.toHaveBeenCalled()
+    expect(mockState.refreshProjectTree).not.toHaveBeenCalled()
+    expect(mockState.getSession).not.toHaveBeenCalled()
+    expect(requestGateway).not.toHaveBeenCalled()
+    expect(refreshActiveTranscript).not.toHaveBeenCalled()
+
+    // In Portal multi-agent mode ($portalPreferred=true), coder's steady-state
+    // update patches ONLY the named row via getSession without full list/tree/live-status RPCs.
+    $shellChoice.set(true)
+    mockState.getSession.mockResolvedValueOnce(
+      makeSession({
+        id: 's-coder-2',
+        last_active: 2500,
+        message_count: 3,
+        profile: 'coder',
+        title: 'Coder chat 2'
+      })
+    )
+    await act(async () => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'portal-coder-2',
+          changes: [{ profile: 'coder', seq: 2, session_ids: ['s-coder-2'], tree_changed: false }],
+          profiles: ['coder']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockState.getSession).toHaveBeenCalledTimes(1)
+    expect(mockState.getSession).toHaveBeenCalledWith('s-coder-2', { connectionId: 'local', profile: 'coder' })
+    expect(refreshSessions).not.toHaveBeenCalled()
+    expect(mockState.refreshProjectTree).not.toHaveBeenCalled()
+    expect(requestGateway).not.toHaveBeenCalled()
+    expect(refreshActiveTranscript).not.toHaveBeenCalled()
+
+    unmount()
+  })
+
+  it('patches only the changed chat row via getSession without full list/tree/transcript refreshes when tree_changed is false', async () => {
+    const refreshSessions = vi.fn().mockResolvedValue(undefined)
+    const refreshMessagingSessions = vi.fn().mockResolvedValue(undefined)
+    const refreshActiveTranscript = vi.fn()
+    const requestGateway = vi.fn().mockResolvedValue({ sessions: [] })
+
+    mockState.getSession.mockResolvedValueOnce(
+      makeSession({
+        id: 's-def-2',
+        last_active: 2000,
+        message_count: 4,
+        preview: null,
+        started_at: 900,
+        title: 'Updated chat 2'
+      })
+    )
+
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: 'rt-1',
+        activeStoredSessionId: 's-def-1', // viewing s-def-1, NOT s-def-2!
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions,
+        refreshSessions,
+        requestGateway,
+        updateSessionState: vi.fn()
+      })
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    refreshSessions.mockClear()
+    refreshMessagingSessions.mockClear()
+    refreshActiveTranscript.mockClear()
+    mockState.refreshProjectTree.mockClear()
+    requestGateway.mockClear()
+
+    await act(async () => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'delta-1',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s-def-2'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockState.getSession).toHaveBeenCalledTimes(1)
+    expect(mockState.getSession).toHaveBeenCalledWith('s-def-2', { connectionId: 'local', profile: 'default' })
+    expect($sessions.get().find(r => r.id === 's-def-2')?.title).toBe('Updated chat 2')
+    expect(refreshSessions).not.toHaveBeenCalled()
+    expect(refreshMessagingSessions).not.toHaveBeenCalled()
+    expect(mockState.refreshProjectTree).not.toHaveBeenCalled()
+    expect(refreshActiveTranscript).not.toHaveBeenCalled()
+    expect(requestGateway).toHaveBeenCalledWith('session.active_list', {})
+
+    // Now update the ACTIVE transcript s-def-1 with tree_changed: true -> transcript + tree refresh, still no full list!
+    mockState.getSession.mockResolvedValueOnce(
+      makeSession({
+        id: 's-def-1',
+        last_active: 3000,
+        message_count: 5,
+        preview: null,
+        started_at: 1000,
+        title: 'Updated chat 1'
+      })
+    )
+
+    await act(async () => {
+      vi.advanceTimersByTime(10_100)
+      notifySessionsChanged(
+        {
+          broadcast_id: 'delta-2',
+          changes: [{ profile: 'default', seq: 2, session_ids: ['s-def-1'], tree_changed: true }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(refreshSessions).not.toHaveBeenCalled()
+    expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(1)
+    expect(refreshActiveTranscript).toHaveBeenCalledTimes(1)
+
+    unmount()
+  })
+
+  it('falls back to full list + tree refresh on sequence gap or legacy empty payload', async () => {
+    const refreshSessions = vi.fn().mockResolvedValue(undefined)
+    const refreshMessagingSessions = vi.fn().mockResolvedValue(undefined)
+    const refreshActiveTranscript = vi.fn()
+    const requestGateway = vi.fn().mockResolvedValue({ sessions: [] })
+
+    mockState.getSession.mockResolvedValue(
+      makeSession({
+        id: 's-def-1',
+        last_active: 2000,
+        message_count: 3,
+        title: 'Default chat 1'
+      })
+    )
+
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: 'rt-1',
+        activeStoredSessionId: 's-def-1',
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions,
+        refreshSessions,
+        requestGateway,
+        updateSessionState: vi.fn()
+      })
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    refreshSessions.mockClear()
+    refreshMessagingSessions.mockClear()
+    mockState.refreshProjectTree.mockClear()
+    requestGateway.mockClear()
+
+    // Seed seq=1.
+    await act(async () => {
+      notifySessionsChanged(
+        {
+          broadcast_id: 'gap-1',
+          changes: [{ profile: 'default', seq: 1, session_ids: ['s-def-1'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+    })
+    expect(refreshSessions).not.toHaveBeenCalled()
+
+    // Skip seq=2 -> arrive at seq=3: must fall back to full refresh!
+    await act(async () => {
+      vi.advanceTimersByTime(10_100)
+      notifySessionsChanged(
+        {
+          broadcast_id: 'gap-3',
+          changes: [{ profile: 'default', seq: 3, session_ids: ['s-def-2'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+    })
+
+    expect(refreshSessions).toHaveBeenCalledTimes(1)
+    expect(refreshMessagingSessions).toHaveBeenCalledTimes(1)
+    expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(1)
+
+    // Legacy empty `{}` payload also falls back to full refresh.
+    await act(async () => {
+      vi.advanceTimersByTime(10_100)
+      notifySessionsChanged({})
+      await Promise.resolve()
+    })
+
+    expect(refreshSessions).toHaveBeenCalledTimes(2)
+    expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(2)
+
+    unmount()
+  })
+
+  it('scopes projects.changed by active profile and ALL_PROFILES tree view', () => {
+    const requestGateway = vi.fn().mockResolvedValue({ sessions: [] })
+
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: null,
+        activeStoredSessionId: null,
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript: noop,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions: noop,
+        refreshSessions: noop,
+        requestGateway,
+        updateSessionState: vi.fn()
+      })
+    )
+
+    // Single-profile view on 'default': 'coder' projects.changed does 0 refreshes.
+    act(() => {
+      notifyProjectsChanged(
+        { broadcast_id: 'p-1', profile_seqs: { coder: 1 }, profiles: ['coder'] },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+    })
+    expect(mockState.refreshProjects).not.toHaveBeenCalled()
+    expect(mockState.refreshProjectTree).not.toHaveBeenCalled()
+
+    // Switch tree view to ALL_PROFILES: 'coder' projects.changed refreshes tree only, not active 'default' projects list.
+    setShowAllProfiles(true)
+    act(() => {
+      notifyProjectsChanged(
+        { broadcast_id: 'p-2', profile_seqs: { coder: 2 }, profiles: ['coder'] },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+    })
+    expect(mockState.refreshProjects).not.toHaveBeenCalled()
+    expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(1)
+
+    // Active profile 'default': refreshes both.
+    act(() => {
+      notifyProjectsChanged(
+        { broadcast_id: 'p-3', profile_seqs: { default: 1 }, profiles: ['default'] },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+    })
+    expect(mockState.refreshProjects).toHaveBeenCalledTimes(1)
+    expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(2)
+
+    unmount()
+  })
+
+  it('deduplicates cross-socket sessions.changed via lifecycle and scopes Portal sidebar syncs to affected owners only', () => {
+    const agents = [
+      { connectionId: null, profile: 'default' },
+      { connectionId: null, profile: 'coder' },
+      { connectionId: 'homelab', profile: 'default' }
+    ]
+
+    const frame = {
+      payload: {
+        broadcast_id: 'dup-frame-1',
+        changes: [{ profile: 'coder', seq: 1, session_ids: ['s-c1'], tree_changed: false }],
+        profiles: ['coder']
+      },
+      replayEpoch: 'ep-1',
+      type: 'sessions.changed'
+    }
+
+    handleLifecycleEvent(makeLifecycleCtx(frame, true))
+    handleLifecycleEvent(makeLifecycleCtx({ ...frame, connectionId: 'local' }, false))
+    expect($sessionsChangeTick.get()).toBe(1)
+
+    // Steady-state tree_changed: false -> Portal sidebar selects ZERO owners.
+    const steadyBatch = createSessionsChangeBatch()
+    mergeSessionsChangeBatch(steadyBatch, sessionsChangeNoticeForTick($sessionsChangeTick.get()))
+    expect(selectPortalOwnersForChangeBatches(agents, steadyBatch, createProjectsChangeBatch())).toEqual([])
+
+    // Structural tree_changed: true on coder -> Portal sidebar selects ONLY (null, 'coder').
+    handleLifecycleEvent(
+      makeLifecycleCtx(
+        {
+          payload: {
+            broadcast_id: 'tree-coder-2',
+            changes: [{ profile: 'coder', seq: 2, session_ids: ['s-c2'], tree_changed: true }],
+            profiles: ['coder']
+          },
+          replayEpoch: 'ep-1',
+          type: 'sessions.changed'
+        },
+        true
+      )
+    )
+    const structBatch = createSessionsChangeBatch()
+    mergeSessionsChangeBatch(structBatch, sessionsChangeNoticeForTick($sessionsChangeTick.get()))
+    expect(selectPortalOwnersForChangeBatches(agents, structBatch, createProjectsChangeBatch())).toEqual([
+      { connectionId: null, profile: 'coder' }
+    ])
+
+    // Remote homelab projects.changed -> Portal sidebar selects ONLY ('homelab', 'default').
+    handleLifecycleEvent(
+      makeLifecycleCtx(
+        {
+          connectionId: 'homelab',
+          payload: {
+            broadcast_id: 'home-proj-1',
+            profile_seqs: { default: 1 },
+            profiles: ['default']
+          },
+          replayEpoch: 'ep-home',
+          type: 'projects.changed'
+        },
+        false
+      )
+    )
+    const projBatch = createProjectsChangeBatch()
+    mergeProjectsChangeBatch(projBatch, projectsChangeNoticeForTick($projectsChangeTick.get()))
+    expect(selectPortalOwnersForChangeBatches(agents, createSessionsChangeBatch(), projBatch)).toEqual([
+      { connectionId: 'homelab', profile: 'default' }
+    ])
+  })
+})

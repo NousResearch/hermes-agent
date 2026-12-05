@@ -15,7 +15,20 @@ import {
 } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
 import { setPinnedSessionOrder } from '@/store/layout'
-import { $projectsChangeTick, $sessionsChangeTick } from '@/store/live-sync'
+import {
+  $projectsChangeTick,
+  $sessionsChangeTick,
+  changeNoticeOwnerKey,
+  createProjectsChangeBatch,
+  createSessionsChangeBatch,
+  type MergedProjectsChangeBatch,
+  type MergedSessionsChangeBatch,
+  mergeProjectsChangeBatch,
+  mergeSessionsChangeBatch,
+  normalizeChangeConnectionId,
+  projectsChangeNoticeForTick,
+  sessionsChangeNoticeForTick
+} from '@/store/live-sync'
 import { $portalDensity } from '@/store/portal-density'
 import {
   $pendingPortalProjectForNewChat,
@@ -382,10 +395,50 @@ function buildAgentChatLimits(params: {
 
 const LIVE_TICK_COALESCE_MS = 800
 
+/** Pick the visible Portal sidebar agent owners that actually need a backend
+ *  `projects.list` + `projects.tree` sync for accumulated S5 change notices.
+ *  Steady-state chat row deltas (`treeChanged: false, fullRefresh: false`) skip
+ *  tree rebuilds completely; scoped notices touch only the named `(connectionId, profile)`. */
+export function selectPortalOwnersForChangeBatches(
+  agents: readonly { connectionId: null | string; profile: string; targetProfile?: string }[],
+  sessionsBatch: MergedSessionsChangeBatch,
+  projectsBatch: MergedProjectsChangeBatch
+): AgentSidebarOwner[] {
+  const seen = new Set<string>()
+  const targets: AgentSidebarOwner[] = []
+
+  for (const agent of agents) {
+    const owner = agentOwner(agent)
+    const key = agentSidebarKey(owner)
+
+    if (seen.has(key)) {
+      continue
+    }
+
+    const normConn = normalizeChangeConnectionId(owner.connectionId)
+    const ownerKey = changeNoticeOwnerKey(owner.connectionId, owner.profile)
+    const sessionDelta = sessionsBatch.byOwner.get(ownerKey)
+    const needsSync =
+      sessionsBatch.unscoped ||
+      projectsBatch.unscoped ||
+      sessionsBatch.unscopedConnections.has(normConn) ||
+      projectsBatch.unscopedConnections.has(normConn) ||
+      projectsBatch.owners.has(ownerKey) ||
+      Boolean(sessionDelta && (sessionDelta.fullRefresh || sessionDelta.treeChanged))
+
+    if (needsSync) {
+      seen.add(key)
+      targets.push(owner)
+    }
+  }
+
+  return targets
+}
+
 /** Sync backend `projects.db` records into `$portalAgentProjects` for every visible agent and
- *  re-sync on coalesced live `sessions.changed` / `projects.changed` ticks so secondary devices
- *  pick up cross-device project filings without storming `build_tree` during streaming. */
-function useSyncPortalBackendProjects(
+ *  re-sync on coalesced live `sessions.changed` / `projects.changed` ticks — scoped to ONLY
+ *  the affected `(connectionId, profile)` owners when S5 metadata is present. */
+export function useSyncPortalBackendProjects(
   gatewayState: string,
   agents: readonly { connectionId: null | string; profile: string; targetProfile?: string }[],
   sessionsByAgent: ReadonlyMap<string, readonly { project_id?: null | string }[]>,
@@ -393,8 +446,6 @@ function useSyncPortalBackendProjects(
   activeProfile: string
 ) {
   const activeBackendProjects = useStore($projects)
-  const sessionsTick = useStore($sessionsChangeTick)
-  const projectsTick = useStore($projectsChangeTick)
   const agentSyncKeys = agents.map(agent => agentSidebarKey(agentOwner(agent))).join('|')
 
   useEffect(() => {
@@ -428,27 +479,66 @@ function useSyncPortalBackendProjects(
   }, [agentSyncKeys, gatewayState])
 
   useEffect(() => {
-    if (gatewayState !== 'open' || (sessionsTick === 0 && projectsTick === 0)) {
+    if (gatewayState !== 'open') {
       return
     }
 
-    const timer = window.setTimeout(() => {
-      const seen = new Set<string>()
+    let timer: null | number = null
+    let pendingSessions = createSessionsChangeBatch()
+    let pendingProjects = createProjectsChangeBatch()
 
-      for (const agent of agents) {
-        const owner = agentOwner(agent)
-        const key = agentSidebarKey(owner)
+    const flush = () => {
+      timer = null
+      const sBatch = pendingSessions
+      const pBatch = pendingProjects
+      pendingSessions = createSessionsChangeBatch()
+      pendingProjects = createProjectsChangeBatch()
 
-        if (!seen.has(key)) {
-          seen.add(key)
-          void syncPortalAgentProjects(owner)
-        }
+      for (const owner of selectPortalOwnersForChangeBatches(agents, sBatch, pBatch)) {
+        void syncPortalAgentProjects(owner)
       }
-    }, LIVE_TICK_COALESCE_MS)
+    }
 
-    return () => window.clearTimeout(timer)
+    const schedule = () => {
+      if (timer === null) {
+        timer = window.setTimeout(flush, LIVE_TICK_COALESCE_MS)
+      }
+    }
+
+    const unsubSessions = $sessionsChangeTick.listen(tick => {
+      if (tick <= 0) {
+        return
+      }
+
+      mergeSessionsChangeBatch(pendingSessions, sessionsChangeNoticeForTick(tick))
+
+      if (selectPortalOwnersForChangeBatches(agents, pendingSessions, pendingProjects).length > 0) {
+        schedule()
+      }
+    })
+
+    const unsubProjects = $projectsChangeTick.listen(tick => {
+      if (tick <= 0) {
+        return
+      }
+
+      mergeProjectsChangeBatch(pendingProjects, projectsChangeNoticeForTick(tick))
+
+      if (selectPortalOwnersForChangeBatches(agents, pendingSessions, pendingProjects).length > 0) {
+        schedule()
+      }
+    })
+
+    return () => {
+      unsubSessions()
+      unsubProjects()
+
+      if (timer !== null) {
+        window.clearTimeout(timer)
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `agentSyncKeys` scopes tick refreshes to visible agents.
-  }, [agentSyncKeys, gatewayState, projectsTick, sessionsTick])
+  }, [agentSyncKeys, gatewayState])
 
   useEffect(() => {
     if (gatewayState !== 'open') {

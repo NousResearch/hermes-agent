@@ -1,0 +1,276 @@
+import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
+import { sameCronSignature } from '@/lib/session-signatures'
+import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
+import {
+  changeNoticeConnectionMatches,
+  type MergedOwnerSessionsDelta,
+  normalizeChangeProfile
+} from '@/store/live-sync'
+import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-projects'
+import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
+import { patchProjectTreeSessionRow, removeProjectTreeSessionRow } from '@/store/projects'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  sessionMatchesStoredId,
+  setCronSessions,
+  setMessagingSessions,
+  setSessions
+} from '@/store/session'
+import { $removedSessionIds, tombstoneRowIds } from '@/store/session-removal'
+
+const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent', 'tool'])
+
+function rowMatchesOwner(
+  row: Pick<SessionInfo, 'connection_id' | 'profile'>,
+  owner: { connectionId: null | string; profile: string }
+): boolean {
+  return (
+    normalizeChangeProfile(row.profile) === normalizeChangeProfile(owner.profile) &&
+    changeNoticeConnectionMatches(row.connection_id ?? null, owner.connectionId)
+  )
+}
+
+function isNotFoundError(err: unknown): boolean {
+  const status = (err as { status?: number } | null | undefined)?.status
+
+  if (status === 404) {
+    return true
+  }
+
+  const msg = err instanceof Error ? err.message : String(err ?? '')
+
+  return /\b404\b|not found/i.test(msg)
+}
+
+function removeFromSlice(
+  setter: (updater: (prev: SessionInfo[]) => SessionInfo[]) => void,
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string
+): void {
+  setter(prev => {
+    const kept = prev.filter(row => !(sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner)))
+
+    return kept.length === prev.length ? prev : kept
+  })
+}
+
+function removeSessionEverywhere(owner: { connectionId: null | string; profile: string }, sessionId: string): void {
+  removeFromSlice(setSessions, owner, sessionId)
+  removeFromSlice(setMessagingSessions, owner, sessionId)
+  removeFromSlice(setCronSessions, owner, sessionId)
+  removePortalProjectSessionRow(owner, sessionId)
+  removeProjectTreeSessionRow(owner, sessionId)
+}
+
+function recencyOf(row: SessionInfo): number {
+  return Number(row.last_active || row.started_at || 0)
+}
+
+function upsertInSlice(
+  setter: (updater: (prev: SessionInfo[]) => SessionInfo[]) => void,
+  owner: { connectionId: null | string; profile: string },
+  patched: SessionInfo
+): void {
+  setter(prev => {
+    const index = prev.findIndex(row => sessionMatchesStoredId(row, patched.id) && rowMatchesOwner(row, owner))
+    const next =
+      index >= 0
+        ? prev.map((row, idx) => (idx === index ? patched : row))
+        : [patched, ...prev]
+
+    next.sort((a, b) => recencyOf(b) - recencyOf(a))
+
+    return sameCronSignature(prev, next) ? prev : next
+  })
+}
+
+function findExistingRow(
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string
+): SessionInfo | undefined {
+  for (const slice of [$sessions.get(), $messagingSessions.get(), $cronSessions.get()]) {
+    const found = slice.find(row => sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner))
+
+    if (found) {
+      return found
+    }
+  }
+
+  return undefined
+}
+
+function normalizePatchedRow(
+  fetched: SessionInfo,
+  existing: SessionInfo | undefined,
+  owner: { connectionId: null | string; profile: string }
+): SessionInfo {
+  const raw = fetched as SessionInfo & { hidden?: boolean | number; last_activity_at?: number }
+  const profile = normalizeChangeProfile(fetched.profile || owner.profile)
+  const fallbackLastActive = Math.max(
+    Number(existing?.last_active || 0),
+    Number(fetched.last_active || 0),
+    Number(raw.last_activity_at || 0),
+    Number(fetched.ended_at || 0),
+    Number(fetched.started_at || 0)
+  )
+  const nowSec = Date.now() / 1000
+  const isActive =
+    fetched.is_active !== undefined
+      ? Boolean(fetched.is_active)
+      : fetched.ended_at == null && nowSec - fallbackLastActive < 300
+
+  return {
+    ...(existing ?? {}),
+    ...fetched,
+    ...(owner.connectionId && !fetched.connection_id ? { connection_id: owner.connectionId } : {}),
+    archived: Boolean(fetched.archived),
+    is_active: isActive,
+    is_default_profile: profile === 'default',
+    last_active: fallbackLastActive,
+    pinned: Boolean(fetched.pinned),
+    preview: fetched.preview ?? existing?.preview ?? null,
+    profile,
+    ...(existing?._lineage_root_id && !fetched._lineage_root_id
+      ? { _lineage_root_id: existing._lineage_root_id }
+      : {}),
+    ...(existing?._lineage_ids && !fetched._lineage_ids ? { _lineage_ids: existing._lineage_ids } : {})
+  }
+}
+
+export interface SessionDeltaPatchResult {
+  fallbackToFullRefresh: boolean
+  touchedArchived: boolean
+}
+
+function rowIsTombstoned(row: SessionInfo): boolean {
+  const tombstones = $removedSessionIds.get()
+
+  return tombstones.size > 0 && tombstoneRowIds(row).some(id => tombstones.has(id))
+}
+
+function fetchScopeFor(
+  owner: { connectionId: null | string; profile: string },
+  activeConnectionId: null | string
+): ProfileScope {
+  const connectionId = owner.connectionId ?? (activeConnectionId === 'local' ? 'local' : undefined)
+
+  return {
+    ...(connectionId ? { connectionId } : {}),
+    profile: owner.profile
+  }
+}
+
+function shouldRemoveFromSidebar(row: SessionInfo, hidden: boolean): boolean {
+  return Boolean(row.archived || hidden || row.is_internal_child || (row.message_count ?? 0) < 1 || rowIsTombstoned(row))
+}
+
+function routePatchedSessionRow(
+  owner: { connectionId: null | string; profile: string },
+  row: SessionInfo,
+  existing: SessionInfo | undefined,
+  hidden: boolean
+): SessionDeltaPatchResult {
+  const touchedArchived = Boolean(row.archived)
+
+  if (shouldRemoveFromSidebar(row, hidden)) {
+    removeSessionEverywhere(owner, row.id)
+
+    return { fallbackToFullRefresh: false, touchedArchived }
+  }
+
+  const source = normalizeSessionSource(row.source ?? '')
+
+  if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source)) {
+    return { fallbackToFullRefresh: false, touchedArchived }
+  }
+
+  // A brand-new untitled chat needs its first-message preview from the list endpoint.
+  if (!existing && !row.title?.trim() && !row.preview?.trim()) {
+    return { fallbackToFullRefresh: true, touchedArchived }
+  }
+
+  if (source === 'cron') {
+    upsertInSlice(setCronSessions, owner, row)
+  } else if (isMessagingSource(source)) {
+    upsertInSlice(setMessagingSessions, owner, row)
+  } else {
+    upsertInSlice(setSessions, owner, row)
+    patchPortalProjectSessionRow(owner, row)
+    patchProjectTreeSessionRow(owner, row)
+  }
+
+  return { fallbackToFullRefresh: false, touchedArchived }
+}
+
+async function applySingleSessionDelta(
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string,
+  activeConnectionId: null | string
+): Promise<SessionDeltaPatchResult> {
+  const membershipEpoch = captureMembershipWriteEpoch()
+  const existing = findExistingRow(owner, sessionId)
+  let fetched: SessionInfo
+
+  try {
+    fetched = await getSession(sessionId, fetchScopeFor(owner, activeConnectionId))
+  } catch (err) {
+    if (isNotFoundError(err)) {
+      removeSessionEverywhere(owner, sessionId)
+
+      return { fallbackToFullRefresh: false, touchedArchived: false }
+    }
+
+    return { fallbackToFullRefresh: true, touchedArchived: false }
+  }
+
+  if (!fetched || typeof fetched !== 'object') {
+    return { fallbackToFullRefresh: true, touchedArchived: false }
+  }
+
+  const raw = fetched as SessionInfo & { end_reason?: null | string; hidden?: boolean | number }
+
+  if (raw.end_reason === 'compression' || (fetched.parent_session_id && !existing)) {
+    return { fallbackToFullRefresh: true, touchedArchived: false }
+  }
+
+  const normalized = normalizePatchedRow(fetched, existing, owner)
+  const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)
+
+  return routePatchedSessionRow(owner, row, existing, Boolean(raw.hidden))
+}
+
+/** Apply targeted in-order S5 `sessions.changed` deltas by fetching only the named chat rows
+ *  via `GET /api/sessions/{id}` and patching `$sessions`, `$messagingSessions`, `$cronSessions`,
+ *  `$portalProjectSessions`, and `$projectTree` in place. Falls back cleanly to a full refresh
+ *  on network error, lineage compression rotation, or a brand-new untitled row lacking preview. */
+export async function applySessionsChangeDelta(
+  entries: readonly MergedOwnerSessionsDelta[],
+  activeConnectionId: null | string
+): Promise<SessionDeltaPatchResult> {
+  let touchedArchived = false
+
+  for (const entry of entries) {
+    const owner = { connectionId: entry.connectionId, profile: entry.profile }
+
+    for (const deletedId of entry.deletedIds) {
+      removeSessionEverywhere(owner, deletedId)
+    }
+
+    for (const sessionId of entry.sessionIds) {
+      if (entry.deletedIds.has(sessionId)) {
+        continue
+      }
+
+      const single = await applySingleSessionDelta(owner, sessionId, activeConnectionId)
+      touchedArchived ||= single.touchedArchived
+
+      if (single.fallbackToFullRefresh) {
+        return { fallbackToFullRefresh: true, touchedArchived }
+      }
+    }
+  }
+
+  return { fallbackToFullRefresh: false, touchedArchived }
+}

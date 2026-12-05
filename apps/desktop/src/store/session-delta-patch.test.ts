@@ -1,0 +1,262 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { SessionInfo } from '@/hermes'
+import { $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
+import { $projectTree } from '@/store/projects'
+
+type SidebarProjectTree = ReturnType<typeof $projectTree.get>[number]
+import { $cronSessions, $messagingSessions, $sessions, setCronSessions, setMessagingSessions, setSessions } from '@/store/session'
+import { $removedSessionIds } from '@/store/session-removal'
+
+const getSessionMock = vi.fn()
+
+vi.mock('@/hermes', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return {
+    ...actual,
+    getSession: (...args: unknown[]) => getSessionMock(...args)
+  }
+})
+
+import { applySessionsChangeDelta } from './session-delta-patch'
+
+function makeSession(overrides: Partial<SessionInfo> & { id: string }): SessionInfo {
+  return {
+    archived: false,
+    ended_at: null,
+    input_tokens: 0,
+    is_active: true,
+    last_active: 1000,
+    message_count: 2,
+    model: 'claude',
+    output_tokens: 0,
+    pinned: false,
+    preview: 'Initial preview',
+    profile: 'default',
+    source: 'desktop',
+    started_at: 1000,
+    title: 'Initial title',
+    tool_call_count: 0,
+    ...overrides
+  }
+}
+
+describe('applySessionsChangeDelta (HADESK-357)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setSessions([])
+    setMessagingSessions([])
+    setCronSessions([])
+    $portalProjectSessions.set({})
+    $projectTree.set([])
+    $removedSessionIds.set(new Set())
+  })
+
+  it('patches only the named session in $sessions, $portalProjectSessions, and $projectTree while preserving untouched references', async () => {
+    const s1 = makeSession({ id: 's1', last_active: 1000, preview: 'Keep my preview', title: 'Old S1' })
+    const s2 = makeSession({ id: 's2', last_active: 1100, title: 'Untouched S2' })
+    setSessions([s2, s1])
+
+    const owner = { connectionId: null, profile: 'default' }
+    const portalKey = portalProjectCacheKey(owner, 'proj-1')
+    $portalProjectSessions.set({
+      [portalKey]: {
+        failed: false,
+        loading: false,
+        sessionCount: 2,
+        sessionIds: ['s2', 's1'],
+        sessions: [s2, s1]
+      }
+    })
+
+    const untouchedProject: SidebarProjectTree = {
+      id: 'proj-other',
+      label: 'Other',
+      lastActive: 500,
+      path: null,
+      repos: [],
+      sessionCount: 0
+    }
+    const touchedProject: SidebarProjectTree = {
+      id: 'proj-1',
+      label: 'Main',
+      lastActive: 1100,
+      path: null,
+      previewSessions: [s2, s1],
+      repos: [],
+      sessionCount: 2
+    }
+    $projectTree.set([touchedProject, untouchedProject])
+
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({
+        id: 's1',
+        last_active: 2000,
+        message_count: 6,
+        preview: null,
+        title: 'Renamed S1'
+      })
+    )
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(getSessionMock).toHaveBeenCalledTimes(1)
+    expect(getSessionMock).toHaveBeenCalledWith('s1', { connectionId: 'local', profile: 'default' })
+
+    const updatedList = $sessions.get()
+    expect(updatedList.map(r => r.id)).toEqual(['s1', 's2'])
+    expect(updatedList[0]?.title).toBe('Renamed S1')
+    expect(updatedList[0]?.preview).toBe('Keep my preview')
+    expect(updatedList[0]?.message_count).toBe(6)
+    expect(updatedList[1]).toBe(s2)
+
+    const portalRows = $portalProjectSessions.get()[portalKey]?.sessions
+    expect(portalRows?.find(r => r.id === 's1')?.title).toBe('Renamed S1')
+    expect(portalRows?.find(r => r.id === 's2')).toBe(s2)
+
+    const tree = $projectTree.get()
+    expect(tree[0]?.previewSessions?.find(r => r.id === 's1')?.title).toBe('Renamed S1')
+    expect(tree[1]).toBe(untouchedProject)
+  })
+
+  it('removes deletedIds everywhere without calling getSession', async () => {
+    const s1 = makeSession({ id: 's1' })
+    const s2 = makeSession({ id: 's2' })
+    setSessions([s1, s2])
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(['s1']),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(),
+          treeChanged: true
+        }
+      ],
+      'local'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(getSessionMock).not.toHaveBeenCalled()
+    expect($sessions.get().map(r => r.id)).toEqual(['s2'])
+  })
+
+  it('routes messaging and cron rows to their dedicated slices, ignores internal children, and flags archived rows', async () => {
+    const existing = makeSession({ id: 's-arch' })
+    setSessions([existing])
+
+    getSessionMock
+      .mockResolvedValueOnce(
+        makeSession({
+          id: 'tg-1',
+          last_active: 1500,
+          message_count: 3,
+          source: 'telegram',
+          started_at: 1500,
+          title: 'Telegram chat'
+        })
+      )
+      .mockResolvedValueOnce(
+        makeSession({
+          id: 'cron-1',
+          last_active: 1600,
+          message_count: 1,
+          source: 'cron',
+          started_at: 1600,
+          title: 'Nightly job'
+        })
+      )
+      .mockResolvedValueOnce(
+        makeSession({
+          id: 'sub-1',
+          is_internal_child: true,
+          last_active: 1650,
+          message_count: 2,
+          source: 'desktop',
+          started_at: 1650,
+          title: 'Delegated subagent'
+        })
+      )
+      .mockResolvedValueOnce(
+        makeSession({
+          archived: true,
+          id: 's-arch',
+          last_active: 1700,
+          message_count: 2,
+          title: 'Archived chat'
+        })
+      )
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['tg-1', 'cron-1', 'sub-1', 's-arch']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: true })
+    expect($sessions.get()).toEqual([])
+    expect($messagingSessions.get().map(r => r.id)).toEqual(['tg-1'])
+    expect($cronSessions.get().map(r => r.id)).toEqual(['cron-1'])
+  })
+
+  it('falls back to full refresh on transient fetch error or compression rotation', async () => {
+    getSessionMock.mockRejectedValueOnce(new Error('503 backend restarting'))
+    const errResult = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    expect(errResult.fallbackToFullRefresh).toBe(true)
+
+    getSessionMock.mockResolvedValueOnce({
+      ...makeSession({ id: 's-rot', last_active: 2000, message_count: 10, title: 'Compressed' }),
+      end_reason: 'compression'
+    })
+    const compResult = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-rot']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    expect(compResult.fallbackToFullRefresh).toBe(true)
+  })
+})

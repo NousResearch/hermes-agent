@@ -6,6 +6,7 @@ import {
   graftRefreshedTailOntoBackfill,
   olderPageReader
 } from '@/app/chat/transcript-backfill'
+import { sidebarFetchProfile } from '@/app/session/hooks/bot-mode-fetch-scope'
 import {
   isSessionRecentlyInterrupted,
   recentInterruptRemainingMs
@@ -26,9 +27,32 @@ import { latestSessionTodos, latestSessionTodoSnapshot } from '@/lib/todos'
 import { pendingSessionReplay } from '@/store/gateway'
 import { sharedPrimaryRoute } from '@/store/gateway-shared-route'
 import { $sidebarShowArchived } from '@/store/layout'
-import { $changeEventsAvailable, $cronChangeTick, $projectsChangeTick, $sessionsChangeTick } from '@/store/live-sync'
+import {
+  $changeEventsAvailable,
+  $cronChangeTick,
+  $projectsChangeTick,
+  $sessionsChangeTick,
+  changeNoticeConnectionMatches,
+  createSessionsChangeBatch,
+  type MergedOwnerSessionsDelta,
+  type MergedSessionsChangeBatch,
+  mergeSessionsChangeBatch,
+  normalizeChangeConnectionId,
+  normalizeChangeProfile,
+  projectsChangeNoticeForTick,
+  projectsNoticeMatchesOwner,
+  type SessionsChangeNotice,
+  sessionsChangeNoticeForTick,
+  sessionsNoticeMatchesOwner
+} from '@/store/live-sync'
 import { $onBattery, batteryPollInterval } from '@/store/power'
-import { normalizeProfileKey, refreshActiveProfile } from '@/store/profile'
+import {
+  $profileScope,
+  $sessionListProfileScope,
+  ALL_PROFILES,
+  normalizeProfileKey,
+  refreshActiveProfile
+} from '@/store/profile'
 import { refreshProjects, refreshProjectTree } from '@/store/projects'
 import {
   $activeSessionId,
@@ -44,6 +68,7 @@ import {
   sessionMatchesStoredId,
   setCurrentCwd
 } from '@/store/session'
+import { applySessionsChangeDelta } from '@/store/session-delta-patch'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import {
@@ -254,22 +279,10 @@ function tileListRow(storedSessionId: string) {
  * tick bursts only the final tick lands updates; that is intended, since each
  * tick re-reads from storage anyway.
  */
-export async function reconcileTileTranscripts({
-  requestSequenceRef,
-  signatureRef,
-  updateSessionState,
-  tiles: tilesOverride
-}: {
-  requestSequenceRef: MutableRefObject<number>
-  signatureRef: MutableRefObject<Map<string, string>>
-  tiles?: TileTranscriptTarget[]
-  updateSessionState: (
-    sessionId: string,
-    updater: (state: ClientSessionState) => ClientSessionState,
-    storedSessionId?: string | null
-  ) => ClientSessionState
-}): Promise<void> {
-  const tiles = tilesOverride ?? $sessionTiles.get()
+function pruneClosedTileSignatures(
+  signatureRef: MutableRefObject<Map<string, string>>,
+  tiles: readonly TileTranscriptTarget[]
+): void {
   const openSignatureKeys = new Set(tiles.map(tileTranscriptSignatureKey))
   // The pre-fetch row fingerprints (#95767) live in the same map under
   // `tile-meta:` keys — they track open tiles the same way, so a closed tile
@@ -280,6 +293,30 @@ export async function reconcileTileTranscripts({
     if (!openSignatureKeys.has(signatureKey) && !openFingerprintKeys.has(signatureKey)) {
       signatureRef.current.delete(signatureKey)
     }
+  }
+}
+
+export async function reconcileTileTranscripts({
+  preserveOtherSignatures = false,
+  requestSequenceRef,
+  signatureRef,
+  updateSessionState,
+  tiles: tilesOverride
+}: {
+  preserveOtherSignatures?: boolean
+  requestSequenceRef: MutableRefObject<number>
+  signatureRef: MutableRefObject<Map<string, string>>
+  tiles?: TileTranscriptTarget[]
+  updateSessionState: (
+    sessionId: string,
+    updater: (state: ClientSessionState) => ClientSessionState,
+    storedSessionId?: string | null
+  ) => ClientSessionState
+}): Promise<void> {
+  const tiles = tilesOverride ?? $sessionTiles.get()
+
+  if (!preserveOtherSignatures) {
+    pruneClosedTileSignatures(signatureRef, tiles)
   }
 
   for (const tile of tiles) {
@@ -978,6 +1015,202 @@ async function liveStatusParams(activeGatewayProfile: string): Promise<Record<st
   return !ownSocket && (await sharedPrimaryRoute(activeGatewayProfile)) ? { profile: activeGatewayProfile } : {}
 }
 
+function matchingBatchEntries(
+  batch: MergedSessionsChangeBatch,
+  connectionId: null | string,
+  profileScope: string
+): { entries: MergedOwnerSessionsDelta[]; fullRefresh: boolean; treeChanged: boolean } {
+  const normConn = normalizeChangeConnectionId(connectionId)
+
+  if (batch.unscoped || batch.unscopedConnections.has(normConn)) {
+    return { entries: [], fullRefresh: true, treeChanged: true }
+  }
+
+  const allProfiles = profileScope === 'all' || profileScope === ALL_PROFILES
+  const targetProfile = normalizeChangeProfile(profileScope)
+  const entries: MergedOwnerSessionsDelta[] = []
+  let fullRefresh = false
+  let treeChanged = false
+
+  for (const entry of batch.byOwner.values()) {
+    if (!changeNoticeConnectionMatches(entry.connectionId, connectionId)) {
+      continue
+    }
+
+    if (!allProfiles && normalizeChangeProfile(entry.profile) !== targetProfile) {
+      continue
+    }
+
+    entries.push(entry)
+    fullRefresh ||= entry.fullRefresh
+    treeChanged ||= entry.treeChanged
+  }
+
+  return { entries, fullRefresh, treeChanged }
+}
+
+function batchTouchesSession(
+  batch: MergedSessionsChangeBatch,
+  connectionId: null | string,
+  profile: string,
+  storedSessionId: string
+): boolean {
+  const normConn = normalizeChangeConnectionId(connectionId)
+
+  if (batch.unscoped || batch.unscopedConnections.has(normConn)) {
+    return true
+  }
+
+  const targetProfile = normalizeChangeProfile(profile)
+
+  for (const entry of batch.byOwner.values()) {
+    if (
+      !changeNoticeConnectionMatches(entry.connectionId, connectionId) ||
+      normalizeChangeProfile(entry.profile) !== targetProfile
+    ) {
+      continue
+    }
+
+    if (entry.fullRefresh || entry.sessionIds.has(storedSessionId) || entry.deletedIds.has(storedSessionId)) {
+      return true
+    }
+  }
+
+  return false
+}
+
+function noticeRelevantToWindow(
+  notice: SessionsChangeNotice,
+  ctx: {
+    activeConnectionId: null | string
+    activeGatewayProfile: string
+    activeSessionId: null | string
+    activeStoredSessionId: null | string
+  }
+): boolean {
+  const listScope = sidebarFetchProfile($sessionListProfileScope.get())
+  const treeScope = $profileScope.get() === ALL_PROFILES ? 'all' : ctx.activeGatewayProfile
+
+  if (
+    sessionsNoticeMatchesOwner(notice, ctx.activeConnectionId, listScope) ||
+    sessionsNoticeMatchesOwner(notice, ctx.activeConnectionId, treeScope)
+  ) {
+    return true
+  }
+
+  if (ctx.activeStoredSessionId && ctx.activeSessionId) {
+    const activeTarget = resolveActiveTranscriptSession(ctx.activeStoredSessionId, ctx.activeSessionId)
+    const ownerConn = activeTarget?.ownerRoute?.connectionId ?? ctx.activeConnectionId
+    const ownerProfile = activeTarget?.ownerRoute?.targetProfile ?? activeTarget?.ownerRoute?.profile ?? activeTarget?.profile ?? ctx.activeGatewayProfile
+
+    if (sessionsNoticeMatchesOwner(notice, ownerConn, ownerProfile)) {
+      return true
+    }
+  }
+
+  for (const tile of $sessionTiles.get()) {
+    const tileConn = tile.ownerRoute?.connectionId ?? ctx.activeConnectionId
+    const tileProfile = tile.ownerRoute?.targetProfile ?? tile.ownerRoute?.profile ?? ctx.activeGatewayProfile
+
+    if (sessionsNoticeMatchesOwner(notice, tileConn, tileProfile)) {
+      return true
+    }
+  }
+
+  return false
+}
+
+function executeScopedSessionsChangeBatch(
+  batch: MergedSessionsChangeBatch,
+  ctx: {
+    activeConnectionId: null | string
+    activeGatewayProfile: string
+    activeSessionId: null | string
+    activeStoredSessionId: null | string
+    refreshMessagingSessions: () => Promise<unknown> | unknown
+    refreshSessions: () => Promise<unknown> | unknown
+    requestActiveTranscriptRefresh: (preservePending: boolean) => void
+    tileRequestSequenceRef: MutableRefObject<number>
+    tileSignatureRef: MutableRefObject<Map<string, string>>
+    updateSessionState: BackgroundSyncParams['updateSessionState']
+  }
+): void {
+  const runFullListRefresh = () => {
+    void ctx.refreshSessions()
+    void ctx.refreshMessagingSessions()
+
+    if ($sidebarShowArchived.get()) {
+      void loadArchivedSessions()
+    }
+  }
+
+  if (batch.unscoped) {
+    runFullListRefresh()
+    void refreshProjectTree()
+    ctx.requestActiveTranscriptRefresh(true)
+    void reconcileTileTranscripts({
+      requestSequenceRef: ctx.tileRequestSequenceRef,
+      signatureRef: ctx.tileSignatureRef,
+      updateSessionState: ctx.updateSessionState
+    })
+
+    return
+  }
+
+  const listScope = sidebarFetchProfile($sessionListProfileScope.get())
+  const treeScope = $profileScope.get() === ALL_PROFILES ? 'all' : ctx.activeGatewayProfile
+  const listMatch = matchingBatchEntries(batch, ctx.activeConnectionId, listScope)
+
+  if (listMatch.fullRefresh) {
+    runFullListRefresh()
+  } else if (listMatch.entries.length > 0) {
+    void applySessionsChangeDelta(listMatch.entries, ctx.activeConnectionId).then(result => {
+      if (result.fallbackToFullRefresh) {
+        runFullListRefresh()
+      } else if (result.touchedArchived && $sidebarShowArchived.get()) {
+        void loadArchivedSessions()
+      }
+    })
+  }
+
+  const treeMatch = matchingBatchEntries(batch, ctx.activeConnectionId, treeScope)
+
+  if (treeMatch.fullRefresh || treeMatch.treeChanged) {
+    void refreshProjectTree()
+  }
+
+  if (ctx.activeStoredSessionId && ctx.activeSessionId) {
+    const activeTarget = resolveActiveTranscriptSession(ctx.activeStoredSessionId, ctx.activeSessionId)
+    const ownerConn = activeTarget?.ownerRoute?.connectionId ?? ctx.activeConnectionId
+    const ownerProfile =
+      activeTarget?.ownerRoute?.targetProfile ??
+      activeTarget?.ownerRoute?.profile ??
+      activeTarget?.profile ??
+      ctx.activeGatewayProfile
+
+    if (batchTouchesSession(batch, ownerConn, ownerProfile, ctx.activeStoredSessionId)) {
+      ctx.requestActiveTranscriptRefresh(true)
+    }
+  }
+
+  const matchedTiles = $sessionTiles.get().filter(tile => {
+    const tileConn = tile.ownerRoute?.connectionId ?? ctx.activeConnectionId
+    const tileProfile = tile.ownerRoute?.targetProfile ?? tile.ownerRoute?.profile ?? ctx.activeGatewayProfile
+
+    return batchTouchesSession(batch, tileConn, tileProfile, tile.storedSessionId)
+  })
+
+  if (matchedTiles.length > 0) {
+    void reconcileTileTranscripts({
+      preserveOtherSignatures: true,
+      requestSequenceRef: ctx.tileRequestSequenceRef,
+      signatureRef: ctx.tileSignatureRef,
+      tiles: matchedTiles,
+      updateSessionState: ctx.updateSessionState
+    })
+  }
+}
+
 /** Forget every profile's live-runtime bookkeeping. A gateway wipe already
  *  drops the session states these ids point at, so a carried-over set would
  *  only reap runtimes that no longer exist. */
@@ -1398,7 +1631,13 @@ export function useBackgroundSync({
       }
     }
 
-    const unsubscribe = $sessionsChangeTick.listen(() => void refreshLiveStatuses())
+    const unsubscribe = $sessionsChangeTick.listen(tick => {
+      const notice = sessionsChangeNoticeForTick(tick)
+
+      if (sessionsNoticeMatchesOwner(notice, activeConnectionId, activeGatewayProfile)) {
+        void refreshLiveStatuses()
+      }
+    })
 
     const dispose = visiblePoll(
       changeEventsAvailable ? LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS : LIVE_SESSION_STATUS_POLL_INTERVAL_MS,
@@ -1429,32 +1668,22 @@ export function useBackgroundSync({
     let lastRunAt = 0
     let timer: null | number = null
     let typingDeferTimer: null | number = null
+    let pendingBatch = createSessionsChangeBatch()
 
     const run = () => {
+      const batch = pendingBatch
+      pendingBatch = createSessionsChangeBatch()
       lastRunAt = Date.now()
-      void refreshSessions()
-      void refreshMessagingSessions()
-
-      // Archived sessions use their own capped query. Reload it only while the
-      // sidebar is showing that view, matching the on-demand fetch contract.
-      if ($sidebarShowArchived.get()) {
-        void loadArchivedSessions()
-      }
-
-      // The project tree is a grouping of the same stored rows, so a session
-      // created/deleted/renamed/re-homed outside this window goes stale in the
-      // Projects sidebar without this (#100354). refreshProjectTree() keeps the
-      // cached tree on failure, so a not-yet-ready backend costs nothing.
-      void refreshProjectTree()
-
-      requestActiveTranscriptRefresh(true)
-      // Bot canonical chats live in workspace tiles, never in the main-pane
-      // selection — without this they never see background deliveries
-      // (#93942 scenario A). Signature-gated per tile, so no-change ticks
-      // cost nothing.
-      void reconcileTileTranscripts({
-        requestSequenceRef: tileRequestSequenceRef,
-        signatureRef: tileSignatureRef,
+      executeScopedSessionsChangeBatch(batch, {
+        activeConnectionId,
+        activeGatewayProfile,
+        activeSessionId,
+        activeStoredSessionId,
+        refreshMessagingSessions,
+        refreshSessions,
+        requestActiveTranscriptRefresh,
+        tileRequestSequenceRef,
+        tileSignatureRef,
         updateSessionState
       })
     }
@@ -1487,7 +1716,21 @@ export function useBackgroundSync({
       }
     }
 
-    const unsubscribe = $sessionsChangeTick.listen(() => {
+    const unsubscribe = $sessionsChangeTick.listen(tick => {
+      const notice = sessionsChangeNoticeForTick(tick)
+
+      if (
+        !noticeRelevantToWindow(notice, {
+          activeConnectionId,
+          activeGatewayProfile,
+          activeSessionId,
+          activeStoredSessionId
+        })
+      ) {
+        return
+      }
+
+      mergeSessionsChangeBatch(pendingBatch, notice)
       const since = Date.now() - lastRunAt
 
       if (since >= SESSIONS_LIST_TICK_GAP_MS) {
@@ -1514,6 +1757,10 @@ export function useBackgroundSync({
       }
     }
   }, [
+    activeConnectionId,
+    activeGatewayProfile,
+    activeSessionId,
+    activeStoredSessionId,
     changeEventsAvailable,
     gatewayState,
     refreshMessagingSessions,
@@ -1572,10 +1819,18 @@ export function useBackgroundSync({
         return
       }
 
-      void refreshProjects()
-      void refreshProjectTree()
+      const notice = projectsChangeNoticeForTick(tick)
+      const treeScope = $profileScope.get() === ALL_PROFILES ? 'all' : activeGatewayProfile
+
+      if (projectsNoticeMatchesOwner(notice, activeConnectionId, activeGatewayProfile)) {
+        void refreshProjects()
+      }
+
+      if (projectsNoticeMatchesOwner(notice, activeConnectionId, treeScope)) {
+        void refreshProjectTree()
+      }
     })
-  }, [gatewayState])
+  }, [activeConnectionId, activeGatewayProfile, gatewayState])
 
   // Preserve the pre-existing messaging behavior: refresh once when a
   // messaging transcript opens, then keep its visibility backstop. Desktop

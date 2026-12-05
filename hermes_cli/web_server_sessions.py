@@ -358,9 +358,15 @@ async def _maintain_via_gateway_owner(profile, owner_params, operation, *args):
     from hermes_cli.hosting import hosted_by_nous_cloud
     if hosted_by_nous_cloud() and relay.sessions_mode() != relay.GATEWAY:
         raise refused() from conflict  # a Hermes Cloud agent's dashboard answers as it did before this hand-over
-    endpoint = (await asyncio.to_thread(discover_gateway_endpoint, home, timeout=1.5)).endpoint
+    discovery = await asyncio.to_thread(discover_gateway_endpoint, home, timeout=1.5)
+    endpoint = discovery.endpoint
     if endpoint is None:
-        raise refused() from conflict
+        if discovery.state == 'absent':
+            raise refused() from conflict
+        known = ''.join(f', {value}' for value in (discovery.reason_code, discovery.detail) if value)
+        _log.warning('session write for %s: gateway owner not reachable (%s%s)', home, discovery.state, known)
+        reason = discovery.reason_code or discovery.state
+        raise HTTPException(status_code=503, detail=f'owner_unavailable: {reason}: {conflict}') from conflict
     if not getattr(endpoint, 'control_home', True):  # as ``_mutate_via_gateway_owner``: mint on its socket
         from dataclasses import replace
         endpoint = replace(endpoint, control_home=str(home.expanduser().resolve()))

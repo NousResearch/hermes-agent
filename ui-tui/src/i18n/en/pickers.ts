@@ -60,6 +60,9 @@ export const pickersEn = {
         filterHint: 'type to filter · ↑/↓ select',
         // {0} = provider warning text from the backend.
         warning: (warning: string) => `warning: ${warning}`,
+        authRunning: 'opening `hermes model`…',
+        // {0} = the failure from the launched wizard.
+        authError: (error: string) => `error: ${error}`,
         noMatches: 'no providers match',
         hint: '↑/↓ select · Enter choose · ^d disconnect · Esc clear/back · q close'
       },

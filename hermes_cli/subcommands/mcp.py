@@ -25,7 +25,9 @@ def build_mcp_parser(subparsers, *, cmd_mcp: Callable) -> None:
     # dest="mcp_command" avoids colliding with the top-level subcommand dest.
     mcp_add_p.add_argument("--command", dest="mcp_command", help="Stdio command (e.g. npx)")
     mcp_add_p.add_argument("--args", nargs=argparse.REMAINDER, default=[], help="Arguments for stdio command")
-    mcp_add_p.add_argument("--auth", choices=["oauth", "header"], help="Auth method")
+    mcp_add_p.add_argument(
+        "--auth", choices=["oauth", "header", "query"], help="Auth method"
+    )
     mcp_add_p.add_argument("--preset", help="Known MCP preset name")
     mcp_add_p.add_argument("--env", nargs="*", default=[], help="Environment variables for stdio servers (KEY=VALUE)")
 

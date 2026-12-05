@@ -178,6 +178,7 @@ class HttpFaultConfig:
     call_counts: dict[str, int] = field(default_factory=dict)
     auth_headers_seen: list[str] = field(default_factory=list)
     custom_headers_seen: list[dict[str, str]] = field(default_factory=list)
+    query_strings_seen: list[str] = field(default_factory=list)
     protocol_versions_seen: list[str] = field(default_factory=list)
     methods_seen: list[str] = field(default_factory=list)
     events_seen: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
@@ -281,6 +282,7 @@ class _FaultASGIWrapper:
 
         headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers", [])}
         self._state.custom_headers_seen.append(dict(headers))
+        self._state.query_strings_seen.append(scope.get("query_string", b"").decode("latin1"))
         if version := headers.get("mcp-protocol-version"):
             self._state.protocol_versions_seen.append(version)
         if auth := headers.get("authorization"):

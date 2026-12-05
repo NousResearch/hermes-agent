@@ -35,6 +35,7 @@ from tools.mcp.errors import (
     _make_http_rejection_recorder,
     _make_mcp_body_cap_transport,
     _make_redirect_header_stripper,
+    _mcp_url_with_token,
 )
 from tools.mcp.runtime import (
     _orphan_stdio_pid_servers,
@@ -198,6 +199,8 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
     if live is not None:
         url, live_headers = live
         headers.update(live_headers)
+    else:
+        url = _mcp_url_with_token(url, config.get("token"))
     return url, headers
 
 
@@ -1327,17 +1330,17 @@ class _UnresolvedMcpEnvError(ValueError):
 
 
 def _require_rendered_remote(server_name: str, config: dict) -> dict:
-    """*config* back, unless it is a remote server whose ``url`` / ``headers`` still carry a literal
+    """*config* back, unless a remote server's URL, headers or token still carry a literal
     ``${VAR}`` after rendering: sending that is a guaranteed 401 that reads as a bad credential
     (#119092), so fail closed naming the variable instead."""
     if "url" not in config:
         return config
-    values = [config.get("url") or "", *(config.get("headers") or {}).values()]
+    values = [config.get("url") or "", config.get("token") or "", *(config.get("headers") or {}).values()]
     unresolved = sorted({m.group(1) for value in values for m in _ENV_VAR_PATTERN.finditer(str(value))})
     if unresolved:
         refs = ", ".join(f"${{{ref}}}" for ref in unresolved)
         raise _UnresolvedMcpEnvError(
-            f"MCP server '{server_name}': {refs} in url/headers is not set in this profile's "
+            f"MCP server '{server_name}': {refs} in url/headers/token is not set in this profile's "
             ".env or secret source",
             failure_class="missing_credentials",
         )

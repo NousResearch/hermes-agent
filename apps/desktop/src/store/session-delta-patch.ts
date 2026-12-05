@@ -2,7 +2,9 @@ import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
 import { sameCronSignature } from '@/lib/session-signatures'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import {
+  $gatewayBootGeneration,
   changeNoticeConnectionMatches,
+  changeNoticeOwnerKey,
   type MergedOwnerSessionsDelta,
   normalizeChangeProfile
 } from '@/store/live-sync'
@@ -18,9 +20,49 @@ import {
   setMessagingSessions,
   setSessions
 } from '@/store/session'
-import { $removedSessionIds, tombstoneRowIds } from '@/store/session-removal'
+import {
+  $removedSessionIds,
+  captureSessionTombstoneGenerations,
+  tombstoneLifecycleChanged,
+  tombstoneRowIds
+} from '@/store/session-removal'
 
 const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent', 'tool'])
+const MAX_DELTA_FENCE_KEYS = 2048
+const deltaWriteEpochBySession = new Map<string, number>()
+
+function deltaFenceKey(owner: { connectionId: null | string; profile: string }, sessionId: string): string {
+  return `${changeNoticeOwnerKey(owner.connectionId, owner.profile)}\u0000${sessionId}`
+}
+
+function advanceDeltaWriteFence(owner: { connectionId: null | string; profile: string }, sessionId: string): number {
+  const key = deltaFenceKey(owner, sessionId)
+  const next = (deltaWriteEpochBySession.get(key) ?? 0) + 1
+  deltaWriteEpochBySession.delete(key)
+  deltaWriteEpochBySession.set(key, next)
+
+  if (deltaWriteEpochBySession.size > MAX_DELTA_FENCE_KEYS) {
+    const oldest = deltaWriteEpochBySession.keys().next().value
+
+    if (oldest !== undefined) {
+      deltaWriteEpochBySession.delete(oldest)
+    }
+  }
+
+  return next
+}
+
+function isDeltaWriteCurrent(
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string,
+  expectedEpoch: number,
+  expectedBootGeneration: number
+): boolean {
+  return (
+    $gatewayBootGeneration.get() === expectedBootGeneration &&
+    deltaWriteEpochBySession.get(deltaFenceKey(owner, sessionId)) === expectedEpoch
+  )
+}
 
 function rowMatchesOwner(
   row: Pick<SessionInfo, 'connection_id' | 'profile'>,
@@ -243,6 +285,9 @@ async function applySingleSessionDelta(
   sessionId: string,
   activeConnectionId: null | string
 ): Promise<SessionDeltaPatchResult> {
+  const bootGeneration = $gatewayBootGeneration.get()
+  const writeEpoch = advanceDeltaWriteFence(owner, sessionId)
+  const tombstoneSnapshot = captureSessionTombstoneGenerations()
   const membershipEpoch = captureMembershipWriteEpoch()
   const existing = findExistingRow(owner, sessionId)
   let fetched: SessionInfo
@@ -250,6 +295,10 @@ async function applySingleSessionDelta(
   try {
     fetched = await getSession(sessionId, fetchScopeFor(owner, activeConnectionId))
   } catch (err) {
+    if (!isDeltaWriteCurrent(owner, sessionId, writeEpoch, bootGeneration)) {
+      return { fallbackToFullRefresh: false, touchedArchived: false }
+    }
+
     if (isNotFoundError(err)) {
       removeSessionEverywhere(owner, sessionId)
 
@@ -257,6 +306,10 @@ async function applySingleSessionDelta(
     }
 
     return { fallbackToFullRefresh: true, touchedArchived: false }
+  }
+
+  if (!isDeltaWriteCurrent(owner, sessionId, writeEpoch, bootGeneration)) {
+    return { fallbackToFullRefresh: false, touchedArchived: false }
   }
 
   if (!fetched || typeof fetched !== 'object') {
@@ -270,6 +323,11 @@ async function applySingleSessionDelta(
   }
 
   const normalized = normalizePatchedRow(fetched, existing, owner)
+
+  if (tombstoneLifecycleChanged(tombstoneSnapshot, [sessionId, ...tombstoneRowIds(normalized)])) {
+    return { fallbackToFullRefresh: false, touchedArchived: false }
+  }
+
   const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)
 
   return routePatchedSessionRow(owner, row, existing, Boolean(raw.hidden))
@@ -289,6 +347,7 @@ export async function applySessionsChangeDelta(
     const owner = { connectionId: entry.connectionId, profile: entry.profile }
 
     for (const deletedId of entry.deletedIds) {
+      advanceDeltaWriteFence(owner, deletedId)
       removeSessionEverywhere(owner, deletedId)
     }
 

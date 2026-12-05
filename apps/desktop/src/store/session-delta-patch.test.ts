@@ -6,7 +6,7 @@ import { $projectTree } from '@/store/projects'
 
 type SidebarProjectTree = ReturnType<typeof $projectTree.get>[number]
 import { $cronSessions, $messagingSessions, $sessions, setCronSessions, setMessagingSessions, setSessions } from '@/store/session'
-import { $removedSessionIds } from '@/store/session-removal'
+import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 
 const getSessionMock = vi.fn()
 
@@ -293,5 +293,121 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
     expect($sessions.get().find(r => r.id === 's-read-1')?.unread).toBe(true)
     expect($sessions.get().find(r => r.id === 's-read-2')?.unread).toBe(true)
+  })
+
+  it('drops stale in-flight delta reads superseded by deletion, a newer read, or an ABA tombstone cycle', async () => {
+    setSessions([
+      makeSession({ id: 's-del', title: 'Will delete' }),
+      makeSession({ id: 's-race', title: 'Initial' }),
+      makeSession({ id: 's-aba', title: 'Will tombstone' })
+    ])
+
+    let resolveDel!: (row: SessionInfo) => void
+    let resolveRaceOld!: (row: SessionInfo) => void
+    let resolveAba!: (row: SessionInfo) => void
+
+    getSessionMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<SessionInfo>(resolve => {
+            resolveDel = resolve
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<SessionInfo>(resolve => {
+            resolveRaceOld = resolve
+          })
+      )
+      .mockResolvedValueOnce(makeSession({ id: 's-race', last_active: 2000, title: 'Newer title' }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<SessionInfo>(resolve => {
+            resolveAba = resolve
+          })
+      )
+
+    // 1. Start slow read for s-del, then delete s-del in a later batch before slow read settles.
+    const slowDelRead = applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-del']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(['s-del']),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(),
+          treeChanged: true
+        }
+      ],
+      'local'
+    )
+    resolveDel(makeSession({ id: 's-del', title: 'Resurrected stale' }))
+    await slowDelRead
+    expect($sessions.get().some(r => r.id === 's-del')).toBe(false)
+
+    // 2. Start slow old read for s-race, then finish a newer read before slow read settles.
+    const slowRaceRead = applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-race']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-race']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    resolveRaceOld(makeSession({ id: 's-race', last_active: 1200, title: 'Stale title' }))
+    await slowRaceRead
+    expect($sessions.get().find(r => r.id === 's-race')?.title).toBe('Newer title')
+
+    // 3. Start slow read for s-aba, run a tombstone -> untombstone ABA cycle mid-flight.
+    const slowAbaRead = applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-aba']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    tombstoneSessions(['s-aba'])
+    setSessions($sessions.get().filter(r => r.id !== 's-aba'))
+    untombstoneSessions(['s-aba'])
+    resolveAba(makeSession({ id: 's-aba', title: 'Resurrected after ABA' }))
+    await slowAbaRead
+    expect($sessions.get().some(r => r.id === 's-aba')).toBe(false)
   })
 })

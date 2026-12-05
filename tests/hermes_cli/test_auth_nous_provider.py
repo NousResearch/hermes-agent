@@ -734,7 +734,7 @@ def test_refresh_token_reuse_detection_surfaces_actionable_message():
         (500, None, {}, "temporarily_unavailable", False),
         (503, None, {}, "temporarily_unavailable", False),
         (599, None, {}, "temporarily_unavailable", False),
-        (429, {"code": "429", "message": "rate limited"}, {}, None, False),
+        (429, {"code": "429", "message": "rate limited"}, {"Retry-After": "30"}, "model_rate_limited", False),
         (404, {"message": "not found"}, {}, None, False),
         (400, ValueError("not json"), {}, None, False),
         (401, {"message": "unauthorized"}, {}, "invalid_grant", True),
@@ -786,7 +786,7 @@ def test_refresh_token_exchange_error_classification(
     assert exc_info.value.code == expected_code
     assert exc_info.value.relogin_required is expected_terminal
     assert _is_terminal_nous_refresh_error(exc_info.value) is expected_terminal
-    if expected_code in {"temporarily_unavailable", "upstream_blocked"}:
+    if expected_code in {"temporarily_unavailable", "upstream_blocked", "model_rate_limited"}:
         assert exc_info.value.retryable is True
     if "Retry-After" in headers:
         assert exc_info.value.retry_after == 30.0

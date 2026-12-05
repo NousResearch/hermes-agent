@@ -114,9 +114,11 @@ event("free_tier.challenge", FreeTierChallengePayload,
 
 
 class ErrorPayload(Payload):
-    """Every ``_emit("error", …)`` site sets exactly ``message``."""
+    """Session-level error event (``tui_gateway/session_registry.py`` and pre-turn refusals)."""
 
     message: str
+    code: str | None = None
+    error_surface: ErrorSurface | None = None
 
 
 event("error", ErrorPayload, doc="A session-level failure outside a turn (agent init, model switch, compression, resume).")
@@ -250,6 +252,9 @@ class ErrorSurface(Payload):
     org_id: str | None = None
     usage_limit: UsageLimit | None = None
     model_config = Payload.model_config | {"extra": "allow"}
+
+
+ErrorPayload.model_rebuild()
 
 
 class BillingBlock(Payload):

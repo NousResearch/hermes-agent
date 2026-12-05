@@ -64,6 +64,7 @@ import {
   formatResetClock,
   isOAuthReauthSurface,
   providerSettingsUrl,
+  resolveAuthErrorSurface,
   scheduledRetryDelayMs,
   type UsageLimitSuggestion
 } from '@/lib/error-surface'
@@ -970,12 +971,13 @@ const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({
   const { t } = useI18n()
   const copy = t.assistant.thread
   const errorText = useErrorText()
+  const effectiveSurface = resolveAuthErrorSurface(surface, errorText)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const detailsId = useId()
-  const { body, title } = errorCardText(copy, surface)
-  const severity = errorCardSeverity(surface)
+  const { body, title } = errorCardText(copy, effectiveSurface)
+  const severity = errorCardSeverity(effectiveSurface)
   // A plan limit is not a fault: no diagnostics to bury the actions that fix it.
-  const diagnostics = errorCardShowsDiagnostics(surface)
+  const diagnostics = errorCardShowsDiagnostics(effectiveSurface)
 
   return (
     <ErrorPrimitive.Root className="aui-error-card" data-severity={severity} data-slot="aui_error-card" role="alert">
@@ -987,7 +989,7 @@ const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({
         </div>
       </div>
       <div className="aui-error-card-row">
-        <ErrorCardActionRow surface={surface} />
+        <ErrorCardActionRow surface={effectiveSurface} />
         {diagnostics && (
           <button
             aria-controls={detailsId}
@@ -1001,7 +1003,7 @@ const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({
         )}
       </div>
       {diagnostics && (
-        <ErrorDetailsBlock errorText={errorText} hidden={!detailsOpen} id={detailsId} surface={surface} />
+        <ErrorDetailsBlock errorText={errorText} hidden={!detailsOpen} id={detailsId} surface={effectiveSurface} />
       )}
       {severity === 'degraded' && onDismiss && (
         <button aria-label={copy.dismissError} className="aui-error-card-close" onClick={onDismiss} type="button">
@@ -1089,9 +1091,9 @@ const ErrorCardActionRow: FC<{ surface?: ErrorSurface }> = ({ surface }) => {
 interface ErrorActionContext {
   className: string
   copy: Translations['assistant']['thread']
-  gatewayProfile: string | null | undefined
   inRouter: boolean
   link: boolean
+  ownerConnectionId?: null | string
   ownerProfile: string | null | undefined
   surface?: ErrorSurface
   target: ComposerTarget
@@ -1174,16 +1176,19 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
     inRouter ? (
       <SettingsLinkAction className={className} label={copy.errorUpdateApiKey} to={updateApiKeyRoute(surface)} />
     ) : null,
-  sign_in_again: ({ className, copy, gatewayProfile, surface }) => {
+  sign_in_again: ({ className, copy, ownerConnectionId, ownerProfile, surface }) => {
     if (!isOAuthReauthSurface(surface)) {
       return null
     }
 
-    const key = normalizeProfileKey(gatewayProfile)
+    const key = normalizeProfileKey(ownerProfile)
+    const profile = key === 'default' ? undefined : key
+    const scope =
+      ownerConnectionId !== undefined ? { connectionId: ownerConnectionId, profile: profile ?? null } : profile
 
     return textButton(
       className,
-      () => startManualProviderOAuth(surface.provider, key === 'default' ? undefined : key),
+      () => startManualProviderOAuth(surface.provider, scope),
       copy.errorSignInAgain(surface.providerLabel || surface.provider)
     )
   },
@@ -1247,8 +1252,7 @@ const ErrorActionControl: FC<{
   variant: 'link' | 'primary'
 }> = ({ action, inRouter, surface, variant }) => {
   const { t } = useI18n()
-  const { target } = useComposerScope()
-  const gatewayProfile = useStore($activeGatewayProfile)
+  const { connectionId: ownerConnectionId, target } = useComposerScope()
   const ownerProfile = useOwnerProfile()
   const link = variant === 'link'
 
@@ -1257,9 +1261,9 @@ const ErrorActionControl: FC<{
     // the optional second one is `ghost`.
     className: link ? 'aui-error-btn aui-error-btn-ghost' : 'aui-error-btn aui-error-btn-secondary',
     copy: t.assistant.thread,
-    gatewayProfile,
     inRouter,
     link,
+    ownerConnectionId,
     ownerProfile,
     surface,
     target

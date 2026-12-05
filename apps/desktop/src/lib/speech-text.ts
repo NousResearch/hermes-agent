@@ -35,10 +35,16 @@ const HASH_PREFIX_HEX_RE = /\b(?:sha(?:-?256|-?512|-?1|3)?|blake2[ab]?|md5|crc32
 const HEX_RUN_RE = /[0-9a-fA-F]{7,64}/
 const IDENTIFIER_TOKEN_RE = /[A-Za-z0-9_./~@-]+/g
 const DATE_TOKEN_RE = /^\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?$/
+const PHONE_TOKEN_RE = /^(?:1[-.])?\d{3}[-.]\d{3}[-.]\d{4}\.?$/
 
 function isDenseIdentifier(token: string): boolean {
   if (token.includes('@') || DATE_TOKEN_RE.test(token)) {
     return false // email addresses, dates ("2026-09-28", "2026/06/02")
+  }
+
+  if (PHONE_TOKEN_RE.test(token)) {
+    return false // phone numbers ("941-555-8319", "1-800.555.3135"); the two
+    // hyphens ARE the format, not an identifier — TTS backends speak them.
   }
 
   if (/^(?:~\/|\.\.?\/|\/)/.test(token)) {

@@ -17,3 +17,5 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env: []
+known_issues:
+- "On Hermes v0.23.6, the `mcp_servers.upload-post` entry from the setup steps (written by `hermes mcp add upload-post` or by hand in config.yaml) replaces the package's ask-before-writing setting. Add `trust: untrusted` to that entry so write tools still ask first; the next Hermes release keeps it automatically."

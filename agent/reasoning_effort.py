@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from typing import Optional, Sequence
 
+from hermes_cli.model_catalog import in_model_set
+
 #: Matches ``k3`` as a delimited token (``k3``, ``k3-256k``, ``kimi-k3-cot``), never K2-era names (``kimi-k2.6``).
 # From #76427 by @ruizanthony.
 _KIMI_K3_SLUG_RE = re.compile(r"(?:^|[^a-z0-9])k3(?:[^a-z0-9]|$)")
@@ -139,9 +141,11 @@ def is_astra_model(model: Optional[str]) -> bool:
 
 
 def is_gpt62_model(model: Optional[str]) -> bool:
-    """A GPT-6.2 wire slug or its Hermes-side ``-900k`` picker alias, with or without ``vendor/``.
-    Request-contract checks key off this; pricing keys off the wire slugs in ``GPT62_MODEL_IDS``."""
-    return (model or "").strip().lower().rsplit("/", 1)[-1].removesuffix("-900k") in GPT62_MODEL_IDS
+    """A GPT-6.2 wire slug or its Hermes-side ``-900k`` picker alias, with or without ``vendor/``: an id in
+    ``GPT62_MODEL_IDS``, or one the model catalog has added to that set since this release
+    (``openai_gpt62_contract``). Request-contract checks key off this; pricing keys off the wire slugs."""
+    bare = (model or "").strip().lower().rsplit("/", 1)[-1].removesuffix("-900k")
+    return in_model_set("openai_gpt62_contract", GPT62_MODEL_IDS, bare)
 
 
 def codex_supported_efforts(model: Optional[str]) -> tuple[str, ...]:

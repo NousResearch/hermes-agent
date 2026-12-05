@@ -281,6 +281,12 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       appendAssistantDelta(sessionId, coerceGatewayText(payload?.text), occurredAt, segmentStamp(payload))
     }
 
+    if (isActiveEvent) {
+      // First streamed token ends the prefill bracket that thinking.delta
+      // opened, so the pet leaves review as soon as the model starts talking.
+      setPetActivity({ reasoning: false })
+    }
+
     return true
   }
 
@@ -308,6 +314,15 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // bottom-of-thread status row instead of leaving only an unlabeled timer.
     if (sessionId) {
       setSessionProviderWait(sessionId, providerWaitText(coerceGatewayText(payload?.text)))
+    }
+
+    if (isActiveEvent) {
+      // The core's thinking callback brackets every model call: a non-empty
+      // text means the request is in flight (prefill, which emits no
+      // reasoning tokens), an empty one means it returned. Drive the pet's
+      // review row from that bracket so a long prefill reads as thinking
+      // instead of working.
+      setPetActivity({ reasoning: Boolean(coerceGatewayText(payload?.text).trim()) })
     }
 
     return true

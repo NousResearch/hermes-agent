@@ -428,6 +428,7 @@
     "assistant.tool.loadFullOutputFailed",
     "assistant.tool.loadingFullOutput",
     "assistant.tool.memoryWriteNoted",
+    "assistant.tool.notRecordedCalls",
     "assistant.tool.outputAlt",
     "assistant.tool.prefixes.browser",
     "assistant.tool.prefixes.web",

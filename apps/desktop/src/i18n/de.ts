@@ -5363,6 +5363,7 @@ export const deOverrides = {
       copyFile: 'Datei kopieren',
       copyPath: 'Pfad kopieren',
       failedCalls: count => `${count} Tool-Aufruf${count === 1 ? '' : 'e'} fehlgeschlagen`,
+      notRecordedCalls: (count: number) => `${count} weitere${count === 1 ? 'r' : ''} Tool-Aufruf${count === 1 ? '' : 'e'} nicht aufgezeichnet`,
       skillActivity: {
         loading: 'Skill wird geladen',
         loaded: 'Skill geladen',

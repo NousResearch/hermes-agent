@@ -16,6 +16,9 @@ const LINES = {
   diffLine: { at: 11.2, scope: '[data-file-edit]', text: 'bar' },
   toolCommand: { at: 11.2, scope: "[data-slot='aui_thread-content']", text: '$ tail build.log' },
   exitBadge: { at: 9.6, scope: "[data-slot='aui_thread-content']", text: 'exit 1' },
+  toolCount: { at: 10, scope: "[data-tool-count='1']", text: '3 results' },
+  toolDuration: { at: 10, scope: "[data-tool-count='1']", text: '2.0s' },
+  tickerCount: { at: 10, scope: '[data-tool-ticker]', text: '4 results' },
   usageGauge: { at: 10.4, scope: "[data-slot='aui_system-message-root']", text: /Today {2}\[\|\|/ },
   roomAuthor: { at: 12, scope: "[data-room-message='user']", text: 'Teknium' },
   roomNotice: { at: 12, scope: '[data-room-notice]', text: 'scout failed' },
@@ -110,6 +113,12 @@ test.describe('the redesigned transcript at every chat text size', () => {
   test("a paused or continued discussion's line grows with the chat text", async () => {
     await expectScales('roomPaused')
     await expectScales('roomContinued')
+  })
+
+  test("a single call's count and duration, and a live run's ticker count, grow with the chat text", async () => {
+    await expectScales('toolCount')
+    await expectScales('toolDuration')
+    await expectScales('tickerCount')
   })
 
   test('a /usage plan gauge grows with the chat text', async () => {

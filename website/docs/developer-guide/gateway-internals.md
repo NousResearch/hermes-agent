@@ -80,6 +80,10 @@ publishes this state before `message.complete`, retaining the terminal event as 
 last event of that turn. Desktop translates both paths into its existing
 `pending_submissions` queue store.
 
+Background terminal exit and watch notices stay in the execution FIFO but are
+omitted from both viewer snapshots. They are not user prompts; process status and
+turn events still report their results. Unknown turns remain visible for recovery.
+
 A turn that was `started` when its owning gateway died is recovered by the next owner
 as `unknown`: Hermes cannot prove which side effects happened, so it neither replays
 the input nor lets the queued turns behind it run. `prompt.resolve_unknown`

@@ -305,6 +305,46 @@ async def test_viewed_local_completion_still_starts_its_turn(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_terminal_notices_stay_in_fifo_but_not_the_viewers_prompt_queue(tmp_path, monkeypatch):
+    """Regression for #153201: exit and watch results are not editable human prompts."""
+    from gateway.platforms.event import MessageEvent
+    from gateway.session_contract import Submission
+
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        live = authority.sessions[ref.session_id]
+        frames = []
+        live.event_stream.observers.add(frames.append)
+        await authority.attach(actor, ref, history=False)
+        await _deliver(runner, authority, ref, _PROCESS)
+        watch = '[IMPORTANT: Background process proc_fixture matched watch pattern "ready".]'
+        entry = runner.session_store.lookup_by_session_key(live.route)
+        assert entry is not None
+        event = MessageEvent(text=watch, source=live.source, internal=True, metadata={
+            'gateway_session_key': live.route, 'gateway_session_id': entry.session_id})
+        identity = json.dumps(('watch_match', 'proc_fixture', 'match-1'))
+        await authority.admit_automation(runner._adapter_for_source(live.source), event, identity)
+        # Human input may quote the very same text. Producer provenance, not its wording, is decisive.
+        human = await authority.submit(actor, Submission('follow-up', ref, {'text': watch}, 'queue'))
+
+        snapshot = await authority.attach(actor, ref, history=False)
+        assert [(row.admission_id, row.text) for row in snapshot.pending] == [(human.admission_id, watch)]
+        pending_frames = [frame['params']['payload']['pending'] for frame in frames
+                          if frame['params']['type'] == 'session.info']
+        assert pending_frames and all(row['admission_id'] == human.admission_id
+                                      for rows in pending_frames for row in rows)
+        assert [row['admission_id'] for row in pending_frames[-1]] == [human.admission_id]
+
+        seen = _record_turns(runner)
+        await authority._drain(ref)
+        assert seen == [f'[finished] RESULT_{_PROCESS[1]}', watch, watch]
+        assert [r['outcome'] for r in _admissions(authority, ref)] == ['completed', 'completed']
+        assert (await authority.attach(actor, ref, history=False)).pending == ()
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
 async def test_messaging_completion_still_starts_its_turn(tmp_path, monkeypatch):
     """A messaging chat has no viewers at all: its completion keeps admitting a turn, as on main."""
     from gateway.config import GatewayConfig, Platform, PlatformConfig

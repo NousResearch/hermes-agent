@@ -586,7 +586,7 @@ _IDENTITY_ORIGINS = {'async_delegation': 'delegation_result', 'completion': 'pro
                      'heartbeat': 'process_notification', 'kanban-wake': 'kanban_wake'}
 
 
-def _identity_origin(descriptor):
+def automation_identity_origin(descriptor):
     """The ``turn_origin()`` a committed automation row names, read back from the identity every row
     (an older build's included) already carries, so no descriptor field and no fingerprint changes.
     A liveness tick's row also records its output (``tick``), which the session heartbeat's does not;
@@ -603,9 +603,9 @@ def _identity_origin(descriptor):
 
 
 def restore_origin(event, descriptor):
-    """Re-name a restored automation event's producer from its row (``_identity_origin``): any other
+    """Re-name a restored automation event's producer from its row: any other
     producer's row restores as ``None``. ``internal``, execution trust, stays as it is."""
-    event.set_turn_origin(_identity_origin(descriptor))
+    event.set_turn_origin(automation_identity_origin(descriptor))
     return event
 
 

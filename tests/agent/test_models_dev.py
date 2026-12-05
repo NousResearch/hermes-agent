@@ -1261,8 +1261,6 @@ class TestModelOverrides:
         Every other test mocks _load_model_overrides; this one exercises
         the actual wiring (key name, cfg accessor, cache invalidation).
         """
-        import importlib
-
         import hermes_cli.config as hc
 
         home = tmp_path / "hermes"
@@ -1284,7 +1282,6 @@ class TestModelOverrides:
         raw_cache = getattr(hc, "_RAW_CONFIG_CACHE", None)
         if isinstance(raw_cache, dict):
             raw_cache.clear()
-        importlib.reload  # no-op guard: modules stay loaded, caches cleared
 
         with patch("agent.models_dev.fetch_models_dev", return_value={}):
             ctx = lookup_models_dev_context("upstage", "solar-pro4")

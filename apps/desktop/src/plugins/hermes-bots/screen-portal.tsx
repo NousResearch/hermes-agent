@@ -225,6 +225,7 @@ function probeWatchStatus(watch: ScreenPortalWatch): void {
 
   clearWatchRetry(watch)
   watch.inFlight = true
+  const before = current?.status ?? null
   const request = beginScreenStatusRequest(watch.bot)
 
   void displayRequest<DisplayStatus>(watch.bot, 'display.status')
@@ -237,7 +238,12 @@ function probeWatchStatus(watch: ScreenPortalWatch): void {
 
       watch.retryIndex = 0
       watch.lastReadyWakeAt = Number.NEGATIVE_INFINITY
-      setScreenStatus(watch.bot, next, request)
+
+      if (isCurrentScreenStatusRequest(watch.bot, request)) {
+        setScreenStatus(watch.bot, next, request)
+      } else {
+        retryUnlessSettled(watch, before)
+      }
     })
     .catch((error: unknown) => {
       watch.inFlight = false
@@ -246,22 +252,24 @@ function probeWatchStatus(watch: ScreenPortalWatch): void {
         return
       }
 
-      if (isDisplayUnavailable(error)) {
+      if (isDisplayUnavailable(error) && isCurrentScreenStatusRequest(watch.bot, request)) {
         setScreenUnavailable(watch.bot, request)
 
         return
       }
 
-      if (!isCurrentScreenStatusRequest(watch.bot, request)) {
-        return
-      }
-
-      const latest = screenStateFor($screenState.get(), watch.bot)
-
-      if (!latest?.unavailable && (!latest?.status || latest.status.running)) {
-        scheduleWatchRetry(watch)
-      }
+      retryUnlessSettled(watch, before)
     })
+}
+
+/** A probe that saved nothing (it failed, or a newer request's token dropped its reply) retries unless
+ *  a newer status settled the screen since it began. A newer request is not an answer: the pane's
+ *  refresh can fail too, and when it does save, that write cancels this retry. Probes only start with
+ *  no status or a running one, and a retry skips a screen that went unavailable meanwhile. */
+function retryUnlessSettled(watch: ScreenPortalWatch, before: DisplayStatus | null): void {
+  if ((screenStateFor($screenState.get(), watch.bot)?.status ?? null) === before) {
+    scheduleWatchRetry(watch)
+  }
 }
 
 function syncWatchFromStore(watch: ScreenPortalWatch): void {

@@ -308,6 +308,8 @@ describe('status probe retries', () => {
     })
     expect(view.result.current.tone).toBe('live')
     expect(view.result.current.status?.running).toBe(true)
+    await advance(120_000)
+    expect(host.requestProfile).toHaveBeenCalledTimes(2)
     view.unmount()
 
     $screenState.set({})
@@ -362,6 +364,97 @@ describe('status probe retries', () => {
       await Promise.resolve()
     })
     expect(view.result.current.tone).toBe('live')
+    await advance(120_000)
+    expect(host.requestProfile).toHaveBeenCalledTimes(2)
+    view.unmount()
+  })
+
+  it('keeps retrying when a newer status request overtakes the probe and both fail', async () => {
+    vi.useFakeTimers()
+    let rejectProbe: (error: Error) => void = () => undefined
+    vi.mocked(host.requestProfile)
+      .mockImplementationOnce(
+        () =>
+          new Promise<DisplayStatus>((_resolve, reject) => {
+            rejectProbe = reject
+          }) as Promise<never>
+      )
+      .mockResolvedValueOnce(running)
+
+    const view = renderHook(() => useScreenPortalState(remoteBot))
+    await flush()
+    expect(host.requestProfile).toHaveBeenCalledTimes(1)
+
+    // The pane's refresh takes a newer token; its own request fails and writes nothing.
+    beginScreenStatusRequest(remoteBot)
+
+    await act(async () => {
+      rejectProbe(new Error('offline'))
+      await Promise.resolve()
+    })
+    expect(view.result.current.tone).toBe('unknown')
+
+    await advance(1_000)
+    expect(host.requestProfile).toHaveBeenCalledTimes(2)
+    expect(view.result.current.tone).toBe('live')
+    view.unmount()
+  })
+
+  it('retries when a newer status request drops the probe answer and then fails', async () => {
+    vi.useFakeTimers()
+    let replyProbe: (status: DisplayStatus) => void = () => undefined
+    vi.mocked(host.requestProfile)
+      .mockImplementationOnce(
+        () =>
+          new Promise<DisplayStatus>(resolve => {
+            replyProbe = resolve
+          }) as Promise<never>
+      )
+      .mockResolvedValueOnce(running)
+
+    const view = renderHook(() => useScreenPortalState(remoteBot))
+    await flush()
+
+    beginScreenStatusRequest(remoteBot)
+
+    await act(async () => {
+      replyProbe(running)
+      await Promise.resolve()
+    })
+    expect(view.result.current.tone).toBe('unknown')
+
+    await advance(1_000)
+    expect(host.requestProfile).toHaveBeenCalledTimes(2)
+    expect(view.result.current.tone).toBe('live')
+    view.unmount()
+  })
+
+  it('asks again when a newer status request overtakes a -32601 probe and writes nothing', async () => {
+    vi.useFakeTimers()
+    let rejectProbe: (error: Error) => void = () => undefined
+    vi.mocked(host.requestProfile)
+      .mockImplementationOnce(
+        () =>
+          new Promise<DisplayStatus>((_resolve, reject) => {
+            rejectProbe = reject
+          }) as Promise<never>
+      )
+      .mockRejectedValueOnce(methodNotFound())
+
+    const view = renderHook(() => useScreenPortalState(remoteBot))
+    await flush()
+
+    beginScreenStatusRequest(remoteBot)
+
+    await act(async () => {
+      rejectProbe(methodNotFound())
+      await Promise.resolve()
+    })
+    expect(view.result.current.tone).toBe('unknown')
+
+    await advance(1_000)
+    expect(host.requestProfile).toHaveBeenCalledTimes(2)
+    expect(view.result.current.tone).toBe('unavailable')
     view.unmount()
   })
 

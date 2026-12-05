@@ -136,3 +136,35 @@ async def test_with_no_gateway_the_routes_run_locally_and_never_dial(home):
     assert await routes.delete_empty_sessions_endpoint(profile=None) == {'ok': True, 'deleted': 1}
     assert (await routes.prune_sessions_endpoint(SessionPrune(older_than_days=90, profile=None)))['removed'] == 1
     assert not home.calls and session_row(home.handle, 'kept') is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stamp', ['nous_cloud', ' NOUS_CLOUD '])
+async def test_on_a_hermes_cloud_agent_the_routes_keep_the_refusal_they_always_gave(owned, monkeypatch, stamp):
+    """The Cloud Portal's dashboard keeps its own sessions, and its maintenance routes answer as before this
+    hand-over existed: a gateway that owns the home refuses them (409) and the owner is never asked."""
+    monkeypatch.setenv('HERMES_HOSTING', stamp)
+    for call in (lambda: routes.bulk_delete_sessions_endpoint(BulkDeleteSessions(ids=['picked'], profile=None)),
+                 lambda: routes.delete_empty_sessions_endpoint(profile=None),
+                 lambda: routes.prune_sessions_endpoint(SessionPrune(older_than_days=90, profile=None))):
+        with pytest.raises(HTTPException) as refused:
+            await call()
+        assert refused.value.status_code == 409 and 'maintenance refused' in refused.value.detail
+    assert not owned.calls
+    assert all(session_row(owned.handle, sid) is not None for sid in ('picked', 'old', 'empty', 'kept'))
+
+
+@pytest.mark.asyncio
+async def test_a_hermes_cloud_agent_that_chose_the_gateway_hands_over_like_any_other(owned, monkeypatch):
+    from hermes_cli import web_server_session_relay as relay
+    monkeypatch.setenv('HERMES_HOSTING', 'nous_cloud')
+    monkeypatch.setattr(relay, 'sessions_mode', lambda: relay.GATEWAY)  # dashboard.sessions: gateway in its config
+    result = await routes.bulk_delete_sessions_endpoint(BulkDeleteSessions(ids=['picked'], profile=None))
+    assert result == {'ok': True, 'deleted': 1, 'skipped_active': []} and owned.calls
+
+
+@pytest.mark.asyncio
+async def test_a_hermes_cloud_agent_with_no_gateway_runs_the_routes_locally(home, monkeypatch):
+    monkeypatch.setenv('HERMES_HOSTING', 'nous_cloud')
+    assert (await routes.bulk_delete_sessions_endpoint(BulkDeleteSessions(ids=['picked'], profile=None)))['deleted'] == 1
+    assert not home.calls

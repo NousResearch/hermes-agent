@@ -347,6 +347,10 @@ async def _maintain_via_gateway_owner(profile, owner_params, operation, *args):
         if not isinstance(exc.__cause__, OwnershipConflict):
             raise
         refused = exc
+    from hermes_cli import web_server_session_relay as relay
+    from hermes_cli.hosting import hosted_by_nous_cloud
+    if hosted_by_nous_cloud() and relay.sessions_mode() != relay.GATEWAY:
+        raise refused  # a Hermes Cloud agent's dashboard answers as it did before this hand-over existed
     home = _session_db_path_for_profile(profile).parent
     endpoint = (await asyncio.to_thread(discover_gateway_endpoint, home, timeout=1.5)).endpoint
     if endpoint is None:

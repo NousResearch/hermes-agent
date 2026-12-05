@@ -9,7 +9,7 @@ the socket with a named reason: in the log and the close frame, and on ``/api/st
 home only (a named profile's refusal is logged and sent to that client, not shown on status).
 
 Switch: config ``dashboard.sessions`` (``gateway`` | ``legacy``; a runtime-read key, ``config_runtime_keys``;
-unset = ``gateway``, false/off/no = ``legacy``). ``legacy`` keeps the in-process dispatcher. An old Desktop shell's local pool backend
+unset = ``gateway``, or ``legacy`` on an agent Hermes Cloud runs; false/off/no = ``legacy``). ``legacy`` keeps the in-process dispatcher. An old Desktop shell's local pool backend
 always keeps it.
 """
 
@@ -35,7 +35,9 @@ _KEEPER_MAX_DELAY = 30.0
 
 
 def sessions_mode() -> str:
-    """``gateway`` or ``legacy`` from ``dashboard.sessions``. Absent or null is ``gateway``; an explicit
+    """``gateway`` or ``legacy`` from ``dashboard.sessions``. Absent or null is ``gateway``, except on an
+    agent Hermes Cloud runs (``hosting.hosted_by_nous_cloud``), whose Portal talks to this process: there the
+    default stays ``legacy`` and only an explicit ``gateway`` relays. An explicit
     false/off/no/0 is ``legacy``, as is any other value (with a warning) and a config read that raises. A
     ``config.yaml`` the loader cannot parse is set aside by the loader, which returns defaults: unset."""
     from hermes_cli.config import load_config
@@ -46,7 +48,10 @@ def sessions_mode() -> str:
         _log.warning("dashboard.sessions unreadable; using legacy", exc_info=True)
         return LEGACY
     value = section.get("sessions") if isinstance(section, dict) else None
-    raw = GATEWAY if value is None else str(value).strip().lower()
+    if value is None:
+        from hermes_cli.hosting import hosted_by_nous_cloud
+        return LEGACY if hosted_by_nous_cloud() else GATEWAY
+    raw = str(value).strip().lower()
     if raw in {"false", "off", "no", "0"}:  # YAML reads off/no as false: the way a person turns it off
         return LEGACY
     if raw not in {LEGACY, GATEWAY}:

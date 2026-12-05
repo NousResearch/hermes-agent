@@ -96,6 +96,9 @@ class TestResolveCommandAliases:
         cmd = resolve_command("s")
         assert cmd is not None and cmd.name == "steer"
 
+    def test_thinking_resolves_to_reasoning(self):
+        assert resolve_command("/thinking") is resolve_command("/reasoning")
+
     def test_exact_names_still_win_over_the_alias(self):
         cmd = resolve_command("status")
         assert cmd is not None and cmd.name == "status"

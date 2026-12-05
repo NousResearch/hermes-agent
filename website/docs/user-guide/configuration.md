@@ -2460,6 +2460,12 @@ display:
   skin: default           # Built-in or custom CLI skin (see user-guide/features/skins)
   personality: ""         # Legacy cosmetic field still surfaced in some summaries
   compact: false          # Compact output mode (less whitespace)
+  cli_stream_preview_lines: 5  # Modern CLI: empty-prompt Tab toggles this many reasoning lines (0 disables)
+  cli_stream_preview_keys:     # Modern CLI: shortcuts apply with an empty prompt
+    toggle: tab
+    full_height: alt+f
+    scroll_up: alt+up
+    scroll_down: alt+down
   cli_multiline_shortcuts: true  # CLI: Ctrl+J, \ + Enter, and supported Shift+Enter insert newlines (false = legacy c-j submit fallback)
   resume_display: full    # full (show previous messages on resume) | minimal (one-liner only)
   bell_on_complete: false # Play terminal bell when agent finishes (great for long tasks)

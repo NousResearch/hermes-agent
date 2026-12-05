@@ -19,6 +19,11 @@ LEGACY_SANDBOX_IMAGE = LEGACY_SANDBOX_IMAGES[0]
 DEFAULT_VERCEL_IMAGE = "vercel/sandbox/universal:latest"
 LEGACY_VERCEL_RUNTIME = "node24"  # the seeded pre-49 default, never a user choice
 
+CLI_STREAM_PREVIEW_KEYS = {
+    "toggle": "tab", "full_height": "alt+f", "scroll_up": "alt+up", "scroll_down": "alt+down",
+}
+
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "model": "",
     "providers": {},
@@ -823,6 +828,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # `hermes`/`hermes chat` launches "cli" (prompt_toolkit REPL) | "tui" (Ink); --cli, --tui, HERMES_TUI=1 win.
         # cli_layout = the REPL's look: "modern" (glyph rows, status under the composer) | "classic" (boxed panels).
         "interface": "cli", "cli_layout": "modern",
+        "cli_stream_preview_lines": 5,
+        "cli_stream_preview_keys": CLI_STREAM_PREVIEW_KEYS.copy(),
         # Native TUI uses the terminal's primary buffer and scrollback instead of the custom
         # alternate-screen viewport. Flags win: `--native` / `--tui-native` and `--cli`.
         "tui_native": False,

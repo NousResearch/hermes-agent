@@ -215,6 +215,8 @@ Added multiply; pytest isn't installed here, so I ran the tests directly: 2 pass
 
 Set `display.cli_layout: classic` to keep the boxed reasoning and answer panels and the status bar above the input.
 
+While the modern CLI is working, press Tab on an empty prompt to peek at reasoning the provider streams, even with `/reasoning hide` (also `/thinking hide`). The peek opens below live activity and above the input divider. The answer appears in the transcript. With the peek open and the prompt empty, press Alt+F to toggle full height, and use Alt+Up and Alt+Down to scroll. Returning to the bottom follows live reasoning again. Set `display.cli_stream_preview_lines` to change the default compact height of five lines, or set it to `0` to disable the peek. Customize the shortcuts under `display.cli_stream_preview_keys`. Tab still queues a typed follow-up.
+
 The welcome banner shows your model, terminal backend, working directory, available tools, and installed skills at a glance.
 
 ### Status Bar

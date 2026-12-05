@@ -2063,6 +2063,12 @@ display:
   # Ctrl+C (or /stop in gateway) always interrupts regardless of this setting.
   # Toggle at runtime with /busy <interrupt|queue|steer>.
   busy_input_mode: interrupt
+  cli_stream_preview_lines: 5  # Set to 0 to disable the thinking peek.
+  cli_stream_preview_keys:
+    toggle: tab
+    full_height: alt+f
+    scroll_up: alt+up
+    scroll_down: alt+down
 
   # Background process notifications (gateway/messaging only).
   # Controls how chatty the process watcher is when you use

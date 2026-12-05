@@ -469,6 +469,18 @@ def test_reasoning_sink_sets_the_sessions_show_reasoning_flag_on_attach_and_togg
     assert values == ["1", "0", "1"]
 
 
+def test_reasoning_peek_subscribes_without_enabling_reasoning_display(make_agent):
+    peeked = []
+    agent, client = make_agent(
+        [frame("reasoning.delta", {"text": "private thought"}),
+         frame("message.complete", {"text": "answer", "outcome": "completed"})],
+        reasoning_peek_callback=peeked.append)
+    agent.run_conversation("q")
+    assert peeked == ["private thought"]
+    assert [(p["key"], p["value"]) for m, p in client.calls if m == "config.set"] == [
+        ("show_reasoning", "0"), ("cli_reasoning_peek", "1")]
+
+
 def test_gateway_sudo_request_opens_mains_sudo_panel_and_replies_with_the_value(make_agent):
     """The gateway's ``sudo`` server→client request (a JSON-RPC request frame with an ``srq-`` id)
     is answered by main's masked sudo panel (the turn's registered callback) as a response frame."""

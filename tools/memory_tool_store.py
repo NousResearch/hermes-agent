@@ -37,7 +37,7 @@ def _sanitize_entry(entry: str, filename: str) -> str:
     removal call, so a poisoned entry can neither ride into the context nor hide. Live store
     lists keep the raw text (``load_from_disk``) so the entry stays addressable for removal.
     Strict scope, same as writes; empty / already-blocked entries pass through."""
-    from tools.threat_patterns import scan_for_threats
+    from approval.threat_patterns import scan_for_threats
 
     if not entry or entry.startswith("[BLOCKED:"):
         return entry
@@ -49,6 +49,26 @@ def _sanitize_entry(entry: str, filename: str) -> str:
             f"Withheld from the model-facing view. memory(action=remove, "
             f"target='{_store_target(filename)}') removes it when you have the entry text; "
             f"otherwise the user can delete it in the file.]")
+
+
+def _scrub_withheld(value: Any, withheld: dict[str, str]) -> Any:
+    """Chokepoint filter for every model-facing field a store write/lookup returns. *withheld* maps
+    the raw text of each blocked entry to its ``_sanitize_entry`` marker; any string equal to,
+    containing, or a ``...``-truncated prefix of one becomes the marker, so a near-miss hint, a
+    match preview, a stale-entry message or a removed/replaced/patched echo never hands back text
+    ``read`` withheld. Safe entries are untouched."""
+    if isinstance(value, str):
+        for raw, marker in withheld.items():
+            head = value[:-3] if value.endswith("...") else ""
+            if value == raw or (head and raw.startswith(head)):
+                return marker
+            value = value.replace(raw, marker)
+        return value
+    if isinstance(value, list):
+        return [_scrub_withheld(v, withheld) for v in value]
+    if isinstance(value, dict):
+        return {k: _scrub_withheld(v, withheld) for k, v in value.items()}
+    return value
 
 
 # Why the last refusal/failure in this context happened, for the shared metric only (a closed name from
@@ -409,6 +429,7 @@ class MemoryStore:
             oversized = not skip_drift and self._has_oversized_entry(target, raw)
             before = list(dict.fromkeys(self._parse_entries(raw)))
             self._set_entries(target, before)
+            withheld = {e: v for e in before if (v := _sanitize_entry(e, path.name)) != e}
             FAILURE_CLASS.set("other")  # read below: only this closure's refusal counts
             result = mutate(self._entries_for(target), self._char_limit(target))
             if isinstance(result, dict):
@@ -416,8 +437,12 @@ class MemoryStore:
                 # the drift (with its snapshot) rather than a budget the model cannot meet.
                 if oversized and result.get("success") is False and FAILURE_CLASS.get() == "over_budget":
                     return _drift_error(path, self._drift_backup(target, raw))
-                return result
+                # Chokepoint 1: error fields leaving _locate / batch ops. A success dict here is a
+                # read-only pin (resolve_*), consumed internally and never shown to the model.
+                return result if result.get("success") else _scrub_withheld(result, withheld)
             extra_fields = dict(result[2]) if len(result) > 2 else {}
+            # Chokepoint 2: success echoes (removed/replaced/patched entry) through the same filter.
+            extra_fields = _scrub_withheld(extra_fields, withheld)
             # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
             # back under a lowered limit, so a write that only deletes entries proceeds; one that
             # drops an oversized entry keeps the snapshot first, as it may hold appended text.

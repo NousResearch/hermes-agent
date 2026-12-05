@@ -249,6 +249,12 @@ unrelated or older `hermes` on a service's `PATH` cannot take precedence when
 that sibling entrypoint exists. `--in ~` selects the working directory; the
 explicit Bot Chat title is resolved in the target profile's session database.
 
+When a gateway creates the Bot Chat for its first delivery, it uses the owning
+profile's `terminal.cwd` if the backend uses the host workspace and the path is
+an existing absolute directory. Otherwise, the session starts from the host
+user's home directory. Remote backends keep their own terminal directory.
+Existing Bot Chats keep their saved session directory.
+
 ### When a delivery fails: typed reasons
 
 A failed bot turn or relay delivery carries a machine-readable `reason` code alongside the human error text, end to end: the target gateway classifies the failure (`provider_auth_or_access`, `provider_quota_limit`, `provider_rate_limit`, `provider_server_error`, `context_overflow`, `missing_config`, `model_unavailable`, `runtime_offline`, `queued_expired`, `delivery_timeout`, `target_busy`, `unknown`), the Desktop forwards it, and the sending agent's completion notification is tagged `[reason: <code>]` ahead of the error text. A calling agent can branch on the code — "sign in again" vs "retry later" — instead of parsing provider prose. The Desktop's needs-attention badge uses the same codes.

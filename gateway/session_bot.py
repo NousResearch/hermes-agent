@@ -338,16 +338,28 @@ def _displace_bot_chat(store, sid):
     return store.sessions.retitle_canonical_bot_chat(sid, name)
 
 
+def _bot_chat_cwd():
+    """Use the owning profile's configured host workspace when it exists."""
+    from gateway.session_policy import terminal_uses_host_cwd
+    from hermes_constants import get_hermes_home
+    from terminal_backends.terminal_scope import build_profile_terminal_scope
+
+    terminal = build_profile_terminal_scope(get_hermes_home())
+    if terminal_uses_host_cwd(terminal) and (configured := terminal.get('TERMINAL_CWD')):
+        cwd = Path(configured)
+        if cwd.is_absolute() and cwd.is_dir():
+            return str(cwd)
+    return str(Path.home())
+
+
 async def _create_bot_chat(authority, actor, *, displace=None):
-    """No Bot Chat yet (or *displace*, an API conversation holding its title, is moved aside first): mint it the way ``hermes chat --in ~ -c "Bot Chat" --create-if-missing``
-    did on the CLI lane this door replaced, so a fresh profile's first delivery has somewhere
-    to land instead of being recorded as failed. Same owner step as ``session.create`` with a
+    """Mint a Bot Chat for the first delivery, moving *displace* aside if it holds the title. Same owner step as ``session.create`` with a
     title: lookup, creation and title run under the authority's titled-create lock, with the
     commits off the owner loop (N90). Creation is the actor's own capability; a submit-only
     principal (owner recovery) still gets ``not_found``."""
     if 'session:create' not in actor.capabilities:
         raise AuthorityRefusal('not_found')
-    from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
+    from gateway.session_local import commit_local_session, stage_local_session, staged_creation_request
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_local_title import title_new_session
     from gateway.session_runtime_workers import tracked_write
@@ -371,11 +383,12 @@ async def _create_bot_chat(authority, actor, *, displace=None):
         # The Bot Chat follows its profile whoever mints it (a Bot or cron delivery, a peer DM),
         # the same contract Desktop's create asks for. A later profile change reaches it.
         request_id = _bot_chat_creation_id(authority, actor)
-        params = {'request_id': request_id, 'source': 'cli', 'cwd': str(Path.home()),
-                  'follow_profile_config': True}
-        # A creation staged by an older build, before this flag, resumes as it was staged.
-        if not staged_creation_follows(authority, actor, request_id):
-            params.pop('follow_profile_config')
+        staged = staged_creation_request(authority, actor, request_id)
+        cwd = _bot_chat_cwd() if staged is None else staged.get('cwd', str(Path.home()))
+        params = {'request_id': request_id, 'source': 'cli', 'cwd': cwd}
+        # A retry must match the committed request, even if the profile has changed.
+        if staged is None or staged.get('follow_profile_config') is True:
+            params['follow_profile_config'] = True
         ref = stage_local_session(authority, actor, params)
         if isinstance(ref, dict):
             await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=ref))

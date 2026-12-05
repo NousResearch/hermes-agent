@@ -24,6 +24,7 @@ import {
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
 import { latestSessionTodos, latestSessionTodoSnapshot } from '@/lib/todos'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { pendingSessionReplay } from '@/store/gateway'
 import { sharedPrimaryRoute } from '@/store/gateway-shared-route'
 import { $sidebarShowArchived } from '@/store/layout'
@@ -58,6 +59,7 @@ import {
   $activeSessionId,
   $busy,
   $connection,
+  $cronSessions,
   $currentCwd,
   $currentModelSource,
   $messagingSessions,
@@ -82,6 +84,7 @@ import {
   setSessionStalled
 } from '@/store/session-states'
 import { noteLiveSessionSource } from '@/store/session-unread'
+import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { loadArchivedSessions } from '@/store/sidebar-archive'
 import {
   clearActiveSessionTodos,
@@ -1015,15 +1018,44 @@ async function liveStatusParams(activeGatewayProfile: string): Promise<Record<st
   return !ownSocket && (await sharedPrimaryRoute(activeGatewayProfile)) ? { profile: activeGatewayProfile } : {}
 }
 
+/** Connections whose chat rows are currently represented in the sidebar session lists.
+ *  Classic single-profile mode only lists `activeConnectionId`; Portal spans all connected
+ *  registry connections and any foreign connection_ids already spliced into the list stores. */
+function visibleListConnectionIds(activeConnectionId: null | string): Set<null | string> {
+  const visible = new Set<null | string>([normalizeChangeConnectionId(activeConnectionId)])
+
+  if (!$sessionListSpansProfiles.get()) {
+    return visible
+  }
+
+  for (const entry of $connectionsRegistry.get()?.connections ?? []) {
+    visible.add(normalizeChangeConnectionId(entry.id))
+  }
+
+  for (const slice of [$sessions.get(), $messagingSessions.get(), $cronSessions.get()]) {
+    for (const row of slice) {
+      if (row.connection_id) {
+        visible.add(normalizeChangeConnectionId(row.connection_id))
+      }
+    }
+  }
+
+  return visible
+}
+
 function matchingBatchEntries(
   batch: MergedSessionsChangeBatch,
-  connectionId: null | string,
+  connections: ReadonlySet<null | string>,
   profileScope: string
 ): { entries: MergedOwnerSessionsDelta[]; fullRefresh: boolean; treeChanged: boolean } {
-  const normConn = normalizeChangeConnectionId(connectionId)
-
-  if (batch.unscoped || batch.unscopedConnections.has(normConn)) {
+  if (batch.unscoped) {
     return { entries: [], fullRefresh: true, treeChanged: true }
+  }
+
+  for (const conn of connections) {
+    if (batch.unscopedConnections.has(conn)) {
+      return { entries: [], fullRefresh: true, treeChanged: true }
+    }
   }
 
   const allProfiles = profileScope === 'all' || profileScope === ALL_PROFILES
@@ -1033,7 +1065,7 @@ function matchingBatchEntries(
   let treeChanged = false
 
   for (const entry of batch.byOwner.values()) {
-    if (!changeNoticeConnectionMatches(entry.connectionId, connectionId)) {
+    if (!connections.has(normalizeChangeConnectionId(entry.connectionId))) {
       continue
     }
 
@@ -1091,10 +1123,13 @@ function noticeRelevantToWindow(
   const listScope = sidebarFetchProfile($sessionListProfileScope.get())
   const treeScope = $profileScope.get() === ALL_PROFILES ? 'all' : ctx.activeGatewayProfile
 
-  if (
-    sessionsNoticeMatchesOwner(notice, ctx.activeConnectionId, listScope) ||
-    sessionsNoticeMatchesOwner(notice, ctx.activeConnectionId, treeScope)
-  ) {
+  for (const conn of visibleListConnectionIds(ctx.activeConnectionId)) {
+    if (sessionsNoticeMatchesOwner(notice, conn, listScope)) {
+      return true
+    }
+  }
+
+  if (sessionsNoticeMatchesOwner(notice, ctx.activeConnectionId, treeScope)) {
     return true
   }
 
@@ -1159,7 +1194,7 @@ function executeScopedSessionsChangeBatch(
 
   const listScope = sidebarFetchProfile($sessionListProfileScope.get())
   const treeScope = $profileScope.get() === ALL_PROFILES ? 'all' : ctx.activeGatewayProfile
-  const listMatch = matchingBatchEntries(batch, ctx.activeConnectionId, listScope)
+  const listMatch = matchingBatchEntries(batch, visibleListConnectionIds(ctx.activeConnectionId), listScope)
 
   if (listMatch.fullRefresh) {
     runFullListRefresh()
@@ -1173,7 +1208,11 @@ function executeScopedSessionsChangeBatch(
     })
   }
 
-  const treeMatch = matchingBatchEntries(batch, ctx.activeConnectionId, treeScope)
+  const treeMatch = matchingBatchEntries(
+    batch,
+    new Set([normalizeChangeConnectionId(ctx.activeConnectionId)]),
+    treeScope
+  )
 
   if (treeMatch.fullRefresh || treeMatch.treeChanged) {
     void refreshProjectTree()

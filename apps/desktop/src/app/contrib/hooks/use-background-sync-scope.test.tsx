@@ -107,6 +107,7 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.clearAllMocks()
+    mockState.getSession.mockReset()
     resetLiveSync()
     resetLiveRuntimeTracking()
     $sessionsChangeTick.set(0)
@@ -230,6 +231,50 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
     expect(mockState.refreshProjectTree).not.toHaveBeenCalled()
     expect(requestGateway).not.toHaveBeenCalled()
     expect(refreshActiveTranscript).not.toHaveBeenCalled()
+
+    // In Portal mode with a visible remote connection row ('homelab'), a steady-state
+    // notice from 'homelab' patches that remote row via getSession without touching local status/tree.
+    setSessions([
+      ...$sessions.get(),
+      makeSession({
+        connection_id: 'homelab',
+        id: 's-home-1',
+        last_active: 1200,
+        profile: 'default',
+        title: 'Homelab old'
+      })
+    ])
+    mockState.getSession.mockClear()
+    mockState.getSession.mockResolvedValueOnce(
+      makeSession({
+        connection_id: 'homelab',
+        id: 's-home-1',
+        last_active: 3000,
+        message_count: 5,
+        profile: 'default',
+        title: 'Homelab updated'
+      })
+    )
+    await act(async () => {
+      vi.advanceTimersByTime(10_100)
+      notifySessionsChanged(
+        {
+          broadcast_id: 'portal-home-2',
+          changes: [{ profile: 'default', seq: 2, session_ids: ['s-home-1'], tree_changed: false }],
+          profiles: ['default']
+        },
+        { connectionId: 'homelab', replayEpoch: 'ep-home' }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mockState.getSession).toHaveBeenCalledTimes(1)
+    expect(mockState.getSession).toHaveBeenCalledWith('s-home-1', { connectionId: 'homelab', profile: 'default' })
+    expect($sessions.get().find(r => r.id === 's-home-1')?.title).toBe('Homelab updated')
+    expect(refreshSessions).not.toHaveBeenCalled()
+    expect(mockState.refreshProjectTree).not.toHaveBeenCalled()
+    expect(requestGateway).not.toHaveBeenCalled()
 
     unmount()
   })

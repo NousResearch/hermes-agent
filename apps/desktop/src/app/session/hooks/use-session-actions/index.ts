@@ -191,6 +191,7 @@ import {
   resumedStreamTarget,
   resumedViewMessages
 } from './resume-reconcile'
+import { activatedBusy } from './resume-verdicts'
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
 import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
@@ -1557,18 +1558,13 @@ export function useSessionActions({
               // the freshest cache entry, not the pre-await cachedViewState.
               const latestCachedState = sessionStateByRuntimeIdRef.current.get(cachedRuntimeId)
 
-              const busyChangedWhileActivating = Boolean(
-                latestCachedState?.busy &&
-                (latestCachedState.turnStartedAt !== activateBaselineState.turnStartedAt ||
-                  (latestCachedState.turnLive && !activateBaselineState.turnLive))
-              )
-
-              const running =
-                (pendingClarifyState.cleared || staleClarifyAtActivateStart) &&
-                activated.running === false &&
-                !busyChangedWhileActivating
-                  ? false
-                  : resolveResumedBusy(activated.running ?? cachedViewState.busy, Boolean(latestCachedState?.busy))
+              const running = activatedBusy({
+                baseline: activateBaselineState,
+                clarifyCleared: Boolean(pendingClarifyState.cleared) || staleClarifyAtActivateStart,
+                fallbackBusy: cachedViewState.busy,
+                latest: latestCachedState,
+                snapshotRunning: activated.running
+              })
 
               restoreSessionTodosFromSnapshot(cachedRuntimeId, activated.todo_state, running)
 

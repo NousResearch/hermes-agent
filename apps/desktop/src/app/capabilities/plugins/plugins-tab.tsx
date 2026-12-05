@@ -3,6 +3,7 @@ import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from 
 
 import { getToolsets, setToolsetEnabled } from '@/api/toolsets'
 import { settingsOwnerElsewhere } from '@/app/settings/profile-scope'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -24,7 +25,7 @@ import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { DESKTOP_PLUGIN_TOOLSETS } from '@/lib/desktop-toolsets'
 import { triggerHaptic } from '@/lib/haptics'
-import { CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw } from '@/lib/icons'
+import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw } from '@/lib/icons'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
@@ -34,14 +35,19 @@ import {
   $agentPlugins,
   $agentPluginsError,
   $agentPluginsOwnerKey,
+  $agentPluginsPendingRestart,
   $agentPluginsProfile,
   $agentPluginsStatus,
+  agentPluginRestartNotificationId,
   type AgentPluginRow,
   type AgentPluginServerState,
+  type AgentPluginToggleResult,
   type GatewayRequest,
+  isAgentPluginRestartRequired,
   isCurrentAgentPluginRequest,
   isDesktopRelevantPlugin,
   loadAgentPlugins,
+  pendingRestartKeysInScope,
   removeAgentPlugin,
   toggleAgentPlugin
 } from '@/store/agent-plugins'
@@ -60,6 +66,7 @@ import {
 import { $connection, $gatewayState } from '@/store/session'
 import { $capabilitiesManagedPerAgent } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
+import { $gatewayRestarting, runGatewayRestart } from '@/store/system-actions'
 
 import { Pill } from '../../settings/primitives'
 import { useSettingsOwner } from '../../settings/profile-scope'
@@ -356,6 +363,79 @@ function PackageSettingsButton({ pkg, scope }: PackageSettingsButtonProps) {
   )
 }
 
+function PluginRestartBadge() {
+  const { t } = useI18n()
+  const p = t.skills.plugins
+
+  return (
+    <Tip label={p.restartRequiredTip}>
+      <span className="inline-flex shrink-0">
+        <Pill data-slot="plugin-restart-badge" tone="warn">
+          <AlertTriangle aria-hidden className="size-3" />
+          {p.restartRequired}
+        </Pill>
+      </span>
+    </Tip>
+  )
+}
+
+function PluginRestartBanner({
+  agentLayout,
+  names,
+  onRestart,
+  restarting
+}: {
+  agentLayout: boolean
+  names: string[]
+  onRestart: () => void
+  restarting: boolean
+}) {
+  const { t } = useI18n()
+  const p = t.skills.plugins
+
+  return (
+    <Alert
+      className={cn(
+        'items-center border-amber-500/40 bg-amber-500/10 text-foreground [&>svg]:mt-0 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300',
+        !agentLayout && 'mx-6 mt-3 w-auto shrink-0'
+      )}
+      data-slot="plugin-restart-banner"
+      variant="warning"
+    >
+      <AlertTriangle />
+      <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-2 text-foreground">
+        <span>{p.restartRequiredBanner(names.length, names.join(', '))}</span>
+        <Button disabled={restarting} onClick={onRestart} size="sm" variant="secondary">
+          <RefreshCw className={restarting ? 'animate-spin' : undefined} />
+          {restarting ? t.messaging.restarting : t.commandCenter.restartGateway}
+        </Button>
+      </AlertDescription>
+    </Alert>
+  )
+}
+
+function PluginRestartInlineNotice({ onRestart, restarting }: { onRestart: () => void; restarting: boolean }) {
+  const { t } = useI18n()
+  const p = t.skills.plugins
+
+  return (
+    <div
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+      data-slot="plugin-restart-notice"
+      role="status"
+    >
+      <span className="inline-flex min-w-0 items-center gap-2">
+        <AlertTriangle aria-hidden className="size-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
+        <span>{p.restartRequiredTip}</span>
+      </span>
+      <Button disabled={restarting} onClick={onRestart} size="xs" variant="secondary">
+        <RefreshCw className={restarting ? 'animate-spin' : undefined} />
+        {restarting ? t.messaging.restarting : t.commandCenter.restartGateway}
+      </Button>
+    </div>
+  )
+}
+
 function PackageRow({
   pkg,
   scope,
@@ -367,7 +447,8 @@ function PackageRow({
   onAgentUpdate,
   onAgentRemove,
   onDesktopRemove,
-  agentControls
+  agentControls,
+  restartNotice
 }: {
   pkg: PluginPackage
   scope: null | string
@@ -380,6 +461,7 @@ function PackageRow({
   onAgentRemove: (row: AgentPluginRow, desktop: null | PluginRecord) => void
   onDesktopRemove: (record: PluginRecord) => void
   agentControls: boolean
+  restartNotice?: ReactNode
 }) {
   const { t } = useI18n()
   const owner = useSettingsOwner()
@@ -590,6 +672,8 @@ function PackageRow({
             <Dash />
           )}
         </HalfCell>
+
+        {restartNotice}
 
         {/* Uninstall lives here, not on the card: the card only installs (+)
           and switches. Bundled and pip plugins have no row. */}
@@ -828,9 +912,34 @@ export const PluginsTab = memo(function PluginsTab({
   const error = useStore($agentPluginsError)
   const gatewayState = useStore($gatewayState)
   const busyKey = useStore($agentPluginBusy)
+  const pendingRestart = useStore($agentPluginsPendingRestart)
+  const restarting = useStore($gatewayRestarting)
 
   const scope = profileParam(profile)
   const label = scopeLabel ?? scope ?? t.skills.plugins.defaultProfile
+
+  const triggerRestart = useCallback(() => {
+    void runGatewayRestart(profile)
+  }, [profile])
+
+  const notifyIfRestartRequired = useCallback(
+    (key: string, name: string, result: AgentPluginToggleResult, enable: boolean) => {
+      if (!enable || !result.ok || !result.restartRequired) {
+        return
+      }
+
+      notify({
+        id: agentPluginRestartNotificationId(key, scope, requestGateway.ownerKey),
+        kind: 'warning',
+        message: p.restartRequiredToast(name),
+        action: {
+          label: t.commandCenter.restartGateway,
+          onClick: triggerRestart
+        }
+      })
+    },
+    [p, requestGateway.ownerKey, scope, t.commandCenter.restartGateway, triggerRestart]
+  )
 
   useEffect(() => {
     if (gatewayState === 'open') {
@@ -1011,7 +1120,10 @@ export const PluginsTab = memo(function PluginsTab({
 
       const setEnabled = (enable: boolean) => {
         if (agent?.key) {
-          void toggleAgentPlugin(requestGateway, agent.key, enable, p.toggleFailed(agent.name), scope)
+          const agentKey = agent.key
+          void toggleAgentPlugin(requestGateway, agentKey, enable, p.toggleFailed(agent.name), scope).then(result =>
+            notifyIfRestartRequired(agentKey, pkg.name, result, enable)
+          )
         }
 
         if (!perAgent && desktop) {
@@ -1029,7 +1141,13 @@ export const PluginsTab = memo(function PluginsTab({
         return null
       }
 
-      return (
+      const needsRestart = Boolean(
+        on &&
+          agent?.key &&
+          isAgentPluginRestartRequired(pendingRestart, agent.key, scope, requestGateway.ownerKey)
+      )
+
+      const control = (
         <CatalogSwitch
           aria-label={pkg.name}
           checked={on}
@@ -1038,8 +1156,17 @@ export const PluginsTab = memo(function PluginsTab({
           size="xs"
         />
       )
+
+      return needsRestart ? (
+        <span className="inline-flex shrink-0 items-center gap-2">
+          <PluginRestartBadge />
+          {control}
+        </span>
+      ) : (
+        control
+      )
     },
-    [busyKey, p, perAgent, requestGateway, scope]
+    [busyKey, notifyIfRestartRequired, p, pendingRestart, perAgent, requestGateway, scope]
   )
 
   const handleInstall = useCallback(
@@ -1099,6 +1226,11 @@ export const PluginsTab = memo(function PluginsTab({
       }
 
       const busy = pkg.agent ? busyKey === (pkg.agent.key ?? pkg.agent.name) || busyKey === pkg.agent.name : false
+      const needsRestart = Boolean(
+        pkg.agent?.status === 'enabled' &&
+          pkg.agent.key &&
+          isAgentPluginRestartRequired(pendingRestart, pkg.agent.key, scope, requestGateway.ownerKey)
+      )
 
       return (
         <PackageRow
@@ -1111,10 +1243,13 @@ export const PluginsTab = memo(function PluginsTab({
               return
             }
 
-            void toggleAgentPlugin(requestGateway, row.key, enable, p.toggleFailed(row.name), scope).then(ok => {
+            const rowKey = row.key
+            void toggleAgentPlugin(requestGateway, rowKey, enable, p.toggleFailed(row.name), scope).then(result => {
+              notifyIfRestartRequired(rowKey, pkg.name, result, enable)
+
               const half = pkg.desktop?.packageName
 
-              if (!perAgent && ok && enable && half) {
+              if (!perAgent && result.ok && enable && half) {
                 void enablePackageDesktopHalf(half, { keepUserChoice: true })
               }
             })
@@ -1123,6 +1258,9 @@ export const PluginsTab = memo(function PluginsTab({
           onDesktopRemove={handleDesktopRemove}
           pkg={pkg}
           profile={profile}
+          restartNotice={
+            needsRestart ? <PluginRestartInlineNotice onRestart={triggerRestart} restarting={restarting} /> : null
+          }
           scope={scope}
           scopeLabel={label}
           scopeSelector={scopeSelector}
@@ -1136,13 +1274,17 @@ export const PluginsTab = memo(function PluginsTab({
       handleAgentUpdate,
       handleDesktopRemove,
       label,
+      notifyIfRestartRequired,
       p,
       packageById,
+      pendingRestart,
       perAgent,
       profile,
       requestGateway,
+      restarting,
       scope,
-      scopeSelector
+      scopeSelector,
+      triggerRestart
     ]
   )
 
@@ -1157,8 +1299,22 @@ export const PluginsTab = memo(function PluginsTab({
     [installedOnly, owner, profile]
   )
 
-  const notice = useMemo(
-    () =>
+  const pendingRestartNames = useMemo(() => {
+    const keys = pendingRestartKeysInScope(pendingRestart, scope, requestGateway.ownerKey)
+
+    if (keys.length === 0) {
+      return []
+    }
+
+    const keySet = new Set(keys)
+
+    return packages
+      .filter(pkg => pkg.agent?.status === 'enabled' && pkg.agent.key && keySet.has(pkg.agent.key))
+      .map(pkg => pkg.name)
+  }, [packages, pendingRestart, requestGateway.ownerKey, scope])
+
+  const notice = useMemo(() => {
+    const loadAlert =
       status === 'error' ? (
         <CatalogAlert
           onRetry={() => void loadAgentPlugins(requestGateway, scope)}
@@ -1167,9 +1323,29 @@ export const PluginsTab = memo(function PluginsTab({
         >
           {error}
         </CatalogAlert>
-      ) : null,
-    [error, p.loadFailed, requestGateway, scope, status, t.catalog.retry]
-  )
+      ) : null
+
+    const restartAlert =
+      pendingRestartNames.length > 0 ? (
+        <PluginRestartBanner
+          agentLayout={agentLayout}
+          names={pendingRestartNames}
+          onRestart={triggerRestart}
+          restarting={restarting}
+        />
+      ) : null
+
+    if (!loadAlert && !restartAlert) {
+      return null
+    }
+
+    return (
+      <>
+        {loadAlert}
+        {restartAlert}
+      </>
+    )
+  }, [agentLayout, error, p.loadFailed, pendingRestartNames, requestGateway, restarting, scope, status, t.catalog.retry, triggerRestart])
 
   return (
     <CatalogBrowser
@@ -1178,6 +1354,7 @@ export const PluginsTab = memo(function PluginsTab({
       // on another machine keeps its one way in here.
       headerActions={headerActions}
       installedEntries={installedEntries}
+      installedFailed={status === 'error'}
       // An agent's own Plugins page is its installed plugins and nothing else, like a phone's list
       // of installed apps: switch one, or uninstall it. Installing is the Capabilities page's.
       installedOnly={installedOnly}

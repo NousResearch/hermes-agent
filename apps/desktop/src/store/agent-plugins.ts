@@ -1,7 +1,9 @@
 import { jsonRpcErrorReason, JsonRpcGatewayError, type PluginCheckRow, type PluginsManageParams } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { notifyError } from '@/store/notifications'
+import type { ProfileScope } from '@/api/client'
+import { dismissNotification, notifyError } from '@/store/notifications'
+import { $gatewayState } from '@/store/session'
 
 /**
  * Feature store for backend (agent) plugins — the native Hermes plugins plus
@@ -115,6 +117,185 @@ export const $agentPluginsOwnerKey = atom<string | undefined>(undefined)
 /** Best available address of the row whose toggle RPC is in flight. */
 export const $agentPluginBusy = atom<string | null>(null)
 
+export interface AgentPluginPendingRestart {
+  key: string
+  profile: null | string
+  ownerKey?: string
+  missingDependencies?: string[]
+  missingIn?: ('gateway' | 'backend')[]
+}
+
+export interface AgentPluginToggleResult {
+  ok: boolean
+  restartRequired: boolean
+  unchanged?: boolean
+  gatewayReloaded?: boolean
+  missingDependencies?: string[]
+  missingIn?: ('gateway' | 'backend')[]
+}
+
+/** Enabled plugins whose toggle reported `restart_required: true`, keyed by `(ownerKey, profile, key)`. */
+export const $agentPluginsPendingRestart = atom<ReadonlyMap<string, AgentPluginPendingRestart>>(new Map())
+
+export function agentPluginRestartScopeKey(key: string, profile?: null | string, ownerKey?: string): string {
+  return JSON.stringify([ownerKey ?? '', profile ?? null, key])
+}
+
+/** Stable notification id for a plugin's restart-required warning toast so toggle-off or restart dismisses it. */
+export function agentPluginRestartNotificationId(key: string, profile?: null | string, ownerKey?: string): string {
+  return `plugin-restart:${agentPluginRestartScopeKey(key, profile, ownerKey)}`
+}
+
+export function isAgentPluginRestartRequired(
+  pending: ReadonlyMap<string, AgentPluginPendingRestart>,
+  key: string | undefined,
+  profile?: null | string,
+  ownerKey?: string
+): boolean {
+  return Boolean(key && pending.has(agentPluginRestartScopeKey(key, profile, ownerKey)))
+}
+
+export function pendingRestartKeysInScope(
+  pending: ReadonlyMap<string, AgentPluginPendingRestart>,
+  profile?: null | string,
+  ownerKey?: string
+): string[] {
+  const scope = profile ?? null
+  const keys: string[] = []
+
+  for (const entry of pending.values()) {
+    if (entry.ownerKey === ownerKey && entry.profile === scope) {
+      keys.push(entry.key)
+    }
+  }
+
+  return keys
+}
+
+function setPendingRestart(entry: AgentPluginPendingRestart, needed: boolean): void {
+  const current = $agentPluginsPendingRestart.get()
+  const id = agentPluginRestartScopeKey(entry.key, entry.profile, entry.ownerKey)
+
+  if (!needed) {
+    dismissNotification(agentPluginRestartNotificationId(entry.key, entry.profile, entry.ownerKey))
+
+    if (!current.has(id)) {
+      return
+    }
+
+    const next = new Map(current)
+    next.delete(id)
+    $agentPluginsPendingRestart.set(next)
+
+    return
+  }
+
+  const next = new Map(current)
+  next.set(id, entry)
+  $agentPluginsPendingRestart.set(next)
+}
+
+function prunePendingRestartForList(
+  rows: readonly AgentPluginRow[],
+  profile: null | string,
+  ownerKey: string | undefined
+): void {
+  const current = $agentPluginsPendingRestart.get()
+
+  if (current.size === 0) {
+    return
+  }
+
+  const enabledKeys = new Set(rows.filter(row => row.status === 'enabled' && row.key).map(row => row.key!))
+  let next: Map<string, AgentPluginPendingRestart> | null = null
+
+  for (const [id, entry] of current) {
+    if (entry.ownerKey === ownerKey && entry.profile === profile && !enabledKeys.has(entry.key)) {
+      dismissNotification(agentPluginRestartNotificationId(entry.key, entry.profile, entry.ownerKey))
+      next ??= new Map(current)
+      next.delete(id)
+    }
+  }
+
+  if (next) {
+    $agentPluginsPendingRestart.set(next)
+  }
+}
+
+function ownerKeyConnectionId(ownerKey: string | undefined): null | string {
+  if (!ownerKey) {
+    return null
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(ownerKey)
+
+    if (Array.isArray(parsed) && typeof parsed[0] === 'string') {
+      return parsed[0] || null
+    }
+  } catch {
+    return ownerKey
+  }
+
+  return ownerKey
+}
+
+/** Clear stale pending-restart entries globally, or scoped to a restarted `ProfileScope`. */
+export function clearAgentPluginRestartRequired(scope?: ProfileScope): void {
+  const current = $agentPluginsPendingRestart.get()
+
+  if (current.size === 0) {
+    return
+  }
+
+  if (scope === undefined) {
+    for (const entry of current.values()) {
+      dismissNotification(agentPluginRestartNotificationId(entry.key, entry.profile, entry.ownerKey))
+    }
+
+    $agentPluginsPendingRestart.set(new Map())
+
+    return
+  }
+
+  const targetConnection =
+    typeof scope === 'object' && scope !== null ? (scope.connectionId || null) : null
+  const isLocalTarget = !targetConnection || targetConnection === 'local'
+  let next: Map<string, AgentPluginPendingRestart> | null = null
+
+  for (const [id, entry] of current) {
+    const entryConnection = ownerKeyConnectionId(entry.ownerKey)
+    const matches = isLocalTarget
+      ? !entryConnection || entryConnection === 'local'
+      : entryConnection === targetConnection
+
+    if (matches) {
+      dismissNotification(agentPluginRestartNotificationId(entry.key, entry.profile, entry.ownerKey))
+      next ??= new Map(current)
+      next.delete(id)
+    }
+  }
+
+  if (next) {
+    $agentPluginsPendingRestart.set(next)
+  }
+}
+
+let sawGatewayDisconnect = false
+
+$gatewayState.listen((next, prev) => {
+  if (next === 'closed' || next === 'error') {
+    sawGatewayDisconnect = true
+
+    return
+  }
+
+  if (next === 'open' && (sawGatewayDisconnect || prev === 'closed' || prev === 'error')) {
+    sawGatewayDisconnect = false
+    clearAgentPluginRestartRequired()
+  }
+})
+
 // Rows the Plugins page actually lists (and search should surface): plugins
 // the USER installed, plus the few repo-bundled lifecycle plugins that use the
 // ordinary enable/disable contract and have no settings surface of their own
@@ -186,11 +367,14 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
         return undefined
       }
 
-      $agentPlugins.set((result?.plugins ?? []).map(normalizeAgentPluginRow))
+      const normalizedRows = (result?.plugins ?? []).map(normalizeAgentPluginRow)
+
+      $agentPlugins.set(normalizedRows)
       $agentPluginsProfile.set(scope)
       $agentPluginsOwnerKey.set(request.ownerKey)
       $agentPluginsStatus.set('ready')
       $agentPluginsError.set(null)
+      prunePendingRestartForList(normalizedRows, scope, request.ownerKey)
 
       return true
     } catch (e) {
@@ -213,25 +397,38 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
   return inflight
 }
 
+interface ToggleReply {
+  ok?: boolean
+  unchanged?: boolean
+  restart_required?: boolean | null
+  gateway_reloaded?: boolean | null
+  activation?: {
+    missing_dependencies?: string[] | null
+    missing_in?: ('gateway' | 'backend')[] | null
+  } | null
+  plugin?: AgentPluginRow | null
+}
+
 /** Flip a backend plugin on/off and patch the row from the RPC's refreshed
  *  copy. Addressed by canonical key ONLY — bare names collide across category
  *  dirs (image_gen/fal vs video_gen/fal), which is exactly why the backend
  *  moved to key-addressed toggles. Rows without a key (pre-contract-v6
  *  backends) render read-only instead of falling back to the collision-prone
  *  name protocol; the backend-contract skew toast points the user at the
- *  update. Returns whether the toggle stuck. */
+ *  update. */
 export async function toggleAgentPlugin(
   request: GatewayRequest,
   key: string,
   enable: boolean,
   failMessage: string,
   profile?: string | null
-): Promise<boolean> {
+): Promise<AgentPluginToggleResult> {
   $agentPluginBusy.set(key)
   const generation = loadGeneration
+  const scope = profile ?? null
 
   try {
-    const result = await request<{ ok?: boolean; plugin?: AgentPluginRow | null }>(
+    const result = await request<ToggleReply>(
       'plugins.manage',
       withProfile(
         {
@@ -247,14 +444,41 @@ export async function toggleAgentPlugin(
       throw new Error(failMessage)
     }
 
+    const restartRequired = Boolean(result.restart_required)
+    const missingDependencies = result.activation?.missing_dependencies?.filter(Boolean) ?? []
+    const missingIn = result.activation?.missing_in?.filter(Boolean) ?? []
+
+    // Turning on with restart_required marks this (owner, profile, key) pending restart; turning back
+    // off or hot-reloading without restart clears it (disable is config-only on the backend so its
+    // reply sets restart_required: true, which must not leave an enable-restart badge behind).
+    setPendingRestart(
+      {
+        key,
+        profile: scope,
+        ownerKey: request.ownerKey,
+        ...(missingDependencies.length ? { missingDependencies } : {}),
+        ...(missingIn.length ? { missingIn } : {})
+      },
+      enable && restartRequired
+    )
+
+    const outcome: AgentPluginToggleResult = {
+      ok: true,
+      restartRequired,
+      ...(result.unchanged !== undefined ? { unchanged: Boolean(result.unchanged) } : {}),
+      ...(result.gateway_reloaded !== undefined ? { gatewayReloaded: Boolean(result.gateway_reloaded) } : {}),
+      ...(missingDependencies.length ? { missingDependencies } : {}),
+      ...(missingIn.length ? { missingIn } : {})
+    }
+
     if (generation !== loadGeneration || $agentPluginsOwnerKey.get() !== request.ownerKey) {
-      return true
+      return outcome
     }
 
     const refreshed = result.plugin
 
     // Patch only a list loaded for the profile this toggle targeted.
-    if (refreshed && $agentPluginsProfile.get() === (profile ?? null)) {
+    if (refreshed && $agentPluginsProfile.get() === scope) {
       const snapshot = normalizeAgentPluginRow(refreshed)
 
       $agentPlugins.set($agentPlugins.get().map(row => (row.key === key ? { ...row, ...snapshot } : row)))
@@ -262,11 +486,11 @@ export async function toggleAgentPlugin(
       await loadAgentPlugins(request, profile)
     }
 
-    return true
+    return outcome
   } catch (e) {
     notifyError(e, failMessage)
 
-    return false
+    return { ok: false, restartRequired: false }
   } finally {
     if (isCurrentAgentPluginRequest(request) && $agentPluginBusy.get() === key) {
       $agentPluginBusy.set(null)
@@ -775,10 +999,19 @@ export async function removeAgentPlugin(
       throw new Error(failMessage)
     }
 
+    const scope = profile ?? null
+    const removedKey = $agentPlugins.get().find(row => row.name === name)?.key ?? name
+
+    setPendingRestart({ key: removedKey, profile: scope, ownerKey: request.ownerKey }, false)
+
+    if (removedKey !== name) {
+      setPendingRestart({ key: name, profile: scope, ownerKey: request.ownerKey }, false)
+    }
+
     if (
       generation === loadGeneration &&
       $agentPluginsOwnerKey.get() === request.ownerKey &&
-      $agentPluginsProfile.get() === (profile ?? null)
+      $agentPluginsProfile.get() === scope
     ) {
       $agentPlugins.set($agentPlugins.get().filter(row => row.name !== name))
     }

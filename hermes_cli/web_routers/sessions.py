@@ -424,6 +424,7 @@ async def search_sessions(
                         "id": row.session_id or sid,
                         "source": row.source,
                         "model": row.model,
+                        "cwd": row.cwd,
                         "title": row.title,
                         "started_at": row.started_at,
                         "ended_at": row.ended_at,

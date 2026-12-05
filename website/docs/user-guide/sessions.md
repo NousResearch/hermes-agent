@@ -412,7 +412,7 @@ What's the weather in Las Vegas?                    3d ago        tele   2025030
 | `html` | single self-contained page (sidebar for multi-session) | sharing, browsing |
 | `trace` | Claude Code JSONL | HF Agent Trace Viewer, `--upload` |
 
-Plus `--only user-prompts` for a prompts-only view (jsonl or md).
+Plus `--only user-prompts` for a prompts-only view (jsonl or md), and `--only dialogue` for a shareable user-and-final-answer view (md or html).
 
 All formats share the same selection knobs: `--session-id` for one session, or the full `prune`/`archive` filter set for bulk — `--older-than` / `--newer-than` / `--before` / `--after` (durations like `5h`/`2d`/`1w`, bare days, or ISO timestamps), `--source`, `--title`, `--model`, `--provider`, `--cwd`, `--min/--max-messages`, `--min/--max-tokens`, `--min/--max-cost`, `--min/--max-tool-calls`, `--user`, `--chat-id`, `--chat-type`, `--branch`, `--end-reason`. `--dry-run` previews the match set without writing. `--redact` scrubs secrets (API keys, tokens, credentials) from exported content on any format — recommended for anything you plan to share. Note: bulk filters match *ended* sessions; unfiltered `export` dumps everything, including active ones.
 
@@ -468,6 +468,20 @@ hermes sessions export - --session-id 20250305_091523_a1b2c3d4 --only user-promp
 
 Works with `--format jsonl` (default) or `md`, honors the same filters for bulk export, and combines with `--redact`.
 
+#### Dialogue Only
+
+`--only dialogue` exports each user prompt and the final visible assistant answer from that turn. Intermediate assistant updates, tool calls and results, reasoning, system prompts, typed machine notifications, Hermes-authored failed-turn notices, and known legacy scaffolding are omitted. Assistant rows carrying tool calls are treated as intermediate even when they also contain text. Injected memory context and the wrapper around mid-turn steering are removed while preserving the user's actual text. If a turn has no final answer, only its prompt is included. The stored session is not changed.
+
+```bash
+# A readable Markdown conversation on stdout
+hermes sessions export - --format md --session-id 20250305_091523_a1b2c3d4 --only dialogue --redact
+
+# A standalone HTML page with only questions and final answers
+hermes sessions export --format html --session-id 20250305_091523_a1b2c3d4 --only dialogue --redact dialogue.html
+```
+
+Works with `--format md` or `html`, honors the same filters for bulk export, and combines with `--redact`. Full-session JSON/JSONL backups are unchanged; use those when you need every tool call, reasoning field, and archived row. HTML requires an output file path, and `--only` cannot be combined with `--delete-after-verified`.
+
 #### Traces (HF Agent Trace Viewer)
 
 `--format trace` emits Claude Code JSONL — the transcript shape the Hugging Face Hub auto-detects for its [Agent Trace Viewer](https://huggingface.co/docs/hub/agent-traces). Write it locally, or add `--upload` to push it to your own private `hermes-traces` dataset (reads `HF_TOKEN`):
@@ -509,7 +523,7 @@ hermes sessions export --format md --model sonnet --min-messages 50 --redact
 hermes sessions export --format md --session-id 20250305_091523_a1b2c3d4 --delete-after-verified --yes
 ```
 
-Markdown/QMD export writes one `.md` or `.qmd` file per exported session plus a `manifest.jsonl` with the file path, message count, lineage ids, and SHA-256. Bulk export requires at least one filter; a bare bulk export is refused. `--delete-after-verified` is intentionally limited to `--session-id` and requires `--yes`. Because deleting a parent session also removes its delegate/subagent sessions, this mode exports and verifies each delegate in a separate file before deleting anything. Markdown/QMD files hold the full history shown by the session, including turns archived by in-place compaction. Deletion compares that exact display transcript and the delegate set again inside the same database transaction that performs the delete; any intervening append, rewrite, rewind, compaction, or delegate change refuses deletion. The same display-history rule applies to `--format html`, `--only user-prompts` (with either Markdown or JSONL output), and `/save md|html`. Full-session JSON/JSONL exports (`hermes sessions export` without `--only`) and `/save json` (CLI, messaging, TUI, Desktop) are backups of every stored row, archived rows included (see [Export Sessions](#export-sessions)). `--redact` scrubs secrets (API keys, tokens, credentials) from message content and tool output before writing — recommended for any export you plan to share.
+Markdown/QMD export writes one `.md` or `.qmd` file per exported session plus a `manifest.jsonl` with the file path, message count, lineage ids, and SHA-256. Bulk export requires at least one filter; a bare bulk export is refused. `--delete-after-verified` is intentionally limited to `--session-id` and requires `--yes`. Because deleting a parent session also removes its delegate/subagent sessions, this mode exports and verifies each delegate in a separate file before deleting anything. Markdown/QMD files hold the full history shown by the session, including turns archived by in-place compaction. Deletion compares that exact display transcript and the delegate set again inside the same database transaction that performs the delete; any intervening append, rewrite, rewind, compaction, or delegate change refuses deletion. The same display-history rule applies to `--format html`, `--only user-prompts` (with either Markdown or JSONL output), `--only dialogue` (with either Markdown or HTML output), and `/save md|html`. Full-session JSON/JSONL exports (`hermes sessions export` without `--only`) and `/save json` (CLI, messaging, TUI, Desktop) are backups of every stored row, archived rows included (see [Export Sessions](#export-sessions)). `--redact` scrubs secrets (API keys, tokens, credentials) from message content and tool output before writing — recommended for any export you plan to share.
 
 ### Delete a Session
 

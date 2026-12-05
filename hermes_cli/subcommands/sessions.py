@@ -127,9 +127,10 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
         help="trace --upload only: create/update a public dataset instead of private")
     _flag(sessions_export, "--no-redact",
         help=("trace only: skip the forced secret redaction; only use after manual review"))
-    sessions_export.add_argument("--only", choices=["user-prompts"],
-        help="Export only a filtered view (user-prompts: one prompt record "
-            "per line for jsonl, headed sections for md)")
+    sessions_export.add_argument("--only", choices=["user-prompts", "dialogue"],
+        help="Export a filtered view: user-prompts keeps only user-authored prompts "
+            "(jsonl/md); dialogue keeps user prompts and each turn's final assistant answer "
+            "without tool calls or reasoning (md/html)")
     sessions_export.add_argument("--session-id", help="Session ID or unique prefix to export")
     _add_session_filter_args(
         sessions_export, "Only export sessions older than AGE (duration like '5h'/'2d', "

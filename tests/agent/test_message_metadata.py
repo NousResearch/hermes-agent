@@ -4,6 +4,7 @@ from agent.message_metadata import (
     INFLIGHT_TASK_RESTATEMENT, TYPED_ASK, append_message, is_compaction_scaffolding, replay_metadata_fields,
     stamp_message_timestamp,
 )
+from session_rules.turns import record_absorbed_message
 
 
 def test_stamp_preserves_source_timestamp(monkeypatch):
@@ -149,3 +150,21 @@ def test_a_restated_wrapped_turn_restated_again_keeps_its_typed_ask():
 
     assert restated["display_metadata"][TYPED_ASK] == "IMAGE ASK"
     assert _previous([restated]) == "IMAGE ASK"
+
+
+@pytest.mark.parametrize("survivor_metadata,dropped_metadata,dropped_leads,expected", [
+    ({"channel_state": {"topic": "old"}, "model_only": True}, {"channel_state": {"topic": "new"}}, False,
+     {"channel_state": {"topic": "new"}, "model_only": True}),
+    (None, {"channel_state": {"topic": "old"}}, True, {"channel_state": {"topic": "old"}}),
+    ({"channel_state": {"topic": "new"}}, {"channel_state": {"topic": "old"}}, True,
+     {"channel_state": {"topic": "new"}}),
+], ids=["later-row-dropped", "earlier-row-dropped", "later-row-survives"])
+def test_fold_keeps_the_later_rows_channel_state(survivor_metadata, dropped_metadata, dropped_leads, expected):
+    survivor = {"role": "user", "content": "survivor"}
+    if survivor_metadata is not None:
+        survivor["display_metadata"] = survivor_metadata
+    dropped = {"role": "user", "content": "dropped", "display_metadata": dropped_metadata}
+
+    record_absorbed_message(survivor, dropped, dropped_leads=dropped_leads)
+
+    assert survivor.get("display_metadata") == expected

@@ -655,6 +655,10 @@ def _prepare_main_assignment(cfg: dict, provider: str, model: str, base_url: str
     provider_entry = _provider_entry(cfg, provider)
     if not base_url and isinstance(provider_entry, dict) and provider_entry.get("base_url"):
         base_url = str(provider_entry.get("base_url") or "").strip()
+    if not base_url and provider.lower() == "custom":
+        model_cfg = cfg.get("model")
+        if isinstance(model_cfg, dict) and str(model_cfg.get("provider") or "").strip().lower() == "custom":
+            base_url = str(model_cfg.get("base_url") or "").strip()
     return base_url, _validated_main_model_selection(
         cfg, provider, model, base_url, api_key, explicit_endpoint=explicit_endpoint)
 

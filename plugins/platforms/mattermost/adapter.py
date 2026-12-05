@@ -226,7 +226,8 @@ class MattermostAdapter(BasePlatformAdapter):
                            content_type: str = "application/octet-stream") -> Optional[str]:
         """Upload a file and return its file ID, or None on failure."""
         import aiohttp
-        form = aiohttp.FormData()
+        # Mattermost keeps percent-encoded filenames literally in attachment names.
+        form = aiohttp.FormData(quote_fields=False)
         form.add_field("channel_id", channel_id)
         form.add_field("files", file_data, filename=filename, content_type=content_type)
         async with self._session.post(f"{self._base_url}/api/v4/files", headers=self._auth_header(), data=form,
@@ -666,7 +667,7 @@ async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Op
                 file_path = media.get("path") if isinstance(media, dict) else media
                 if not file_path or not os.path.exists(file_path):
                     continue
-                form = aiohttp.FormData()
+                form = aiohttp.FormData(quote_fields=False)
                 form.add_field("channel_id", chat_id)  # required so the server can attribute the upload
                 form.add_field("files", await asyncio.to_thread(Path(file_path).read_bytes),
                                filename=os.path.basename(file_path))

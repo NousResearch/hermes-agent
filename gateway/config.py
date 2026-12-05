@@ -471,11 +471,14 @@ def persist_home_channel(home: HomeChannel, *, enabled_if_new: bool = False) -> 
 
 @dataclass
 class ChannelOverride:
-    """Per-channel reply policy/model/provider/system_prompt override (``platforms.<name>.channel_overrides[channel_id]``)."""
+    """Per-channel reply policy/model/provider/system_prompt/fallback_providers override
+    (``platforms.<name>.channel_overrides[channel_id]``)."""
     model: Optional[str] = None
     provider: Optional[str] = None
     system_prompt: Optional[str] = None
     allow_silence: Optional[bool] = None
+    # Same shape as the top-level key; replaces the profile chain for this chat ([] disables fallback).
+    fallback_providers: Optional[list] = None
     # This channel's ``compression.idle_compact_after_seconds`` (0 turns it off here); None = the global value.
     idle_compact_after_seconds: Optional[int] = None
 

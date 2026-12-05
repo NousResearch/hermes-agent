@@ -234,10 +234,11 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             adapter._platform_lock_takeover_allowed = False
 
     async def _handle_reaction_event(self, ctx: dict[str, Any]) -> None:
-        """Fan a normalised reaction event out to the HookRegistry; errors never block the adapter."""
+        """Fan a normalised reaction event out to the gateway hooks; errors never block the adapter."""
         event_name = str(ctx.get("event_name") or "reaction:added")
         with _log_suppressed(logging.DEBUG, "[Gateway] reaction hook emit failed", exc_info=True):
-            await self.hooks.emit(event_name, ctx)
+            from gateway import hooks as gateway_hooks
+            await gateway_hooks.fire(event_name, ctx)
 
     async def _handle_adapter_fatal_error(self, adapter: BasePlatformAdapter) -> None:
         """React to an adapter failure after startup (retryable → background reconnect queue). Runs

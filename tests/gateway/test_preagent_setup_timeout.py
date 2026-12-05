@@ -44,6 +44,8 @@ def _bare_runner() -> GatewayRunner:
 
 @pytest.mark.asyncio
 async def test_hung_preagent_resolve_is_cancelled_and_notified(monkeypatch, caplog):
+    fire = AsyncMock(return_value=[])
+    monkeypatch.setattr("gateway.hooks.fire", fire)
     monkeypatch.setenv("HERMES_AGENT_TIMEOUT", "0.05")
     runner = _bare_runner()
 
@@ -65,7 +67,7 @@ async def test_hung_preagent_resolve_is_cancelled_and_notified(monkeypatch, capl
     assert "Please resend" in result
     assert "Pre-agent setup timed out" in caplog.text
     assert KEY in caplog.text
-    runner.hooks.emit.assert_not_awaited()
+    fire.assert_not_awaited()
 
 
 @pytest.mark.asyncio

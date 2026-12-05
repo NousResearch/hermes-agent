@@ -605,11 +605,13 @@ async def test_codex_runtime_grant_runs_model_runtime_but_not_a_model_switch():
 async def test_egress_grant_answers_status_with_the_egress_proxy_status_only(monkeypatch):
     from hermes_cli import proxy_cli
     monkeypatch.setattr(proxy_cli, "format_status_text", lambda: "EGRESS-STATUS")
+    fire = AsyncMock(return_value=[])
+    monkeypatch.setattr("gateway.hooks.fire", fire)
     runner = _gated(["egress"])
     src = _make_source(user_id="999")
     assert await runner._handle_message(_make_event("/status", src)) == "EGRESS-STATUS"
     # An admitted command, not an answer from the gate: the command hooks still see it.
-    assert any(call.args[0] == "command:status" for call in runner.hooks.emit_collect.await_args_list)
+    assert any(call.args[0] == "command:status" for call in fire.await_args_list)
     assert "⛔" in await runner._handle_message(_make_event("/model --runtime auto", src))
 
 

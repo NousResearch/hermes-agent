@@ -188,7 +188,7 @@ async def test_command_hook_rewrite_routes_to_plugin(monkeypatch):
 
     call_log = []
 
-    async def _emit_collect(event_type, ctx):
+    async def _fire(event_type, ctx):
         call_log.append(event_type)
         if event_type == "command:status":
             return [
@@ -200,7 +200,7 @@ async def test_command_hook_rewrite_routes_to_plugin(monkeypatch):
             ]
         return []
 
-    runner.hooks.emit_collect = AsyncMock(side_effect=_emit_collect)
+    monkeypatch.setattr("gateway.hooks.fire", AsyncMock(side_effect=_fire))
 
     monkeypatch.setattr(
         gateway_run, "_resolve_runtime_agent_kwargs", lambda: {"api_key": "***"}
@@ -221,7 +221,7 @@ async def test_command_hook_rewrite_routes_to_plugin(monkeypatch):
     result = await runner._handle_message(_make_event("/status"))
 
     assert result == "metrics dias:7"
-    # First emit_collect fires on the original command; after rewrite the
+    # The command hook fires on the original command; after rewrite the
     # dispatcher does NOT re-fire for the new command (one decision per turn).
     assert call_log == ["command:status"]
 

@@ -632,18 +632,32 @@ class GatewayAgent:
     # -- controls ------------------------------------------------------------------------------
     def interrupt(self, message=None):
         """``session.interrupt`` for the running generation; ``message`` stays CLI-side (main
-        re-queues it as the next turn itself)."""
+        re-queues it as the next turn itself). A turn whose prompt still waits behind another turn has
+        no generation: its prompt is taken back, and the Stop names the turn the session is running."""
         self._interrupt_requested = True
         if self._interrupt_sent_at is None:
             self._interrupt_sent_at = time.monotonic()
         generation = self._generation
         if generation is None:
+            self._withdraw_waiting_prompt()
             generation = self._state().execution_generation
         try:
             self.connection.call("session.interrupt", session_id=self.session_id,
                                  execution_generation=generation, timeout=5)
         except Exception as exc:  # health: allow BLE001 -- the settle wait below bounds a lost interrupt
             logger.debug("session.interrupt failed: %s", exc)
+
+    def _withdraw_waiting_prompt(self):
+        """``prompt.cancel`` for this turn's prompt while the owner has not started it: left queued it
+        would run after the turn this viewer just ended as interrupted. The owner's completion of the
+        cancelled admission settles the pump; one the drain claimed meanwhile is stopped by the same call."""
+        admission = self._admission
+        if admission is None:  # nothing admitted yet: the submit itself is in flight
+            return
+        try:
+            self.connection.call("prompt.cancel", session_id=self.session_id, admission_id=admission, timeout=5)
+        except Exception as exc:  # health: allow BLE001 -- the settle wait bounds a lost cancel like a lost interrupt
+            logger.debug("prompt.cancel failed: %s", exc)
 
     def hard_interrupt(self, message=None, tool_reason=None):
         self.interrupt(message)
@@ -964,7 +978,6 @@ class GatewayAgent:
                 continue
             if params.get("execution_generation") is not None:
                 self._generation = params["execution_generation"]
-                self._state().execution_generation = params["execution_generation"]
             if kind == "message.complete":
                 return payload
             if kind == "session.replay_gap":

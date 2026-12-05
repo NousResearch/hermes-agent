@@ -128,3 +128,16 @@ def test_prune_sessions_preserves_committed_ids_on_later_batch_contention(backen
     result = store.maintenance.prune_sessions(older_than_days=30, media_root=str(tmp_path))
     assert result.count == 10
     assert len(result.deleted_ids) == 10
+
+
+def test_prune_empty_ghost_sessions_clears_parent_ref_across_batches(backend, scope_a, tmp_path, monkeypatch):
+    store = backend.open(scope_a)
+    old = time.time() - 3 * 86400
+    payloads = [
+        {"id": "ghost-parent", "source": "tui", "started_at": old, "ended_at": old + 1, "end_reason": "completed", "model": "m", "messages": []},
+        {"id": "ghost-child", "source": "tui", "started_at": old + 2, "ended_at": old + 3, "end_reason": "completed", "model": "m", "parent_session_id": "ghost-parent", "messages": []},
+    ]
+    assert store.maintenance.import_sessions(payloads).imported == 2
+    monkeypatch.setattr(maint_mod, "_PRUNE_TX_BATCH", 1)
+    removed = store.maintenance.prune_empty_ghost_sessions(media_root=str(tmp_path))
+    assert sorted(str(x) for x in removed) == ["ghost-child", "ghost-parent"]

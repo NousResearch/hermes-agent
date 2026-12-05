@@ -62,6 +62,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# Credential reads go through agent.secret_scope — the path the plugin
+# house rules prescribe for plugins, and a module listed for plugin
+# imports in hermes_cli/data/plugin_api.json (a bare module entry allows
+# its non-underscore names). Bundled precedent: plugins/browser/*,
+# plugins/image_gen/* and the platform adapters import get_secret the
+# same way. The ctx API offers no secret-read route; registration below
+# is the only ctx surface this plugin uses.
 from agent.secret_scope import UnscopedSecretError, get_secret
 
 logger = logging.getLogger(__name__)

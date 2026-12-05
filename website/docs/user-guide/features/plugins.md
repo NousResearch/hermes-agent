@@ -416,8 +416,10 @@ What leaves the machine is exactly the request JSON above — the redacted
 command/description display text, the pattern keys, the surface, the allowed
 choices and the timeout — sent to the endpoint the operator configured, and
 nowhere else. How long the service retains requests and decisions is the
-operator's responsibility; Hermes keeps no copy of its own beyond the
-observer-hook records described below.
+operator's responsibility. The plugin keeps no copy of its own; what the
+host retains is what it retains for any approval on any surface — the
+observer-hook records described below and its ordinary approval and
+session logging, which already contain the command.
 
 Two companion host settings tune the transport path — a transport-only
 deadline (`security.approval.transport_timeout`) and a jurisdiction list

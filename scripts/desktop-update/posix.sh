@@ -1021,7 +1021,7 @@ if [ "$HANDOFF_DAEMONIZED" -ne 1 ]; then
   # re-trapped by bash, so every child (hermes update, gateways it starts, the
   # relaunched app) inherited it. The daemon has no terminal after setsid:
   # restore the default before exec.
-  /usr/bin/nohup /usr/bin/python3 -c '
+  nohup python3 -c '
 import os, signal, sys
 env = os.environ.copy()
 os.setsid()
@@ -1030,7 +1030,7 @@ os.execve("/bin/bash", ["/bin/bash", sys.argv[1], *sys.argv[2:]], env)
 ' "$SCRIPT_DIR/posix.sh" --daemonized "${ORIGINAL_ARGS[@]}" >/dev/null 2>&1 &
   DAEMON_PID=$!
   # Contract C2: the hand-off has started only once the daemon has claimed
-  # the marker. Report a daemon that never got that far (no /usr/bin/python3,
+  # the marker. Report a daemon that never got that far (missing python3,
   # a refused claim) as a failed launch so the Desktop stays up.
   for _ in $(seq 1 100); do
     marker_names_handoff "$DAEMON_PID" && exit 0

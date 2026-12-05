@@ -390,6 +390,18 @@ def test_exception_rate_limited_and_transient_auth_errors_do_not_blame_credentia
     )
     assert outage_surface["provider"] == "nous" and "auth_kind" not in outage_surface
 
+    edge_challenge = AuthError(
+        "Nous Portal's edge firewall challenged the token refresh (HTTP 429, x-vercel-mitigated=challenge).",
+        provider="nous",
+        code="upstream_blocked",
+        retryable=True,
+    )
+    challenge_surface = build_error_surface_from_exception(edge_challenge)
+    assert (challenge_surface["layer"], challenge_surface["code"], challenge_surface["retryable"]) == (
+        LAYER_PROVIDER, "overloaded", True
+    )
+    assert challenge_surface["provider"] == "nous" and "auth_kind" not in challenge_surface
+
     # Real Nous token-refresh HTTP 429 boundary (plain 429 without x-vercel-mitigated).
     from hermes_cli.auth import _refresh_access_token
 

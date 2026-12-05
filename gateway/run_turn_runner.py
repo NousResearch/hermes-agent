@@ -253,7 +253,8 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         None,
     )
     if transient_auth is not None:
-        code = "overloaded" if transient_auth.code == "temporarily_unavailable" else (transient_auth.code or "unknown")
+        raw_code = transient_auth.code or ""
+        code = "overloaded" if raw_code in ("", "temporarily_unavailable", "upstream_blocked") else raw_code
         if platform == Platform.LOCAL:
             return f"⚠️ {exc}", code, True
         from gateway.run import _gateway_provider_error_reply

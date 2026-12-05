@@ -349,7 +349,7 @@ def test_rate_limited_auth_error_resolution_failure_stays_retryable_rate_limit(m
 
 @pytest.mark.parametrize('code,expected_code', [
     ('temporarily_unavailable', 'overloaded'),
-    ('upstream_blocked', 'upstream_blocked'),
+    ('upstream_blocked', 'overloaded'),
 ])
 def test_transient_nous_refresh_auth_error_stays_retryable_provider_surface(monkeypatch, code, expected_code):
     """Nous 503 outage / edge challenge during token refresh keeps credentials valid and never

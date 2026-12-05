@@ -2031,6 +2031,14 @@ body.guest-pointer-lock :is(webview, iframe) {
     -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
     mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent);
   }
+
+  /* A prompt that opens with a fence would spend that one line on the fence's
+     top margin, border and padding and cut its first code line; collapsed,
+     the fence starts flush so that line shows whole. */
+  .sticky-human-clamp [data-slot='aui_user-message-text'] > [data-slot='aui_user-fence']:first-child {
+    margin-top: 0;
+    padding-top: 0.25rem;
+  }
 }
 
 /* Stick-to-bottom owns scrollTop while following. Once escaped, native anchoring

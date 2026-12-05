@@ -1291,6 +1291,32 @@ def test_managed_writes_allow_a_plain_chain_of_exactly_the_hop_bound(forced_file
     assert _refused_writes(client, previous) == (200, 200)
 
 
+@pytest.mark.require_symlinks
+def test_managed_writes_refuse_a_dangling_symlink_whose_target_is_outside_the_root(forced_files_client, tmp_path):
+    """A dangling link does not exist, so containment must use the path a write would publish."""
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside-secret.txt"
+    link = root / "draft.txt"
+    link.symlink_to(outside)
+
+    assert _refused_writes(client, link) == (403, 403)
+    saved = client.post("/api/fs/write-text", json={"path": str(link), "content": "EVIL"})
+    assert saved.status_code == 403
+    assert not outside.exists()
+    assert link.is_symlink()
+
+    inside = root / "created.txt"
+    alias = root / "alias.txt"
+    alias.symlink_to(inside)
+    created = client.post("/api/files/upload", json={
+        "path": str(alias), "data_url": "data:text/plain;base64,aGVsbG8=", "overwrite": True,
+    })
+    assert created.status_code == 200
+    assert inside.read_text() == "hello"
+    assert alias.is_symlink()
+
+
 @contextlib.contextmanager
 def _without_files_router():
     from hermes_cli import web_routers

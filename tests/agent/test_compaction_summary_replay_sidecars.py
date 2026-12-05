@@ -1,6 +1,6 @@
 """Compaction summary must reach the wire when the merged tail row carried a replay sidecar.
 
-``_merge_summary_into_tail_row`` rewrites the carried tail row's ``content``. The Anthropic,
+``_merge_summary_into_boundary_row`` rewrites the carried tail row's ``content``. The Anthropic,
 Bedrock and Codex Responses converters replay a provider-native sidecar
 (``anthropic_content_blocks`` / ``bedrock_content_blocks`` / ``codex_message_items``) verbatim and
 ignore ``content``, so a stale sidecar silently drops the summary from the request.

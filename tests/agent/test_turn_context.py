@@ -383,7 +383,7 @@ def test_compaction_around_a_multimodal_turn_keeps_the_typed_ask(force_user_lead
         append_notes_to_multimodal_content(row["content"], "PLUGIN NOTE")
 
     def wrap(row):
-        compressor._merge_summary_into_tail_row(row, "[CONTEXT COMPACTION] old work", "user", force_user_leading)
+        compressor._merge_summary_into_boundary_row(row, "[CONTEXT COMPACTION] old work", "user", force_user_leading)
 
     before, after = turn(), turn()
     wrap(before), inject(before)

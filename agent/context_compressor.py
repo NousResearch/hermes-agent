@@ -31,7 +31,12 @@ from agent.auxiliary_client import (
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
-from agent.context_compressor_window import CompactionWindowMixin, summary_view
+from agent.context_compressor_window import (
+    CompactionWindowMixin,
+    _last_template_visible_role,
+    _template_visible_role,
+    summary_view,
+)
 from agent.context_compressor_prune import (
     ProactivePruneMixin, delegate_stub, stub_arguments, terminal_stub, tool_output_text,
 )
@@ -355,31 +360,6 @@ def _fresh_compaction_message_copy(msg: dict[str, Any]) -> dict[str, Any]:
     fresh = msg.copy()
     fresh.pop(_DB_PERSISTED_MARKER, None)
     return fresh
-
-
-def _template_visible_role(message: Any) -> Optional[str]:
-    """Role as counted by strict chat-template alternation checks.
-    Mistral-family templates exempt ``tool`` rows and assistant rows with ``tool_calls`` from
-    alternation. Returns ``None`` for messages the check skips."""
-    if not isinstance(message, dict):
-        return None
-    role = message.get("role")
-    return None if role == "tool" or (role == "assistant" and message.get("tool_calls")) else role
-
-
-def _last_template_visible_role(messages: list[dict[str, Any]]) -> Optional[str]:
-    """Last role a strict alternation template would count in *messages*.
-
-    ``None`` when every row is template-exempt (tool flow only).
-    """
-    return next(
-        (
-            role
-            for role in (_template_visible_role(m) for m in reversed(messages))
-            if role is not None
-        ),
-        None,
-    )
 
 
 def _strip_persistence_markers(messages: list[dict[str, Any]]) -> None:
@@ -4834,46 +4814,10 @@ Write only the summary body. Do not include any preamble or prefix."""
                 tail_messages.append(stripped)
         return tail_messages
 
-    @staticmethod
-    def _summary_placement(
-        compressed: list[dict[str, Any]], tail_messages: list[dict[str, Any]], compress_start: int,
-    ) -> tuple[str, bool, bool, Optional[int]]:
-        """Pick the summary row's role so template-visible alternation holds.
-        Returns ``(summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx)``. Roles
-        read the assembled (post-strip) head/tail and are TEMPLATE-VISIBLE: Mistral-strict templates
-        skip tool rows for alternation, so alternate against what the template counts."""
-        last_head_role: Optional[str] = "user"
-        if compressed:
-            # None = all-exempt head: the summary opens the visible sequence and must be "user".
-            last_head_role = _last_template_visible_role(compressed)
-        first_tail_visible_idx, first_tail_role = next(
-            ((idx, role) for idx, role in enumerate(map(_template_visible_role, tail_messages)) if role is not None),
-            (None, None),
-        )
-        # System-only head: the summary is the first visible message and Anthropic requires role=user
-        # (#52160). Zero-user-turn guard (#58753): if no user row with non-empty TEXT survives, the
-        # summary must be role="user" or OpenAI-compatible backends reject. Image-only rows don't count.
-        force_user_leading = compress_start == 0 or last_head_role == "system" or not any(
-            m.get("role") == "user" and bool(_content_text_for_contains(m.get("content")).strip())
-            for m in (*compressed, *tail_messages)
-        )
-        # Alternate against head first, then tail; None (all-exempt head) means "user".
-        summary_role = "user" if last_head_role in {None, "assistant", "tool"} or force_user_leading else "assistant"
-        merge_into_tail = False
-        # Flip on a tail collision only if that doesn't collide with the head. All-exempt head pins "user";
-        # flipping would open the visible sequence with "assistant". Neither alternates: merge into the first tail row.
-        if first_tail_role is not None and summary_role == first_tail_role:
-            flipped = "assistant" if summary_role == "user" else "user"
-            if flipped != last_head_role and last_head_role is not None and not force_user_leading:
-                summary_role = flipped
-            else:
-                merge_into_tail = bool(tail_messages)
-        return summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx
-
-    def _merge_summary_into_tail_row(
+    def _merge_summary_into_boundary_row(
         self, msg: dict[str, Any], summary: str, summary_role: str, force_user_leading: bool,
     ) -> None:
-        """Fold the summary into a carried tail row (in place) when no standalone role alternates."""
+        """Fold the summary into a carried boundary row (in place) when no standalone role alternates."""
         old_content = msg.get("content", "")
         if force_user_leading and summary_role == "user":
             # Anthropic/Bedrock: summary must lead the first visible message; the real request
@@ -5074,10 +5018,16 @@ Write only the summary body. Do not include any preamble or prefix."""
         compressed = self._assemble_head(messages, compress_start)
         tail_messages = self._assemble_tail(messages, compress_end, scan.tail_start, scan.summary_indices)
         summary, compressed, tail_messages = with_skill_safety_rule(summary, compressed, tail_messages)
-        summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
+        summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx, merge_into_head_idx = (
             self._summary_placement(compressed, tail_messages, compress_start)
         )
-        if not merge_into_tail:
+        if merge_into_head_idx is not None:
+            # The HEAD is the side that collides (e.g. a forced-user handoff behind an image-only
+            # user row): fold the handoff into that boundary row instead of appending a row that
+            # would read as a second consecutive user turn.
+            self._merge_summary_into_boundary_row(
+                compressed[merge_into_head_idx], summary, summary_role, force_user_leading)
+        elif not merge_into_tail:
             # End marker stops weak models treating the quoted summary as fresh input (#11475) or
             # regurgitating it (#33256).
             compressed.append({
@@ -5094,7 +5044,8 @@ Write only the summary body. Do not include any preamble or prefix."""
             if isinstance(msg, dict):
                 msg[_COMPACTION_TAIL_MARKER] = True
             if merge_into_tail and tail_idx == merge_target_idx:
-                self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
+                self._merge_summary_into_boundary_row(
+                    msg, summary, summary_role, force_user_leading)
             compressed.append(msg)
         return compressed
 

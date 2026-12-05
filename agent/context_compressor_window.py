@@ -9,8 +9,34 @@ from typing import Any, Optional
 
 from agent.context_compressor_tail import tail_cut_progress_floor
 from agent.prepared_compaction import PreparedCompaction, PreparedSummary
+from session_rules.turns import _content_text_for_contains
 
 logger = logging.getLogger(__name__)
+
+
+def _template_visible_role(message: Any) -> Optional[str]:
+    """Role as counted by strict chat-template alternation checks.
+    Mistral-family templates exempt ``tool`` rows and assistant rows with ``tool_calls`` from
+    alternation. Returns ``None`` for messages the check skips."""
+    if not isinstance(message, dict):
+        return None
+    role = message.get("role")
+    return None if role == "tool" or (role == "assistant" and message.get("tool_calls")) else role
+
+
+def _last_template_visible_role(messages: list[dict[str, Any]]) -> Optional[str]:
+    """Last role a strict alternation template would count in *messages*.
+
+    ``None`` when every row is template-exempt (tool flow only).
+    """
+    return next(
+        (
+            role
+            for role in (_template_visible_role(m) for m in reversed(messages))
+            if role is not None
+        ),
+        None,
+    )
 
 
 def _restart_probe_extra() -> int:
@@ -214,3 +240,58 @@ class CompactionWindowMixin:
 
         adopt(self, prepared)
         return prepared.summary
+
+    @staticmethod
+    def _summary_placement(
+        compressed: list[dict[str, Any]], tail_messages: list[dict[str, Any]], compress_start: int,
+    ) -> tuple[str, bool, bool, Optional[int], Optional[int]]:
+        """Pick the handoff row's role and carrier so provider-visible alternation holds on BOTH sides.
+
+        Returns ``(summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx,
+        merge_into_head_idx)``. Roles read the assembled (post-strip) head/tail and are
+        TEMPLATE-VISIBLE: Mistral-strict templates skip tool rows for alternation, so alternate
+        against what the template counts.
+        """
+        last_head_role: Optional[str] = "user"
+        last_head_visible_idx: Optional[int] = None
+        if compressed:
+            # None = all-exempt head: the summary opens the visible sequence and must be "user".
+            last_head_role = _last_template_visible_role(compressed)
+            last_head_visible_idx = next(
+                (idx for idx in range(len(compressed) - 1, -1, -1)
+                 if _template_visible_role(compressed[idx]) is not None),
+                None,
+            )
+        first_tail_visible_idx, first_tail_role = next(
+            ((idx, role) for idx, role in enumerate(map(_template_visible_role, tail_messages)) if role is not None),
+            (None, None),
+        )
+        # System-only head: the summary is the first visible message and Anthropic requires role=user
+        # (#52160). Zero-user-turn guard (#58753): if no user row with non-empty TEXT survives, the
+        # summary must be role="user" or OpenAI-compatible backends reject. Image-only rows don't count.
+        force_user_leading = compress_start == 0 or last_head_role == "system" or not any(
+            m.get("role") == "user" and bool(_content_text_for_contains(m.get("content")).strip())
+            for m in (*compressed, *tail_messages)
+        )
+        # Alternate against head first, then tail; None (all-exempt head) means "user".
+        summary_role = "user" if last_head_role in {None, "assistant", "tool"} or force_user_leading else "assistant"
+        # A standalone row is only legal when it alternates against the head AND the tail. Checking the
+        # head alone let a forced-user handoff land directly behind a text-less (image-only) head row,
+        # which reads to every provider as two consecutive user turns.
+        if summary_role != last_head_role and summary_role != first_tail_role:
+            return summary_role, False, force_user_leading, first_tail_visible_idx, None
+        # Collision: flip only when the other role alternates against both sides and the
+        # zero-user-turn / leading-user pins allow it.
+        flipped = "assistant" if summary_role == "user" else "user"
+        if (not force_user_leading and last_head_role is not None
+                and flipped != last_head_role and flipped != first_tail_role):
+            return flipped, False, force_user_leading, first_tail_visible_idx, None
+        # No standalone role alternates: fold the handoff into a carried boundary row. The carrier keeps
+        # its own role, so it is only usable when THAT role still alternates against the other side. This
+        # also keeps a forced-user handoff on a role=user row (#58753 needs the surviving user turn); an
+        # assistant carrier would delete it, so a tail that opens on assistant cannot carry it.
+        if first_tail_role == summary_role and first_tail_visible_idx is not None:
+            return summary_role, True, force_user_leading, first_tail_visible_idx, None
+        if last_head_role == summary_role and last_head_visible_idx is not None:
+            return summary_role, False, force_user_leading, first_tail_visible_idx, last_head_visible_idx
+        return summary_role, False, force_user_leading, first_tail_visible_idx, None

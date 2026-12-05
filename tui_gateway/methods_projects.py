@@ -351,7 +351,8 @@ def _project_tree_row(entry) -> dict:
 
 
 def _project_tree_inputs(
-    persistence, session_limit: int, *, include_discovered: bool, include_pinned: bool = False,
+    persistence, session_limit: int | None, *, include_discovered: bool, include_pinned: bool = False,
+    include_preview: bool = True,
 ) -> tuple[list[dict], list[dict], list[dict], str | None]:
     """Gather (sessions, projects, discovered_repos, active_id) for build_tree.
     ``include_discovered`` is the zero-session-repo overview tier; drill-in skips it (and
@@ -362,7 +363,7 @@ def _project_tree_inputs(
         SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
                      exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
                      include_pinned=include_pinned),
-        SessionWindow(limit=session_limit, offset=0), compact_rows=True)
+        SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
     sessions = [_project_tree_row(r) for r in rows]
     # Parallel-warm the git cache so build_tree's resolver doesn't cold-probe each cwd in turn.
     git_probe.warm_roots(s["cwd"] for s in sessions if s.get("cwd"))
@@ -396,15 +397,16 @@ def _per_build_memo(fn):
 
 
 def _build_project_tree(
-    db, *, preview_limit: int, hydrate: bool, session_limit: int, include_discovered: bool, persistence=None,
+    db, *, preview_limit: int, hydrate: bool, session_limit: int | None, include_discovered: bool, persistence=None,
     only_project_id: str | None = None, include_pinned: bool = False, include_lane_counts: bool = False,
-    collect_sessions: dict | None = None, fetched_count_out: list[int] | None = None,
+    collect_sessions: dict | None = None, fetched_count_out: list[int] | None = None, include_preview: bool = True,
 ) -> tuple[dict, str | None]:
     """Gather inputs and run the one authoritative builder. Returns (tree, active_id)."""
     from tui_gateway import project_tree
     with contextlib.nullcontext(persistence) if persistence is not None else _persistence_for(db) as persistence:
         sessions, projects, discovered, active_id = _project_tree_inputs(
-            persistence, session_limit, include_discovered=include_discovered, include_pinned=include_pinned)
+            persistence, session_limit, include_discovered=include_discovered, include_pinned=include_pinned,
+            include_preview=include_preview)
     if fetched_count_out is not None:
         fetched_count_out[:] = [len(sessions)]
     # build_tree also resolves declared project folders and discovered roots — warm them too.

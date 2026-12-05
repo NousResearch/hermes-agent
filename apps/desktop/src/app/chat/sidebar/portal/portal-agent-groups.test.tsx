@@ -495,6 +495,51 @@ describe('Bot Mode roster sections', () => {
       botMode.loaded = true
     }
   })
+
+  it('sorts a pinned agent to the top of its own section without leaving it', async () => {
+    $botSections.set([{ id: 'w', name: 'Writing' }])
+    $lastRoster.set([
+      { connectionId: 'studio', name: 'default', sourceScoped: true },
+      { connectionId: 'studio', name: 'drafts', sourceScoped: true },
+      { connectionId: 'studio', name: 'research', sourceScoped: true }
+    ])
+    $botMeta.set({ ...filed('studio', 'drafts', 'w'), ...filed('studio', 'research', 'w') })
+
+    mount([
+      agent('studio', 'default', 'Studio'),
+      agent('studio', 'drafts', 'Studio'),
+      agent('studio', 'research', 'Studio')
+    ])
+
+    expect(sectionsShown()).toEqual([
+      ['Writing', 'drafts · Studio', 'research · Studio'],
+      [expect.stringMatching(/unassigned/i), 'default · Studio']
+    ])
+
+    const heading = within(screen.getByRole('group', { name: 'research · Studio' }))
+      .getByRole('button', { name: /actions:/i })
+      .closest('[data-slot="agent-heading"]')!
+
+    fireEvent.contextMenu(heading)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Pin to top' }))
+
+    await waitFor(() =>
+      expect(sectionsShown()).toEqual([
+        ['Writing', 'research · Studio', 'drafts · Studio'],
+        [expect.stringMatching(/unassigned/i), 'default · Studio']
+      ])
+    )
+
+    fireEvent.contextMenu(heading)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Unpin' }))
+
+    await waitFor(() =>
+      expect(sectionsShown()).toEqual([
+        ['Writing', 'drafts · Studio', 'research · Studio'],
+        [expect.stringMatching(/unassigned/i), 'default · Studio']
+      ])
+    )
+  })
 })
 
 it.each(['ops', 'nightly'])('pins and unpins the %s roster row in its own machine group', async name => {

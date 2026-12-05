@@ -177,7 +177,14 @@ class PluginSelection:
                "facts_before": file_digest(runtime_facts_path(project)),
                "config_after": hashlib.sha256(self.proposed).hexdigest()}
         durable_write_bytes(install_state_dir(project) / "publication.json", json.dumps(row).encode())
-        durable_write_bytes(self.path, self.proposed)
+        try:
+            durable_write_bytes(self.path, self.proposed)
+        except OSError:
+            # An unwritable config.yaml (read-only bind mount, EACCES) that is still untouched
+            # needs no recovery: do not strand a journal that would fail every later start.
+            if read_bytes_or_none(self.path) == self.previous:  # config-reader: ok — pm publication: byte-level compare
+                (install_state_dir(project) / "publication.json").unlink(missing_ok=True)
+            raise
 
 
 def _warn_acl_not_inherited(target: Path) -> None:

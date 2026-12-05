@@ -262,8 +262,14 @@ class PluginEviction:
                            for path, previous, proposed in self.edits],
                "facts_before": file_digest(runtime_facts_path(project))}
         durable_write_bytes(install_state_dir(project) / "publication.json", json.dumps(row).encode())
-        for path, _previous, proposed in self.edits:
-            durable_write_bytes(path, proposed)
+        try:
+            for path, _previous, proposed in self.edits:
+                durable_write_bytes(path, proposed)
+        except OSError:
+            # Nothing written yet (e.g. a read-only config.yaml): drop the journal rather than strand it.
+            if all(read_bytes_or_none(path) == previous for path, previous, _proposed in self.edits):  # config-reader: ok — pm publication: byte-level compare
+                (install_state_dir(project) / "publication.json").unlink(missing_ok=True)
+            raise
 
 
 def _trial(package, enabled, explicit: bool, plugin_dirs: list[Path]) -> tuple[str, bool] | None:

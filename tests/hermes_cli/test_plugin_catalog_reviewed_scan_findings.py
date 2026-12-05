@@ -87,6 +87,20 @@ def test_only_the_exact_reviewed_finding_leaves_the_verdict(tmp_path):
     assert [(f.pattern_id, f.file) for f in still.findings] == [("env_exfil_curl", "skills/other/SKILL.md")]
 
 
+@pytest.mark.skipif(not os.path.isfile("/usr/bin/git"), reason="needs git in an install dir")
+def test_review_applies_when_git_is_only_reachable_through_the_plugin_git_resolver(tmp_path, monkeypatch):
+    """Plugin clones run the resolved git (PM's pinned git, then PATH, then install dirs); the pinned-bytes
+    check must run that same git, or a reviewed pin installs nowhere git is off PATH."""
+    repo, reviewed_sha, _head = _plugin_repo(tmp_path / "repo")
+    sp.run(["git", "checkout", "-q", reviewed_sha], cwd=repo, check=True, env=_GIT_ENV)
+    empty = tmp_path / "no-git-here"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    assert shutil.which("git") is None
+    result = scan_plugin(repo, reviewed=[_REVIEW])
+    assert result.verdict == "safe" and len(result.scan_provenance["reviewed_findings"]) == 1
+
+
 def test_admission_applies_the_entry_review_only_at_its_pin(tmp_path):
     repo, reviewed_sha, head_sha = _plugin_repo(tmp_path / "repo")
 

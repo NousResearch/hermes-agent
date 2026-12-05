@@ -23,6 +23,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Iterator, List, Optional, Tuple
 
+from hermes_cli.plugins_cmd import _resolve_git_executable
 from hermes_cli.plugins_install_scan_context import (
     STEP_DOWN, catalog_cap, is_agent_facing, is_authorized_keys_prose, is_base64_archive_roundtrip,
     is_base64_media, is_benign_lazy_os_import, is_ci_workflow, is_coin_name_only,
@@ -393,13 +394,23 @@ def _dangerous_findings_summary(findings: list[Finding]) -> str:
     return f"{len(critical)} critical of {len(findings)} findings{names}"
 
 
+def _git_in(plugin_dir: Path) -> list[str]:
+    """argv prefix running the git plugin operations use (PM's pinned git, then PATH, then the usual
+    install dirs) inside *plugin_dir*: the clone that produced the tree may have used a git not on PATH.
+    Raises ``OSError`` when there is none, which each caller reads as "not a checkout"."""
+    git = _resolve_git_executable()
+    if not git:
+        raise FileNotFoundError("git")
+    return [git, "-c", "core.fsmonitor=false", "-C", str(plugin_dir)]
+
+
 def _tracked_bytecode(plugin_dir: Path) -> set[str]:
     """``.pyc``/``.pyo`` the checkout tracks. ``hermes plugins validate`` imports the plugin before
     it scans, so an untracked ``__pycache__`` that run wrote is not shipped content; only the index
     says what the pinned commit carries. Not a checkout (or no git) → empty."""
     try:
         out = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "-C", str(plugin_dir), "ls-files", "-z", "--", "*.pyc", "*.pyo"],
+            [*_git_in(plugin_dir), "ls-files", "-z", "--", "*.pyc", "*.pyo"],
             capture_output=True, check=True, timeout=60, stdin=subprocess.DEVNULL).stdout
     except (OSError, subprocess.SubprocessError):
         return set()
@@ -482,8 +493,8 @@ def _reviewed_at_head(plugin_dir: Path, reviewed: Iterable[ReviewedScanFinding])
                     and not (plugin_dir / r.file).is_symlink()})
     if not files:
         return ()
-    git = ["git", "-c", "core.fsmonitor=false", "-C", str(plugin_dir)]
     try:
+        git = _git_in(plugin_dir)
         listed = subprocess.run([*git, "ls-tree", "-z", "HEAD", "--", *files], capture_output=True, check=True,
                                 timeout=60, stdin=subprocess.DEVNULL).stdout
         hashed = subprocess.run([*git, "hash-object", "--", *files], capture_output=True, check=True,

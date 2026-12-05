@@ -19,6 +19,8 @@ import {
   CONTROL_PERSIST_SECONDS,
   controlSocketPath,
   createSshProbeConnection,
+  DEFAULT_CONNECT_TIMEOUT_MS,
+  DEFAULT_EXEC_TIMEOUT_MS,
   forwardSpec,
   hostArgs,
   redactSecrets,
@@ -546,6 +548,77 @@ test('exec() treats a hung ssh as a timeout (half-open connection)', async () =>
   )
 })
 
+// OpenSSH for Windows 8.1 reports "Connection established" only once its
+// ConnectTimeout has elapsed, then finishes the handshake in about a second
+// (#145431). On a slow link, auth can run past it the same way.
+const HANDSHAKE_DONE_MS = DEFAULT_CONNECT_TIMEOUT_MS + 1_400
+
+function sshDoneAfter(ms, emit) {
+  const child = fakeChild({ hang: true })
+  setTimeout(() => emit(child), ms)
+
+  return child
+}
+
+test('open() lets ssh finish a handshake that runs past its own ConnectTimeout', async () => {
+  vi.useFakeTimers()
+
+  try {
+    for (const mux of [false, true]) {
+      const spawnFn = (_cmd, args) =>
+        args[0] === '-O'
+          ? fakeChild({ code: 255 }) // no master yet
+          : sshDoneAfter(HANDSHAKE_DONE_MS, child => child.emit('close', 0, null))
+
+      const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux, controlDir: '/tmp/d' })
+
+      const opened = conn.open().then(
+        () => 'opened',
+        (error: any) => error.kind
+      )
+
+      await vi.advanceTimersByTimeAsync(4 * DEFAULT_CONNECT_TIMEOUT_MS)
+      assert.equal(await opened, 'opened', `mux=${mux}`)
+    }
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('no-mux: exec and forward budgets start once ssh has had its ConnectTimeout', async () => {
+  vi.useFakeTimers()
+
+  try {
+    // Each no-mux call dials fresh: the handshake, then a 5 s remote command,
+    // or the tunnel's forwarding confirmation.
+    const spawnFn = (_cmd, args) =>
+      args.includes('-N')
+        ? sshDoneAfter(HANDSHAKE_DONE_MS, child =>
+            child.stderr.emit('data', Buffer.from('Local forwarding listening on 127.0.0.1 port 5000.'))
+          )
+        : sshDoneAfter(HANDSHAKE_DONE_MS + 5_000, child => {
+            child.stdout.emit('data', Buffer.from('ok\n'))
+            child.emit('close', 0, null)
+          })
+
+    const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: false })
+
+    const outcome = (work: Promise<unknown>) =>
+      work.then(
+        () => 'ok',
+        (error: any) => error.kind || error.message
+      )
+
+    const exec = outcome(conn.exec('hermes --version'))
+    const forward = outcome(conn.forward(5000, 6000))
+    await vi.advanceTimersByTimeAsync(2 * (DEFAULT_CONNECT_TIMEOUT_MS + DEFAULT_EXEC_TIMEOUT_MS))
+    assert.equal(await exec, 'ok')
+    assert.equal(await forward, 'ok')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('forward() issues -O forward with a loopback-bound -L spec', async () => {
   const spawnFn = scriptedSpawn([{ code: 0 }])
   const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: true, controlDir: '/tmp/d' })
@@ -872,6 +945,7 @@ test('no-mux: forward fails fast when the tunnel child dies (bad spec/auth)', as
       process.nextTick(() => {
         child.stderr.emit('data', Buffer.from('Permission denied (publickey).'))
         child.exitCode = 255
+        child.emit('exit', 255)
       })
     }
 

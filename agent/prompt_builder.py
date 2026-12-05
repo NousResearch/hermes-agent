@@ -1461,7 +1461,9 @@ def _build_skills_system_prompt_inner(
         # namespaced (plugin:skill) so they cannot collide with on-disk load_names.
         listed = {name for entries in skills_by_category.values() for name, _ in entries}
         for name, desc in plugin_rows:
-            if name not in listed:
+            # A bound job sees only the plugin skills it loaded: cron binds the qualified
+            # plugin:skill name skill_view returns, which is the name these rows carry.
+            if name not in listed and (bound_set is None or name in bound_set):
                 listed.add(name)
                 skills_by_category.setdefault("plugin", []).append((name, desc))
     if snapshot is None:  # persist for fast cold-start reuse (best-effort)

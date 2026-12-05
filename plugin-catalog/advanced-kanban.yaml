@@ -1,0 +1,22 @@
+name: advanced-kanban
+title: Advanced Kanban by catduckgnaf
+repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
+sha: "1f76ea049c492eb0a5969e30f7db629006419a25"
+subdir: advanced-kanban
+description: "Advanced plugins by catduckgnaf. Turns waits for CI, workflow runs, reviews, merges or time into a blocked, unassigned WAIT gate and a dependent follow-up card. Dispatcher ticks close the gate with the outcome when the condition is met or its deadline passes. Disclosure: runs the gh CLI read-only under the gateway user's existing login, at most every two minutes per open gate; imports private core Kanban database modules; writes its own Kanban cards. No telemetry."
+maintainer: catduckgnaf
+tier: community
+category: automation
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-kanban#readme
+version: "1.0.3"
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/1f76ea049c492eb0a5969e30f7db629006419a25/assets/advanced-kanban.jpg
+readme: true
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+    - kanban_wait_then
+  provides_hooks:
+    - on_kanban_dispatch_tick
+  provides_middleware: []
+  requires_env: []

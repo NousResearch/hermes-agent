@@ -670,3 +670,298 @@ class TestCodexContextVariantVisionLookup:
         # Ineligible alias: looked up verbatim, no capability gained.
         assert image_routing._probe_models_dev("openai-codex", "gpt-5.5-900k", {}) is None
         assert seen[-1] == "gpt-5.5-900k"
+
+
+# ─── Top-level model.supports_vision scoping (#161016) ────────────────────────
+
+
+def _write_temp_hermes_config(tmp_path: Path, monkeypatch, data: dict) -> dict:
+    """Write config.yaml into an isolated HERMES_HOME and load it via load_config()."""
+    import hermes_yaml as yaml
+    from hermes_cli.config import load_config
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    return load_config()
+
+
+def _seed_offline_models_dev(monkeypatch, providers: dict | None = None) -> None:
+    """Pin models_dev in-process cache so real _lookup_supports_vision performs zero network I/O."""
+    from agent import models_dev
+
+    monkeypatch.setattr(models_dev, "_models_dev_cache", providers or {})
+    monkeypatch.setattr(models_dev, "_models_dev_cache_time", float("inf"))
+
+
+class TestTopLevelSupportsVisionScopedToDefault:
+    """Top-level ``model.supports_vision`` applies ONLY to the configured default
+    ``(model.provider, model.default)`` and never leaks across ``/model`` switches."""
+
+    def test_configured_default_keeps_top_level_supports_vision(self, tmp_path, monkeypatch):
+        cfg = _write_temp_hermes_config(
+            tmp_path,
+            monkeypatch,
+            {
+                "model": {
+                    "provider": "custom:my-proxy",
+                    "default": "my-vl-model",
+                    "supports_vision": True,
+                },
+                "agent": {"image_input_mode": "auto"},
+            },
+        )
+        _seed_offline_models_dev(monkeypatch)
+
+        assert _supports_vision_override(cfg, "custom", "my-vl-model", requested_provider="custom:my-proxy") is True
+        assert _lookup_supports_vision("custom", "my-vl-model", cfg, requested_provider="custom:my-proxy") is True
+        assert decide_image_input_mode("custom", "my-vl-model", cfg, requested_provider="custom:my-proxy") == "native"
+
+        assert _supports_vision_override(cfg, "custom:my-proxy", "my-vl-model") is True
+        assert decide_image_input_mode("custom:my-proxy", "my-vl-model", cfg) == "native"
+
+    def test_same_provider_switch_does_not_inherit_top_level_supports_vision(self, tmp_path, monkeypatch):
+        cfg = _write_temp_hermes_config(
+            tmp_path,
+            monkeypatch,
+            {
+                "model": {
+                    "provider": "custom:my-proxy",
+                    "default": "my-vl-model",
+                    "supports_vision": True,
+                },
+                "agent": {"image_input_mode": "auto"},
+            },
+        )
+        _seed_offline_models_dev(monkeypatch)
+
+        assert _supports_vision_override(
+            cfg, "custom", "my-text-only-model", requested_provider="custom:my-proxy"
+        ) is None
+        assert _lookup_supports_vision(
+            "custom", "my-text-only-model", cfg, requested_provider="custom:my-proxy"
+        ) is None
+        assert decide_image_input_mode(
+            "custom", "my-text-only-model", cfg, requested_provider="custom:my-proxy"
+        ) == "text"
+        assert decide_image_input_mode("custom:my-proxy", "my-text-only-model", cfg) == "text"
+
+    def test_cross_provider_switch_does_not_inherit_top_level_supports_vision(self, tmp_path, monkeypatch):
+        cfg = _write_temp_hermes_config(
+            tmp_path,
+            monkeypatch,
+            {
+                "model": {
+                    "provider": "custom:my-proxy",
+                    "default": "my-vl-model",
+                    "supports_vision": True,
+                },
+                "agent": {"image_input_mode": "auto"},
+            },
+        )
+        _seed_offline_models_dev(
+            monkeypatch,
+            {
+                "openrouter": {
+                    "id": "openrouter",
+                    "models": {
+                        "qwen/qwen3-coder": {
+                            "id": "qwen/qwen3-coder",
+                            "attachment": False,
+                            "modalities": {"input": ["text"], "output": ["text"]},
+                        },
+                    },
+                }
+            },
+        )
+
+        # Cross-provider switch to a text-only built-in provider/model.
+        assert _supports_vision_override(cfg, "openrouter", "qwen/qwen3-coder") is None
+        assert _lookup_supports_vision("openrouter", "qwen/qwen3-coder", cfg) is False
+        assert decide_image_input_mode("openrouter", "qwen/qwen3-coder", cfg) == "text"
+
+        # Switching to another custom proxy keeping even the same model name must not match default provider.
+        assert _supports_vision_override(
+            cfg, "custom", "my-vl-model", requested_provider="custom:other-proxy"
+        ) is None
+        assert decide_image_input_mode(
+            "custom", "my-vl-model", cfg, requested_provider="custom:other-proxy"
+        ) == "text"
+
+    def test_per_model_override_beats_top_level_supports_vision(self, tmp_path, monkeypatch):
+        cfg = _write_temp_hermes_config(
+            tmp_path,
+            monkeypatch,
+            {
+                "model": {
+                    "provider": "custom:my-proxy",
+                    "default": "my-vl-model",
+                    "supports_vision": True,
+                },
+                "providers": {
+                    "custom:my-proxy": {
+                        "base_url": "http://127.0.0.1:8000/v1",
+                        "models": {
+                            "my-vl-model": {"supports_vision": False},
+                        },
+                    }
+                },
+                "agent": {"image_input_mode": "auto"},
+            },
+        )
+        _seed_offline_models_dev(monkeypatch)
+
+        assert _supports_vision_override(cfg, "custom", "my-vl-model", requested_provider="custom:my-proxy") is False
+        assert decide_image_input_mode("custom", "my-vl-model", cfg, requested_provider="custom:my-proxy") == "text"
+
+    def test_legacy_custom_providers_per_model_override_beats_top_level(self, tmp_path, monkeypatch):
+        cfg = _write_temp_hermes_config(
+            tmp_path,
+            monkeypatch,
+            {
+                "model": {
+                    "provider": "custom:local-proxy",
+                    "default": "my-vl-model",
+                    "supports_vision": True,
+                },
+                "custom_providers": [
+                    {
+                        "name": "Local Proxy",
+                        "provider_key": "local-proxy",
+                        "base_url": "http://127.0.0.1:8001/v1",
+                        "models": {"my-vl-model": {"supports_vision": False}},
+                    }
+                ],
+                "agent": {"image_input_mode": "auto"},
+            },
+        )
+        _seed_offline_models_dev(monkeypatch)
+
+        assert _supports_vision_override(
+            cfg, "custom", "my-vl-model", requested_provider="custom:local-proxy"
+        ) is False
+        assert decide_image_input_mode(
+            "custom", "my-vl-model", cfg, requested_provider="custom:local-proxy"
+        ) == "text"
+
+    def test_vision_to_vision_switch_still_resolves_via_catalog(self, tmp_path, monkeypatch):
+        cfg = _write_temp_hermes_config(
+            tmp_path,
+            monkeypatch,
+            {
+                "model": {
+                    "provider": "custom:my-proxy",
+                    "default": "my-vl-model",
+                    "supports_vision": True,
+                },
+                "agent": {"image_input_mode": "auto"},
+            },
+        )
+        _seed_offline_models_dev(
+            monkeypatch,
+            {
+                "openrouter": {
+                    "id": "openrouter",
+                    "models": {
+                        "anthropic/claude-sonnet-4": {
+                            "id": "anthropic/claude-sonnet-4",
+                            "attachment": True,
+                            "modalities": {"input": ["text", "image"], "output": ["text"]},
+                        },
+                    },
+                }
+            },
+        )
+
+        # Override abstains (different provider+model), while real catalog lookup confirms vision.
+        assert _supports_vision_override(cfg, "openrouter", "anthropic/claude-sonnet-4") is None
+        assert _lookup_supports_vision("openrouter", "anthropic/claude-sonnet-4", cfg) is True
+        assert decide_image_input_mode("openrouter", "anthropic/claude-sonnet-4", cfg) == "native"
+
+    def test_vision_tools_native_fast_path_stops_after_model_switch(self, tmp_path, monkeypatch):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from agent.auxiliary_client import reset_runtime_main, set_runtime_main
+        from tools import vision_tools
+
+        _write_temp_hermes_config(
+            tmp_path,
+            monkeypatch,
+            {
+                "model": {
+                    "provider": "custom:my-proxy",
+                    "default": "my-vl-model",
+                    "supports_vision": True,
+                },
+                "agent": {"image_input_mode": "auto"},
+            },
+        )
+        _seed_offline_models_dev(monkeypatch)
+        monkeypatch.setattr(vision_tools, "_vision_analyze_native", AsyncMock(return_value="native-path"))
+        monkeypatch.setattr(vision_tools, "vision_analyze_tool", AsyncMock(return_value="aux-path"))
+
+        tok = set_runtime_main("custom", "my-vl-model", requested_provider="custom:my-proxy")
+        try:
+            assert vision_tools._should_use_native_vision_fast_path() is True
+            res = asyncio.run(vision_tools._handle_vision_analyze({"image_url": "x.png", "question": "q"}))
+            assert res == "native-path"
+        finally:
+            reset_runtime_main(tok)
+
+        # Same provider, switched to text-only model: fast path must stop.
+        tok = set_runtime_main("custom", "my-text-only-model", requested_provider="custom:my-proxy")
+        try:
+            assert vision_tools._should_use_native_vision_fast_path() is False
+            res = asyncio.run(vision_tools._handle_vision_analyze({"image_url": "x.png", "question": "q"}))
+            assert res == "aux-path"
+        finally:
+            reset_runtime_main(tok)
+
+        # Same model name on a DIFFERENT custom proxy: fast path must also stop.
+        tok = set_runtime_main("custom", "my-vl-model", requested_provider="custom:other-proxy")
+        try:
+            assert vision_tools._should_use_native_vision_fast_path() is False
+        finally:
+            reset_runtime_main(tok)
+
+    def test_builtin_provider_alias_matches_canonical_when_catalog_empty(self, tmp_path, monkeypatch):
+        cfg = _write_temp_hermes_config(
+            tmp_path,
+            monkeypatch,
+            {
+                "model": {
+                    "provider": "google-gemini",
+                    "default": "gemini-custom-vision",
+                    "supports_vision": True,
+                },
+                "agent": {"image_input_mode": "auto"},
+            },
+        )
+        # Empty models.dev cache must NOT misclassify a built-in alias as custom-routed.
+        _seed_offline_models_dev(monkeypatch, {})
+
+        assert _supports_vision_override(cfg, "gemini", "gemini-custom-vision") is True
+        assert _lookup_supports_vision("gemini", "gemini-custom-vision", cfg) is True
+        assert decide_image_input_mode("gemini", "gemini-custom-vision", cfg) == "native"
+
+        # Switching away from the configured default model still drops the override.
+        assert _supports_vision_override(cfg, "gemini", "gemini-text-only") is None
+        assert decide_image_input_mode("gemini", "gemini-text-only", cfg) == "text"
+
+    def test_unknown_provider_string_does_not_match_bare_custom(self, tmp_path, monkeypatch):
+        cfg = _write_temp_hermes_config(
+            tmp_path,
+            monkeypatch,
+            {
+                "model": {
+                    "provider": "nonexistent-typo-provider",
+                    "default": "my-vl-model",
+                    "supports_vision": True,
+                },
+                "agent": {"image_input_mode": "auto"},
+            },
+        )
+        _seed_offline_models_dev(monkeypatch, {})
+
+        assert _supports_vision_override(cfg, "custom", "my-vl-model") is None
+        assert _lookup_supports_vision("custom", "my-vl-model", cfg) is None
+        assert decide_image_input_mode("custom", "my-vl-model", cfg) == "text"

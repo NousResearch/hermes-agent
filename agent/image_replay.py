@@ -146,7 +146,8 @@ def _turn_replay_window(agent: Any) -> int:
     (keyed on the turn's frozen admission clock and the model), not per tool-loop request."""
     provider = (getattr(agent, "provider", "") or "").strip()
     model = (getattr(agent, "model", "") or "").strip()
-    key = (getattr(agent, "_current_turn_timestamp", None), provider, model)
+    requested = (getattr(agent, "requested_provider", "") or "").strip()
+    key = (getattr(agent, "_current_turn_timestamp", None), provider, requested, model)
     cached = getattr(agent, "_image_replay_window", None)
     if cached is not None and cached[0] == key:
         return cached[1]
@@ -155,7 +156,9 @@ def _turn_replay_window(agent: Any) -> int:
 
     cfg = load_config_readonly()
     keep = resolve_replay_recent_images(cfg)
-    if keep > 0 and decide_image_input_mode(provider, model, cfg) != "native":
+    # Omit empty kwarg to preserve 3-arg caller/mock compatibility.
+    extra = {"requested_provider": requested} if requested else {}
+    if keep > 0 and decide_image_input_mode(provider, model, cfg, **extra) != "native":
         keep = 0
     agent._image_replay_window = (key, keep)
     return keep

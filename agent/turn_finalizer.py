@@ -728,6 +728,8 @@ def finalize_turn(
     finish_turn(agent, _turn_exit_reason, final_response, interrupted=interrupted, failed=failed)
 
     _cleanup_errors: list[str] = []
+    # A successful tool round can leave a recovery pair in the middle of history.
+    messages[:] = [row for row in messages if not (isinstance(row, dict) and row.get("_leaked_toolcall_nudge"))]
     # The model has answered (or the loop gave up): a title upgrade held back because it shares a
     # self-hosted endpoint with the main request (#117296) may go out now.
     from agent.turn_context import start_deferred_title_upgrade

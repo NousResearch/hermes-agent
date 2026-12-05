@@ -1882,6 +1882,8 @@ def run_conversation(
     from agent.primary_auth_fallback import lead_failed_turn_with_primary_auth
     lead_failed_turn_with_primary_auth(agent, result)
     settle_held_final(agent, result)
+    if isinstance(result, dict) and isinstance(rows := result.get("messages"), list):
+        rows[:] = [row for row in rows if not (isinstance(row, dict) and row.get("_leaked_toolcall_nudge"))]
     result = export_current_turn_boundary(agent, result, user_message)
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))

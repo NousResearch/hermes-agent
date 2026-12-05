@@ -51,7 +51,7 @@ def batch_window(kanban_cfg: dict) -> int:
     raw = kanban_cfg.get("local_notify_batch_seconds", DEFAULT_WINDOW_SECONDS)
     try:
         return max(0, int(raw))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: YAML .inf / -.inf
         logger.warning("kanban notifier: kanban.local_notify_batch_seconds=%r is not a number; using %d",
                        raw, DEFAULT_WINDOW_SECONDS)
         return DEFAULT_WINDOW_SECONDS
@@ -118,13 +118,15 @@ class BatchGate:
     def wants(self, sub: dict) -> bool:
         return batchable(sub)
 
-    def note(self, slug: str, sub: dict, events: list) -> None:
+    def note(self, slug: str, sub: dict, events: list, upto: int) -> None:
+        """Record one peeked subscription; ``upto`` is the peeked cursor its claim must not pass."""
         pending = self._pending.setdefault(destination_key(sub), _Pending())
-        pending.subs.append((slug, sub))
+        pending.subs.append((slug, sub, upto))
         pending.created_at.extend(ev.created_at for ev in events)
 
-    def released(self) -> list[tuple[str, dict]]:
-        """``(board, subscription)`` pairs to claim now; held destinations stay untouched."""
+    def released(self) -> list[tuple[str, dict, int]]:
+        """``(board, subscription, upto)`` to claim now; held destinations stay untouched. The claim
+        stops at the peeked ``upto``: an event landing after the hold decision waits its own window."""
         out = []
         for key, pending in self._pending.items():
             busy = key[1] in self.busy_chats
@@ -175,9 +177,11 @@ async def _deliver_batch(members: list[_KanbanNotification]) -> None:
             await member.finish(payloads)
         return
     lead = ready[0][0]
-    async with lead._owner_scope():
-        wakes = _combined_wakes(ready)
     async def send() -> None:
+        # Built inside run_wakes: every member is already claimed, so a routing change at this
+        # scope entry or a failure composing the text must rewind/count them, never strand them.
+        async with lead._owner_scope():
+            wakes = _combined_wakes(ready)
         for text, diagnostic, display_text in wakes:
             await lead.wake_text(text, diagnostic=diagnostic, display_text=display_text)
     woken = [member for member, _payloads in ready]

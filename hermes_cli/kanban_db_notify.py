@@ -351,9 +351,10 @@ def unseen_events_for_sub(
     chat_id: str,
     thread_id: Optional[str] = None,
     kinds: Optional[Iterable[str]] = None,
+    upto: Optional[int] = None,
 ) -> tuple[int, list[Event]]:
-    """Return ``(new_cursor, events)`` with ``id > last_event_id``. The cursor
-    is NOT advanced here; call :func:`advance_notify_cursor` after delivery.
+    """Return ``(new_cursor, events)`` with ``id > last_event_id`` (and ``id <= upto`` when
+    given). The cursor is NOT advanced here; call :func:`advance_notify_cursor` after delivery.
     """
     cursor = _notify_cursor(conn, task_id, platform, chat_id, thread_id)
     if cursor is None:
@@ -361,10 +362,13 @@ def unseen_events_for_sub(
     kind_list = list(kinds) if kinds else None
     q = (
         "SELECT * FROM task_events WHERE task_id = ? AND id > ? "
+        + ("AND id <= ? " if upto is not None else "")
         + ("AND kind IN (" + ",".join("?" * len(kind_list)) + ") " if kind_list else "")
         + "ORDER BY id ASC"
     )
     params: list[Any] = [task_id, cursor]
+    if upto is not None:
+        params.append(int(upto))
     if kind_list:
         params.extend(kind_list)
     rows = conn.execute(q, params).fetchall()
@@ -381,6 +385,7 @@ def claim_unseen_events_for_sub(
     chat_id: str,
     thread_id: Optional[str] = None,
     kinds: Optional[Iterable[str]] = None,
+    upto: Optional[int] = None,
 ) -> tuple[int, int, list[Event]]:
     """Atomically claim unseen events for one subscription.
 
@@ -397,7 +402,7 @@ def claim_unseen_events_for_sub(
             return 0, 0, []
         new_cursor, events = unseen_events_for_sub(
             conn, task_id=task_id, platform=platform, chat_id=chat_id,
-            thread_id=thread_id, kinds=kinds,
+            thread_id=thread_id, kinds=kinds, upto=upto,
         )
         if not events:
             return old_cursor, old_cursor, []

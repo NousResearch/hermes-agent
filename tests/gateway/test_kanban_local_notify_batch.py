@@ -218,6 +218,97 @@ async def test_a_single_local_card_keeps_its_exact_wake_text(tmp_path, monkeypat
     assert _receipt(wake) == f'[kanban] Task {tid} completed.'
 
 
+@pytest.mark.asyncio
+async def test_a_failure_building_the_shared_wake_rewinds_every_member(tmp_path, monkeypatch):
+    """Members are claimed before the combined text is built: a failure there must not strand them."""
+    from gateway import kanban_notify_batch
+    runner, authority, ref, live = await _chat(tmp_path, monkeypatch)
+    tids = [_local_card(live, f'card {n}', summary=f'done {n}') for n in range(3)]
+    _age_events(30)
+    before = _cursors()
+
+    def broken(_ready):
+        raise RuntimeError('cannot compose')
+    with monkeypatch.context() as mp:
+        mp.setattr(kanban_notify_batch, '_combined_wakes', broken)
+        await _tick(runner)
+    assert _wakes(authority, ref) == []
+    assert _cursors() == before, 'every claimed member is rewound'
+    assert sorted(key[0] for key, fails in runner._kanban_sub_fail_counts.items() if fails == 1) == sorted(tids)
+
+    await _tick(runner)
+    [wake] = _wakes(authority, ref)
+    assert wake['text'].startswith('[kanban] 3 tasks updated.\n')
+    assert runner._kanban_sub_fail_counts == {}
+
+
+@pytest.mark.asyncio
+async def test_an_unserved_profile_at_the_shared_wake_rewinds_without_counting(tmp_path, monkeypatch):
+    from gateway.kanban_watchers_notifier import _KanbanNotification
+    from gateway.profile_routing import ProfileRouteRejected
+    runner, authority, ref, live = await _chat(tmp_path, monkeypatch)
+    for n in range(2):
+        _local_card(live, f'card {n}', summary=f'done {n}')
+    _age_events(30)
+    before = _cursors()
+    original = _KanbanNotification._owner_scope
+    scopes = []
+
+    def parked_on_second_entry(self):
+        scopes.append(self.task_id)
+        if len(scopes) > 2:  # each member's prepare() passes; the shared wake's entry is refused
+            raise ProfileRouteRejected('worker', 'worker')
+        return original(self)
+    with monkeypatch.context() as mp:
+        mp.setattr(_KanbanNotification, '_owner_scope', parked_on_second_entry)
+        mp.setattr('hermes_cli.profiles.profile_exists', lambda _name: True)
+        await _tick(runner)
+    assert _wakes(authority, ref) == []
+    assert _cursors() == before
+    assert runner._kanban_sub_fail_counts == {}, 'a parked profile is transient, not a failure'
+
+
+@pytest.mark.asyncio
+async def test_an_event_landing_after_the_hold_decision_waits_its_own_window(tmp_path, monkeypatch):
+    """The claim stops at the peeked cursor, so a fresh event cannot ride an old batch out."""
+    from gateway.kanban_notify_batch import BatchGate
+    runner, authority, ref, live = await _chat(tmp_path, monkeypatch)
+    a = _local_card(live, 'one', summary='a')
+    _local_card(live, 'two', summary='b')
+    _age_events(30)
+    original = BatchGate.released
+
+    def released_then_event(self):
+        out = original(self)
+        conn = kbc.connect()
+        try:
+            with conn:
+                kb._append_event(conn, a, 'blocked', {'reason': 'late'})
+        finally:
+            conn.close()
+        return out
+    with monkeypatch.context() as mp:
+        mp.setattr(BatchGate, 'released', released_then_event)
+        await _tick(runner)
+    [wake] = _wakes(authority, ref)
+    assert wake['text'].startswith('[kanban] 2 tasks updated.\n') and 'blocked' not in wake['text']
+
+    await _tick(runner)
+    assert len(_wakes(authority, ref)) == 1, 'the late event is still inside its window'
+    _age_events(30)
+    await _tick(runner)
+    wakes = _wakes(authority, ref)
+    assert len(wakes) == 2 and wakes[1]['text'].startswith(f'[kanban] Task {a} blocked')
+
+
+@pytest.mark.parametrize('raw', ['.inf', '-.inf', '.nan', 'soon', '[]'])
+def test_a_non_finite_or_bad_window_falls_back_to_the_default(raw):
+    from gateway.kanban_notify_batch import DEFAULT_WINDOW_SECONDS, batch_window
+    from hermes_yaml import safe_load
+    cfg = safe_load(f'local_notify_batch_seconds: {raw}\n')
+    assert batch_window(cfg) == DEFAULT_WINDOW_SECONDS
+
+
 @pytest.mark.parametrize(('newest', 'oldest', 'busy', 'held'), [
     (5, 5, False, True),        # still inside the window
     (25, 25, False, False),     # the window elapsed

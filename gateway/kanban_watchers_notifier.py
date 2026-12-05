@@ -302,8 +302,10 @@ class _Collector:
     def _claim_released(self) -> None:
         """Claim the peeked subscriptions whose destination the gate no longer holds."""
         by_board: dict[str, list[dict]] = {}
-        for slug, sub in self.gate.released():
-            by_board.setdefault(slug, []).append(sub)
+        for slug, sub, upto in self.gate.released():
+            # The claim stops at the peeked cursor: an event that landed after the hold
+            # decision was not part of it and waits for its own window.
+            by_board.setdefault(slug, []).append({**sub, "_claim_upto": upto})
         for slug, subs in by_board.items():
             try:
                 conn = _kbc().connect(board=slug)
@@ -358,20 +360,23 @@ class _Collector:
         """Hand one subscription's pending events to the gate without claiming them."""
         if not self._routable(sub):
             return
-        _cursor, events = _kbn().unseen_events_for_sub(
+        cursor, events = _kbn().unseen_events_for_sub(
             conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
             thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS,
         )
         if events:
-            self.gate.note(slug, sub, events)
+            self.gate.note(slug, sub, events, cursor)
 
     def _claim_for_sub(self, conn: Any, slug: str, sub: dict) -> Optional[dict]:
-        """Claim one subscription's unseen events; None when skipped or nothing new."""
+        """Claim one subscription's unseen events; None when skipped or nothing new.
+
+        A gate-released sub carries ``_claim_upto`` (its own copy): the claim stops there."""
+        upto = sub.pop("_claim_upto", None)
         if not self._routable(sub):
             return None
         old_cursor, cursor, events = _kbn().claim_unseen_events_for_sub(
             conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
-            thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS,
+            thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS, upto=upto,
         )
         if not events:
             return None
@@ -872,16 +877,7 @@ class _KanbanNotification:
         try:
             owner_scope = self._owner_scope()
         except ProfileRouteRejected as exc:
-            # Never ping/wake under the launch profile. A parked profile may be served again; a
-            # deleted one counts as a failure so its subscription is eventually dropped.
-            from hermes_cli.profiles import profile_exists
-            if profile_exists(self.sub_profile):
-                await self.rewind()
-            else:
-                await self.delivery_failed(
-                    "kanban notifier: profile of %s on %s is not served (attempt %d/%d): %s",
-                    (self.task_id, self.platform_str),
-                    "kanban notifier: dropping subscription %s on %s after %d refusals", exc, False)
+            await self.route_refused(exc)
             return
         async with owner_scope:
             if not await self._send_pings():
@@ -909,6 +905,18 @@ class _KanbanNotification:
             self.d = {**self.d, "events": original_events}
         return wake_payloads
 
+    async def route_refused(self, exc: Exception) -> None:
+        """Never ping/wake under the launch profile. A parked profile may be served again; a
+        deleted one counts as a failure so its subscription is eventually dropped."""
+        from hermes_cli.profiles import profile_exists
+        if profile_exists(self.sub_profile):
+            await self.rewind()
+        else:
+            await self.delivery_failed(
+                "kanban notifier: profile of %s on %s is not served (attempt %d/%d): %s",
+                (self.task_id, self.platform_str),
+                "kanban notifier: dropping subscription %s on %s after %d refusals", exc, False)
+
     async def _wake_each(self, payloads: list[_WakePayload]) -> None:
         for self.synth, self.wake_diagnostic, self.wake_kinds, _events in payloads:
             await self.wake()
@@ -934,10 +942,16 @@ async def run_wakes(members: list[_KanbanNotification], wakes: Callable[[], Awai
     """Run ``wakes`` on behalf of every member; True when they were admitted.
 
     On failure every member settles as a lone delivery would: a refused admission rewinds them
-    all, any other error counts against each member's subscription."""
+    all, an unserved profile follows ``route_refused``, any other error counts against each
+    member's subscription."""
+    from gateway.profile_routing import ProfileRouteRejected
     from gateway.wake import WakeNotAccepted
     try:
         await wakes()
+    except ProfileRouteRejected as exc:
+        for member in members:
+            await member.route_refused(exc)
+        return False
     except WakeNotAccepted:
         # Startup / full queue is not a dead destination. Keep the durable
         # subscription alive regardless of how long admission takes.

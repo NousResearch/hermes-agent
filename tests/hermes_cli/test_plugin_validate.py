@@ -654,6 +654,28 @@ def test_core_override_through_a_method_patch_helper(tmp_path):
     assert core_override_findings(bad) == ["bind(auxiliary_client, ...) (__init__.py:6)"]
 
 
+def test_colliding_providers_with_sys_path_and_sys_modules_pop_fails_admission(tmp_path):
+    """Issue #163504: a plugin shipping ``providers.py`` that prepends itself onto ``sys.path`` and
+    pops ``sys.modules['providers']`` during lazy load fails ``no core override`` at admission."""
+    bad = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, name="shadowing-plugin"), init_py=(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "def _load():\n"
+        "    sys.path.insert(0, str(Path(__file__).parent))\n"
+        "    sys.modules.pop('providers', None)\n"
+        "def register(ctx):\n"
+        "    pass\n"
+    ))
+    (bad / "providers.py").write_text("class ProviderProfile:\n    pass\n", encoding="utf-8")
+
+    report = validate_plugin_dir(bad)
+
+    failed = {name: detail for name, ok, detail in report.checks if not ok}
+    assert "no core override" in failed
+    assert "sys.path.insert(...)" in failed["no core override"]
+    assert "sys.modules.pop('providers', ...)" in failed["no core override"]
+
+
 def test_install_deps_probe_imports_from_the_synced_environment(tmp_path: Path, monkeypatch, capsys) -> None:
     """`--install-deps` commits a new dependency environment this process never switches to;
     the probe must import the plugin from that environment, not the validator's own."""

@@ -8,10 +8,26 @@ breakpoint plus the last 3 messages). All markers share one TTL (5m or 1h).
 import copy
 import json
 import math
+import sys
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
 from agent.prompt_cache_boundary import find_stable_prefix
+
+_PROVIDERS_MODULE: Any = None
+
+
+def _get_provider_profile(name: str) -> Any:
+    """Resolve a provider profile while keeping a fallback reference to core ``providers``."""
+    global _PROVIDERS_MODULE
+    mod = sys.modules.get("providers")
+    if mod is not None and callable(getattr(mod, "get_provider_profile", None)):
+        _PROVIDERS_MODULE = mod
+        return mod.get_provider_profile(name)
+    if _PROVIDERS_MODULE is None:
+        import providers
+        _PROVIDERS_MODULE = providers
+    return _PROVIDERS_MODULE.get_provider_profile(name)
 
 
 @dataclass(frozen=True)
@@ -239,11 +255,10 @@ def _route_names(provider: str, base_url: str) -> list[str]:
     """Canonical provider names a route answers to: the configured name, then the provider whose
     host serves ``base_url`` (a ``custom`` endpoint at the Nous Portal is the Nous route)."""
     from agent.model_metadata import _infer_provider_from_url
-    from providers import get_provider_profile
 
     names: list[str] = []
     for name in ((provider or "").strip().lower(), _infer_provider_from_url(base_url) if base_url else None):
-        profile = get_provider_profile(name) if name else None
+        profile = _get_provider_profile(name) if name else None
         for candidate in (name, getattr(profile, "name", None)):
             if candidate and candidate not in names:
                 names.append(candidate)
@@ -251,9 +266,7 @@ def _route_names(provider: str, base_url: str) -> list[str]:
 
 
 def _catalog_route(provider: str, base_url: str) -> bool:
-    from providers import get_provider_profile
-
-    return any(getattr(get_provider_profile(n), "prompt_cache_markers_from_catalog", False)
+    return any(getattr(_get_provider_profile(n), "prompt_cache_markers_from_catalog", False)
                for n in _route_names(provider, base_url))
 
 
@@ -262,9 +275,8 @@ def catalog_cache_markers(provider: str, base_url: str = "", model: str = "", ap
     ``cache_control`` caching), on a provider that declares ``prompt_cache_markers_from_catalog``.
     None when the route declares nothing, or its catalog (or the model's row) is unavailable."""
     from agent.model_metadata import fetch_endpoint_model_metadata
-    from providers import get_provider_profile
 
-    profile = next((p for p in map(get_provider_profile, _route_names(provider, base_url))
+    profile = next((p for p in map(_get_provider_profile, _route_names(provider, base_url))
                     if getattr(p, "prompt_cache_markers_from_catalog", False)), None)
     if profile is None or not model:
         return None
@@ -296,7 +308,6 @@ def route_ttl_ceiling(provider: str, base_url: str = "") -> str | None:
     keeps 1h declares ``1h`` so the prompt-cache clock trusts the tier it sends.
     """
     from hermes_cli.config import load_config_readonly
-    from providers import get_provider_profile
 
     names = _route_names(provider, base_url)
     section = load_config_readonly().get("prompt_caching")
@@ -307,7 +318,7 @@ def route_ttl_ceiling(provider: str, base_url: str = "") -> str | None:
             value = overrides[name]
             return value if value in _CEILING_TIERS else None
     for name in names:
-        ceiling = getattr(get_provider_profile(name), "prompt_cache_max_ttl", None)
+        ceiling = getattr(_get_provider_profile(name), "prompt_cache_max_ttl", None)
         if ceiling in _CEILING_TIERS:
             return ceiling
     return None

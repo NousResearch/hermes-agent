@@ -114,6 +114,13 @@ def _eligibility_sql(alias: str, limit_expr: str, whole_names_sql: str, generic_
     # Row ids are global to the store, so other chats' rows interleave with this one: the issuing call
     # is this session's nearest earlier assistant row, and "later in the turn" ends at its next user row.
     col = f"{alias}.content"
+    call_id = f"{alias}.tool_call_id"
+    # A call's pairing id is its call_id or id, or the head of a bridged ``call_id|item`` id.
+    ids = [f"json_extract(_ad.tool_calls, _tc.fullkey || '.{key}')" for key in ("call_id", "id")]
+    issued_by_call = (
+        f"({call_id} IN ({', '.join(ids)}) OR {call_id} || '|' IN "
+        f"({', '.join(f'substr({i}, 1, length({call_id}) + 1)' for i in ids)}))"
+    )
     return (
         f"({alias}.role = 'tool' "
         f"AND typeof({col}) = 'text' "
@@ -131,7 +138,7 @@ def _eligibility_sql(alias: str, limit_expr: str, whole_names_sql: str, generic_
         # the whole-array LIKE keeps json_each off every other assistant row.
         f"AND CASE WHEN _ad.tool_calls LIKE '%-p %chat%-q%Message from%' AND json_valid(_ad.tool_calls) "
         f"THEN EXISTS (SELECT 1 FROM json_each(_ad.tool_calls) AS _tc "
-        f"WHERE instr(_tc.value, {alias}.tool_call_id) > 0 "
+        f"WHERE {issued_by_call} "
         f"AND _tc.value LIKE '%-p %chat%-q%Message from%') ELSE 0 END)) "
         f"AND NOT (COALESCE({alias}.tool_name, '') NOT IN ({generic_names_sql}) AND EXISTS ("
         f"SELECT 1 FROM messages AS _pm "
@@ -245,7 +252,7 @@ def apply_tool_preview_python(
             issuer = next((prev for prev in reversed(rows[:idx]) if prev.get("role") == "assistant"), None)
             calls = issuer.get("tool_calls") if issuer else None
             elements = calls if isinstance(calls, list) else list(calls.values()) if isinstance(calls, dict) else []
-            if any(call_id in (text := json.dumps(call)) and _DELIVERY_COMMAND_RE.search(text) for call in elements):
+            if any(_issued_by(call, call_id) and _DELIVERY_COMMAND_RE.search(json.dumps(call)) for call in elements):
                 out.append(msg)
                 continue
 
@@ -267,6 +274,12 @@ def apply_tool_preview_python(
         msg["content_chars"] = len(content)
         out.append(msg)
     return out
+
+
+def _issued_by(call: Any, call_id: str) -> bool:
+    """Python mirror of the SQL pairing-id match: ``call_id`` or ``id`` equal, or a bridged ``call_id|item`` id."""
+    ids = (call.get("call_id"), call.get("id")) if isinstance(call, dict) else ()
+    return any(isinstance(i, str) and (i == call_id or i.startswith(call_id + "|")) for i in ids)
 
 
 def _slice_content_python(content: str, limit: int, tool_name: str) -> str:

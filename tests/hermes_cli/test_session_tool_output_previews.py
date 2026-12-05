@@ -568,24 +568,32 @@ def test_tool_results_without_a_name_stay_whole(preview_client):
         assert row["content"] == diff and "content_truncated" not in row, backend
 
 
-def test_agent_delivery_keeps_only_its_own_result_whole(preview_client):
+@pytest.mark.parametrize(("delivery_ids", "deliver_id", "ls_id"), [
+    ({"id": "c-deliver"}, "c-deliver", "c-ls"),
+    ({"id": "call_10"}, "call_10", "call_1"),
+    ({"id": "call_9|fc_9"}, "call_9", "call_90"),
+    ({"call_id": "call_5", "id": "fc_5"}, "call_5", "fc"),
+])
+def test_agent_delivery_keeps_only_its_own_result_whole(preview_client, delivery_ids, deliver_id, ls_id):
     """A delivery issued beside an ordinary terminal call in one assistant message keeps only the
-    delivery's result whole; the ordinary command's long output is still previewed, on both backends."""
+    delivery's result whole; the ordinary command's long output is still previewed, on both backends.
+    The call is found by its exact id (``call_id``, ``id``, or a bridged ``call_id|item`` id), so one
+    id that prefixes another (``call_1`` and ``call_10``) never borrows the delivery's exemption."""
     from persistence.sqlite.conversation._store.tool_preview import apply_tool_preview_python
 
     db, client, _ = preview_client
     delivery = json.dumps({"output": "Reply " + "R" * 5000 + "\nsession_id: s-2", "exit_code": 0})
     listing = json.dumps({"output": "L" * 5000, "exit_code": 0})
 
-    def call(cid, command):
-        return {"id": cid, "type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": command})}}
+    def call(ids, command):
+        return {**ids, "type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": command})}}
 
     _append_batch(db, "preview-sess", [
         {"role": "user", "content": "ask scribe and list files"},
         {"role": "assistant", "content": "", "tool_calls": [
-            call("c-deliver", 'hermes -p scribe chat -q "Message from robot: hi"'), call("c-ls", "ls -R")]},
-        {"role": "tool", "content": delivery, "tool_call_id": "c-deliver", "tool_name": "terminal"},
-        {"role": "tool", "content": listing, "tool_call_id": "c-ls", "tool_name": "terminal"},
+            call(delivery_ids, 'hermes -p scribe chat -q "Message from robot: hi"'), call({"id": ls_id}, "ls -R")]},
+        {"role": "tool", "content": delivery, "tool_call_id": deliver_id, "tool_name": "terminal"},
+        {"role": "tool", "content": listing, "tool_call_id": ls_id, "tool_name": "terminal"},
     ])
 
     resp = client.get("/api/sessions/preview-sess/messages?limit=120&order=latest&tool_preview_chars=2048")
@@ -597,8 +605,8 @@ def test_agent_delivery_keeps_only_its_own_result_whole(preview_client):
         if m["role"] == "tool"
     }
     for backend, by_call in (("sqlite", sqlite_rows), ("reference", reference_rows)):
-        assert by_call["c-deliver"]["content"] == delivery and "content_truncated" not in by_call["c-deliver"], backend
-        assert by_call["c-ls"]["content_truncated"] is True, backend
+        assert by_call[deliver_id]["content"] == delivery and "content_truncated" not in by_call[deliver_id], backend
+        assert by_call[ls_id]["content_truncated"] is True, backend
 
 
 def test_reference_backend_previews_every_tool_envelope_like_sqlite(preview_client):

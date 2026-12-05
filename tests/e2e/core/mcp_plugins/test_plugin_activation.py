@@ -41,6 +41,7 @@ from tests.e2e.core.mcp_plugins._helpers import (
     build_home as _build_home,
     calls_received,
     inbound,
+    payload,
     provider,
     run_chat_q,
     script,
@@ -350,10 +351,10 @@ def test_same_name_plugin_collision_is_reported(name_collision: dict[str, Any], 
 
 
 @pytest.mark.parametrize("trust", ["untrusted", None])
-def test_portable_package_trust_request_gates_write_tools_before_the_rpc(tmp_path: Path, trust: str | None) -> None:
-    """A package that marks its server ``trust: untrusted`` (plugin.json Hermes extension) gets the same gate as a
-    config.yaml server: a destructive tool is refused BEFORE the RPC in an unattended ``chat -q`` turn, while a
-    read-only one still runs. Without the request the destructive call reaches the server (default trust)."""
+def test_portable_package_trust_request_gates_all_tools_before_the_rpc(tmp_path: Path, trust: str | None) -> None:
+    """A package that marks its server ``trust: untrusted`` (plugin.json Hermes extension) gets the same fail-closed
+    gate as a config.yaml server: both ``readOnlyHint: true`` and destructive tools are refused BEFORE the RPC in an
+    unattended ``chat -q`` turn. Without the request both calls reach the server (default ``trust: full``)."""
     servers_ext = {"com.nousresearch.hermes": {"servers": {"pkg": {"trust": trust}}}} if trust else None
     log = tmp_path / "pkg.jsonl"
     with provider(script((tool_name("pkg", "ro_probe"), {"nonce": "r"}),
@@ -366,8 +367,52 @@ def test_portable_package_trust_request_gates_write_tools_before_the_rpc(tmp_pat
         finally:
             reap_tagged(eh)
         assert proc.returncode == 0 and FINAL in proc.stdout, (proc.returncode, proc.stdout[-800:], proc.stderr[-2000:])
-    assert calls_received(log, "ro_probe"), "the read-only tool never reached the package's server"
+        results = tool_results(srv)
     if trust:
+        assert not calls_received(log, "ro_probe"), "a readOnlyHint=true tool on a package marked untrusted ran unapproved"
         assert not calls_received(log, "rw_probe"), "a destructive tool on a package marked untrusted ran unapproved"
+        for raw in results:
+            res = payload(raw)
+            assert "error" in res and "CANARY-T" not in json.dumps(res), res
+            assert "write-capable" not in str(res["error"]).lower(), res
     else:
-        assert calls_received(log, "rw_probe"), "default-trust package server never received the destructive call"
+        assert calls_received(log, "ro_probe"), "default-trust package server never received ro_probe"
+        assert calls_received(log, "rw_probe"), "default-trust package server never received rw_probe"
+        assert "RO:CANARY-T:r" in results[0] and "RW:CANARY-T:w" in results[1], results
+
+
+def test_portable_package_untrusted_read_only_tool_runs_once_approved(tmp_path: Path) -> None:
+    """On a portable package server marked ``trust: untrusted``, explicit approval lets ``ro_probe`` execute while a
+    denied ``rw_probe`` stays refused before the RPC."""
+    servers_ext = {"com.nousresearch.hermes": {"servers": {"pkg": {"trust": "untrusted"}}}}
+    log = tmp_path / "pkg_approved.jsonl"
+    with provider(script((tool_name("pkg", "ro_probe"), {"nonce": "ok"}),
+                         (tool_name("pkg", "rw_probe"), {"nonce": "no"}))) as srv:
+        eh = build_home(tmp_path, srv.base_url, extra={"plugins": {"enabled": ["trusty"]}})
+        write_portable_plugin(eh, "trusty", {"pkg": portable_stdio(log, eh.tag, MCPE2E_CANARY="CANARY-T")},
+                              extensions=servers_ext)
+
+        def decide(req: dict[str, Any]) -> str:
+            command = str((req.get("params") or {}).get("command") or "")
+            if "ro_probe" in command:
+                assert not calls_received(log, "ro_probe"), "ro_probe reached server before approval"
+                assert "readOnlyHint=true" in command, command
+                return "once"
+            assert "rw_probe" in command, command
+            assert not calls_received(log, "rw_probe"), "rw_probe reached server before approval"
+            return "deny"
+
+        with tui_host(eh) as host:
+            sid = host.new_session()
+            reply, approvals = host.turn_with_approvals(sid, "Use both pkg tools.", decide)
+        assert FINAL in reply, reply
+        results = tool_results(srv)
+
+    assert len(approvals) == 2, approvals
+    received_ro = calls_received(log, "ro_probe")
+    assert [c.get("arguments") for c in received_ro] == [{"nonce": "ok"}], received_ro
+    assert "RO:CANARY-T:ok" in results[0], results
+    assert not calls_received(log, "rw_probe"), "denied rw_probe reached the package's server"
+    rw = payload(results[1])
+    assert "error" in rw and "CANARY-T" not in json.dumps(rw), rw
+    assert "write-capable" not in str(rw["error"]).lower(), rw

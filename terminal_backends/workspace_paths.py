@@ -177,9 +177,9 @@ def _authoritative_workspace_root(task_id: str = "default") -> str | None:
     (TUI/Desktop/ACP); (3) a sentinel-free absolute ``$TERMINAL_CWD``.
     """
     try:
-        from tools.terminal_tool import get_session_cwd
+        from tools.terminal_tool import tool_session_cwd  # health: allow PLC0415 -- lazy like every tools.* import here
 
-        recorded = get_session_cwd(task_id)
+        recorded = tool_session_cwd(task_id)
     except Exception:
         recorded = None
     from terminal_backends.hosted_scope import hosted_scope
@@ -226,10 +226,10 @@ def _ssh_remote_anchor(task_id: str) -> str:
     host path) is skipped. ``coerce_ssh_remote_cwd`` maps the host subprocess home back to ``~``.
     """
     from agent.runtime_cwd import scope_terminal_cwd
-    from tools.terminal_tool import get_session_cwd, resolve_task_overrides
+    from tools.terminal_tool import resolve_task_overrides, tool_session_cwd  # health: allow PLC0415 -- lazy like every tools.* import here
     from terminal_backends.config import coerce_ssh_remote_cwd
 
-    for raw in (get_session_cwd(task_id), resolve_task_overrides(task_id).get("cwd"), scope_terminal_cwd()):
+    for raw in (tool_session_cwd(task_id), resolve_task_overrides(task_id).get("cwd"), scope_terminal_cwd()):
         text = str(raw or "").strip()
         if text.lower() not in _TERMINAL_CWD_SENTINELS and (text.startswith("~") or posixpath.isabs(text)):
             return coerce_ssh_remote_cwd(text, "ssh")

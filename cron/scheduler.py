@@ -2260,8 +2260,7 @@ class _CronRunScope:
         # global TERMINAL_CWD; _SESSION_CWD above remains the prompt/context-file authority.
         self.task_id = f"cron:{job_id}:{execution_id or job.get('execution_id') or uuid.uuid4().hex}"
         if self.workdir:
-            # exact: a run the model starts from a chat is built with that chat's key bound.
-            record_session_cwd(self.task_id, self.workdir, exact=True)
+            record_session_cwd(self.task_id, self.workdir)
         self._cron_session_var = _VAR_MAP["HERMES_CRON_SESSION"]
         self._cron_session_token = None
         self._non_dispatcher_token = None
@@ -2284,7 +2283,7 @@ class _CronRunScope:
         from gateway.session_context import clear_session_vars
         from tools.terminal_tool import clear_session_cwd
 
-        clear_session_cwd(self.task_id, exact=True)
+        clear_session_cwd(self.task_id)
         clear_session_vars(self._ctx_tokens)  # also clears _SESSION_CWD
         if self._cron_session_token is not None:
             self._cron_session_var.reset(self._cron_session_token)

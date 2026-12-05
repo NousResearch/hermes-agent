@@ -15,7 +15,7 @@ from typing import Dict
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.turn_lineage import mark_turn_child_env
 from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
-from tools.terminal_tool import get_session_cwd
+from tools.terminal_tool import tool_session_cwd
 
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
@@ -312,7 +312,7 @@ def _child_cwd_ladder(mode: str, staging_dir: str, task_id: str = "") -> tuple[s
         return staging_dir, ""
     missing = ""  # the first rung that names a directory which is gone
     if task_id:
-        recorded = get_session_cwd(task_id)
+        recorded = tool_session_cwd(task_id)
         if recorded and os.path.isdir(recorded):
             return recorded, ""
         missing = str(recorded or "")

@@ -38,14 +38,14 @@ def _policy(home, cwd, persistent, mount=True):
     return restore_policy(asdict(build_policy({'source': 'cli', 'cwd': str(cwd), 'model': 'm'}, {})))
 
 
-def _turn(policy, session_id, profile='', chat=''):
+def _turn(policy, session_id, profile=''):
     """The gateway turn's own scope: frozen policy, session key, and the turn's workspace binding."""
     from contextlib import ExitStack
     from gateway.session_context import clear_session_vars, set_session_vars
     from gateway.session_policy import bind_turn_workspace, policy_scope
     stack = ExitStack()
     stack.enter_context(policy_scope(policy))
-    tokens = set_session_vars(session_key=f'agent:main:local:dm:{chat or session_id}', profile=profile)
+    tokens = set_session_vars(session_key=f'agent:main:local:dm:{session_id}', profile=profile)
     stack.callback(clear_session_vars, tokens)
     bind_turn_workspace(policy, session_id)
     return stack
@@ -165,18 +165,6 @@ def test_binding_keeps_a_cd_and_follows_a_workspace_move(home, tmp_path):
         assert get_session_cwd('local-a') == '/workspace/sub'
     with _turn(_policy(home, ws2, persistent=False), 'local-a'):  # moved to another project
         assert _plan('local-a') == ('local-a', str(ws2))
-
-
-def test_a_new_session_id_of_the_same_chat_keeps_the_chats_cd(home, tmp_path):
-    """Compression gives a chat a new session id: binding its workspace under that id is not a move."""
-    from tools.terminal_tool import get_session_cwd, record_session_cwd
-    ws = tmp_path / 'ws'
-    ws.mkdir()
-    policy = _policy(home, ws, persistent=False)
-    with _turn(policy, 'local-a'):
-        record_session_cwd('local-a', '/workspace/sub')  # the agent's own `cd`
-    with _turn(policy, 'local-a2', chat='local-a'):
-        assert get_session_cwd('local-a2') == '/workspace/sub'
 
 
 @pytest.mark.parametrize('terminal', [{'backend': 'local'}, {'backend': 'ssh', 'cwd': '/srv'},

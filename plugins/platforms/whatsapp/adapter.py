@@ -658,7 +658,7 @@ def _wa_video_duration(path: str) -> float:
              "-of", "csv=p=0", path],
             capture_output=True, text=True, timeout=30)
         return float(out.stdout.strip() or 0.0)
-    except Exception:
+    except (OSError, ValueError, subprocess.SubprocessError):
         return 0.0
 
 
@@ -694,7 +694,7 @@ def _wa_compress_video(path: str, max_bytes: int = _WA_VIDEO_MAX_BYTES, crf: int
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
             return r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 0
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             return False
 
     if not _encode(["-crf", str(crf)]):
@@ -1293,7 +1293,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 })
                 extracted.text_content = ""
         except Exception:
-            pass
+            logger.debug("video caption folding skipped", exc_info=True)
         return extracted
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
@@ -1684,7 +1684,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                         source.profile = "default"
                         source.profile_route_rejected = False
                 except Exception as exc:
-                    pass
+                    logger.debug("owner routing skipped: %s", exc, exc_info=True)
             elif data.get("isSavedContact"):
                 try:
                     from hermes_cli.profiles import profile_exists
@@ -1692,7 +1692,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                         source.profile = "friend"
                         source.profile_route_rejected = False
                 except Exception as exc:
-                    logger.debug("saved-contact routing skipped: %s", exc)
+                    logger.debug("saved-contact routing skipped: %s", exc, exc_info=True)
             cached_urls, media_types = (clips, [data.get("mime") or "audio/ogg"] * len(clips)) if clips else (
                 await self._collect_bridge_media(data, msg_type))
             body = data.get("body", "")

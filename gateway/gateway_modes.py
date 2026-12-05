@@ -32,7 +32,7 @@ def load_modes() -> dict[str, Any]:
             raw = json.loads(path.read_text(encoding="utf-8-sig"))
             if isinstance(raw, dict):
                 base.update(raw)
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         logger.warning("Failed to read %s: %s", path, exc)
     if not isinstance(base.get("norespon_chats"), list):
         base["norespon_chats"] = []
@@ -57,7 +57,8 @@ def is_owner_event(runner: Any, event: Any, source: Any) -> bool:
     # Non-WhatsApp platforms: fall back to Hermes slash access policy.
     try:
         return runner._check_slash_access(source, "maintenance") is None
-    except Exception:
+    except (AttributeError, TypeError, KeyError):
+        logger.debug("owner check unavailable for %s", platform, exc_info=True)
         return False
 
 
@@ -73,8 +74,8 @@ def check_mode_gate(runner: Any, event: Any, source: Any, is_internal: bool) -> 
             from hermes_cli.commands import resolve_command
             cmd_def = resolve_command(raw_cmd)
             cmd_name = cmd_def.name if cmd_def else raw_cmd.lstrip("/").lower()
-    except Exception:
-        pass
+    except (AttributeError, ImportError, TypeError):
+        logger.debug("mode gate could not resolve the command", exc_info=True)
 
     # Always let /maintenance and /norespon reach their handlers (handlers enforce owner check).
     if cmd_name in ("maintenance", "norespon"):

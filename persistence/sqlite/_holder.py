@@ -44,12 +44,13 @@ from persistence.sqlite._state.guard import (
     _register_test_instance,
 )
 from persistence.sqlite._state.readpool import (
-    _READ_POOL_MAX, _proc_fd_targets, _read_budget_for, note_read_pool_exhausted,
+    _READ_POOL_MAX, _READ_POOL_WAIT_S, _fd_headroom_ok, _proc_fd_targets, _read_budget_for,
+    note_read_pool_exhausted,
 )
 from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
 from persistence.sqlite._state.lockowners import log_write_lock_holders
-from persistence.sqlite._state.write import WriterMutexTimeout, write_site, writer_mutex_until
+from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
 from persistence.sqlite._state.dbfile import (
     _chmod_pinned_inode, _connect_tracked_db, _fd_is_truly_unlinked, _is_operator_store_link, _prepare_connection_retirement,
     _read_sqlite_application_id, _stat_sqlite_sidecar_identity,
@@ -334,6 +335,7 @@ class StoreHolder:
         # never queue behind writer flushes on self._lock (see _read_ctx); unbounded
         # per-thread connections pinned fds for the process lifetime and hit EMFILE.
         self._read_pool: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(maxsize=_READ_POOL_MAX)
+        self._thread_read_conn = threading.local()
         # Permits bound PEAK descriptors (the pool bounds only the idle set), shared per
         # DATABASE PATH; acquired non-blocking so a permitless reader degrades to the writer lock.
         # One permit per live read connection, held from before the open in _get_read_conn() until after the
@@ -601,7 +603,7 @@ class StoreHolder:
 
     # ── Read-path split ──
 
-    def _get_read_conn(self) -> Optional[sqlite3.Connection]:
+    def _get_read_conn(self, *, warn: bool = True) -> Optional[sqlite3.Connection]:
         """Open a fresh read-only connection, or None when unavailable (callers
         return it to self._read_pool). WAL only: WAL readers never block on the
         writer, so reads skip self._lock; under DELETE journal mode (NFS fallback)
@@ -616,7 +618,8 @@ class StoreHolder:
                 return None
         # Permit BEFORE the open: openers race for permits, not descriptors.
         if not self._read_budget.acquire(self):
-            note_read_pool_exhausted(self.db_path)
+            if warn:
+                note_read_pool_exhausted(self.db_path)
             return None
         conn = None  # bound before the try so the handlers can close a half-open one
         try:
@@ -654,15 +657,43 @@ class StoreHolder:
         finally:
             self._read_budget.release()
 
-    def _checkout_read_conn(self) -> Optional[sqlite3.Connection]:
-        """Borrow a read connection, opening on a miss; None when the read path is unavailable.
+    def _checkout_read_conn(self, *, wait_s: float = _READ_POOL_WAIT_S) -> Optional[sqlite3.Connection]:
+        """Borrow a read connection, opening on a miss; wait briefly for a returned pooled slot
+        before degrading to the locked writer connection. None when the read path is unavailable.
         A pool hit costs no permit (the connection already holds one)."""
         if not self._wal_active or self.read_only:
             return None
         try:
             return self._read_pool.get_nowait()
         except queue.Empty:
-            return self._get_read_conn()
+            pass
+        conn = self._get_read_conn(warn=False)
+        if conn is not None:
+            return conn
+        with self._read_conns_lock:
+            failed_at = self._read_open_failed_at
+            backing_off = failed_at and time.monotonic() - failed_at < _READ_OPEN_RETRY_SECONDS
+            closed = self._read_conns_closed
+        if closed or backing_off:
+            return None
+        if wait_s > 0 and _fd_headroom_ok():
+            deadline = time.monotonic() + wait_s
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not self._read_budget.wait_for_slot(remaining):
+                    break
+                with self._read_conns_lock:
+                    if self._read_conns_closed:
+                        return None
+                try:
+                    return self._read_pool.get_nowait()
+                except queue.Empty:
+                    pass
+                conn = self._get_read_conn(warn=False)
+                if conn is not None:
+                    return conn
+        note_read_pool_exhausted(self.db_path)
+        return None
 
     @overload
     def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[False] = False) -> AbstractContextManager[sqlite3.Connection]: ...
@@ -688,12 +719,20 @@ class StoreHolder:
         if pinned is not None:
             yield pinned
             return
+        # Nested _read_ctx() on the same thread reuses its already-checked-out pooled connection:
+        # avoids consuming a second permit and prevents self-deadlock while waiting for a slot.
+        active = getattr(self._thread_read_conn, "conn", None)
+        if active is not None:
+            yield active
+            return
         self._log_reopen_notice("read")
-        conn = self._checkout_read_conn()
+        conn = self._checkout_read_conn(wait_s=0.0) if pooled_only else self._checkout_read_conn()
         if conn is not None:
+            self._thread_read_conn.conn = conn
             try:
                 yield conn
             finally:
+                self._thread_read_conn.conn = None
                 returned = False
                 with self._read_conns_lock:
                     if not self._read_conns_closed:
@@ -702,7 +741,9 @@ class StoreHolder:
                             returned = True
                         except queue.Full:
                             pass
-                if not returned:
+                if returned:
+                    self._read_budget.notify_slot_returned()
+                else:
                     # close() drained the pool (or queue.Full: unreachable while
                     # permits == maxsize, load-bearing if they drift): surplus.
                     self._close_read_conn(conn)
@@ -710,24 +751,29 @@ class StoreHolder:
         if pooled_only:
             yield None
             return
+        site = read_site()
         with self._lock:
-            if self._conn is None:  # close() raced a still-unwinding reader
-                if not reopen:
-                    raise sqlite3.ProgrammingError(f"SessionDB for {self.db_path} is closed")
-                conn = self._reopen_after_close_locked(context="read")
-            else:
-                conn = self._conn
-            if self._wal_active or self.read_only:  # WAL: no SHARED-lock wait; ro: opened with the read budget
-                yield conn
-                return
-            # DELETE-mode writer connection: wait out a sibling's commit like a pooled reader would.
-            previous_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
-            conn.execute(f"PRAGMA busy_timeout={int(_READ_BUSY_TIMEOUT_S * 1000)}")
+            self._writer_owner = (threading.current_thread().name, site, time.monotonic())
             try:
-                yield conn
+                if self._conn is None:  # close() raced a still-unwinding reader
+                    if not reopen:
+                        raise sqlite3.ProgrammingError(f"SessionDB for {self.db_path} is closed")
+                    conn = self._reopen_after_close_locked(context="read")
+                else:
+                    conn = self._conn
+                if self._wal_active or self.read_only:  # WAL: no SHARED-lock wait; ro: opened with the read budget
+                    yield conn
+                    return
+                # DELETE-mode writer connection: wait out a sibling's commit like a pooled reader would.
+                previous_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+                conn.execute(f"PRAGMA busy_timeout={int(_READ_BUSY_TIMEOUT_S * 1000)}")
+                try:
+                    yield conn
+                finally:
+                    with suppress(sqlite3.Error):
+                        conn.execute(f"PRAGMA busy_timeout={int(previous_ms)}")
             finally:
-                with suppress(sqlite3.Error):
-                    conn.execute(f"PRAGMA busy_timeout={int(previous_ms)}")
+                self._writer_owner = None
 
     @contextmanager
     def _read_ctx_with_timeout(self, busy_timeout_s: float) -> Generator[sqlite3.Connection, None, None]:

@@ -34,6 +34,12 @@ logger = logging.getLogger("hermes_state")
 # IOERR there means a real storage/fd problem.
 _READ_POOL_MAX = 8
 
+# Bounded wait for an in-flight pooled reader to return a connection before degrading to the
+# locked writer connection: short enough not to wedge under NFS/stalled readers, long enough
+# that bursty readers get a real WAL read connection in milliseconds instead of hijacking the
+# writer mutex and starving turn-lease heartbeats.
+_READ_POOL_WAIT_S = 0.5
+
 # Ceiling ALIVE in this PROCESS across every state.db (a multiplexed gateway
 # opens one per profile); three profiles' worth, then readers degrade likewise.
 # _READ_POOL_MAX bounds one file. A multiplexed gateway serves N profiles from one process and each profile
@@ -162,9 +168,22 @@ class _PathReadBudget:
     def __init__(self) -> None:
         self.permits = threading.BoundedSemaphore(_READ_POOL_MAX)
         self._lock = threading.Lock()
+        self._slot_returned = threading.Condition()
         # Weak: a holder dropped without close() must not pin peers' budget.
         self._members: weakref.WeakSet[StoreHolder] = weakref.WeakSet()
         self._duplicate_handles_warned = False
+
+    def notify_slot_returned(self) -> None:
+        """Wake overflow readers waiting for a pooled connection or permit."""
+        with self._slot_returned:
+            self._slot_returned.notify_all()
+
+    def wait_for_slot(self, timeout_s: float) -> bool:
+        """Sleep up to *timeout_s* seconds until a reader returns a slot; True if notified."""
+        if timeout_s <= 0:
+            return False
+        with self._slot_returned:
+            return self._slot_returned.wait(timeout=timeout_s)
 
     def register(self, db: "StoreHolder") -> None:
         with self._lock:
@@ -224,6 +243,7 @@ class _PathReadBudget:
         """Return one connection's permits. Pairs with a successful acquire()."""
         self.permits.release()
         _process_read_permits.release()
+        self.notify_slot_returned()
 
     def _acquire_process_permit(self) -> bool:
         # Another thread may take a freed permit first: legitimate loss, no looping.

@@ -1,8 +1,8 @@
 name: apa
 repo: https://github.com/xiaohei-info/awesome-personal-agent
-sha: 2c96c071fac656f9a84d37e3944c73feadb5f8e5
+sha: 17f5e673d5d1a91658fea032e05373540c23fa08
 subdir: plugins/hermes
-version: "0.2.0"
+version: "0.2.4"
 description: >-
   APA (awesome-personal-agent) workbench for Hermes, packaged as one plugin:
   injects the owner's workbench context into each session, wraps the apa CLI
@@ -22,8 +22,8 @@ maintainer: xiaohei-info
 tier: community
 category: automation
 requires_hermes: ">=0.23.0"
-docs_url: https://github.com/xiaohei-info/awesome-personal-agent/blob/2c96c071fac656f9a84d37e3944c73feadb5f8e5/plugins/hermes/README.md
-image: https://raw.githubusercontent.com/xiaohei-info/awesome-personal-agent/2c96c071fac656f9a84d37e3944c73feadb5f8e5/plugins/hermes/assets/cover.png
+docs_url: https://github.com/xiaohei-info/awesome-personal-agent/blob/17f5e673d5d1a91658fea032e05373540c23fa08/plugins/hermes/README.md
+image: https://raw.githubusercontent.com/xiaohei-info/awesome-personal-agent/17f5e673d5d1a91658fea032e05373540c23fa08/plugins/hermes/assets/cover.png
 readme: true
 platforms: [linux, macos]
 capabilities:
@@ -69,6 +69,5 @@ capabilities:
     - post_llm_call
     - post_tool_call
     - pre_llm_call
-    - subagent_stop
   provides_middleware: []
   requires_env: []

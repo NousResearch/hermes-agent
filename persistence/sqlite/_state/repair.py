@@ -828,6 +828,52 @@ def _retired_cjk_snapshot_health(db_path: Path, conn: sqlite3.Connection) -> Opt
     return reason
 
 
+def _trigram_source_failure(conn: sqlite3.Connection) -> Optional[str]:
+    """Check a settled external-content trigram index against its source."""
+    from persistence.sqlite._schema import _is_fts5_unavailable_error
+
+    # An external-content trigram index may pass SQLite's
+    # ordinary integrity_check while disagreeing with its
+    # source after a tokenizer/SQLite engine change (#86027).
+    from persistence.sqlite._schema_ddl import (
+        FTS_VTABLE_LAYOUTS, _stored_vtables,
+    )
+
+    trigram_layout = _stored_vtables(conn.cursor()).get(
+        "messages_fts_trigram"
+    )
+    if trigram_layout == FTS_VTABLE_LAYOUTS["messages_fts_trigram"][-1]:
+        # Deferred backfill and detached FTS are intentionally
+        # incomplete. Leave them to their existing recovery path.
+        pending = conn.execute(
+            "SELECT 1 FROM state_meta WHERE key IN "
+            "('fts_stale', 'fts_rebuild_high_water', "
+            "'fts_rebuild_progress', 'fts_rebuild_deferral') "
+            "LIMIT 1"
+        ).fetchone()
+        if pending is None:
+            try:
+                conn.execute(
+                    "INSERT INTO messages_fts_trigram"
+                    "(messages_fts_trigram, rank) "
+                    "VALUES('integrity-check', 1)"
+                )
+            except sqlite3.DatabaseError as exc:
+                if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_CORRUPT_VTAB:
+                    return _ProbeFailure(
+                        f"fts5 source consistency failed on messages_fts_trigram: {exc}",
+                        exc,
+                    )
+                if not (
+                    isinstance(exc, sqlite3.OperationalError)
+                    and _is_fts5_unavailable_error(exc)
+                ):
+                    return HealthCheckUnavailable(
+                        f"could not verify trigram source consistency: {exc}"
+                    )
+    return None
+
+
 def _db_opens_cleanly(db_path: Path) -> Optional[str]:
     """Probe a DB on a fresh connection. Returns None if healthy, else a reason.
 
@@ -883,6 +929,9 @@ def _db_opens_cleanly(db_path: Path) -> Optional[str]:
             try:
                 if not conn.in_transaction:
                     conn.execute("BEGIN IMMEDIATE")
+                source_failure = _trigram_source_failure(conn)
+                if source_failure is not None:
+                    return source_failure
                 conn.execute("INSERT INTO sessions (id, source, started_at) VALUES (?, ?, ?)",
                              (probe_session_id, "_health_probe", time.time()))
                 conn.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",

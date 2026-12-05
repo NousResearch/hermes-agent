@@ -67,6 +67,9 @@ export interface SessionListCap {
   extra?: number
   onShowMore?: () => void
   onShowLess?: () => void
+  /** Older chats the backend has not sent yet: the agent pages them in once its loaded ones are all
+   *  shown, so paging lives inside the expanded agent that owns it (HADESK-268). */
+  loadMore?: { loading: boolean; onLoad: () => void }
 }
 interface SessionFoldState {
   shown: SessionInfo[]
@@ -101,7 +104,7 @@ function resolveSessionFold(
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
   const isExpanded = cap.showAll || extra > 0
-  const foldable = hiddenCount > 0 || (isExpanded && baseFolded.length < ordered.length)
+  const foldable = hiddenCount > 0 || Boolean(cap.loadMore) || (isExpanded && baseFolded.length < ordered.length)
 
   return { foldable, hiddenCount, isExpanded, shown }
 }
@@ -123,7 +126,7 @@ function SessionFoldBar({
       data-expanded={fold.isExpanded ? 'true' : undefined}
       data-slot="portal-session-more-row"
     >
-      {fold.hiddenCount > 0 && (
+      {fold.hiddenCount > 0 ? (
         <RowButton
           aria-expanded={fold.isExpanded}
           className="portal-session-more"
@@ -131,6 +134,18 @@ function SessionFoldBar({
         >
           {t.simplifiedAgents.showMoreChats}
         </RowButton>
+      ) : (
+        cap.loadMore && (
+          <RowButton
+            aria-busy={cap.loadMore.loading || undefined}
+            className="portal-session-more"
+            data-load-more=""
+            disabled={cap.loadMore.loading}
+            onClick={cap.loadMore.onLoad}
+          >
+            {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
+          </RowButton>
+        )
       )}
       {fold.isExpanded && (
         <RowButton

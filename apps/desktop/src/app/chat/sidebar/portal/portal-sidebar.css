@@ -1311,7 +1311,7 @@ button.portal-section-title:hover {
   color: var(--portal-sidebar-row-selected-ink);
 }
 
-/* "Show 10 more" / "Show less" row under an agent's most recent chats: a chat row's pitch and
+/* "Show 10 more" / "Load more" / "Show less" row under an agent's most recent chats: a chat row's pitch and
    title inset, in the caption ink so it never reads as a chat. It sits in the list's own flow,
    after the chats it reveals: a sticky bottom edge painted it over whichever chat happened to be
    at the viewport's foot. */
@@ -1327,9 +1327,8 @@ button.portal-section-title:hover {
 
 .portal-session-more {
   display: flex;
-  /* A fold row — or the column's own labelled Load more — never grows: in the sidebar's flex
-     column that made pagination a 303px slab and crushed the Agents list. Only the horizontal
-     Show more row lets it fill (below). */
+  /* A fold row button never grows: in the sidebar's flex column that made pagination a 303px slab
+     and crushed the Agents list. Only the horizontal Show more row lets it fill (below). */
   flex: none;
   min-width: 0;
   min-height: var(--portal-sidebar-chat-row);

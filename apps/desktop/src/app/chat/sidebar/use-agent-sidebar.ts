@@ -41,7 +41,7 @@ import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-se
 import { sessionRowKey } from './simplified-session-identity'
 import { ambiguousSessionIds, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
-import { sessionAgentKey, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
+import { sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
@@ -271,6 +271,29 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     props.onResumeSession(id, row)
   }
 
+  // Older chats are paged in from inside the agent that owns them (HADESK-268), so each agent answers
+  // for its own profile's page flag. The flags are keyed by profile alone and come from the machine
+  // the list was read from (portal-agent-groups' chat counts read them the same way).
+  const pagedProfiles = useMemo(() => {
+    const paged = new Set(Object.keys(truncated).filter(profile => truncated[profile]))
+
+    const pageable = new Set<string>(props.onLoadMoreMessaging ? pageableMessaging : [])
+
+    for (const row of messaging) {
+      if (pageable.has(normalizeSessionSource(row.source) ?? '')) {
+        paged.add(row.profile || 'default')
+      }
+    }
+
+    return paged
+  }, [messaging, pageableMessaging, props.onLoadMoreMessaging, truncated])
+
+  const agentHasMore = useCallback(
+    (agent: SimplifiedAgent) =>
+      !showArchived && agent.connectionId === agents.owner && pagedProfiles.has(agent.targetProfile || agent.profile),
+    [agents.owner, pagedProfiles, showArchived]
+  )
+
   const pinned = useMemo(
     () =>
       pinnedBase
@@ -302,8 +325,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     dotStates,
     filtering,
     pinned,
-    hasMore:
-      !showArchived &&
-      (Object.values(truncated).some(Boolean) || Boolean(pageableMessaging.length && props.onLoadMoreMessaging))
+    agentHasMore
   }
 }

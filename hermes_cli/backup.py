@@ -110,7 +110,14 @@ _EXCLUDED_ROOT_DIRS = LOCAL_RUNTIME_ROOT_DIRS | (PM_RUNTIME_ROOT_DIRS - {"cache"
 # Browser Use CLI profile dir (browser.backend: browser-use): Chromium user-data with Login Data / Cookies;
 # the secret caches and Photon sidecar token. Root-scoped like models/ — a skill's own browser_profiles/ is
 # user data. Backup-only: do not fold into LOCAL_RUNTIME_ROOT_DIRS (clone-all identity contract).
-_EXCLUDED_BACKUP_ROOT_DIRS = frozenset({"browser_profiles", *SECRET_CACHE_FILES})
+#
+# ``sandboxes/`` is host-side terminal-backend storage (``get_sandbox_dir()``: Docker workspaces and
+# plugin backends' host state, ``sandboxes/<backend>/<workspace>/home``), not agent data: nothing in it
+# is portable and every byte is regenerated on demand. Archiving it also breaks the backup outright on
+# Windows, where the npm cache inside a sandbox home runs past MAX_PATH and the walk raises
+# ``WinError 3`` for hundreds of entries until the archive fails. Root-scoped like models/, so a skill's
+# own ``sandboxes/`` folder stays user data.
+_EXCLUDED_BACKUP_ROOT_DIRS = frozenset({"browser_profiles", "sandboxes", *SECRET_CACHE_FILES})
 
 # ``cache/`` at those same roots mixes regenerable state (model/plugin catalogs, stamps, browser
 # profiles with locked SQLite, tool-output spill) with durable artifacts nothing can rebuild: media

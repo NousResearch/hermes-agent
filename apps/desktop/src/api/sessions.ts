@@ -736,27 +736,30 @@ export const LATEST_SESSION_MESSAGES_LIMIT = 120
 // satisfy a foreground read. `fresh` and `tailCapture` callers bypass the cache
 // entirely — a post-barrier reread must observe a just-committed turn, and a
 // tail capture must run for its own caller.
-const LATEST_MESSAGES_PREFETCH_TTL_MS = 750
+const LATEST_MESSAGES_HANDOFF_TTL_MS = 2_000
 const LATEST_MESSAGES_PREFETCH_MAX = 8
 
 interface LatestMessagesPrefetchEntry {
   at: number
+  handoff: boolean
   promise: Promise<SessionMessagesResponse>
+  settled: boolean
 }
 
 const latestMessagesPrefetch = new Map<string, LatestMessagesPrefetchEntry>()
 
 function latestMessagesPrefetchKey(
+  connectionId: string,
+  profile: string,
   id: string,
-  route: { connectionId?: null | string; profile?: null | string },
   passive: boolean
 ): string {
-  return JSON.stringify([route.connectionId ?? '', route.profile ?? '', id, passive])
+  return JSON.stringify([connectionId, profile, id, passive])
 }
 
 function pruneLatestMessagesPrefetch(now: number): void {
   for (const [key, entry] of latestMessagesPrefetch) {
-    if (now - entry.at > LATEST_MESSAGES_PREFETCH_TTL_MS) {
+    if (entry.settled && now - entry.at > LATEST_MESSAGES_HANDOFF_TTL_MS) {
       latestMessagesPrefetch.delete(key)
     }
   }
@@ -772,8 +775,8 @@ function pruneLatestMessagesPrefetch(now: number): void {
   }
 }
 
-/** Test/reset seam (also usable by gateway/profile teardown): forget every
- *  coalesced in-flight or settled newest-page read. */
+/** Test/reset seam (also used by gateway teardown): forget every coalesced
+ *  in-flight or settled click-prefetch handoff. */
 export function clearLatestSessionMessagesPrefetch(): void {
   latestMessagesPrefetch.clear()
 }
@@ -781,7 +784,14 @@ export function clearLatestSessionMessagesPrefetch(): void {
 export function getLatestSessionMessages(
   id: string,
   profile?: ProfileScope,
-  options: { fresh?: boolean; passive?: boolean; tailCapture?: TranscriptTailCaptureSink } = {}
+  options: {
+    fresh?: boolean
+    /** Click-time prefetch token: a settled read may be adopted ONCE by the
+     *  matching resume. Normal callers only ever join an in-flight read. */
+    handoff?: boolean
+    passive?: boolean
+    tailCapture?: TranscriptTailCaptureSink
+  } = {}
 ): Promise<SessionMessagesResponse> {
   // Key pagination by the effective request owner, not the caller's spelling
   // (ambient, profile string, or explicit pin). Otherwise refreshes create
@@ -793,15 +803,59 @@ export function getLatestSessionMessages(
   const ambientProfile = getApiRequestProfile() || 'default'
   const { fresh, tailCapture, ...requestOptions } = options
   const coalesce = !fresh && !tailCapture
-  const prefetchKey = coalesce ? latestMessagesPrefetchKey(id, route, Boolean(options.passive)) : null
+  const effectiveConnectionId = route.connectionId || ambientConnectionId || ''
+  const effectiveProfile = route.profile || getApiRequestProfile() || 'default'
+  const handoff = options.handoff === true
+  // Only speculative click/resume reads coalesce. Normal reads must stay
+  // independent: overlapping refreshes at the same owner each tail-capture
+  // their own page, and a settled click handoff is adopted exactly once.
+  const prefetchKey =
+    coalesce && handoff
+      ? latestMessagesPrefetchKey(effectiveConnectionId, effectiveProfile, id, Boolean(options.passive))
+      : null
+
+  const recordResolvedPage = (authoritativePage: SessionMessagesResponse) => {
+    // A backend that predates the `profile` field cannot name itself; its
+    // untagged read landed on the ambient profile.
+    const owner = {
+      ...route,
+      connectionId: ambientConnectionId,
+      profile: route.profile || authoritativePage.profile || ambientProfile
+    }
+
+    if (tailCapture) {
+      tailCapture.capture(id, authoritativePage, route, owner)
+
+      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
+        tailCapture.capture(authoritativePage.session_id, authoritativePage, route, owner)
+      }
+    } else {
+      recordTranscriptTail(id, authoritativePage, route, owner)
+
+      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
+        recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, owner)
+      }
+    }
+
+    return authoritativePage
+  }
 
   if (prefetchKey) {
-    pruneLatestMessagesPrefetch(Date.now())
+    const now = Date.now()
+    pruneLatestMessagesPrefetch(now)
 
     const cached = latestMessagesPrefetch.get(prefetchKey)
 
     if (cached) {
-      return cached.promise
+      const consumeSettledHandoff = cached.settled && handoff && cached.handoff
+
+      if (!cached.settled || consumeSettledHandoff) {
+        if (consumeSettledHandoff) {
+          latestMessagesPrefetch.delete(prefetchKey)
+        }
+
+        return cached.promise.then(page => recordResolvedPage(page))
+      }
     }
   }
 
@@ -831,49 +885,34 @@ export function getLatestSessionMessages(
       ? page
       : await completeTranscriptForOrderlessBackend(id, profile, page, requestOptions)
 
-    // Record whether the tail was truncated (page came back full) and where
-    // the next older page starts, so "Show earlier" can backfill over REST
-    // (app/chat/transcript-backfill). Keyed under both the requested id and
-    // the resolved id — callers hold either.
-    // A backend that predates the `profile` field cannot name itself; its
-    // untagged read landed on the ambient profile.
-    const owner = {
-      ...route,
-      connectionId: ambientConnectionId,
-      profile: route.profile || page.profile || ambientProfile
-    }
-
-    if (tailCapture) {
-      tailCapture.capture(id, authoritativePage, route, owner)
-
-      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
-        tailCapture.capture(authoritativePage.session_id, authoritativePage, route, owner)
-      }
-    } else {
-      recordTranscriptTail(id, authoritativePage, route, owner)
-
-      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
-        recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, owner)
-      }
-    }
-
-    return authoritativePage
+    // Record the tail (and arm "Show earlier") under both the requested and
+    // resolved id; callers hold either. A cached adoption re-records too.
+    return recordResolvedPage(authoritativePage)
   })
 
   if (!prefetchKey) {
     return request
   }
 
-  const entry: LatestMessagesPrefetchEntry = { at: Date.now(), promise: request }
+  const entry: LatestMessagesPrefetchEntry = {
+    at: Date.now(),
+    handoff,
+    promise: request,
+    settled: false
+  }
+
   latestMessagesPrefetch.set(prefetchKey, entry)
   pruneLatestMessagesPrefetch(entry.at)
 
   request.then(
     () => {
-      // The TTL starts when the response SETTLES, not when it was sent: a slow
-      // read must still be reusable for a beat after it lands.
-      if (latestMessagesPrefetch.get(prefetchKey)?.promise === request) {
-        entry.at = Date.now()
+      // Only a click-time handoff stays adoptable after settling; a normal
+      // read must never be served stale to the next sequential caller.
+      entry.settled = true
+      entry.at = Date.now()
+
+      if (!entry.handoff && latestMessagesPrefetch.get(prefetchKey)?.promise === request) {
+        latestMessagesPrefetch.delete(prefetchKey)
       }
     },
     () => {

@@ -38,6 +38,7 @@ import {
   closeSessionTile,
   openSessionTile,
   reconcileBusyStatesOnReconnect,
+  recordSessionEventScope,
   type SessionTileDelegate,
   setSessionTileDelegate,
   setZoneParkedTiles
@@ -1024,6 +1025,7 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
     let cache!: Cache
     render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
 
+    recordSessionEventScope({ connectionId: 'local', profile: 'default', session_id: 'tail-runtime-0' })
     const settledTail = transcriptForCache('flushed')
 
     act(() => {
@@ -1042,8 +1044,8 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
     })
 
     expect(cache.sessionStateByRuntimeIdRef.current.has('tail-runtime-0')).toBe(false)
-    expect(loadTranscriptTail('tail-stored-0', { connectionId: 'local', profile: 'default' })).toBeNull()
-    expect(loadTranscriptTail('tail-stored-0', { profile: 'default' })?.map(message => message.id)).toEqual(
+    expect(loadTranscriptTail('tail-stored-0', { profile: 'default' })).toBeNull()
+    expect(loadTranscriptTail('tail-stored-0', { connectionId: 'local', profile: 'default' })?.map(message => message.id)).toEqual(
       settledTail.map(message => message.id)
     )
   })

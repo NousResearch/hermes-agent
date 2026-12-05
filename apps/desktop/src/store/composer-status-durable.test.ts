@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { durableStatusTarget } from '@/app/chat/composer/status-stack/durable-status'
 import type { ClientSessionState } from '@/app/types'
 
 import {
   $backgroundSettledAtByRuntime,
   $backgroundStatusBySession,
-  type ComposerStatusItem
+  type ComposerStatusItem,
+  dismissBackgroundProcess,
+  reconcileBackgroundProcesses,
+  resetSessionBackground
 } from './composer-status'
 import {
   $durableStatusItemsByStoredSession,
@@ -21,7 +25,7 @@ import {
 } from './live-work-roster'
 import { $portalProjectSessions } from './portal-projects'
 import { $sessions } from './session'
-import { $sessionStates } from './session-states'
+import { $sessionStates, clearAllSessionStates } from './session-states'
 
 const running = (id: string, title = `task ${id}`): ComposerStatusItem => ({
   id,
@@ -107,7 +111,7 @@ describe('$durableStatusItemsByStoredSession', () => {
 
   it('adds a placeholder only for the roster count not covered by live rows', () => {
     $sessionStates.set({ rt: boundState('stored-a') })
-    $backgroundStatusBySession.set({ rt: [running('p1')] })
+    reconcileBackgroundProcesses('rt', [{ command: 'task p1', session_id: 'p1', status: 'running' }])
 
     // A roster read NEWER than the live event says two processes exist.
     vi.setSystemTime(2_000)
@@ -133,13 +137,55 @@ describe('$durableStatusItemsByStoredSession', () => {
 
   it('drops a held row when a route-covering roster read reports idle', () => {
     $sessionStates.set({ rt: boundState('stored-a') })
-    $backgroundStatusBySession.set({ rt: [running('p1')] })
+    reconcileBackgroundProcesses('rt', [{ command: 'task p1', session_id: 'p1', status: 'running' }])
     expect(durableRows()).toHaveLength(1)
 
     vi.setSystemTime(2_000)
     setLiveWorkRosterSource('ambient', [], 2_000, ['stored-a'])
 
     expect(durableRows()).toEqual([])
+  })
+
+  it('drops a held row immediately on a running-row dismissal', () => {
+    $sessionStates.set({ rt: boundState('stored-a') })
+    $backgroundStatusBySession.set({ rt: [running('p1')] })
+    expect(durableRows()).toHaveLength(1)
+
+    dismissBackgroundProcess('rt', 'p1')
+
+    expect(durableRows()).toEqual([])
+  })
+
+  it('drops a held row immediately on rewind/background reset', () => {
+    $sessionStates.set({ rt: boundState('stored-a') })
+    $backgroundStatusBySession.set({ rt: [running('p1')] })
+    expect(durableRows()).toHaveLength(1)
+
+    resetSessionBackground('rt')
+
+    expect(durableRows()).toEqual([])
+  })
+
+  it('releases a hold when the settled stamp EQUALS its heard-at', () => {
+    $sessionStates.set({ rt: boundState('stored-a') })
+    reconcileBackgroundProcesses('rt', [{ command: 'task p-equal', session_id: 'p-equal', status: 'running' }])
+    expect(durableRows()).toHaveLength(1)
+
+    $backgroundStatusBySession.set({})
+    $backgroundSettledAtByRuntime.set({ rt: Date.now() })
+
+    expect(durableRows()).toEqual([])
+  })
+
+  it('resets holds and settled stamps when every session state is cleared', () => {
+    $sessionStates.set({ rt: boundState('stored-a') })
+    $backgroundStatusBySession.set({ rt: [running('p1')] })
+    expect(durableRows()).toHaveLength(1)
+
+    clearAllSessionStates()
+
+    expect($durableStatusItemsByStoredSession.get()['stored-a']).toBeUndefined()
+    expect($backgroundSettledAtByRuntime.get()).toEqual({})
   })
 
   it('expires a hold after the bounded TTL', () => {
@@ -153,6 +199,15 @@ describe('$durableStatusItemsByStoredSession', () => {
     $sessionStates.set({ rt: boundState('stored-a') })
 
     expect(durableRows()).toEqual([])
+  })
+})
+
+describe('durableStatusTarget', () => {
+  it('treats the New Chat route as no chat at all', () => {
+    expect(durableStatusTarget('primary', '/', 'previous-stored', 'runtime-previous')).toEqual({
+      durableId: null,
+      runtimeBelongsToRoute: false
+    })
   })
 })
 

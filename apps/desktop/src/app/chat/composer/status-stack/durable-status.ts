@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 
-import { routeSessionId } from '@/app/routes'
+import { isNewChatRoute, routeSessionId } from '@/app/routes'
 import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
 import {
   $backgroundSettledAtByRuntime,
@@ -25,6 +25,10 @@ export function durableStatusTarget(
   storedSessionId: null | string,
   sessionId: null | string
 ): DurableStatusTarget {
+  if (kind === 'primary' && isNewChatRoute(pathname)) {
+    return { durableId: null, runtimeBelongsToRoute: false }
+  }
+
   const routedStoredId = kind === 'primary' ? routeSessionId(pathname) : null
 
   return {
@@ -34,6 +38,9 @@ export function durableStatusTarget(
 }
 
 interface DurableStatusSlice {
+  /** Null while the runtime belongs to another chat: no RPC-bearing action
+   *  (Stop/Dismiss/terminal/subagent open) may fire with a stale id. */
+  actionSessionId: null | string
   items: ComposerStatusItem[]
   seededSubagents: boolean
 }
@@ -54,18 +61,21 @@ export function useDurableStatusItems(
   const runtimeSettled = useStoreSelector($backgroundSettledAtByRuntime, map =>
     Boolean(sessionId && map[sessionId] !== undefined)
   )
+  const ownsRuntime =
+    runtimeBelongsToRoute && (boundStoredId === null || boundStoredId === durableId)
   const items = useMemo(
     () =>
-      mergeStatusItems(runtimeBelongsToRoute ? runtimeItems : [], durableItems, {
-        runtimeReconciled: runtimeBelongsToRoute && runtimeSettled,
+      mergeStatusItems(ownsRuntime ? runtimeItems : [], durableItems, {
+        runtimeReconciled: ownsRuntime && runtimeSettled,
         storedBound: Boolean(durableId && boundStoredId === durableId)
       }),
-    [boundStoredId, durableId, durableItems, runtimeBelongsToRoute, runtimeItems, runtimeSettled]
+    [boundStoredId, durableId, durableItems, ownsRuntime, runtimeItems, runtimeSettled]
   )
 
   return {
+    actionSessionId: ownsRuntime ? sessionId : null,
     items,
-    seededSubagents: !runtimeBelongsToRoute || !runtimeItems.some(item => item.type === 'subagent')
+    seededSubagents: !ownsRuntime || !runtimeItems.some(item => item.type === 'subagent')
   }
 }
 

@@ -46,8 +46,8 @@ describe('getLatestSessionMessages coalescing (HADESK-427)', () => {
   it('joins the same in-flight read instead of dispatching a duplicate GET', async () => {
     const pending = deferred<never>()
     hermesApi.mockReturnValueOnce(pending.promise)
-    const first = getLatestSessionMessages('sess-cache')
-    const second = getLatestSessionMessages('sess-cache', undefined, { passive: false })
+    const first = getLatestSessionMessages('sess-cache', undefined, { handoff: true })
+    const second = getLatestSessionMessages('sess-cache', undefined, { handoff: true, passive: false })
 
     expect(hermesApi).toHaveBeenCalledTimes(1)
     pending.resolve(response())
@@ -55,14 +55,26 @@ describe('getLatestSessionMessages coalescing (HADESK-427)', () => {
     expect(a).toBe(b)
   })
 
-  it('reuses a just-settled response for the short TTL', async () => {
-    hermesApi.mockResolvedValueOnce(response())
+  it('never serves a settled normal read to the next sequential caller', async () => {
+    hermesApi.mockResolvedValue(response())
     await getLatestSessionMessages('sess-cache')
     await getLatestSessionMessages('sess-cache')
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('hands a settled click prefetch to exactly one resume', async () => {
+    hermesApi.mockResolvedValue(response())
+    await getLatestSessionMessages('sess-cache', undefined, { handoff: true })
+    await getLatestSessionMessages('sess-cache', undefined, { handoff: true })
     expect(hermesApi).toHaveBeenCalledTimes(1)
 
-    vi.setSystemTime(1_800)
-    hermesApi.mockResolvedValueOnce(response())
+    await getLatestSessionMessages('sess-cache', undefined, { handoff: true })
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not let a normal read consume a settled handoff', async () => {
+    hermesApi.mockResolvedValue(response())
+    await getLatestSessionMessages('sess-cache', undefined, { handoff: true })
     await getLatestSessionMessages('sess-cache')
     expect(hermesApi).toHaveBeenCalledTimes(2)
   })
@@ -106,11 +118,11 @@ describe('getLatestSessionMessages coalescing (HADESK-427)', () => {
     expect(hermesApi).toHaveBeenCalledTimes(2)
   })
 
-  it('clears settled entries on reset', async () => {
+  it('clears settled handoffs on reset', async () => {
     hermesApi.mockResolvedValue(response())
-    await getLatestSessionMessages('sess-cache')
+    await getLatestSessionMessages('sess-cache', undefined, { handoff: true })
     clearLatestSessionMessagesPrefetch()
-    await getLatestSessionMessages('sess-cache')
+    await getLatestSessionMessages('sess-cache', undefined, { handoff: true })
     expect(hermesApi).toHaveBeenCalledTimes(2)
   })
 })

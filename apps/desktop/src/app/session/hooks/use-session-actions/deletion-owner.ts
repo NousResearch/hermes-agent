@@ -1,5 +1,6 @@
 import type { MutableRefObject } from 'react'
 
+import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import type { ClientSessionState } from '@/app/types'
 import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
@@ -350,6 +351,7 @@ function ownerScopedDeletion(
       clearSessionTodos(id)
       clearSessionGoal(id)
       resetSessionBackground(id)
+      clearLatestSessionMessagesPrefetch()
     }
   }
 
@@ -449,6 +451,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
       clearSessionTodos(sid)
       clearSessionGoal(sid)
       resetSessionBackground(sid)
+      clearLatestSessionMessagesPrefetch()
     }
   }
 

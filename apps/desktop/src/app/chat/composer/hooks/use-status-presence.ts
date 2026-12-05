@@ -5,6 +5,7 @@ import { $statusItemsBySession } from '@/store/composer-status'
 import { $durableStatusItemsByStoredSession } from '@/store/composer-status-durable'
 import { $previewStatusBySession } from '@/store/preview-status'
 import { $sessionControlBySession } from '@/store/session-control'
+import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { $retainedTodosBySession } from '@/store/todos'
 
 /** Structural view of the per-session feeds — they hold different item
@@ -25,6 +26,7 @@ const subscribe = (onChange: () => void) => {
   const offs = [
     ...FEEDS.map(feed => feed.listen(onChange)),
     $sessionControlBySession.listen(onChange),
+    $sessionSubagentSummaryById.listen(onChange),
     $retainedTodosBySession.listen(onChange)
   ]
 
@@ -59,8 +61,14 @@ export function useSessionStatusPresence(
     // The durable stored-id projection paints the tray before the runtime
     // rebinds; presence must agree with it or the styling edge flickers one
     // frame behind the stack.
-    if (durableSessionId && ($durableStatusItemsByStoredSession.get()[durableSessionId]?.length ?? 0) > 0) {
-      return true
+    if (durableSessionId) {
+      if (($durableStatusItemsByStoredSession.get()[durableSessionId]?.length ?? 0) > 0) {
+        return true
+      }
+
+      if (($sessionSubagentSummaryById.get()[durableSessionId]?.activeCount ?? 0) > 0) {
+        return true
+      }
     }
 
     if (!sessionId) {

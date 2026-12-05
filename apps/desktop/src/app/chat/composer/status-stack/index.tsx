@@ -118,7 +118,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // Subscribe to THIS session's slice only; both maps churn on other
   // sessions' activity, and the durable stored-id projection covers the
   // rebind gap where the route names a chat whose runtime is not bound yet.
-  const { items, seededSubagents } = useDurableStatusItems(sessionId, statusTarget)
+  const { actionSessionId, items, seededSubagents } = useDurableStatusItems(sessionId, statusTarget)
   const subagentSummary = useStoreSelector($sessionSubagentSummaryById, map =>
     durableId ? map[durableId] : undefined
   )
@@ -175,6 +175,9 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // Drop localhost previews once no dev server is left running — that's what made
   // dead `localhost:5174` chips stick around. On-disk file previews are kept.
   const visiblePreviews = previews.filter(item => hasRunningBackground || !isLocalhostPreview(item.target))
+
+  const onDismissStatus = actionSessionId ? (id: string) => dismissBackgroundProcess(actionSessionId, id) : undefined
+  const onStopStatus = actionSessionId ? (id: string) => void stopBackgroundProcess(actionSessionId, id) : undefined
 
   const openAgents = () => navigate(AGENTS_ROUTE)
 
@@ -236,7 +239,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
         node: (
           <SeededSubagentSection
             durableId={durableId}
-            runtimeBelongsToRoute={statusTarget.runtimeBelongsToRoute}
+            runtimeBelongsToRoute={Boolean(actionSessionId)}
             seeded={seededSubagents}
             sessionId={sessionId}
             summary={subagentSummary}
@@ -266,11 +269,12 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
         >
           {group.items.map(item => (
             <StatusItemRow
+              interactive={Boolean(actionSessionId)}
               item={item}
               key={item.id}
-              onDismiss={sessionId ? id => dismissBackgroundProcess(sessionId, id) : undefined}
+              onDismiss={onDismissStatus}
               onOpen={() => openSubagent(item)}
-              onStop={sessionId ? id => void stopBackgroundProcess(sessionId, id) : undefined}
+              onStop={onStopStatus}
             />
           ))}
         </StatusSection>

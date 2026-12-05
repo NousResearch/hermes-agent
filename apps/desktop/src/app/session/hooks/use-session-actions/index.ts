@@ -2345,7 +2345,7 @@ export function useSessionActions({
         let fallbackError: unknown = null
 
         try {
-          const fallback = await getLatestSessionMessages(storedSessionId, sessionRestScope)
+          const fallback = await getLatestSessionMessages(storedSessionId, sessionRestScope, { fresh: true })
 
           if (!isCurrentResume()) {
             return

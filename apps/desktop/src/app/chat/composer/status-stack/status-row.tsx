@@ -75,6 +75,9 @@ interface StatusItemRowProps {
   item: ComposerStatusItem
   /** Render a retained, non-running task snapshot. */
   historical?: boolean
+  /** False while the runtime belongs to another chat: no RPC-bearing action
+   *  (Stop/Dismiss/terminal/subagent open) may fire with a stale id. */
+  interactive?: boolean
   /** Clear a finished background task from the stack. */
   onDismiss?: (id: string) => void
   /** Open the subagent's own session window, livestreamed by the gateway's
@@ -95,9 +98,10 @@ interface RowAffordances {
 function rowAffordances(
   item: ComposerStatusItem,
   s: Translations['statusStack'],
-  handlers: { onDismiss?: (id: string) => void; onOpen?: () => void; onStop?: (id: string) => void }
+  handlers: { onDismiss?: (id: string) => void; onOpen?: () => void; onStop?: (id: string) => void },
+  interactive: boolean
 ): RowAffordances {
-  if (item.placeholder) {
+  if (!interactive || item.placeholder) {
     return { action: null, canOpen: false, onActivate: undefined }
   }
 
@@ -126,6 +130,7 @@ function rowAffordances(
  */
 export const StatusItemRow = memo(function StatusItemRow({
   historical = false,
+  interactive = true,
   item,
   onDismiss,
   onOpen,
@@ -134,7 +139,7 @@ export const StatusItemRow = memo(function StatusItemRow({
   const { t } = useI18n()
   const s = t.statusStack
   const failed = item.state === 'failed'
-  const { action, canOpen, onActivate } = rowAffordances(item, s, { onDismiss, onOpen, onStop })
+  const { action, canOpen, onActivate } = rowAffordances(item, s, { onDismiss, onOpen, onStop }, interactive)
 
   return (
     <Fragment>

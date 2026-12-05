@@ -81,6 +81,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -1098,18 +1099,35 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // which made a remote session click switch to the Mac backend and fail with
   // "session not found".
   const openStoredSession = (sessionId: string, session?: SessionInfo) => {
-    const ownerRoute = sessionOwnerRouteFromRow(session)
+    // An omitted row still has durable metadata in the unified list; resolve it
+    // before deciding the owner and whether a speculative read is safe.
+    const listedRow = session ?? ownerLookupSessionRows().find(row => sessionMatchesStoredId(row, sessionId))
+    const ownerRoute = sessionOwnerRouteFromRow(listedRow)
+    const hasExplicitOwner = Boolean(ownerRoute)
+    const alreadyWarm = runtimeIdByStoredSessionIdRef.current.has(sessionId)
+    const alreadyOpen = $sessionTiles.get().some(tile => tile.storedSessionId === sessionId)
 
     // Dispatch the newest-page read at click time, before React commits the
-    // route transition (HADESK-427): the browser is already waiting on REST
-    // when the chat surface mounts, so the 250ms "dispatch after commit" gap
-    // disappears. `resumeSession` reuses this in-flight read when its resolved
-    // scope matches.
-    void Promise.resolve()
-      .then(() =>
-        getLatestSessionMessages(sessionId, transcriptRestScope(ownerRoute, session, ambientResumeConnectionId()))
-      )
-      .catch(() => undefined)
+    // route transition (HADESK-427), but only for a row whose owner is proven
+    // and whose transcript is not already in hand. A speculative untagged read
+    // could poison another backend's tail.
+    if (
+      sessionId &&
+      hasExplicitOwner &&
+      !alreadyWarm &&
+      !alreadyOpen &&
+      sessionOwnerOpenable(sessionId, ownerRoute)
+    ) {
+      void Promise.resolve()
+        .then(() =>
+          getLatestSessionMessages(
+            sessionId,
+            transcriptRestScope(ownerRoute, listedRow, ambientResumeConnectionId()),
+            { handoff: true }
+          )
+        )
+        .catch(() => undefined)
+    }
 
     if (ownerRoute) {
       requestSessionResume(sessionId, ownerRoute)

@@ -27,12 +27,14 @@ export function startHoistedTranscriptPrefetch(
   scope: TranscriptTailScope | undefined,
   gate: HoistedPrefetchGate
 ): HoistedTranscriptPrefetch | null {
-  if (gate.warmAtEntry || gate.authoritativeSnapshot || gate.watchWindow) {
+  // An undefined scope proves nothing about the owner, and the ambient
+  // connection may change across `openResumeGateway`. Never hoist that probe.
+  if (!scope || gate.warmAtEntry || gate.authoritativeSnapshot || gate.watchWindow) {
     return null
   }
 
   return {
-    promise: (async () => getLatestSessionMessages(storedSessionId, scope))().catch(() => null),
+    promise: (async () => getLatestSessionMessages(storedSessionId, scope, { handoff: true }))().catch(() => null),
     scope
   }
 }
@@ -44,10 +46,14 @@ export function reuseHoistedTranscriptPrefetch(
   resolvedScope: ProfileScope
 ): Promise<SessionMessagesResponse | null> {
   if (hoisted && sameTranscriptScope(hoisted.scope, resolvedScope)) {
-    return hoisted.promise
+    return hoisted.promise.then(page =>
+      // A pre-dial failure (no owner yet) must not leave the chat blank: retry
+      // once on the RESOLVED owner with a fresh read.
+      page ?? getLatestSessionMessages(storedSessionId, resolvedScope, { fresh: true })
+    )
   }
 
-  return (async () => getLatestSessionMessages(storedSessionId, resolvedScope))()
+  return (async () => getLatestSessionMessages(storedSessionId, resolvedScope, { handoff: true }))()
 }
 
 /** The cold prefetch decision: no read for watch windows or authoritative

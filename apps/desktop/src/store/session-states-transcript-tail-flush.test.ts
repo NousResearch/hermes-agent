@@ -37,11 +37,12 @@ afterEach(() => {
 
 describe('releaseSessionTranscript durable tail flush (HADESK-427)', () => {
   it('persists a settled scoped tail before dropping the transcript', () => {
+    recordSessionEventScope({ connectionId: 'local', profile: 'default', session_id: 'rt' })
     $sessionStates.set({ rt: settledState() })
 
     releaseSessionTranscript('rt')
 
-    expect(loadTranscriptTail(STORED, { profile: 'default' })?.map(message => message.id)).toEqual(['m1'])
+    expect(loadTranscriptTail(STORED, { connectionId: 'local', profile: 'default' })?.map(message => message.id)).toEqual(['m1'])
     expect($sessionStates.get().rt?.messages).toEqual([])
     // Status fields survive the release.
     expect($sessionStates.get().rt).toMatchObject({ busy: false, storedSessionId: STORED })
@@ -58,6 +59,7 @@ describe('releaseSessionTranscript durable tail flush (HADESK-427)', () => {
   })
 
   it('uses the explicit state passed by the cache eviction path', () => {
+    recordSessionEventScope({ connectionId: 'local', profile: 'default', session_id: 'rt' })
     const evicted = settledState({ messages: [{ id: 'evicted', parts: [], role: 'assistant' }] })
     // The store still holds a lightweight placeholder; only the evicted state
     // carries the transcript, exactly like SessionStateCache.onEvict.
@@ -65,7 +67,7 @@ describe('releaseSessionTranscript durable tail flush (HADESK-427)', () => {
 
     releaseSessionTranscript('rt', evicted)
 
-    expect(loadTranscriptTail(STORED, { profile: 'default' })?.map(message => message.id)).toEqual(['evicted'])
+    expect(loadTranscriptTail(STORED, { connectionId: 'local', profile: 'default' })?.map(message => message.id)).toEqual(['evicted'])
   })
 
   it.each([
@@ -74,12 +76,24 @@ describe('releaseSessionTranscript durable tail flush (HADESK-427)', () => {
     ['waiting on the user', { needsInput: true }],
     ['holding a pending row', { messages: [{ id: 'm1', parts: [], pending: true, role: 'user' }] }]
   ])('never caches an unfinished transcript (%s)', (_label, overrides) => {
+    recordSessionEventScope({ connectionId: 'local', profile: 'default', session_id: 'rt' })
     $sessionStates.set({ rt: settledState(overrides) })
 
     releaseSessionTranscript('rt')
 
-    expect(loadTranscriptTail(STORED, { profile: 'default' })).toBeNull()
+    expect(loadTranscriptTail(STORED, { connectionId: 'local', profile: 'default' })).toBeNull()
     expect($sessionStates.get().rt?.messages).toEqual([])
+  })
+
+  it('skips a runtime with no proven owner even when the active profile changed', () => {
+    $activeGatewayProfile.set('other-machine')
+    $sessionStates.set({ rt: settledState() })
+
+    releaseSessionTranscript('rt')
+
+    expect(loadTranscriptTail(STORED, { profile: 'other-machine' })).toBeNull()
+    expect(loadTranscriptTail(STORED, { profile: 'default' })).toBeNull()
+    expect(loadTranscriptTail(STORED, { connectionId: 'local', profile: 'default' })).toBeNull()
   })
 
   it('skips an unscoped runtime with no stored id', () => {

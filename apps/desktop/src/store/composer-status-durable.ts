@@ -2,7 +2,8 @@ import { computed } from 'nanostores'
 
 import {
   $backgroundSettledAtByRuntime,
-  $statusItemsBySession,
+  $backgroundStatusBySession,
+  backgroundSnapshotWrittenAt,
   type ComposerStatusItem,
   type StatusItemType
 } from './composer-status'
@@ -45,14 +46,13 @@ interface AliasRows {
 type LineageRows = Parameters<typeof lineageAliases>[1]
 
 let heldBackground = new Map<string, HeldBackgroundRows>()
-let observedListAt = new WeakMap<readonly ComposerStatusItem[], number>()
 let previousDurable: Record<string, ComposerStatusItem[]> = {}
 
 /** Tests/teardown: drop every held row and the stabilized reference cache. */
 export function resetDurableStatusCache(): void {
   heldBackground = new Map()
-  observedListAt = new WeakMap()
   previousDurable = {}
+  $backgroundSettledAtByRuntime.set({})
 }
 
 const sameDurableItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
@@ -143,12 +143,7 @@ function collectLiveBackground(
       continue
     }
 
-    let observedAt = observedListAt.get(items)
-
-    if (observedAt === undefined) {
-      observedAt = now
-      observedListAt.set(items, now)
-    }
+    const observedAt = backgroundSnapshotWrittenAt(items) ?? now
 
     noteEventFed(eventFedAt, aliases, observedAt)
 
@@ -206,7 +201,7 @@ function collectSurvivingHolds(
     const released =
       now - held.touchedAt > HOLD_TTL_MS ||
       hasAmbiguousRosterRoute(aliases, routes) ||
-      latestSettledFor(aliases, states, lineageRows, settledAt) > held.heardAt ||
+      latestSettledFor(aliases, states, lineageRows, settledAt) >= held.heardAt ||
       rosterSaysIdle(roster, 'background', aliases, held.heardAt, routes)
 
     if (released) {
@@ -320,7 +315,7 @@ function stabilizeProjection(
  */
 export const $durableStatusItemsByStoredSession = computed(
   [
-    $statusItemsBySession,
+    $backgroundStatusBySession,
     $sessionStates,
     $sessions,
     $portalProjectSessions,
@@ -396,3 +391,12 @@ export function mergeStatusItems(
 
   return mergedRowsEqual(merged, runtime) ? (runtime as ComposerStatusItem[]) : merged
 }
+
+
+// `clearAllSessionStates()` is the gateway-switch boundary. Holds are keyed by
+// runtime/stored ids from the outgoing backend and must never survive it.
+$sessionStates.listen(states => {
+  if (Object.keys(states).length === 0) {
+    resetDurableStatusCache()
+  }
+})

@@ -465,7 +465,7 @@ export function useSessionTileDelegate({
 
         const prefetchPromise = authoritativeSnapshot
           ? Promise.resolve(null)
-          : getLatestSessionMessages(storedSessionId, restScope).catch(() => null)
+          : getLatestSessionMessages(storedSessionId, restScope, { fresh: true }).catch(() => null)
 
         if (!authoritativeSnapshot && existing && isWarmTileState(cached, storedSessionId)) {
           const prefetch = await prefetchPromise

@@ -11,12 +11,7 @@ import { $transcriptTailBySessionId, createTranscriptTailRefresh, transcriptTail
 import type { SessionMessagesResponse } from '@/types/hermes'
 
 import { setApiRequestConnection, setApiRequestLocalMode, setApiRequestProfile } from './client'
-import {
-  clearLatestSessionMessagesPrefetch,
-  getLatestSessionMessages,
-  LATEST_SESSION_MESSAGES_LIMIT,
-  TOOL_OUTPUT_PREVIEW_CHARS
-} from './sessions'
+import { getLatestSessionMessages, LATEST_SESSION_MESSAGES_LIMIT, TOOL_OUTPUT_PREVIEW_CHARS } from './sessions'
 
 // Zero timestamps use the conversion-time clock for IDs; keep fixtures stable.
 const row = (id: number) => ({ id, role: 'user' as const, content: `message ${id}`, timestamp: 1_000 + id })
@@ -33,7 +28,6 @@ describe('session transcript pagination ownership', () => {
 
   beforeEach(() => {
     api.mockReset()
-    clearLatestSessionMessagesPrefetch()
     $transcriptTailBySessionId.set({})
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
     setApiRequestProfile('default')
@@ -466,7 +460,7 @@ describe('session transcript pagination ownership', () => {
 
     // Concurrent foreground resume replaces the transcript with rows 181..300 and records cursor-181 immediately.
     api.mockResolvedValueOnce(cursorPage(181, 120, 'cursor-181'))
-    await getLatestSessionMessages('stored-session', owner, { fresh: true })
+    await getLatestSessionMessages('stored-session', owner)
     expect(transcriptTailState('stored-session', owner)?.nextCursor).toBe('cursor-181')
 
     // Background refresh finishes stale and cancels: foreground resume's cursor-181 stays intact.
@@ -513,7 +507,7 @@ describe('session transcript pagination ownership', () => {
     })
 
     api.mockResolvedValueOnce(cursorPage(181, 120, 'cursor-alpha-181', 'alpha'))
-    await getLatestSessionMessages('shared-id', alphaOwner, { fresh: true })
+    await getLatestSessionMessages('shared-id', alphaOwner)
     expect(transcriptTailState('shared-id', alphaOwner)?.nextCursor).toBe('cursor-alpha-181')
 
     resolveBeta(cursorPage(10, 120, 'cursor-beta-10', 'beta'))

@@ -205,6 +205,19 @@ describe('useSessionStatusPresence', () => {
     expect(result.current).toBe(true)
   })
 
+  it('returns true when the stored summary has active subagents and no background rows', () => {
+    setLiveWorkRosterSource(
+      'ambient',
+      [{ background: 0, session_id: 'presence-subagents', subagents: 2 }],
+      1_000,
+      ['presence-subagents']
+    )
+
+    const { result } = renderHook(() => useSessionStatusPresence(null, false, 'presence-subagents'))
+
+    expect(result.current).toBe(true)
+  })
+
   it('returns true for durable stored-id rows before the runtime binds', () => {
     setLiveWorkRosterSource(
       'ambient',

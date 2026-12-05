@@ -1,6 +1,6 @@
 import type { ClientSessionState } from '@/app/types'
 
-import { $activeGatewayProfile, normalizeProfileKey } from './profile'
+import { normalizeProfileKey } from './profile'
 import { profileScopeForSessionOwner, type SessionOwnerScope } from './session-request-router'
 import { saveTranscriptTail } from './transcript-tail-cache'
 
@@ -32,13 +32,21 @@ export function flushSettledTranscriptTail(
   }
 
   const ownerScope = profileScopeForSessionOwner(owner)
+
+  // No PROVEN owner means no safe key: a fallback to the active profile would
+  // cache machine A's tail under machine B's profile after a switch.
+  if (!ownerScope) {
+    return
+  }
+
   const scope =
-    ownerScope && typeof ownerScope === 'object'
+    typeof ownerScope === 'object'
       ? ownerScope
-      : {
-          profile:
-            normalizeProfileKey(typeof ownerScope === 'string' ? ownerScope : $activeGatewayProfile.get()) || 'default'
-        }
+      : { profile: normalizeProfileKey(ownerScope) || 'default' }
+
+  if (typeof scope === 'object' && !scope.connectionId && !scope.profile) {
+    return
+  }
 
   saveTranscriptTail(retained.storedSessionId, retained.messages, scope)
 }

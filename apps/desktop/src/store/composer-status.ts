@@ -76,6 +76,26 @@ export const $backgroundSettledAtByRuntime = atom<Record<string, number>>({})
 // the snapshot's stamp forward; they are not new backend data.
 const backgroundWrittenAt = new WeakMap<readonly ComposerStatusItem[], number>()
 
+/** Snapshot arrival time behind a live background list, or undefined when a
+ *  local event/removal owns it. Read by the durable stored-id projection so an
+ *  unrelated todo/goal/subagent update never refreshes a row's freshness. */
+export function backgroundSnapshotWrittenAt(items: readonly ComposerStatusItem[]): number | undefined {
+  return backgroundWrittenAt.get(items)
+}
+
+/** Record that `sid` has no live background process left. The durable
+ *  projection uses this to drop rebind-held rows immediately after a stop,
+ *  dismissal, rewind, or an empty `process.list`. */
+export function noteBackgroundSettled(sid: string, items: readonly ComposerStatusItem[]): void {
+  if (!sid || items.some(item => item.state === 'running')) {
+    return
+  }
+
+  const settled = $backgroundSettledAtByRuntime.get()
+
+  $backgroundSettledAtByRuntime.set({ ...settled, [sid]: Date.now() })
+}
+
 // Stored session ids that have at least one RUNNING background process. The
 // sidebar row reads this for a hollow dot — distinct from the filled dot of an
 // active LLM turn — so the user can tell at a glance "this session has
@@ -428,11 +448,7 @@ export function reconcileBackgroundProcesses(sid: string, procs: GatewayProcessE
   // A snapshot with no RUNNING row is authoritative proof the session has no
   // live background process. Record when it arrived so the durable stored-id
   // projection can release a held row from a previous runtime binding.
-  if (!next.some(item => item.state === 'running')) {
-    const settled = $backgroundSettledAtByRuntime.get()
-
-    $backgroundSettledAtByRuntime.set({ ...settled, [sid]: Date.now() })
-  }
+  noteBackgroundSettled(sid, next)
 
   // Dismissals only need remembering while the registry still reports the id.
   if (dismissed) {
@@ -589,11 +605,10 @@ export function dismissBackgroundProcess(sid: string, id: string) {
 
   const list = $backgroundStatusBySession.get()[sid] ?? []
 
-  writeBackground(
-    sid,
-    list.filter(item => item.id !== id),
-    backgroundWrittenAt.get(list)
-  )
+  const remaining = list.filter(item => item.id !== id)
+
+  writeBackground(sid, remaining, backgroundWrittenAt.get(list))
+  noteBackgroundSettled(sid, remaining)
 }
 
 /** X on a running row: kill the process for real, THEN drop the row. Only drop
@@ -680,4 +695,5 @@ export function resetSessionBackground(sid: string) {
 
   dismissedBySession.set(sid, dismissed)
   writeBackground(sid, [], undefined)
+  noteBackgroundSettled(sid, [])
 }

@@ -113,6 +113,25 @@ describe('ComposerStatusStack durable projection', () => {
     expect(openAgentTerminal).toHaveBeenCalledWith('bg-1', 'pnpm dev')
   })
 
+  it('keeps held rows visible but disables actions while the runtime belongs to the previous chat', () => {
+    setSelectedStoredSessionId(STORED)
+    $sessionStates.set({ 'rt-b': boundState(STORED) })
+    $backgroundStatusBySession.set({ 'rt-b': [running('held-1', 'killed task')] })
+    expect($durableStatusItemsByStoredSession.get()[STORED]?.map(item => item.id)).toEqual(['held-1'])
+
+    // The route is already B, but the live runtime still belongs to chat A.
+    $sessionStates.set({ 'rt-a': boundState('stored-other') })
+    const view = renderStack('rt-a')
+
+    const header = screen.getByRole('button', { name: /1 Background/ })
+    fireEvent.click(header)
+    expect(screen.getByText('killed task')).toBeTruthy()
+    expect(view.container.querySelector('[data-slot="status-dismiss"]')).toBeNull()
+
+    fireEvent.click(screen.getByText('killed task'))
+    expect(openAgentTerminal).not.toHaveBeenCalled()
+  })
+
   it('seeds subagent rows from the stored summary and swaps to live rows by id', () => {
     setLiveWorkRosterSource(
       'ambient',

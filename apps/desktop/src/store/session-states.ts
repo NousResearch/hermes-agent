@@ -974,7 +974,7 @@ export function releaseSessionTranscript(runtimeId: string, state?: ClientSessio
   if (!retained) {
     return
   }
-  flushSettledTranscriptTail(retained, runtimeId, runtimeSessionOwner(runtimeId), sessionNeedsInput(retained, runtimeId))
+  flushSettledTranscriptTail(retained, runtimeId, runtimeSessionOwner(runtimeId) ?? (retained.storedSessionId ? knownOwnerForSession(retained.storedSessionId) : undefined), sessionNeedsInput(retained, runtimeId))
   const lightweight = Array.isArray(retained.messages) && retained.messages.length === 0 ? retained : { ...retained, messages: [] }
 
   $sessionStates.set({ ...current, [runtimeId]: lightweight })

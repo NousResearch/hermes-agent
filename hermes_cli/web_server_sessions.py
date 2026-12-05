@@ -335,26 +335,32 @@ async def _maintain_via_gateway_owner(profile, owner_params, operation, *args):
     is refused, so the owner runs it (``session.prune`` with *owner_params*): ``(True, its result)``.
     This process never writes beside the owner. No endpoint keeps the refusal (409)."""
     from fastapi import HTTPException
-    from gateway.runtime_ownership import OwnershipConflict
+    from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
     from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError, connect_gateway
     from hermes_cli.gateway_runtime import discover_gateway_endpoint
     from hermes_cli.gateway_runtime_discovery import DiscoveryError
     from hermes_cli.sessions_owner import PRUNE_RPC_TIMEOUT
 
+    home = await asyncio.to_thread(lambda: _session_db_path_for_profile(profile).parent)  # profile checks hit disk
+
+    def offline():
+        with exclusive_maintenance([home]):
+            return operation(*args)
     try:
-        return False, await asyncio.to_thread(_with_session_maintenance, profile, operation, *args)
-    except HTTPException as exc:
-        if not isinstance(exc.__cause__, OwnershipConflict):
-            raise
-        refused = exc
+        return False, await asyncio.to_thread(offline)
+    except OwnershipConflict as exc:
+        conflict = exc
+
+    def refused():  # logged where it is the answer (#138915), not before a hand-over that succeeds
+        _log.warning('session write refused for %s: %s', home, conflict)
+        return HTTPException(status_code=409, detail=str(conflict))
     from hermes_cli import web_server_session_relay as relay
     from hermes_cli.hosting import hosted_by_nous_cloud
     if hosted_by_nous_cloud() and relay.sessions_mode() != relay.GATEWAY:
-        raise refused  # a Hermes Cloud agent's dashboard answers as it did before this hand-over existed
-    home = _session_db_path_for_profile(profile).parent
+        raise refused() from conflict  # a Hermes Cloud agent's dashboard answers as it did before this hand-over
     endpoint = (await asyncio.to_thread(discover_gateway_endpoint, home, timeout=1.5)).endpoint
     if endpoint is None:
-        raise refused
+        raise refused() from conflict
     if not getattr(endpoint, 'control_home', True):  # as ``_mutate_via_gateway_owner``: mint on its socket
         from dataclasses import replace
         endpoint = replace(endpoint, control_home=str(home.expanduser().resolve()))

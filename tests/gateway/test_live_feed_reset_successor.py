@@ -122,3 +122,22 @@ async def test_a_viewed_reset_parent_is_not_hidden_from_its_viewer(tmp_path):
     listed, active = await _feeds(_connection(cold.authority), 1)
     assert 'old' in listed, listed
     assert 'old' in active, active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('marker', [True, False])
+async def test_a_reopened_reset_parent_is_live_again(tmp_path, marker):
+    """Resuming the ended parent makes it live again: the child's marker must not close it.
+
+    ``reopen()`` clears ``ended_at``/``end_reason`` on the parent, and freezes a markerless legacy child
+    with ``_reset_from``. Keying the closing rule on the child alone therefore buries a session the user
+    explicitly resumed — the parent's own end reason has to hold at read time (#143767)."""
+    cold = await _cold(tmp_path)
+    _messaging_new(cold.store.persistence, 'continued', marker=marker)
+    cold.store.persistence.sessions.reopen('old')
+    _live(cold.authority, 'old', 'continued')
+    listed, active = await _feeds(_connection(cold.authority), 1)
+
+    assert 'old' in listed, 'a resumed parent is a live conversation again'
+    assert 'old' in active, active
+    assert 'continued' in listed, listed

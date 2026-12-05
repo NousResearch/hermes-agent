@@ -820,77 +820,6 @@ def detect_stale_running(
     return reclaimed
 
 
-def reconcile_orphaned_running(conn: sqlite3.Connection) -> list[str]:
-    """Requeue ``running`` cards with broken claim bookkeeping; returns their ids.
-
-    A task ``running`` with NULL ``claim_lock``/``claim_expires`` (crash
-    mid-claim, manual SQL, DB restore) is a zombie forever: ``release_stale_claims``
-    needs ``claim_expires``, ``detect_crashed_workers`` needs a host-local lock +
-    pid, ``detect_stale_running`` is off by default. Orphans go back to ``ready``
-    with a comment, leaked run closed, ``reconciled`` event; a row with a live
-    host-local PID is deferred so no duplicate spawns beside it.
-    """
-    now = int(time.time())
-    reconciled: list[str] = []
-    rows = conn.execute(
-        "SELECT id, claim_lock, claim_expires, worker_pid, worker_started_at FROM tasks "
-        "WHERE status = 'running' "
-        "  AND (claim_lock IS NULL OR claim_expires IS NULL)"
-    ).fetchall()
-    from hermes_cli.kanban_owner_recovery import owner_reclaim_blocked
-    for row in rows:
-        if owner_reclaim_blocked(conn, row["id"]):
-            continue
-        tid = row["id"]
-        pid = row["worker_pid"]
-        if pid and _worker_alive(pid, _kb._row_get(row, "worker_started_at")):
-            # Never requeue beside a live process. Retry next tick.
-            _kb._log.debug(
-                "kanban reconcile: task %s has broken claim bookkeeping but "
-                "pid %s is alive on this host — deferring", tid, pid,
-            )
-            continue
-        with _kb.write_txn(conn):
-            if owner_reclaim_blocked(conn, tid):
-                continue
-            cur = conn.execute(
-                "UPDATE tasks SET status = 'ready', claim_lock = NULL, "
-                "claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL, "
-                "last_heartbeat_at = NULL "
-                "WHERE id = ? AND status = 'running' "
-                "  AND claim_lock IS ? AND claim_expires IS ?",
-                (tid, row["claim_lock"], row["claim_expires"]),
-            )
-            if cur.rowcount != 1:
-                continue
-            payload = {
-                "reason": "orphaned_running",
-                "claim_lock": row["claim_lock"],
-                "claim_expires": _kb._to_epoch(row["claim_expires"]),
-                "worker_pid": int(pid) if pid else None,
-                "now": now,
-            }
-            run_id = _kb._end_run(
-                conn, tid,
-                outcome="reclaimed", status="reclaimed",
-                error="orphaned running card (broken claim bookkeeping)",
-                metadata=payload,
-            )
-            _kb._insert_comment(
-                conn, tid, "dispatcher",
-                "reconciliation: card was 'running' with no valid claim "
-                "(dead/gone worker) — requeued to ready",
-                now,
-            )
-            _kb._append_event(conn, tid, "reconciled", payload, run_id=run_id)
-            reconciled.append(tid)
-        _kb._log.info(
-            "kanban reconcile: requeued orphaned running task %s "
-            "(claim_lock=%r, worker_pid=%r)", tid, row["claim_lock"], pid,
-        )
-    return reconciled
-
-
 def _error_fingerprint(error_text: str) -> str:
     """Normalize an error message (strip PIDs, timestamps) so same-root-cause errors group."""
     fp = re.sub(r'\bpid \d+\b', 'pid N', error_text[:80])
@@ -2185,9 +2114,15 @@ def _dispatch_once_locked(
         return result
 
     ready_rows = _lane_rows(conn, "ready")
+    # Do not dispatch a review handoff recovered in this tick: reconciliation
+    # restores durable review state; a later tick may claim it normally.
+    reconciled_this_tick = set(result.reconciled_orphans)
     # Review rows are enumerated up front so the budget split can see whether
     # review work exists at all.
-    review_rows = _lane_rows(conn, "review") if review_dispatch_enabled() else []
+    review_rows = [
+        row for row in _lane_rows(conn, "review")
+        if row["id"] not in reconciled_this_tick
+    ] if review_dispatch_enabled() else []
     # Per-profile cap. Deferred tasks go to skipped_per_profile_capped, not
     # skipped_unassigned — "busy, retry later" differs from "needs routing".
     # Resolved BEFORE the review reservation so the reservation can see which
@@ -2729,3 +2664,8 @@ from hermes_cli import kanban_db_workspace as _kbw
 # ``_kb`` import, so this binds even while ``kanban_db`` is mid-import, and it
 # keeps ``kanban_db_dispatch.check_respawn_guard`` patchable for tests.
 from hermes_cli.kanban_db_respawn_guard import check_respawn_guard
+# Same route for the orphan-reconciliation pass: it lives in a sibling module
+# (the file is over the health cap and may only shrink) and reaches
+# ``kanban_db_dispatch._worker_alive`` late-bound, so this keeps
+# ``kanban_db_dispatch.reconcile_orphaned_running`` callable and patchable.
+from hermes_cli.kanban_db_orphan_reconcile import reconcile_orphaned_running

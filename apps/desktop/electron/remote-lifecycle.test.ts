@@ -1088,26 +1088,12 @@ test('scrapeReadyPort reads only the named spawn log', async () => {
   assert.ok(ssh.calls.every(call => !call.includes('desktop-ssh.log')))
 })
 
-test('scrapeReadyPort times out and reports a dead spawn', async () => {
-  // never emits a READY line
+test('scrapeReadyPort times out when the log never announces a port', async () => {
   const ssh = fakeSsh([[/cat .*\.log/, 'still starting...']])
   await assert.rejects(
     () => scrapeReadyPort(ssh, spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE), { timeoutMs: 60 }),
     (err: any) => {
       assert.equal(err.kind, 'ready-timeout')
-
-      return true
-    }
-  )
-  // dead process before announcement → spawn-failed
-  await assert.rejects(
-    () =>
-      scrapeReadyPort(fakeSsh([[/cat/, '']]), spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE), {
-        timeoutMs: 1000,
-        isAlive: async () => false
-      }),
-    (err: any) => {
-      assert.equal(err.kind, 'spawn-failed')
 
       return true
     }

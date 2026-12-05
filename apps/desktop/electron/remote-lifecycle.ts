@@ -1263,7 +1263,7 @@ function remoteProfileMissingError(output) {
   return err
 }
 
-async function scrapeReadyPort(ssh, logPath, { timeoutMs = resolveReadyTimeoutMs(), isAlive, signal }: any = {}) {
+async function scrapeReadyPort(ssh, logPath, { timeoutMs = resolveReadyTimeoutMs(), signal }: any = {}) {
   const deadline = Date.now() + timeoutMs
   const remoteLog = expandRemotePath(logPath)
 
@@ -1278,22 +1278,20 @@ async function scrapeReadyPort(ssh, logPath, { timeoutMs = resolveReadyTimeoutMs
       tail = ''
     }
 
-    if (isAlive && !(await isAlive())) {
-      const cause = remoteProfileMissingError(tail)
-
-      if (cause) {
-        throw cause
-      }
-
-      const err: any = new Error('Remote dashboard process exited before announcing its port.')
-      err.kind = 'spawn-failed'
-      throw err
-    }
-
     const m = READY_RE.exec(String(tail || ''))
 
     if (m) {
       return parseInt(m[1], 10)
+    }
+
+    // Without a READY line, the serve's own startup error is the exit signal: the
+    // spawn pid can be a wrapper that exits while a healthy serve is still booting
+    // (#127913). READY goes first because a running serve can later log a profile
+    // lookup traceback that this unanchored match would take for a startup error.
+    const startupError = remoteProfileMissingError(tail)
+
+    if (startupError) {
+      throw startupError
     }
 
     await new Promise(r => setTimeout(r, READY_POLL_INTERVAL_MS))

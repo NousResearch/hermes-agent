@@ -62,9 +62,33 @@ required contexts, paginates exact-head check runs and legacy statuses, then
 re-reads the PR head/base. Optional failed/skipped telemetry does not veto accepted
 required checks. Missing, pending, failed, cancelled, timed-out, stale, skipped or
 neutral **required** evidence cannot complete the card. Neither can zero-run
-acceptance, unreadable policy or GitHub API failures. A repository without required
-checks needs a local-only contract. `gh` must be authenticated with read access to
-the repository's checks and rules; no remote writes are performed by this gate.
+acceptance, unreadable policy or GitHub API failures.
+
+For a repository **without repository-required checks**, a PR contract is still
+supported when the completion can prove an independent exact-head acceptance
+basis and complete local evidence. Hermes records this as `no_required_checks`
+(never `success`, never `ci_unavailable`). The receipt must include:
+
+- the exact PR URL and head SHA;
+- an acceptance basis that is either a merged PR or an independent exact-head
+  `APPROVED` review on the default base by a different reviewer identity;
+- trusted reviewer/implementer family provenance from the trusted base policy
+  `.github/peak-ci-review-families.json` (not PR-head content), with both
+  families known/supported and different — a distinct GitHub identity alone is
+  not sufficient, and `unknown`/missing/unverifiable family data fails closed;
+- complete non-vacuous local evidence for the exact head (`command`, positive
+  integer `passed`, 64-hex `output_sha256` per recorded check). Missing,
+  malformed, or empty evidence fails closed.
+
+A verified hosted-CI outage on the PR path is recorded separately as
+`ci_unavailable` only when every required context is corroborated pre-run outage
+evidence with no earlier executed code verdict, and the same independent
+exact-head basis plus complete exact-head local evidence is present. It is never
+reported as hosted CI success.
+
+Use `local-only` for intentionally local work that is not a PR lifecycle card.
+`gh` must be authenticated with read access to the repository's checks, rules
+and PR/review data; no remote writes are performed by this gate.
 Acceptance reads run as the **assignee profile's** `gh` login — its `GH_TOKEN` /
 `GH_CONFIG_DIR` from the profile's own `.env`, never the ambient login of the
 process completing the card. On multi-profile hosts (one GitHub identity per
@@ -79,12 +103,13 @@ login. A login that cannot see the repository is rejected with
 retryable infra failure.
 
 Rejection retains the active card and workspace. Durable `pr_acceptance` events
-store PR URL, SHA, required contexts, check IDs/URLs, classifications and recovery
-instructions; `last_failure_error` surfaces the next step. Fix failures, rerun
-infrastructure checks or wait, then retry completion. Use `kanban_block` when
-human action is needed. Generic GitHub `failure` cannot establish whether a test
-or artifact upload failed; inspect its retained URL. Explicit infrastructure
-conclusions and API failures are classified separately. No extra worker is spawned.
+store PR URL, SHA, required contexts, check IDs/URLs, classifications, acceptance
+basis/family provenance, local evidence when present, and recovery instructions;
+`last_failure_error` surfaces the next step. Fix failures, rerun infrastructure
+checks or wait, then retry completion. Use `kanban_block` when human action is
+needed. Generic GitHub `failure` cannot establish whether a test or artifact
+upload failed; inspect its retained URL. Explicit infrastructure conclusions and
+API failures are classified separately. No extra worker is spawned.
 
 Receipt persistence and the terminal write recheck run/status/contract ownership
 under one SQLite lock: a reclaimed worker cannot complete or attach acceptance to

@@ -464,6 +464,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # `hermes config set browser.camofox.<key>` is accepted and user values are never stripped.
         "camofox": {},
     },
+    # Opt-in: every interactive session starts in its own git worktree, the same as passing -w.
+    # Read by both launch paths — the classic CLI and the TUI/desktop launcher — so the documented
+    # key applies to every surface, not only the CLI. `--worktree` overrides it per launch.
+    "worktree": False,
     # Stale git worktree lifecycle (`hermes -w`, `/worktree new`, subagent isolation, Desktop). The
     # sweep runs at `hermes -w` startup and every 6h from the cron ticker over every repo Hermes made
     # a worktree in. Trees idle past their tier (hermes-*/subagent-* 24h, named 72h) that are clean

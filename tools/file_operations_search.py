@@ -583,12 +583,17 @@ class SearchMixin:
         if bundled:
             self._rg_resolution_cache[cmd] = bundled
             return bundled
-        result = self._exec("command -v rg 2>/dev/null", cwd=self._lookup_cwd())
+        lookup_cwd = self._lookup_cwd()
+        result = self._exec("command -v rg 2>/dev/null", cwd=lookup_cwd)
         if result.exit_code == 0 and result.stdout.strip():
             resolved = result.stdout.strip().splitlines()[0]
             if resolved == "yes":  # compatibility with old boolean-probe fakes
                 resolved = "rg"
-            self._rg_resolution_cache[cmd] = resolved
+            # Looked up from "/" because the session directory is gone, a relative PATH entry
+            # answers relative to "/": right for this search, which also starts there, and wrong
+            # for every later one once the session has a directory again. Do not remember it.
+            if not lookup_cwd or os.path.isabs(resolved):
+                self._rg_resolution_cache[cmd] = resolved
             return resolved
 
         if _IS_WINDOWS and on_host:
@@ -652,6 +657,21 @@ class SearchMixin:
         _cwd, usable = self._session_cwd_usable()
         return None if usable else "/"
 
+    def _rg_spawn_cwd(self, args: list[str]) -> tuple[str, Optional[str]]:
+        """Where a native rg starts, and the refusal when there is no right place: the session
+        directory while it can be entered (Popen would fail in a missing one before rg starts).
+        Once it is gone, roots (they follow the last ``--``) decide: absolute ones do not need it
+        and run from "/"; a relative one is refused here as well as in ``_path_exists_probe``,
+        because the directory can vanish between that probe and this spawn (a filename search
+        waits for its root in between), and it must never be searched under "/" or an ancestor,
+        where it would find a namesake."""
+        cwd, usable = self._session_cwd_usable()
+        if usable:
+            return cwd, None
+        roots = args[len(args) - args[::-1].index("--"):] if "--" in args else []
+        relative = [root for root in roots if not os.path.isabs(root)] if roots else ["."]
+        return "/", (_missing_session_cwd_error(cwd, relative[0]) if relative else None)
+
     def _run_rg_native(self, argv: list[str], fetch_limit: int, timeout: int,
                        merge_stderr: bool = False, row_mark: str = "") -> ExecuteResult:
         """Run ``argv`` (shell-quoted rg words) natively and stop reading after
@@ -668,19 +688,10 @@ class SearchMixin:
         ``fetch_limit`` lines meant for results; it is prepended to stdout. ``row_mark``
         prefixes each stdout line, like the shell path's ``| sed``."""
         from terminal_backends.local import _kill_process_group_posix, _make_run_env
-        cwd, usable = self._session_cwd_usable()
         args = shlex.split(" ".join(argv))
-        if not usable:
-            # Popen would fail before rg starts. Roots follow the last ``--``: absolute ones do
-            # not need the directory and run from "/". A relative one is refused here as well as
-            # in ``_path_exists_probe``, because the directory can vanish between that probe and
-            # this spawn (a filename search waits for its root in between), and it must never be
-            # searched under "/" or an ancestor, where it would find a namesake.
-            roots = args[len(args) - args[::-1].index("--"):] if "--" in args else []
-            relative = [root for root in roots if not os.path.isabs(root)] if roots else ["."]
-            if relative:
-                return ExecuteResult(stdout=f"rg: {_missing_session_cwd_error(cwd, relative[0])}", exit_code=2)
-            cwd = "/"
+        cwd, refusal = self._rg_spawn_cwd(args)
+        if refusal:
+            return ExecuteResult(stdout=f"rg: {refusal}", exit_code=2)
         try:
             proc = subprocess.Popen(
                 args, cwd=cwd, env=_make_run_env(self.env.env), stdin=subprocess.DEVNULL,
@@ -910,10 +921,12 @@ class SearchMixin:
             parts = path.split()
         if len(parts) < 2:
             return None
-        existing, missing = [], []
+        existing, missing, unresolved = [], [], []
         for p in parts:
             expanded = self._expand_path(p)
-            (existing if "exists" in self._path_exists_probe(expanded).stdout else missing).append(expanded)
+            probe = self._path_exists_probe(expanded)
+            # With the session directory gone a part that needs it is not "missing": it was never looked up.
+            (unresolved if probe.cwd_error else existing if "exists" in probe.stdout else missing).append(expanded)
         if not existing:
             return None
         if target == "files":
@@ -940,6 +953,9 @@ class SearchMixin:
             note += "; skipped missing: " + ", ".join(missing[:3])
             if len(missing) > 3:
                 note += f" (+{len(missing) - 3} more)"
+        if unresolved:
+            note += ("; not looked up, the session's working directory no longer exists: "
+                     + ", ".join(unresolved[:3]))
         has_results = bool(merged.total_count or merged.matches or merged.files or merged.counts)
         warning_parts = [*_merge_child_warnings(children, has_results), note]
         if not merged.error:

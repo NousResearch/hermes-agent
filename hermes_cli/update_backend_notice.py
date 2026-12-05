@@ -236,8 +236,12 @@ def print_old_backend_notice(plan, restart, *, timeout: float = _SCAN_TIMEOUT_SE
     restart outcome), move it to the gateway when nothing rules that out, else print :func:`old_backend_notice`
     and why it was not moved (``update_backend_migration``); the same for each other profile whose backend the
     update met. Runs after the tail's multiplex fold, so every plan sees the gateways the fold left. The tail
-    of an update that is still owed a follow-up calls it with no ``update_complete``. Never raises."""
+    of an update that is still owed a follow-up calls it with no ``update_complete``. On an agent Hermes Cloud
+    runs it does nothing at all. Never raises."""
+    from hermes_cli.hosting import hosted_by_nous_cloud
     from hermes_cli.update_cmd_common import _best_effort
+    if hosted_by_nous_cloud():
+        return  # the Cloud Portal uses this agent's dashboard: nothing is looked for, moved or said
     with _best_effort("Old backend notice after update failed: %s"):  # never fails a committed update
         notice = _run_with_deadline(old_backend_notice, timeout) if update_saw_old_backend(plan, restart) else None
         siblings = sibling_profiles_with_old_backend(plan, restart) if restart is not None else ()

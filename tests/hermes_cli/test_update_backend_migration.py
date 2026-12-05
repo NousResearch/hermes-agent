@@ -781,3 +781,43 @@ def test_any_other_blocker_is_not_waited_for(tmp_path, monkeypatch):
     monkeypatch.setattr(mig, "time", clock)
     _move(tmp_path)
     assert engine.applies == [] and engine.dry_runs == 1
+
+
+def _a_dashboard_the_update_met(monkeypatch):
+    """An update that met this profile's dashboard, with a clean plan: on an ordinary install it is moved."""
+    monkeypatch.setattr(update_backend_notice, "old_backend_notice", lambda: NOTICE)
+    return UpdatePlan(profiles=["default"], runtimes=[RuntimeRecord("dashboard", "default", 7, "systemd")])
+
+
+@pytest.mark.parametrize("stamp", ["nous_cloud", " NOUS_CLOUD "])
+def test_an_agent_hermes_cloud_runs_is_left_exactly_as_it_is(tmp_path, monkeypatch, capsys, stamp):
+    """The Cloud Portal talks to the agent's `hermes dashboard`: the update neither moves it nor tells the
+    user to. Nothing is looked for, planned, started, printed or recorded, on the first update or a later one."""
+    monkeypatch.setenv("HERMES_HOSTING", stamp)
+    engine = Engine(monkeypatch, tmp_path)
+    plan = _a_dashboard_the_update_met(monkeypatch)
+    monkeypatch.setattr(update_backend_notice, "old_backend_notice", lambda: pytest.fail("looked for a backend"))
+    monkeypatch.setattr(mig, "_run_json", lambda *a, **kw: pytest.fail("started a child"))
+    monkeypatch.setattr(mig, "opted_out", lambda home: pytest.fail("read the opt-out"))
+    for _update in range(2):
+        update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=True)
+        update_backend_notice.print_old_backend_notice(plan, _restart(incomplete=True))
+        mig.move_or_explain(tmp_path, NOTICE, _restart(), update_complete=True, siblings=(("work", tmp_path),))
+    assert capsys.readouterr().out == ""
+    assert engine.dry_runs == 0 and engine.applies == []
+    assert not (tmp_path / "logs").exists() and not (tmp_path / "backend_migration.json").exists()
+
+
+@pytest.mark.parametrize("stamp", ["self_hosted", "", None, "nous_cloud_staging"])
+def test_any_other_install_is_moved_as_before(tmp_path, monkeypatch, capsys, stamp):
+    if stamp is None:
+        monkeypatch.delenv("HERMES_HOSTING", raising=False)
+    else:
+        monkeypatch.setenv("HERMES_HOSTING", stamp)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    engine = Engine(monkeypatch, tmp_path)
+    plan = _a_dashboard_the_update_met(monkeypatch)
+    update_backend_notice.print_old_backend_notice(plan, _restart(), update_complete=True)
+    out = capsys.readouterr().out
+    assert engine.applies == [TOKEN] and NOTICE in out and "✓ Moved:" in out
+    assert _record(tmp_path)["outcome"] == "moved"

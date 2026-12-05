@@ -705,6 +705,9 @@ Otherwise it prints its notice, the reason, and the command to run:
 - `gateway.auto_old_backend_migration` is `false` in the default profile's config (`hermes -p default config set
   gateway.auto_old_backend_migration false`). Only the automatic path reads it; `--apply` proceeds.
 
+On an agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`), `hermes update` does none of
+this: it leaves the dashboard as it is and prints nothing about it, because the Portal uses that dashboard.
+
 Each profile's outcome is kept in `logs/backend-migration-update.json` in its home. The update itself never
 fails because of this step. A move it started runs to its end (it is never stopped half-way); if it fails it
 is rolled back like any other run, and `--status` shows it.

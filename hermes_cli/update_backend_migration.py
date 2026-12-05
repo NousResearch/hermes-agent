@@ -23,7 +23,8 @@ in the background and is reported as such; nothing is killed. Each profile's out
 again by the next update that reaches this step (one that ends earlier, such as a same-code update whose
 restart is skipped, does not, so each such line names the command); one that was rolled back, failed, or
 undone with ``--restore`` is not (the engine's ``backend_migration.json`` remembers those). ``gateway.auto_old_backend_migration: false`` on the default
-profile opts out. Every failure is reported and swallowed: a committed update never fails here.
+profile opts out, and an agent Hermes Cloud runs (``hosting.hosted_by_nous_cloud``) is never touched: its
+Portal uses the dashboard. Every failure is reported and swallowed: a committed update never fails here.
 """
 
 from __future__ import annotations
@@ -413,7 +414,10 @@ def move_or_explain(home: Path, notice: Optional[str], restart, *, update_comple
     when none was found) and for the other profiles whose backends the update saw (``(name, home)`` pairs).
     *unconfirmed* profiles (a met backend only labeled with them) are planned after a finished update and
     named when their home has an old backend, never moved."""
+    from hermes_cli.hosting import hosted_by_nous_cloud
     from hermes_constants import get_default_hermes_root
+    if hosted_by_nous_cloud():
+        return  # the Cloud Portal uses this agent's dashboard: no plan, no child, no record, no line
     budget = budget or Budget(BUDGET_SECONDS)
     targets = ([(home, notice, True)] if notice else []) + [
         (sib_home, f"Found an old Hermes backend of profile {name} (seen by this update).", False)

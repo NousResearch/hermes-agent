@@ -3,8 +3,8 @@ that matches its sender, or it is dropped; the table is read live from config.ya
 
 Everything goes through the real ingress: a Discord-platform adapter's ``build_source`` (which
 stamps the profile) and the runner's ``_handle_message`` (whose gate drops a refused source), with
-config.yaml in a temporary ``HERMES_HOME``. Until the baseline check lands
-(``gateway.access_check``), restricted groups are refused; tests that need one admitted patch it.
+config.yaml in a temporary ``HERMES_HOME``. A restricted group runs only in a profile passing the
+baseline check (``gateway.access_check``, tested on its own); tests that need one admitted patch it.
 """
 
 import weakref
@@ -166,11 +166,9 @@ def test_a_restricted_group_is_refused_until_its_profile_passes_and_others_keep_
     _write(home, [OPERATORS, MEMBERS])
     runner = _runner()
 
-    # The baseline check is a stub that cannot judge, so even enforce_checks: false refuses.
+    # The members profile has no config.yaml: it fails the baseline check (R1).
     assert _profile(runner, MEMBER, roles={EVERYONE}) == "refused"
     assert _profile(runner, OWNER) == "default"
-    _write(home, entry={"enforce_checks": False, "groups": [OPERATORS, MEMBERS]})
-    assert _profile(runner, MEMBER, roles={EVERYONE}) == "refused"
 
     failing = CheckResult(ok=False, findings=("R3 context_references.enabled: not false",))
     monkeypatch.setattr(access_check, "check_restricted_profile", lambda home, *, platform, groups, **_kw: failing)

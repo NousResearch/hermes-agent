@@ -3,6 +3,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introZh } from './intro-zh'
+import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import { zhApproval } from './zh_approval'
 import { zhCatalog, zhSkillDeepLink } from './zh_catalog'
@@ -253,6 +254,8 @@ export const zhOverrides = {
       gatewayAuthFailed: '网关认证失败 — 请检查你的 API_SERVER_KEY。',
       methodNotAllowed: '桌面后端拒绝了该请求 (405 Method Not Allowed)。请尝试重启 Hermes Desktop。',
       microphonePermission: '麦克风权限已被拒绝。',
+      errorPage: (status: null | number) =>
+        status === null ? '服务器返回了错误。请重试。' : `服务器返回了错误 (${status})。请重试。`,
       openaiRejectedApiKey: 'OpenAI 拒绝了该 API key。',
       openaiTtsNeedsKey: 'OpenAI TTS 需要 VOICE_TOOLS_OPENAI_KEY 或 OPENAI_API_KEY。',
       codeSkewRestartRequired: '更新后此后端仍在运行旧代码。请重启以加载新代码。'
@@ -563,8 +566,10 @@ export const zhOverrides = {
       keysTools: '工具',
       keysSettings: '设置',
       mcp: 'MCP',
-      archivedChats: '已归档对话',
+      archivedChats: '已归档会话',
       sessions: '会话',
+      usage: '用量',
+      system: '系统',
       backup: '备份与迁移',
       backupOnly: '备份',
       about: '关于',
@@ -1592,7 +1597,14 @@ export const zhOverrides = {
     },
     search: {
       placeholder: '搜索所有设置...',
-      pill: '搜索'
+      pill: '搜索',
+      menuPlaceholder: '搜索设置...',
+      menuLabel: '搜索设置',
+      appearancePlaceholder: '搜索外观...',
+      advancedPlaceholder: '搜索高级设置...',
+      noResults: query => `没有匹配「${query}」的设置。`,
+      searchAll: '搜索所有设置',
+      agentPrefix: '智能体'
     },
     profileScope: {
       appliesTo: '应用于',
@@ -1644,7 +1656,7 @@ export const zhOverrides = {
       perMonth: amount => `${amount}/月`,
       creditsPerMonth: amount => `${amount} 额度/月`,
       usageLabel: label => `${label}用量`,
-      freeTier: {
+  freeTier: {
         signIn: '登录',
         title: '你正在使用 Nous 免费服务',
         message: '登录 Nous 账户以解锁更多模型和工具。',
@@ -1697,9 +1709,9 @@ export const zhOverrides = {
         invoices: '发票',
         plan: '套餐',
         paymentAndCredits: '支付与额度',
-        usage: '用量'
+        usage: '套餐限额'
       },
-      usage: { title: '用量' },
+      usage: { title: '套餐限额' },
       buyCredits: {
         customAmount: '自定义充值金额',
         title: '立即购买额度',
@@ -2322,6 +2334,15 @@ export const zhOverrides = {
     commandCenter: '命令中心',
     appearance: '外观',
     settings: '设置',
+    allAgents: '所有智能体',
+    agentLabel: '智能体',
+    portalBilling: '账单和额度在门户中管理',
+    status: '状态',
+    troubleshooting: '故障排查',
+    logs: '日志',
+    thisDevice: '此设备',
+    activeChats: '活跃对话',
+    versionLabel: '版本',
     changeTheme: '更改主题',
     changeColorMode: '更改颜色模式…',
     pets: {
@@ -2393,7 +2414,7 @@ export const zhOverrides = {
     },
     sectionEntries: {
       sessions: { title: '会话面板', detail: '搜索、置顶与管理会话' },
-      system: { title: '系统面板', detail: '网关状态、日志、重启/更新' },
+      system: { title: '系统面板', detail: '网关状态、日志和诊断' },
       usage: { title: '用量面板', detail: '词元、成本与技能活动' }
     },
     providerNavigate: '导航',
@@ -3314,6 +3335,7 @@ export const zhOverrides = {
   },
 
   composer: {
+    ...portalComposerCopy.zh,
     message: '消息',
     switchingProfile: profile => `正在切换到 ${profile}…`,
     switchingProfileSlow: '仍在连接。现在发送的消息会等待连接完成后发给此智能体。',
@@ -3362,6 +3384,7 @@ export const zhOverrides = {
     stopDictation: '停止听写',
     transcribingDictation: '正在转写听写',
     voiceControls: '语音',
+    sessionControls: '会话控制',
     voiceEngine: '语音聊天引擎',
     voiceEngineChained: '语音转文字 + Hermes 语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给 Hermes）',
@@ -3721,6 +3744,8 @@ export const zhOverrides = {
     gitUnusable: 'Hermes 无法在这台电脑上运行 Git，因此无法检查更新。',
     latestBody: '你正在运行最新版本。',
     latestBodyBackend: '后端正在运行最新版本。',
+    latestBodyBackendTrack: track => `后端正在运行最新版本（${track}）。`,
+    latestBodyBackendAhead: track => `后端领先于最新发布版本（${track}）。`,
     allSetTitle: '已是最新',
     availableTitle: '有可用更新',
     availableBody: '新版 Hermes 已可安装。',
@@ -3917,6 +3942,16 @@ export const zhOverrides = {
   },
 
   onboarding: zhOnboarding,
+
+  pageDescriptions: {
+    library: '你的智能体生成或保存的图片、文件和链接，都集中在这里。',
+    agent: '这个智能体可以做什么、知道什么，以及何时自主工作。',
+    providers: '你的智能体所依赖的 AI 服务。使用账号登录或添加密钥。',
+    toolsKeys: '让你的智能体使用外部工具（如网页搜索或语音）的密钥。',
+    mainModel: '新对话开始使用的模型，以及它的思考强度。',
+    behavior: '你的智能体如何与你交流，以及在对话中显示什么。',
+    projectsDiscovery: '你的智能体在这台电脑上的工作位置，以及 Hermes 检查哪些文件夹来查找项目。'
+  },
 
   // Not yet translated — English fallbacks so the free-tier surfaces stay
   // readable until a zh pass lands.
@@ -4753,6 +4788,7 @@ export const zhOverrides = {
     emptySlashCommand: '空 slash 命令',
     slashCommandIgnoredTitle: '命令未发送',
     slashCommandIgnoredBody: 'Slash 命令不能与附件同时使用。请移除附件或单独发送命令。',
+    steerAttachmentsIgnoredBody: '引导消息无法携带附件；请使用 /queue，或在本轮结束后发送。',
     desktopCommands: '桌面端命令',
     skillCommandsAvailable: count => `${count} 个技能命令可用。`,
     warningLine: message => `警告：${message}`,

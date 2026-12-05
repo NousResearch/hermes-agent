@@ -5,6 +5,7 @@ import '../redesign/portal-shell.css'
 import '../redesign/portal-controls.css'
 import '../redesign/portal-floating.css'
 import '../redesign/portal-pages.css'
+import '../redesign/page-section.css'
 
 import { useStore } from '@nanostores/react'
 import { atom, computed } from 'nanostores'

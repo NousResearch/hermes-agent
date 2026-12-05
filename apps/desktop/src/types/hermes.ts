@@ -1604,11 +1604,14 @@ export interface BackendUpdateCheckResponse {
   rollback_to?: null | string
   /** A stable release `hermes update` refuses: the backend stays on its build. */
   held?: 'downgrade' | null
-  /** Update-available only; absent on older backends. */
-  channel?: string
+  /** Resolved update channel (absent/null on main/branch tracks or older backends). */
+  channel?: null | string
   branch?: null | string
-  /** Stable: the release version the update installs, e.g. `0.22.0`. */
+  /** Resolved release version for pinned release channels, e.g. `0.22.0`. */
   source_version?: null | string
+  /** True when the checkout is proven ahead of the channel's latest published release; null when
+   *  that relation is unknown (the backend still keeps its build) or the track pins no release. */
+  ahead_of_release?: boolean | null
   can_apply: boolean
   update_command: string | null
   message: string | null

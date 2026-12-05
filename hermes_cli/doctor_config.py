@@ -2,6 +2,7 @@
 Split out of ``hermes_cli/doctor.py``."""
 
 from __future__ import annotations
+from typing import Any, Callable, Optional
 
 import os
 from hermes_cli.doctor_report import (
@@ -193,7 +194,7 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
             f.issues.append("Run 'hermes setup' to create .env")
 
 
-def _known_provider_ids(cfg: dict) -> tuple[set, list, object, object, object]:
+def _known_provider_ids(cfg: dict) -> tuple[set, list, Optional[Callable[..., Any]], Optional[Callable[..., Any]], Optional[Callable[..., Any]]]:
     """Return (known ids, custom providers, resolve_auth, normalize, resolve_full); any import failure leaves
     the matching resolver as None so validation degrades to "unavailable" rather than crashing doctor."""
     known: set = set()
@@ -406,11 +407,12 @@ def _validate_model_config(config_path, issues: list) -> None:
     known_providers, custom_providers, resolve_auth, normalize, resolve_full = _known_provider_ids(cfg)
     valid_provider_ids = set(known_providers)
     accept = {provider} if provider else set()
-    for known_provider in known_providers if normalize is not None else ():
-        try:
-            valid_provider_ids.add(normalize(known_provider))
-        except Exception:
-            continue
+    if normalize is not None:
+        for known_provider in known_providers:
+            try:
+                valid_provider_ids.add(normalize(known_provider))
+            except Exception:
+                continue
     runtime_provider = catalog_provider = provider
     if provider and provider not in {"auto", "custom"}:
         if resolve_auth is not None:

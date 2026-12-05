@@ -652,6 +652,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         if WhatsAppAdapter._DEFAULT_BRIDGE_DIR is None:
             from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
             WhatsAppAdapter._DEFAULT_BRIDGE_DIR = resolve_whatsapp_bridge_dir()
+        bridge_dir = WhatsAppAdapter._DEFAULT_BRIDGE_DIR
         extra = config.extra
         from hermes_constants import get_hermes_home
         self._profile_home = get_hermes_home()
@@ -668,7 +669,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         except ValueError as exc:
             logger.warning("[whatsapp] %s; using port 3000", exc)
             self._bridge_port = 3000
-        self._bridge_script: str = extra.get("bridge_script", str(self._DEFAULT_BRIDGE_DIR / "bridge.js"))
+        self._bridge_script: str = extra.get("bridge_script", str(bridge_dir / "bridge.js"))
         self._session_path = _session_dir(extra)
         self._reply_prefix: Optional[str] = extra.get("reply_prefix")
         self._web_version_pin = extra.get("web_version")  # whatsapp.web_version; connect() validates it

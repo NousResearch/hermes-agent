@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 import { useI18n } from '@/i18n'
 import { openGlobalSettingsMenu } from '@/store/global-nav'
 
@@ -6,7 +8,17 @@ import type { OverlayNavGroup, OverlayNavLink } from '../overlays/overlay-split-
 import { $widthClass } from '../redesign/breakpoints'
 import { openShellSheet } from '../shell/shell-sheet'
 
-export function SettingsSubpageHeader({ group, child }: { group: OverlayNavGroup; child?: OverlayNavLink }) {
+export function SettingsSubpageHeader({
+  description,
+  group,
+  groupNavigable = true,
+  child
+}: {
+  description?: ReactNode
+  group: OverlayNavGroup
+  groupNavigable?: boolean
+  child?: OverlayNavLink
+}) {
   const { t } = useI18n()
 
   // A third rail level (a plugin's sub-page under Settings ▸ Plugins).
@@ -23,8 +35,10 @@ export function SettingsSubpageHeader({ group, child }: { group: OverlayNavGroup
   return (
     <OverlayBreadcrumbHeader
       child={child}
+      description={description}
       grandchild={grandchild}
       group={group}
+      groupNavigable={groupNavigable}
       onRootClick={openMenu}
       rootLabel={t.commandCenter.settings}
     />

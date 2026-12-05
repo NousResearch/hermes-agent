@@ -7,7 +7,7 @@
 
 import { expect, test } from '@playwright/test'
 
-import { seedUiPreferences } from '../ui-preferences-seed'
+import { CLASSIC_SHELL, seedUiPreferences } from '../ui-preferences-seed'
 
 import { composer, webappLaunchLink, withWebapp } from './harness'
 
@@ -23,6 +23,7 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
 
   await withWebapp('webapp-mobile-keyboard-viewport', async (sandbox, _provider, browser) => {
     seedUiPreferences(sandbox.hermesHome, {
+      ...CLASSIC_SHELL,
       'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE_SEEN),
       'hermes.desktop.interfaceMode.v1': 'advanced'
     })
@@ -78,22 +79,35 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
     await expect(input).toContainText('keep this draft across keyboard resize')
     await expect(input).toBeFocused()
 
-    // The model menu's search field takes focus and can raise the keyboard itself. The row that
-    // anchors the menu stays on screen while the menu is open.
-    await modelRow.locator('[data-testid="model-pill"]').click()
+    // At phone width the model menu lives in the compact controls sheet (HADESK-369). Its search
+    // field takes focus and can raise the keyboard itself; the sheet that anchors the menu stays on
+    // screen, with the search field in view, while the menu is open.
+    await page.getByTestId('composer-compact-controls-trigger').click()
+    const sheet = page.locator('[data-slot="composer-controls-sheet"]')
+
+    await expect(sheet).toBeVisible()
+    await sheet.getByTestId('model-pill').click()
     const modelSearch = page.locator('[data-slot="dropdown-menu-search"] input')
 
     await expect(modelSearch).toBeFocused()
     await page.setViewportSize({ height: 540, width: 412 })
     await expect(html).toHaveAttribute('data-virtual-keyboard', 'open')
-    await expect(modelRow).toBeVisible()
+    await expect(sheet).toBeVisible()
     await expect(modelSearch).toBeInViewport()
-    // A smaller phone's keyboard takes it under 30rem, where the media rule hides the row too.
+    // A smaller phone's keyboard takes it under 30rem, where the media rule hides the model row.
     await page.setViewportSize({ height: 400, width: 412 })
     await expect(html).toHaveAttribute('data-viewport-short', '')
-    await expect(modelRow).toBeVisible()
+    await expect(sheet).toBeVisible()
     await expect(modelSearch).toBeInViewport()
     await page.keyboard.press('Escape')
+    await expect(modelSearch).toBeHidden()
+    // Closing the menu leaves focus in the sheet, not in the composer behind it.
+    await expect(sheet.getByTestId('model-pill')).toBeFocused()
+    // Escape steps out one layer at a time: the pill's focus tooltip, then the sheet.
+    await expect(async () => {
+      await page.keyboard.press('Escape')
+      await expect(sheet).toBeHidden({ timeout: 1_000 })
+    }).toPass({ timeout: 10_000 })
     await page.setViewportSize({ height: 860, width: 412 })
     await expect(html).not.toHaveAttribute('data-virtual-keyboard', /.+/)
 

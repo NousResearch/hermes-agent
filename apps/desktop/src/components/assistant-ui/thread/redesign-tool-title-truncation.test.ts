@@ -101,3 +101,88 @@ describe('portal tool labels claim the free width', () => {
     expect(row?.querySelector(':scope > [data-slot="disclosure-row-toggle"]')).not.toBeNull()
   })
 })
+
+// The live run line is a direct child of the card, not a step row, so it gets
+// no step padding and sat flush against the card border (#163635). It is also
+// a fixed one-line clip window (`styles.css` translates the reel by
+// `--conversation-line-height`), so the inset must not add block padding.
+describe('portal live tool ticker sits inside the run card', () => {
+  it('insets the ticker horizontally and lifts it off the card edge without shrinking its window', () => {
+    const ticker = ruleBody(/\[data-tool-group\][^{]*>\s*\[data-tool-ticker\]\s*\{([^}]*)\}/)
+
+    expect(ticker).toMatch(/padding-inline:\s*1rem/)
+    expect(ticker).toMatch(/margin-block:\s*0\.5rem/)
+    expect(ticker).toMatch(/--conversation-line-height:\s*1rem/)
+    expect(ticker).not.toMatch(/padding-block|padding-(top|bottom)/)
+    expect(ticker).not.toMatch(/(?:^|\s)height:/)
+  })
+
+  it('pins the live row duration to the right edge like an expanded step row', () => {
+    const duration = ruleBody(/\[data-tool-ticker\][\s\S]*?\[data-slot='tool-duration'\]\s*\{([^}]*)\}/)
+
+    expect(duration).toMatch(/margin-inline-start:\s*auto/)
+    expect(duration).toMatch(/flex-shrink:\s*0/)
+  })
+})
+
+// The live activity row is the last line of a run, but it is not another card:
+// under the tool card it inherited the classic surface's 4px scaffold gap and
+// sat flush at x=0 while the card's glyph column starts at 1rem, so the purple
+// pixel crowded the 12px corner and broke the icon/prose axis (#163635).
+describe('portal activity row seats cleanly under prose and tool cards', () => {
+  const STATUS = readFileSync(resolve(process.cwd(), 'src/components/assistant-ui/thread/status.tsx'), 'utf8')
+
+  it('takes the paragraph gap below anything but the first line of the reply', () => {
+    const gap = ruleBody(
+      /\[data-slot='aui_assistant-message-content'\]\s*>\s*:is\(\[data-slot='aui_turn-activity'\], \[data-slot='aui_response-loading'\]\):not\(\.sr-only\):not\(:first-child\)\s*\{([^}]*)\}/
+    )
+
+    expect(gap).toMatch(/margin-top:\s*var\(--paragraph-gap\)/)
+  })
+
+  it('pads to the card’s 1rem icon inset only when it directly follows a tool block', () => {
+    const seat = ruleBody(
+      />\s*:is\(\[data-tool-group\], \[data-tool-row\]\)\s*\+\s*:is\(\[data-slot='aui_turn-activity'\], \[data-slot='aui_response-loading'\]\):not\(\.sr-only\)\s*\{([^}]*)\}/
+    )
+
+    expect(seat).toMatch(/padding-inline-start:\s*1rem/)
+    // A standalone or post-prose row must not inherit the indent: the indent
+    // sits in the tool-card sibling rule above, never in the base row rule.
+    const base = ruleBody(
+      /:root\[data-shell='portal'\]\s+:is\(\[data-slot='aui_turn-activity'\], \[data-slot='aui_response-loading'\]\)\s*\{([^}]*)\}/
+    )
+
+    expect(base).not.toMatch(/padding-inline|margin-inline|padding-left/)
+  })
+
+  it('centres the 12px brand pixel in the card’s 16px glyph column, 8px from the label', () => {
+    const base = ruleBody(
+      /:root\[data-shell='portal'\]\s+:is\(\[data-slot='aui_turn-activity'\], \[data-slot='aui_response-loading'\]\)\s*\{([^}]*)\}/
+    )
+
+    expect(base).toMatch(/align-items:\s*center/)
+    expect(base).toMatch(/gap:\s*0\.5rem/)
+
+    // 12px box + 2px inline margins = the tool glyph's 16px cell, so the
+    // pixel's centre and the label's left edge (16 + 16 + 8 = 40px) match a
+    // tool row exactly.
+    const pixel = ruleBody(
+      />\s*:is\(\[data-tool-group\], \[data-tool-row\]\)\s*\+\s*:is\(\[data-slot='aui_turn-activity'\], \[data-slot='aui_response-loading'\]\):not\(\.sr-only\)[\s\S]*?\.dither\s*\{([^}]*)\}/
+    )
+
+    expect(pixel).toMatch(/margin-inline:\s*0\.125rem/)
+  })
+
+  it('keeps the idle row sr-only so neither rule reserves space for it', () => {
+    // The row's idle state is a class on the same node (status.tsx), and both
+    // placement rules exclude it; an idle tail must stay out of layout while
+    // remaining an exposed live region.
+    expect(STATUS).toMatch(/cn\(!active && 'sr-only'\)/)
+    expect(
+      REDESIGN.match(
+        /:is\(\[data-slot='aui_turn-activity'\], \[data-slot='aui_response-loading'\]\):not\(\.sr-only\):not\(:first-child\)/g
+      )
+    ).toHaveLength(1)
+    expect(REDESIGN).not.toMatch(/\[data-slot='aui_turn-activity'\][^{]*\{[^}]*display:\s*none/)
+  })
+})

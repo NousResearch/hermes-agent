@@ -501,11 +501,7 @@ function useReloadsOwnerChat(): boolean {
 /** The modes the page addresses. An agent's own settings pin this view to that agent and address
  *  every mode, Tools included; classic keeps its single page. The redesign's two pages each own
  *  one half. */
-const capabilityModes = (
-  redesign: boolean,
-  pinned: boolean,
-  surface: CapabilitySurface
-): readonly CapabilityMode[] => {
+const capabilityModes = (redesign: boolean, pinned: boolean, surface: CapabilitySurface): readonly CapabilityMode[] => {
   if (pinned) {
     return CAPABILITY_MODES
   }
@@ -574,8 +570,7 @@ function capabilitiesShellMeta({
   t,
   toolsets
 }: CapabilitiesShellMetaInput): CapabilitiesShellMeta {
-  const tabs =
-    fixedMode || connectorsDrilldown ? [] : capabilityTabs(modes, t, skills, toolsets, connectorsLabel)
+  const tabs = fixedMode || connectorsDrilldown ? [] : capabilityTabs(modes, t, skills, toolsets, connectorsLabel)
 
   if (connectorsFrame) {
     return {

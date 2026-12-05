@@ -367,4 +367,63 @@ describe('useGatewayBoot primary request recovery', () => {
     expect((secondError as Error).message).toContain('session has expired')
     expect(fixture.getMintCalls()).toBe(2)
   })
+
+  it('recovers through one shared dial when the socket drops again while post-reconnect refreshes are still pending', async () => {
+    const heldReconnectRefresh = deferred<void>()
+    let configCalls = 0
+
+    const fixture = mountBootWithRequesters({
+      refreshHermesConfig: async () => {
+        configCalls += 1
+
+        if (configCalls === 2) {
+          await heldReconnectRefresh.promise
+        }
+      }
+    })
+
+    await flushAsync()
+    expect(fixture.getMintCalls()).toBe(1)
+
+    const originalRequest = HermesGateway.prototype.request
+
+    vi.spyOn(HermesGateway.prototype, 'request').mockImplementation(function (
+      this: HermesGateway,
+      method: string,
+      params?: Record<string, unknown>,
+      timeoutMs?: number
+    ) {
+      if ((method === 'session.active_list' || method === 'pet.info') && this.connectionState === 'open') {
+        return Promise.resolve({ ok: method })
+      }
+
+      return originalRequest.call(this, method, params, timeoutMs)
+    })
+
+    act(() => FakeWebSocket.instances[0].drop())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+
+    expect(fixture.getMintCalls()).toBe(2)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    expect(configCalls).toBe(2)
+
+    act(() => FakeWebSocket.instances[1].drop())
+
+    const callA = fixture.requestA('session.active_list')
+    const callB = fixture.requestB('pet.info')
+    await flushAsync()
+
+    await expect(callA).resolves.toEqual({ ok: 'session.active_list' })
+    await expect(callB).resolves.toEqual({ ok: 'pet.info' })
+    expect(fixture.getMintCalls()).toBe(3)
+    expect(FakeWebSocket.instances).toHaveLength(3)
+    expect($gatewayState.get()).toBe('open')
+
+    await act(async () => {
+      heldReconnectRefresh.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  })
 })

@@ -607,6 +607,8 @@ export function useGatewayBoot({
         return
       }
 
+      let runPostReconnectRefresh = false
+
       try {
         // Drop a stale REMOTE backend cache before re-dialing. After sleep/wake a
         // remote backend can become unreachable, but it has no child process
@@ -706,14 +708,10 @@ export function useGatewayBoot({
         // A manual retry may finish after the user has moved to another route.
         if (!manual || (isActivePrimary() && gatewayActivationEpoch() === manual.activationEpoch)) {
           reconcileBusyStatesOnReconnect()
-          wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
-          await Promise.all([
-            callbacksRef.current.refreshHermesConfig().catch(() => undefined),
-            callbacksRef.current.refreshSessions().catch(() => undefined)
-          ])
-        } else {
-          wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
+          runPostReconnectRefresh = true
         }
+
+        wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
       } catch (err) {
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError: recordReauthFailure(err) })
       } finally {
@@ -748,6 +746,13 @@ export function useGatewayBoot({
             scheduleReconnect(manual)
           }
         }
+      }
+
+      if (runPostReconnectRefresh) {
+        await Promise.all([
+          callbacksRef.current.refreshHermesConfig().catch(() => undefined),
+          callbacksRef.current.refreshSessions().catch(() => undefined)
+        ])
       }
     }
 

@@ -56,8 +56,8 @@ async function flushAsync() {
 
 interface MountFixtureOptions {
   onMint?: (callNumber: number) => Promise<string>
-  refreshHermesConfig?: () => Promise<void>
-  refreshSessions?: () => Promise<void>
+  refreshHermesConfig?: (force?: boolean, shouldPublish?: () => boolean) => Promise<void>
+  refreshSessions?: (shouldPublish?: () => boolean) => Promise<void>
 }
 
 function mountBootWithRequesters(options: MountFixtureOptions = {}) {
@@ -380,17 +380,23 @@ describe('useGatewayBoot primary request recovery', () => {
     expect(fixture.getMintCalls()).toBe(2)
   })
 
-  it('recovers through one shared dial when the socket drops again while post-reconnect refreshes are still pending', async () => {
+  it('recovers through one shared dial when the socket drops again while post-reconnect refreshes are still pending and fences stale refresh publication', async () => {
     const heldReconnectRefresh = deferred<void>()
     let configCalls = 0
+    const configPublishPredicates: Array<(() => boolean) | undefined> = []
+    const sessionPublishPredicates: Array<(() => boolean) | undefined> = []
 
     const fixture = mountBootWithRequesters({
-      refreshHermesConfig: async () => {
+      refreshHermesConfig: async (_force, shouldPublish) => {
         configCalls += 1
+        configPublishPredicates.push(shouldPublish)
 
         if (configCalls === 2) {
           await heldReconnectRefresh.promise
         }
+      },
+      refreshSessions: async shouldPublish => {
+        sessionPublishPredicates.push(shouldPublish)
       }
     })
 
@@ -420,6 +426,8 @@ describe('useGatewayBoot primary request recovery', () => {
     expect(fixture.getMintCalls()).toBe(2)
     expect(FakeWebSocket.instances).toHaveLength(2)
     expect(configCalls).toBe(2)
+    expect(configPublishPredicates[1]?.()).toBe(true)
+    expect(sessionPublishPredicates[1]?.()).toBe(true)
 
     act(() => FakeWebSocket.instances[1].drop())
 
@@ -432,6 +440,11 @@ describe('useGatewayBoot primary request recovery', () => {
     expect(fixture.getMintCalls()).toBe(3)
     expect(FakeWebSocket.instances).toHaveLength(3)
     expect($gatewayState.get()).toBe('open')
+    expect(configCalls).toBe(3)
+    expect(configPublishPredicates[1]?.()).toBe(false)
+    expect(sessionPublishPredicates[1]?.()).toBe(false)
+    expect(configPublishPredicates[2]?.()).toBe(true)
+    expect(sessionPublishPredicates[2]?.()).toBe(true)
 
     await act(async () => {
       heldReconnectRefresh.resolve()

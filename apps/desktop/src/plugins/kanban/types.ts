@@ -2,7 +2,7 @@
  *  (`plugins/kanban/dashboard/plugin_api.py`) returns much more per task; we
  *  type only what the UI reads so a schema addition never breaks the build. */
 
-/** One card. `status` is the column id (see COLUMN_META). */
+/** One card. `status` is the native workflow status. */
 export interface KanbanTask {
   id: string
   title: string
@@ -41,8 +41,14 @@ export interface KanbanColumn {
   tasks: KanbanTask[]
 }
 
+export interface KanbanLane {
+  label: string
+  statuses: string[]
+}
+
 export interface KanbanBoard {
   columns: KanbanColumn[]
+  layout?: KanbanLane[]
   tenants: string[]
   assignees: string[]
   latest_event_id: number

@@ -910,6 +910,40 @@ dashboard:
 
 Each key is optional and falls back to the shown default.
 
+#### Per-board lanes in Hermes Desktop
+
+Set `dashboard.kanban.board_layouts` in the backend profile's `config.yaml` to choose the
+labels, order, and native statuses for the lanes on particular boards. The keys are board
+slugs (use `default` for the default board). For example, the `shipping` board can show five lanes:
+
+```yaml
+dashboard:
+  kanban:
+    board_layouts:
+      shipping:
+        - {label: ToDo, statuses: [triage, todo]}
+        - {label: DoNext, statuses: [scheduled, ready]}
+        - {label: Doing, statuses: [running]}
+        - {label: Blocked, statuses: [blocked, review]}
+        - {label: Done, statuses: [done]}
+```
+
+Every native status must appear exactly once. Each lane needs a non-empty label and at
+least one status. Labels are literal display text; environment references are not expanded.
+Lane order and the order of the status groups within each lane follow
+the lists in YAML. Invalid layouts fall back to the native view and log a warning on the
+backend. Archived cards still appear in their own column when the archived filter is enabled.
+
+Desktop disables card drag-and-drop and per-lane creation on custom boards. Use the board's
+New Task button or the card, bulk, and task-detail actions, which still target native statuses.
+Only cards in the native `running` status can show worker activity. The **Group Running by
+profile** option requires `running` to have a lane of its own.
+
+`GET /api/plugins/kanban/board` still returns the native `columns` and task `status` values.
+For a configured board with a valid layout it also returns `layout`, an ordered array of
+`{label, statuses}` objects. Clients that read only `columns`, including the browser dashboard,
+continue to show the native columns.
+
 ### Security model
 
 The dashboard's HTTP auth middleware [explicitly skips `/api/plugins/`](./extending-the-dashboard#backend-api-routes) — plugin routes are unauthenticated by design because the dashboard binds to localhost by default. That means the kanban REST surface is reachable from any process on the host.

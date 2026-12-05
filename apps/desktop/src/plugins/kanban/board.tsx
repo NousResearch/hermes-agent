@@ -86,7 +86,7 @@ import { BoardSwitcher } from './board-switcher'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
 import { OrchestrationPanel } from './orchestration'
-import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate } from './types'
+import { columnMeta, type KanbanBoard, type KanbanColumn, type KanbanTask, type TaskEstimate } from './types'
 import {
   $newTaskLane,
   ago,
@@ -250,6 +250,7 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
 
 function Card({
   columns,
+  draggable,
   onDelete,
   onMove,
   onOpen,
@@ -259,6 +260,7 @@ function Card({
   tenants
 }: {
   columns: string[]
+  draggable: boolean
   onDelete: (id: string) => void
   onMove: (id: string, status: string) => void
   onOpen: (id: string) => void
@@ -279,17 +281,24 @@ function Card({
       <ContextMenuTrigger asChild>
         <div
           className={cn(
-            'group relative flex cursor-grab flex-col gap-2 rounded-md border border-(--ui-stroke-tertiary) border-l-2 bg-(--ui-bg-elevated) p-2.5',
+            'group relative flex flex-col gap-2 rounded-md border border-(--ui-stroke-tertiary) border-l-2 bg-(--ui-bg-elevated) p-2.5',
             // Hover matches the provider-picker rows: a quiet primary fill;
             // selected = the theme's focus color (same as a focused input).
-            'transition-colors hover:bg-primary/[0.06] active:cursor-grabbing',
+            'transition-colors hover:bg-primary/[0.06]',
+            draggable ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer',
             selected && 'border-(--dt-composer-ring) bg-[color-mix(in_srgb,var(--dt-composer-ring)_7%,transparent)]',
             dragging && 'opacity-40'
           )}
-          draggable
+          draggable={draggable}
           onClick={event => (event.metaKey || event.ctrlKey ? onToggleSelect(task.id) : onOpen(task.id))}
           onDragEnd={() => setDragging(false)}
           onDragStart={event => {
+            if (!draggable) {
+              event.preventDefault()
+
+              return
+            }
+
             event.dataTransfer.setData('text/plain', task.id)
             event.dataTransfer.effectAllowed = 'move'
             // Snapshot the drag image before dimming the source, so the ghost
@@ -347,10 +356,62 @@ function Card({
 
 // ── column ───────────────────────────────────────────────────────────────────
 
+interface DisplayColumn extends KanbanColumn {
+  label?: string
+  statuses?: string[]
+}
+
+function displayColumns(board: KanbanBoard): DisplayColumn[] {
+  if (!board.layout?.length) {
+    return board.columns
+  }
+
+  const remaining = new Map(board.columns.map(column => [column.name, column]))
+  const archived = remaining.get('archived')
+  remaining.delete('archived')
+  const lanes: DisplayColumn[] = []
+
+  for (const { label, statuses } of board.layout) {
+    let tasks: KanbanTask[] = []
+
+    for (const status of statuses) {
+      const column = remaining.get(status)
+
+      if (!column) {
+        return board.columns
+      }
+
+      tasks = tasks.concat(column.tasks)
+      remaining.delete(status)
+    }
+
+    lanes.push({ label, name: `layout-${statuses.join('-')}`, statuses, tasks })
+  }
+
+  if (remaining.size > 0) {
+    return board.columns
+  }
+
+  return archived ? [...lanes, archived] : lanes
+}
+
+function emptyBoardMessage(total: number, customLayout: boolean, filters: string[], noMatch: string, noTasks: string) {
+  if (total > 0) {
+    return null
+  }
+
+  if (filters.some(Boolean)) {
+    return noMatch
+  }
+
+  return customLayout ? null : noTasks
+}
+
 function Column({
   collapsed,
   column,
   columns,
+  customLayout,
   onAdd,
   onDelete,
   onDropTask,
@@ -362,8 +423,9 @@ function Column({
   tenants
 }: {
   collapsed: boolean
-  column: { name: string; tasks: KanbanTask[] }
+  column: DisplayColumn
   columns: string[]
+  customLayout: boolean
   onAdd: (status: string) => void
   onDelete: (id: string) => void
   onDropTask: (id: string, status: string) => void
@@ -376,15 +438,17 @@ function Column({
 }) {
   const k = useKanban()
   const [over, setOver] = useState(false)
-  const meta = columnMeta(column.name)
-  const label = columnLabel(k, column.name)
-  const locked = isLockedTarget(column.name)
+  const nativeStatus = (column.statuses?.length === 1 && column.statuses[0]) || column.name
+  const meta = columnMeta(nativeStatus)
+  const label = column.label ?? columnLabel(k, nativeStatus)
+  const help = column.statuses?.map(status => columnLabel(k, status)).join(', ') ?? columnHelp(k, nativeStatus)
+  const locked = isLockedTarget(nativeStatus)
   const byProfile = useValue($lanesByProfile)
 
   // The dashboard's "lanes by profile": sub-group Running by assignee so a
   // fleet's in-flight work reads per-worker. Null = flat (off, or trivial).
   const lanes = useMemo(() => {
-    if (!byProfile || column.name !== 'running' || column.tasks.length === 0) {
+    if (!byProfile || nativeStatus !== 'running' || column.tasks.length === 0) {
       return null
     }
 
@@ -396,38 +460,43 @@ function Column({
     }
 
     return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b))
-  }, [byProfile, column])
+  }, [byProfile, column.tasks, nativeStatus])
 
-  const dragHandlers = {
-    onDragLeave: () => setOver(false),
-    onDragOver: (event: ReactDragEvent<HTMLElement>) => {
-      // Locked lanes don't preventDefault → the OS shows the no-drop cursor
-      // and the drop event never fires. The lane is honest about itself.
-      if (locked) {
-        event.dataTransfer.dropEffect = 'none'
+  const dragHandlers = customLayout
+    ? {}
+    : {
+        onDragLeave: () => setOver(false),
+        onDragOver: (event: ReactDragEvent<HTMLElement>) => {
+          // Locked lanes don't preventDefault → the OS shows the no-drop cursor
+          // and the drop event never fires. The lane is honest about itself.
+          if (locked) {
+            event.dataTransfer.dropEffect = 'none'
 
-        return
+            return
+          }
+
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'move'
+          setOver(true)
+        },
+        onDrop: (event: ReactDragEvent<HTMLElement>) => {
+          event.preventDefault()
+          setOver(false)
+          const id = event.dataTransfer.getData('text/plain')
+
+          if (id) {
+            onDropTask(id, column.name)
+          }
+        }
       }
 
-      event.preventDefault()
-      event.dataTransfer.dropEffect = 'move'
-      setOver(true)
-    },
-    onDrop: (event: ReactDragEvent<HTMLElement>) => {
-      event.preventDefault()
-      setOver(false)
-      const id = event.dataTransfer.getData('text/plain')
+  const wash =
+    over && !locked && !customLayout
+      ? 'bg-(--ui-bg-quinary)'
+      : 'bg-[color-mix(in_srgb,var(--ui-bg-quinary)_50%,transparent)]'
 
-      if (id) {
-        onDropTask(id, column.name)
-      }
-    }
-  }
-
-  const wash = over && !locked ? 'bg-(--ui-bg-quinary)' : 'bg-[color-mix(in_srgb,var(--ui-bg-quinary)_50%,transparent)]'
-
-  // Collapsed = a thin vertical rail: dot, sideways label, count. Still a live
-  // drop target (drop straight onto the rail); click expands. The dot sits in
+  // Collapsed = a thin vertical rail: dot, sideways label, count. Native lanes
+  // still accept drops on the rail. Click expands. The dot sits in
   // the same h-5 header row as an expanded lane's, so dots align across the
   // board regardless of collapse state.
   if (collapsed) {
@@ -445,7 +514,12 @@ function Column({
         <span className="grid h-5 shrink-0 place-items-center">
           <span className="size-1.5 rounded-full" style={{ backgroundColor: meta.tone }} />
         </span>
-        <span className="text-[0.6875rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary) [writing-mode:vertical-rl]">
+        <span
+          className={cn(
+            'text-[0.6875rem] font-medium tracking-wide text-(--ui-text-tertiary) [writing-mode:vertical-rl]',
+            !column.label && 'uppercase'
+          )}
+        >
           {label}
         </span>
         {column.tasks.length > 0 && (
@@ -462,8 +536,13 @@ function Column({
     >
       <header className="mb-1.5 flex h-5 items-center gap-1.5 px-1">
         <span className="size-1.5 rounded-full" style={{ backgroundColor: meta.tone }} />
-        <Tip label={columnHelp(k, column.name)}>
-          <span className="cursor-help text-[0.6875rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)">
+        <Tip label={help}>
+          <span
+            className={cn(
+              'cursor-help text-[0.6875rem] font-medium tracking-wide text-(--ui-text-tertiary)',
+              !column.label && 'uppercase'
+            )}
+          >
             {label}
           </span>
         </Tip>
@@ -489,6 +568,7 @@ function Column({
                 {tasks.map(task => (
                   <Card
                     columns={columns}
+                    draggable={!customLayout}
                     key={task.id}
                     onDelete={onDelete}
                     onMove={onMove}
@@ -504,6 +584,7 @@ function Column({
           : column.tasks.map(task => (
               <Card
                 columns={columns}
+                draggable={!customLayout}
                 key={task.id}
                 onDelete={onDelete}
                 onMove={onMove}
@@ -517,7 +598,7 @@ function Column({
         {/* Jira-style lane add — dashed, faded in on lane hover. Opacity (not
             display) so it always holds its slot and never thrashes layout.
             Locked lanes get none: you can't create into a system state. */}
-        {!locked && (
+        {!locked && !customLayout && (
           <button
             aria-label={k.newTaskIn(label)}
             className="flex shrink-0 items-center justify-center rounded-md border border-dashed border-(--ui-stroke-secondary) py-1.5 text-(--ui-text-tertiary) opacity-0 transition-[opacity,color,border-color] group-hover/col:opacity-100 hover:border-(--ui-text-quaternary) hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100"
@@ -905,6 +986,7 @@ function FilterMenu({
   const k = useKanban()
   const active = Boolean(assignee || tenant || archived)
   const lanesByProfile = useValue($lanesByProfile)
+  const mixedRunningLane = board.layout?.some(({ statuses }) => statuses.length > 1 && statuses.includes('running'))
 
   const check = (on: boolean) => (on ? <Codicon className="ml-auto" name="check" size="0.8rem" /> : null)
 
@@ -952,9 +1034,9 @@ function FilterMenu({
           {k.showArchived}
           {check(archived)}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => $lanesByProfile.set(!lanesByProfile)}>
+        <DropdownMenuItem disabled={mixedRunningLane} onSelect={() => $lanesByProfile.set(!lanesByProfile)}>
           {k.groupRunning}
-          {check(lanesByProfile)}
+          {check(lanesByProfile && !mixedRunningLane)}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -1204,7 +1286,10 @@ export function KanbanBoardPage() {
     return { ...board, columns: board.columns.map(col => ({ ...col, tasks: col.tasks.filter(keep) })) }
   }, [board, search, tenant, assignee])
 
-  const total = filtered?.columns.reduce((sum, col) => sum + col.tasks.length, 0) ?? 0
+  const displayed = useMemo(() => (filtered ? displayColumns(filtered) : []), [filtered])
+  const customLayout = displayed.some(column => column.label !== undefined)
+  const total = displayed.reduce((sum, col) => sum + col.tasks.length, 0)
+  const emptyMessage = emptyBoardMessage(total, customLayout, [search, tenant, assignee], k.noMatch, k.noTasks)
 
   const moveMut = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) => patchTask(id, { status }),
@@ -1293,7 +1378,7 @@ export function KanbanBoardPage() {
   // moved) costs no extra render, and nothing lags a render behind the value
   // it mirrors.
   const lanePhase = filtered
-    ? filtered.columns.map(col => `${col.name}:${col.tasks.length === 0 ? 'empty' : 'full'}`).join('|')
+    ? displayed.map(col => `${col.name}:${col.tasks.length === 0 ? 'empty' : 'full'}`).join('|')
     : null
 
   const [prevLanePhase, setPrevLanePhase] = useState<null | string>(null)
@@ -1396,11 +1481,11 @@ export function KanbanBoardPage() {
         <div className="grid flex-1 place-items-center">
           <Loader type="lemniscate-bloom" />
         </div>
-      ) : total === 0 ? (
+      ) : emptyMessage !== null ? (
         <div className="grid flex-1 place-items-center px-4 text-center">
           <div className="flex flex-col items-center gap-2">
             <Codicon className="text-(--ui-text-quaternary)" name="project" size="1.25rem" />
-            <p className="text-xs text-(--ui-text-tertiary)">{search || tenant || assignee ? k.noMatch : k.noTasks}</p>
+            <p className="text-xs text-(--ui-text-tertiary)">{emptyMessage}</p>
             <Button className="mt-0.5" onClick={() => setAddStatus('triage')} size="sm" variant="outline">
               <Codicon name="add" size="0.75rem" />
               {k.newTask}
@@ -1413,7 +1498,7 @@ export function KanbanBoardPage() {
           onMouseDown={onMouseDown}
           ref={lanesRef}
         >
-          {filtered.columns.map(col => {
+          {displayed.map(col => {
             const auto = boardHasWork && col.tasks.length === 0
 
             return (
@@ -1421,6 +1506,7 @@ export function KanbanBoardPage() {
                 collapsed={laneOverrides[col.name] ?? auto}
                 column={col}
                 columns={columnNames}
+                customLayout={customLayout}
                 key={col.name}
                 onAdd={setAddStatus}
                 onDelete={id => deleteMut.mutate(id)}

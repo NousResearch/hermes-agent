@@ -821,14 +821,16 @@ def detect_stale_running(
 
 
 def reconcile_orphaned_running(conn: sqlite3.Connection) -> list[str]:
-    """Requeue ``running`` cards with broken claim bookkeeping; returns their ids.
+    """Reconcile orphaned ``running`` cards; returns their ids.
 
     A task ``running`` with NULL ``claim_lock``/``claim_expires`` (crash
     mid-claim, manual SQL, DB restore) is a zombie forever: ``release_stale_claims``
     needs ``claim_expires``, ``detect_crashed_workers`` needs a host-local lock +
-    pid, ``detect_stale_running`` is off by default. Orphans go back to ``ready``
-    with a comment, leaked run closed, ``reconciled`` event; a row with a live
-    host-local PID is deferred so no duplicate spawns beside it.
+    pid, ``detect_stale_running`` is off by default. An orphan whose latest
+    review-lifecycle run is ``review_requested`` is restored to ``review``;
+    a later ``changes_requested`` routes it back to the legacy ``ready`` fallback.
+    A row with a live host-local PID is deferred so no
+    duplicate spawns beside it.
     """
     now = int(time.time())
     reconciled: list[str] = []
@@ -853,36 +855,61 @@ def reconcile_orphaned_running(conn: sqlite3.Connection) -> list[str]:
         with _kb.write_txn(conn):
             if owner_reclaim_blocked(conn, tid):
                 continue
+            evidence_run = conn.execute(
+                "SELECT id, outcome FROM task_runs WHERE task_id = ? "
+                "AND outcome IN ('review_requested', 'changes_requested') "
+                "ORDER BY id DESC LIMIT 1",
+                (tid,),
+            ).fetchone()
+            target_status = "review" if evidence_run and evidence_run["outcome"] == "review_requested" else "ready"
             cur = conn.execute(
-                "UPDATE tasks SET status = 'ready', claim_lock = NULL, "
+                "UPDATE tasks SET status = ?, claim_lock = NULL, "
                 "claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL, "
                 "last_heartbeat_at = NULL "
                 "WHERE id = ? AND status = 'running' "
                 "  AND claim_lock IS ? AND claim_expires IS ?",
-                (tid, row["claim_lock"], row["claim_expires"]),
+                (target_status, tid, row["claim_lock"], row["claim_expires"]),
             )
             if cur.rowcount != 1:
                 continue
+            restored_review = target_status == "review"
             payload = {
-                "reason": "orphaned_running",
+                "reason": (
+                    "orphaned_running_with_prior_review_requested"
+                    if restored_review else "orphaned_running"
+                ),
                 "claim_lock": row["claim_lock"],
                 "claim_expires": _kb._to_epoch(row["claim_expires"]),
                 "worker_pid": int(pid) if pid else None,
                 "now": now,
             }
+            if evidence_run is not None:
+                payload.update({
+                    "evidence_run_id": int(evidence_run["id"]),
+                    "evidence_outcome": evidence_run["outcome"],
+                })
             run_id = _kb._end_run(
                 conn, tid,
                 outcome="reclaimed", status="reclaimed",
                 error="orphaned running card (broken claim bookkeeping)",
                 metadata=payload,
             )
-            _kb._insert_comment(
-                conn, tid, "dispatcher",
-                "reconciliation: card was 'running' with no valid claim "
-                "(dead/gone worker) — requeued to ready",
-                now,
-            )
-            _kb._append_event(conn, tid, "reconciled", payload, run_id=run_id)
+            if restored_review:
+                _kb._insert_comment(
+                    conn, tid, "dispatcher",
+                    "reconciliation: card was 'running' with no valid claim "
+                    "(dead/gone worker) after a review handoff — restored to review",
+                    now,
+                )
+                _kb._append_event(conn, tid, "reconciled_to_review", payload, run_id=run_id)
+            else:
+                _kb._insert_comment(
+                    conn, tid, "dispatcher",
+                    "reconciliation: card was 'running' with no valid claim "
+                    "(dead/gone worker) — requeued to ready",
+                    now,
+                )
+                _kb._append_event(conn, tid, "reconciled", payload, run_id=run_id)
             reconciled.append(tid)
         _kb._log.info(
             "kanban reconcile: requeued orphaned running task %s "
@@ -2185,9 +2212,15 @@ def _dispatch_once_locked(
         return result
 
     ready_rows = _lane_rows(conn, "ready")
+    # Do not dispatch a review handoff recovered in this tick: reconciliation
+    # restores durable review state; a later tick may claim it normally.
+    reconciled_this_tick = set(result.reconciled_orphans)
     # Review rows are enumerated up front so the budget split can see whether
     # review work exists at all.
-    review_rows = _lane_rows(conn, "review") if review_dispatch_enabled() else []
+    review_rows = [
+        row for row in _lane_rows(conn, "review")
+        if row["id"] not in reconciled_this_tick
+    ] if review_dispatch_enabled() else []
     # Per-profile cap. Deferred tasks go to skipped_per_profile_capped, not
     # skipped_unassigned — "busy, retry later" differs from "needs routing".
     # Resolved BEFORE the review reservation so the reservation can see which

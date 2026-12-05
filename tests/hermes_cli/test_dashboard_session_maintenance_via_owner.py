@@ -71,10 +71,11 @@ def home(monkeypatch, tmp_path):
 
     from hermes_cli import gateway_client, gateway_runtime
     monkeypatch.setattr(gateway_client, 'connect_gateway', owner_socket)
-    state = SimpleNamespace(endpoint=object())  # an endpoint pinned to its own home
+    state = SimpleNamespace(endpoint=object(), state=None, reason_code=None)  # an endpoint pinned to its own home
     monkeypatch.setattr(gateway_runtime, 'discover_gateway_endpoint',
-                        lambda home, **_: SimpleNamespace(state='ready' if state.endpoint else 'absent',
-                                                          endpoint=state.endpoint, reason_code=None, detail=None))
+                        lambda home, **_: SimpleNamespace(state=state.state or ('ready' if state.endpoint else 'absent'),
+                                                          endpoint=state.endpoint, reason_code=state.reason_code,
+                                                          detail=None))
     with handle:
         yield SimpleNamespace(handle=handle, authority=authority, retired=retired, calls=calls, state=state,
                               path=tmp_path)
@@ -172,6 +173,23 @@ async def test_a_held_lock_with_no_reachable_owner_keeps_the_refusal(owned):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('state, reason, expected', [
+    ('starting', None, 'owner_unavailable: starting: '),
+    ('draining', 'update_paused', 'owner_unavailable: update_paused: '),
+], ids=['starting', 'draining'])
+async def test_a_starting_or_draining_owner_answers_retryable_503(owned, caplog, state, reason, expected):
+    owned.state.endpoint = None
+    owned.state.state = state
+    owned.state.reason_code = reason
+    with caplog.at_level('WARNING', logger='hermes_cli.web_server'), pytest.raises(HTTPException) as unavailable:
+        await routes.delete_empty_sessions_endpoint(profile=None)
+    assert unavailable.value.status_code == 503 and unavailable.value.detail.startswith(expected)
+    assert session_row(owned.handle, 'empty') is not None and not owned.calls
+    assert [r for r in caplog.records if 'gateway owner not reachable' in r.getMessage()]
+    assert not [r for r in caplog.records if 'session write refused' in r.getMessage()]
+
+
+@pytest.mark.asyncio
 async def test_a_hand_over_logs_a_refusal_only_when_it_is_the_answer(owned, caplog):
     with caplog.at_level('WARNING', logger='hermes_cli.web_server'):
         assert (await routes.delete_empty_sessions_endpoint(profile=None))['deleted'] == 1
@@ -180,6 +198,7 @@ async def test_a_hand_over_logs_a_refusal_only_when_it_is_the_answer(owned, capl
     with caplog.at_level('WARNING', logger='hermes_cli.web_server'), pytest.raises(HTTPException):
         await routes.delete_empty_sessions_endpoint(profile=None)
     assert [r for r in caplog.records if 'session write refused' in r.getMessage()]
+
 
 @pytest.mark.asyncio
 async def test_a_hermes_cloud_agent_logs_the_refusal_it_answers(owned, monkeypatch, caplog):

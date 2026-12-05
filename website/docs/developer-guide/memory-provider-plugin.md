@@ -135,9 +135,13 @@ fields; callers may initialize a provider without an agent or a session database
 | `resumed` | `True` when an earlier turn of this session id ran (the agent continues a stored transcript: `--resume`, a gateway chat after a restart, a reopened Desktop/TUI session). `False` for a new session id: a subagent, a cron run, a fresh chat. A `/branch` child seeded with copied history is `True`. A mid-process `/resume` arrives through `on_session_switch()` instead. |
 | `message_count` | Messages already stored for this session id. On TUI/Desktop it can include the prompt being submitted, so a fresh chat may report `1` with `resumed` `False`. |
 | `agent_workspace`, `agent_context` | Runtime agent scope. `agent_workspace` is `hermes`; `agent_context` is `cron` for scheduler runs, `subagent` for `delegate_task` children, else `primary` — skip automatic writes for the non-primary values. |
+| `scope_id`, `access_group`, `access_group_restricted` | The server and the [access group](plugins/index.md#add-fields-to-access-groups) the agent's turn runs for, and whether that group is restricted. Always passed: `None`, `None`, `False` outside a server `gateway.access_groups` governs. Agents built in a copy of a turn's context (`/background`, `delegate_task` children) get the turn's group; cron runs get none. |
+| `access_fields` | The group's values in your provider's namespace (the name `memory.provider` selects it by), only when your provider registered them with `ctx.register_access_fields` and every value is valid; `{}` otherwise. An `env_name` value is the variable's name: read the value with `get_secret(name)` in `initialize`. |
+| `restricted_profile` | `True` when some restricted access group runs in this profile, on every build (gateway, CLI, cron, forks), including ones without an access group. A provider that uses access fields reads and writes nothing while this is `True` and `access_fields` is empty. |
 
 Read optional keys with `kwargs.get(...)`; older Hermes versions omit the newer ones (`resumed`,
-`message_count`).
+`message_count`, the access-group keys). When a group's fields or prompt change, the gateway builds
+a new agent and calls `initialize` again; bind them there, never per call.
 
 `on_turn_start(turn_number, message, **kwargs)` receives `model` (the turn's primary model id at
 turn start; `""` when unset, a preset name under mixture-of-agents) and the turn's author:

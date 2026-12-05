@@ -3,6 +3,7 @@ and build the kwargs ``MemoryProvider.initialize`` receives."""
 
 from __future__ import annotations
 
+import copy
 import logging
 from contextlib import suppress
 from typing import Any
@@ -157,4 +158,63 @@ def _memory_provider_init_kwargs(agent, platform) -> dict[str, Any]:
         from hermes_cli.profiles import get_active_profile_name
         kwargs["agent_identity"] = get_active_profile_name()
         kwargs["agent_workspace"] = "hermes"
+    kwargs.update(access_init_kwargs())
     return kwargs
+
+
+def _access_state() -> tuple[Any, bool]:
+    """``(current_access(), restricted_profile)`` for the agent being built: the access group of the
+    gateway turn it serves (``None`` outside one) and whether some restricted access group runs in
+    this profile. A failure to tell reads as restricted, never as open."""
+    from gateway import access_groups
+    access = None
+    try:
+        access = access_groups.current_access()
+    except Exception:
+        logger.warning("Access group of this turn unreadable; the memory provider gets none", exc_info=True)
+    try:
+        from hermes_cli.profiles import get_active_profile_name
+        restricted = get_active_profile_name() in access_groups.restricted_profiles()
+    except Exception:  # fail closed: restricted
+        logger.warning("Could not tell whether a restricted access group runs in this profile; assuming one does",
+                       exc_info=True)
+        restricted = True
+    return access, restricted
+
+
+def access_init_kwargs() -> dict[str, Any]:
+    """What every ``MemoryProvider.initialize`` gets about access groups, set or not: ``scope_id``,
+    ``access_group``, ``access_group_restricted`` (the group's), ``access_fields`` (only the
+    namespace of the provider ``memory.provider`` names, valid against the schema that provider
+    registered from this home) and ``restricted_profile``."""
+    access, restricted_profile = _access_state()
+    fields: dict[str, Any] = {}
+    if access is not None:
+        with suppress(Exception):
+            from hermes_cli import access_fields
+            from hermes_cli.config import load_config_readonly
+            from hermes_cli.profile_memory_config import active_memory_provider
+            provider = active_memory_provider(load_config_readonly())
+            values = dict(access.fields_for(provider)) if provider else {}
+            if provider and values and not access_fields.validate(provider, values, home=get_hermes_home()):
+                fields = copy.deepcopy(values)
+    return {
+        "scope_id": access.scope_id if access else None,
+        "access_group": access.group if access else None,
+        "access_group_restricted": bool(access.restricted) if access else False,
+        "access_fields": fields,
+        "restricted_profile": restricted_profile,
+    }
+
+
+def access_signature() -> str:
+    """The part of a cached agent's signature its access group decides: ``""`` outside access groups
+    (the signature stays as it was), else a digest of the group, its valid fields and
+    ``restricted_profile``, so a change there builds a new agent whose provider is initialized anew."""
+    access, restricted_profile = _access_state()
+    if access is None and not restricted_profile:
+        return ""
+    from gateway.access_prompt import digest
+    group = None if access is None else [access.platform, access.scope_id, access.group, access.restricted,
+                                         dict(access.fields)]
+    return digest([group, restricted_profile])

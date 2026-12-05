@@ -464,19 +464,23 @@ def _group(index: int, raw: Any) -> AccessGroup:
     if not isinstance(prompt, str) or len(prompt) > MAX_PROMPT:
         raise _Invalid(f"{where}: prompt must be text of at most {MAX_PROMPT} characters")
     return AccessGroup(name=name, profile=profile, users=users, roles=roles, restricted=restricted, admin=admin,
-                       prompt=prompt, fields=_fields(raw.get("fields", {}), where), users_from=tuple(users_from))
+                       prompt=prompt, fields=_fields(raw.get("fields", {}), where, profile),
+                       users_from=tuple(users_from))
 
 
-def _fields(raw: Any, where: str) -> Mapping[str, Mapping[str, Any]]:
-    """Plugin id -> values. A plugin with a registered schema must validate; one without is kept
-    (and passed on nowhere, ``hermes_cli.access_fields.valid_namespaces``)."""
+def _fields(raw: Any, where: str, profile: str) -> Mapping[str, Mapping[str, Any]]:
+    """Plugin id -> values. A plugin with a schema registered from *profile*'s home must validate; one
+    without is kept (and passed on nowhere, ``hermes_cli.access_fields.valid_namespaces``)."""
     from hermes_cli import access_fields
+    from hermes_cli.profiles import get_profile_dir
+    home = get_profile_dir(profile)
     if not isinstance(raw, dict) or not all(isinstance(plugin, str) and isinstance(values, dict)
                                             and all(isinstance(name, str) for name in values)
                                             for plugin, values in raw.items()):
         raise _Invalid(f"{where}: fields must map plugin ids to field values")
     for plugin, values in raw.items():
-        if access_fields.schema_for(plugin) is not None and (problems := access_fields.validate(plugin, values)):
+        if access_fields.schema_for(plugin, home=home) is not None and (
+                problems := access_fields.validate(plugin, values, home=home)):
             raise _Invalid(f"{where}: fields.{problems[0]}")
     return MappingProxyType({plugin: MappingProxyType(dict(values)) for plugin, values in raw.items()})
 
@@ -862,9 +866,15 @@ def current_access() -> Optional[AccessContext]:
     group = _group_in(runner, outcome, profile) if outcome.access.admitted or _role_checked(source) else None
     if group is None:
         return None
-    # Read-only views of copies: a plugin cannot change the group, nor what the next caller is given.
-    fields = {plugin: MappingProxyType(copy.deepcopy(dict(values)))
-              for plugin, values in access_fields.valid_namespaces(group.fields).items()}
+    # Only what the serving profile's plugins registered; read-only views of copies: a plugin cannot
+    # change the group, nor what the next caller is given.
+    try:
+        home = _served_home(runner, group.profile)
+    except Exception:  # the served set cannot be read: no plugin's fields
+        logger.debug("Access groups: the home of profile %r is unknown, no fields", group.profile, exc_info=True)
+        home = None
+    fields = {plugin: MappingProxyType(copy.deepcopy(dict(values))) for plugin, values in
+              (access_fields.valid_namespaces(group.fields, home=home) if home is not None else {}).items()}
     return AccessContext(platform=source.platform.value, scope_id=str(source.scope_id), group=group.name,
                          profile=profile, restricted=group.restricted, admin=group.admin,
                          fields=MappingProxyType(fields))

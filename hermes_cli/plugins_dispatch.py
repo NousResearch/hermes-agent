@@ -49,11 +49,14 @@ _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
     "pre_command",
     # Fires inside the compression commit window (lease held): a hung plugin must not wedge the session.
     "post_compaction",
+    # Before a governed server's turn, in pre-agent setup: a hung plugin must not hold the turn.
+    "access_group_fields",
 }
 # Hooks whose calls are told apart by another payload field: one session's commands are one
 # sequence, so a still-running callback skips that session's next command, not another session's.
 _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
     "pre_command": ("session_key",), "post_compaction": ("session_id",), "on_session_open": ("session_id",),
+    "access_group_fields": ("session_key",),
 }
 
 # Policy hooks: timeout / still-running must fail closed (block the tool).
@@ -245,7 +248,37 @@ def resolve_plugin_command_result(result: Any) -> Any:
     return outcome.get("value")
 
 
+async def _await_on_own_thread(fn: Callable[..., Any], *args: Any, name: str) -> Any:
+    """``fn(*args)`` on a daemon thread of its own, in the awaiting task's context: neither the event
+    loop nor its default executor (which the gateway's inbound path uses) waits on it. What ``fn``
+    raises is raised here."""
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    def settle(result: Any, error: Optional[BaseException]) -> None:
+        if not done.done():
+            done.set_exception(error) if error is not None else done.set_result(result)
+
+    def run() -> None:
+        try:
+            outcome: tuple[Any, Optional[BaseException]] = (fn(*args), None)
+        except BaseException as exc:  # health: allow BLE001 -- handed to the awaiting task, which decides
+            outcome = (None, exc)
+        try:
+            loop.call_soon_threadsafe(settle, *outcome)
+        except RuntimeError:  # the loop closed while fn ran: nobody awaits it any more
+            logger.debug("%s finished after its loop closed", name)
+
+    threading.Thread(target=contextvars.copy_context().run, args=(run,), name=name, daemon=True).start()
+    return await done
+
+
 class PluginDispatchMixin:
+    # Set by PluginManager.__init__.
+    _hook_timeout_lock: threading.Lock
+    _hook_timeout_suppressed_until: dict[tuple, float]
+    _hook_timeout_suppression_seconds: float
+
     @staticmethod
     def _hook_callback_kwargs(callback: Callable, payload: dict[str, Any]) -> dict[str, Any]:
         """The slice of *payload* a callback accepts: everything for ``**kwargs`` (or
@@ -647,6 +680,56 @@ class PluginDispatchMixin:
                 if fail_closed:
                     results.append(_policy_error_block_directive(hook_name, cb, exc))
         return results
+
+    async def ainvoke_hook_callback(self, hook_name: str, callback: Callable, /, **kwargs: Any) -> tuple[bool, Any]:
+        """One callback of a fail-open *hook_name* for a caller on an event loop that must not wait on it:
+        ``(answered, result)``. ``answered`` is False when it raised, timed out or was skipped after a
+        timeout, each reported as :meth:`invoke_hook` reports it; ``result`` is what :meth:`invoke_hook`
+        would collect from it. An ``async def`` callback is awaited on the loop, for a bounded hook under
+        ``plugins.hook_callback_timeout`` (cancelled when it passes, then suppressed like a plain callback
+        that timed out); any other runs :meth:`invoke_hook`'s path on a daemon thread of its own, so
+        neither the loop nor its default executor waits on it. Whatever the callback raises, cancellation
+        included, is its failure; only a cancellation of the awaiting task passes. A hook that must fail
+        closed or run on its caller's thread raises ``ValueError``: use :meth:`invoke_hook` for it."""
+        if hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS or hook_name in _HOOK_CALLER_THREAD_HOOKS:
+            raise ValueError(f"hook {hook_name!r} fails closed or runs on its caller's thread; use invoke_hook")
+        from hermes_cli.plugins import _resolve_hook_callback_timeout
+        if hook_name != "gateway_platform_event":
+            kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
+        name = getattr(callback, "__name__", callback)
+        suppression_key = (hook_name, id(callback))
+        try:
+            if inspect.iscoroutinefunction(callback) or inspect.iscoroutinefunction(type(callback).__call__):
+                with self._hook_timeout_lock:
+                    suppressed = self._hook_timeout_suppressed_until.get(suppression_key, 0.0) > time.monotonic()
+                if suppressed:
+                    logger.warning("Hook '%s' callback %s skipped after a recent timeout", hook_name, name)
+                    return False, None
+                timeout = _resolve_hook_callback_timeout()
+                pending = callback(**self._hook_callback_kwargs(callback, kwargs))
+                if not _hook_uses_callback_timeout(hook_name, timeout):
+                    return True, await pending
+                try:
+                    return True, await asyncio.wait_for(pending, timeout)
+                except TimeoutError:
+                    with self._hook_timeout_lock:
+                        self._hook_timeout_suppressed_until[suppression_key] = (
+                            time.monotonic() + self._hook_timeout_suppression_seconds)
+                    logger.warning("Hook '%s' callback %s timed out after %gs", hook_name, name, timeout)
+                    return False, None
+            failed: list[Callable] = []
+            results = await _await_on_own_thread(self._run_hook_callbacks, hook_name, (callback,), kwargs, failed,
+                                                 name=f"hermes-hook-{hook_name}")
+            return not failed, (results[0] if results else None)
+        except asyncio.CancelledError as exc:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise  # the awaiting task is being cancelled (/stop, shutdown)
+            self._report_hook_failure(hook_name, callback, kwargs, exc)
+            return False, None
+        except BaseException as exc:  # health: allow BLE001 -- untrusted plugin callback; reported once per distinct failure, as every hook's
+            self._report_hook_failure(hook_name, callback, kwargs, exc)
+            return False, None
 
     def iter_hook_callbacks(self, hook_name: str) -> tuple[Callable, ...]:
         """Return a stable snapshot of callbacks registered for a hook."""

@@ -41,6 +41,13 @@ MAX_TIMEOUT_SECONDS = 60
 MAX_DELIVERY_ATTEMPTS = 2
 RETRY_BACKOFF_SECONDS = 1.0
 QUEUE_MAX_SIZE = 256
+# Hooks a webhook may not subscribe to, with the reason the config warning names. access_group_fields
+# asks plugins for a governed group's prompt; a webhook cannot answer, and its payload holds every
+# plugin's field values for the group with server and user ids, which /policy shows only to the CLI
+# and in DMs.
+NOT_SENT_HOOKS: dict[str, str] = {
+    "access_group_fields": "it carries access-group field values and server and user ids, and a webhook cannot answer it",
+}
 
 # (home, event, url) triples already wired in this process. Home is part of the key so a
 # multiplexed gateway's secondary profiles (own plugin managers) can register identical targets.
@@ -177,13 +184,16 @@ def _parse_single_target(index: int, raw: Any) -> Optional[WebhookTarget]:
     if url.lower().startswith("http://"):
         warn(".url uses plain http:// — payloads (including tool inputs) travel unencrypted. Prefer https.")
     events_raw = raw.get("events")
-    valid_list = ", ".join(sorted(VALID_HOOKS))
+    valid = set(VALID_HOOKS).difference(NOT_SENT_HOOKS)
+    valid_list = ", ".join(sorted(valid))
     if not isinstance(events_raw, list) or not events_raw:
         warn(" needs a non-empty 'events' list (valid: %s)", valid_list)
         return None
-    events: list[str] = [ev for ev in events_raw if ev in VALID_HOOKS]
+    events: list[str] = [ev for ev in events_raw if ev in valid]
     for ev in events_raw:
-        if ev not in VALID_HOOKS:
+        if ev in NOT_SENT_HOOKS:
+            warn(": event %r is not sent to webhooks (%s); ignored", ev, NOT_SENT_HOOKS[ev])
+        elif ev not in valid:
             warn(": unknown event %r ignored (valid: %s)", ev, valid_list)
     if not events:
         warn(" has no valid events — skipped")

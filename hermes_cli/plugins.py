@@ -57,7 +57,7 @@ from hermes_cli.plugins_dispatch import (
     SYSTEM_PROMPT_SECTION_POSITIONS, _EVENT_EMIT_DEPTH_CAP, _EVENT_PENDING_CAP,
     _HOOK_CALLBACK_TIMEOUT_SECS, _HOOK_TIMEOUT_SUPPRESSION_SECONDS, _MAX_HOOK_CALLBACK_TIMEOUT_SECS,
     _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE, PluginDispatchMixin, PluginSystemPromptSection,
-    RenderedPluginSystemPromptSection, _EventSubscription, format_system_prompt_sections,
+    RenderedPluginSystemPromptSection, _EventSubscription, _await_on_own_thread, format_system_prompt_sections,
     is_valid_system_prompt_section_id, resolve_plugin_command_result,
 )
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
@@ -216,11 +216,19 @@ VALID_HOOKS: set[str] = {
     # post_curator_run: after a curator pass wrote logs/curator/<run>/ (run.json + REPORT.md). Kwargs:
     # run_dir, run_json_path, report_md_path, dry_run. Observer; returns ignored.
     "post_curator_run",
+    # access_group_fields: before a turn from a server gateway.access_groups governs, in the serving
+    # profile, once per (session, group, digest of the group's fields and prompt)
+    # (gateway/access_prompt.py). Kwargs: platform, scope_id, group, restricted, profile, fields (every
+    # valid namespace), session_key, user_id. Return None or {"prompt": str}, appended to the group's
+    # prompt in registration order (8000 chars in all). Bounded, fail-open; it can refuse nothing.
+    # Callbacks take every value from their arguments or current_access(), never from provider state.
+    # Python plugins only: shell hooks and hooks.outbound webhooks (agent/outbound_webhooks.py) refuse it.
+    "access_group_fields",
 }
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "access_group_fields"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 
@@ -1202,6 +1210,15 @@ def has_hook(hook_name: str) -> bool:
     Lazy-discovers first — same gate-before-invoke rationale as :func:`has_middleware` (tracking #64178).
     """
     return _delivery_manager().has_hook(hook_name)
+
+
+async def ahas_hook(hook_name: str) -> bool:
+    """:func:`has_hook` for callers on an event loop: answered from this home's loaded registry when a
+    callback is there, else on a thread of its own, since the lazy discovery runs every plugin's
+    ``register()``."""
+    if _loaded_registry_nowait(lambda manager: manager.has_hook(hook_name)):
+        return True
+    return await _await_on_own_thread(has_hook, hook_name, name=f"hermes-hook-{hook_name}")
 
 
 @contextmanager

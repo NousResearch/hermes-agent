@@ -430,6 +430,66 @@ def test_the_signature_is_taken_at_most_once_per_interval(home, monkeypatch):
     assert _check(profile_home).findings == ("R4 gateway.strict: is not on",)
 
 
+# --- R7: the memory provider's fields (the plugin field registry) ------------------------------------
+
+
+@pytest.fixture
+def kb_fields(home):
+    """A provider ``kb_memory`` that registered its access-group fields from the members home."""
+    from hermes_cli import access_fields
+    from hermes_constants import hermes_home_key
+    holder = hermes_home_key(home / "profiles" / "members")
+    access_fields.register("kb_memory", {"credentials": {"type": "env_name"}, "write_scope": {"type": "str"}},
+                           holder=holder)
+    yield
+    access_fields.unregister("kb_memory", holder=holder)
+
+
+def _with_provider(config, _home):
+    config["memory"]["provider"] = "kb_memory"
+
+
+def _group(name, fields=None):
+    return AccessGroup(name=name, profile="members", roles=frozenset({GUILD}), fields=fields or {})
+
+
+def test_a_provider_with_valid_fields_for_every_judged_group_passes(home, kb_fields):
+    fields = {"kb_memory": {"credentials": "KB_KEY_MEMBERS"}}
+    assert _check(_profile(home, change=_with_provider), groups=[_group("members", fields)]).ok
+
+
+@pytest.mark.parametrize("fields, finding", [
+    (None, "R7 members fields.kb_memory: not set"),
+    ({"kb_memory": {"credentials": "not a name"}}, "R7 members fields.kb_memory.credentials: expected the "
+                                                  "name of a .env variable (A-Z, 0-9, _; up to 64 characters)"),
+    ({"kb_memory": {"nope": "x"}}, "R7 members fields.kb_memory.nope: not a registered field"),
+], ids=["unset", "invalid", "unknown-field"])
+def test_a_group_without_valid_fields_for_the_provider_fails_r7(home, kb_fields, fields, finding):
+    result = _check(_profile(home, change=_with_provider), groups=[_group("members", fields)])
+    assert result.findings == (finding,) and result.waivable
+
+
+def test_r7_judges_only_the_groups_it_is_given(home, kb_fields):
+    valid = _group("members", {"kb_memory": {"write_scope": "srv-members"}})
+    profile_home = _profile(home, change=_with_provider)
+    assert _check(profile_home, groups=[valid]).ok
+    assert _check(profile_home, groups=[valid, _group("newcomers")]).findings == (
+        "R7 newcomers fields.kb_memory: not set",)
+
+
+def test_fields_registered_from_another_profile_do_not_count(home):
+    from hermes_cli import access_fields
+    from hermes_constants import hermes_home_key
+    other = hermes_home_key(home / "profiles" / "mods")
+    access_fields.register("kb_memory", {"credentials": {"type": "env_name"}}, holder=other)
+    try:
+        group = _group("members", {"kb_memory": {"credentials": "KB_KEY_MEMBERS"}})
+        assert _check(_profile(home, change=_with_provider), groups=[group]).findings == (
+            "R7 memory.provider: the provider registered no access group fields in this profile",)
+    finally:
+        access_fields.unregister("kb_memory", holder=other)
+
+
 # --- end to end: the real core with the real check --------------------------------------------------
 
 

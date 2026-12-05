@@ -1885,6 +1885,36 @@ def register(ctx):
 
 Every session in the profile that loads the plugin then stops streaming its replies: the user sees the typing or thinking indicator, and then only your rewritten final, on the surfaces listed in the reference. Commentary between tool calls is dropped for those turns, and if your hook raises or times out the user gets a short "reply withheld" notice instead of the original. Leave the flag off for cosmetic transforms (footers, styling) so replies keep streaming. Details per surface: [Holding the reply until it is rewritten](../../user-guide/features/hooks.md#hold-stream).
 
+### Add fields to access groups {#add-fields-to-access-groups}
+
+A server under `gateway.access_groups` runs each sender in the profile of the first access group that matches. A plugin can add named fields to those groups, and text to a group's prompt:
+
+```python
+def register(ctx):
+    ctx.register_access_fields({
+        "tenant": {"type": "str", "description": "Tenant this group reads"},
+        "key": {"type": "env_name", "description": "Variable in the profile's .env holding the key"},
+        "base_blocks": {"type": "list"},
+    })
+    ctx.register_hook("access_group_fields", on_access_group_fields)
+
+async def on_access_group_fields(*, group, restricted, fields, **kwargs):
+    mine = fields.get("my-plugin") or {}
+    if not mine.get("base_blocks"):
+        return None
+    return {"prompt": await render_blocks(mine, restricted=restricted)}
+```
+
+- **Types:** `str` (up to 512 characters), `int`, `float`, `bool`, `list` (up to 64 texts of up to 256 characters) and `env_name`: the name of a variable in the serving profile's `.env` (`A-Z`, `0-9`, `_`, up to 64 characters). Hermes never reads an `env_name`'s value; your plugin does, with `get_secret(name)`. At most 16 fields; names are lowercase letters, digits and `_`. A field's `description` and `default` are checked when you register, but Hermes neither shows them nor applies the default: a group's value counts only where the group sets it.
+- **Namespace:** your plugin id; for a memory provider, the name `memory.provider` selects it by (its fields count only while it is the active provider). A group sets values under `fields: {<plugin id>: {<name>: <value>}}`, and they reach plugins only while your schema is registered and every value in the namespace is valid, judged per profile: a turn sees the namespaces the plugins loaded in its serving profile registered.
+- **Registering again** with the same schema changes nothing; a different schema adds its new fields when the shared ones keep their types, else the first stays (warning). Unloading the plugin drops the fields.
+- **The hook** fires before the agent runs a turn of a governed server, in the serving profile (its secrets are readable), once per session, group and digest of the group's fields and prompt. Kwargs: `platform`, `scope_id`, `group`, `restricted` (the group's), `profile`, `fields` (every valid namespace of the group, a copy per callback), `session_key`, `user_id`. Return `None` or `{"prompt": str}`; answers join the group's own `prompt` in registration order, 8000 characters in all (an answer that would pass that is dropped). Keep the text stable for a session: it becomes part of the agent's system prompt.
+- **Bounded and fail-open:** `plugins.hook_callback_timeout` applies; a callback that raises or times out adds nothing and is asked again on a later turn, answers (`None` too) are kept. One that timed out is skipped for 60 seconds in every session, as any bounded hook is. An `async def` callback runs on the gateway's event loop and must not block it; a plain function runs on a thread of its own.
+- **One answer per session:** the answer is kept for the session, whoever writes next, so let it depend on the group, its fields and its prompt, never on the sender: `user_id` is the sender of the turn that first asked for this session, group and digest, and every later sender gets the same text.
+- **No provider state:** take every value from the arguments or `gateway.access_groups.current_access()`, never from what an `initialize` call left on your provider. The active memory provider's hooks are registered at plugin discovery, on an instance that is never initialized.
+- Shell hooks and `hooks.outbound` webhooks cannot subscribe to `access_group_fields`.
+- **Detect** the feature on the class, `hasattr(hermes_cli.plugins.PluginContext, "register_access_fields")`: a memory provider's `ctx` answers every `register_*` call.
+
 ### Hook reference
 
 Each hook is documented in full on the **[Event Hooks reference](../../user-guide/features/hooks.md#plugin-hooks)** — callback signatures, parameter tables, exactly when each fires, and examples. Here's the summary:
@@ -1907,6 +1937,7 @@ Each hook is documented in full on the **[Event Hooks reference](../../user-guid
 | [`on_session_delete`](../../user-guide/features/hooks.md#on_session_delete) | A session delete or deliberate archive commits (every surface, sweeps, prune) | `session_id: str, reason: str, profile: str \| None`, optional `deleted_ids: list[str]`, `sessions_dir: str` | ignored |
 | [`post_compaction`](../../user-guide/features/hooks.md#post_compaction) | A compaction committed (any path: auto, `/compress`, gateway, Codex, micro, prune) | `session_id: str, old_session_id: str, kind: str, reason: str, before_tokens: int \| None, after_tokens: int \| None, messages_removed: int \| None` | ignored |
 | [`post_curator_run`](../../user-guide/features/hooks.md#post_curator_run) | A curator pass wrote its report directory | `run_dir: str, run_json_path: str, report_md_path: str, dry_run: bool` | ignored |
+| [`access_group_fields`](#add-fields-to-access-groups) | Before the agent runs a turn of a server `gateway.access_groups` governs; once per session, group and digest of its fields and prompt | `platform: str, scope_id: str, group: str, restricted: bool, profile: str, fields: dict, session_key: str, user_id: str` | `None` or `{"prompt": str}`, appended to the group's prompt |
 | [`gateway_platform_event`](../../user-guide/features/hooks.md#gateway_platform_event) | An authorized platform-native event is normalized at the gateway boundary (Telegram reactions and message edits; Discord message edits and deletes, thread create and rename; see the [per-event contracts](../../user-guide/features/hooks.md#gateway_platform_event)) | `platform: str, event_type: str, payload: dict` | ignored |
 | `kanban_task_claimed` | A kanban task is claimed (dispatcher process, before the worker spawns) | `task_id: str, board: str \| None, assignee: str \| None, run_id: int \| None, profile_name: str` | ignored |
 | `kanban_task_completed` | A kanban task completes (worker process) | `task_id, board, assignee, run_id, profile_name, summary: str \| None` | ignored |
@@ -1971,6 +2002,7 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. 
 | `pre_command` | `hermes_cli/plugins.py` `fire_pre_command_hook`, called from `cli.py` `HermesCLI.process_command`, `gateway/run_inbound_hooks.py` `GatewayInboundHooksMixin._hm_command_hooks` and `gateway/session_commands.py` |
 | `post_compaction` | `agent/compaction_events.py` `fire_post_compaction` |
 | `post_curator_run` | `agent/curator.py` `_notify_post_curator_run` |
+| `access_group_fields` | `gateway/access_prompt.py` `turn_prompt`, called from `gateway/run_turn_setup_guard.py` `run_preagent_setup` |
 
 ### `pre_llm_call` context injection
 

@@ -102,7 +102,7 @@ class GatewayAgentCacheMixin:
     def _agent_config_signature(
         model: str, runtime: dict, enabled_toolsets: list, ephemeral_prompt: str,
         cache_keys: dict | None = None, user_id: str | None = None, user_id_alt: str | None = None,
-        skip_context_files: bool = False,
+        skip_context_files: bool = False, access: str = "",
     ) -> str:
         """Stable key from agent config: change → cached AIAgent rebuilt; unchanged → reused (frozen
         prompt + schemas for cache hits). ``user_id`` / ``user_id_alt`` participate because Honcho
@@ -115,7 +115,9 @@ class GatewayAgentCacheMixin:
         ID, e.g. ``thread_sessions_per_user=False``) would reuse the cached AIAgent across distinct users,
         causing the second user's messages to be attributed to the first user's resolved Honcho peer. This
         broke #27371's per-user-peer contract in multi-user gateways. Per-user agent rebuilds in shared
-        threads trade prompt-cache warmth for correct memory attribution.
+        threads trade prompt-cache warmth for correct memory attribution. ``access``
+        (``agent_init_memory_provider.access_signature``) joins only when set, for the same reason: a
+        memory provider binds the turn's access group, fields and ``restricted_profile`` at init.
         """
         import hashlib, json as _j
         # Fingerprint the FULL credential, not a short prefix: OAuth/JWT-style tokens often share a
@@ -136,7 +138,7 @@ class GatewayAgentCacheMixin:
                 # skip_context_files changes the agent's frozen system prompt (context files in vs out):
                 # a toggled edit must rebuild the cached agent, not silently reuse it.
                 bool(skip_context_files),
-            ],
+            ] + ([access] if access else []),
             sort_keys=True, default=str,
         )
         return hashlib.sha256(blob.encode()).hexdigest()[:16]

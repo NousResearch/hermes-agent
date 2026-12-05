@@ -541,3 +541,74 @@ def test_a_secondary_bot_keeps_its_own_allowlist_live_and_restored(home, monkeyp
         assert access_groups.authorize(runner, source) is None
         assert access_groups.admits_internal(runner, source) is True
         assert runner._is_user_authorized(source) is True
+
+
+@pytest.fixture
+def field_registry(monkeypatch):
+    """A clean plugin field registry; ``register(plugin, schema, profile)`` registers as that profile's
+    plugin manager would (``ctx.register_access_fields`` names its home as the holder)."""
+    from hermes_cli import access_fields
+    from hermes_constants import hermes_home_key
+    monkeypatch.setattr(access_fields, "_schemas", {})
+    monkeypatch.setattr(access_fields, "_holders", {})
+
+    def register(plugin, schema, profile_home):
+        access_fields.register(plugin, schema, holder=hermes_home_key(profile_home))
+    return register
+
+
+def test_a_groups_fields_reach_plugins_only_from_a_schema_its_profile_registered(home, field_registry):
+    from gateway.session_context import access_source_scope
+    _write(home, [OPERATORS, {**MEMBERS, "fields": {"kb": {"tenant": "acme"}}}])
+    runner = _runner()
+    member = _inbound(runner, MEMBER, roles={EVERYONE})
+    field_registry("kb", {"tenant": {"type": "str"}}, home / "profiles" / "mods")  # another profile's plugin
+
+    with patch("gateway.run._gateway_runner_ref", lambda: runner), access_source_scope(member):
+        assert access_groups.current_access().fields_for("kb") == {}
+        field_registry("kb", {"tenant": {"type": "str"}}, home / "profiles" / "members")
+        assert dict(access_groups.current_access().fields_for("kb")) == {"tenant": "acme"}
+
+
+def test_an_entry_is_checked_against_the_schema_its_groups_profile_registered(home, field_registry):
+    entry = {"groups": [OPERATORS, {**MEMBERS, "fields": {"kb": {"limit": "many"}}}]}
+    field_registry("kb", {"limit": {"type": "int"}}, home / "profiles" / "mods")
+
+    assert access_groups.parse_server("discord", GUILD, entry).error is None  # members registered nothing
+    field_registry("kb", {"limit": {"type": "int"}}, home / "profiles" / "members")
+    assert "fields.kb" in access_groups.parse_server("discord", GUILD, entry).error
+
+
+def test_current_access_in_a_hook_callback_is_the_sessions_group(home, monkeypatch):
+    """Through the real table and the real hook path: a plugin's ``access_group_fields`` callback,
+    run off the loop for the turn's prompt, reads the group of the session it is asked for."""
+    import asyncio
+    from collections import OrderedDict
+
+    from gateway import access_prompt
+    from gateway.session_context import access_source_scope
+    from hermes_cli import plugins
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+    manager = PluginManager()
+    manager._discovered = True
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: manager)
+    monkeypatch.setattr(access_prompt, "_cache", OrderedDict())
+    seen = []
+
+    def callback(**kwargs):
+        access = access_groups.current_access()
+        seen.append((kwargs["group"], access and (access.group, access.profile, access.scope_id)))
+        return {"prompt": f"group {access.group}"}
+
+    PluginContext(PluginManifest(name="probe", key="probe", source="user"), manager).register_hook(
+        "access_group_fields", callback)
+    _write(home, [OPERATORS, {**MEMBERS, "prompt": "Be brief."}])
+    runner = _runner()
+    member = _inbound(runner, MEMBER, roles={EVERYONE})
+
+    with patch("gateway.run._gateway_runner_ref", lambda: runner), access_source_scope(member):
+        prompt = asyncio.run(access_prompt.turn_prompt(runner, member, "agent:members:discord:group:7", "rules",
+                                                       internal=False))
+
+    assert seen == [("members", ("members", "members", GUILD))]
+    assert prompt == "rules\n\nBe brief.\n\ngroup members"

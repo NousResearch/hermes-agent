@@ -213,6 +213,12 @@
       ]
     },
     {
+      "source": "plugins/index.md § Add fields to access groups: the access group serving the current turn",
+      "entries": [
+        "gateway.access_groups:current_access"
+      ]
+    },
+    {
       "source": "plugin-llm-access.md § From the plugin's frontend: a plugin RPC method (`force=True` where secrets must never leave)",
       "entries": [
         "agent.redact:redact_sensitive_text"

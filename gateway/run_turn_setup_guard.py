@@ -148,9 +148,11 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
             from gateway.run_loop_acceptance import loop_tick_is_current
             if not await loop_tick_is_current(runner, event, session_entry.session_id):
                 return (source, session_entry, session_key, prepared, env_tokens, None, None), None
+            reuse_pin = event.internal or getattr(event, "inherit_channel_pin", False)
+            from gateway.access_prompt import turn_prompt  # a governed server's group prompt joins it
+            channel_prompt = await turn_prompt(runner, source, session_key, event.channel_prompt, internal=reuse_pin)
             channel = runner._pinned_channel_inputs(  # internal/synthetic reuse pins
-                session_key, event.channel_prompt, source,
-                internal=event.internal or getattr(event, "inherit_channel_pin", False))
+                session_key, channel_prompt, source, internal=reuse_pin)
             if not event.internal:
                 # Persist the coherent context+channel pair before execution: a crash during the
                 # human turn may be followed by an internal startup-resume on the next process.

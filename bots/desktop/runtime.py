@@ -470,15 +470,19 @@ def _idle_due(launcher: Optional[tuple[int, float]]) -> Optional[float]:
     """Idle seconds when the screen is due for the idle stop now, else None. ``launcher`` (``(pid,
     create_time)``) limits it to that one screen: a replacement started since is never due."""
     limit = idle_stop_seconds()
-    if limit <= 0 or not is_running():
+    if limit <= 0:
+        return None
+    idle = idle_seconds()
+    if idle is None or idle < limit:
+        return None
+    # A gateway restart clears the terminal registry while the recorded screen can still be alive.
+    _owned_sandbox_env()
+    if not is_running():
         return None
     if launcher is not None:
         current = _launcher_identity()
         if current is None or current[0] != launcher[0] or abs(current[1] - launcher[1]) >= 0.01:
             return None
-    idle = idle_seconds()
-    if idle is None or idle < limit:
-        return None
     from bots.desktop import lease as _bd_lease
     abandoned_after = max(limit * HUMAN_LEASE_ABANDONED_WINDOWS, HUMAN_LEASE_ABANDONED_MIN_S)
     if _bd_lease.get().holder == _bd_lease.HUMAN and idle < abandoned_after:

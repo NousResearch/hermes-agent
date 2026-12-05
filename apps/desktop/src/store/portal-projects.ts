@@ -4,6 +4,7 @@ import type { SessionInfo } from '@/hermes'
 import { isUnderPath } from '@/lib/path-compare'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { dropPortalCarriedSessions, rekeyPortalCarriedSessions } from '@/store/portal-projects-carried'
 import {
   $removedSessionIds,
@@ -461,6 +462,153 @@ function dropPortalNonExplicitShelfSessions(owner: AgentSidebarOwner): void {
 
   const { [key]: _dropped, ...rest } = current
   $portalNonExplicitShelfSessions.set(rest)
+}
+
+export interface PortalSyncEpoch {
+  connectionEpoch: number
+  connectionId: null | string
+  ownerEpoch: number
+}
+
+const ownerSyncEpochs = new Map<string, number>()
+const connectionSyncEpochs = new Map<string, number>()
+let registeredConnectionsSnapshot: Set<string> | null = null
+
+function normalizedRegistryConnectionId(connectionId: null | string | undefined): null | string {
+  const trimmed = connectionId?.trim()
+
+  return !trimmed || trimmed === 'local' ? null : trimmed
+}
+
+function bumpPortalOwnerEpoch(owner: AgentSidebarOwner): void {
+  const key = agentSidebarKey(owner)
+  ownerSyncEpochs.set(key, (ownerSyncEpochs.get(key) ?? 0) + 1)
+}
+
+function bumpPortalConnectionEpoch(connectionId: string): void {
+  connectionSyncEpochs.set(connectionId, (connectionSyncEpochs.get(connectionId) ?? 0) + 1)
+}
+
+/** Parse the non-local connection ID out of an `agentSidebarKey` or `portalProjectCacheKey`. */
+function connectionIdFromPortalKey(key: string): null | string {
+  if (!key.startsWith('["')) {
+    return null
+  }
+
+  let end = 2
+
+  while (end < key.length) {
+    const ch = key[end]
+
+    if (ch === '\\') {
+      end += 2
+      continue
+    }
+
+    if (ch === '"') {
+      try {
+        const parsed: unknown = JSON.parse(key.slice(1, end + 1))
+
+        return typeof parsed === 'string' && parsed.trim() ? parsed.trim() : null
+      } catch {
+        return null
+      }
+    }
+
+    end += 1
+  }
+
+  return null
+}
+
+/** True unless a loaded connection registry explicitly no longer contains this remote gateway. */
+export function isPortalOwnerRegistered(owner: AgentSidebarOwner): boolean {
+  const connectionId = normalizedRegistryConnectionId(owner.connectionId)
+
+  if (!connectionId) {
+    return true
+  }
+
+  const registry = $connectionsRegistry.get()
+
+  return !registry || registry.connections.some(connection => connection.id === connectionId)
+}
+
+/** Snapshot sync epochs before an async Portal read so late replies for removed gateways or
+ *  deleted/renamed profiles are discarded instead of resurrecting stale sidebar entries. */
+export function capturePortalSyncEpoch(owner: AgentSidebarOwner): PortalSyncEpoch {
+  const connectionId = normalizedRegistryConnectionId(owner.connectionId)
+
+  return {
+    connectionEpoch: connectionId ? (connectionSyncEpochs.get(connectionId) ?? 0) : 0,
+    connectionId,
+    ownerEpoch: ownerSyncEpochs.get(agentSidebarKey(owner)) ?? 0
+  }
+}
+
+export function isPortalSyncCurrent(owner: AgentSidebarOwner, snapshot: PortalSyncEpoch): boolean {
+  if (!isPortalOwnerRegistered(owner)) {
+    return false
+  }
+
+  if ((ownerSyncEpochs.get(agentSidebarKey(owner)) ?? 0) !== snapshot.ownerEpoch) {
+    return false
+  }
+
+  const currentConnectionEpoch = snapshot.connectionId
+    ? (connectionSyncEpochs.get(snapshot.connectionId) ?? 0)
+    : 0
+
+  return currentConnectionEpoch === snapshot.connectionEpoch
+}
+
+function pruneConnectionEntries<T>(
+  store: WritableAtom<Record<string, T>>,
+  liveConnectionIds: ReadonlySet<string>,
+  removedIds: Set<string>
+): void {
+  const current = store.get()
+  const next: Record<string, T> = {}
+  let changed = false
+
+  for (const [key, value] of Object.entries(current)) {
+    const cid = connectionIdFromPortalKey(key)
+
+    if (cid && !liveConnectionIds.has(cid)) {
+      removedIds.add(cid)
+      changed = true
+      continue
+    }
+
+    next[key] = value
+  }
+
+  if (changed) {
+    store.set(next)
+  }
+}
+
+/** Drop cached project and non-explicit shelf entries for gateways removed from the registry,
+ *  and bump their sync epochs so any late in-flight responses are discarded. */
+export function pruneRemovedPortalConnections(liveConnectionIds: ReadonlySet<string>): void {
+  const removedIds = new Set<string>()
+
+  if (registeredConnectionsSnapshot) {
+    for (const previousId of registeredConnectionsSnapshot) {
+      if (previousId !== 'local' && !liveConnectionIds.has(previousId)) {
+        removedIds.add(previousId)
+      }
+    }
+  }
+
+  pruneConnectionEntries($portalNonExplicitShelfSessions, liveConnectionIds, removedIds)
+  pruneConnectionEntries($portalProjectSessions, liveConnectionIds, removedIds)
+
+  for (const removedId of removedIds) {
+    bumpPortalConnectionEpoch(removedId)
+  }
+
+  registeredConnectionsSnapshot = new Set(liveConnectionIds)
 }
 
 export interface BackendProjectTreeSummary {
@@ -1754,6 +1902,7 @@ function rekeyProjectCache<T>(store: WritableAtom<Record<string, T>>, fromKey: s
 
 /** Move an agent's project state to another owner (a profile rename), or drop it with no `to`. */
 export function rekeyPortalAgentProjects(from: AgentSidebarOwner, to?: AgentSidebarOwner): void {
+  bumpPortalOwnerEpoch(from)
   const fromKey = agentSidebarKey(from)
   const toKey = to && agentSidebarKey(to)
   const current = $portalAgentProjects.get()
@@ -1763,9 +1912,10 @@ export function rekeyPortalAgentProjects(from: AgentSidebarOwner, to?: AgentSide
     $portalAgentProjects.set(toKey === undefined ? rest : { ...rest, [toKey]: entry })
   }
 
-  rekeyProjectCache($portalProjectSessions, fromKey, toKey)
-  // Dropped, not moved: each read row is tagged with the old profile, so opening it would target a
-  // profile that no longer exists. The renamed owner's projects read their chats again.
+  // Dropped, not moved: cached backend pages carry the old profile tag (and any in-flight Load
+  // older is discarded by the bumped sync epoch, which would otherwise strand `loadingMore: true`).
+  // The renamed owner hydrates fresh pages cleanly.
+  rekeyProjectCache($portalProjectSessions, fromKey)
   rekeyProjectCache($portalLocalProjectSessions, fromKey)
   dropPortalNonExplicitShelfSessions(from)
 
@@ -1801,12 +1951,16 @@ export function rekeyPortalAgentProjects(from: AgentSidebarOwner, to?: AgentSide
 /** Drop a deleted profile's projects and their expand state, so a later profile of the
  *  same name starts with a clean sidebar instead of inheriting orphaned rows. */
 export function dropPortalAgentProjects(owner: AgentSidebarOwner): void {
+  bumpPortalOwnerEpoch(owner)
   dropPortalCarriedSessions(owner)
   dropPortalNonExplicitShelfSessions(owner)
   const key = agentSidebarKey(owner)
   const entry = $portalAgentProjects.get()[key]
 
   if (!entry) {
+    rekeyProjectCache($portalProjectSessions, key)
+    rekeyProjectCache($portalLocalProjectSessions, key)
+
     return
   }
 
@@ -1820,3 +1974,13 @@ export function dropPortalAgentProjects(owner: AgentSidebarOwner): void {
     $portalProjectExpanded.set(next)
   }
 }
+
+$connectionsRegistry.subscribe(registry => {
+  if (!registry) {
+    registeredConnectionsSnapshot = null
+
+    return
+  }
+
+  pruneRemovedPortalConnections(new Set(registry.connections.map(connection => connection.id)))
+})

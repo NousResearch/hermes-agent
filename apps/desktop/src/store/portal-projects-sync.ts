@@ -24,6 +24,7 @@ import {
   appendPortalProjectSessionsPage,
   applyBackendProjectTreeCounts,
   type BackendProjectRecord,
+  capturePortalSyncEpoch,
   clearLegacyPortalSessionProjectEntries,
   clearPortalOptimisticSessionProject,
   createPortalProject,
@@ -31,6 +32,8 @@ import {
   deletePortalProject,
   DETACHED_PORTAL_PROJECT,
   dropPortalProjectSessions,
+  isPortalOwnerRegistered,
+  isPortalSyncCurrent,
   markPortalProjectSessionsStale,
   mergeBackendPortalProjects,
   moveSessionToPortalProject,
@@ -42,6 +45,7 @@ import {
   type PortalProject,
   type PortalProjectBackendSessions,
   portalProjectCacheKey,
+  type PortalSyncEpoch,
   projectInfoToPortalProject,
   recordPortalBackendProjectSupport,
   renamePortalProject,
@@ -72,11 +76,16 @@ import {
   tombstoneRowIds
 } from '@/store/session-removal'
 
+interface InFlightPortalJob {
+  epoch: PortalSyncEpoch
+  promise: Promise<void>
+}
+
 const SYNC_TIMEOUT_MS = 8_000
 const TREE_SYNC_TIMEOUT_MS = 15_000
-const inFlightSync = new Map<string, Promise<void>>()
-const inFlightProjectSessions = new Map<string, Promise<void>>()
-const inFlightProjectSessionsMore = new Map<string, Promise<void>>()
+const inFlightSync = new Map<string, InFlightPortalJob>()
+const inFlightProjectSessions = new Map<string, InFlightPortalJob>()
+const inFlightProjectSessionsMore = new Map<string, InFlightPortalJob>()
 // Membership writes to one chat can overlap (different targets are different mutation keys) and
 // their replies can land out of order. A reply patches the row only when its revision is newer
 // than the last one applied, or equal and from a newer write (identical in-flight writes share one
@@ -625,11 +634,15 @@ export function fetchPortalProjectSessions(
   projectId: string,
   options: { force?: boolean } = {}
 ): Promise<void> {
+  if (!isPortalOwnerRegistered(owner)) {
+    return Promise.resolve()
+  }
+
   const key = portalProjectCacheKey(owner, projectId)
   const existing = inFlightProjectSessions.get(key)
 
-  if (existing) {
-    return existing
+  if (existing && isPortalSyncCurrent(owner, existing.epoch)) {
+    return existing.promise
   }
 
   const cached = $portalProjectSessions.get()[key]
@@ -641,6 +654,7 @@ export function fetchPortalProjectSessions(
   setPortalProjectSessionsLoading(owner, projectId, true)
   const requestedAt = portalCarryClock()
   const removalSnapshot = captureSessionTombstoneGenerations()
+  const syncEpoch = capturePortalSyncEpoch(owner)
 
   const job = (async () => {
     const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
@@ -661,6 +675,11 @@ export function fetchPortalProjectSessions(
       params,
       TREE_SYNC_TIMEOUT_MS
     )
+
+    if (!isPortalSyncCurrent(owner, syncEpoch)) {
+      return
+    }
+
     const node = payload?.project ?? null
     const rows = dropTombstonedPortalRows(node ? flattenProjectTreeSessions(node, owner) : [], removalSnapshot)
     const shelfRows = dropTombstonedPortalRows(
@@ -693,24 +712,32 @@ export function fetchPortalProjectSessions(
     reconcilePortalCarriedSessions(owner, [...rows, ...shelfRows], requestedAt)
   })()
     .catch(() => {
-      setPortalProjectSessionsFailed(owner, projectId)
+      if (isPortalSyncCurrent(owner, syncEpoch)) {
+        setPortalProjectSessionsFailed(owner, projectId)
+      }
     })
     .finally(() => {
-      inFlightProjectSessions.delete(key)
+      if (inFlightProjectSessions.get(key)?.promise === job) {
+        inFlightProjectSessions.delete(key)
+      }
     })
 
-  inFlightProjectSessions.set(key, job)
+  inFlightProjectSessions.set(key, { epoch: syncEpoch, promise: job })
 
   return job
 }
 
 /** Fetch the next 25 older chats for a paged backend project and append without duplicates. */
 export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectId: string): Promise<void> {
+  if (!isPortalOwnerRegistered(owner)) {
+    return Promise.resolve()
+  }
+
   const key = portalProjectCacheKey(owner, projectId)
   const existing = inFlightProjectSessionsMore.get(key)
 
-  if (existing) {
-    return existing
+  if (existing && isPortalSyncCurrent(owner, existing.epoch)) {
+    return existing.promise
   }
 
   const cached = $portalProjectSessions.get()[key]
@@ -723,6 +750,7 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
   setPortalProjectSessionsLoadingMore(owner, projectId, true)
   const requestedAt = portalCarryClock()
   const removalSnapshot = captureSessionTombstoneGenerations()
+  const syncEpoch = capturePortalSyncEpoch(owner)
 
   const job = requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
     owner.connectionId,
@@ -737,6 +765,10 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
     TREE_SYNC_TIMEOUT_MS
   )
     .then(payload => {
+      if (!isPortalSyncCurrent(owner, syncEpoch)) {
+        return
+      }
+
       const node = payload?.project ?? null
       const pageRows = dropTombstonedPortalRows(node ? flattenProjectTreeSessions(node, owner) : [], removalSnapshot)
       const sessionIds = node?.sessionIds?.length ? node.sessionIds.filter(Boolean) : pageRows.map(row => row.id)
@@ -760,13 +792,17 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
       }
     })
     .catch(() => {
-      setPortalProjectSessionsLoadingMore(owner, projectId, false)
+      if (isPortalSyncCurrent(owner, syncEpoch)) {
+        setPortalProjectSessionsLoadingMore(owner, projectId, false)
+      }
     })
     .finally(() => {
-      inFlightProjectSessionsMore.delete(key)
+      if (inFlightProjectSessionsMore.get(key)?.promise === job) {
+        inFlightProjectSessionsMore.delete(key)
+      }
     })
 
-  inFlightProjectSessionsMore.set(key, job)
+  inFlightProjectSessionsMore.set(key, { epoch: syncEpoch, promise: job })
 
   return job
 }
@@ -774,13 +810,18 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
 /** Pull backend `projects.db` projects AND authoritative `projects.tree` counts/membership for an agent.
  *  Deduplicates concurrent requests per agent and degrades quietly when offline or on older backends. */
 export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void> {
+  if (!isPortalOwnerRegistered(owner)) {
+    return Promise.resolve()
+  }
+
   const key = agentSidebarKey(owner)
   const existing = inFlightSync.get(key)
 
-  if (existing) {
-    return existing
+  if (existing && isPortalSyncCurrent(owner, existing.epoch)) {
+    return existing.promise
   }
 
+  const syncEpoch = capturePortalSyncEpoch(owner)
   const job = (async () => {
     const removalSnapshot = captureSessionTombstoneGenerations()
     const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
@@ -810,6 +851,10 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       )
     ])
 
+    if (!isPortalSyncCurrent(owner, syncEpoch)) {
+      return
+    }
+
     if (listResult.status === 'fulfilled') {
       mergeBackendPortalProjects(owner, listResult.value?.projects ?? [])
     }
@@ -836,10 +881,12 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       }
     }
   })().finally(() => {
-    inFlightSync.delete(key)
+    if (inFlightSync.get(key)?.promise === job) {
+      inFlightSync.delete(key)
+    }
   })
 
-  inFlightSync.set(key, job)
+  inFlightSync.set(key, { epoch: syncEpoch, promise: job })
 
   return job
 }

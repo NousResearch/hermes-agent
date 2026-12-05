@@ -7,6 +7,7 @@ import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { MESSAGING_SESSION_SOURCE_IDS, normalizeSessionSource } from '@/lib/session-source'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $pinnedSessionIds,
   $sidebarOrdering,
@@ -110,6 +111,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [query, setQuery] = useState('')
   const expanded = useStore($sidebarAgentExpanded)
   const hiddenAgents = useStore($hiddenSidebarAgents)
+  const connectionsRegistry = useStore($connectionsRegistry)
 
   const setExpanded = (value: SetStateAction<Record<string, boolean>>) => {
     $sidebarAgentExpanded.set(typeof value === 'function' ? value($sidebarAgentExpanded.get()) : value)
@@ -121,17 +123,37 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const allCandidates = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
     const carriedRows = sidebarPortalCarriedRows(carried, owner)
+    const liveConnectionIds = connectionsRegistry
+      ? new Set(connectionsRegistry.connections.map(connection => connection.id))
+      : null
+    const shelfRowAllowed = (row: SessionInfo) => {
+      if (!liveConnectionIds) {
+        return true
+      }
+
+      const cid = row.connection_id?.trim()
+
+      return !cid || cid === 'local' || liveConnectionIds.has(cid)
+    }
     const shelfRows: SessionInfo[] = []
 
     for (const entry of Object.values(portalProjectSessions)) {
       if (entry.shelfSessions?.length) {
-        shelfRows.push(...entry.shelfSessions)
+        for (const row of entry.shelfSessions) {
+          if (shelfRowAllowed(row)) {
+            shelfRows.push(row)
+          }
+        }
       }
     }
 
     for (const rows of Object.values(portalNonExplicitShelf)) {
       if (rows.length) {
-        shelfRows.push(...rows)
+        for (const row of rows) {
+          if (shelfRowAllowed(row)) {
+            shelfRows.push(row)
+          }
+        }
       }
     }
 
@@ -145,7 +167,18 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     ]
       .filter(row => !row.hidden && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
       .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
-  }, [carried, portalNonExplicitShelf, portalProjectSessions, owner, sessions, messaging, cron, removed, pinWrites.rows])
+  }, [
+    carried,
+    connectionsRegistry,
+    portalNonExplicitShelf,
+    portalProjectSessions,
+    owner,
+    sessions,
+    messaging,
+    cron,
+    removed,
+    pinWrites.rows
+  ])
 
   const all = useMemo(() => allCandidates.filter(row => !row.archived), [allCandidates])
 

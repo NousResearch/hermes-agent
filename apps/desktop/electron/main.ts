@@ -603,6 +603,7 @@ import { registerTerminalIpc } from './terminal-ipc'
 import { applyTitleBarOverlay, isHexColor, nativeOverlayWidth, titleBarOverlayOptions } from './titlebar-overlay-width'
 import {
   applyWindowsBackdrop,
+  chatWindowBackingOptions,
   defaultTranslucencyState,
   glassActive,
   glassSupportedOn,
@@ -612,7 +613,6 @@ import {
   translucencySupportedOn,
   vibrancyFor as vibrancyForTranslucency,
   windowBackgroundMaterialOptions,
-  windowBackingOptions,
   windowOpacityFor,
   windowOpacityOptions
 } from './translucency'
@@ -789,6 +789,7 @@ const DEV_SERVER = process.env.HERMES_DESKTOP_DEV_SERVER
 const IS_PACKAGED = app.isPackaged || Boolean(process.env.HERMES_DESKTOP_IS_PACKAGED)
 const IS_MAC = process.platform === 'darwin'
 const IS_WINDOWS = process.platform === 'win32'
+const IS_LINUX = process.platform === 'linux'
 const IS_WSL = isWslEnvironment()
 // Truthful macOS kernel major (Tahoe = 25). Product version lies (16 vs 26) per
 // build SDK, so gate Tahoe workarounds on Darwin instead.
@@ -1599,6 +1600,17 @@ function applyWindowTranslucency(win, changed = { backing: true, material: true,
 // deliberately not chat windows.
 function chatWindowSurfaceOptions() {
   return {
+    // Linux/Wayland: a transparent window is the ONLY way to get per-surface alpha here.
+    // The compositor fades whole windows only (Hyprland: total = active_opacity x rule), so
+    // Clear-mode window opacity dims text along with the background and caps text luminance
+    // at 255 x opacity. With a transparent backing, the skin's CSS can paint translucent
+    // panels and leave the text fully opaque. Verified on native Wayland (Electron with
+    // --ozone-platform=wayland): a `transparent: true` window composites correctly — a 50%
+    // magenta panel read srgb(128,0,128) over a dark backdrop and srgb(181,67,215) over a
+    // pale one, so the value tracks what is behind it. electron#48421
+    // (resizable transparent windows break transparency) is Windows-only and fixed by
+    // #48378, so the resizable chat window is fine here. The pair comes from
+    // chatWindowBackingOptions, so the opaque themed backing cannot override it.
     vibrancy: IS_MAC ? vibrancyForTranslucency(translucencyState) : undefined,
     // Pin the material to its ACTIVE appearance: several NSVisualEffectView
     // materials collapse to a shared inactive look when the window blurs
@@ -1623,7 +1635,7 @@ function chatWindowSurfaceOptions() {
     // Every chat window is resizable.
     ...windowBackgroundMaterialOptions(translucencyState, IS_WINDOWS, GLASS_SUPPORTED),
     ...windowOpacityOptions(translucencyState, TRANSLUCENCY_SUPPORTED),
-    ...windowBackingOptions(translucencyState, getWindowBackgroundColor())
+    ...chatWindowBackingOptions(translucencyState, getWindowBackgroundColor(), IS_LINUX)
   }
 }
 

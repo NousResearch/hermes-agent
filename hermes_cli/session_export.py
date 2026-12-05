@@ -12,15 +12,20 @@ from datetime import datetime, timezone, UTC
 from html import escape as html_escape
 import itertools
 import json
+import re
 from typing import Any, Dict, Iterable, Iterator, List, Literal, Optional, Tuple
 
+from agent.conversation_compression_scaffolding import is_user_role_scaffolding
+from agent.title_generator import _MACHINE_PREFIXES as _LEGACY_MACHINE_USER_PREFIXES
+from agent.turn_failure_copy import untyped_failed_turn_display_kind
 from hermes_cli.timefmt import coerce_epoch
 from persistence.housekeeping.maintenance import SessionExport, SessionLineageExport
+from session_rules.turns import _is_real_user_turn, flatten_message_text, sanitize_context
 from storage_limits import resolved_max_export_messages
 
 
 ExportFormat = Literal["jsonl", "markdown"]
-ExportOnly = Literal["user-prompts"]
+ExportOnly = Literal["user-prompts", "dialogue"]
 
 _EXPORT_FORMATS: dict[str, ExportFormat] = {"jsonl": "jsonl", "markdown": "markdown", "md": "markdown"}
 _ONLY_ALIASES = {"user", "prompts", "user-prompts", "user_prompts"}
@@ -40,7 +45,97 @@ def normalize_export_only(only: Optional[str]) -> Optional[ExportOnly]:
         return None
     if only.strip().lower() in _ONLY_ALIASES:
         return "user-prompts"
+    if only.strip().lower() == "dialogue":
+        return "dialogue"
     raise ValueError(f"Unsupported session export filter: {only}")
+
+
+_STEERING_RE = re.compile(
+    r"\[OUT-OF-BAND USER MESSAGE[^\]]*\]\s*(.*?)\s*\[/OUT-OF-BAND USER MESSAGE\]", re.DOTALL
+)
+
+
+def _dialogue_text(text: str) -> str:
+    unwrapped = _STEERING_RE.sub(lambda match: match.group(1), text)
+    return sanitize_context(unwrapped).strip()
+
+
+def _dialogue_content(content: Any) -> Any:
+    if not isinstance(content, list):
+        return _dialogue_text(content) if isinstance(content, str) else content
+    cleaned = []
+    for part in content:
+        if isinstance(part, dict):
+            part_type = str(part.get("type") or "").lower()
+            if part_type in {"image", "image_url", "input_image"}:
+                cleaned.append({"type": "text", "text": "[Image Attachment]"})
+                continue
+            if part_type in {"audio", "input_audio"}:
+                cleaned.append({"type": "text", "text": "[Audio Attachment]"})
+                continue
+            updated = dict(part)
+            for key in ("text", "content"):
+                if isinstance(updated.get(key), str):
+                    updated[key] = _dialogue_text(updated[key])
+                    if not updated[key]:
+                        break
+            else:
+                cleaned.append(updated)
+        elif isinstance(part, str) and (text := _dialogue_text(part)):
+            cleaned.append(text)
+    return cleaned
+
+
+def _dialogue_user_message(message: dict[str, Any]) -> Optional[dict[str, Any]]:
+    if not _is_real_user_turn(message) or is_user_role_scaffolding(message):
+        return None
+    if flatten_message_text(message.get("content")).lstrip().startswith(_LEGACY_MACHINE_USER_PREFIXES):
+        return None
+    content = _dialogue_content(message.get("content"))
+    if not _message_text(content).strip():
+        return None
+    projected = dict(message)
+    projected["content"] = content
+    return projected
+
+
+def project_dialogue_session(session: dict[str, Any]) -> dict[str, Any]:
+    """Keep user prompts and the final visible assistant answer from each turn.
+
+    Assistant rows carrying tool calls are always treated as intermediate, even when they
+    also contain text, so a provider that mixes closing text with a call keeps only the prompt.
+    """
+    selected: list[dict[str, Any]] = []
+    candidate: Optional[dict[str, Any]] = None
+    for message in _messages(session):
+        role = message.get("role")
+        if role == "user":
+            user_message = _dialogue_user_message(message)
+            if user_message is None:
+                continue
+            if candidate is not None:
+                selected.append(candidate)
+                candidate = None
+            selected.append(user_message)
+        elif role == "tool":
+            candidate = None
+        elif role == "assistant":
+            if (message.get("display_kind")
+                    or untyped_failed_turn_display_kind(role, message.get("content"))
+                    or message.get("tool_calls")):
+                candidate = None
+            elif _message_text(message.get("content")).strip():
+                candidate = dict(message)
+                candidate.pop("tool_calls", None)
+                candidate.pop("reasoning", None)
+                candidate.pop("reasoning_content", None)
+    if candidate is not None:
+        selected.append(candidate)
+    projected = dict(session)
+    projected["messages"] = selected
+    projected["message_count"] = len(selected)
+    projected.pop("system_prompt", None)
+    return projected
 
 
 def render_sessions_export(sessions: Iterable[dict[str, Any]], *, fmt: str = "jsonl", only: Optional[str] = None) -> str:
@@ -52,7 +147,13 @@ def render_sessions_export(sessions: Iterable[dict[str, Any]], *, fmt: str = "js
     """
     session_list = list(sessions)
     export_format = normalize_export_format(fmt)
-    prompts_only = normalize_export_only(only) == "user-prompts"
+    export_only = normalize_export_only(only)
+    if export_only == "dialogue":
+        if export_format == "jsonl":
+            raise ValueError("--only dialogue does not support JSONL output.")
+        session_list = [project_dialogue_session(session) for session in session_list]
+        export_only = None
+    prompts_only = export_only == "user-prompts"
     if export_format == "jsonl":
         rows = iter_user_prompt_records(session_list) if prompts_only else session_list
         lines = [json.dumps(row, ensure_ascii=False) for row in rows]

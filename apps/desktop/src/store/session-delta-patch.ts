@@ -2,15 +2,19 @@ import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-g
 import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
 import { sameCronSignature } from '@/lib/session-signatures'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $gatewayBootGeneration,
   changeNoticeConnectionMatches,
   changeNoticeOwnerKey,
   type MergedOwnerSessionsDelta,
+  type MergedSessionsChangeBatch,
+  normalizeChangeConnectionId,
   normalizeChangeProfile
 } from '@/store/live-sync'
 import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-projects'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
+import { ALL_PROFILES } from '@/store/profile'
 import { updateProjectTreeForOwner } from '@/store/projects'
 import {
   $cronSessions,
@@ -27,6 +31,7 @@ import {
   tombstoneLifecycleChanged,
   tombstoneRowIds
 } from '@/store/session-removal'
+import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
 const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent', 'tool'])
@@ -641,4 +646,97 @@ export async function applySessionsChangeDelta(
   }
 
   return { fallbackToFullRefresh: false, touchedArchived }
+}
+
+/** Connections whose chat rows are currently represented in the sidebar session lists.
+ *  Classic single-profile mode only lists `activeConnectionId`; Portal spans all connected
+ *  registry connections and any foreign connection_ids already spliced into the list stores. */
+export function visibleListConnectionIds(activeConnectionId: null | string): Set<null | string> {
+  const visible = new Set<null | string>([normalizeChangeConnectionId(activeConnectionId)])
+
+  if (!$sessionListSpansProfiles.get()) {
+    return visible
+  }
+
+  for (const entry of $connectionsRegistry.get()?.connections ?? []) {
+    visible.add(normalizeChangeConnectionId(entry.id))
+  }
+
+  for (const slice of [$sessions.get(), $messagingSessions.get(), $cronSessions.get()]) {
+    for (const row of slice) {
+      if (row.connection_id) {
+        visible.add(normalizeChangeConnectionId(row.connection_id))
+      }
+    }
+  }
+
+  return visible
+}
+
+export function matchingBatchEntries(
+  batch: MergedSessionsChangeBatch,
+  connections: ReadonlySet<null | string>,
+  profileScope: string
+): { entries: MergedOwnerSessionsDelta[]; fullRefresh: boolean; treeChanged: boolean } {
+  if (batch.unscoped) {
+    return { entries: [], fullRefresh: true, treeChanged: true }
+  }
+
+  for (const conn of connections) {
+    if (batch.unscopedConnections.has(conn)) {
+      return { entries: [], fullRefresh: true, treeChanged: true }
+    }
+  }
+
+  const allProfiles = profileScope === 'all' || profileScope === ALL_PROFILES
+  const targetProfile = normalizeChangeProfile(profileScope)
+  const entries: MergedOwnerSessionsDelta[] = []
+  let fullRefresh = false
+  let treeChanged = false
+
+  for (const entry of batch.byOwner.values()) {
+    if (!connections.has(normalizeChangeConnectionId(entry.connectionId))) {
+      continue
+    }
+
+    if (!allProfiles && normalizeChangeProfile(entry.profile) !== targetProfile) {
+      continue
+    }
+
+    entries.push(entry)
+    fullRefresh ||= entry.fullRefresh
+    treeChanged ||= entry.treeChanged
+  }
+
+  return { entries, fullRefresh, treeChanged }
+}
+
+export function batchTouchesSession(
+  batch: MergedSessionsChangeBatch,
+  connectionId: null | string,
+  profile: string,
+  storedSessionId: string
+): boolean {
+  const normConn = normalizeChangeConnectionId(connectionId)
+
+  if (batch.unscoped || batch.unscopedConnections.has(normConn)) {
+    return true
+  }
+
+  const targetProfile = normalizeChangeProfile(profile)
+
+  for (const entry of batch.byOwner.values()) {
+    if (
+      !changeNoticeConnectionMatches(entry.connectionId, connectionId) ||
+      normalizeChangeProfile(entry.profile) !== targetProfile
+    ) {
+      continue
+    }
+
+    if (entry.fullRefresh || entry.sessionIds.has(storedSessionId) || entry.deletedIds.has(storedSessionId)) {
+      return true
+    }
+  }
+
+  return false
 }

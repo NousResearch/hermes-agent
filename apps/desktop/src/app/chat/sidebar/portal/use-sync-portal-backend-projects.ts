@@ -7,10 +7,10 @@ import {
   $sessionsChangeTick,
   changeNoticeOwnerKey,
   normalizeChangeConnectionId,
-  projectsChangeNoticeForTick,
   type ProjectsChangeNotice,
-  sessionsChangeNoticeForTick,
-  type SessionsChangeNotice
+  projectsChangeNoticeForTick,
+  type SessionsChangeNotice,
+  sessionsChangeNoticeForTick
 } from '@/store/live-sync'
 import { observePortalBackendSessionsSupport } from '@/store/portal-projects'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'

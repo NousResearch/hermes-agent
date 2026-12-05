@@ -24,7 +24,6 @@ import {
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
 import { latestSessionTodos, latestSessionTodoSnapshot } from '@/lib/todos'
-import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { pendingSessionReplay } from '@/store/gateway'
 import { sharedPrimaryRoute } from '@/store/gateway-shared-route'
 import { $sidebarShowArchived } from '@/store/layout'
@@ -33,13 +32,10 @@ import {
   $cronChangeTick,
   $projectsChangeTick,
   $sessionsChangeTick,
-  changeNoticeConnectionMatches,
   createSessionsChangeBatch,
-  type MergedOwnerSessionsDelta,
   type MergedSessionsChangeBatch,
   mergeSessionsChangeBatch,
   normalizeChangeConnectionId,
-  normalizeChangeProfile,
   projectsChangeNoticeForTick,
   projectsNoticeMatchesOwner,
   type SessionsChangeNotice,
@@ -59,7 +55,6 @@ import {
   $activeSessionId,
   $busy,
   $connection,
-  $cronSessions,
   $currentCwd,
   $currentModelSource,
   $messagingSessions,
@@ -70,7 +65,13 @@ import {
   sessionMatchesStoredId,
   setCurrentCwd
 } from '@/store/session'
-import { applySessionsChangeDelta, invalidateSessionDeltaWrites } from '@/store/session-delta-patch'
+import {
+  applySessionsChangeDelta,
+  batchTouchesSession,
+  invalidateSessionDeltaWrites,
+  matchingBatchEntries,
+  visibleListConnectionIds
+} from '@/store/session-delta-patch'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import {
@@ -84,7 +85,6 @@ import {
   setSessionStalled
 } from '@/store/session-states'
 import { noteLiveSessionSource } from '@/store/session-unread'
-import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { loadArchivedSessions } from '@/store/sidebar-archive'
 import {
   clearActiveSessionTodos,
@@ -1063,99 +1063,6 @@ async function liveStatusParams(activeGatewayProfile: string): Promise<Record<st
     normalizeProfileKey(connection.profile) === normalizeProfileKey(activeGatewayProfile)
 
   return !ownSocket && (await sharedPrimaryRoute(activeGatewayProfile)) ? { profile: activeGatewayProfile } : {}
-}
-
-/** Connections whose chat rows are currently represented in the sidebar session lists.
- *  Classic single-profile mode only lists `activeConnectionId`; Portal spans all connected
- *  registry connections and any foreign connection_ids already spliced into the list stores. */
-function visibleListConnectionIds(activeConnectionId: null | string): Set<null | string> {
-  const visible = new Set<null | string>([normalizeChangeConnectionId(activeConnectionId)])
-
-  if (!$sessionListSpansProfiles.get()) {
-    return visible
-  }
-
-  for (const entry of $connectionsRegistry.get()?.connections ?? []) {
-    visible.add(normalizeChangeConnectionId(entry.id))
-  }
-
-  for (const slice of [$sessions.get(), $messagingSessions.get(), $cronSessions.get()]) {
-    for (const row of slice) {
-      if (row.connection_id) {
-        visible.add(normalizeChangeConnectionId(row.connection_id))
-      }
-    }
-  }
-
-  return visible
-}
-
-function matchingBatchEntries(
-  batch: MergedSessionsChangeBatch,
-  connections: ReadonlySet<null | string>,
-  profileScope: string
-): { entries: MergedOwnerSessionsDelta[]; fullRefresh: boolean; treeChanged: boolean } {
-  if (batch.unscoped) {
-    return { entries: [], fullRefresh: true, treeChanged: true }
-  }
-
-  for (const conn of connections) {
-    if (batch.unscopedConnections.has(conn)) {
-      return { entries: [], fullRefresh: true, treeChanged: true }
-    }
-  }
-
-  const allProfiles = profileScope === 'all' || profileScope === ALL_PROFILES
-  const targetProfile = normalizeChangeProfile(profileScope)
-  const entries: MergedOwnerSessionsDelta[] = []
-  let fullRefresh = false
-  let treeChanged = false
-
-  for (const entry of batch.byOwner.values()) {
-    if (!connections.has(normalizeChangeConnectionId(entry.connectionId))) {
-      continue
-    }
-
-    if (!allProfiles && normalizeChangeProfile(entry.profile) !== targetProfile) {
-      continue
-    }
-
-    entries.push(entry)
-    fullRefresh ||= entry.fullRefresh
-    treeChanged ||= entry.treeChanged
-  }
-
-  return { entries, fullRefresh, treeChanged }
-}
-
-function batchTouchesSession(
-  batch: MergedSessionsChangeBatch,
-  connectionId: null | string,
-  profile: string,
-  storedSessionId: string
-): boolean {
-  const normConn = normalizeChangeConnectionId(connectionId)
-
-  if (batch.unscoped || batch.unscopedConnections.has(normConn)) {
-    return true
-  }
-
-  const targetProfile = normalizeChangeProfile(profile)
-
-  for (const entry of batch.byOwner.values()) {
-    if (
-      !changeNoticeConnectionMatches(entry.connectionId, connectionId) ||
-      normalizeChangeProfile(entry.profile) !== targetProfile
-    ) {
-      continue
-    }
-
-    if (entry.fullRefresh || entry.sessionIds.has(storedSessionId) || entry.deletedIds.has(storedSessionId)) {
-      return true
-    }
-  }
-
-  return false
 }
 
 function noticeRelevantToWindow(

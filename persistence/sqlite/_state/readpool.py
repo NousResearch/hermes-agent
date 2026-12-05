@@ -260,7 +260,6 @@ class _PathReadBudget:
         if self._acquire_process_permit():
             return True
         self.permits.release()
-        notify_slot_returned()
         return False
 
     def release(self) -> None:

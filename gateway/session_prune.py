@@ -77,8 +77,12 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
         except Exception as exc:
             committed = getattr(exc, 'committed_ids', None)
             if committed:
-                after_sessions_removed(store, store.scope.profile_dir, committed, reason='prune',
-                                       sessions_dir=sessions_dir)
+                try:
+                    after_sessions_removed(store, store.scope.profile_dir, committed, reason='prune',
+                                           sessions_dir=sessions_dir)
+                except Exception as cleanup_exc:
+                    cleanup_exc.__dict__['committed_ids'] = committed
+                    raise
             raise
         after_sessions_removed(store, store.scope.profile_dir, outcome.deleted_ids, reason='prune',
                                sessions_dir=sessions_dir)

@@ -726,8 +726,9 @@ class AIAgent(
         return None
 
     def _has_content_after_think_block(self, content: str) -> bool:
-        """True when text remains after stripping reasoning blocks (reasoning-only output is retried)."""
-        return bool(content) and bool(self._strip_think_blocks(content).strip())
+        """True when visible text remains after stripping reasoning blocks (reasoning-only output is retried)."""
+        from agent.message_sanitization import is_visually_empty  # a lone U+200B is no reply either
+        return bool(content) and not is_visually_empty(self._strip_think_blocks(content))
 
     _strip_think_blocks = _forward("agent.agent_runtime_helpers", "strip_think_blocks")
 

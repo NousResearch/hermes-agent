@@ -347,13 +347,14 @@ class GatewaySessionCommandsMixin:
         _title_arg = event.get_command_args().strip()
         if _title_arg and self.persistence is not None and new_entry:
             header = await self._reset_titled_header(header, new_entry.session_id, _title_arg)
-        # Telegram DM topic lane: rebind (chat_id, thread_id) → session_id so the next message uses
-        # the fresh session instead of switching back to the old one.
+        # Telegram DM topic lane: rebind (chat_id, thread_id) → session_id so the next message uses the
+        # fresh session instead of switching back to the old one. Serialized with a handoff's guarded
+        # bind, so a handoff that checked its route before this switch cannot write after it (#156538).
         if await asyncio.to_thread(self._is_telegram_topic_lane, source) and new_entry is not None:
             try:
-                await asyncio.to_thread(self._record_telegram_topic_binding, source, new_entry)
+                await asyncio.to_thread(self._record_telegram_topic_binding_serialized, source, new_entry)
             except Exception:
-                logger.debug("Failed to rebind Telegram topic after /new", exc_info=True)
+                logger.warning("Failed to rebind Telegram topic after /new", exc_info=True)
         _new_sid = new_entry.session_id if new_entry else None
         # Plugin on_session_reset hook (new session guaranteed to exist); best-effort.
         await self._fire_plugin_session_reset(source, session_key, _old_sid, _new_sid)

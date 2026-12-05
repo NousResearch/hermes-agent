@@ -48,6 +48,40 @@ vi.mock('@/store/projects', async importOriginal => {
   }
 })
 
+// The status probe is the only writer that can overwrite the seeded
+// $repoStatusByCwd fixture: mount-time registration schedules a refresh, and
+// with no desktop bridge in jsdom that refresh wipes every seeded entry
+// (the Git section unmounts mid-test). Probe with the seeded status instead.
+const seededRepoStatus = vi.hoisted(() => ({
+  repoStatus: {
+    added: 12,
+    ahead: 0,
+    behind: 0,
+    branch: 'bb/hitbox',
+    changed: 1,
+    conflicted: 0,
+    defaultBranch: 'main',
+    detached: false,
+    files: [],
+    removed: 3,
+    staged: 0,
+    unstaged: 1,
+    untracked: 0
+  }
+}))
+
+vi.mock('@/lib/desktop-git', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return {
+    ...actual,
+    desktopGit: () => ({
+      repoStatus: async () => seededRepoStatus.repoStatus,
+      worktreeList: async () => []
+    })
+  }
+})
+
 function sampleModel(): ChatBarState['model'] {
   return {
     canSwitch: true,

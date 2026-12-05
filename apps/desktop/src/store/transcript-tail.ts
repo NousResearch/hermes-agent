@@ -36,6 +36,15 @@ export interface TranscriptTailState {
   profile?: TranscriptProfileScope
 }
 
+export interface TranscriptTailCaptureSink {
+  capture: (
+    storedSessionId: string,
+    page: TailPage,
+    route?: TranscriptProfileScope,
+    owner?: TranscriptProfileScope
+  ) => void
+}
+
 export interface TranscriptTailMessageRef {
   rowId?: number
   serverRowSpan?: number
@@ -62,13 +71,7 @@ export type TranscriptProfileScope =
 export const $transcriptTailBySessionId = atom<Record<string, TranscriptTailState>>({})
 const TRANSCRIPT_TAIL_LIMIT = 256
 let transcriptTailOrder: string[] = []
-
-interface ActiveTailRefresh {
-  captured?: TranscriptTailState
-  key: string
-}
-
-const activeTailRefreshes = new Map<string, ActiveTailRefresh[]>()
+let pendingTailCaptureSink: null | TranscriptTailCaptureSink = null
 
 type TailPage = Pick<SessionMessagesResponse, 'messages' | 'pagination'>
 
@@ -310,23 +313,8 @@ export function recordTranscriptTail(
   // disarms while the rows are still on the backend. Re-recording the kept
   // entry (a no-op write) still bumps it to the MRU end.
   const keepTruncated = page.messages.length === 0 && existing?.possiblyTruncated
-  const nextState = keepTruncated ? existing : tailStateFromPage(page, route)
 
-  // When a background refresh is active over a cursor-backed session, defer
-  // committing the newest-page boundary until the refresh actually grafts (or
-  // cancels). That prevents a stale/no-op refresh from clobbering a concurrent
-  // deeper backfill and lets commit reconcile nextOffset with the merged rows.
-  const pendingRefreshes = activeTailRefreshes.get(key)
-
-  if (pendingRefreshes?.length && existing?.cursorBacked) {
-    for (const refresh of pendingRefreshes) {
-      refresh.captured = nextState
-    }
-
-    return
-  }
-
-  setTranscriptTailEntry(key, nextState)
+  setTranscriptTailEntry(key, keepTruncated ? existing : tailStateFromPage(page, route))
 }
 
 /** Advance the bookkeeping after one older backfill page landed. */
@@ -393,126 +381,135 @@ export function rewindTranscriptTail(
   return true
 }
 
-const NOOP_TAIL_REFRESH: TranscriptTailRefreshGuard = {
-  cancel() {},
-  commit() {}
+/**
+ * Synchronously claim the active `captureTranscriptTailRefresh` sink (called
+ * by `getLatestSessionMessages` before its first await so only the specific
+ * background-refresh request defers tail recording; concurrent foreground
+ * hydrations see `null` and record directly).
+ */
+export function claimTranscriptTailCapture(): null | TranscriptTailCaptureSink {
+  const sink = pendingTailCaptureSink
+  pendingTailCaptureSink = null
+
+  return sink
 }
 
-function unregisterTailRefresh(token: ActiveTailRefresh): void {
-  const list = activeTailRefreshes.get(token.key)
-
-  if (!list) {
+function commitCapturedTailRefresh(
+  storedSessionId: string,
+  page: TailPage,
+  route: TranscriptProfileScope | undefined,
+  owner: TranscriptProfileScope | undefined,
+  previousMessages: readonly TranscriptTailMessageRef[] | undefined,
+  graftedMessages: readonly TranscriptTailMessageRef[] | undefined
+): void {
+  if (!storedSessionId) {
     return
   }
 
-  const next = list.filter(candidate => candidate !== token)
+  const key = transcriptTailKey(storedSessionId, owner ?? route)
+  const live = $transcriptTailBySessionId.get()[key]
+  const keepTruncated = page.messages.length === 0 && live?.possiblyTruncated
+  const candidate = keepTruncated ? live : tailStateFromPage(page, route)
 
-  if (next.length === 0) {
-    activeTailRefreshes.delete(token.key)
-  } else {
-    activeTailRefreshes.set(token.key, next)
+  if (!live?.cursorBacked || live.oldestRowId === undefined) {
+    setTranscriptTailEntry(key, candidate)
+
+    return
+  }
+
+  if (candidate.oldestRowId !== undefined && candidate.oldestRowId <= live.oldestRowId) {
+    setTranscriptTailEntry(key, candidate)
+
+    return
+  }
+
+  const prevMin = previousMessages ? messagesOldestRowId(previousMessages) : undefined
+  const nextMin = graftedMessages ? messagesOldestRowId(graftedMessages) : undefined
+
+  if (prevMin === undefined || nextMin === undefined || nextMin > prevMin) {
+    setTranscriptTailEntry(key, candidate)
+
+    return
+  }
+
+  // The graft retained the older prefix: keep the deeper cursor, but shrink
+  // nextOffset if another client trimmed rows from the newest end so a later
+  // rewindTranscriptTail can never over-count and skip rows.
+  const prevServerRows = durableServerRowCount(previousMessages)
+  const nextServerRows = durableServerRowCount(graftedMessages)
+  const shrunk = Math.max(0, prevServerRows - nextServerRows)
+  const adjustedOffset = Math.max(
+    0,
+    Math.min(live.nextOffset - shrunk, nextServerRows > 0 ? nextServerRows : live.nextOffset)
+  )
+
+  if (adjustedOffset !== live.nextOffset) {
+    setTranscriptTailEntry(key, { ...live, nextOffset: adjustedOffset })
   }
 }
 
 /**
- * Defer newest-page `recordTranscriptTail` mutations for a cursor-backed
- * session while a background refresh is in flight.
+ * Scope deferred newest-page tail recording to a single `getLatestSessionMessages`
+ * invocation initiated inside `start()`.
  *
- * - `cancel()` (stale/no-op/error exit) leaves `$transcriptTailBySessionId`
- *   untouched so a concurrent deeper backfill is never clobbered.
- * - `commit(previousMessages, graftedMessages)` reconciles the captured page
- *   with the live tail entry: when the graft retained the older prefix it keeps
- *   the live cursor while shrinking `nextOffset` if rows were removed from the
- *   tail; when the graft replaced the transcript it commits the refreshed tail.
+ * Because `claimTranscriptTailCapture()` runs synchronously before the first
+ * await, concurrent foreground hydrations and requests for other profiles are
+ * never intercepted. `cancel()` leaves `$transcriptTailBySessionId` untouched;
+ * `commit(previousMessages, graftedMessages)` reconciles the captured page with
+ * the live entry for the exact resolved owner.
  */
-export function beginTranscriptTailRefresh(
-  storedSessionId: string,
-  profile?: TranscriptProfileScope
-): TranscriptTailRefreshGuard {
-  if (!storedSessionId) {
-    return NOOP_TAIL_REFRESH
+export function captureTranscriptTailRefresh<T>(start: () => T): [TranscriptTailRefreshGuard, T] {
+  const captured: Array<{
+    owner?: TranscriptProfileScope
+    page: TailPage
+    route?: TranscriptProfileScope
+    storedSessionId: string
+  }> = []
+
+  const sink: TranscriptTailCaptureSink = {
+    capture(storedSessionId, page, route, owner) {
+      captured.push({ owner, page, route, storedSessionId })
+    }
   }
 
-  const entry = resolveTailEntry(storedSessionId, profile) ?? resolveTailEntry(storedSessionId)
+  const previousSink = pendingTailCaptureSink
+  pendingTailCaptureSink = sink
+  let result: T
 
-  if (!entry || !entry[1].cursorBacked || entry[1].oldestRowId === undefined) {
-    return NOOP_TAIL_REFRESH
-  }
-
-  const token: ActiveTailRefresh = { key: entry[0] }
-  const existingList = activeTailRefreshes.get(token.key)
-
-  if (existingList) {
-    existingList.push(token)
-  } else {
-    activeTailRefreshes.set(token.key, [token])
+  try {
+    result = start()
+  } finally {
+    pendingTailCaptureSink = previousSink
   }
 
   let settled = false
 
-  return {
-    cancel() {
-      if (settled) {
-        return
-      }
+  return [
+    {
+      cancel() {
+        settled = true
+      },
+      commit(previousMessages, graftedMessages) {
+        if (settled) {
+          return
+        }
 
-      settled = true
-      unregisterTailRefresh(token)
+        settled = true
+
+        for (const item of captured) {
+          commitCapturedTailRefresh(
+            item.storedSessionId,
+            item.page,
+            item.route,
+            item.owner,
+            previousMessages,
+            graftedMessages
+          )
+        }
+      }
     },
-    commit(previousMessages, graftedMessages) {
-      if (settled) {
-        return
-      }
-
-      settled = true
-      unregisterTailRefresh(token)
-
-      const captured = token.captured
-
-      if (!captured) {
-        return
-      }
-
-      const live = $transcriptTailBySessionId.get()[token.key]
-
-      if (!live?.cursorBacked || live.oldestRowId === undefined) {
-        setTranscriptTailEntry(token.key, captured)
-
-        return
-      }
-
-      if (captured.oldestRowId !== undefined && captured.oldestRowId <= live.oldestRowId) {
-        setTranscriptTailEntry(token.key, captured)
-
-        return
-      }
-
-      const prevMin = previousMessages ? messagesOldestRowId(previousMessages) : undefined
-      const nextMin = graftedMessages ? messagesOldestRowId(graftedMessages) : undefined
-
-      if (prevMin === undefined || nextMin === undefined || nextMin > prevMin) {
-        setTranscriptTailEntry(token.key, captured)
-
-        return
-      }
-
-      // The graft retained the older prefix: preserve the deeper cursor, but
-      // never keep an over-counted nextOffset if another client trimmed rows
-      // from the newest end (otherwise a later rewindTranscriptTail would skip
-      // rows).
-      const prevServerRows = durableServerRowCount(previousMessages)
-      const nextServerRows = durableServerRowCount(graftedMessages)
-      const shrunk = Math.max(0, prevServerRows - nextServerRows)
-      const adjustedOffset = Math.max(
-        0,
-        Math.min(live.nextOffset - shrunk, nextServerRows > 0 ? nextServerRows : live.nextOffset)
-      )
-
-      if (adjustedOffset !== live.nextOffset) {
-        setTranscriptTailEntry(token.key, { ...live, nextOffset: adjustedOffset })
-      }
-    }
-  }
+    result
+  ]
 }
 
 export function transcriptTailState(
@@ -528,7 +525,7 @@ export function transcriptTailState(
 
 /** Drops the LRU order as well as the atom. */
 export function clearTranscriptTailPaging(): void {
-  activeTailRefreshes.clear()
+  pendingTailCaptureSink = null
   transcriptTailOrder = []
   $transcriptTailBySessionId.set({})
 }

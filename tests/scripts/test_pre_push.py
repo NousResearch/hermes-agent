@@ -619,9 +619,10 @@ def test_hook_from_linked_worktree_runs_subdirectory_checks_against_the_worktree
     local_sha = _git(wt, "rev-parse", "HEAD")
 
     probe = (
-        "import subprocess, sys; "
+        "import pathlib, subprocess, sys; "
         "top = subprocess.run(['git', 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip(); "
-        "sys.exit(0 if top == sys.argv[1] else f'top level seen from pkg/: {top}')"
+        "sys.exit(0 if pathlib.Path(top).resolve() == pathlib.Path(sys.argv[1]).resolve() "
+        "else f'top level seen from pkg/: {top}')"
     )
     job = pre_push.CheckJob("subdir git probe", (pre_push.sys.executable, "-c", probe, str(wt.resolve())), wt / "pkg")
     monkeypatch.setattr(pre_push, "plan_checks", lambda *_a, **_kw: ([job], []))

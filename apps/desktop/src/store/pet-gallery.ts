@@ -371,6 +371,8 @@ export function setPetEnabled(
 export const PET_SCALE_MIN = 0.1
 export const PET_SCALE_MAX = 3.0
 export const PET_SCALE_DEFAULT = 0.33
+// 1% slider steps match the percentage readout and keep the default reachable.
+export const PET_SCALE_STEP = 0.01
 export const clampPetScale = (n: number) => Math.max(PET_SCALE_MIN, Math.min(PET_SCALE_MAX, n))
 
 // Wheel → scale. Multiplicative so one notch feels the same at any size. Tuned

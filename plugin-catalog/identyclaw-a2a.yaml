@@ -1,0 +1,36 @@
+name: identyclaw-a2a
+title: IdentyClaw Passport A2A
+repo: https://github.com/discernible-io/hermes-identyclaw
+sha: c670f74b7a2d0213b9f72bf777f803483e9af627
+subdir: packages/a2a
+version: "0.3.2"
+description: >-
+  Passport A2A for Hermes beside bundled platforms/a2a (platform identyclaw_a2a;
+  tools identyclaw_a2a_*; no tools.override). Inbound Passport JWT auth (token_id
+  identity); authn-open conversation for any validating Passport; authz-tiered via
+  A2A_PEER_TIERS (stranger|acquaintance|trusted; A2A_TRUSTED_PEERS deprecated→trusted);
+  /api/login + /api/login/timestamp for peer login_server; mint only for peers under
+  a2a_agents. Requires identyclaw-auth (>=0.4.0) + healthy sidecar on :9910.
+  Disclosure — A2A listener (default :9900); JWT validate/login via localhost sidecar
+  with bearer token; treat inbound A2A as untrusted peer content; no telemetry.
+  Monorepo discernible-io/hermes-identyclaw subdir packages/a2a.
+maintainer: discernible-io
+tier: community
+category: platform
+docs_url: https://github.com/discernible-io/hermes-identyclaw/tree/main/packages/a2a
+readme: true
+platforms: []
+known_issues:
+  - Requires identyclaw-auth installed/enabled and `hermes identyclaw sidecar start`.
+  - Prefer merging the identyclaw-auth catalog entry first (same monorepo SHA).
+  - Default peer tier is stranger (conversation/read-only); set A2A_PEER_TIERS for elevated methods.
+capabilities:
+  provides_tools:
+    - identyclaw_a2a_discover
+    - identyclaw_a2a_call
+    - identyclaw_a2a_list
+    - identyclaw_a2a_history
+    - identyclaw_a2a_orchestrate
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

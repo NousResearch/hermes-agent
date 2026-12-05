@@ -853,10 +853,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from gateway import local_viewer_events
             authority.register_approval(session_id, generation, self._ctx.session_key, approval_data,
                                         timeout_s=local_viewer_events.prompt_timeout_s(self, "approval"))
+            # A producer turn nobody attached can answer: the owning profile's Telegram card, else fail now.
+            from gateway.session_approval_relay import relay_unwatched_approval
+            relay_unwatched_approval(self, approval_data)
 
-    def _render_approval_sync(self, approval_data: dict, *, background=False) -> None:
+    def _render_approval_sync(self, approval_data: dict, *, background=False, cards_only=False) -> None:
         """Send the approval request from the agent thread: the adapter's interactive button
-        approvals (``send_exec_approval``) when available, else plain text with ``/approve`` steps."""
+        approvals (``send_exec_approval``) when available, else plain text with ``/approve`` steps.
+        ``cards_only`` raises instead of sending that text (a relayed prompt belongs to another chat's
+        session, which a typed ``/approve`` there would not reach)."""
         from gateway.run import _approval_send_outcome, _interim_metadata, _redact_approval_command
         from gateway.run_turn_runner_approval_settle import register_timeout_notice
         from gateway.run_turn_runner_approval_text import approval_text_prompt
@@ -941,6 +946,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 raise
             except Exception as e:
                 logger.warning("Button-based approval failed, falling back to text: %s", e)
+        if cards_only:
+            raise RuntimeError("Approval card was not delivered")
         # Plain-text prompt with the adapter's typed prefix (e.g. `!approve`): typed "/" is blocked
         # in Slack threads and reserved by Matrix clients.
         msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "", approval_data.get("request_id"),

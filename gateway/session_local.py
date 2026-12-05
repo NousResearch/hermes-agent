@@ -128,17 +128,24 @@ class LocalSessionAdapter(BasePlatformAdapter):
             return 'Clarification is unavailable in hosted rooms'
         if is_forward_policy(policy):
             return 'Clarification is unavailable to a forwarded peer'
-        live = self.authority.sessions.get(chat_id)
-        if live is None:
-            return None
-        with live.event_stream.lock:
-            if any('session:respond' in member.capabilities for member in live.subscribers.values()):
-                return None
-        started = next((row for row in authority_persistence(self.authority).admissions.list(session_id=chat_id)
-                        if row.status == 'started'), None)
-        if started is not None and 'local_automation_v1' in started.payload:
+        if unattended_producer_turn(self.authority, chat_id, 'session:respond'):
             return 'Clarification is unavailable: no viewer can answer this chat'
         return None
+
+
+def unattended_producer_turn(authority, chat_id, capability):
+    """True while *chat_id* runs a producer admission (``local_automation_v1``: a Bot Chat DM or peer
+    run, a plugin/heartbeat injection) and no attached viewer holds *capability* to answer its prompt.
+    A viewer's own turn is never one: its author can re-attach and answer."""
+    live = authority.sessions.get(chat_id)
+    if live is None:
+        return False
+    with live.event_stream.lock:
+        if any(capability in member.capabilities for member in live.subscribers.values()):
+            return False
+    started = next((row for row in authority_persistence(authority).admissions.list(session_id=chat_id)
+                    if row.status == 'started'), None)
+    return started is not None and 'local_automation_v1' in started.payload
 
 
 def forget_live_session(authority, session_id, live):

@@ -1669,6 +1669,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Opt-in unattended apply (`hermes plugins auto-update on`, Desktop's Plugins tab): catalog +
         # tracked git plugins, same scan/consent pipeline as the manual update (never a widened pin).
         "auto_apply": False,
+        # Startup install hints: when a profile holds the credentials a catalog platform plugin
+        # needs and that plugin is not installed, the gateway prints one line naming
+        # `hermes plugins install <name>`. False silences every such line for this profile
+        # (unattended default-plugin installs still happen; their result is not reported either).
+        "install_hints": True,
         # Where third-party Python plugins run. in_process: imported into Hermes (default).
         # host: one plugin-host process per profile runs them and they reach Hermes only through
         # ctx (a crashing or hanging plugin takes down its host, which restarts; Hermes keeps

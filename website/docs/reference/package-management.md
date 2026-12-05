@@ -257,6 +257,24 @@ Docker additionally sets the internal lazy-install disable flag in the image.
 PM is a dependency manager, not a sandbox for plugin code. Installing a plugin
 requires trust in that plugin and its dependencies.
 
+### Startup install hints
+
+When a profile holds the credentials a catalog platform plugin declares
+(`capabilities.requires_env`) and that plugin is not installed, the gateway prints one line
+at start naming `hermes plugins install <name>`. A default (official/verified) entry is
+installed instead of printed, under `security.allow_lazy_installs`.
+
+`plugins.install_hints: false` turns every such line off for the profile. The install work
+is unchanged — a default entry still installs when lazy installs are allowed — but neither
+the suggestion nor an unattended install's outcome is reported in the session;
+`hermes plugins list` shows what landed.
+
+```bash
+hermes config set plugins.install_hints false
+```
+
+This is per profile, like the rest of `plugins`.
+
 ## Optional security tools
 
 PM owns the pinned `bws` and `iron-proxy` packages in

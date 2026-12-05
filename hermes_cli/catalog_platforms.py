@@ -97,11 +97,35 @@ def pending_entries(home: Path, *, _catalog: list | None = None) -> list:
     return [entry for entry in candidates if not set(entry.capabilities.requires_env) <= served]
 
 
+def _silent(message: str) -> None:
+    """Report target when ``plugins.install_hints`` is off: the pass keeps its work and says nothing."""
+    return
+
+
+def _hints_enabled(home: Path) -> bool:
+    """Whether startup install hints are on for *home* (``plugins.install_hints``, default true).
+
+    Only an explicit ``false`` silences them; an unreadable or malformed ``plugins`` block keeps the
+    default, the way the plugin loader treats the same config."""
+    from gateway import config_loader
+    try:
+        plugins = config_loader.read_yaml_layers(home).get("plugins")
+    except Exception:  # health: allow BLE001 -- a broken config must not take gateway start down
+        return True
+    return not (isinstance(plugins, dict) and plugins.get("install_hints") is False)
+
+
 def recover_in(home: Path, *, report: Callable[[str], None]) -> list[str]:
     """Install or point to every :func:`pending_entries` entry for *home* (the active, bound home). Returns
-    the installed plugin names; never raises. Blocking: call it off the event loop."""
+    the installed plugin names; never raises. Blocking: call it off the event loop.
+
+    ``plugins.install_hints: false`` silences every line this pass would report (both the
+    ``hermes plugins install <name>`` suggestions and an unattended install's outcome); the install
+    work itself is unchanged."""
     from hermes_cli.left_core_migration import settings_fingerprint
     from hermes_constants import hermes_home_key
+    if not _hints_enabled(home):
+        report = _silent
     key = hermes_home_key(home)
     if _attempted.get(key) == settings_fingerprint(home):
         return []

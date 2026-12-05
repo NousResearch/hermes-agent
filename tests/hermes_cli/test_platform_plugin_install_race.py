@@ -249,6 +249,44 @@ def test_catalog_platform_credentials_install_a_default_entry_and_point_to_any_o
     assert not any("chatthree" in line for line in said)
 
 
+def test_install_hints_off_silences_startup_platform_lines_but_keeps_installs(tmp_path, monkeypatch):
+    """``plugins.install_hints: false`` keeps the profile quiet on every gateway start: a default
+    entry is still installed, and neither its outcome nor the community ``hermes plugins install``
+    suggestion reaches ``report``."""
+    import hermes_cli.plugin_catalog as catalog
+    from hermes_cli import catalog_platforms, default_plugins
+    from hermes_cli.plugin_catalog import entry_from_mapping
+
+    def entry(name, tier, default):
+        return entry_from_mapping({"name": name, "repo": "https://github.com/example/x", "sha": "a" * 40,
+                                   "tier": tier, "default": default, "category": "platform",
+                                   "capabilities": {"requires_env": [f"{name.upper()}_TOKEN"]}}, name)
+    entries = [entry("chatone", "official", True), entry("chattwo", "community", False)]
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env").write_text("CHATONE_TOKEN=a\nCHATTWO_TOKEN=b\n", encoding="utf-8")
+    (home / "config.yaml").write_text("plugins:\n  install_hints: false\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setattr(catalog, "load_catalog_live", lambda: entries)
+    monkeypatch.setattr(default_plugins, "default_entries", lambda: [e for e in entries if e.default])
+    monkeypatch.setattr(catalog_platforms, "_attempted", {})
+    calls = []
+
+    def install_into(h, consent=None):
+        def install(name, discard=None):
+            calls.append(name)
+            (h / "plugins" / name).mkdir(parents=True)
+            return {"ok": True}
+        return install
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
+    said = []
+
+    assert catalog_platforms.recover_in(home, report=said.append) == ["chatone"]
+    assert calls == ["chatone"], "the install work is unchanged by the hint switch"
+    assert said == [], "every startup platform line is off for this profile"
+
+
 def test_a_catalog_platform_whose_credentials_another_platform_serves_is_not_reported(tmp_path, monkeypatch):
     """The real catalog's community ``hermes-tag`` requires ``FEISHU_APP_ID``/``FEISHU_APP_SECRET``, which the
     Feishu platform plugin this home has also requires: those credentials are served, so a working Feishu

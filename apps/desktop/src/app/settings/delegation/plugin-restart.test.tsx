@@ -6,13 +6,8 @@ import type { DelegationRouting } from '@/api/delegation'
 import type { HermesApiRequest } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
-import {
-  $agentPlugins,
-  $agentPluginsOwnerKey,
-  $agentPluginsProfile,
-  $agentPluginsStatus,
-  clearAgentPluginRestartRequired
-} from '@/store/agent-plugins'
+import { clearAgentPluginRestartRequired } from '@/store/agent-plugin-restart'
+import { $agentPlugins, $agentPluginsOwnerKey, $agentPluginsProfile, $agentPluginsStatus } from '@/store/agent-plugins'
 import { $notifications } from '@/store/notifications'
 import { $settingsScopeOverride } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'

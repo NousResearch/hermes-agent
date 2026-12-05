@@ -1,9 +1,8 @@
 import { jsonRpcErrorReason, JsonRpcGatewayError, type PluginCheckRow, type PluginsManageParams } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { ambientOwnerConnectionId, getApiRequestProfile, type ProfileScope } from '@/api/client'
-import { dismissNotification, notifyError } from '@/store/notifications'
-import { $gatewayState } from '@/store/session'
+import { prunePendingRestartForList, setAgentPluginPendingRestart } from '@/store/agent-plugin-restart'
+import { notifyError } from '@/store/notifications'
 
 /**
  * Feature store for backend (agent) plugins — the native Hermes plugins plus
@@ -117,23 +116,6 @@ export const $agentPluginsOwnerKey = atom<string | undefined>(undefined)
 /** Best available address of the row whose toggle RPC is in flight. */
 export const $agentPluginBusy = atom<string | null>(null)
 
-/** The gateway a pending restart belongs to: its registry connection (`''` when only the legacy primary resolver
- *  knows it) and the profile it serves. */
-export interface AgentPluginGatewayOwner {
-  connection: string
-  profile: string
-}
-
-export interface AgentPluginPendingRestart {
-  key: string
-  profile: null | string
-  ownerKey?: string
-  /** Resolved when the toggle ran, so a later restart clears it only if it restarted that gateway. */
-  owner: AgentPluginGatewayOwner
-  missingDependencies?: string[]
-  missingIn?: ('gateway' | 'backend')[]
-}
-
 export interface AgentPluginToggleResult {
   ok: boolean
   restartRequired: boolean
@@ -142,164 +124,6 @@ export interface AgentPluginToggleResult {
   missingDependencies?: string[]
   missingIn?: ('gateway' | 'backend')[]
 }
-
-/** Enabled plugins whose toggle reported `restart_required: true`, keyed by `(ownerKey, profile, key)`. */
-export const $agentPluginsPendingRestart = atom<ReadonlyMap<string, AgentPluginPendingRestart>>(new Map())
-
-export function agentPluginRestartScopeKey(key: string, profile?: null | string, ownerKey?: string): string {
-  return JSON.stringify([ownerKey ?? '', profile ?? null, key])
-}
-
-/** Stable notification id for a plugin's restart-required warning toast so toggle-off or restart dismisses it. */
-export function agentPluginRestartNotificationId(key: string, profile?: null | string, ownerKey?: string): string {
-  return `plugin-restart:${agentPluginRestartScopeKey(key, profile, ownerKey)}`
-}
-
-export function isAgentPluginRestartRequired(
-  pending: ReadonlyMap<string, AgentPluginPendingRestart>,
-  key: string | undefined,
-  profile?: null | string,
-  ownerKey?: string
-): boolean {
-  return Boolean(key && pending.has(agentPluginRestartScopeKey(key, profile, ownerKey)))
-}
-
-export function pendingRestartKeysInScope(
-  pending: ReadonlyMap<string, AgentPluginPendingRestart>,
-  profile?: null | string,
-  ownerKey?: string
-): string[] {
-  const scope = profile ?? null
-  const keys: string[] = []
-
-  for (const entry of pending.values()) {
-    if (entry.ownerKey === ownerKey && entry.profile === scope) {
-      keys.push(entry.key)
-    }
-  }
-
-  return keys
-}
-
-function setPendingRestart(entry: Omit<AgentPluginPendingRestart, 'owner'>, needed: boolean): void {
-  const current = $agentPluginsPendingRestart.get()
-  const id = agentPluginRestartScopeKey(entry.key, entry.profile, entry.ownerKey)
-
-  if (!needed) {
-    dismissNotification(agentPluginRestartNotificationId(entry.key, entry.profile, entry.ownerKey))
-
-    if (!current.has(id)) {
-      return
-    }
-
-    const next = new Map(current)
-    next.delete(id)
-    $agentPluginsPendingRestart.set(next)
-
-    return
-  }
-
-  const next = new Map(current)
-  next.set(id, { ...entry, owner: pluginRequestOwner(entry.ownerKey, entry.profile) })
-  $agentPluginsPendingRestart.set(next)
-}
-
-function dropPendingRestarts(matches: (entry: AgentPluginPendingRestart) => boolean): void {
-  const current = $agentPluginsPendingRestart.get()
-  let next: Map<string, AgentPluginPendingRestart> | null = null
-
-  for (const [id, entry] of current) {
-    if (matches(entry)) {
-      dismissNotification(agentPluginRestartNotificationId(entry.key, entry.profile, entry.ownerKey))
-      next ??= new Map(current)
-      next.delete(id)
-    }
-  }
-
-  if (next) {
-    $agentPluginsPendingRestart.set(next)
-  }
-}
-
-function prunePendingRestartForList(
-  rows: readonly AgentPluginRow[],
-  profile: null | string,
-  ownerKey: string | undefined
-): void {
-  const enabledKeys = new Set(rows.filter(row => row.status === 'enabled' && row.key).map(row => row.key!))
-
-  dropPendingRestarts(entry => entry.ownerKey === ownerKey && entry.profile === profile && !enabledKeys.has(entry.key))
-}
-
-const profileName = (profile?: null | string) => (profile ?? '').trim() || 'default'
-const ambientConnection = () => ambientOwnerConnectionId() ?? ''
-
-/** `useSettingsGatewayRequest` pins an embedded owner as `JSON.stringify([connectionId, profile])`. */
-function pinnedOwner(ownerKey: string | undefined): { connectionId: string; profile: string } | null {
-  try {
-    const parsed: unknown = ownerKey ? JSON.parse(ownerKey) : null
-
-    return Array.isArray(parsed) && typeof parsed[0] === 'string' && typeof parsed[1] === 'string'
-      ? { connectionId: parsed[0].trim(), profile: parsed[1] }
-      : null
-  } catch {
-    return null
-  }
-}
-
-/** The gateway a `plugins.manage` call reached: an embedded owner's pinned pair, else this window's connection
- *  and the requested profile (unset → the active profile the untagged call was served by). An empty pinned
- *  connection rides the ambient route, as `requestGatewayForAgent(null, …)` does. */
-function pluginRequestOwner(ownerKey: string | undefined, profile: null | string): AgentPluginGatewayOwner {
-  const pinned = pinnedOwner(ownerKey)
-
-  return {
-    connection: pinned?.connectionId || ambientConnection(),
-    profile: profileName(profile ?? pinned?.profile ?? getApiRequestProfile())
-  }
-}
-
-/** The gateway `runGatewayRestart(scope)` restarted, routed as `capabilityScoped` routes it: an object pin's
- *  connection, else this window's; the named profile, or the primary when untagged; `undefined` → the active one. */
-function restartTarget(scope: ProfileScope): AgentPluginGatewayOwner {
-  if (scope && typeof scope === 'object') {
-    return { connection: scope.connectionId?.trim() || ambientConnection(), profile: profileName(scope.profile) }
-  }
-
-  return { connection: ambientConnection(), profile: profileName(scope === undefined ? getApiRequestProfile() : scope) }
-}
-
-/** Forget every pending restart: the gateway connection was torn down or replaced, so none is known any more. */
-export function clearAgentPluginRestartRequired(): void {
-  dropPendingRestarts(() => true)
-}
-
-/** After a confirmed restart of `scope`'s gateway: clear the restarted profile and the `sharedProfiles` the same
- *  multiplexer serves, on that connection only. A standalone gateway beside it did not restart. */
-export function clearAgentPluginRestartAfterGatewayRestart(
-  scope?: ProfileScope,
-  sharedProfiles: readonly string[] = []
-): void {
-  const target = restartTarget(scope)
-  const restarted = new Set([target.profile, ...sharedProfiles.map(profileName)])
-
-  dropPendingRestarts(entry => entry.owner.connection === target.connection && restarted.has(entry.owner.profile))
-}
-
-let sawGatewayDisconnect = false
-
-$gatewayState.listen((next, prev) => {
-  if (next === 'closed' || next === 'error') {
-    sawGatewayDisconnect = true
-
-    return
-  }
-
-  if (next === 'open' && (sawGatewayDisconnect || prev === 'closed' || prev === 'error')) {
-    sawGatewayDisconnect = false
-    clearAgentPluginRestartRequired()
-  }
-})
 
 // Rows the Plugins page actually lists (and search should surface): plugins
 // the USER installed, plus the few repo-bundled lifecycle plugins that use the
@@ -456,7 +280,7 @@ export async function toggleAgentPlugin(
     // Turning on with restart_required marks this (owner, profile, key) pending restart; turning back
     // off or hot-reloading without restart clears it (disable is config-only on the backend so its
     // reply sets restart_required: true, which must not leave an enable-restart badge behind).
-    setPendingRestart(
+    setAgentPluginPendingRestart(
       {
         key,
         profile: scope,
@@ -1007,10 +831,10 @@ export async function removeAgentPlugin(
     const scope = profile ?? null
     const removedKey = $agentPlugins.get().find(row => row.name === name)?.key ?? name
 
-    setPendingRestart({ key: removedKey, profile: scope, ownerKey: request.ownerKey }, false)
+    setAgentPluginPendingRestart({ key: removedKey, profile: scope, ownerKey: request.ownerKey }, false)
 
     if (removedKey !== name) {
-      setPendingRestart({ key: name, profile: scope, ownerKey: request.ownerKey }, false)
+      setAgentPluginPendingRestart({ key: name, profile: scope, ownerKey: request.ownerKey }, false)
     }
 
     if (

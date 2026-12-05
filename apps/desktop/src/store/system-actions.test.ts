@@ -5,10 +5,9 @@ import type * as HermesApi from '@/hermes'
 import {
   $agentPluginsPendingRestart,
   clearAgentPluginRestartRequired,
-  type GatewayRequest,
-  isAgentPluginRestartRequired,
-  toggleAgentPlugin
-} from '@/store/agent-plugins'
+  isAgentPluginRestartRequired
+} from '@/store/agent-plugin-restart'
+import { type GatewayRequest, toggleAgentPlugin } from '@/store/agent-plugins'
 import { settleConfirm } from '@/store/confirm'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 

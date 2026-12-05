@@ -7,14 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $pluginDecisions, $pluginRecords, dropPlugin, patchPlugin, publishPlugin } from '@/contrib/plugins-store'
 import { I18nProvider, TRANSLATIONS } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
+import { clearAgentPluginRestartRequired } from '@/store/agent-plugin-restart'
 import {
   $agentPluginBusy,
   $agentPlugins,
   $agentPluginsError,
   $agentPluginsOwnerKey,
   $agentPluginsProfile,
-  $agentPluginsStatus,
-  clearAgentPluginRestartRequired
+  $agentPluginsStatus
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { $notifications } from '@/store/notifications'

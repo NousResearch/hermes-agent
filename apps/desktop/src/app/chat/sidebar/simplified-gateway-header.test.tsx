@@ -201,6 +201,24 @@ describe('the device row’s resting and folded states', () => {
     expect(live?.textContent).not.toContain('1 agent')
   })
 
+  it('keeps the collapsed-count slot in the row while expanded, without announcing the count', () => {
+    mount({ agentCount: 1, open: true })
+
+    const slot = heading().querySelector('.portal-machine-count')
+    expect(slot).not.toBeNull()
+    expect(slot?.textContent).toBe('')
+    expect(slot?.getAttribute('aria-hidden')).toBe('true')
+  })
+
+  it('draws the disclosure as a non-rotating vertical flip', () => {
+    mount({ open: false })
+    expect(heading().querySelector<HTMLElement>('.portal-caret-flip')?.style.transform).toBe('scaleY(1)')
+
+    cleanup()
+    mount({ open: true })
+    expect(heading().querySelector<HTMLElement>('.portal-caret-flip')?.style.transform).toBe('scaleY(-1)')
+  })
+
 })
 
 describe('the unified device dropdown', () => {

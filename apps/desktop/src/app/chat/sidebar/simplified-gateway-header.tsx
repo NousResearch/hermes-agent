@@ -7,13 +7,14 @@ import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/compon
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { ChevronDown, ChevronUp, MoreHorizontal, Plus } from '@/lib/icons'
+import { ChevronDown, MoreHorizontal, Plus } from '@/lib/icons'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 
 import { ActiveMachineStatusPanel, MachineStatusPanel } from '../../redesign/portal-gateway-menu-panel'
 
 import { type MachineState, type NewAgentOffer, useMachineStatusText } from './portal/new-agent-offers'
+import { useCaretFlip, useCountFade } from './portal/portal-sidebar-motion'
 
 /** Figma's three machine tones: green online, orange in transition, grey offline. */
 const TONE: Record<MachineState, 'online' | 'pending' | 'offline'> = {
@@ -68,6 +69,8 @@ export function SimplifiedGatewayHeader({
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuSide, setMenuSide] = useState<'right' | 'top'>('right')
   const rowRef = useRef<HTMLDivElement>(null)
+  const count = useCountFade(open, agentCount > 0)
+  const caretRef = useCaretFlip(open)
 
   const address =
     registered?.url && URL.canParse(registered.url)
@@ -126,8 +129,14 @@ export function SimplifiedGatewayHeader({
           >
             <span className="portal-machine-name">{label}</span>
             {registered?.org && <span className="portal-machine-tag">{registered.org}</span>}
-            {!open && agentCount > 0 && (
-              <span className="portal-machine-count">{t.agents.agentsCount(agentCount)}</span>
+            {agentCount > 0 && (
+              <span
+                aria-hidden={!count.mounted || undefined}
+                className="portal-machine-count"
+                ref={count.ref}
+              >
+                {count.mounted ? t.agents.agentsCount(agentCount) : null}
+              </span>
             )}
           </RowButton>
           <PopoverTrigger asChild>
@@ -168,7 +177,9 @@ export function SimplifiedGatewayHeader({
             onClick={onToggle}
             type="button"
           >
-            {open ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}
+            <span className="portal-caret-flip" ref={caretRef}>
+              <ChevronDown aria-hidden />
+            </span>
           </button>
         </div>
       </PopoverAnchor>

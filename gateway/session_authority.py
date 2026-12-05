@@ -415,6 +415,7 @@ class SessionAuthority:
             # leaves the read stale: read again.
             if await keep_from_discard(self, ref.session_id) or self.sessions.get(ref.session_id) is not live:
                 continue
+            self.authorize(actor, ref, 'session:read')  # re-check serving/permissions after awaits (in-memory)
             with live.event_stream.lock:
                 if live.event_stream.durable_watermark() == fence:
                     snapshot = self._join_viewer(actor, ref, live, replay_from, *facts)
@@ -539,17 +540,15 @@ class SessionAuthority:
         with events.lock:
             live.pending_ticket += 1
             ticket = live.pending_ticket
-        for attempt in range(READ_THEN_LOCK_READS):
+        for _ in range(READ_THEN_LOCK_READS):
             fence = events.durable_watermark()
             handle = self._handle(ref)
             pending = [asdict(self._pending_receipt(row)) for row in pending_rows(self, ref)]
             with events.lock:
                 if live.pending_published > ticket:
                     break  # a read that started later already published newer state
-                # A durable frame during the read (a settlement unmasking its row) can leave it stale: read
-                # again. The last read is published anyway: the next change publishes after it.
-                if events.durable_watermark() != fence and attempt < READ_THEN_LOCK_READS - 1:
-                    continue
+                if events.durable_watermark() != fence:
+                    continue  # a durable frame landed during the read: never publish a stale snapshot
                 live.pending_published = ticket
                 # Turns bump runtime_revision without any session.updated event, so
                 # this is the only place a viewer learns the CAS revision a later

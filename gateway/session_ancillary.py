@@ -244,13 +244,28 @@ async def read(connection, ref, params, *, kind):
     def project():
         if kind == 'control':  # persisted state only: no live object to read under the event lock
             return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind), lock=False)
-        # The receipt and lineage reads touch state.db, so they run BEFORE the event lock (no storage I/O
-        # under it: persistence.core.io_guard): ``approval.pending`` takes that lock on the loop.
-        target = physical_target(authority, ref)
-        lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
-        stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
-        return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
+
+        def run():
+            # The receipt and lineage reads touch state.db, so they run BEFORE the event lock (no storage
+            # I/O under it: persistence.core.io_guard): ``approval.pending`` takes that lock on the loop.
+            target = physical_target(authority, ref)
+            lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
+            stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
+            return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
+
+        return _while_live(authority, live, ref, run)
     return await asyncio.to_thread(project)
+
+
+def _while_live(authority, live, ref, fn):
+    """Run *fn()*; a ``KeyError`` after delete/prune popped *live* from ``authority.sessions`` is
+    ``not_found``, not a dispatch crash."""
+    try:
+        return fn()
+    except KeyError:
+        if authority.sessions.get(ref.session_id) is not live:
+            raise AuthorityRefusal('not_found') from None
+        raise
 
 
 def locked_projection(authority, live, ref, project, *, lock=True):
@@ -258,15 +273,7 @@ def locked_projection(authority, live, ref, project, *, lock=True):
     (``session.transcript`` reads a ``subagent_id``'s roster here)."""
     from contextlib import nullcontext
     with live.event_stream.lock if lock else nullcontext():
-        try:
-            return project()
-        except KeyError:
-            # Popped from authority.sessions before or during the projection (retire_live_sessions runs
-            # on the loop without this lock): the projection re-indexes the map, and a popped session is
-            # not_found.
-            if authority.sessions.get(ref.session_id) is not live:
-                raise AuthorityRefusal('not_found') from None
-            raise
+        return _while_live(authority, live, ref, project)
 
 
 def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, target=None):
@@ -306,8 +313,10 @@ async def _owned_targets(connection, ref, params, *, select):
             return registry, [p.id for p in _owned_locked(registry, keys, owners) if select(p)]
 
     def lookup():
-        return locked_projection(authority, live, ref, partial(targets, _process_lineage(authority, ref, live),
-                                                               physical_target(authority, ref)))
+        return _while_live(
+            authority, live, ref,
+            lambda: locked_projection(authority, live, ref, partial(
+                targets, _process_lineage(authority, ref, live), physical_target(authority, ref))))
     return await asyncio.to_thread(lookup)
 
 

@@ -118,24 +118,27 @@ class SessionEvents:
         with self.lock:
             return self.epoch, self.durable_sequence
 
+    def _apply_if_fresh(self, fence, facts, apply):
+        with self.lock:
+            if self.durable_watermark() == fence:
+                return apply(facts)
+        return RETRY
+
     def read_then_lock(self, read, apply, *, reads=READ_THEN_LOCK_READS):
         """``apply(read())`` with *read*'s storage I/O outside ``lock`` and *apply* under it (no storage I/O
         under this lock: ``persistence.core.io_guard``). A durable frame landing during the read made it
         stale, so it is read again; ``Overtaken`` after *reads* such reads. ``apply`` returning ``RETRY`` asks
         for another read too (e.g. the read raced a state the frames do not cover). Call from a worker thread.
 
-        Exactly once (model-checked, ResumeAttach.tla): a write whose result the snapshot should show either
-        landed before the read (the snapshot has it) or publishes its frame after ``apply`` (the subscriber
-        gets it); a write between them masks itself first (``LiveSession.settling``) and unmasks with its
-        frame under this lock."""
+        For writers following the settlement mask protocol (``LiveSession.settling``), a write whose result
+        the snapshot should show either landed before the read (the snapshot has it) or publishes its frame
+        after ``apply`` (the subscriber gets it); a write between them masks itself first and unmasks with
+        its frame under this lock."""
         for _ in range(reads):
             fence = self.durable_watermark()
-            facts = read()
-            with self.lock:
-                if self.durable_watermark() == fence:
-                    result = apply(facts)
-                    if result is not RETRY:
-                        return result
+            result = self._apply_if_fresh(fence, read(), apply)
+            if result is not RETRY:
+                return result
         raise Overtaken(f'{reads} reads overtaken by durable frames')
 
     async def read_then_lock_async(self, read, apply, *, reads=READ_THEN_LOCK_READS):
@@ -144,11 +147,9 @@ class SessionEvents:
         for _ in range(reads):
             fence = self.durable_watermark()
             facts = await asyncio.to_thread(read)
-            with self.lock:
-                if self.durable_watermark() == fence:
-                    result = apply(facts)
-                    if result is not RETRY:
-                        return result
+            result = self._apply_if_fresh(fence, facts, apply)
+            if result is not RETRY:
+                return result
         raise Overtaken(f'{reads} reads overtaken by durable frames')
 
     def publish(self, session_id, payload, *, event_type="message.complete", execution=None):

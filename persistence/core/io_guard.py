@@ -28,7 +28,8 @@ from hermes_cli._startup_fast import project_root_str
 logger = logging.getLogger(__name__)
 
 _held = threading.local()
-_warned: set = set()
+_warned: set[str] = set()
+_warned_lock = threading.Lock()
 _mode = "warn"
 
 
@@ -61,18 +62,27 @@ class MemoryLock:
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
         acquired = self._inner.acquire(blocking, timeout)
         if acquired:
+            entries = getattr(_held, "entries", None)
+            if entries is None:
+                entries = []
+                _held.entries = entries
             # The critical section's owner: the frame that took the lock (``with`` or ``acquire()``).
-            _held.entries = (*getattr(_held, "entries", ()), (self.name, sys._getframe(1).f_code))
+            entries.append((id(self), self.name, sys._getframe(1).f_code))
         return acquired
 
     def release(self) -> None:
-        entries = list(getattr(_held, "entries", ()))
+        self._inner.release()
+        entries = getattr(_held, "entries", None)
+        if not entries:
+            return
+        lock_id = id(self)
+        if entries[-1][0] == lock_id:
+            entries.pop()
+            return
         for index in range(len(entries) - 1, -1, -1):
-            if entries[index][0] == self.name:
+            if entries[index][0] == lock_id:
                 del entries[index]
                 break
-        _held.entries = tuple(entries)
-        self._inner.release()
 
     def locked(self) -> bool:
         return self._inner.locked()
@@ -86,7 +96,8 @@ class MemoryLock:
         return f"<MemoryLock {self.name} {self._inner!r}>"
 
 
-def _section(name, code) -> str:
+@lru_cache(maxsize=2048)
+def _section(name: str, code) -> str:
     try:
         path = Path(code.co_filename).resolve().relative_to(_root()).as_posix()
     except ValueError:
@@ -104,24 +115,35 @@ def allowlist() -> frozenset:
     return frozenset(line.strip() for line in lines if line.strip() and not line.startswith("#"))
 
 
+# Warm the root path and allowlist at import time so the first guarded check does no disk I/O under a lock.
+_root()
+allowlist()
+
+
 def held_sections() -> tuple:
     """``"<lock> <file>:<qualname>"`` of every in-memory lock this thread holds, outermost first."""
-    return tuple(_section(name, code) for name, code in getattr(_held, "entries", ()))
+    entries = getattr(_held, "entries", None)
+    if not entries:
+        return ()
+    return tuple(_section(name, code) for _, name, code in entries)
 
 
 def check_storage_io(operation: str) -> None:
-    entries = getattr(_held, "entries", ())
+    entries = getattr(_held, "entries", None)
     if not entries:
         return
     mode = _mode
     if mode == "off":
         return
-    unknown = [section for section in held_sections() if section not in allowlist()]
+    allowed = allowlist()
+    unknown = [section for section in held_sections() if section not in allowed]
     if not unknown:
         return
     message = f"storage {operation} while holding in-memory lock(s): {'; '.join(unknown)}"
     if mode == "raise":
         raise StorageIOUnderMemoryLock(message)
-    if unknown[0] not in _warned:
-        _warned.add(unknown[0])
+    with _warned_lock:
+        fresh = [section for section in unknown if section not in _warned]
+        _warned.update(fresh)
+    if fresh:
         logger.warning("%s\n%s", message, "".join(traceback.format_stack(limit=12)[:-1]))

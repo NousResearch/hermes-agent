@@ -85,6 +85,13 @@ def dock_launch() -> Optional[tuple[str, str]]:
 SHARED_PROFILE_ARGS = ("--test-type", f"--disk-cache-size={DISK_CACHE_BYTES}")
 
 
+def terminal_chromium_sandbox_bypass() -> bool:
+    """The terminal's kernel policy can differ from the gateway host's policy."""
+    from hermes_cli.config import load_config_readonly
+    settings = load_config_readonly().get("bot_desktop") or {}
+    return settings.get("terminal_chromium_sandbox_bypass", True) is True
+
+
 def dock_argv(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = None) -> list[str]:
     """Command the dock's Browser icon runs. ``--remote-debugging-port=0`` makes a human-started
     instance attachable (Chromium writes the chosen port to ``<user-data-dir>/DevToolsActivePort``);

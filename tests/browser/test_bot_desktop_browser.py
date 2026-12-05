@@ -17,6 +17,34 @@ from browser import desktop_profile as browser
 from bots.desktop import placement, runtime
 
 
+@pytest.mark.parametrize("settings,bypass", [({}, True), ({"terminal_chromium_sandbox_bypass": False}, False)])
+def test_terminal_chromium_policy_reaches_both_launchers(tmp_path, monkeypatch, settings, bypass):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from bots.desktop import sandbox_host
+    from browser import session_sandbox
+    from terminal_backends import streams
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(json.dumps({"bot_desktop": settings}), encoding="utf-8")
+    env = object()
+    monkeypatch.setattr(runtime, "_sandbox_env", lambda *, create: env)
+    monkeypatch.setattr(runtime, "_flocked", lambda path: nullcontext())
+    monkeypatch.setattr(sandbox_host, "chromium_executable", lambda env: "/usr/bin/chromium")
+    monkeypatch.setattr(sandbox_host, "browser_profile_dir", lambda env: "/profile")
+    launcher = Mock(return_value={})
+    monkeypatch.setattr(sandbox_host, "start", launcher)
+    monkeypatch.setattr(runtime, "status", lambda: None)
+    runtime._start_in_sandbox(20)
+
+    command = Mock(return_value=SimpleNamespace(stdout=b"123 456\n", returncode=0))
+    monkeypatch.setattr(streams, "run_in", command)
+    session_sandbox._start_chromium(env, None, "/usr/bin/chromium", "/profile", {})
+    assert ("--no-sandbox" in launcher.call_args.kwargs["browser_exec_line"],
+            "--no-sandbox" in command.call_args.args[1][-1]) == (bypass, bypass)
+
+
 def _browser_config(monkeypatch, home: Path, **browser_cfg) -> None:
     """This profile's real config.yaml with a ``browser:`` section."""
     home.mkdir(parents=True, exist_ok=True)

@@ -248,6 +248,12 @@ host even with a sandboxed terminal) as an explicit opt-in; `placement:
 terminal` forces the sandbox and errors when it cannot host one (with a
 `local` backend the terminal *is* the gateway host, so it resolves there).
 
+When the terminal environment supports Chromium's own sandbox, set
+`bot_desktop.terminal_chromium_sandbox_bypass: false`. Both the dock and the
+agent then omit the automatic Chromium sandbox bypass flags. The default is
+`true` for terminal environments that restrict nested user namespaces. Explicit
+`browser.chromium_args` still apply to the agent's launch.
+
 Placement is policy, not a snapshot of what happens to be running. When the
 screen is placed in the sandbox, the first browser or `computer_use` call
 brings it up there on demand (no `auto_start` opt-in needed: the sandbox is

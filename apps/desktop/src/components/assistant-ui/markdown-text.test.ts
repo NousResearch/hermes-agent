@@ -189,6 +189,22 @@ describe('preprocessMarkdown', () => {
     expect(output).toBe(input)
   })
 
+  it('does not rewrite local file image markdown inside code', () => {
+    const input = [
+      '`![Iceland](file:///tmp/iceland.png)`',
+      '',
+      '```md',
+      '![Iceland](D:\\out\\iceland.png)',
+      '```'
+    ].join('\n')
+
+    const output = preprocessMarkdown(input)
+
+    expect(output).toContain('`![Iceland](file:///tmp/iceland.png)`')
+    expect(output).toContain('![Iceland](D:\\out\\iceland.png)')
+    expect(output).not.toContain('#media:')
+  })
+
   it('strips orphan numeric citation markers outside code spans', () => {
     const output = preprocessMarkdown('This is the source[0], but keep `items[0]` untouched.')
 

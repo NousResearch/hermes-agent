@@ -174,9 +174,9 @@ function OpenMediaButton({ kind, path }: { kind: 'audio' | 'video'; path: string
   )
 }
 
-function MediaAttachment({ path }: { path: string }) {
+function MediaAttachment({ label, path }: { label?: string; path: string }) {
   return mediaKind(path) === 'image' ? (
-    <MarkdownImage alt={mediaName(path)} src={path} />
+    <MarkdownImage alt={label || mediaName(path)} src={path} />
   ) : (
     <MediaPlaybackAttachment path={path} />
   )
@@ -325,7 +325,7 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
       isMarkdownDocumentPath(mediaPath) || mediaKind(mediaPath) === 'file' ? (
         <PreviewAttachment target={mediaPath} />
       ) : (
-        <MediaAttachment path={mediaPath} />
+        <MediaAttachment label={childrenToText(children) || undefined} path={mediaPath} />
       )
 
     // The plugin that owns the tool which produced this file may draw it instead.

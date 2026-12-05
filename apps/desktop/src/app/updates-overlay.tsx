@@ -42,6 +42,7 @@ import {
   $desktopVersion,
   $updateApply,
   $updateChecking,
+  $updateEverything,
   $updateOverlayOpen,
   $updateOverlayTarget,
   $updateStatus,
@@ -673,6 +674,13 @@ function ApplyingView({
   const { t } = useI18n()
   const u = t.updates
   const portal = usePortalShell()
+  const everything = useStore($updateEverything)
+  const clientStatus = useStore($updateStatus)
+  const clientBehind = Boolean(
+    clientStatus && !clientStatus.error && (clientStatus.updateAvailable || (clientStatus.behind ?? 0) > 0)
+  )
+  // Backend updates keep this window open unless Update-everything is about to relaunch a behind client next.
+  const closeNote = isBackend && !(everything.running && clientBehind) ? u.applyingStayBackend : u.applyingClose
   const label = u.stages[apply.stage as DesktopUpdateStage] ?? u.stages.idle
   const isWindowsPackage = statusMechanism === 'app-installer' || statusMechanism === 'microsoft-store'
 
@@ -687,7 +695,7 @@ function ApplyingView({
       : null
 
   if (portal) {
-    return <PortalUpdateApplying apply={apply} body={body} closeNote={u.applyingClose} label={u.stages.update} />
+    return <PortalUpdateApplying apply={apply} body={body} closeNote={closeNote} label={u.stages.update} />
   }
 
   return (
@@ -720,7 +728,7 @@ function ApplyingView({
         </div>
       ) : null}
 
-      <p className="text-center text-xs text-muted-foreground">{isBackend ? u.applyingStayBackend : u.applyingClose}</p>
+      <p className="text-center text-xs text-muted-foreground">{closeNote}</p>
     </div>
   )
 }

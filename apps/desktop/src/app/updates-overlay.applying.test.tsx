@@ -3,11 +3,14 @@ import { afterEach, expect, it } from 'vitest'
 
 import { I18nProvider } from '@/i18n/context'
 import { en } from '@/i18n/en'
+import { $shellChoice } from '@/store/shell-variant'
 import {
   $backendUpdateApply,
   $updateApply,
+  $updateEverything,
   $updateOverlayOpen,
   $updateOverlayTarget,
+  $updateStatus,
   resetUpdateApplyState
 } from '@/store/updates'
 
@@ -15,6 +18,9 @@ import { UpdatesOverlay } from './updates-overlay'
 
 afterEach((): void => {
   cleanup()
+  $shellChoice.set(true)
+  $updateEverything.set({ running: false })
+  $updateStatus.set(null)
   $updateOverlayOpen.set(false)
   resetUpdateApplyState()
 })
@@ -40,8 +46,43 @@ async function renderOverlay(): Promise<void> {
 }
 
 // A backend update restarts the backend, not this window: a browser tab or remote Desktop window
-// stays open and reconnects, so it must never be told it will close.
-it('tells a window updating its backend to stay open, never that it will close', async (): Promise<void> => {
+// stays open and reconnects, so it must never be told it will close (in either Portal or Classic).
+it.each([
+  ['portal', true],
+  ['classic', false]
+])('tells a %s window updating its backend to stay open, never that it will close', async (_shell, portal): Promise<void> => {
+  $shellChoice.set(portal)
+  $updateOverlayTarget.set('backend')
+  $updateOverlayOpen.set(true)
+  $backendUpdateApply.set(applying)
+  await renderOverlay()
+
+  expect(screen.getByText(en.updates.applyingStayBackend)).toBeTruthy()
+  expect(screen.queryByText(en.updates.applyingClose)).toBeNull()
+})
+
+// In the Update-everything flow, step 3 relaunches the window when the client itself is behind, so
+// the backend leg keeps the closing footer until the client is current.
+it.each([
+  ['portal', true],
+  ['classic', false]
+])('keeps the closing footer in %s when Update-everything will update a behind client next', async (_shell, portal): Promise<void> => {
+  $shellChoice.set(portal)
+  $updateEverything.set({ running: true })
+  $updateStatus.set({ behind: 2, commits: [], mechanism: 'posix-handoff', supported: true })
+  $updateOverlayTarget.set('backend')
+  $updateOverlayOpen.set(true)
+  $backendUpdateApply.set(applying)
+  await renderOverlay()
+
+  expect(screen.getByText(en.updates.applyingClose)).toBeTruthy()
+  expect(screen.queryByText(en.updates.applyingStayBackend)).toBeNull()
+})
+
+it('still shows the stay-open footer during Update-everything when the client is already current', async (): Promise<void> => {
+  $shellChoice.set(true)
+  $updateEverything.set({ running: true })
+  $updateStatus.set({ behind: 0, commits: [], mechanism: 'posix-handoff', supported: true })
   $updateOverlayTarget.set('backend')
   $updateOverlayOpen.set(true)
   $backendUpdateApply.set(applying)

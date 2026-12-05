@@ -524,7 +524,8 @@ export function useComposerActions({
         paths = await selectDesktopPaths({
           title: kind === 'file' ? 'Add files as context' : 'Add folders as context',
           defaultPath: currentCwd || undefined,
-          directories: kind === 'folder'
+          directories: kind === 'folder',
+          fallbackToDownloads: true
         })
       } catch (err) {
         // As in pickImages: the browser stages a pick before returning its path, and a refused
@@ -696,6 +697,7 @@ export function useComposerActions({
       paths = await selectDesktopPaths({
         title: copy.attachImages,
         defaultPath: currentCwd || undefined,
+        fallbackToDownloads: true,
         filters: [
           {
             name: t.composer.images,

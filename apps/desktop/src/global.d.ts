@@ -1979,6 +1979,8 @@ export interface HermesStagedUpload {
 export interface HermesSelectPathsOptions {
   title?: string
   defaultPath?: string
+  /** Opt in to the host Downloads directory when no usable defaultPath is supplied. */
+  fallbackToDownloads?: boolean
   directories?: boolean
   multiple?: boolean
   /** Backend profile that produced defaultPath; Electron uses it for WSL gating. */

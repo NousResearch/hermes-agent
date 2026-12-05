@@ -15,6 +15,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.circling_guard import RepetitionCut
 from agent.error_classifier import FailoverReason
 from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
@@ -460,6 +461,78 @@ def _retry_truncated_tool_call(st: _Trunc, api_kwargs: Any) -> TruncationVerdict
     )
 
 
+def _has_iteration_left(agent: Any, api_call_count: int) -> bool:
+    """Whether the turn loop (``conversation_loop``) runs another iteration after this one."""
+    return (
+        (api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0)
+        or agent._budget_grace_call
+    )
+
+
+def _cut_reply_has_visible_text(st: _Trunc) -> bool:
+    """Whether the cut reply streamed visible text before its reasoning was cut."""
+    message = normalize_response_for_agent(st.agent, st.response)
+    content = getattr(message, "content", None) if message else None
+    return isinstance(content, str) and bool(st.agent._strip_think_blocks(content).strip())
+
+
+def _recover_from_repetition_cut(st: _Trunc, _retry: TurnRetryState, cut: RepetitionCut) -> Optional[TruncationVerdict]:
+    """Re-issue the call with feedback counting the repeated statements, up to
+    ``repetition_guard.recovery.max_attempts`` times per turn; None once they are spent. The cut
+    reply is dropped, never replayed: looped text in the next request re-seeds the loop (#112764)."""
+    from agent.circling_guard import DEFAULT_RECOVERY_ATTEMPTS, recovery_feedback, repetition_turn
+    from hermes_cli.observability.shared_metrics_harness import record_guardrail_decision
+
+    agent = st.agent
+    turn = repetition_turn(agent)
+    turn.note_cut(cut)
+    if cut.detector == "circling":
+        record_guardrail_decision(agent, "block", "circling_reasoning_cut")
+    limit = getattr(agent, "_repetition_recovery_limit", DEFAULT_RECOVERY_ATTEMPTS)
+    # A visible-text cut already reached the user, and append-only streams cannot take it back.
+    if cut.channel != "reasoning":
+        return None
+    if st.truncated_response_parts or _cut_reply_has_visible_text(st):
+        # Same rule for text shown before a reasoning cut: earlier length-continuation fragments
+        # would be stitched in front of the re-issued answer, and text streamed ahead of the
+        # reasoning in the cut reply cannot be taken back either.
+        return None
+    if turn.recoveries >= limit or not _has_iteration_left(agent, st.api_call_count):
+        if turn.recoveries:
+            record_guardrail_decision(agent, "halt", "repetition_recovery_exhausted")
+            logger.warning("%sRepetition cut again after %d recovery attempt(s): ending the turn",
+                           agent.log_prefix, turn.recoveries)
+        return None
+    turn.recoveries += 1
+    record_guardrail_decision(agent, "retry", "repetition_recovery")
+    logger.warning("%sRepetition cut: recovering with feedback (attempt %d/%d, %s)", agent.log_prefix,
+                   turn.recoveries, limit, cut.describe())
+    agent._vprint(
+        f"{agent.log_prefix}🔁 Reply cut mid-loop — asking for one different action or a blocker report "
+        f"({turn.recoveries}/{limit})...", force=True, diagnostic=True)
+    if getattr(agent, "_repetition_recovery_reasoning_off", False):
+        turn.reasoning_off_call = st.api_call_count + 1
+    # Request-local, like the empty-response retry hint: it decorates the outgoing tail of the
+    # re-issued call only. A stored row would be merged into the user's own message (shown as their
+    # words on resume, re-sent by /retry, once per attempt) and replayed in every later request.
+    agent._empty_response_retry_hint = recovery_feedback(cut.repeated_counts)
+    _retry.restart_with_repetition_feedback = True
+    return st.done("break")
+
+
+def _end_turn_on_repetition_cut(st: _Trunc, cut: RepetitionCut) -> TruncationVerdict:
+    """Recoveries spent or off, or a visible-text cut: end the turn, saying how often the model restated
+    itself."""
+    from agent.circling_guard import repeated_statements_copy, repetition_result
+
+    agent = st.agent
+    line, user_response, error = _REPETITION_STREAM_CUT
+    agent._vprint(f"{agent.log_prefix}{line}", force=True, diagnostic=True)
+    verdict = st.end_turn(user_response + repeated_statements_copy(cut.repeated_counts), error)
+    verdict.result.update(repetition_result(agent))
+    return verdict
+
+
 def recover_from_truncation(
     agent: Any, response: Any, finish_reason: str, _retry: TurnRetryState, *,
     messages: list[dict[str, Any]], conversation_history: Any, api_kwargs: Any, api_call_count: int,
@@ -480,12 +553,11 @@ def recover_from_truncation(
         truncated_tool_call_retries=truncated_tool_call_retries, retry_count=retry_count,
         compression_attempts=compression_attempts,
     )
-    if getattr(response, "_runaway_repetition", False):
+    cut = getattr(response, "_repetition_cut", None)
+    if isinstance(cut, RepetitionCut):
         # The streaming call cut a live repetition loop: a continuation would only re-enter it,
-        # whatever the partial or its tool calls look like.
-        line, user_response, error = _REPETITION_STREAM_CUT
-        agent._vprint(f"{agent.log_prefix}{line}", force=True, diagnostic=True)
-        return st.end_turn(user_response, error)
+        # whatever the partial or its tool calls look like. Re-issue with feedback, or end the turn.
+        return _recover_from_repetition_cut(st, _retry, cut) or _end_turn_on_repetition_cut(st, cut)
     st.window_filled = _prompt_filled_window(agent, response)
     if st.is_stub and getattr(response, "_clean_eof", False):
         _banner = ("Response truncated — server ended the stream without ever sending finish_reason "
@@ -762,7 +834,12 @@ def handle_content_policy_refusal(
 
     _refusal_result = normalize_response_for_agent(agent, response)
     _refusal_text = (getattr(_refusal_result, "content", None) or "").strip()
-    if not _refusal_text:
+    if getattr(response, "_streamed_chat_refusal", False) is True:
+        # A streamed refusal frame is terminal, so it is never cut for recovery and arrives here with its
+        # reasoning: surface public copy only (the provider's refusal, else visible text, else neutral copy).
+        _public = (getattr(_refusal_result, "provider_data", None) or {}).get("refusal")
+        _refusal_text = (_public or agent._strip_think_blocks(_refusal_text)).strip()
+    elif not _refusal_text:
         _refusal_text = (agent._extract_reasoning(_refusal_result) or "").strip()
     # Anthropic stop_reason=refusal carries its reason on stop_details (category + optional explanation),
     # not in a content block — without it a classifier halt reads as "(no text)" (#113689).

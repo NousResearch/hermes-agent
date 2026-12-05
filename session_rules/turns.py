@@ -936,13 +936,40 @@ def _without_replay_frame(content: Any) -> Any:
     return content
 
 
+def _without_merged_continuation_marker(content: Any) -> Any:
+    """*content* without a continuation marker an alternation repair merged in front of it (first non-blank
+    text part for a list). Older builds wrote the marker after a finished reply; the next row then got
+    stored as ``marker\\n\\n<row>``."""
+    if isinstance(content, str):
+        text = content.lstrip()
+        for marker in (COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT):
+            rest = text.removeprefix(marker)
+            if rest != text and rest[:1].isspace():
+                return rest.lstrip()
+        return content
+    if not isinstance(content, list):
+        return content
+    for index, part in enumerate(content):
+        text = _part_text(part)
+        if not isinstance(text, str) or not text.strip():
+            continue
+        rest = _without_merged_continuation_marker(text)
+        if rest == text:
+            return content
+        return [*content[:index], *([_with_part_text(part, rest)] if rest.strip() else []), *content[index + 1:]]
+    return content
+
+
 def shown_without_replay_frame(message: Any, shown: dict[str, Any]) -> dict[str, Any]:
-    """*shown* (a display projection of *message*) without the replay frame when *message* is a re-statement.
+    """*shown* (a display projection of *message*) without the model-only text in front of what was sent:
+    the replay frame of a re-statement, or a continuation marker merged into the row.
 
     The re-statement is the same message as the request it repeats (its uid, or a carrier's absorbed uid),
     so the display reads fold the two into one row; this is what that row shows."""
     if restates_inflight_request(message):
         shown["content"] = _without_replay_frame(shown.get("content"))
+    if message.get("role") == "user":
+        shown["content"] = _without_merged_continuation_marker(shown.get("content"))
     return shown
 
 

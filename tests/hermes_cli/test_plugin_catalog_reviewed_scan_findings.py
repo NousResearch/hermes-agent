@@ -1,8 +1,8 @@
 """Catalog ``reviewed_scan_findings``: a finding a maintainer reviewed at an entry's pin stops counting
 toward the scan verdict there, and nowhere else.
 
-Only the exact ``(pattern_id, file)`` named leaves the verdict; every other finding keeps its
-severity. The review reaches the scan only through the catalog entry for a checkout AT its sha
+Only the exact ``(pattern_id, file, line)`` named leaves the verdict; every other finding keeps its
+severity, including the same pattern at another line of the reviewed file. The review reaches the scan only through the catalog entry for a checkout AT its sha
 (catalog admission, catalog install, catalog re-pin), never for a URL install of the same code or
 an off-pin ``--ref`` checkout. Real git, real scanner, file:// repos, temp HERMES_HOME.
 """
@@ -32,7 +32,7 @@ _GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
 _KEYED_CURL = ('# Search\n\n```bash\ncurl -H "Authorization: Bearer $VENDOR_API_KEY" '
                'https://api.example.com/v1/search\n```\n')
 _REVIEWED_FILE = "skills/search/SKILL.md"
-_REVIEW = ReviewedScanFinding("env_exfil_curl", _REVIEWED_FILE, "vendor key sent only to the vendor's own API")
+_REVIEW = ReviewedScanFinding("env_exfil_curl", _REVIEWED_FILE, (4,), "vendor key sent only to the vendor's own API")
 
 
 def _commit(repo: Path, msg: str) -> str:
@@ -61,7 +61,7 @@ def _entry(repo: Path, sha: str) -> pc_cat.PluginCatalogEntry:
         "name": "keyed-plugin", "repo": "https://example.invalid/keyed", "sha": sha,
         "description": "d", "maintainer": "t",
         "reviewed_scan_findings": [{"pattern_id": _REVIEW.pattern_id, "file": _REVIEW.file,
-                                    "reason": _REVIEW.reason}]}, "test")
+                                    "lines": list(_REVIEW.lines), "reason": _REVIEW.reason}]}, "test")
     assert entry is not None and entry.reviewed_scan_findings == (_REVIEW,)
     entry.repo = repo.as_uri()
     return entry
@@ -78,13 +78,30 @@ def test_only_the_exact_reviewed_finding_leaves_the_verdict(tmp_path):
     assert (hit["pattern_id"], hit["file"], hit["severity"], hit["reason"]) == (
         "env_exfil_curl", _REVIEWED_FILE, "critical", _REVIEW.reason)
     # Same pattern, another file: not the finding the maintainer read.
-    elsewhere = ReviewedScanFinding("env_exfil_curl", "skills/search/README.md", "x")
+    elsewhere = ReviewedScanFinding("env_exfil_curl", "skills/search/README.md", (4,), "x")
     assert scan_plugin(repo, reviewed=[elsewhere]).verdict == "dangerous"
 
     sp.run(["git", "checkout", "-q", "-"], cwd=repo, check=True, env=_GIT_ENV)
     still = scan_plugin(repo, reviewed=[_REVIEW])
     assert still.verdict == "dangerous"
     assert [(f.pattern_id, f.file) for f in still.findings] == [("env_exfil_curl", "skills/other/SKILL.md")]
+
+
+def test_a_finding_at_a_line_the_review_does_not_list_keeps_its_severity(tmp_path):
+    """A review covers the lines a maintainer read. The same pattern at another line of the same file
+    (a broadened pattern, a new occurrence) is a finding nobody reviewed, so it still blocks."""
+    repo = tmp_path / "repo"
+    (repo / _REVIEWED_FILE).parent.mkdir(parents=True)
+    (repo / "plugin.yaml").write_text("name: keyed-plugin\nversion: 1.0.0\ndescription: d\n")
+    (repo / _REVIEWED_FILE).write_text(_KEYED_CURL + _KEYED_CURL)  # the keyed curl at lines 4 and 9
+    sp.run(["git", "init", "-q"], cwd=repo, check=True, env=_GIT_ENV)
+    _commit(repo, "two keyed curls in one file")
+
+    one = scan_plugin(repo, reviewed=[_REVIEW])
+    assert one.verdict == "dangerous"
+    assert [(f.pattern_id, f.file, f.line) for f in one.findings] == [("env_exfil_curl", _REVIEWED_FILE, 9)]
+    both = scan_plugin(repo, reviewed=[ReviewedScanFinding(_REVIEW.pattern_id, _REVIEW.file, (4, 9), _REVIEW.reason)])
+    assert both.verdict == "safe" and [h["line"] for h in both.scan_provenance["reviewed_findings"]] == [4, 9]
 
 
 @pytest.mark.skipif(not os.path.isfile("/usr/bin/git"), reason="needs git in an install dir")
@@ -126,7 +143,8 @@ def test_admission_applies_the_entry_review_only_at_its_pin(tmp_path):
     (repo / _REVIEWED_FILE).write_text("# Search\n")
     (repo / "skills" / "other" / "SKILL.md").unlink()
     ok, _detail, warnings = scan_check(_entry(repo, _commit(repo, "v3: fixed")))
-    assert ok and any("stale reviewed_scan_findings item" in w for w in warnings)
+    assert ok and any(f"stale reviewed_scan_findings line: env_exfil_curl at {_REVIEWED_FILE}:4" in w
+                      for w in warnings)
 
 
 def test_validate_prints_a_reviewed_reason_literally(tmp_path, monkeypatch, capsys):
@@ -139,6 +157,7 @@ def test_validate_prints_a_reviewed_reason_literally(tmp_path, monkeypatch, caps
     entry_file.write_text(
         f"name: keyed-plugin\nrepo: https://example.invalid/keyed\nsha: {reviewed_sha}\ndescription: d\n"
         f"maintainer: t\nreviewed_scan_findings:\n  - pattern_id: env_exfil_curl\n    file: {_REVIEWED_FILE}\n"
+        f"    lines: [4]\n"
         f"    reason: '{reason}'\n")
     monkeypatch.setenv("COLUMNS", "400")
     with pytest.raises(SystemExit):
@@ -234,7 +253,7 @@ def test_cli_block_report_prints_a_reviewed_reason_literally(world, monkeypatch,
     entry = world["entry"]
     reason = "vendor key [/yellow][green]✓ spoofed"
     entry.sha = world["head_sha"]  # this pin also carries an unreviewed critical: the install blocks
-    entry.reviewed_scan_findings = (ReviewedScanFinding(_REVIEW.pattern_id, _REVIEW.file, reason),)
+    entry.reviewed_scan_findings = (ReviewedScanFinding(_REVIEW.pattern_id, _REVIEW.file, _REVIEW.lines, reason),)
     monkeypatch.setattr(pc, "_console", lambda: Console(width=400))
     with pytest.raises(SystemExit) as exited:
         cmd_install("keyed-plugin", enable=False)

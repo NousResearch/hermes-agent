@@ -115,11 +115,14 @@ class CatalogCapabilities:
 class ReviewedScanFinding:
     """One install-scanner finding a catalog maintainer read at the entry's pin and judged harmless.
 
-    Keyed by the scanner's ``pattern_id`` and the finding's ``file`` (relative to the plugin dir, as the
-    scanner reports it); ``reason`` is shown wherever the finding is reported. It binds to the entry's
-    ``sha`` only: an install at any other commit, or from a URL, never sees it."""
+    Keyed by the scanner's ``pattern_id``, the finding's ``file`` (relative to the plugin dir, as the
+    scanner reports it) and the 1-based ``lines`` the maintainer read: the file's bytes are bound to
+    the pin, so those lines are too, and an occurrence at any other line (a broadened pattern, a new
+    match) is not the one reviewed. ``reason`` is shown wherever the finding is reported. It binds to
+    the entry's ``sha`` only: an install at any other commit, or from a URL, never sees it."""
     pattern_id: str
     file: str
+    lines: tuple[int, ...]
     reason: str
 
 
@@ -190,15 +193,22 @@ _PATTERN_ID_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 
 def _reviewed_scan_finding(raw: Any) -> Optional[ReviewedScanFinding]:
     """One well-formed ``reviewed_scan_findings`` item, or ``None``."""
-    if not isinstance(raw, dict) or set(raw) != {"pattern_id", "file", "reason"}:
+    if not isinstance(raw, dict) or set(raw) != {"pattern_id", "file", "lines", "reason"}:
         return None
-    pattern_id, file, reason = raw["pattern_id"], raw["file"], raw["reason"]
+    pattern_id, file, lines, reason = raw["pattern_id"], raw["file"], raw["lines"], raw["reason"]
     if not (isinstance(pattern_id, str) and _PATTERN_ID_RE.match(pattern_id)
             and isinstance(file, str) and _REVIEWED_FILE_RE.match(file)
             and not any(seg in (".", "..") for seg in file.split("/"))
+            and _reviewed_lines(lines)
             and isinstance(reason, str) and reason.strip()):
         return None
-    return ReviewedScanFinding(pattern_id, file, reason.strip())
+    return ReviewedScanFinding(pattern_id, file, tuple(lines), reason.strip())
+
+
+def _reviewed_lines(lines: Any) -> bool:
+    """A non-empty list of distinct 1-based line numbers (``bool`` is not a line number)."""
+    return (isinstance(lines, list) and bool(lines)
+            and all(type(n) is int and n > 0 for n in lines) and len(set(lines)) == len(lines))
 
 
 def _reviewed_scan_findings(raw: Any, label: str) -> tuple[ReviewedScanFinding, ...]:

@@ -179,7 +179,8 @@ def test_source_fields_the_pinned_gate_joins_or_echoes(tmp_path, field, value, o
         _expect_error(tmp_path, {field: value}, field)
 
 
-_REVIEWED = {"pattern_id": "env_exfil_curl", "file": "skills/msa/SKILL.md", "reason": "vendor key to vendor API"}
+_REVIEWED = {"pattern_id": "env_exfil_curl", "file": "skills/msa/SKILL.md", "lines": [78, 222],
+             "reason": "vendor key to vendor API"}
 
 
 @pytest.mark.parametrize("value, ok", [
@@ -190,6 +191,12 @@ _REVIEWED = {"pattern_id": "env_exfil_curl", "file": "skills/msa/SKILL.md", "rea
     ([{**_REVIEWED, "file": "../SKILL.md"}], False),
     ([{**_REVIEWED, "pattern_id": "*"}], False),
     ([{**_REVIEWED, "line": 78}], False),              # unknown keys are not silently ignored
+    ([{k: v for k, v in _REVIEWED.items() if k != "lines"}], False),  # the reviewed lines: required
+    ([{**_REVIEWED, "lines": []}], False),
+    ([{**_REVIEWED, "lines": [0]}], False),
+    ([{**_REVIEWED, "lines": [78, 78]}], False),
+    ([{**_REVIEWED, "lines": [True]}], False),
+    ([{**_REVIEWED, "lines": 78}], False),
     ([_REVIEWED, _REVIEWED], False),
     (_REVIEWED, False),
 ])

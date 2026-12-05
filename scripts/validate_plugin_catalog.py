@@ -300,10 +300,11 @@ def _check_attested_binaries(attested: object, errors: list[str]) -> None:
             )
 
 
-# The scanner's finding key: its ``pattern_id`` and the reported path, both exact (never a pattern).
+# The scanner's finding key: its ``pattern_id``, the reported path and each reviewed line, all exact
+# (never a pattern); the pin fixes the file's bytes, so its line numbers are stable.
 _PATTERN_ID_RE = re.compile(r"[a-z0-9_]{1,64}")
 _REVIEWED_FILE_RE = re.compile(r"[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*")
-_REVIEWED_KEYS = {"pattern_id", "file", "reason"}
+_REVIEWED_KEYS = {"pattern_id", "file", "lines", "reason"}
 
 
 def _reviewed_item_error(item: object) -> str | None:
@@ -316,6 +317,11 @@ def _reviewed_item_error(item: object) -> str | None:
             or any(seg in (".", "..") for seg in path.split("/"))):
         return (f"file {path!r} must be the exact path the scanner reports, relative to the plugin "
                 "directory (no wildcards, no '.' or '..' segments)")
+    lines = item["lines"]
+    if (not isinstance(lines, list) or not lines
+            or not all(type(n) is int and n > 0 for n in lines) or len(set(lines)) != len(lines)):
+        return (f"lines {lines!r} must be a non-empty list of distinct 1-based line numbers: the exact "
+                "lines the maintainer reviewed in this file at this sha")
     if not _is_nonempty_str(item["reason"]) or "\n" in item["reason"]:
         return "reason must be a non-empty one-line string"
     return None

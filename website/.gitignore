@@ -13,6 +13,8 @@ src/data/skills.json
 src/data/skills-meta.json
 static/llms.txt
 static/llms-full.txt
+# Per-page Markdown twins from generate-llms-txt.py (static/ holds no hand-written .md)
+static/**/*.md
 
 # Misc
 .DS_Store

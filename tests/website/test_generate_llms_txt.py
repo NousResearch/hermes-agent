@@ -113,3 +113,18 @@ def test_per_skill_catalog_pages_stay_out(gen):
     """~195 generated skill pages would bury the product docs in the index."""
     assert not [slug for slug in gen.iter_docs() if slug.startswith(gen.SKILL_CATALOG)]
     assert "reference/skills-catalog" in gen.iter_docs(), "the summary page must remain"
+
+def test_every_page_has_a_markdown_twin_whose_doc_links_resolve(gen, tmp_path):
+    """`/docs/<slug>.md` serves each page as Markdown. A twin's links to other docs pages must land
+    on a real twin: a section landing page's twin sits one level above its source file, so its own
+    relative links would 404 unless rewritten."""
+    assert gen.write_page_twins(tmp_path) == len(gen.iter_docs())
+    landing = (tmp_path / "user-guide" / "messaging.md").read_text(encoding="utf-8")
+    assert landing.startswith("# ") and f"{gen.SITE_BASE}/user-guide/messaging/telegram.md" in landing
+
+    twin_url = re.compile(rf"\]\({re.escape(gen.SITE_BASE)}/([^)#\s]+)\.md[)#]")
+    broken = {(twin.relative_to(tmp_path).as_posix(), slug)
+              for twin in tmp_path.rglob("*.md")
+              for slug in twin_url.findall(twin.read_text(encoding="utf-8"))
+              if not (tmp_path / f"{slug}.md").is_file()}
+    assert not broken, f"twin links pointing at no twin: {sorted(broken)[:10]}"

@@ -536,7 +536,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     def _explicit_efforts(slug: str, model: str, base_url: str | None) -> tuple[str, ...]:
         try:
             return explicit_route_efforts(slug, model, base_url)
-        except Exception:
+        except Exception:  # the picker must never break on a catalog read
+            logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
             return ()
 
     try:

@@ -44,7 +44,6 @@ import {
   implicitSlashAcceptIndex,
   liveComposerDraft,
   type QueueEditState,
-  shouldDisableComposerInput,
   slashArgStage
 } from './composer-utils'
 import { ContextMenu } from './context-menu'

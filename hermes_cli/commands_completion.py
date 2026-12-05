@@ -202,7 +202,7 @@ def _profile_completions(sub_text: str, sub_lower: str):
                 (info.name, " · ".join(part for part in (
                     info.model or "", "default" if info.is_default else "") if part) or "profile")
                 for info in list_profiles(lazy_skill_count=True)]
-        except Exception:
+        except Exception:  # health: allow BLE001 -- a profile whose config will not parse must not cost the whole completion menu; the fallback is the name-only listing
             # A config that will not parse must not cost the whole menu: fall back to the
             # name-only listing (dirs + identity markers, no per-profile reads).
             rows = [(name, "profile") for name in list_profile_names()]

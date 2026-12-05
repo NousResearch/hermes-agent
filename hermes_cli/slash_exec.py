@@ -60,7 +60,7 @@ def _profiles_for_display() -> list[Any]:
     from hermes_cli.profiles import list_profile_names, list_profiles
     try:
         return list_profiles(lazy_skill_count=True)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- a profile whose config will not parse must still appear in /profile as a name-only row
         return [SimpleNamespace(name=name, model=None, provider=None, is_default=name == "default",
                                 path=None, display_name="") for name in list_profile_names()]
 

@@ -878,6 +878,12 @@ gateway:
     task_status_error: "出错"
     task_line: "- {title} - {status}"
     task_card_title: "Hermes 正在处理"
+    compact_working: "正在处理"
+    compact_terminal: "运行命令"
+    compact_complete: "✓ 已完成 · {elapsed} · {count} 次工具调用"
+    compact_stopped: "■ 已停止 · {elapsed} · {count} 次工具调用"
+    compact_incomplete: "⚠ 未完成 · {elapsed} · {count} 次工具调用"
+    compact_earlier: "… 更早的 {count} 次调用"
   pairing:
     validity_hour: "{hours} 小时"
     validity_hours: "{hours} 小时"

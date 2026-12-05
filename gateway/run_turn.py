@@ -22,6 +22,7 @@ from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.bot_peer_notices import automatic_notices_allowed
+from gateway.compact_tool_progress import turn_outcome
 from gateway.config import Platform
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
@@ -813,8 +814,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         progress_mode, _tool_progress_explicit = resolve_tool_progress(
             user_config, platform_key, get_secret("HERMES_TOOL_PROGRESS_MODE"),
         )
-        # "accumulate" (edit one bubble) or "separate" (one msg per tool)
         progress_grouping = resolve_display_setting(user_config, platform_key, "tool_progress_grouping") or "accumulate"
+        if progress_grouping == "compact" and (
+            source.chat_type != "dm" or not callable(getattr(adapter, "format_compact_progress_summary", None))
+        ):
+            progress_grouping = "accumulate"
         _generic_status_recent: list[str] = []
         _generic_status_catalog = resolve_status_phrase_catalog(user_config, platform_key)
 
@@ -1910,27 +1914,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 _sk, _streamed, _previewed, _content_delivered, _transformed, len(_final),
             )
 
-    def _run_agent_bind_turn_wiring(
-        self, turn_ctx: TurnContext, turn_runner: TurnRunner, source: SessionSource,
-        event_message_id: Optional[str], _native_slack_task_cards: bool,
-    ) -> Optional[dict[str, Any]]:
-        """Resolve progress threading, then publish progress metadata and the sync→async bridges onto
-        ``turn_ctx`` (the one-slot holders shared with run_sync's executor thread are TurnContext
-        defaults). Returns ``_status_thread_metadata``."""
-        turn_ctx._progress_metadata, turn_ctx._progress_reply_to, _status_thread_metadata = (
-            self._run_agent_progress_threading(source, event_message_id, _native_slack_task_cards)
-        )
-        # Bridges: sync step/event/status callbacks → async hooks.emit and adapter.send.
-        turn_ctx._loop_for_step = asyncio.get_running_loop()
-        turn_ctx._hooks_ref = self.hooks
-        turn_ctx._step_callback_sync = turn_runner._step_callback_sync
-        turn_ctx._event_callback_sync = turn_runner._event_callback_sync
-        turn_ctx._status_callback_sync = turn_runner._status_callback_sync
-        turn_ctx.bind_status_adapter(lambda: self._delivery_adapter_for(source))
-        turn_ctx._status_chat_id = source.chat_id
-        turn_ctx._status_thread_metadata = _status_thread_metadata
-        return _status_thread_metadata
-
     async def _run_agent_notify_long_running(
         self, disp: GatewayRunner._RunAgentDisplay, turn_ctx: TurnContext, _executor_task_holder: list,
     ) -> None:
@@ -2073,7 +2056,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         # Progress sender drains BOTH tool-progress lines and thinking bubbles (needs_progress_queue).
         spawn = asyncio.create_task
-        progress_task = spawn(turn_runner.send_progress_messages()) if disp.needs_progress_queue else None
+        progress_task = spawn(turn_runner.send_progress_messages(
+            compact_show_waiting=not scheduled_heartbeat and disp._display_surface_mode(
+                "long_running_notifications", default=True, allow_generic=True,
+            ) != "off",
+        )) if disp.needs_progress_queue else None
         log_task = spawn(self._run_agent_write_tool_log(disp.log_queue)) if disp.log_mode_enabled else None
         # The stream consumer is created inside run_sync; this task polls for it.
         stream_task = spawn(self._run_agent_stream_consumer_task(turn_ctx.stream_consumer_holder))
@@ -2083,7 +2070,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # Periodic "still working" notifications so the user knows the agent hasn't died.
         _executor_task_holder: list = [None]  # bound once the executor future exists (see below)
         _notify_task = (
-            None if (scheduled_heartbeat or turn_ctx.mute_notification_reply or not automatic_notices_allowed(source))
+            None if (
+                scheduled_heartbeat or turn_ctx.mute_notification_reply or not automatic_notices_allowed(source)
+                or (disp.progress_grouping == "compact" and disp.tool_progress_enabled)
+            )
             else spawn(self._run_agent_notify_long_running(disp, turn_ctx, _executor_task_holder))
         )
 
@@ -2094,6 +2084,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             response = await self._run_agent_await_turn_worker(worker, turn_ctx, _interrupt_detected, interrupt_monitor)
             if isinstance(response, dict):
                 response["_notification_reply_muted"] = turn_ctx.mute_notification_reply
+                if disp.progress_grouping == "compact":
+                    turn_ctx.compact_progress_outcome = turn_outcome(response)
             self._run_agent_evict_on_fallback(turn_ctx)
 
             # Interrupted OR queued message (/queue)?

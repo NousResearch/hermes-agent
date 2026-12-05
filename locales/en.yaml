@@ -901,6 +901,12 @@ gateway:
     task_status_error: "error"
     task_line: "- {title} - {status}"
     task_card_title: "Hermes is working"
+    compact_working: "Working"
+    compact_terminal: "Running a command"
+    compact_complete: "✓ Completed · {elapsed} · {count} tool calls"
+    compact_stopped: "■ Stopped · {elapsed} · {count} tool calls"
+    compact_incomplete: "⚠ Did not complete · {elapsed} · {count} tool calls"
+    compact_earlier: "… {count} earlier calls"
 
   pairing:
     validity_hour: "{hours} hour"

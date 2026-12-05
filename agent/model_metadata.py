@@ -1729,16 +1729,10 @@ def is_codex_context_variant(model: Optional[str]) -> bool:
     return _codex_variant_base(model) is not None
 
 
-def codex_variant_lookup_slug(model: Optional[str]) -> str:
-    """Capability/pricing key: a valid (allowlisted) variant's base, else ``model`` as given. Pure (no fetch, no
-    credentials), so an invalid alias like ``gpt-5.5-900k`` gains nothing from its base's capabilities."""
-    raw = (model or "").strip()
-    return strip_codex_context_variant_suffix(raw) if is_codex_context_variant(raw) else raw
-
-
 def strip_codex_context_variant_suffix(model: Optional[str]) -> str:
-    """Wire slug: a trailing ``-900k`` removed (vendor prefix kept). Syntactic, never a catalog read: the suffix is
-    Hermes' own alias namespace and Codex publishes no slug ending in it, so the bare model is always what goes out."""
+    """The base model a ``-900k`` id means (vendor prefix kept) for everything but the context budget: the wire
+    request, vision, pricing and Fast gates. Syntactic, never a catalog read: the suffix is Hermes' own alias
+    namespace and Codex publishes no slug ending in it. Only the larger window needs catalog/allowlist evidence."""
     raw = (model or "").strip()
     return raw[: -len(CODEX_CONTEXT_VARIANT_SUFFIX)] if raw.lower().endswith(CODEX_CONTEXT_VARIANT_SUFFIX) else raw
 

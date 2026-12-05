@@ -118,3 +118,12 @@ def test_the_shared_model_list_every_non_desktop_picker_reads_keeps_the_900k_row
     models = codex_models.get_codex_model_ids(access_token=token, base_url=CHATGPT)
     assert models[models.index("gpt-6.2-sol") + 1] == "gpt-6.2-sol-900k"
     assert "gpt-6-astra-900k" not in models  # allowlisted, but this catalog publishes no larger window
+
+
+def test_a_catalog_only_alias_is_stripped_on_the_wire_before_any_context_resolution(catalogs, monkeypatch):
+    """A fresh process whose first use of ``X-900k`` is the wire (an auxiliary model) reads the stored login's
+    catalog itself, so the bare slug goes out instead of an alias Codex rejects."""
+    token = _jwt("account-a")
+    catalogs({(token, CHATGPT): [_row(300_000, 700_000)]})
+    monkeypatch.setattr("agent.codex_service_tiers._account_catalog_token", lambda _token: token)
+    assert mm.strip_codex_context_variant_suffix(f"{FUTURE}-900k") == FUTURE

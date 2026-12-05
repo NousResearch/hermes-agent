@@ -1714,11 +1714,7 @@ def _catalog_extends(slug: str) -> bool:
     """Any cached account catalog extends ``slug`` (token-free wire/validation only; budgets stay per account)."""
     with MEMO_LOCK:
         snapshots = [(ctxs, _codex_oauth_max_context_cache.get(key, {})) for key, (ctxs, _at) in _codex_oauth_context_cache.items()]
-    for ctxs, maxes in snapshots:
-        key = _codex_catalog_key(ctxs, slug)
-        if key is not None and codex_extended_window(key, ctxs[key], maxes.get(key)) is not None:
-            return True
-    return False
+    return any((key := _codex_catalog_key(ctxs, slug)) is not None and codex_extended_window(key, ctxs[key], maxes.get(key)) for ctxs, maxes in snapshots)
 
 
 def is_codex_900k_base(model: Optional[str]) -> bool:
@@ -1734,7 +1730,10 @@ def _codex_variant_base(model: Optional[str]) -> Optional[str]:
     """Lowercased eligible base of a VALID ``-900k`` variant, else None (``gpt-5.5-900k`` is an invalid alias)."""
     slug = _bare_codex_slug(model)
     base = slug[: -len(CODEX_CONTEXT_VARIANT_SUFFIX)] if slug.endswith(CODEX_CONTEXT_VARIANT_SUFFIX) else None
-    return base if base is not None and is_codex_900k_base(base) else None
+    if base is None or is_codex_900k_base(base):
+        return base
+    from agent.codex_service_tiers import warm_cold_catalog  # a catalog-only alias can reach the wire first
+    return base if warm_cold_catalog() and _catalog_extends(base) else None
 
 
 def is_codex_context_variant(model: Optional[str]) -> bool:

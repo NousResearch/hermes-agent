@@ -1464,8 +1464,13 @@ function groupModels(
       shown = new Set(allFamilies.filter(matches).map(family => family.id))
     } else if (visible) {
       // User has customized which models show — honor their selection exactly.
+      // A family is shown when either member was: a `…-900k` row kept visible before it folded into its base.
       shown = new Set(
-        allFamilies.filter(family => visible.has(modelVisibilityKey(provider.slug, family.id))).map(family => family.id)
+        allFamilies
+          .filter(family =>
+            [family.id, family.contextId].some(id => id && visible.has(modelVisibilityKey(provider.slug, id)))
+          )
+          .map(family => family.id)
       )
     } else {
       shown = new Set(allFamilies.slice(0, DEFAULT_VISIBLE_PER_PROVIDER).map(family => family.id))

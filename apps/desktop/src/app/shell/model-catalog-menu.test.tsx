@@ -1093,4 +1093,12 @@ describe('large-context (-900k) siblings', () => {
 
     expect(select).toHaveBeenCalledWith('gpt-6-sol', 'openai-codex')
   })
+
+  it('keeps a family shown when only its -900k row was kept visible before the fold', async () => {
+    setVisibleModels(new Set([modelVisibilityKey('openai-codex', 'gpt-6-sol-900k')]))
+    getGlobalModelOptions.mockResolvedValue({ providers: [codex] })
+    renderMenu()
+
+    await waitFor(() => expect(rowNames().some(name => /6-sol/i.test(name))).toBe(true))
+  })
 })

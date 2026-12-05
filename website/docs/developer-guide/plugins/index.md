@@ -2263,6 +2263,26 @@ def register(ctx):
 - Read session identity with `get_session_env("HERMES_SESSION_PLATFORM")`, `get_session_env("HERMES_SESSION_CHAT_ID")` and the other `HERMES_SESSION_*` names, not `os.environ`. Import the function itself with `from gateway.session_context import get_session_env`: that name is the public seam, and `hermes plugins validate` reports `import gateway.session_context` as a private import.
 - For "who asked this turn" (authorization, provenance), read `HERMES_SESSION_ACTOR_ID` / `HERMES_SESSION_ACTOR_NAME`. Both are empty when the turn has no single actor (another member's message joined it), in process and in a terminal or `execute_code` child alike, so treat empty as nobody in particular. `HERMES_SESSION_USER_ID` is the session route, and it is empty in a shared chat (Telegram observe mode), so code that rebuilds a delivery target from it stays on the shared conversation.
 
+
+#### Deliver a background result to a private chat
+
+A platform plugin can call `capture_private_origin(session_id)` from
+`gateway.platforms.plugin_delivery` during a native Telegram or WhatsApp DM turn. A
+successful call returns a JSON-serializable route to store with the job in the requesting
+profile. It returns `None` for unsupported chats or when the session has no single requester.
+
+A background worker can pass that saved route to
+`resolve_private_delivery(adapter.gateway_runner, origin, profile=profile)`, using the
+profile that owns its job store. Resolve off the event loop when the session index may need
+to load from disk. After a restart, Hermes checks the current routing entry, receiving bot
+and sender authorization. An offline adapter returns `None`. A missing or changed
+destination or revoked permission raises `PermissionError`.
+
+Resolve a fresh target for each attempt. On the gateway loop, await `target.send(text)` or,
+in a DM without a topic, `target.send_document(path, caption=...)`. A Telegram topic send
+stays in that topic. Both methods return the adapter's `SendResult`. The plugin owns storage,
+deduplication and decisions about ambiguous delivery outcomes.
+
 ```python
 from agent.runtime_cwd import resolve_agent_cwd
 from gateway.session_context import get_session_env

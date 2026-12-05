@@ -239,3 +239,57 @@ def test_inbound_turn_records_the_receiving_bot_on_a_route_saved_without_one(mux
     assert after_restart.get_or_create_session(inferred).transport_profile is None
     assert after_restart.get_or_create_session(live).transport_profile == "team_b"
     assert store().get_or_create_session(live, touch_activity=False).transport_profile == "team_b"
+
+
+@pytest.mark.asyncio
+async def test_background_private_result_uses_original_bot_after_restart(mux):
+    from unittest.mock import AsyncMock
+
+    from gateway.platforms.base import SendResult
+    from gateway.platforms.event import MessageEvent
+    from gateway.platforms.plugin_delivery import capture_private_origin, resolve_private_delivery
+    from gateway.session import SessionStore
+    from gateway.session_context import clear_session_vars, set_session_vars
+
+    runner = mux.runner
+    source, identity = _live(mux, mux.primary, "555")
+    sessions = mux.home / "sessions"
+    store = SessionStore(sessions, runner.config)
+    try:
+        entry = store.get_or_create_session(source)
+        tokens = set_session_vars(
+            platform="telegram", chat_id="555", user_id="555", chat_type="dm", session_id=entry.session_id,
+            session_key=entry.session_key, profile=identity.runtime_profile, turn_event=MessageEvent(text="request", source=source),
+        )
+        try:
+            origin = capture_private_origin(entry.session_id)
+        finally:
+            clear_session_vars(tokens)
+    finally:
+        store.close_all_db_handles()
+    assert origin["transport_profile"] == "default"
+    assert origin["profile"] == "team_b"
+
+    runner.session_store = SessionStore(sessions, runner.config)
+    mux.primary._running = mux.team_b._running = True
+    mux.primary.send = AsyncMock(return_value=SendResult(success=True, message_id="receipt"))
+    mux.team_b.send = AsyncMock()
+    try:
+        with patch.object(runner, "_is_user_authorized_for_source", return_value=True) as authorized:
+            with pytest.raises(PermissionError):
+                resolve_private_delivery(runner, origin, profile="default")
+            with pytest.raises(PermissionError):
+                resolve_private_delivery(runner, {**origin, "transport_profile": "team_b"}, profile="team_b")
+            with pytest.raises(PermissionError):
+                resolve_private_delivery(runner, {**origin, "chat_id": "999"}, profile="team_b")
+            authorized.assert_not_called()
+            target = resolve_private_delivery(runner, origin, profile="team_b")
+            sent = await target.send("result")
+            assert sent.message_id == "receipt"
+            assert authorized.call_args.kwargs == {"allow_adapter_delegation": False}
+            mux.primary._running = False
+            assert resolve_private_delivery(runner, origin, profile="team_b") is None
+        mux.primary.send.assert_awaited_once_with("555", "result", metadata={"_interim_send": True})
+        mux.team_b.send.assert_not_awaited()
+    finally:
+        runner.session_store.close_all_db_handles()

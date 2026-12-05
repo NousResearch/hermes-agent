@@ -698,6 +698,8 @@ If you add names to `terminal.docker_forward_env`, those variables are intention
 | **daytona** | Cloud sandbox | ❌ Skipped | Persistent cloud workspaces |
 | **vercel_sandbox** | Cloud microVM | ❌ Skipped | Cloud execution with snapshot persistence |
 
+Using models whose training you don't control (open-weight checkpoints or third-party hosted models)? The backend comparison above matters differently there — see [Running Hermes with Untrusted Model Weights](../guides/untrusted-model-weights.md) for the adversarial-model threat model.
+
 ## Environment Variable Passthrough {#environment-variable-passthrough}
 
 Both `execute_code` and `terminal` strip sensitive environment variables from child processes to prevent credential exfiltration by LLM-generated code. However, skills that declare `required_environment_variables` legitimately need access to those vars.

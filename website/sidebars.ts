@@ -724,6 +724,7 @@ const sidebars: SidebarsConfig = {
         'guides/run-hermes-with-nous-portal',
         'guides/tips',
         'guides/secure-hermes-on-a-work-machine',
+        'guides/untrusted-model-weights',
         'guides/local-llm-on-mac',
         'guides/daily-briefing-bot',
         'guides/team-telegram-assistant',

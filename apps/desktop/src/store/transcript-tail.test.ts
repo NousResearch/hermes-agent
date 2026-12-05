@@ -2,12 +2,11 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
   $transcriptTailBySessionId,
+  beginTranscriptTailRefresh,
   clearTranscriptTailPaging,
   recordTranscriptBackfillPage,
   recordTranscriptTail,
-  restoreCursorTailAfterGraft,
   rewindTranscriptTail,
-  snapshotCursorTailForGraft,
   transcriptTailState
 } from './transcript-tail'
 
@@ -240,36 +239,84 @@ describe('cursor-based tail bookkeeping', () => {
 
   it('preserves a deeper cursor boundary across a grafted background refresh without skipping on reset', () => {
     const row = (id: number) => ({ content: `m${id}`, id, role: 'user' as const })
+    const range = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, index) => ({ rowId: from + index, serverRowSpan: 1 }))
+
+    // Initial hydration (rows 181..300, 120 rows) + backfill (rows 61..180, 120 rows) -> nextOffset 240
     recordTranscriptTail('s1', {
-      messages: [row(181), row(300)],
-      pagination: { has_more: true, limit: 120, next_cursor: 'cursor-181', offset: 0, order: 'latest', returned: 2 }
+      messages: Array.from({ length: 120 }, (_, i) => row(181 + i)),
+      pagination: { has_more: true, limit: 120, next_cursor: 'cursor-181', offset: 0, order: 'latest', returned: 120 }
     })
     recordTranscriptBackfillPage(
       's1',
       {
-        messages: [row(61), row(180)],
-        pagination: { has_more: true, limit: 120, next_cursor: 'cursor-61', offset: 0, order: 'latest', returned: 2 }
+        messages: Array.from({ length: 120 }, (_, i) => row(61 + i)),
+        pagination: { has_more: true, limit: 120, next_cursor: 'cursor-61', offset: 0, order: 'latest', returned: 120 }
       },
       undefined,
       { usedCursor: true }
     )
 
-    // Background refresh arrives with newer rows (196..315) and grafts onto [61..300] -> [61..315].
-    const snap = snapshotCursorTailForGraft('s1')
+    // Background refresh adds 15 newer rows (196..315) and grafts onto [61..300] -> [61..315].
+    const refresh = beginTranscriptTailRefresh('s1')
     recordTranscriptTail('s1', {
-      messages: [row(196), row(315)],
-      pagination: { has_more: true, limit: 120, next_cursor: 'cursor-196', offset: 0, order: 'latest', returned: 2 }
+      messages: Array.from({ length: 120 }, (_, i) => row(196 + i)),
+      pagination: { has_more: true, limit: 120, next_cursor: 'cursor-196', offset: 0, order: 'latest', returned: 120 }
     })
-    restoreCursorTailAfterGraft(snap, [{ rowId: 61 }, { rowId: 300 }], [{ rowId: 61 }, { rowId: 315 }])
-    expect(transcriptTailState('s1')?.nextCursor).toBe('cursor-61')
+    refresh.commit(range(61, 300), range(61, 315))
+    expect(transcriptTailState('s1')).toMatchObject({ nextCursor: 'cursor-61', nextOffset: 240 })
 
-    // If a refresh instead replaced the transcript (oldest row moved to 500), keep the fresh cursor.
-    const snap2 = snapshotCursorTailForGraft('s1')
+    // If another client removes rows 251..300, the grafted transcript shrinks from 240 to 190 rows (61..250):
+    // nextCursor stays at cursor-61 AND nextOffset shrinks to 190 so rewindTranscriptTail(120) lands at 70 (no skipped rows).
+    const shrinkRefresh = beginTranscriptTailRefresh('s1')
     recordTranscriptTail('s1', {
-      messages: [row(500), row(620)],
-      pagination: { has_more: true, limit: 120, next_cursor: 'cursor-500', offset: 0, order: 'latest', returned: 2 }
+      messages: Array.from({ length: 120 }, (_, i) => row(131 + i)),
+      pagination: { has_more: true, limit: 120, next_cursor: 'cursor-131', offset: 0, order: 'latest', returned: 120 }
     })
-    restoreCursorTailAfterGraft(snap2, [{ rowId: 61 }, { rowId: 315 }], [{ rowId: 500 }, { rowId: 620 }])
-    expect(transcriptTailState('s1')?.nextCursor).toBe('cursor-500')
+    shrinkRefresh.commit(range(61, 300), range(61, 250))
+    expect(transcriptTailState('s1')).toMatchObject({ nextCursor: 'cursor-61', nextOffset: 190 })
+    expect(rewindTranscriptTail('s1', 120)).toBe(true)
+    expect(transcriptTailState('s1')).toMatchObject({ nextOffset: 70, possiblyTruncated: true })
+    expect(transcriptTailState('s1')?.nextCursor).toBeUndefined()
+  })
+
+  it('keeps a deeper concurrent backfill cursor when an overlapping background refresh cancels, and replaces on reset', () => {
+    const row = (id: number) => ({ content: `m${id}`, id, role: 'user' as const })
+    const range = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, index) => ({ rowId: from + index, serverRowSpan: 1 }))
+
+    // Start at Page 1 (rows 181..300, cursor-181).
+    recordTranscriptTail('s1', {
+      messages: Array.from({ length: 120 }, (_, i) => row(181 + i)),
+      pagination: { has_more: true, limit: 120, next_cursor: 'cursor-181', offset: 0, order: 'latest', returned: 120 }
+    })
+
+    // Background refresh starts; before it settles, a concurrent backfill completes (rows 61..180, cursor-61).
+    const refresh = beginTranscriptTailRefresh('s1')
+    recordTranscriptBackfillPage(
+      's1',
+      {
+        messages: Array.from({ length: 120 }, (_, i) => row(61 + i)),
+        pagination: { has_more: true, limit: 120, next_cursor: 'cursor-61', offset: 0, order: 'latest', returned: 120 }
+      },
+      undefined,
+      { usedCursor: true }
+    )
+    recordTranscriptTail('s1', {
+      messages: Array.from({ length: 120 }, (_, i) => row(196 + i)),
+      pagination: { has_more: true, limit: 120, next_cursor: 'cursor-196', offset: 0, order: 'latest', returned: 120 }
+    })
+    // Refresh sees stale() and cancels: cursor-61 must remain untouched (neither clobbered nor rolled back to cursor-181).
+    refresh.cancel()
+    expect(transcriptTailState('s1')).toMatchObject({ nextCursor: 'cursor-61', nextOffset: 240 })
+
+    // If a subsequent refresh instead replaces the transcript (non-overlapping 500..620), commit adopts cursor-500.
+    const resetRefresh = beginTranscriptTailRefresh('s1')
+    recordTranscriptTail('s1', {
+      messages: Array.from({ length: 120 }, (_, i) => row(500 + i)),
+      pagination: { has_more: true, limit: 120, next_cursor: 'cursor-500', offset: 0, order: 'latest', returned: 120 }
+    })
+    resetRefresh.commit(range(61, 300), range(500, 619))
+    expect(transcriptTailState('s1')).toMatchObject({ nextCursor: 'cursor-500', nextOffset: 120 })
   })
 })

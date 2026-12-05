@@ -52,6 +52,27 @@ describe('the content system (LB-08)', () => {
     }
   })
 
+  it('lets a chosen font lead every face but raw data, and keeps the mono look without one (HADESK-254)', () => {
+    const faces = [...type.matchAll(/(--portal-font-[\w-]+):\s*([^;]+);/g)].map(([, name, value]) => ({
+      name: name!,
+      value: value!.trim()
+    }))
+
+    expect(faces.map(face => face.name)).toEqual(expect.arrayContaining(['--portal-font-mono', '--portal-font-signal']))
+
+    for (const { name, value } of faces.filter(face => face.name !== '--portal-font-mono')) {
+      expect(value, name).toMatch(/^var\(--dt-font-chosen,/)
+    }
+
+    // Without a chosen font, signal text keeps the mono face Figma draws.
+    expect(declarations(type, '--portal-font-signal')[0]).toContain('var(--dt-font-mono)')
+
+    // Sidebar tags, ages, statuses, captions and keycaps are signal text, not raw data.
+    for (const name of ['--portal-sidebar-meta-font', '--portal-sidebar-label-font', '--portal-sidebar-key-font']) {
+      expect(declarations(read('sidebar.css'), name), name).toEqual(['var(--portal-font-signal)'])
+    }
+  })
+
   it('sets descriptions and metadata in Mona Sans, never the mono face', () => {
     expect(declarations(type, '--portal-settings-meta-font')).toEqual(['var(--portal-font-body)'])
   })

@@ -1176,7 +1176,7 @@
   flex-shrink: 0;
   min-width: 34px;
   color: var(--portal-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-variant-numeric: tabular-nums;
 }

@@ -94,7 +94,7 @@
   border-radius: var(--portal-radius-surface);
   background: var(--portal-status-chip-fill);
   color: var(--portal-text-primary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
 }

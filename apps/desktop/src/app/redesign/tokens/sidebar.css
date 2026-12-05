@@ -46,10 +46,10 @@
   /* Tags, ages and statuses: Figma's Nous/Uppercase, the mono signal font at 10px, 0.6px tracking. */
   --portal-sidebar-caption: 0.625rem;
   --portal-sidebar-caption-tracking: 0.06em;
-  --portal-sidebar-meta-font: var(--portal-font-mono);
+  --portal-sidebar-meta-font: var(--portal-font-signal);
   /* Section captions: Nous/Metadata, the mono signal font in sentence case (16292:15526); 14px where
      Figma draws 13, as every 13px UI step (type.css › --portal-type-ui-size). */
-  --portal-sidebar-label-font: var(--portal-font-mono);
+  --portal-sidebar-label-font: var(--portal-font-signal);
   --portal-sidebar-label-size: var(--portal-type-ui-size);
   --portal-sidebar-label-line: 1rem;
   --portal-sidebar-label-glyph: 1rem;
@@ -80,7 +80,7 @@
   --portal-sidebar-action-pad: 0.75rem;
   --portal-sidebar-action-gap: 0.625rem;
   --portal-sidebar-action-weight: 500;
-  --portal-sidebar-key-font: var(--portal-font-mono);
+  --portal-sidebar-key-font: var(--portal-font-signal);
   --portal-sidebar-key-ink: var(--ui-text-tertiary);
   --portal-sidebar-search-button: var(--portal-row-chrome);
   /* An open machine is one card (set 16292:15581): radius 12, light/2, 5px in from the rows on each

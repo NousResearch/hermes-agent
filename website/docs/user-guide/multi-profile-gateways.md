@@ -831,6 +831,15 @@ A profile whose `state.db` cannot be opened is **parked** — logged as
 profile keeps booting; fix the store and re-run `hermes profile create` or wait
 for the periodic rescan.
 
+Every served profile has its own `state.db`, and the multiplexer caps the read
+connections it keeps open across all of them (24 by default, a few profiles'
+worth). Past the cap a read first closes another profile's idle connection, so
+a multiplexer serving many profiles spends its reads churning connections. Set
+`gateway.state_read_pool_max` to about 3–4 per served profile, for example
+`hermes config set gateway.state_read_pool_max 128` for 35 profiles, and
+restart the gateway. Opens are still refused when the process nears its
+open-file limit.
+
 ### Routing shared-bot chats to profiles (`profile_routes`)
 
 Multiplexing selects a profile per **credential** (each profile's own bot

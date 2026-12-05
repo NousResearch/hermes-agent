@@ -167,6 +167,24 @@ it('enters Select on the first checkbox and leaves on Escape without moving titl
   expect(select.getAttribute('aria-pressed')).toBe('false')
 })
 
+it('stops Escape from reaching the app while leaving Select mode', async () => {
+  renderHistory()
+  await screen.findByText('History entry 24')
+  fireEvent.click(screen.getByRole('button', { name: 'Select' }))
+  const external = vi.fn()
+  window.document.addEventListener('keydown', external)
+  const inner = screen.getByRole('button', { name: 'Select' })
+  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' })
+
+  fireEvent(inner, event)
+
+  window.document.removeEventListener('keydown', external)
+  expect(event.defaultPrevented).toBe(true)
+  expect(external).not.toHaveBeenCalled()
+  expect(screen.queryByRole('checkbox', { name: /Selected:/ })).toBeNull()
+  expect(screen.getByLabelText('History')).toBeTruthy()
+})
+
 it('titles the delete confirmation by what will be deleted and names a running item it skips', async () => {
   vi.mocked(deleteHistorySelection).mockResolvedValue({ deleted: ['history-0'], running: [], changed: [], errors: [] })
   renderHistory()

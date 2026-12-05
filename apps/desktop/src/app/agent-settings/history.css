@@ -1116,3 +1116,10 @@
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-inset);
 }
+
+/* Light mode: the Select bar's Delete… keeps the solid danger ink at full strength, not the pale
+   bright red that reads thin on the danger-tinted fill. */
+:root[data-shell='portal']:not(.dark) .agent-chats-selection .agent-chats-delete {
+  color: var(--portal-surface-danger-solid);
+  opacity: 1;
+}

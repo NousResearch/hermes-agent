@@ -72,6 +72,11 @@ def prepare_result(row, response, outcome, result=None):
     if outcome in ('failed', 'interrupted'):
         value['failed' if outcome == 'failed' else 'interrupted'] = True
         value['completed'] = False
+    if value.get('silenced') is True and outcome == 'completed':
+        # Preserve the structured receipt and model-facing rows, but never replay the
+        # suppressed marker or the prose that a transform replaced.
+        value = {**value, 'final_response': '', 'pre_transform_response': None}
+        result = {**result, 'result': value}
     # Compact before redacting, so the walk covers this turn's output, not every earlier turn.
     from session_rules.results import compact_result
     return outcome, _redacted(compact_result(result, user_message=row['payload'].get('text')))
@@ -108,6 +113,9 @@ def finish_result(store, *, epoch, row, response, outcome, result=None, prepared
         notice=notice, replace_after=row.get('transcript_mark'), display_metadata=display_metadata)
     settled = store.admissions.settle(epoch=epoch, admission_id=row['admission_id'], generation=row['generation'],
                                       outcome=outcome, result=stored, transfers=transfers, boundary=boundary)
+    from gateway.reply_delivery import reconcile_local_replies
+    if 'local_automation_v1' in row['payload']:
+        reconcile_local_replies(store, stored['result'].get('session_id') or row['target_session_id'])
     return admission_row(settled), response
 
 

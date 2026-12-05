@@ -1102,6 +1102,18 @@ class MessageRepository(Protocol):
         """Mark every active row of the session with ``display_kind`` rewound; returns the rows changed."""
         ...
 
+    def pending_reply_holds(self, session_id: SessionId) -> tuple[tuple[str, str], ...]:
+        """Distinct (turn_id, admission_id) addresses of silence-owned pending rows, without bodies."""
+        ...
+
+    def settle_reply_visibility(self, session_id: SessionId, message_id: MessageId | None, *, turn_id: str, hidden: bool) -> bool:
+        """Settle hold-owned assistant rows of this exact turn (all when message_id is None).
+
+        Preserve content, model sidecars and unrelated metadata. False on a stale
+        turn, inactive row or different session; never search by reply text.
+        """
+        ...
+
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: str, display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
         """Stamp ``display_kind`` and replace ``display_metadata`` on the newest active row with this role and content; False when none matches or an argument is empty."""
         ...

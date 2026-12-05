@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from agent.i18n import SUPPORTED_LANGUAGES
 from gateway.config import Platform
 from gateway.platforms.base import MessageEvent
 from gateway.session import SessionSource
@@ -150,3 +151,42 @@ async def test_local_debug_local_real_collector_opens_no_socket(tmp_path, monkey
         out = await _runner()._handle_debug_command(_event(Platform.LOCAL, '/debug local'))
     assert guard.calls == []
     assert 'hermes dump' in out
+
+
+_PASTE_DOWN = RuntimeError('Failed to upload to any paste service:\n  dpaste.com: '
+                           '<urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed>')
+
+
+async def _failed_upload_reply():
+    guard = _NoNetwork()
+    with patch('hermes_cli.debug.upload_to_pastebin', side_effect=_PASTE_DOWN), \
+            patch('hermes_cli.diagnostics_upload.share_to_nous', guard), \
+            patch('hermes_cli.debug._schedule_auto_delete', guard), \
+            patch('hermes_cli.debug._best_effort_sweep_expired_pastes', lambda: None), \
+            patch('hermes_cli.debug_summary.collect_public_summary', lambda **kw: 'SUMMARY'):
+        out = await _runner()._handle_debug_command(_event(Platform.TELEGRAM, '/debug upload'))
+    assert guard.calls == []  # no Nous upload, no auto-delete record for a failed upload
+    return out
+
+
+@pytest.mark.asyncio
+async def test_messaging_debug_upload_failure_suggests_nous_then_local():
+    out = await _failed_upload_reply()
+    assert 'Failed to upload debug report' in out
+    assert out.index('hermes debug share --nous') < out.index('hermes debug share --local')
+    assert 'allowlisted Discord mods' in out
+
+
+@pytest.mark.asyncio
+async def test_upload_failure_reply_follows_the_display_language(monkeypatch):
+    from agent import i18n
+    monkeypatch.setenv('HERMES_LANGUAGE', 'de')
+    out = await _failed_upload_reply()
+    assert out.endswith(i18n.t('gateway.debug.upload_failed_hint', lang='de'))
+
+
+@pytest.mark.parametrize('lang', list(SUPPORTED_LANGUAGES))
+def test_upload_failed_hint_keeps_both_commands_in_order(lang):
+    from agent import i18n
+    hint = i18n.t('gateway.debug.upload_failed_hint', lang=lang)
+    assert hint.index('`hermes debug share --nous`') < hint.index('`hermes debug share --local`')

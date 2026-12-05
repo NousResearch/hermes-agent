@@ -162,6 +162,7 @@ gateway:
     codex_incomplete: "⚠️ Codex app-server 壓縮未完成 — 討論串保持不變。請檢查 app-server 日誌、重試 /compress，或用 /reset 建立乾淨的工作階段。"
   debug:
     upload_failed: "✗ 無法上傳除錯報告：{error}"
+    upload_failed_hint: "請在執行 Hermes 的機器上的終端機執行 `hermes debug share --nous`，改為私下傳送完整日誌（Nous 內部儲存，僅 Nous 員工和獲准的 Discord 管理員可檢視），或使用桌面應用程式中的 Send diagnostics。在那裡執行 `hermes debug share --local` 可列印報告而不上傳。"
     header: "**除錯報告已上傳：**"
     auto_delete: "⏱ 貼上的內容將於 6 小時後自動刪除。"
     full_logs_hint: "如需上傳完整紀錄，請在 CLI 中使用 `hermes debug share --nous`。"

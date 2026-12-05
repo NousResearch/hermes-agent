@@ -133,9 +133,11 @@ from hermes_constants import SCRATCH_DIR_MARKER_ENV, SCRATCH_TMP_ENV_VARS
 import hermes_constants
 
 # The hourly scratch prune runs in a detached child process. An import-time boot hook during
-# collection must not start one: mark this process's once-per-process prune done. Tests that
-# reload hermes_constants reset that flag, so the per-test fixture below stubs the spawn itself.
-hermes_constants._scratch_pruned_once = True
+# collection must not start one: mark every scratch root as pruned by this process. Tests that
+# reload hermes_constants reset that gate, so the per-test fixture below stubs the spawn itself.
+from tests._fixtures.pooled_state_reset import EVERY_SCRATCH_ROOT_PRUNED
+
+hermes_constants._scratch_pruned_roots = EVERY_SCRATCH_ROOT_PRUNED
 
 _HERMES_EXPORTED_TMP = os.environ.get(SCRATCH_DIR_MARKER_ENV, "")
 if _HERMES_EXPORTED_TMP:
@@ -1202,7 +1204,9 @@ def _processes_with_hermes_home_under(roots) -> list[int]:
             continue
         try:
             home = proc.environ().get("HERMES_HOME")
-        except (psutil.Error, OSError):
+        # SystemError: psutil's macOS C extension can fail sysctl(KERN_PROCARGS2) without raising
+        # its own AccessDenied ("proc_environ returned a result with an exception set").
+        except (psutil.Error, OSError, SystemError):
             continue
         if not home:
             continue

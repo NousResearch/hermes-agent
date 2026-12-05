@@ -1202,7 +1202,7 @@ function ModelFamilyRow({
             className={cn(
               '-mx-0.5 grid size-4 shrink-0 place-items-center rounded-sm transition-colors duration-100 hover:text-foreground hover:transition-none',
               favorite
-                ? 'text-(--ui-text-secondary)'
+                ? 'text-(--ui-text-primary)'
                 : 'text-(--ui-text-quaternary) group-hover/model:text-(--ui-text-tertiary) group-hover/model:transition-none group-data-[kb-active]/model:text-(--ui-text-tertiary)'
             )}
             onClick={event => {

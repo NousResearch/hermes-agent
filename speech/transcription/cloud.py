@@ -377,12 +377,12 @@ def _transcribe_deepinfra(
     from hermes_cli.models import deepinfra_base_url, deepinfra_model_ids
     # ``stt.deepinfra: null`` in YAML yields None, not {} — coalesce.
     base_url = deepinfra_base_url(_get_stt_section(_load_stt_config(), "deepinfra"))
-    model_name = model_name or next(iter(deepinfra_model_ids("stt")), None)
-    if not model_name:
+    resolved_model = model_name or next(iter(deepinfra_model_ids("stt")), None)
+    if not resolved_model:
         return _error_result(
             "No DeepInfra STT model available. Pin one in config.yaml under stt.deepinfra.model, "
             "or check connectivity to api.deepinfra.com so the live catalog can be fetched.")
-    return _transcribe_openai(file_path, model_name, api_key=api_key, base_url=base_url,
+    return _transcribe_openai(file_path, resolved_model, api_key=api_key, base_url=base_url,
                               provider_label="deepinfra", language=language, prompt=prompt)
 
 

@@ -5,7 +5,8 @@ import type { RedesignOverlay } from './types'
 // Russian wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const ruRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Когда регулярная задача завершится, её результат появится здесь.',
+    emptyDesc:
+      'Здесь показаны результаты, которые регулярные задачи этого агента отправляют во «Входящие». Настройки доставки и последние запуски задачи смотрите в разделе «Регулярные задачи».',
     newResultsTitle: (count: number) => `Новых результатов регулярных задач: ${count}`
   },
   sharedMetrics: {

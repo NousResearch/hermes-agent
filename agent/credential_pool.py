@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 import re
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
@@ -238,7 +238,7 @@ class PooledCredential:
     # kind ("entitlement" | "window"), recorded so it is never guessed from the time left (#156399).
     model_cooldowns: Optional[dict[str, float]] = None
     model_cooldown_kinds: Optional[dict[str, str]] = None
-    extra: dict[str, Any] = None  # type: ignore[assignment]
+    extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.extra is None:
@@ -1356,7 +1356,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     "refresh_token": store_refresh or entry.refresh_token,
                     **({key: persisted.get(key) for key in _CLEAR_STATUS} if peer_rotation else _CLEAR_STATUS),
                 }
-                if state.get("last_refresh"):
+                if isinstance(state, dict) and state.get("last_refresh"):
                     field_updates["last_refresh"] = state["last_refresh"]
                 return self._adopt(entry, **field_updates)
         except Exception as exc:

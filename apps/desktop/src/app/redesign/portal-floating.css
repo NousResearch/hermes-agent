@@ -223,6 +223,22 @@
   backdrop-filter: none;
 }
 
+:root[data-shell='portal'] [data-slot='sheet-content'][data-sheet-motion='right'] .sheet-close-button {
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-text-secondary);
+}
+
+:root[data-shell='portal'] [data-slot='sheet-content'][data-sheet-motion='right'] .sheet-close-button:hover {
+  background-color: var(--portal-surface-control-hover);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] [data-slot='sheet-content'][data-sheet-motion='right'] .sheet-close-button:focus-visible {
+  box-shadow: none;
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
 :root[data-shell='portal']:not(.dark) [data-slot='dialog-overlay'] {
   background-color: var(--portal-surface-scrim);
 }

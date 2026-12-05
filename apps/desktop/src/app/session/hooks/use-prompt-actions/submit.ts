@@ -39,6 +39,7 @@ import {
   setMessages,
   touchSessionActivity
 } from '@/store/session'
+import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
@@ -724,6 +725,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // Recents jump on send — not stream start, not turn resolve.
         const activity = bubbleText.trim() ? { preview: bubbleText.trim() } : undefined
         touchSessionActivity(sid, activity)
+        // The busy flag below lands before the turn's first event: name its
+        // backend now, or the sidebar reads this turn as another gateway's.
+        recordSessionSubmitScope(sid, destination.source)
 
         if (targetStoredSessionId && targetStoredSessionId !== sid) {
           touchSessionActivity(targetStoredSessionId, activity)

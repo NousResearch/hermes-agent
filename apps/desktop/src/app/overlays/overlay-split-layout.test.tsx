@@ -7,12 +7,14 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { Settings2 } from '@/lib/icons'
 import { setSidebarOpen } from '@/store/layout'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { OverlayNav, type OverlayNavGroup } from './overlay-split-layout'
 import { PageToolbar } from './page-toolbar'
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   act(() => setSidebarOpen(true))
 })
 
@@ -253,4 +255,22 @@ it('never folds a list→detail page’s panel in a tile: it is the page’s onl
   )
 
   expect(routeTileRules.flatMap(rule => rule.declarations)).not.toContain('display: none')
+})
+
+// Classic's overlay card floats its titlebar drag band over the top of the
+// sidebar. Only the first row sits under it at rest; it carves the band out so
+// it stays clickable. Rows below scroll, so they stay plain `none` — a no-drag
+// rect in that scroller would fold over the band once scrolled (HADESK-386).
+it('carves only the first nav row out of the classic overlay drag band', () => {
+  $shellChoice.set(false)
+  const groups: OverlayNavGroup[] = [
+    { active: true, id: 'general', label: 'General', icon: Settings2, onSelect: vi.fn() },
+    { active: false, id: 'plugins', label: 'Plugins', icon: Settings2, onSelect: vi.fn() }
+  ]
+
+  const { container } = render(<OverlayNav groups={groups} />)
+  const rail = within(container.querySelector('[data-tour="overlay-nav"]') as HTMLElement)
+
+  expect(rail.getByRole('button', { name: 'General' }).className).toContain('[-webkit-app-region:no-drag]')
+  expect(rail.getByRole('button', { name: 'Plugins' }).className).not.toContain('[-webkit-app-region:no-drag]')
 })

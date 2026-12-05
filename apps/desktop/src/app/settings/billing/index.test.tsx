@@ -651,6 +651,6 @@ describe('BillingSettings', () => {
     expect(apiMocks.openExternal).not.toHaveBeenCalled()
     $freeTierSignIn.set({ status: 'closed' })
     expect(screen.queryByText('Payment method')).toBeNull()
-    expect(screen.queryByText('Usage')).toBeNull()
+    expect(screen.queryByText('Plan limits')).toBeNull()
   })
 })

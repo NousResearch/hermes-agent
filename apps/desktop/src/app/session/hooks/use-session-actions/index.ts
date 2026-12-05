@@ -188,7 +188,8 @@ import {
   liveTurnSettledDuringResume,
   reconcileAuthoritativeChatMessages,
   reconcileAuthoritativeMessages,
-  resumedStreamTarget
+  resumedStreamTarget,
+  resumedViewMessages
 } from './resume-reconcile'
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
 import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
@@ -1790,11 +1791,11 @@ export function useSessionActions({
                 pendingConnection
               )
 
-              const visibleActivatedMessages =
-                pendingConnectionProjection?.messages ??
-                pendingClarifyProjection?.messages ??
-                clearedClarifyProjection?.messages ??
-                activatedMessages
+              const visibleActivatedMessages = resumedViewMessages(activatedMessages, running, [
+                pendingConnectionProjection,
+                pendingClarifyProjection,
+                clearedClarifyProjection
+              ])
 
               if (!running) {
                 restoreSessionTodosFromSnapshot(
@@ -2257,11 +2258,8 @@ export function useSessionActions({
           pendingConnection
         )
 
-        const visibleMessagesForView =
-          pendingConnectionProjection?.messages ??
-          pendingClarifyProjection?.messages ??
-          clearedClarifyProjection?.messages ??
-          messagesForView
+        const projections = [pendingConnectionProjection, pendingClarifyProjection, clearedClarifyProjection]
+        const visibleMessagesForView = resumedViewMessages(messagesForView, resumedRunning, projections)
 
         // The eagerly painted REST page is persisted-display authority: stamp
         // its provenance so the next warm switch to this session paints it

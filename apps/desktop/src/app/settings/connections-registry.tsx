@@ -768,7 +768,7 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
           )}
           {!editor && updateAllRow}
         </SettingsCard>
-        {editor && <div className="global-settings-card gateway-connection-editor">{editorFields}</div>}
+        {editor && <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>}
       </SettingsGroup>
       <SettingsDisclosure
         count={advancedCount + 1}

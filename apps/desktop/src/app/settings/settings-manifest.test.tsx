@@ -229,4 +229,16 @@ describe('classic compatibility and live shell switching', () => {
       TRANSLATIONS.en.settings.appearance.introSplashTitle
     )
   })
+
+  it('drops the rows the Portal no longer draws from its search', () => {
+    const portalIds = settingSearchTargets(TRANSLATIONS.en, true, 'en').map(target => target.id)
+    const classicIds = settingSearchTargets(TRANSLATIONS.en, false, 'en').map(target => target.id)
+
+    expect(portalIds).not.toContain(SETTING_IDS.appearance.appActions)
+    expect(portalIds).not.toContain(SETTING_IDS.appearance.vibeHearts)
+
+    // Classic still renders both rows, so they stay searchable there.
+    expect(classicIds).toContain(SETTING_IDS.appearance.appActions)
+    expect(classicIds).toContain(SETTING_IDS.appearance.vibeHearts)
+  })
 })

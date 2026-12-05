@@ -92,7 +92,10 @@ export function BuyCreditsDialog({ onOpenChange, onOpenUrl, open }: BuyCreditsDi
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent>
         <DialogHeader className="items-center">
-          <div className="mb-1 grid size-16 place-items-center rounded-full border border-primary/20 bg-primary/10 text-primary">
+          <div
+            className="mb-1 grid size-16 place-items-center rounded-full border border-primary/20 bg-primary/10 text-primary"
+            data-slot="buy-credits-logo"
+          >
             <Codicon name="zap" size="2rem" />
           </div>
           <DialogTitle className="w-full text-center">Buy AI credits</DialogTitle>
@@ -101,6 +104,7 @@ export function BuyCreditsDialog({ onOpenChange, onOpenUrl, open }: BuyCreditsDi
             with any model in Unitalk{' '}
             <button
               className="cursor-pointer text-primary hover:underline"
+              data-slot="buy-credits-details"
               onClick={() => onOpenUrl(CREDITS_DETAILS_URL)}
               type="button"
             >
@@ -108,7 +112,9 @@ export function BuyCreditsDialog({ onOpenChange, onOpenUrl, open }: BuyCreditsDi
             </button>
           </DialogDescription>
         </DialogHeader>
-        <div className="my-2 text-center text-3xl font-semibold text-primary">{formatEuro(effectiveAmount)}</div>
+        <div className="my-2 text-center text-3xl font-semibold text-primary" data-slot="buy-credits-price">
+          {formatEuro(effectiveAmount)}
+        </div>
         <div className="grid grid-cols-3 gap-2.5">
           {PRESET_AMOUNTS.map(value => (
             <button
@@ -125,7 +131,9 @@ export function BuyCreditsDialog({ onOpenChange, onOpenUrl, open }: BuyCreditsDi
               type="button"
             >
               <span className="text-base font-semibold">{formatEuro(value)}</span>
-              <span className="text-[0.6875rem] text-primary">{formatCredits(value)} AI credits</span>
+              <span className="text-[0.6875rem] text-primary" data-slot="buy-credits-amount">
+                {formatCredits(value)} AI credits
+              </span>
             </button>
           ))}
         </div>

@@ -291,6 +291,23 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+/* The dialog's brand marks follow the shell accent (the chosen colour), not the skin's
+   --dt-primary, which the accent gesture never moves. Classic shells keep the component's primary. */
+:root[data-shell='portal'] [data-slot='buy-credits-logo'] {
+  border-color: color-mix(in srgb, var(--portal-text-brand) 20%, transparent);
+  background-color: var(--portal-surface-brand-card);
+  color: var(--portal-text-brand);
+}
+
+:root[data-shell='portal']
+  :is(
+    [data-slot='buy-credits-price'],
+    [data-slot='buy-credits-amount'],
+    [data-slot='buy-credits-details']
+  ) {
+  color: var(--portal-text-brand);
+}
+
 /* A dialog taller than the window scrolls its body; the actions stay pinned to the bottom edge
    instead of scrolling away with the form (the body box owns the scroll). The closing footer takes
    over the body's bottom padding, so its plate runs to the body's edge whether the body scrolls or

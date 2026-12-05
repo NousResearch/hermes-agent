@@ -23,6 +23,53 @@ def _pm_generation_dirs(prefixes) -> set[Path]:
     return found
 
 
+def _payload_manifest_paths() -> set[Path]:
+    """The sealed-payload manifest PM probes BESIDE the checkout.
+
+    ``pm.environments._payload_manifest`` reads ``<checkout>/../manifest.json``
+    (and ``<checkout>/manifest.json``) to decide whether the tree is a sealed
+    payload. The default install checks the repo out INSIDE the home
+    (``INSTALL_DIR=$HERMES_HOME/hermes-agent``), so on that layout the checkout's
+    PARENT is the home itself and the probe lands on ``$HERMES_HOME/manifest.json``
+    -- which this guard refuses, failing every test that reaches a PM entry point
+    (``pm.paths.store_root`` -> ``pm.environments.store_root`` -> the probe).
+
+    That read is the payload lookup itself, not Hermes state: the manifest
+    carries the payload's paths, and by contract a manifest that does not name
+    this tree reads as "not a payload" rather than an error. Only these two
+    files are exempt; every other path under the home stays guarded.
+    """
+    checkout = Path(__file__).resolve().parent.parent
+    return {checkout.parent / "manifest.json", checkout / "manifest.json"}
+
+
+def _pm_install_state_paths() -> set[Path]:
+    """The install-state files PM reads to learn what it installed.
+
+    ``pm.paths.facts_path`` / ``runtime_facts_path`` are the records of the
+    installed tools (names, versions, digests, env). PM reads them on ordinary
+    entry points -- ``pm.install._facts`` is consulted while resolving the
+    active interpreter -- so a test that touches PM at all reads them.
+
+    On a default install the tool store lives inside the home
+    (``$HERMES_HOME/tools/facts.json``), which this guard refuses, so every
+    such test fails before reaching the code under test. These are install
+    state, not user state: they name tools and their digests, never anything
+    the account did. Ask PM where they are rather than guessing a layout.
+    """
+    paths: set[Path] = set()
+    try:
+        from pm.paths import facts_path, runtime_facts_path
+    except Exception:  # a checkout without PM must not break the guard
+        return paths
+    for resolver in (facts_path, runtime_facts_path):
+        try:
+            paths.add(Path(resolver()))
+        except Exception:
+            continue
+    return paths
+
+
 _INTERPRETER_PREFIXES = tuple({
     Path(p).resolve() for p in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
 } | {
@@ -48,6 +95,12 @@ _INTERPRETER_PREFIXES = tuple({
 # resolve once at import, as before: they are fixed for the process lifetime.
 _normcase = os.path.normcase
 _INTERPRETER_PREFIX_STRS = tuple(_normcase(os.fspath(p)) for p in _INTERPRETER_PREFIXES)
+# The payload manifest PM probes beside the checkout, and the install-state files PM reads
+# to learn what it installed. Exempt from READS only: writing any of them is still Hermes
+# state, and stays refused.
+_PAYLOAD_MANIFEST_STRS = tuple(
+    _normcase(os.fspath(p)) for p in (_payload_manifest_paths() | _pm_install_state_paths())
+)
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -120,6 +173,11 @@ class HomeIOGuard:
             for prefix in _INTERPRETER_PREFIX_STRS:
                 if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
                     return
+            # The sealed-payload manifest PM probes beside the checkout: a READ of that
+            # manifest is the payload lookup, not a read of Hermes state (see
+            # _payload_manifest_paths). Reads only -- writing it is still refused.
+            if not destructive and absolute in _PAYLOAD_MANIFEST_STRS:
+                return
             # Check the lexical path first: resolving must not probe a protected
             # tree merely to decide that the original path was forbidden.
             for root in roots:
@@ -133,6 +191,10 @@ class HomeIOGuard:
             for prefix in _INTERPRETER_PREFIX_STRS:
                 if _within(resolved, prefix):
                     return
+            # The payload manifest again, after resolution: a symlinked checkout's parent
+            # resolves to the real home, and the read is still the payload lookup.
+            if not destructive and resolved in _PAYLOAD_MANIFEST_STRS:
+                return
             for root in roots:
                 if _within(resolved, root):
                     self.refuse(value)

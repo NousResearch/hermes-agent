@@ -55,11 +55,12 @@ describe('portal composer pixel shapes', () => {
 
   it('reserves only the surface overlap above the dock, never the whole dock twice', () => {
     // The scroller already ends `dock - surface` above the floor; adding the whole
-    // dock here left the extra strip/status height as dead space above the card.
+    // dock here left the extra strip/status height as dead space above the card,
+    // and +0.5rem clears the dock's built-in top fade band without excess padding.
     const declarations = rule('[data-chat-surface]:not([data-hud-shell] *) {')
 
     expect(declarations).toContain(
-      '--thread-last-message-clearance: calc(var(--composer-surface-measured-height) + 2rem);'
+      '--thread-last-message-clearance: calc(var(--composer-surface-measured-height) + 0.5rem);'
     )
   })
 

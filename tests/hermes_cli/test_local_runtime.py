@@ -51,6 +51,7 @@ class _StubHandler(BaseHTTPRequestHandler):
     require_auth = False
     chat_answer = "Paris"
     requests_processing = 0
+    n_decode_total = 0
     slots: list = []
     slots_error = 0
     metrics_error = 0
@@ -83,6 +84,7 @@ class _StubHandler(BaseHTTPRequestHandler):
             else:
                 self._send(
                     200, f"llamacpp:requests_processing {self.requests_processing}\n"
+                         f"llamacpp:n_decode_total {self.n_decode_total}\n"
                 )
         elif path == "/slots":
             if self.slots_error:
@@ -605,6 +607,30 @@ def test_idle_sweep_busy_after_probe_failure_still_resets_clock(
     # Fresh clock since the busy sighting — not the original t0 one.
     assert sup.sweep_idle(now=t0 + sup.IDLE_UNLOAD_S + 6) == []
     assert handler.unloaded == []
+
+
+def test_idle_sweep_request_between_sweeps_resets_clock(tmp_path, monkeypatch, stub_server):
+    """A request that starts and finishes between two sweeps is activity too. Every sweep
+    sees idle slots, but the child's decode counter moved, so the clock restarts from that
+    sweep and the model stays loaded for a full idle window after the request."""
+    port, handler = stub_server
+    handler.models = {"data": [{"id": "chat-m", "status": {"value": "loaded"}}]}
+    handler.slots = []
+    handler.unloaded = []
+    handler.n_decode_total = 40
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    from hermes_cli.local_runtime.supervisor import LlamaServerSupervisor
+
+    sup = LlamaServerSupervisor(tmp_path / "i", tmp_path / "m", port=port)
+
+    t0 = 1000.0
+    assert sup.sweep_idle(now=t0) == []  # clock starts
+    handler.n_decode_total = 95  # a short request ran and finished before the next sweep
+    assert sup.sweep_idle(now=t0 + sup.IDLE_UNLOAD_S + 1) == []  # clock restarts here
+    assert handler.unloaded == []
+    assert sup.sweep_idle(now=t0 + 2 * sup.IDLE_UNLOAD_S) == []  # still inside the new window
+    assert sup.sweep_idle(now=t0 + 2 * sup.IDLE_UNLOAD_S + 2) == ["chat-m"]
+    assert handler.unloaded == ["chat-m"]
 
 
 def test_staged_models_requires_every_split_part(tmp_path, monkeypatch):

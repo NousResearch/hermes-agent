@@ -35,6 +35,10 @@ TOUCH_PROMPT = "Reply with exactly one word: the capital of France."
 TOUCH_EXPECT = "paris"
 _RESTART_BACKOFF_S = (1, 5, 15, 60)
 _RESIDENT = ("loaded", "ready")
+# Cumulative per-child /metrics counters. Any change between two idle sweeps means the child
+# served a request in between; a counter a build doesn't export reads as -1 and never moves.
+_ACTIVITY_COUNTERS = ("llamacpp:n_decode_total", "llamacpp:prompt_tokens_total",
+                      "llamacpp:tokens_predicted_total")
 
 # Chosen once and reused across restarts: sessions persist the resolved base_url as a snapshot, and
 # every resume path re-resolves llamacpp-alias sessions to the live endpoint (a stale port is
@@ -182,6 +186,8 @@ class LlamaServerSupervisor:
         self._watchdog: threading.Thread | None = None
         self._log_handle = None
         self._idle_since: dict[str, float] = {}
+        # Each resident child's work counters at the last sweep (_ACTIVITY_COUNTERS).
+        self._work_seen: dict[str, tuple[float, ...]] = {}
         # Launch budget the preset file was last planned against (bootstrap.refit_idle_presets).
         self._refit_usable: int | None = None
 
@@ -457,9 +463,10 @@ class LlamaServerSupervisor:
 
     def sweep_idle(self, now: float | None = None) -> list[str]:
         """Unload models idle past IDLE_UNLOAD_S; returns their ids. Idle = no busy slots and no
-        queued work, tracked per model across calls; a model seen busy resets its clock. A
-        failed telemetry probe is neither idle nor busy: the clock is kept, so a flaky probe
-        cannot pin a resident model (and its VRAM) indefinitely."""
+        queued work, tracked per model across calls; a model seen busy resets its clock, and so
+        does a model whose work counters moved since the last sweep (a request served entirely
+        between two sweeps). A failed telemetry probe is neither idle nor busy: the clock is
+        kept, so a flaky probe cannot pin a resident model (and its VRAM) indefinitely."""
         now = time.monotonic() if now is None else now
         unloaded: list[str] = []
         try:
@@ -469,8 +476,9 @@ class LlamaServerSupervisor:
         for model_id, status in statuses.items():
             if status not in _RESIDENT:
                 self._idle_since.pop(model_id, None)
+                self._work_seen.pop(model_id, None)
                 continue
-            probe = self._probe_idle(model_id)
+            probe, counters = self._probe_activity(model_id)
             if probe is None:
                 logger.info("idle probe for %s failed; keeping idle clock (idle %ds)", model_id,
                             int(now - self._idle_since.get(model_id, now)))
@@ -478,12 +486,21 @@ class LlamaServerSupervisor:
             if probe is False:
                 self._idle_since.pop(model_id, None)
                 continue
+            work = counters.get(model_id)
+            previous = self._work_seen.get(model_id)
+            if work is not None:
+                self._work_seen[model_id] = work
+            if work is not None and previous is not None and work != previous:
+                # Served since the last sweep and idle now: the quiet period starts here.
+                self._idle_since[model_id] = now
+                continue
             first_idle = self._idle_since.setdefault(model_id, now)
             if now - first_idle < self.IDLE_UNLOAD_S:
                 continue
             try:
                 self.unload_model(model_id)
                 self._idle_since.pop(model_id, None)
+                self._work_seen.pop(model_id, None)
                 unloaded.append(model_id)
                 logger.info("idle-unloaded %s (idle %ds)", model_id, int(now - first_idle))
             except Exception as exc:
@@ -526,6 +543,14 @@ class LlamaServerSupervisor:
         busy, None = the probe itself failed. The sweeper must never mistake a dead probe
         for activity — that resets the idle clock and pins the model's VRAM. A model that
         isn't loaded is idle: the router answers 400 for it (the reads don't autoload)."""
+        return self._probe_activity(model_id)[0]
+
+    def _probe_activity(self, model_id: str | None = None
+                        ) -> tuple[bool | None, dict[str, tuple[float, ...]]]:
+        """``_probe_idle``'s verdict plus each probed child's cumulative work counters. A
+        request that starts and ends between two sweeps never shows as processing, but it
+        moves these counters, so the sweeper compares them across sweeps."""
+        counters: dict[str, tuple[float, ...]] = {}
         try:
             loaded = ([model_id] if model_id is not None
                       else [m for m, status in self.models().items() if status in _RESIDENT])
@@ -537,13 +562,18 @@ class LlamaServerSupervisor:
                         continue
                     raise
                 if any(s.get("is_processing") for s in slots):
-                    return False
+                    return False, counters
                 with self._open(f"/metrics?{child_query(mid)}", timeout_s=10, json_type=False) as r:
                     text = r.read().decode()
+                seen: dict[str, float] = {}
                 for line in text.splitlines():
                     if (line.startswith("llamacpp:requests_processing")
                             and float(line.split()[-1]) != 0.0):
-                        return False
-            return True
+                        return False, counters
+                    parts = line.split()
+                    if len(parts) == 2 and parts[0] in _ACTIVITY_COUNTERS:
+                        seen[parts[0]] = float(parts[1])
+                counters[mid] = tuple(seen.get(name, -1.0) for name in _ACTIVITY_COUNTERS)
+            return True, counters
         except Exception:
-            return None
+            return None, {}

@@ -13,6 +13,7 @@ import { botsText } from '@/plugins/hermes-bots/i18n'
 import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sections'
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $portalAgentOrderByMachine } from '@/store/portal-agent-order'
 import { $profiles } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -104,6 +105,7 @@ afterEach(() => {
   $botMeta.set({})
   $lastRoster.set([])
   $fleetRoster.set(null)
+  $portalAgentOrderByMachine.set({})
   $profiles.set([])
   $connection.set(null)
   $gatewayState.set('idle')
@@ -577,4 +579,85 @@ it.each(['ops', 'nightly'])('pins and unpins the %s roster row in its own machin
 
   await waitFor(() => expect($botMeta.get()[`studio::${name}`]?.pinned).toBe(false))
   expect(order()).toEqual(initial)
+})
+
+it('keeps Move up, Move down, and drag-drop inside the pinned or unpinned run', async () => {
+  const alpha = agent('studio', 'alpha', 'Studio')
+  const beta = agent('studio', 'beta', 'Studio')
+  const gamma = agent('studio', 'gamma', 'Studio')
+  const delta = agent('studio', 'delta', 'Studio')
+
+  $lastRoster.set([
+    { connectionId: 'studio', name: 'alpha', sourceScoped: true },
+    { connectionId: 'studio', name: 'beta', sourceScoped: true },
+    { connectionId: 'studio', name: 'gamma', sourceScoped: true },
+    { connectionId: 'studio', name: 'delta', sourceScoped: true }
+  ])
+  $botMeta.set({
+    'studio::delta': { pinned: true },
+    'studio::gamma': { pinned: true }
+  })
+
+  mount([alpha, beta, gamma, delta])
+
+  const order = () => screen.getAllByRole('group', { name: / · / }).map(row => row.getAttribute('aria-label'))
+  const headingOf = (name: string) =>
+    within(screen.getByRole('group', { name: `${name} · Studio` }))
+      .getByRole('button', { name: /actions:/i })
+      .closest('[data-slot="agent-heading"]')!
+
+  expect(order()).toEqual(['gamma · Studio', 'delta · Studio', 'alpha · Studio', 'beta · Studio'])
+
+  // First unpinned agent: Move up is disabled across the pin boundary; Move down reorders unpinned peers.
+  fireEvent.contextMenu(headingOf('alpha'))
+  const alphaUp = await screen.findByRole('menuitem', { name: en.sidebar.gatewayGroups.moveUp })
+  const alphaDown = screen.getByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown })
+  expect(alphaUp.hasAttribute('data-disabled')).toBe(true)
+  expect(alphaDown.hasAttribute('data-disabled')).toBe(false)
+  fireEvent.click(alphaDown)
+  expect($portalAgentOrderByMachine.get().studio).toEqual([agentKey(beta), agentKey(alpha)])
+
+  // Last pinned agent: Move down is disabled across the pin boundary; Move up reorders pinned peers.
+  $portalAgentOrderByMachine.set({})
+  fireEvent.contextMenu(headingOf('delta'))
+  const deltaUp = await screen.findByRole('menuitem', { name: en.sidebar.gatewayGroups.moveUp })
+  const deltaDown = screen.getByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown })
+  expect(deltaUp.hasAttribute('data-disabled')).toBe(false)
+  expect(deltaDown.hasAttribute('data-disabled')).toBe(true)
+  fireEvent.click(deltaUp)
+  expect($portalAgentOrderByMachine.get().studio).toEqual([agentKey(delta), agentKey(gamma)])
+
+  // Dragging across the pin boundary does nothing; dragging within a run reorders that run.
+  $portalAgentOrderByMachine.set({})
+  const makeDrag = () => ({
+    effectAllowed: 'none',
+    setData: vi.fn(),
+    types: ['application/x-hermes-portal-agent']
+  })
+  const crossDrag = makeDrag()
+  fireEvent.dragStart(headingOf('alpha'), { dataTransfer: crossDrag })
+  fireEvent.dragOver(headingOf('delta'), { dataTransfer: crossDrag })
+  expect(headingOf('delta').getAttribute('data-drop-hover')).toBeNull()
+  fireEvent.drop(headingOf('delta'), { dataTransfer: crossDrag })
+  fireEvent.dragEnd(headingOf('alpha'))
+  expect($portalAgentOrderByMachine.get()).toEqual({})
+
+  const pinnedDrag = makeDrag()
+  fireEvent.dragStart(headingOf('delta'), { dataTransfer: pinnedDrag })
+  fireEvent.dragOver(headingOf('gamma'), { dataTransfer: pinnedDrag })
+  expect(headingOf('gamma').getAttribute('data-drop-hover')).toBe('true')
+  fireEvent.drop(headingOf('gamma'), { dataTransfer: pinnedDrag })
+  fireEvent.dragEnd(headingOf('delta'))
+  expect($portalAgentOrderByMachine.get().studio).toEqual([agentKey(delta), agentKey(gamma)])
+
+  // A sole pinned agent has no movable peer in its pinned run, so Move up / Move down are omitted.
+  cleanup()
+  $portalAgentOrderByMachine.set({})
+  $botMeta.set({ 'studio::gamma': { pinned: true } })
+  mount([alpha, beta, gamma])
+
+  fireEvent.contextMenu(headingOf('gamma'))
+  await screen.findByRole('menuitem', { name: 'Unpin' })
+  expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveUp })).toBeNull()
+  expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown })).toBeNull()
 })

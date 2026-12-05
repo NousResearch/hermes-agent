@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest'
 import { directRelatives, type EdgeCardBox, type EdgePath, layoutDependencyEdges } from './dependency-edges'
 import type { KanbanEdge } from './types'
 
-// Pure geometry contract (G1–G7). Coordinates are relative to the lane content.
+// Pure geometry. Coordinates are relative to the lane content.
 // Assertions read the endpoints of `d` as numbers, so the path's shape can change
-// (cubic, quadratic, ...) without breaking the contract.
+// (cubic, quadratic, ...) without breaking these cases.
 
 const FREE_CLIP = { top: -10_000, bottom: 10_000 }
 

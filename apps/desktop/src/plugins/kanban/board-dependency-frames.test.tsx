@@ -1,6 +1,6 @@
 import type * as Sdk from '@hermes/plugin-sdk'
 /**
- * Contract on the real desktop board: a hover shows on
+ * On the real desktop board: a hover shows on
  * the next animation frame, a hover renders no card, the dimming is written in the DOM, the edges are
  * measured in one pass per frame, the graph follows live data, and no CSS transition fades the
  * dimming. The fixture is the board (X>A, A>C, B>C, C>D, D>G, B>F, E alone) with 12 unlinked
@@ -492,7 +492,7 @@ describe('the graph follows live data, nothing is cached at load', () => {
   })
 
   it('Q5f index: buildEdgeIndex runs once for ten hovers at constant edges, and once more for a new edges array', async () => {
-    // Contract (this file): dependency-edges.ts exports buildEdgeIndex(edges), the adjacency of one version of edges.
+    // This file: dependency-edges.ts exports buildEdgeIndex(edges), the adjacency of one version of edges.
     expect(vi.isMockFunction(buildEdgeIndex), 'dependency-edges.ts must export buildEdgeIndex(edges)').toBe(true)
 
     const buildSpy = vi.mocked(buildEdgeIndex)

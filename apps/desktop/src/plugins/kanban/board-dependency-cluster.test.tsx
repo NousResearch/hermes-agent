@@ -48,7 +48,7 @@ vi.mock('./api', async importOriginal => ({
   fetchProfiles: vi.fn(async () => ({ profiles: [] }))
 }))
 
-// Board of the contract: X→A, A→C, B→C, C→D, D→G, B→F. E is linked to nothing. H is added by one test.
+// Board of this test: X→A, A→C, B→C, C→D, D→G, B→F. E is linked to nothing. H is added by one test.
 const TITLES: Record<string, string> = {
   t_x: 'Xray backlog',
   t_a: 'Alpha shipping',

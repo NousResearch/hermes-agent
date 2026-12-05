@@ -23,7 +23,7 @@ import tempfile
 import urllib.parse
 from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -36,7 +36,7 @@ from hermes_cli import web_server_file_tickets as file_tickets
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
-from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
+from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access, offline_tree_access
 from hermes_cli.staged_uploads import (
     ensure_profile_subdir, is_staged_upload, removed_on_failure, resolve_upload_home,
 )
@@ -113,7 +113,10 @@ _SENSITIVE_MANAGED_FILE_BASENAMES = frozenset({
 # profile home (_HOME_ONLY_STORES): a project's own ``backend_migration/`` is not one.
 _HOME_ONLY_STORES = ("backend_migration", "backend_migration.json")
 _SENSITIVE_MANAGED_DIR_PARTS = tuple(
-    tuple(PurePosixPath(store).parts) for store in CREDENTIAL_STORE_DIRS if store not in ("vault", *_HOME_ONLY_STORES))
+    tuple(PurePosixPath(store).parts)
+    for store in (*CREDENTIAL_STORE_DIRS, "browser-profile", "webapp")
+    if store not in ("vault", *_HOME_ONLY_STORES)
+)
 
 # OS/CLI credential trees (~/.ssh, ~/.aws, ~/.config/gh, ...) as lowercase component
 # sequences, matched as consecutive path components for the same reason: the default
@@ -349,6 +352,23 @@ def _refuse_live_database(target: Path) -> None:
     call it via ``asyncio.to_thread``."""
     with _serve_offline(target):
         pass
+
+
+@contextlib.contextmanager
+def _mutate_offline(targets, *, what: str = "write"):
+    """Admission + destructive mutation as ONE serialized lifecycle operation.
+
+    A point-in-time ``_refuse_live_database`` followed by the write leaves a window a
+    ``connect_tracked`` opener enters between check and mutation, then the mutation
+    replaces a live database's file (review F2, #134670). The guard holds the registry
+    lock ``connect_tracked`` opens under across the caller's write/replace/delete.
+    ``targets`` is the full destructive footprint (one path or a list): the registry is
+    keyed per database file, so a recursive delete passes every file it may unlink."""
+    try:
+        with offline_tree_access(targets, what=what):
+            yield
+    except LiveConnectionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _fs_read_bytes(target: Path, limit: Optional[int] = None) -> bytes:
@@ -1036,13 +1056,14 @@ def _managed_write_result(policy, target: Path, display_path: str) -> dict:
 def upload_managed_file(payload: ManagedFileUpload, request: Request):
     policy, target, display_path = _managed_write_target(payload.path, request, payload.overwrite)
     data, _mime_type = _decode_data_url(payload.data_url)
-    with _io_errors("File is not writable", "Could not write file"):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        owner = target.stat() if os.name == "posix" and target.exists() else None
-        atomic_write_bytes(target, data)
-        if owner is not None:  # os.replace swaps in our uid; keep an overwritten file's owner/group
-            with contextlib.suppress(OSError):
-                os.chown(target, owner.st_uid, owner.st_gid, follow_symlinks=False)  # a swapped-in link: never chown its target
+    with _mutate_offline(target):
+        with _io_errors("File is not writable", "Could not write file"):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            owner = target.stat() if os.name == "posix" and target.exists() else None
+            atomic_write_bytes(target, data)
+            if owner is not None:  # os.replace swaps in our uid; keep an overwritten file's owner/group
+                with contextlib.suppress(OSError):
+                    os.chown(target, owner.st_uid, owner.st_gid, follow_symlinks=False)  # a swapped-in link: never chown its target
     return _managed_write_result(policy, target, display_path)
 
 
@@ -1053,6 +1074,7 @@ async def stream_upload_to_path(
     too_large: str,
     not_writable: str,
     write_failed: str,
+    commit: Callable[[Path, Path], None] | None = None,
 ) -> int:
     """Stream a multipart upload to ``target`` in chunks; returns bytes written.
 
@@ -1061,7 +1083,12 @@ async def stream_upload_to_path(
     ``too_large``), then atomically renames into place. The temp file is
     removed on EVERY non-success exit — including asyncio.CancelledError when a
     browser aborts a large upload mid-stream.
-    """
+
+    ``commit(tmp_path, target)`` replaces the default ``os.replace`` for the
+    final placement: the managed files route passes a callback that runs the
+    rename inside the connection-lifecycle guard, so staging stays asynchronous
+    while admission + placement are one serialized operation (never hold a
+    thread lock across an ``await``; review F2, #134670)."""
     from hermes_cli.web_server import _MANAGED_FILE_MAX_BYTES, _UPLOAD_CHUNK_BYTES
     tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".upload", dir=str(target.parent))
     tmp_path = Path(tmp_name)
@@ -1078,7 +1105,7 @@ async def stream_upload_to_path(
                     raise HTTPException(status_code=413, detail=too_large)
                 # Only the read stays on the event loop, so an abort still reaches the cleanup below.
                 await asyncio.to_thread(out.write, chunk)
-        await asyncio.to_thread(os.replace, tmp_path, target)
+        await asyncio.to_thread(commit or os.replace, tmp_path, target)
         renamed = True
     except PermissionError:
         raise HTTPException(status_code=403, detail=not_writable)
@@ -1103,11 +1130,19 @@ async def upload_managed_file_stream(
     policy, target, display_path = await asyncio.to_thread(_managed_write_target, path, request, overwrite)
     with _io_errors("File is not writable", "Could not create parent directory"):
         target.parent.mkdir(parents=True, exist_ok=True)
+
+    def _guarded_commit(tmp_path: Path, dest: Path) -> None:
+        # Staging ran unguarded above; admission + placement are one serialized
+        # operation here (F2): the rename happens under the registry lock.
+        with _mutate_offline(dest):
+            os.replace(tmp_path, dest)
+
     await stream_upload_to_path(
         file, target,
         too_large="File is too large",
         not_writable="File is not writable",
         write_failed="Could not write file",
+        commit=_guarded_commit,
     )
     return _managed_write_result(policy, target, display_path)
 
@@ -1134,18 +1169,43 @@ def delete_managed_file(payload: ManagedFileDelete, request: Request):
     if not target.exists():
         raise HTTPException(status_code=404, detail="Path not found")
 
+    footprint = _deletion_footprint(target) if target.is_dir() and payload.recursive else [target]
+    if len(footprint) > 1:
+        stores = _local_stores()
+        for descendant in footprint[1:]:
+            if _is_local_sensitive_path(descendant, stores):
+                raise HTTPException(status_code=403, detail="Deleting sensitive files is not allowed")
+
     try:
-        if target.is_dir():
-            if payload.recursive:
-                shutil.rmtree(target)
+        with _mutate_offline(footprint, what="delete"):
+            if target.is_dir():
+                if payload.recursive:
+                    shutil.rmtree(target)
+                else:
+                    target.rmdir()
             else:
-                target.rmdir()
-        else:
-            target.unlink()
+                target.unlink()
     except OSError as exc:
         status_code = 409 if target.is_dir() and not payload.recursive else 500
-        raise HTTPException(status_code=status_code, detail=f"Could not delete path: {exc}")
+        raise HTTPException(status_code=status_code, detail=f"Could not delete path: {exc}") from exc
     return {"ok": True, "path": display_path, **_managed_response_meta(policy)}
+
+
+def _deletion_footprint(target: Path) -> list[Path]:
+    """Check every descendant, including empty credential directories, before any deletion.
+
+    os.walk normally suppresses traversal errors; an unverified subtree must refuse the operation.
+    """
+    def on_error(exc):
+        raise exc
+
+    footprint = [target]
+    try:
+        for root, directories, files in os.walk(target, onerror=on_error):
+            footprint.extend(Path(root) / name for name in (*directories, *files))
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail=f"Could not verify the deletion footprint: {exc}") from exc
+    return footprint
 
 
 _FS_LIST_ERRNO = (
@@ -1328,8 +1388,11 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     if not target.parent.is_dir():
         raise HTTPException(status_code=400, detail="Parent directory does not exist")
 
-    with _io_errors("File is not writable", "Could not write file"):
-        atomic_write_text(target, text, preserve_mode=True)
+    def save() -> None:
+        with _mutate_offline(target), _io_errors("File is not writable", "Could not write file"):
+            atomic_write_text(target, text, preserve_mode=True)
+
+    await asyncio.to_thread(save)
     return {"ok": True, "path": str(target), "byteSize": len(text.encode("utf-8"))}
 
 

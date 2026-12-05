@@ -231,3 +231,22 @@ with a name allows that one name only.
 | `tools.schema_sanitizer` | `normalize_type_array` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `hermes_cli.config_effective` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
 | `hermes_cli.config_effective` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |
+| `agent.delegated_runtime` | `DelegatedRuntimeSpec` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.delegated_runtime` | `get_delegated_runtime` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.delegated_runtime` | `is_delegated_runtime` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.delegated_runtime` | `registered_delegated_api_modes` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.interrupt_control` | `register_delegated_interrupt_hooks` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.interrupt_control` | `clear_delegated_interrupt_hooks` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.turn_recovery` | `activate_delegated_runtime_fallback` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.transports.delegated_mcp_uds` | `acquire_listener` | delegated MCP Unix-socket bridge (agent/transports/delegated_mcp_uds.py) |
+| `agent.transports.delegated_mcp_uds` | `release_listener` | delegated MCP Unix-socket bridge (agent/transports/delegated_mcp_uds.py) |
+| `agent.transports.delegated_mcp_uds` | `register_child` | delegated MCP Unix-socket bridge (agent/transports/delegated_mcp_uds.py) |
+| `agent.transports.delegated_mcp_uds` | `unregister_child` | delegated MCP Unix-socket bridge (agent/transports/delegated_mcp_uds.py) |
+| `agent.transports.delegated_mcp_uds` | `bridge_path` | delegated MCP Unix-socket bridge (agent/transports/delegated_mcp_uds.py) |
+| `agent.delegated_mcp_scope` | `derive_caller_kind` | delegated MCP caller kind (agent/delegated_mcp_scope.py) |
+| `agent.transports.hermes_tools_mcp_server` | `HERMES_TOOLS_MCP_SERVER_NAME` | hermes-tools stdio MCP server name (agent/transports/hermes_tools_mcp_server.py) |
+| `approval.gate` | `is_approval_bypass_active` | tool approval bypass, request, and command guards (approval/gate.py) |
+| `approval.gate` | `request_tool_approval` | tool approval bypass, request, and command guards (approval/gate.py) |
+| `approval.gate` | `check_all_command_guards` | tool approval bypass, request, and command guards (approval/gate.py) |
+| `tools.context` | `propagate_context_to_thread` | propagate turn context onto a worker thread (tools/context.py) |
+| `gateway.session_finite` | `finite_turn_required` | gateway finite-turn flag (gateway/session_finite.py) |

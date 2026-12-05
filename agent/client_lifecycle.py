@@ -339,13 +339,16 @@ class ClientLifecycleMixin:
                     abort(cached, reason=reason)
             except Exception:
                 logger.debug("Abandoned-worker drain: %s client abort failed", label, exc_info=True)
-        # Codex app-server session watches a private interrupt event.
+        # Delegated runtimes (e.g. codex app-server) watch a private interrupt hook/event.
         try:
-            request_interrupt = getattr(getattr(self, "_codex_session", None), "request_interrupt", None)
+            from agent.interrupt_control import _ic_delegated_hook
+            request_interrupt = _ic_delegated_hook(self, "request_interrupt")
+            if request_interrupt is None:
+                request_interrupt = getattr(getattr(self, "_codex_session", None), "request_interrupt", None)
             if callable(request_interrupt):
                 request_interrupt()
         except Exception:
-            logger.debug("Abandoned-worker drain: codex interrupt failed", exc_info=True)
+            logger.debug("Abandoned-worker drain: delegated runtime interrupt failed", exc_info=True)
         # Inline (cron-style) request abort hook, when registered.
         try:
             abort_active = getattr(self, "_active_request_abort", None)

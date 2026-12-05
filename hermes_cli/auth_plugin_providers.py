@@ -38,6 +38,58 @@ PLUGIN_MIRRORED_PROVIDERS: set[str] = set()
 
 
 _SYNCING = threading.local()  # .active: this thread runs the pending mirror
+_FALLBACK_AUTH_MIRROR_LOCK = threading.RLock()
+_MAX_SYNC_RETRIES = 16
+
+
+def _auth_mirror_lock() -> threading.RLock:
+    """Return the centralized auth-mirror lock shared with ``providers``."""
+    try:
+        import providers
+    except ImportError:
+        return _FALLBACK_AUTH_MIRROR_LOCK
+    lock = getattr(providers, "_AUTH_MIRROR_LOCK", None)
+    return lock if lock is not None else _FALLBACK_AUTH_MIRROR_LOCK
+
+
+def _key_visible_locked(registry: dict, key: str, layer: Any, builtins: frozenset) -> bool:
+    """Pure in-memory ``key in registry`` check while holding ``providers._REGISTRY_LOCK``."""
+    row = dict.get(registry, key)
+    if row is None:
+        return False
+    if not isinstance(registry, HomeScopedRegistry):
+        return True
+    import providers
+
+    if key != row.id:
+        claimant = providers._auth_mirror_resolve_locked(key, layer)[0]
+        if claimant is not None and claimant.name != row.id:
+            row = dict.get(registry, claimant.name)
+            if row is None or row.id != claimant.name:
+                return False
+    user, shared = providers._auth_mirror_resolve_locked(row.id, layer)
+    mirrored = row.id in PLUGIN_MIRRORED_PROVIDERS
+    if user is None:
+        return shared is not None or not mirrored
+    return True
+
+
+def _mirror_aliases_locked(
+    registry: dict,
+    pconfig: Any,
+    pp: Any,
+    *,
+    layer: Any,
+    builtins: frozenset,
+) -> None:
+    """Point ``pp.aliases`` at *pconfig* while holding ``_AUTH_MIRROR_LOCK`` + ``_REGISTRY_LOCK``."""
+    import providers
+
+    for alias in pp.aliases:
+        if not _key_visible_locked(registry, alias, layer, builtins) or providers._auth_mirror_user_owns_alias_locked(
+            pp, alias, layer
+        ):
+            registry[alias] = pconfig
 
 
 class HomeScopedRegistry(dict):
@@ -169,15 +221,30 @@ def register_plugin_provider(pp: Any) -> None:
 
     Registering is what lets an out-of-tree provider pass ``resolve_provider()``'s known-provider
     gate ("Unknown provider"); OAuth-shaped plugins carry their own login via ``auth_handler``.
+
+    Validates under ``_AUTH_MIRROR_LOCK`` + ``providers._REGISTRY_LOCK`` that *pp* is still the
+    current registered profile for its provider, refusing stale, unregistered, or replaced calls
+    so retired rows or aliases can never be republished in an unregister/re-register gap.
     """
-    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth import BUILTIN_PROVIDER_IDS, PROVIDER_REGISTRY
+    import providers
 
     pconfig = _profile_row(pp)
     if pconfig is None:
         return
-    _insert_row(PROVIDER_REGISTRY, pconfig, pp.registry_after)
-    PLUGIN_MIRRORED_PROVIDERS.add(pp.name)
-    mirror_aliases(pconfig, pp)
+    with _auth_mirror_lock():
+        with providers._REGISTRY_LOCK:
+            layer = providers._bound_home_layer_no_refresh()
+            is_current, _is_home, _source = providers._auth_mirror_profile_state_locked(
+                pp, expected_gen=None, layer=layer, require_registered=True
+            )
+            if not is_current:
+                return
+            _insert_row(PROVIDER_REGISTRY, pconfig, pp.registry_after)
+            PLUGIN_MIRRORED_PROVIDERS.add(pp.name)
+            _mirror_aliases_locked(
+                PROVIDER_REGISTRY, pconfig, pp, layer=layer, builtins=BUILTIN_PROVIDER_IDS
+            )
 
 
 def _profile_row(pp: Any) -> Optional[Any]:
@@ -232,12 +299,32 @@ def mirror_aliases(pconfig: Any, pp: Any) -> None:
     whose alias the ``providers`` layer already resolves to it does — the same ownership rule as
     :func:`override_registry_row`, otherwise the alias kept resolving to the built-in row while
     ``providers.get_provider_profile`` followed the user's profile (#116668).
-    """
-    from hermes_cli.auth import PROVIDER_REGISTRY
 
-    for alias in pp.aliases:
-        if alias not in PROVIDER_REGISTRY or _user_owns_alias(pp, alias):
-            PROVIDER_REGISTRY[alias] = pconfig
+    Validates under ``_AUTH_MIRROR_LOCK`` + ``providers._REGISTRY_LOCK`` that *pp* is still the
+    current registered profile for its provider and *pconfig* matches its current mirrored row,
+    refusing stale, unregistered, or replaced calls so retired aliases can never be resurrected.
+    """
+    from hermes_cli.auth import BUILTIN_PROVIDER_IDS, PROVIDER_REGISTRY
+    import providers
+
+    with _auth_mirror_lock():
+        with providers._REGISTRY_LOCK:
+            layer = providers._bound_home_layer_no_refresh()
+            is_current, is_home, _source = providers._auth_mirror_profile_state_locked(
+                pp, expected_gen=None, layer=layer, require_registered=True
+            )
+            if not is_current:
+                return
+            current_row = dict.get(PROVIDER_REGISTRY, pp.name)
+            if current_row is None or getattr(current_row, "id", None) != pp.name:
+                return
+            if pconfig is not current_row:
+                cached_home = _HOME_ROWS.get((id(current_row), id(pp)))
+                if not (is_home and cached_home is not None and cached_home[2] is pconfig):
+                    return
+            _mirror_aliases_locked(
+                PROVIDER_REGISTRY, current_row, pp, layer=layer, builtins=BUILTIN_PROVIDER_IDS
+            )
 
 
 def override_registry_row(pconfig: Any, pp: Any) -> None:
@@ -258,6 +345,68 @@ def override_registry_row(pconfig: Any, pp: Any) -> None:
             pconfig.base_url_env_var = url_var
 
 
+def _commit_sync_snapshot_locked(
+    registry: dict,
+    builtins: frozenset,
+    profiles: list[Any],
+    prepared_rows: dict[int, Any],
+    *,
+    snap_gen: int,
+    layer: Any,
+    require_registered: bool,
+) -> tuple[bool, int]:
+    """Verify snapshot generation/identity and publish into *registry* atomically.
+
+    Caller MUST hold ``_auth_mirror_lock()`` and ``providers._REGISTRY_LOCK``.
+    Returns ``(committed, added)``; ``committed=False`` signals a stale snapshot
+    that must be retried without mutating *registry*.
+    """
+    import providers
+
+    if providers._REGISTRY_GENERATION != snap_gen:
+        return False, 0
+
+    states: dict[int, tuple[bool, str | None]] = {}
+    for pp in profiles:
+        is_current, is_home, source = providers._auth_mirror_profile_state_locked(
+            pp, expected_gen=snap_gen, layer=layer, require_registered=require_registered
+        )
+        if not is_current:
+            return False, 0
+        states[id(pp)] = (is_home, source)
+
+    added = 0
+    pending: list[Any] = []
+    for pp in profiles:
+        if _key_visible_locked(registry, pp.name, layer, builtins):
+            # Only rows core wrote (built-in or mirrored) — a row the plugin injected itself is its
+            # own, more specific declaration and stays as written.
+            core_row = pp.name in builtins or pp.name in PLUGIN_MIRRORED_PROVIDERS
+            is_home, source = states[id(pp)]
+            if core_row and pp.name not in _REGISTRY_PLUGIN_SKIP and source == "user":
+                row = dict.__getitem__(registry, pp.name)
+                if not is_home:  # registered process-wide: every home reads it
+                    override_registry_row(row, pp)
+                _mirror_aliases_locked(registry, row, pp, layer=layer, builtins=builtins)
+            continue
+        pending.append(pp)
+
+    while pending:
+        # Rows whose ``registry_after`` anchor belongs to a still-pending profile wait for it so
+        # merged plugins keep the same registry order as separate directories.
+        pending_keys = {k for pp in pending for k in (pp.name, *pp.aliases)}
+        ready = [pp for pp in pending if not pp.registry_after or pp.registry_after not in pending_keys] or pending
+        for pp in ready:
+            pconfig = prepared_rows.get(id(pp))
+            if pconfig is not None:
+                _insert_row(registry, pconfig, pp.registry_after)
+                PLUGIN_MIRRORED_PROVIDERS.add(pp.name)
+                _mirror_aliases_locked(registry, pconfig, pp, layer=layer, builtins=builtins)
+            added += _key_visible_locked(registry, pp.name, layer, builtins)
+        pending = [pp for pp in pending if pp not in ready]
+    return True, added
+
+
 def sync_plugin_provider_registry() -> int:
     """Mirror provider-plugin profiles into ``PROVIDER_REGISTRY``; return how many were added.
 
@@ -268,39 +417,36 @@ def sync_plugin_provider_registry() -> int:
     finishes discovery, because the import-time pass can observe a *partial* profile list: a plugin
     whose own imports pull ``hermes_cli.auth`` in mid-``_discover_providers()`` sees only what was
     registered so far, and every later plugin would otherwise fail with "Unknown provider" (#102123).
+
+    Snapshots are captured outside ``_AUTH_MIRROR_LOCK`` and validated against
+    ``providers._REGISTRY_GENERATION`` and profile object identity under both
+    ``_AUTH_MIRROR_LOCK`` and ``providers._REGISTRY_LOCK`` before publication;
+    stale snapshots are discarded and retried so a concurrent unregister/replace
+    can never be reverted by a lagging sync.
     """
     from hermes_cli.auth import BUILTIN_PROVIDER_IDS, PROVIDER_REGISTRY
+    import providers
 
-    try:
-        from providers import list_providers, provider_source
-        profiles = list_providers()
-        home_profile = lambda name: _resolver()(name)[0]
-    except Exception:
-        return 0
-    added = 0
-    pending: list[Any] = []
-    for pp in profiles:
-        if pp.name in PROVIDER_REGISTRY:
-            # Only rows core wrote (built-in or mirrored) — a row the plugin injected itself is its
-            # own, more specific declaration and stays as written.
-            core_row = pp.name in BUILTIN_PROVIDER_IDS or pp.name in PLUGIN_MIRRORED_PROVIDERS
-            if core_row and pp.name not in _REGISTRY_PLUGIN_SKIP and provider_source(pp.name) == "user":
-                row = dict.__getitem__(PROVIDER_REGISTRY, pp.name)
-                if home_profile(pp.name) is not pp:  # registered process-wide: every home reads it
-                    override_registry_row(row, pp)
-                mirror_aliases(row, pp)
-            continue
-        pending.append(pp)
-    while pending:
-        # Rows whose ``registry_after`` anchor belongs to a still-pending profile wait for it so
-        # merged plugins keep the same registry order as separate directories.
-        pending_keys = {k for pp in pending for k in (pp.name, *pp.aliases)}
-        ready = [pp for pp in pending if not pp.registry_after or pp.registry_after not in pending_keys] or pending
-        for pp in ready:
-            register_plugin_provider(pp)
-            added += pp.name in PROVIDER_REGISTRY
-        pending = [pp for pp in pending if pp not in ready]
-    return added
+    for _ in range(_MAX_SYNC_RETRIES):
+        try:
+            snap_gen, profiles, layer, from_registry = providers._auth_mirror_snapshot()
+        except Exception:
+            return 0
+        prepared_rows = {id(pp): _profile_row(pp) for pp in profiles}
+        with _auth_mirror_lock():
+            with providers._REGISTRY_LOCK:
+                committed, added = _commit_sync_snapshot_locked(
+                    PROVIDER_REGISTRY,
+                    BUILTIN_PROVIDER_IDS,
+                    profiles,
+                    prepared_rows,
+                    snap_gen=snap_gen,
+                    layer=layer,
+                    require_registered=from_registry,
+                )
+        if committed:
+            return added
+    return 0
 
 
 def canonical_registry_rows() -> list[tuple[str, Any]]:

@@ -20,6 +20,7 @@ from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.transports.codex_app_server import CodexAppServerClient as _ORIGINAL_CODEX_CLIENT
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import buffer_connect_exhausted_notice
@@ -500,11 +501,57 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
 # --- Codex app-server turn ----------------------------------------------------
 
 
+_CODEX_TEARDOWN_LOCK_GUARD = threading.Lock()
+_CODEX_TEARDOWN_FALLBACK_LOCK = threading.Lock()
+
+
+def _codex_teardown_lock(agent) -> threading.Lock:
+    """Return a stable per-agent lock serializing Codex session/bridge flag detachment."""
+    lock = getattr(agent, "_codex_teardown_lock", None)
+    if isinstance(lock, type(_CODEX_TEARDOWN_LOCK_GUARD)):
+        return lock
+    with _CODEX_TEARDOWN_LOCK_GUARD:
+        lock = getattr(agent, "_codex_teardown_lock", None)
+        if isinstance(lock, type(_CODEX_TEARDOWN_LOCK_GUARD)):
+            return lock
+        lock = threading.Lock()
+        try:
+            agent._codex_teardown_lock = lock
+        except (AttributeError, TypeError):
+            return _CODEX_TEARDOWN_FALLBACK_LOCK
+        return lock
+
+
 def _close_codex_session(agent) -> None:
-    """Drop the session so the next turn respawns codex instead of reusing a dead client."""
-    with suppress(Exception):
-        agent._codex_session.close()
-    agent._codex_session = None
+    """Close and detach ``agent._codex_session`` and its UDS bridge state idempotently.
+
+    Atomically detaches session and bridge ownership flags under a per-agent lock
+    before performing cleanup outside the lock so concurrent teardowns never
+    double-release shared listener refs or block other threads on I/O.
+    """
+    with _codex_teardown_lock(agent):
+        child_registered = bool(getattr(agent, "_delegated_mcp_child_registered", False))
+        listener_acquired = bool(getattr(agent, "_delegated_mcp_listener_acquired", False))
+        codex_session = getattr(agent, "_codex_session", None)
+        if child_registered:
+            agent._delegated_mcp_child_registered = False
+        if listener_acquired:
+            agent._delegated_mcp_listener_acquired = False
+        if codex_session is not None:
+            agent._codex_session = None
+
+    if child_registered or listener_acquired:
+        from agent.transports.delegated_mcp_uds import release_listener, unregister_child
+
+        if child_registered:
+            with suppress(Exception):
+                unregister_child(agent)
+        if listener_acquired:
+            with suppress(Exception):
+                release_listener()
+    if codex_session is not None:
+        with suppress(Exception):
+            codex_session.close()
 
 
 def _consume_user_interrupt(agent, active: bool = True) -> tuple[bool, Any]:
@@ -628,6 +675,56 @@ def _codex_turn_service_tier(agent) -> str | None:
     return CODEX_TIER_WORDS.get(effective_request_overrides(agent).get("service_tier"))
 
 
+def _codex_client_class():
+    """The app-server client class, including a test double installed on either module."""
+    from agent.transports import codex_app_server as cas
+    from agent.transports import codex_app_server_session as sess
+
+    current = cas.CodexAppServerClient
+    if current is not _ORIGINAL_CODEX_CLIENT:
+        return current
+    session_client = getattr(sess, "CodexAppServerClient", None)
+    if session_client is not None and session_client is not _ORIGINAL_CODEX_CLIENT:
+        return session_client
+    return current
+
+
+def _codex_mcp_client_factory(agent):
+    """Mint one listener ref and one bootstrap, then build the app-server client.
+
+    The socket path and the bootstrap travel only as MCP-server env overrides.
+    The Codex process environment, the harness shell, and the prompt stay clear
+    of the socket path, the bootstrap secret, and the turn lease.
+    """
+    state = {"done": False, "socket": None, "bootstrap": None}
+
+    def factory(*args, **kwargs):
+        codex_bin = kwargs.get("codex_bin", args[0] if args else "codex")
+        codex_home = kwargs.get("codex_home")
+        if not state["done"]:
+            state["done"] = True
+            from agent.transports.delegated_mcp_uds import (
+                acquire_listener, bridge_path, register_child,
+            )
+            with _codex_teardown_lock(agent):
+                agent._delegated_mcp_listener_acquired = False
+                agent._delegated_mcp_child_registered = False
+            if acquire_listener():
+                with _codex_teardown_lock(agent):
+                    agent._delegated_mcp_listener_acquired = True
+                state["socket"] = str(bridge_path())
+                state["bootstrap"] = register_child(agent)
+                with _codex_teardown_lock(agent):
+                    agent._delegated_mcp_child_registered = True
+        extra = {}
+        if state["socket"] and state["bootstrap"]:
+            extra["delegated_mcp_socket"] = state["socket"]
+            extra["delegated_mcp_bootstrap"] = state["bootstrap"]
+        return _codex_client_class()(codex_bin=codex_bin, codex_home=codex_home, **extra)
+
+    return factory
+
+
 def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -> None:
     """Lazily spawn one CodexAppServerSession per AIAgent (reused across turns, closed by the _cleanup hook).
     A live session whose thread was started with a different prompt composition (TUI/Desktop ``/personality``
@@ -692,6 +789,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
         developer_instructions=developer_instructions or None,
         model=_codex_wire_model(agent, model_provider), model_provider=model_provider,
         resume_thread_id=resume_thread_id, history_seed=history_seed,
+        client_factory=_codex_mcp_client_factory(agent),
     )
 
 

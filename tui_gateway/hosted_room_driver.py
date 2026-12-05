@@ -95,9 +95,36 @@ class _RecoveryInspection:
     terminal: _TerminalReceipt | None
     active: bool
     status: str | None
+    last_activity_at: float | None = None
 
 
-_NO_INSPECTION = _RecoveryInspection(terminal=None, active=False, status=None)
+_NO_INSPECTION = _RecoveryInspection(terminal=None, active=False, status=None, last_activity_at=None)
+
+
+def _progress_marker(info: Mapping[str, Any]) -> tuple[Any, Any] | None:
+    """Return a hashable progress marker when the member reports activity."""
+    marker = info.get("progress_at")
+    if marker is None:
+        marker = info.get("last_activity_at")
+    if marker is None:
+        return None
+    return (marker, info.get("tool"))
+
+
+def _is_waiting_for_approval(info: Mapping[str, Any]) -> bool:
+    """Return whether the member is paused waiting for a human approval choice."""
+    return (
+        info.get("status") == "waiting_for_approval"
+        or isinstance(info.get("pending_approval") or info.get("approval"), Mapping))
+
+
+def _numeric_activity_at(info: Mapping[str, Any]) -> float | None:
+    raw = info.get("progress_at")
+    if raw is None:
+        raw = info.get("last_activity_at")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    return float(raw)
 
 
 def _session_kw(profile: str, session_id: str) -> dict[str, str]:
@@ -128,6 +155,7 @@ class HostedRoomRuntime:
         clock: Callable[[], float] = time.time,
         lease_ttl_seconds: float = 30.0, poll_interval_seconds: float = 5.0,
         active_poll_interval_seconds: float = 0.25, turn_timeout_seconds: float = 1830.0,
+        max_turn_wall_seconds: float | None = None,
         indeterminate_defer_seconds: float = 60.0, max_concurrent_rooms: int = 4,
         unavailable_retry_min_seconds: float = 1.0, unavailable_retry_max_seconds: float = 30.0,
         idle_poll_backoff_max_seconds: float = 60.0,
@@ -141,6 +169,8 @@ class HostedRoomRuntime:
         for name, value in positive.items():
             if value <= 0:
                 raise ValueError(f"{name} must be positive")
+        if max_turn_wall_seconds is not None and max_turn_wall_seconds <= 0:
+            raise ValueError("max_turn_wall_seconds must be positive")
         if (not isinstance(max_concurrent_rooms, int) or isinstance(max_concurrent_rooms, bool)
                 or max_concurrent_rooms < 1):
             raise ValueError("max_concurrent_rooms must be a positive integer")
@@ -161,6 +191,8 @@ class HostedRoomRuntime:
         self.maintain = maintain
         for name, value in positive.items():
             setattr(self, name, float(value))
+        self.max_turn_wall_seconds = (
+            float(max_turn_wall_seconds) if max_turn_wall_seconds is not None else None)
         self.max_concurrent_rooms = max_concurrent_rooms
         self.unavailable_retry_min_seconds, self.unavailable_retry_max_seconds = (
             float(unavailable_retry_min_seconds), float(unavailable_retry_max_seconds))
@@ -175,6 +207,7 @@ class HostedRoomRuntime:
         self._leases: dict[str, DriverLease] = {}
         self._recovered_leases: set[tuple[str, int]] = set()
         self._inspected_indeterminate_attempts: set[tuple[str, str, int]] = set()
+        self._attempt_last_activity: dict[tuple[str, str, int], float] = {}
         self._ambiguous_rooms: dict[str, float] = {}
         self._unavailable_route_retries: dict[tuple[str, str], dict[str, float]] = {}
         self._blocked_rooms: set[str] = set()
@@ -421,6 +454,8 @@ class HostedRoomRuntime:
         # still owns its original generation and must keep accepting that run's progress.
         if self.retire_task_progress is not None:
             self.retire_task_progress(room_id, task["identity"].task_id, int(task["execution_generation"]))
+        self._attempt_last_activity.pop(
+            (room_id, task["identity"].task_id, int(task["execution_generation"])), None)
         self._set_blocked(room_id, False)
         self.wakeup()
         return retried
@@ -858,7 +893,11 @@ class HostedRoomRuntime:
                 # A submit should fail before admission or return after it; an unexpected
                 # exception at that boundary is ambiguous, never a proven failure.
                 submit_attempted, session_id = True, _session_id(session)
-                deadline_monotonic = time.monotonic() + self.turn_timeout_seconds
+                started_monotonic = time.monotonic()
+                deadline_monotonic = started_monotonic + self.turn_timeout_seconds
+                wall_deadline_monotonic = (
+                    started_monotonic + self.max_turn_wall_seconds
+                    if self.max_turn_wall_seconds is not None else None)
                 transport.submit(
                     **_session_kw(profile, session_id), prompt=task["payload"]["prompt"],
                     task=attempt.identity, execution_generation=attempt.execution_generation,
@@ -869,7 +908,8 @@ class HostedRoomRuntime:
                     (task["identity"].room_id, _member_id(task)), None)
                 receipt = self._wait_for_terminal(
                     binding, profile=profile, session_id=session_id, attempt=attempt,
-                    transport=transport, deadline_monotonic=deadline_monotonic)
+                    transport=transport, deadline_monotonic=deadline_monotonic,
+                    wall_deadline_monotonic=wall_deadline_monotonic)
                 if receipt is None:
                     return
                 state.settle_task(self.store, attempt, placement=self.placement, **asdict(receipt), clock=self.clock)
@@ -902,6 +942,8 @@ class HostedRoomRuntime:
             else:
                 self._settle_failure_if_current(attempt, exc)
         finally:
+            self._attempt_last_activity.pop(
+                (binding.room_id, attempt.identity.task_id, int(attempt.execution_generation)), None)
             with self._status_lock:
                 self._current_tasks.pop(binding.room_id, None)
                 # The task may have published a reply or exposed the next turn while this
@@ -965,9 +1007,13 @@ class HostedRoomRuntime:
     def _wait_for_terminal(
         self, binding: HostedRoomBinding, *, profile: str, session_id: str,
         attempt: TaskAttempt, transport: InternalSessionRPC, deadline_monotonic: float,
+        wall_deadline_monotonic: float | None = None,
     ) -> _TerminalReceipt | None:
         lease = attempt.lease
         observation_failed_at = None
+        inactivity_deadline = deadline_monotonic
+        last_marker: tuple[Any, Any] | None = None
+        attempt_key = (binding.room_id, attempt.identity.task_id, int(attempt.execution_generation))
         # Sleep at most a quarter lease ttl: `_renew_lease_if_needed` must get a chance to act
         # inside its ttl/2 renewal window however the configured cadence compares to the ttl.
         wait_cap = min(self.active_poll_interval_seconds, self.lease_ttl_seconds / 4)
@@ -993,8 +1039,16 @@ class HostedRoomRuntime:
                 self._wake.wait(wait_cap)
                 self._wake.clear()
                 continue
-            if time.monotonic() >= deadline_monotonic:
-                self._expire_attempt_deadline(binding, task, lease)
+            now_monotonic = time.monotonic()
+            effective_deadline = (
+                min(inactivity_deadline, wall_deadline_monotonic)
+                if wall_deadline_monotonic is not None else inactivity_deadline)
+            if now_monotonic >= effective_deadline:
+                wall_exceeded = (
+                    wall_deadline_monotonic is not None
+                    and now_monotonic >= wall_deadline_monotonic
+                    and now_monotonic < inactivity_deadline)
+                self._expire_attempt_deadline(binding, task, lease, wall_exceeded=wall_exceeded)
                 return None
             lease = self._renew_lease_if_needed(lease)
             try:
@@ -1003,6 +1057,17 @@ class HostedRoomRuntime:
                     return receipt
                 info = transport.info(**_session_kw(profile, session_id))
                 self._report_pending_action(task, session_id=session_id, info=info)
+                if _is_waiting_for_approval(info):
+                    # Waiting for a human approval choice is not a wedged turn; pause inactivity
+                    # while keeping wall_deadline_monotonic as the hard safety guard.
+                    inactivity_deadline = time.monotonic() + self.turn_timeout_seconds
+                    self._attempt_last_activity[attempt_key] = self.clock()
+                else:
+                    marker = _progress_marker(info)
+                    if marker is not None and (last_marker is None or marker != last_marker):
+                        last_marker = marker
+                        inactivity_deadline = time.monotonic() + self.turn_timeout_seconds
+                        self._attempt_last_activity[attempt_key] = self.clock()
             except DriverStateError:
                 raise
             except Exception as exc:
@@ -1016,7 +1081,10 @@ class HostedRoomRuntime:
                     return None
             else:
                 observation_failed_at = None
-            remaining = max(0.0, deadline_monotonic - time.monotonic())
+            effective_deadline = (
+                min(inactivity_deadline, wall_deadline_monotonic)
+                if wall_deadline_monotonic is not None else inactivity_deadline)
+            remaining = max(0.0, effective_deadline - time.monotonic())
             self._wake.wait(min(wait_cap, remaining))
             self._wake.clear()
         return None
@@ -1025,8 +1093,19 @@ class HostedRoomRuntime:
         self, binding: HostedRoomBinding, task: Mapping[str, Any], lease: DriverLease
     ) -> dict[str, Any]:
         """Terminalize an acknowledged Stop: deadline stops publish an explicit failure."""
-        if not str(task.get("cancel_id") or "").startswith("deadline:"):
+        cancel_id = str(task.get("cancel_id") or "")
+        if not cancel_id.startswith("deadline:"):
             return self._complete_cancel(task)
+        if cancel_id.startswith("deadline:wall:"):
+            return self._fenced(
+                state.settle_stopping_task, binding, task, lease,
+                settlement_id=f"deadline:wall:{int(task['execution_generation'])}", status="failed",
+                result={
+                    "error": "This Group Chat turn exceeded its maximum wall-clock safety limit and was stopped.",
+                    "reason_code": "turn_deadline_exceeded",
+                    "deadline_kind": "max_wall",
+                    "max_wall_seconds": self.max_turn_wall_seconds,
+                    "timeout_seconds": self.turn_timeout_seconds})
         return self._fenced(
             state.settle_stopping_task, binding, task, lease,
             settlement_id=f"deadline:{int(task['execution_generation'])}", status="failed",
@@ -1036,13 +1115,15 @@ class HostedRoomRuntime:
                 "timeout_seconds": self.turn_timeout_seconds})
 
     def _expire_attempt_deadline(
-        self, binding: HostedRoomBinding, task: Mapping[str, Any], lease: DriverLease
+        self, binding: HostedRoomBinding, task: Mapping[str, Any], lease: DriverLease,
+        *, wall_exceeded: bool = False,
     ) -> None:
         """Fence, stop, and terminalize one exact attempt at its deadline."""
+        prefix = "deadline:wall:" if wall_exceeded else "deadline:"
         if task["status"] in {"running", "indeterminate"}:
             task = state.begin_task_cancel(
                 self.store, task["identity"], placement=self.placement, clock=self.clock,
-                cancel_id=f"deadline:{int(task['execution_generation'])}",
+                cancel_id=f"{prefix}{int(task['execution_generation'])}",
                 expected_cancel_generation=int(task["cancel_generation"]))
         elif task["status"] != "stopping":
             return
@@ -1079,9 +1160,13 @@ class HostedRoomRuntime:
             if read_history else None)
         info = transport.info(**_session_kw(profile, session_id))
         self._report_pending_action(task, session_id=session_id, info=info)
+        last_activity_at = _numeric_activity_at(info)
+        if last_activity_at is None and _is_waiting_for_approval(info):
+            last_activity_at = self.clock()
         return _RecoveryInspection(
             terminal=receipt, active=_info_is_active_for(info, task["identity"]),
-            status=str(info.get("status") or "") or None)
+            status=str(info.get("status") or "") or None,
+            last_activity_at=last_activity_at)
 
     def _inspect_recovery_session(
         self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> _RecoveryInspection:
@@ -1150,9 +1235,11 @@ class HostedRoomRuntime:
                     continue
                 if inspection.active:
                     # Deferring a running turn would lose its reply and its Stop.
-                    if self.clock() >= float(task.get("started_at") or self.clock()) + self.turn_timeout_seconds:
-                        self._expire_attempt_deadline(binding, task, lease)
+                    if self._past_execution_deadline(task, last_activity_at=inspection.last_activity_at):
+                        wall_exceeded = self._wall_deadline_exceeded(task)
+                        self._expire_attempt_deadline(binding, task, lease, wall_exceeded=wall_exceeded)
                         inspected.discard(attempt_key)
+                        self._attempt_last_activity.pop(attempt_key, None)
                         continue
                     self._set_blocked(binding.room_id, True)
                     return True
@@ -1181,11 +1268,13 @@ class HostedRoomRuntime:
                     binding, task, lease, inspection.terminal, publish=False)
                 inspected.discard(attempt_key)
                 continue
-            if inspection.active and self._past_execution_deadline(task):
-                # Recovery never outlives the turn's own time limit, counted from its start: stop
-                # that exact attempt through the Stop protocol, as a live turn is stopped.
-                self._expire_attempt_deadline(binding, task, lease)
+            if inspection.active and self._past_execution_deadline(task, last_activity_at=inspection.last_activity_at):
+                # Recovery never outlives the turn's own time limit, counted from its last observed
+                # progress (or start when absent) and bounded by max_turn_wall_seconds.
+                wall_exceeded = self._wall_deadline_exceeded(task)
+                self._expire_attempt_deadline(binding, task, lease, wall_exceeded=wall_exceeded)
                 inspected.discard(attempt_key)
+                self._attempt_last_activity.pop(attempt_key, None)
                 continue
             if self.clock() < deadline or inspection.active:
                 # A peer run that is still going keeps the room waiting, as a local one does:
@@ -1199,11 +1288,34 @@ class HostedRoomRuntime:
         self._set_blocked(binding.room_id, False)
         return False
 
-    def _past_execution_deadline(self, task: Mapping[str, Any]) -> bool:
-        """Whether the attempt has run past ``turn_timeout_seconds`` since it started. A retried
-        deferred attempt counts from the retry (``reopen_deferred_task`` restarts its clock)."""
+    def _wall_deadline_exceeded(self, task: Mapping[str, Any]) -> bool:
         started = task.get("started_at")
-        return started is not None and self.clock() >= float(started) + self.turn_timeout_seconds
+        return (
+            self.max_turn_wall_seconds is not None
+            and started is not None
+            and self.clock() >= float(started) + self.max_turn_wall_seconds)
+
+    def _past_execution_deadline(
+        self, task: Mapping[str, Any], *, last_activity_at: float | None = None,
+    ) -> bool:
+        """Whether the attempt has outlived ``turn_timeout_seconds`` since its last observed
+        activity (falling back to ``started_at``), or hit ``max_turn_wall_seconds``."""
+        started = task.get("started_at")
+        if started is None:
+            return False
+        started_f = float(started)
+        now_f = self.clock()
+        if self.max_turn_wall_seconds is not None and now_f >= started_f + self.max_turn_wall_seconds:
+            return True
+        attempt_key = (
+            task["identity"].room_id, task["identity"].task_id, int(task["execution_generation"]))
+        candidates = [started_f]
+        recorded = self._attempt_last_activity.get(attempt_key)
+        if recorded is not None and recorded <= now_f:
+            candidates.append(float(recorded))
+        if last_activity_at is not None and started_f <= last_activity_at <= now_f:
+            candidates.append(float(last_activity_at))
+        return now_f >= max(candidates) + self.turn_timeout_seconds
 
     def _harvest_previous_attempt(
         self, binding: HostedRoomBinding, task: Mapping[str, Any], receipt: _TerminalReceipt

@@ -6,12 +6,15 @@ import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime }
 import { createRoot } from 'react-dom/client'
 
 import { Thread } from '@/components/assistant-ui/thread'
+import type { CanonicalGroupEvent } from '@/plugins/hermes-bots/canonical-group-history'
+import { CanonicalGroupContinuedRow, CanonicalGroupPausedRow } from '@/plugins/hermes-bots/canonical-group-routed'
 import { RoomMessage, RoomNoticeRow, type RoomStatusLabels, RoomTypingRow } from '@/plugins/hermes-bots/group-room-ui'
 import { setChatTextScale } from '@/store/chat-text-scale'
 
 // The redesigned (portal) transcript with the lines drawn at a fixed size that the chat text scale
 // must still move: a file edit's +/- counts and diff, a terminal tool's command and exit badge, a
-// /usage plan gauge, and a group room's author, notice and typing lines.
+// /usage plan gauge, and a group room's author, notice, paused and continued discussion and typing
+// lines.
 document.documentElement.dataset.shell = 'portal'
 document.documentElement.classList.add('dark')
 
@@ -63,6 +66,8 @@ const MESSAGES = [
   { id: 'system-1', role: 'system', content: [{ type: 'text', text: USAGE }], createdAt: at, metadata }
 ] as unknown as ThreadMessage[]
 
+const PAUSED = { seq: 9, kind: 'discussion_paused', payload: {} } as CanonicalGroupEvent
+
 const LABELS = { statusWorking: 'working', typing: '{name} is typing', typingTool: '{name} is running {tool}' } as RoomStatusLabels
 
 function FixtureApp() {
@@ -82,6 +87,8 @@ function FixtureApp() {
             <RoomNoticeRow kind="failed">
               <span data-testid="room-notice-text">scout failed</span>
             </RoomNoticeRow>
+            <CanonicalGroupPausedRow event={PAUSED} paused={{ actionable: false, count: 12 }} />
+            <CanonicalGroupContinuedRow />
             <RoomTypingRow avatar={null} labels={LABELS} name="scout" status={{ kind: 'working', startedAt: Date.now() / 1000 }} />
           </div>
         </div>

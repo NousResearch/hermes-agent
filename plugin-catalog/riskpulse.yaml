@@ -1,6 +1,6 @@
 name: riskpulse
 repo: https://github.com/Oko300/RiskPulse
-sha: "fd812147886fcfac5d7e024410a7dfcef255ed16"
+sha: "2859da46757980ed5ee721b7c9efaf6105480a22"
 description: "Live SEC EDGAR risk analysis for US public companies. Analyze Form 8-K material events and Form 4 insider activity with risk scoring and plain-language narratives."
 maintainer: Oko300
 tier: community
@@ -12,6 +12,6 @@ capabilities:
     - analyze_8k_risk
     - analyze_insider_activity
   provides_hooks: []
-  providers_middleware: []
-requires_env:
-  - SEC_EDGAR_USER_AGENT
+  provides_middleware: []
+  requires_env:
+    - SEC_EDGAR_USER_AGENT

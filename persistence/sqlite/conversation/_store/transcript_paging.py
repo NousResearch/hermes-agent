@@ -59,7 +59,7 @@ def _validate_page_args(
         return
     if before_cursor.view is not view:
         raise ValueError("before_cursor view does not match TranscriptRead.view")
-    if before_cursor.lineage_root is not None and str(before_cursor.lineage_root) not in session_ids:
+    if not before_cursor.matches_lineage(session_ids):
         raise ValueError("before_cursor does not belong to this session lineage")
 
 
@@ -128,7 +128,7 @@ def _read_lineage_page(
     next_cursor: Optional[TranscriptCursor] = None
     if with_pagination and latest and has_more and selected:
         oldest_id = int(selected[0]["id"])
-        next_cursor = TranscriptCursor(
+        next_cursor = TranscriptCursor.for_lineage(
             position=int(sort_positions.get(oldest_id, oldest_id)),
             durable_id=MessageId(int(first_ids.get(oldest_id, oldest_id))),
             view=view,
@@ -173,7 +173,7 @@ def _read_indexed_display_page(
         if with_pagination and latest and has_more and selected:
             oldest = selected[0]
             durable = _transcript_durable_firsts(conn, session_id, [oldest])[oldest["id"]]
-            next_cursor = TranscriptCursor(
+            next_cursor = TranscriptCursor.for_lineage(
                 position=int(oldest["display_order"]),
                 durable_id=MessageId(int(durable)),
                 view=TranscriptView.DISPLAY,
@@ -227,7 +227,7 @@ def _read_plain_page(
     next_cursor: Optional[TranscriptCursor] = None
     if with_pagination and latest and has_more and selected:
         oldest_id = int(selected[0]["id"])
-        next_cursor = TranscriptCursor(
+        next_cursor = TranscriptCursor.for_lineage(
             position=oldest_id,
             durable_id=MessageId(oldest_id),
             view=view,
@@ -298,7 +298,7 @@ def get_messages_page(
             has_more, next_cursor = False, None
         else:
             next_cursor = (
-                None if cursor_key is None else TranscriptCursor(
+                None if cursor_key is None else TranscriptCursor.for_lineage(
                     position=cursor_key[0], durable_id=MessageId(cursor_key[1]),
                     view=effective_view, lineage_root=SessionId(session_id),
                 )

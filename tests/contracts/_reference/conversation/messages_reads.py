@@ -72,6 +72,8 @@ def _page_with_more(items: list[Any], *, limit: Optional[int], offset: int, late
     """``(page, has_more)`` in chronological order."""
     if limit == 0:
         return [], False
+    if (limit is not None and limit < 0) or offset < 0:
+        return _page(items, limit=limit, offset=offset, latest=latest), False
     if latest:
         end = max(0, len(items) - offset)
         start = 0 if limit is None else max(0, end - limit)
@@ -100,7 +102,7 @@ class MessageReadsMixin(MessageBase):
         scope = self._backend.scope
         ids = self._ids(scope, session_id, request.include_lineage)
         cursor = request.before_cursor
-        if cursor is not None and cursor.lineage_root is not None and str(cursor.lineage_root) not in ids:
+        if cursor is not None and not cursor.matches_lineage(ids):
             raise ValueError("before_cursor does not belong to this session lineage")
         if request.limit == 0:
             return TranscriptPage(rows=(), has_more=False, next_cursor=None)
@@ -129,7 +131,7 @@ class MessageReadsMixin(MessageBase):
                 page, has_more = _page_with_more(chosen, limit=request.limit, offset=request.offset, latest=request.latest)
             if request.latest and has_more and page:
                 oldest_id = page[0][1].id
-                next_cursor = TranscriptCursor(
+                next_cursor = TranscriptCursor.for_lineage(
                     position=int(sort_positions.get(oldest_id, oldest_id)),
                     durable_id=MessageId(int(first_ids.get(oldest_id, oldest_id))),
                     view=request.view,
@@ -150,7 +152,7 @@ class MessageReadsMixin(MessageBase):
             if request.latest and has_more and page_slots:
                 durable_map = self._durable_ids(pairs, slots)  # type: ignore[attr-defined]
                 slot, (_sid, oldest_row) = page_slots[0]
-                next_cursor = TranscriptCursor(
+                next_cursor = TranscriptCursor.for_lineage(
                     position=int(slot),
                     durable_id=MessageId(int(durable_map[oldest_row.id])),
                     view=TranscriptView.DISPLAY,
@@ -166,7 +168,7 @@ class MessageReadsMixin(MessageBase):
             page, has_more = _page_with_more(chosen, limit=request.limit, offset=request.offset, latest=request.latest)
             if request.latest and has_more and page:
                 oldest_id = page[0][1].id
-                next_cursor = TranscriptCursor(
+                next_cursor = TranscriptCursor.for_lineage(
                     position=int(oldest_id),
                     durable_id=MessageId(int(oldest_id)),
                     view=request.view,

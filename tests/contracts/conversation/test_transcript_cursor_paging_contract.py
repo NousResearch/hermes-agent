@@ -279,6 +279,43 @@ def test_three_segment_lineage_cursor_walk_matches_full_display_order_with_mid_s
 
     reconstructed = [c for chunk in reversed(chunks) for c in chunk]
     assert reconstructed == expected
+    # Negative limit / offset on multi-segment lineage matches across SQLite and reference backends.
+    neg_limit = store.messages.read_transcript(
+        S3, TranscriptRead(view=TranscriptView.DISPLAY, limit=-1, offset=0, latest=True, include_lineage=True),
+    )
+    assert [str(r.content) for r in neg_limit] == expected[1:]
+    neg_offset = store.messages.read_transcript(
+        S3, TranscriptRead(view=TranscriptView.DISPLAY, limit=3, offset=-1, latest=True, include_lineage=True),
+    )
+    assert [str(r.content) for r in neg_offset] == expected[:1]
+
+
+def test_long_session_id_cursor_round_trips_within_token_limit(backend, scope_a):
+    """A 450-character session ID encodes a compact cursor (<= 512 chars) that decodes and isolates across IDs."""
+    long_a = SessionId("long-session-" + ("a" * 440))
+    long_b = SessionId("long-session-" + ("b" * 440))
+    store = _seed(backend, scope_a, long_a, 10, prefix="la")
+    store.sessions.create(NewSession(session_id=long_b, source="desktop", model="mock"))
+    store.messages.append(long_b, NewMessage(role="user", content="lb-0", timestamp=_ts(1)))
+
+    p1 = store.messages.read_transcript_page(
+        long_a, TranscriptRead(view=TranscriptView.DISPLAY, limit=4, latest=True, include_lineage=True),
+    )
+    assert p1.has_more is True and p1.next_cursor is not None
+    encoded = p1.next_cursor.encode()
+    assert len(encoded) <= 512
+    decoded = TranscriptCursor.decode(encoded)
+
+    p2 = store.messages.read_transcript_page(
+        long_a,
+        TranscriptRead(view=TranscriptView.DISPLAY, limit=4, latest=True, before_cursor=decoded, include_lineage=True),
+    )
+    assert [r.content for r in p2.rows] == ["la-2", "la-3", "la-4", "la-5"]
+    with pytest.raises(ValueError):
+        store.messages.read_transcript_page(
+            long_b,
+            TranscriptRead(view=TranscriptView.DISPLAY, limit=4, latest=True, before_cursor=decoded, include_lineage=True),
+        )
 
 
 def test_deleted_or_rewound_boundary_row_falls_back_cleanly(backend, scope_a):

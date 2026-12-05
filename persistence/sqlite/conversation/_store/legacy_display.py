@@ -94,27 +94,3 @@ def legacy_display_page_with_cursor(
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
 
-
-def legacy_display_page(
-    holder,
-    session_id: str,
-    *,
-    active_clause: str,
-    limit: Optional[int],
-    offset: int,
-    latest: bool,
-    tool_preview_chars: Optional[int] = None,
-    extra_whole_tool_names: frozenset[str] = frozenset(),
-) -> list[Any]:
-    """Project a legacy read-only display page without retaining transcript payloads."""
-    rows, _has_more, _cursor = legacy_display_page_with_cursor(
-        holder,
-        session_id,
-        active_clause=active_clause,
-        limit=limit,
-        offset=offset,
-        latest=latest,
-        tool_preview_chars=tool_preview_chars,
-        extra_whole_tool_names=extra_whole_tool_names,
-    )
-    return rows

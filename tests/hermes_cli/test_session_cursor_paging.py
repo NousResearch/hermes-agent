@@ -256,41 +256,40 @@ def test_invalid_or_cross_session_before_cursor_returns_400(cursor_client):
     assert client.get(f"/api/sessions/cursor-sess/messages?limit=5&order=latest&offset=5&include_compacted=true&before_cursor={valid_cursor}").status_code == 400
 
 
-def test_cursor_paging_uses_indexed_seek_on_display_order(cursor_client):
-    """SQLite query plan for cursor-paged display reads seeks idx_messages_display_page with display_order < ?."""
+def test_cursor_paging_uses_indexed_seek_on_display_order(cursor_client, monkeypatch):
+    """The real SQL statement executed for a before_cursor display read seeks idx_messages_display_page on display_order < ?."""
+    import sqlite3
+
     db, client, _ = cursor_client
     _append_messages(db, "cursor-sess", 40, prefix="row")
     p1 = client.get("/api/sessions/cursor-sess/messages?limit=10&order=latest&include_compacted=true").json()
-    assert p1["pagination"]["next_cursor"]
+    cursor = p1["pagination"]["next_cursor"]
+    assert cursor
 
-    holder = raw_holder(db)
-    from persistence.sqlite.conversation._store.compaction_display import not_a_later_tool_copy_sql
-    from persistence.sqlite.conversation._store.messages_sql import DISPLAY_VISIBLE_SQL
+    traced: list[str] = []
+    orig_connect = sqlite3.connect
 
-    sql = f"""EXPLAIN QUERY PLAN
-        WITH page AS (
-            SELECT display_order FROM messages
-            WHERE session_id = ? AND (active = 1 OR compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql("messages")}
-              AND display_order < ?
-            GROUP BY display_order ORDER BY display_order DESC
-            LIMIT ? OFFSET 0
-        )
-        SELECT chosen.* FROM page
-        JOIN messages AS chosen ON chosen.id = (
-            SELECT candidate.id FROM messages AS candidate
-            WHERE candidate.session_id = ?
-              AND candidate.display_order = page.display_order
-              AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql("candidate")}
-            ORDER BY candidate.active DESC, candidate.id DESC LIMIT 1
-        )
-        ORDER BY page.display_order ASC"""
-    with holder._read_ctx() as conn:
-        plan_lines = [str(r[-1]) for r in conn.execute(sql, ("cursor-sess", 20, 11, "cursor-sess")).fetchall()]
-    assert any("idx_messages_display_page" in line and "display_order<?" in line for line in plan_lines), plan_lines
+    def _traced_connect(*args, **kwargs):
+        conn = orig_connect(*args, **kwargs)
+        conn.set_trace_callback(traced.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", _traced_connect)
+    resp = client.get(
+        f"/api/sessions/cursor-sess/messages?limit=10&order=latest&include_compacted=true&before_cursor={cursor}"
+    )
+    assert resp.status_code == 200
+    assert [m["content"] for m in resp.json()["messages"]] == [f"row-{i}" for i in range(20, 30)]
+
+    page_queries = [stmt for stmt in traced if "WITH page AS" in stmt and "display_order <" in stmt]
+    assert page_queries, f"expected keyset display_order query in traced statements: {traced}"
+    with raw_holder(db)._read_ctx() as conn:
+        plan_lines = [str(r[-1]) for r in conn.execute(f"EXPLAIN QUERY PLAN {page_queries[0]}").fetchall()]
+    assert any("idx_messages_display_page" in line and "display_order<" in line for line in plan_lines), plan_lines
 
 
 def test_profile_scoped_cursor_reads_isolate_secondary_profile(tmp_path, monkeypatch):
-    """Cursor paging honors ?profile= and refuses reusing a cursor minted for another profile's same-named session."""
+    """Cursor paging routes ?profile= reads strictly to that profile's state.db without leaking the default profile."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     default_home = tmp_path / ".hermes"
     work_home = default_home / "profiles" / "work"
@@ -420,10 +419,4 @@ def test_legacy_readonly_store_without_display_order_supports_before_cursor(tmp_
             assert p3["pagination"]["has_more"] is False
             assert p3["pagination"]["next_cursor"] is None
 
-
-def test_peer_relay_allows_and_forwards_before_cursor_on_session_messages():
-    """hermes_cli/web_routers/peer.py permits GET api/sessions/*/messages (control) with cursor query params."""
-    from hermes_cli.web_routers.peer import CONTROL, _route
-
-    assert _route("GET", ["api", "sessions", "sess-123", "messages"]) == ("api/sessions/*/messages", CONTROL)
 

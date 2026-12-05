@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 from dataclasses import dataclass, field
 from enum import Enum
@@ -875,6 +876,8 @@ class UserTurnRewind:
 _CURSOR_VERSION = "m1"
 _CURSOR_MAX_CHARS = 512
 _CURSOR_MAX_INT = 2**63
+_CURSOR_LINEAGE_TAG_LEN = 32
+_HEX_LOWER = frozenset("0123456789abcdef")
 
 
 @dataclass(frozen=True, slots=True)
@@ -885,12 +888,39 @@ class TranscriptCursor:
     ``DISPLAY`` reads, logical first visible row id for multi-segment lineage reads, or row
     ``id`` for plain reads). ``durable_id`` is the message's first durable row id (a removed
     original's included), which survives in-place compaction and multi-segment rotation.
+    ``lineage_tag`` is a fixed-size SHA-256 tag of the lineage root so arbitrarily long session
+    IDs stay well below ``_CURSOR_MAX_CHARS`` while still rejecting cross-session cursors.
     """
 
     position: int
     durable_id: MessageId
     view: TranscriptView = TranscriptView.DISPLAY
-    lineage_root: Optional[SessionId] = None
+    lineage_tag: Optional[str] = None
+
+    @staticmethod
+    def lineage_tag_for(session_id: str | SessionId) -> str:
+        return hashlib.sha256(str(session_id).encode("utf-8")).hexdigest()[:_CURSOR_LINEAGE_TAG_LEN]
+
+    @classmethod
+    def for_lineage(
+        cls,
+        *,
+        position: int,
+        durable_id: MessageId,
+        view: TranscriptView,
+        lineage_root: SessionId | str,
+    ) -> TranscriptCursor:
+        return cls(
+            position=position,
+            durable_id=durable_id,
+            view=view,
+            lineage_tag=cls.lineage_tag_for(lineage_root),
+        )
+
+    def matches_lineage(self, session_ids: Sequence[str | SessionId]) -> bool:
+        if self.lineage_tag is None:
+            return True
+        return any(self.lineage_tag == self.lineage_tag_for(sid) for sid in session_ids)
 
     def __post_init__(self) -> None:
         if type(self.position) is not int or not (1 <= self.position < _CURSOR_MAX_INT):
@@ -899,8 +929,12 @@ class TranscriptCursor:
             raise ValueError("TranscriptCursor.durable_id must be a positive int")
         if not isinstance(self.view, TranscriptView):
             raise ValueError("TranscriptCursor.view must be a TranscriptView")
-        if self.lineage_root is not None and (not isinstance(self.lineage_root, str) or not self.lineage_root):
-            raise ValueError("TranscriptCursor.lineage_root must be a non-empty string or None")
+        if self.lineage_tag is not None and (
+            not isinstance(self.lineage_tag, str)
+            or len(self.lineage_tag) != _CURSOR_LINEAGE_TAG_LEN
+            or any(ch not in _HEX_LOWER for ch in self.lineage_tag)
+        ):
+            raise ValueError("TranscriptCursor.lineage_tag must be a 32-char lowercase hex tag or None")
 
     def encode(self) -> str:
         payload = [
@@ -908,7 +942,7 @@ class TranscriptCursor:
             self.position,
             int(self.durable_id),
             self.view.value,
-            None if self.lineage_root is None else str(self.lineage_root),
+            self.lineage_tag,
         ]
         raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
@@ -924,7 +958,7 @@ class TranscriptCursor:
             raise ValueError("invalid transcript cursor") from None
         if not isinstance(payload, list) or len(payload) != 5 or payload[0] != _CURSOR_VERSION:
             raise ValueError("invalid transcript cursor")
-        _, position, durable_id, view_raw, root_raw = payload
+        _, position, durable_id, view_raw, tag_raw = payload
         if type(position) is not int or type(durable_id) is not int:
             raise ValueError("invalid transcript cursor")
         if not isinstance(view_raw, str):
@@ -933,13 +967,17 @@ class TranscriptCursor:
             view = TranscriptView(view_raw)
         except ValueError:
             raise ValueError("invalid transcript cursor") from None
-        if root_raw is not None and (not isinstance(root_raw, str) or not root_raw):
+        if tag_raw is not None and (
+            not isinstance(tag_raw, str)
+            or len(tag_raw) != _CURSOR_LINEAGE_TAG_LEN
+            or any(ch not in _HEX_LOWER for ch in tag_raw)
+        ):
             raise ValueError("invalid transcript cursor")
         return cls(
             position=position,
             durable_id=MessageId(durable_id),
             view=view,
-            lineage_root=None if root_raw is None else SessionId(root_raw),
+            lineage_tag=tag_raw,
         )
 
 

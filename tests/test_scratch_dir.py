@@ -181,8 +181,12 @@ def test_boot_hook_still_prunes_when_a_user_tmpdir_wins(scratch_prune_spawns, tm
     monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
 
     assert hc.export_scratch_tmp_env() is False
+    assert scratch_prune_spawns == [] and not home.exists()  # no scratch dir yet: nothing is created
+
+    scratch = get_scratch_dir(home, prune=False)
+    assert hc.export_scratch_tmp_env() is False
     assert os.environ["TMPDIR"] == user_tmp  # the user's value still wins for the temp vars
-    assert scratch_prune_spawns == [home / "cache" / "scratch"]
+    assert scratch_prune_spawns == [scratch]
 
 
 def test_bootstrap_import_exports_scratch_to_process_and_children(tmp_path):

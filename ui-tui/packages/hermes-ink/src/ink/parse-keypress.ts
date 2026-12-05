@@ -258,6 +258,20 @@ export type KeyParseState = {
   pasteBuffer: string
   // CR held back from the end of a single-line read; see BURST_END_QUIET_MS.
   pendingReturn?: boolean
+  // Trailing bytes of a read that cut a UTF-8 sequence in half (Buffer
+  // reads only; setEncoding('utf8') stdin never exposes partial sequences —
+  // Node's StringDecoder reassembles them). Held until the next read or the
+  // input-idle flush, then decoded like any other text run.
+  _utf8Tail?: Buffer
+  // The held CR was armed by a read that followed the previous read at human
+  // keystroke cadence (small chunk, spaced apart). A human Enter must submit
+  // even when the typist continues within the quiet window; scripted/paste
+  // writers (cold start, or large back-to-back chunks) keep split-paste
+  // behavior. See HUMAN_READ_GAP_MS / HUMAN_READ_MAX_BYTES.
+  pendingReturnHumanish?: boolean
+  // Arrival metadata of the previous read, for the human-cadence test.
+  lastReadAt?: number
+  lastReadSize?: number
   // Last read of a non-bracketed paste burst: a read that carried a line break
   // as text, or any read that followed one without input going quiet.
   pasteBurstAt?: number
@@ -281,9 +295,19 @@ export const INITIAL_STATE: KeyParseState = {
 // paste spans. Mirrors hermes_cli/cli_enter_burst.py.
 export const BURST_END_QUIET_MS = 250
 
+// A read is human-cadence when it followed the previous read at least this
+// long after and was no larger than this. Humans type a few characters at
+// keystroke tempo; scripted writers dump large chunks back-to-back or
+// cold-start with no prior read at all. See pendingReturnHumanish.
+const HUMAN_READ_GAP_MS = 12
+const HUMAN_READ_MAX_BYTES = 16
+
 interface TextBurst {
   pendingReturn: boolean
+  pendingReturnHumanish?: boolean
   pasteBurstAt: number
+  prevReadAt?: number
+  prevReadSize?: number
 }
 
 // A CR held from the previous read: a flush (or an escape sequence, which is
@@ -294,7 +318,17 @@ function resumeHeldReturn(prevState: KeyParseState, input: string, isFlush: bool
     return [[], input]
   }
 
-  return isFlush || input.startsWith('\x1b') ? [[parseKeypress('\r')], input] : [[], '\r' + input]
+  // A flush (or an escape sequence, which is no paste chunk) releases the
+  // held Enter as `return`. So does a human-cadence context: fast typists who
+  // keep typing right after Enter keep their Enter as a submit, because
+  // humans do not produce multi-line paste content in spaced single-keystroke
+  // reads. Scripted writes (cold start, large back-to-back chunks) keep the
+  // split-paste hold.
+  if (isFlush || input.startsWith('\x1b') || prevState.pendingReturnHumanish) {
+    return [[parseKeypress('\r')], input]
+  }
+
+  return [[], '\r' + input]
 }
 
 // Any read inside the quiet window keeps a paste burst alive, so a paste that
@@ -310,6 +344,13 @@ function parseTextToken(text: string, burst: TextBurst, tailOfRead: boolean, now
 
   if (tailOfRead && singleLineEndingInCr && now - burst.pasteBurstAt >= BURST_END_QUIET_MS) {
     burst.pendingReturn = true
+    // Human-cadence Enter (previous read was a small, spaced keystroke
+    // burst) must submit even when the typist continues within the quiet
+    // window; cold starts and scripted dumps keep split-paste handling.
+    burst.pendingReturnHumanish =
+      burst.prevReadAt !== undefined &&
+      now - burst.prevReadAt >= HUMAN_READ_GAP_MS &&
+      (burst.prevReadSize ?? Infinity) <= HUMAN_READ_MAX_BYTES
 
     return parseTextKeypresses(body)
   }
@@ -339,15 +380,84 @@ function inputToString(input: Buffer | string): string {
   }
 }
 
+// Split off a trailing incomplete UTF-8 sequence so it can be held until the
+// next read. Only the LAST bytes can be incomplete: scan back at most 3 bytes
+// for the lead byte of the final sequence. Dangling continuation bytes with no
+// lead byte in range are genuinely invalid — they pass through and decode to
+// U+FFFD exactly as String(buffer) would.
+function splitIncompleteUtf8(buf: Buffer): [complete: Buffer, tail: Buffer] {
+  const len = buf.length
+
+  for (let back = 1; back <= Math.min(3, len); back++) {
+    const b = buf[len - back]!
+
+    if (b >= 0xc0) {
+      const need = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : 2
+
+      return back < need ? [buf.subarray(0, len - back), buf.subarray(len - back)] : [buf, buf.subarray(len)]
+    }
+
+    if (b < 0x80) {
+      break
+    }
+  }
+
+  return [buf, buf.subarray(len)]
+}
+
+// Decode one read with UTF-8 reassembly for byte reads (Buffer stdin). A
+// multibyte character cut in half by a read boundary (ConPTY-style arbitrary
+// chunking) holds its trailing partial sequence until the next read or the
+// input-idle flush — mirroring how tokenizer.buffer() reassembles escape
+// sequences. String reads (setEncoding('utf8') stdin) never expose partial
+// sequences: Node's StringDecoder already reassembles them upstream.
+function decodeReadWithUtf8Tail(prevState: KeyParseState, input: Buffer | string | null): [string, Buffer | undefined] {
+  if (Buffer.isBuffer(input)) {
+    const merged = prevState._utf8Tail ? Buffer.concat([prevState._utf8Tail, input]) : input
+    const [complete, rest] = splitIncompleteUtf8(merged)
+
+    return [inputToString(complete), rest.length > 0 ? rest : undefined]
+  }
+
+  if (input === null) {
+    // A held partial never completed: decode it as if it had arrived whole
+    // (inputToString still applies the lone-high-byte Alt rule, preserving
+    // legacy Meta+high-ASCII input on terminals that send it that way).
+    return [prevState._utf8Tail ? inputToString(prevState._utf8Tail) : '', undefined]
+  }
+
+  return [inputToString(input), prevState._utf8Tail]
+}
+
+function createTextBurst(prevState: KeyParseState, isFlush: boolean): TextBurst {
+  return {
+    pendingReturn: false,
+    pasteBurstAt: prevState.pasteBurstAt ?? -Infinity,
+    prevReadAt: isFlush ? undefined : prevState.lastReadAt,
+    prevReadSize: isFlush ? undefined : prevState.lastReadSize
+  }
+}
+
+// Arrival metadata carried into the next state. A flush does not advance the
+// human-cadence window (no bytes arrived); a real read records its size and
+// arrival so the next read can be judged against it.
+function carriedReadArrival(prevState: KeyParseState, isFlush: boolean, now: number, decoded: string) {
+  return isFlush
+    ? { lastReadAt: prevState.lastReadAt, lastReadSize: prevState.lastReadSize }
+    : { lastReadAt: now, lastReadSize: decoded.length }
+}
+
 export function parseMultipleKeypresses(
   prevState: KeyParseState,
   input: Buffer | string | null = '',
   now: number = Date.now()
 ): [ParsedInput[], KeyParseState] {
   const isFlush = input === null
-  const [held, inputString] = resumeHeldReturn(prevState, isFlush ? '' : inputToString(input), isFlush)
+  const [decoded, utf8Tail] = decodeReadWithUtf8Tail(prevState, input)
+
+  const [held, inputString] = resumeHeldReturn(prevState, decoded, isFlush)
   const keys: ParsedInput[] = [...held]
-  const burst: TextBurst = { pendingReturn: false, pasteBurstAt: prevState.pasteBurstAt ?? -Infinity }
+  const burst: TextBurst = createTextBurst(prevState, isFlush)
 
   // Get or create tokenizer
   const tokenizer = prevState._tokenizer ?? createTokenizer({ x10Mouse: true, legacyAltEnter: true })
@@ -426,7 +536,11 @@ export function parseMultipleKeypresses(
     incomplete: tokenizer.buffer(),
     pasteBuffer,
     pendingReturn: burst.pendingReturn,
+    // Only ever set on the branch that armed pendingReturn; undefined otherwise.
+    pendingReturnHumanish: burst.pendingReturnHumanish,
     pasteBurstAt: extendPasteBurst(burst.pasteBurstAt, isFlush, now),
+    ...carriedReadArrival(prevState, isFlush, now, decoded),
+    _utf8Tail: utf8Tail,
     _tokenizer: tokenizer
   }
 

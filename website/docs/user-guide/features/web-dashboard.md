@@ -354,12 +354,29 @@ Usage and cost analytics computed from session history. Select a time period (7,
 - **Daily breakdown table** — date, session count, input tokens, output tokens, cache hit rate, and cost for each day
 - **Per-model breakdown** — table showing each model used, its session count, token usage, and estimated cost
 
+### Automation
+
+Set `dashboard.workflows` to `true` in the profile that launches the standalone
+Dashboard and restart `hermes dashboard`.
+
+```yaml
+dashboard:
+  workflows: true
+```
+
+The sidebar groups **Workflows**, **Cron**, and **Webhooks** under **Automation**.
+Use **Workflows** to edit the graph, test a draft, and inspect each run. Select the
+owner from the profile switcher to work in that profile. Enabling the editor lets
+authenticated Dashboard users write Python and JavaScript steps that run on the
+Hermes host. Enable it on a Dashboard whose users are trusted to run host code.
+See [workflow triggers and run history](../messaging/webhooks.md#edit-and-review-workflow-runs).
+
 ### Cron
 
-Create and manage scheduled cron jobs that run agent prompts on a recurring schedule.
+Create and manage scheduled jobs that run an agent, a script, or a workflow on a recurring schedule.
 
 - **Create** — fill in a name (optional), prompt, cron expression (e.g. `0 9 * * *`), and delivery target (local, Telegram, Discord, Slack, or email)
-- **Job list** — each job shows its name, prompt preview, schedule expression, state badge (enabled/paused/error), delivery target, last run time, and next run time
+- **Job list** — each job shows its name, schedule, state, execution type, delivery destination, and run times. Workflow schedules link to the editor when it is enabled.
 - **Pause / Resume** — toggle a job between active and paused states
 - **Edit** — open a pre-filled modal to change a job's prompt, schedule, name, or delivery target
 - **Trigger now** — immediately execute a job outside its normal schedule
@@ -409,7 +426,7 @@ hint when it isn't.
 
 - **Create** — name, description, event filter, delivery target, optional direct-delivery mode, and an agent prompt. On creation the page surfaces the route URL and the one-time HMAC secret to copy.
 - **Enable / disable** — toggle a subscription on or off. Disabled routes stay in the subscriptions file but the gateway rejects their incoming events (403). The gateway hot-reloads the file, so the change takes effect on the next event — no restart needed.
-- **List** — each subscription shows its URL, events, and delivery target
+- **List** — each route shows its URL, events, and destination. Configured gateway routes are read-only. Workflow destinations link to the editor when it is enabled.
 - **Delete** — remove a subscription
 
 ![Webhooks admin page — subscriptions with enable/disable toggles](/img/dashboard/admin-webhooks.png)

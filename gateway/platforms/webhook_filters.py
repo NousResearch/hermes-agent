@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -104,6 +105,93 @@ _FIELD_OPERATORS: tuple[tuple[str, Callable[[Any, Any], bool]], ...] = (
 )
 
 
+@dataclass(frozen=True)
+class WebhookBranch:
+    """One ordered decision on an agent route after preprocessing.
+
+    A missing predicate is the fallback. A missing prompt means skip.
+    Missing skills inherit the route defaults, while an empty list clears them.
+    """
+    when: Optional[dict]
+    prompt: Optional[str]  # None is an explicit skip
+    skills: Optional[tuple[str, ...]]
+
+
+_BRANCH_OPERATORS = frozenset(key for key, _ in _FIELD_OPERATORS) | {"missing"}
+
+
+def _is_branch_predicate(spec: Any, depth: int = 0) -> bool:
+    """Reject malformed predicates rather than evaluating a malformed `not` as true."""
+    if not isinstance(spec, dict) or not spec or depth > 16:
+        return False
+    if spec.keys() == {"not"}:
+        return _is_branch_predicate(spec["not"], depth + 1)
+    if spec.keys() in ({"all"}, {"any"}):
+        children = next(iter(spec.values()))
+        return (isinstance(children, list) and bool(children)
+                and all(_is_branch_predicate(child, depth + 1) for child in children))
+    field = spec.get("field")
+    if not isinstance(field, str) or not all(part.strip() for part in field.split(".")) or len(spec) != 2:
+        return False
+    op = next(key for key in spec if key != "field")
+    arg = spec[op]
+    if op in {"exists", "missing"}:
+        return isinstance(arg, bool) and (op != "missing" or arg is True)
+    if op == "in":
+        return isinstance(arg, list)
+    if op == "in_file":
+        return isinstance(arg, str) and bool(arg.strip())
+    if op == "contains":
+        return arg is None or isinstance(arg, (str, int, float, bool))
+    if op == "regex":
+        if not isinstance(arg, str):
+            return False
+        try:
+            re.compile(arg)
+        except (re.error, TypeError):
+            return False
+    return op in _BRANCH_OPERATORS
+
+
+def _parse_branch(raw: Any, label: str) -> WebhookBranch:
+    """Validate one branch and distinguish a prompt from an explicit skip."""
+    if not isinstance(raw, dict) or raw.keys() - {"when", "prompt", "skip", "skills"}:
+        raise ValueError(f"{label}: expected when, prompt, skip, or skills")
+    when = raw.get("when")
+    if "when" in raw and not _is_branch_predicate(when):
+        raise ValueError(f"{label}: when must be a valid webhook filter")
+    if "skip" in raw:
+        if raw["skip"] is not True or raw.keys() & {"prompt", "skills"}:
+            raise ValueError(f"{label}: skip must be true and used without prompt or skills")
+        return WebhookBranch(when, None, None)
+    prompt = raw.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise ValueError(f"{label}: expected a non-empty prompt or skip: true")
+    skills = _parse_branch_skills(raw["skills"], label) if "skills" in raw else None
+    return WebhookBranch(when, prompt, skills)
+
+
+def _parse_branch_skills(skills: Any, label: str) -> tuple[str, ...]:
+    """Validate the branch's skill overrides and preserve an explicit empty list."""
+    if not isinstance(skills, list) or not all(isinstance(item, str) and item.strip() for item in skills):
+        raise ValueError(f"{label}: skills must be a list of non-empty names")
+    return tuple(skills)
+
+
+def parse_route_branches(name: str, route: dict) -> tuple[WebhookBranch, ...]:
+    """Compile the operator's ordered branch list once, before accepting HTTP requests."""
+    label = f"[webhook] Route '{name}' branches"
+    if "prompt" in route or any(route.get(mode) for mode in ("coalesce", "cron_job", "deliver_only", "mcp_event")):
+        raise ValueError(f"{label} require a standard agent route without a route-level prompt")
+    specs = route["branches"]
+    if not isinstance(specs, list) or not specs:
+        raise ValueError(f"{label} must be a non-empty list")
+    branches = tuple(_parse_branch(raw, f"{label}[{index}]") for index, raw in enumerate(specs))
+    if any(branch.when is None for branch in branches[:-1]):
+        raise ValueError(f"{label}: an unconditional branch must be last")
+    return branches
+
+
 class WebhookRouteProcessor:
     """Evaluate declarative filters and optional script transforms."""
 
@@ -165,6 +253,12 @@ class WebhookRouteProcessor:
             logger.warning("[webhook] filters must be a list or object")
             return False
         return all(self.filter_matches(spec, payload, event_type, headers) for spec in filters)
+
+    def select_branch(self, branches: tuple[WebhookBranch, ...], payload: dict, event_type: str,
+                      headers: Any) -> Optional[WebhookBranch]:
+        """Use the first matching branch, including an optional unconditional final branch."""
+        return next((branch for branch in branches if branch.when is None
+                     or self.filter_matches(branch.when, payload, event_type, headers)), None)
 
     def run_route_script(self, script_value: Any, payload: dict) -> tuple[bool, Optional[dict]]:
         """Run a route script and return (should_continue, transformed_payload).

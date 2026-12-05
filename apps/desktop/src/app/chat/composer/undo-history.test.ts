@@ -9,7 +9,8 @@ import {
   renderComposerContents,
   RICH_INPUT_SLOT
 } from './rich-editor'
-import { createComposerUndoHistory, isRedoShortcut, isUndoShortcut } from './undo-history'
+import { createComposerUndoHistory } from './undo-history'
+import { isRedoShortcut, isUndoShortcut } from '@hermes/shared/undo-shortcuts'
 
 const key = (over: Partial<KeyboardEvent> = {}) =>
   ({ altKey: false, ctrlKey: false, key: 'z', metaKey: false, shiftKey: false, ...over }) as KeyboardEvent

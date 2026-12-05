@@ -38,7 +38,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
-from hermes_cli.config import load_config
+from hermes_cli.config import cfg_get, load_config
 from hermes_cli.version_info import get_version_info
 
 try:
@@ -805,6 +805,7 @@ from hermes_cli.web_routers import (
     messaging_relay as _messaging_relay_routes,
     oauth as _oauth_routes,
     cron as _cron_routes,
+    workflows as _workflow_routes,
     mcp as _mcp_routes,
     ops as _ops_routes,
     transfer as _transfer_routes,
@@ -854,6 +855,7 @@ app.include_router(_oauth_routes.router)
 app.include_router(_sessions_routes.manage_router)
 app.include_router(_status_routes.logs_router)
 app.include_router(_cron_routes.router)
+app.include_router(_workflow_routes.router)
 app.include_router(_mcp_routes.router)
 app.include_router(_ops_routes.router)
 app.include_router(_transfer_routes.router)
@@ -1529,6 +1531,8 @@ def _start_server_runtime(
     # The SPA bootstrap reads this so profile-less deep links (/chat?resume=<id>) inherit the
     # launcher's preselected profile instead of silently running in the launch scope (#73085).
     app.state.initial_profile = str(initial_profile or "")
+    # This grants host-local script authoring. Resolve it from the launch profile once.
+    app.state.dashboard_workflows = not headless and cfg_get(load_config(), "dashboard", "workflows") is True
     # Before multi-profile activation can mirror a turn's profile into HERMES_HOME.
     from hermes_cli.isolated_scope import record_launch_scope
     record_launch_scope(isolated=isolated, desktop_owned=is_desktop_owned_backend())

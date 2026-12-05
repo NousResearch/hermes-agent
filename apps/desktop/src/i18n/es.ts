@@ -3760,6 +3760,7 @@ export const esOverrides = {
     review: 'Revisión',
     logs: 'Registros',
     cronJobs: 'Tareas cron',
+    workflows: 'Flujos de trabajo',
     groupAriaGrouped: 'Mostrar sesiones como una sola lista',
     groupAriaUngrouped: 'Agrupar sesiones por espacio de trabajo',
     showProjects: 'Mostrar proyectos',

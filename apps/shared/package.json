@@ -13,6 +13,7 @@
     "./billing-policy": "./src/billing-policy.ts",
     "./charge-settlement": "./src/charge-settlement.ts",
     "./circular-buffer": "./src/circular-buffer.ts",
+    "./code-editor-theme": "./src/code-editor-theme.ts",
     "./color": "./src/color.ts",
     "./format": "./src/format.ts",
     "./fuzzy": "./src/fuzzy.ts",
@@ -37,7 +38,12 @@
     "./slash-input": "./src/slash-input.ts",
     "./slash-score": "./src/slash-score.ts",
     "./theme-presets": "./src/theme-presets.ts",
-    "./usage-tick": "./src/usage-tick.ts"
+    "./usage-tick": "./src/usage-tick.ts",
+    "./workflows/*": "./src/workflows/*.ts",
+    "./undo-shortcuts": "./src/undo-shortcuts.ts",
+    "./workflows/page": "./src/workflows/page.tsx",
+    "./workflows/tray": "./src/workflows/tray.tsx",
+    "./workflows/workflows.css": "./src/workflows/workflows.css"
   },
   "types": "./src/index.ts",
   "scripts": {
@@ -51,6 +57,16 @@
   "devDependencies": {
     "@types/node": "22.20.5",
     "typescript": "6.0.3",
-    "vitest": "4.1.12"
+    "vitest": "4.1.12",
+    "@types/react": "19.3.0"
+  },
+  "dependencies": {
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.43.14",
+    "@lezer/highlight": "1.2.5",
+    "@tanstack/react-query": "5.104.1",
+    "radix-ui": "1.7.0",
+    "react": "19.3.0"
   }
 }

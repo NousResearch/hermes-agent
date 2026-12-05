@@ -85,6 +85,7 @@ Routes define how different webhook sources are handled. Each route is a named e
 | `prompt` | No | Template string with dot-notation payload access (e.g. `{pull_request.title}`). If omitted, the full JSON payload is dumped into the prompt. Payload fields are untrusted — see [Authenticated does not mean trusted](#authenticated-does-not-mean-trusted). |
 | `filters` | No | Declarative payload filters evaluated after auth/body/event filtering and before agent or direct delivery work. Non-matches return `{"status":"ignored","reason":"filter"}` with HTTP 200. |
 | `script` | No | Filter/transform script under `~/.hermes/scripts/`. The webhook payload is passed as JSON on stdin. JSON object stdout replaces the payload before templating; text stdout is exposed as `script_output`; empty stdout, `[SILENT]`, or a nonzero exit code ignores the webhook. |
+| `branches` | No | Ordered choices for a static agent route. Match on the transformed payload and choose a prompt, skills, or a skip. See [Conditional Branches](#conditional-branches). |
 | `skills` | No | List of skill names to load for the agent run. |
 | `toolsets` | No | List of toolset keys (e.g. `["terminal", "file", "web"]`) that **replaces** the platform-level webhook toolset for runs triggered by this route only. Manual config edit only — not settable via `hermes webhook subscribe`, so agent-created subscriptions cannot self-grant elevated tools. Names are validated the same way as `platform_toolsets` entries (unknown or platform-restricted names are dropped). See [Per-route toolsets](#per-route-toolsets). |
 | `deliver` | No | Where to send the response: `github_comment`, `telegram`, `discord`, `slack`, `signal`, `sms`, `whatsapp`, `matrix`, `mattermost`, `homeassistant` (plugin), `email`, `dingtalk`, `feishu`, `wecom`, `weixin`, `bluebubbles`, `qqbot`, or `log` (default). |
@@ -230,6 +231,48 @@ Script outcomes:
 - JSON object stdout replaces the payload used by `prompt` and `deliver_extra`.
 - Non-JSON text stdout is added to the payload as `script_output`.
 - Empty stdout, exact `[SILENT]`, `{"__hermes_ignore__": true}`, timeout, missing script, or nonzero exit code returns HTTP 200 with `{"status":"ignored","reason":"script"}`.
+
+### Conditional Branches
+
+On a static agent route, use `branches` to select work after the route's
+optional `script` has transformed the payload. The first matching branch wins.
+Conditions use the same expressions as [payload filters](#payload-filters).
+A branch can supply a fixed prompt template and an optional skill list or set
+`skip: true` to finish without starting an agent.
+
+For a route configured with a signing secret, the following branches can
+handle two kinds of support events after a local Python script normalizes them:
+
+```yaml
+platforms:
+  webhook:
+    extra:
+      routes:
+        support:
+          # Configure the route or global signing secret separately.
+          signature: generic
+          script: normalize_support.py
+          branches:
+            - when: {field: payload.kind, equals: duplicate}
+              skip: true
+            - when: {field: payload.kind, equals: incident}
+              prompt: "Summarize the reported incident: {title}"
+            - when: {field: payload.kind, equals: customer_question}
+              prompt: "Draft an answer to this customer question: {title}"
+```
+
+Omit `when` on the last branch for a fallback. A skipped or unmatched event
+returns HTTP 200 with `{"status":"ignored","reason":"branch"}` and uses no model.
+A branch inherits the route's `skills` unless it specifies its own list. The
+route's authenticated profile, allowed tools, delivery target, and provider
+delivery identity apply to every branch. Existing webhook delivery deduplication
+applies to any selected agent run.
+
+Set branches in `config.yaml` on a standard agent route. Use branch prompts in
+place of the route-level `prompt`. The branch mode is unavailable on dynamic
+subscriptions, direct delivery, cron-job forwarding, coalesced, or MCP event
+routes. The transform script runs before selection and can be evaluated again
+on a provider retry, so keep it deterministic.
 
 ### Prompt Templates
 
@@ -735,3 +778,161 @@ This is the same trust model that applies to everything the agent reads: web pag
 | `WEBHOOK_ENABLED` | Enable the webhook platform adapter | `false` |
 | `WEBHOOK_PORT` | HTTP server port for receiving webhooks | `8644` |
 | `WEBHOOK_SECRET` | Global HMAC secret (used as fallback when routes don't specify their own) | _(none)_ |
+
+## Route a signed webhook to a workflow
+
+In Hermes Desktop or Hermes Webapp, open **Capabilities → Plugins** and enable
+**Workflows**. For the standalone `hermes dashboard`, [enable Automation](../features/web-dashboard.md#automation)
+then open **Automation → Workflows**. Add a **Webhook trigger** from the canvas toolbar and set its
+**Webhook route** name. Save the workflow, then use its **Workflow ID** and the
+same route name in a static signed route in the gateway config.
+
+```yaml
+platforms:
+  webhook:
+    enabled: true
+    extra:
+      host: 127.0.0.1
+      routes:
+        intake:
+          signature: generic
+          secret: "${INTAKE_WEBHOOK_SECRET}"
+          workflow: workflow-your-id
+```
+
+Use the existing signing procedures above. The route can keep its event and payload
+filters and pre-run transform. Only the trigger with the matching route name starts. The graph owns dispatch,
+so `workflow` cannot be combined
+with `branches`, `coalesce`, `cron_job`, `deliver_only`, or an MCP subscription.
+For a named owner, set the route’s `profile` and use
+`/p/<profile>/webhooks/intake` on the gateway serving that profile.
+
+A successful request returns HTTP 202 and a `run_id`. A retry returns the same ID and
+HTTP 200. Standard Webhooks retries use the authenticated event ID. GitHub, Linear, and
+generic V2 deliveries use the body for deduplication because their delivery IDs are
+unsigned. Use Standard Webhooks when successive events can have identical bodies.
+Configure your gateway to run continuously for unattended runs.
+
+### Edit and review workflow runs
+
+Workflows open centered and fitted to the canvas. Drag empty space to pan, or
+scroll on the canvas. Use **+**, **−**, or Ctrl/Command-scroll to zoom, and **Fit**
+to bring the full graph back into view. With the canvas focused, the arrow keys
+pan and **0** fits the graph. **Format** aligns connected steps left to right,
+reserves space for wires that skip a column, and fits the new layout. Save to
+keep the positions.
+
+Use the dock's **Undo** and **Redo** controls to step through your current edits.
+Ctrl/Cmd+Z undoes an edit. Ctrl/Cmd+Shift+Z or Ctrl+Y redoes it. While typing in
+a field or the script editor, those shortcuts apply to the text there. Saving
+keeps the current edit history available until you open another workflow.
+
+Drag steps from the canvas dock, or select a step type there to add it. Drag an
+output port to another step to connect them. You can also select an output and
+then its destination, or use the step tray's **Connections** tab. Click a step to
+open its tray, where **Settings**, **Test**, and **Connections** each have their
+own tab. Save the graph for webhook and scheduled runs. Trigger nodes sit at the
+start of each branch and have only an output. Multiple triggers can connect to
+different branches or feed the same downstream step.
+
+- **Trigger** accepts manual runs and editor tests. Workflows that already use
+  schedules or signed webhook routes without dedicated nodes keep their saved entry.
+- **Schedule trigger** uses a cron expression such as `0 9 * * *`. Enter it in
+  the node settings, save the workflow, then select **Apply schedule**. This
+  creates a script-only job in **Scheduled Jobs**. Apply an edited expression
+  to update that job. The job starts this node with a null payload and records
+  the run ID for the gateway to pick up on its next maintenance tick. To
+  retire the trigger, pause or remove its job in **Scheduled Jobs** before
+  removing the node.
+- **Webhook trigger** accepts the JSON sent to its named signed route. The node
+  shows the endpoint path and Workflow ID to use in the gateway configuration.
+  See [Route a signed webhook to a workflow](#route-a-signed-webhook-to-a-workflow).
+
+- **Script** has a built-in editor for Python and JavaScript. Select **Full screen**
+  for more room. Press **Escape** or select **Exit full screen** to return to the
+  workflow with your edits and undo history.
+  The step reads one JSON document on stdin and prints one JSON value to stdout.
+  Save the definition to use the edited source in future runs. On an existing
+  file-based step, **Open in editor** copies the file into the workflow.
+  Inline editing requires host execution access through local Desktop, an authorized
+  Webapp, or an authenticated Dashboard with workflows enabled. Scripts have a
+  two-minute timeout and a 1 MiB output limit.
+  JavaScript requires Node.js.
+- **If** routes to `true` or `false`. **Switch** uses the first matching case,
+  or `default`. Use paths such as `payload.kind`, `inputs.normalize.type`,
+  or `outputs.normalize.type`. `inputs` contains active immediate predecessors
+  by step ID and `outputs` includes all active ancestors. Focus **Data path**
+  to browse fields from the test payload, pinned outputs, and the selected or
+  latest run. Type to filter the suggestions or enter a path directly.
+  Equality comparisons accept JSON values. Ordering comparisons require JSON
+  numbers. No model runs until an Agent step is reached.
+- **Loop** repeats the steps connected to **Item**. Choose a mode in Settings.
+  - **For each item** reads an array such as `payload.events`, `payload` for a
+    root array, or `outputs.prepare.items`. An empty array goes straight to
+    **Done**. Hermes checks the input against the item limit before any item runs.
+  - **Count or retry** runs up to the specified number of attempts without an
+    array. Choose **All attempts complete** for a fixed count with a **Done**
+    output. Choose **Success condition matches** to stop as soon as a condition
+    matches and take **Success**. If the final attempt still falls short, the
+    loop takes **Exhausted**. For example, set five attempts with
+    `outputs.score.score` **Greater than** `90`.
+  - **While condition is true** continues while its condition matches and takes
+    **Success** when it becomes false. An upstream condition is checked before
+    the first attempt. A condition that reads a step inside the loop is first
+    checked after the body produces its output. **Exhausted** runs if the
+    condition still matches at the attempt limit.
+
+  For a loop ID of `each`, body steps read `outputs.each.item`, its zero-based
+  `index`, and the total or allowed `count`. In count and while modes, `item` is
+  the one-based attempt number, and later attempts can read the previous body's
+  outputs at `outputs.each.previous.outputs`. Completion outputs contain the
+  number of finished iterations and ordered results. Conditional loops also
+  return `last` with the final result, or `null` if there were no attempts. Each
+  loop allows up to 100 items or attempts.
+
+  You can connect a second loop inside the first loop's **Item** branch. The inner
+  loop starts fresh for every outer item. Keep both loops' completion paths
+  outside their own Item branches. Run History retains nested iterations and
+  their agent chats. Use conditions for expected unsuccessful attempts. Step
+  errors and interrupted side effects follow the normal run failure rules.
+- **Agent** uses the prompt, target Hermes profile, and optional model saved on
+  the step. **Use profile default** follows the target profile's model.
+  An explicit pick applies to the step's chat. To route into a
+  different profile, add the owner’s profile name to the target’s `config.yaml`
+  under `workflows.allow_from`. For the default owner, use
+  `workflows: {allow_from: [default]}`. The target must be served by a running
+  gateway. Open its chat from the sidebar's **Workflows** section or **Open session**
+  in the run history.
+- **Approval** waits for a decision in the run history, then routes to
+  `approved` or `rejected`. **Wait** continues after its recorded deadline
+  on the gateway’s maintenance tick. Completed steps and decisions survive a
+  restart.
+
+### Test a workflow
+
+1. Enter a sample JSON value under **Test workflow**. If the graph has multiple
+   entries, choose a trigger under **Start at**. Select **Run workflow test** to
+   run the branch that starts there, or open a step's **Test** tab and choose **Test through step** to run it and
+   the upstream steps that supply its input. A test through a loop step or a step
+   it supplies runs the needed Item steps for every array entry. Pins on steps
+   inside the loop apply on each iteration. Local Desktop and authorized Webapp
+   connections can test unsaved edits.
+2. Open a step's **Test** tab to see its input, output, selected branch, and any
+   error. **Run history** lets you inspect earlier runs. Use **Use as test data**
+   to load an earlier payload and compatible pins back into the editor.
+3. Use **Mock output** on a step to pin a JSON value and, when available, an output
+   handle. A pin substitutes that result when the test reaches the step. This lets
+   you test downstream behavior with a repeatable input or skip an Agent, Approval,
+   or Wait step. Other steps execute normally, including any calls to external services.
+
+Pins apply to editor tests only. Webhooks and scheduled runs use the saved graph.
+Test runs, including their draft snapshots and pins, appear in **Run history**.
+
+Run history shows the graph as it was when submitted, including skipped steps, output,
+and errors. Pausing lets the current step settle before parking the run. Cancellation
+requests stop the active step and prevent later steps from starting. A worker crash
+during a step marks the result interrupted so Hermes cannot repeat side effects
+without review. Workflow inputs and outputs are stored in the owner profile’s run
+history. Keep credentials in your profile’s secret store and out of workflow data.
+
+For the implementation and run state model, see [Workflow internals](../../developer-guide/workflows-internals.md).

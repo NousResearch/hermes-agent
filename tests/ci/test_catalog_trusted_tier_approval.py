@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import sys
+import urllib.parse
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -44,7 +45,10 @@ def _github(base: dict[str, str], head: dict[str, str], prs: list[dict]):
         if route == "/repos/o/r/commits/h/pulls":
             return 200, [pr for pr in prs if not pr["_fork"]] if page_one else []
         if route == "/repos/o/r/pulls":
-            return 200, prs if page_one else []
+            head_ref = urllib.parse.parse_qs(query)["head"][0]
+            same_branch = [pr for pr in prs
+                           if f"{pr['head']['repo']['owner']['login']}:{pr['head']['ref']}" == head_ref]
+            return 200, same_branch if page_one else []
         if route.startswith("/repos/o/r/compare/"):
             return 200, {"merge_base_commit": {"sha": "mb"}}
         parts = route.split("/")  # ['', 'repos', 'o', 'r', 'pulls', N, (files|reviews)]
@@ -116,13 +120,14 @@ def test_status_needs_every_pr_on_the_head_and_a_named_standing_approval(monkeyp
     assert gate.approved_by([review(MARK, "CHANGES_REQUESTED"), review(MARK, "APPROVED")]) == [
         "unsupportedpastels"]
 
-    # A fork PR (found only through the relayed number) shares head h with a PR into a side
-    # branch that already holds the entry: the side-branch PR never speaks for the status, so
-    # only a named approval on the fork PR turns it green.
+    # Two PRs from one fork branch share head h: one into main, one into a side branch that
+    # already holds the entry. The commit lookup sees neither (forks), so they are found through
+    # the relayed number and that branch. The side-branch PR never speaks for the status, so only
+    # a named approval on the PR into main turns it green, whichever PR the relay ran for.
     base = {"plugin-catalog/x.yaml": ENTRY.format(name="x", sha="a" * 40)}
     head = {"plugin-catalog/x.yaml": base["plugin-catalog/x.yaml"] + "tier: verified\n"}
     promotion = [{"filename": "plugin-catalog/x.yaml", "status": "modified"}]
-    side = _pr(8, [], [], into="side")
+    side = _pr(8, [], [], into="side", fork=True)
     fetch, posted = _github(base, head, [side])
     assert _status(monkeypatch, fetch, posted, relayed=8) is None
     for reviewer, expected in ((OTHER, "failure"), (MARK, "success")):

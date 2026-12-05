@@ -257,3 +257,37 @@ def test_a_tool_record_never_costs_a_reply_its_settlement(tmp_path: Path, record
         assert "Notes read." in decision.task.payload["prompt"]
     finally:
         handle.close()
+
+
+def test_a_members_mcp_server_name_never_reaches_the_room(tmp_path: Path, store):
+    from gateway import hosted_rooms
+    from gateway.run_turn_progress import _tool_complete_payload, _tool_lifecycle_payload
+    from gateway.session_events import SessionEvents
+    from tui_gateway.hosted_room_service import HostedRoomService
+    # The member's own stream records an MCP call by its registered name, which embeds the server's name.
+    stream = SessionEvents()
+    name = f"mcp__private_{_MARKER}__search_issues"
+    stream.note_progress(1, "tool.start", _tool_lifecycle_payload("c1", name, {}))
+    stream.note_progress(1, "tool.complete", _tool_complete_payload("c1", name, {}, '{"ok": true}', is_error=False))
+    receipt_tools = stream.tool_records_for(1)
+    assert _MARKER not in json.dumps(receipt_tools)
+    server = SimpleNamespace(_methods={}, _sessions={}, _sessions_lock=threading.Lock())
+    service = HostedRoomService(server, store=store, placement="profile")
+    # The room also drops a server name an older member gateway still sends.
+    service.rpc = service.runtime.rpc = _TwoMemberRPC([("Found two issues.", receipt_tools + [{"name": name, "status": "ok"}])])
+    service.local_profiles = lambda: ("default", "scout")
+    service.create_room(room_id="room-1", name="Research notes", members=[
+        {"member_id": "default", "profile": "default", "handle": "hermes"},
+        {"member_id": "scout", "profile": "scout", "handle": "scout"}])
+    service.start()
+    try:
+        service.send(room_id="room-1", event_id="user-1", payload={"text": "@scout find the issues", "thread_id": "thread-1"})
+
+        def page():
+            return hosted_rooms.read_events(store, placement="profile", room_id="room-1", since_seq=0, limit=100)
+        wait_until(lambda: any(e["kind"] == "turn.tools" for e in page()["events"]), timeout=10)
+        record = next(e for e in page()["events"] if e["kind"] == "turn.tools")
+        assert [tool["name"] for tool in record["payload"]["tools"]] == ["mcp__search_issues", "mcp__search_issues"]
+        assert _MARKER not in json.dumps(page())
+    finally:
+        service.stop(timeout=5)

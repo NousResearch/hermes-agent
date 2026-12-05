@@ -26,6 +26,7 @@ from gateway.hosted_room_context import scheduled_post_kind, validate_context
 from gateway.hosted_room_task_input import validate_task_input
 from gateway.hosted_rooms_common import compact_json
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
+from session_rules.hosted_rooms import room_tool_name
 
 
 MAX_DISCUSSION_MEMBERS = 6
@@ -1005,7 +1006,7 @@ def turn_tool_records(value: Any) -> list[dict[str, Any]]:
         if not isinstance(item, Mapping) or not isinstance(name := item.get("name"), str) or not name.strip():
             continue
         record: dict[str, Any] = {
-            "name": name.strip()[:_MAX_TOOL_NAME_CHARS], "status": "error" if item.get("status") == "error" else "ok"}
+            "name": room_tool_name(name.strip())[:_MAX_TOOL_NAME_CHARS], "status": "error" if item.get("status") == "error" else "ok"}
         duration = item.get("duration_s")
         if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration) \
                 and duration >= 0:

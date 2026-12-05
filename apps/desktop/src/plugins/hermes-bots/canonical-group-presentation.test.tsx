@@ -284,4 +284,13 @@ describe('a reply\'s tool record', () => {
       $activeSessionId.set(null)
     }
   })
+
+  it('labels an MCP tool by its own name, as the room publishes it without the server', () => {
+    $shellChoice.set(true)
+    const events = withTools([{ name: 'mcp__search_issues', status: 'ok', duration_s: 0.6 }])
+    const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
+
+    expect(toolRows(container)).toHaveLength(1)
+    expect(toolRows(container)[0].textContent).toContain('Search Issues')
+  })
 })

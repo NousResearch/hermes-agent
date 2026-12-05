@@ -267,10 +267,10 @@ function probeWatchStatus(watch: ScreenPortalWatch): void {
         return
       }
 
-      watch.retryIndex = 0
-      watch.lastReadyWakeAt = Number.NEGATIVE_INFINITY
-
+      // Only an accepted answer resets the backoff; a dropped one backs off like a failure.
       if (isCurrentScreenStatusRequest(watch.bot, request)) {
+        watch.retryIndex = 0
+        watch.lastReadyWakeAt = Number.NEGATIVE_INFINITY
         setScreenStatus(watch.bot, next, request)
       } else {
         retryUnlessSettled(watch, before)

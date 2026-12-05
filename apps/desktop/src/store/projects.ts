@@ -18,6 +18,7 @@ import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { isUnderPath } from '@/lib/path-compare'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { revealFile } from '@/store/file-actions'
 import {
   $gateway,
@@ -28,7 +29,6 @@ import {
 } from '@/store/gateway'
 import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
 import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
-import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/live-sync'
 import { notify } from '@/store/notifications'
 import { ownerSupportsProjectMembership } from '@/store/portal-projects'
 import {

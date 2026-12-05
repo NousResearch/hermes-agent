@@ -1297,7 +1297,8 @@ describe('tombstone pruning', () => {
   })
 
   it('records a projectTree refresh commit watermark so older in-flight delta GETs cannot revert a fresher tree title', async () => {
-    const { isDeltaTargetCurrent, nextDeltaFenceTick, resetLiveSync } = await import('@/store/live-sync')
+    const { isDeltaTargetCurrent, nextDeltaFenceTick } = await import('@/store/delta-refresh-watermarks')
+    const { resetLiveSync } = await import('@/store/live-sync')
     resetLiveSync()
     $activeGatewayProfile.set('default')
     const olderDeltaTick = nextDeltaFenceTick()

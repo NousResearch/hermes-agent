@@ -29,7 +29,8 @@ vi.mock('@/store/projects', async importOriginal => ({
   refreshProjectTree: () => refreshProjectTree()
 }))
 
-import { isDeltaTargetCurrent, nextDeltaFenceTick, resetLiveSync } from '@/store/live-sync'
+import { isDeltaTargetCurrent, nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
+import { resetLiveSync } from '@/store/live-sync'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,

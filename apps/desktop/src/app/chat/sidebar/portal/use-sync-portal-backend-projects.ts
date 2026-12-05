@@ -2,11 +2,10 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { changeNoticeOwnerKey, normalizeChangeConnectionId } from '@/store/change-notice-keys'
 import {
   $projectsChangeTick,
   $sessionsChangeTick,
-  changeNoticeOwnerKey,
-  normalizeChangeConnectionId,
   type ProjectsChangeNotice,
   projectsChangeNoticeForTick,
   type SessionsChangeNotice,

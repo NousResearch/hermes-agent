@@ -11,15 +11,14 @@ import {
 import { handleLifecycleEvent } from '@/app/session/hooks/use-message-stream/gateway-event/lifecycle'
 import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
 import type { SessionInfo } from '@/hermes'
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import {
   $changeEventsAvailable,
   $projectsChangeTick,
   $sessionsChangeTick,
-  nextDeltaFenceTick,
   notifyProjectsChanged,
   notifySessionsChanged,
   projectsChangeNoticeForTick,
-  recordDeltaRefreshCommit,
   resetLiveSync,
   sessionsChangeNoticeForTick
 } from '@/store/live-sync'

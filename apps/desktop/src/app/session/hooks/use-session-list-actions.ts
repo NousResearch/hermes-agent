@@ -10,6 +10,12 @@ import {
   normalizeSessionSource
 } from '@/lib/session-source'
 import { latestCoveredRows } from '@/store/covered-session-rows'
+import {
+  deltaSessionExclusionKey,
+  type DeltaWriteTarget,
+  nextDeltaFenceTick,
+  recordDeltaRefreshCommit
+} from '@/store/delta-refresh-watermarks'
 import { gatewayActivationEpoch } from '@/store/gateway'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
 import { captureIaPinCounts } from '@/store/ia-pin-metrics'
@@ -22,12 +28,6 @@ import {
   SIDEBAR_FILTERED_PAGE_SIZE,
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
-import {
-  deltaSessionExclusionKey,
-  type DeltaWriteTarget,
-  nextDeltaFenceTick,
-  recordDeltaRefreshCommit
-} from '@/store/live-sync'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { ALL_PROFILES, messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
 import {

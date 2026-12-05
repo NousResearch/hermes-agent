@@ -5,8 +5,8 @@ import { $apiRequestScope } from '@/api/client'
 import { listAllProfileSessions } from '@/api/sessions'
 import type { SessionInfo } from '@/types/hermes'
 
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from './delta-refresh-watermarks'
 import { $sidebarShowArchived } from './layout'
-import { nextDeltaFenceTick, recordDeltaRefreshCommit } from './live-sync'
 import { $sessions } from './session'
 
 // The backend's `/api/profiles/sessions` page cap (`le=500`). The Electron

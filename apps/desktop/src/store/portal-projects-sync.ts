@@ -9,8 +9,8 @@ import {
 import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import type { ProjectMembershipEdit, SessionInfo } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
-import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/live-sync'
 import { notifyError } from '@/store/notifications'
 import {
   $portalAgentProjects,

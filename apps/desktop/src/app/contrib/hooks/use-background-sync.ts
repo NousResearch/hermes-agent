@@ -24,6 +24,7 @@ import {
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
 import { latestSessionTodos, latestSessionTodoSnapshot } from '@/lib/todos'
+import { normalizeChangeConnectionId } from '@/store/change-notice-keys'
 import { pendingSessionReplay } from '@/store/gateway'
 import { sharedPrimaryRoute } from '@/store/gateway-shared-route'
 import { $sidebarShowArchived } from '@/store/layout'
@@ -35,7 +36,6 @@ import {
   createSessionsChangeBatch,
   type MergedSessionsChangeBatch,
   mergeSessionsChangeBatch,
-  normalizeChangeConnectionId,
   projectsChangeNoticeForTick,
   projectsNoticeMatchesOwner,
   type SessionsChangeNotice,

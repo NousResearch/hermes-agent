@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
-import { nextDeltaFenceTick, recordDeltaRefreshCommit, resetLiveSync } from '@/store/live-sync'
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
+import { resetLiveSync } from '@/store/live-sync'
 import { $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
 import { $projectTree } from '@/store/projects'
 

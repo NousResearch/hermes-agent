@@ -2,18 +2,22 @@ import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-g
 import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
 import { sameCronSignature } from '@/lib/session-signatures'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
-import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
-  $gatewayBootGeneration,
-  beginDeltaFenceRead,
   changeNoticeConnectionMatches,
   changeNoticeOwnerKey,
-  endDeltaFenceRead,
-  isDeltaTargetCurrent,
-  type MergedOwnerSessionsDelta,
-  type MergedSessionsChangeBatch,
   normalizeChangeConnectionId,
   normalizeChangeProfile
+} from '@/store/change-notice-keys'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import {
+  beginDeltaFenceRead,
+  endDeltaFenceRead,
+  isDeltaTargetCurrent
+} from '@/store/delta-refresh-watermarks'
+import {
+  $gatewayBootGeneration,
+  type MergedOwnerSessionsDelta,
+  type MergedSessionsChangeBatch
 } from '@/store/live-sync'
 import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-projects'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'

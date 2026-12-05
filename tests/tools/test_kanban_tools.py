@@ -744,6 +744,70 @@ def test_create_happy_path(worker_env):
         conn.close()
 
 
+@pytest.mark.parametrize("triage_arg", [True, "true"])
+def test_create_triage_card_without_assignee(worker_env, triage_arg):
+    """A triage card is created precisely so a specifier can flesh it out and
+    assign it, so kanban_create must accept one with no assignee (as the CLI's
+    --triage already does) and land it unassigned in the triage column."""
+    from tools import kanban_tools as kt
+    out = kt._handle_create({"title": "needs a spec", "triage": triage_arg})
+    d = json.loads(out)
+    assert d["ok"] is True, d
+    assert d["status"] == "triage"
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    conn = kbc.connect()
+    try:
+        card = kb.get_task(conn, d["task_id"])
+        assert card.assignee is None
+        assert card.status == "triage"
+    finally:
+        conn.close()
+
+
+def test_create_without_triage_still_requires_assignee(worker_env):
+    """Relaxing the rule for triage must not relax it anywhere else: an ordinary
+    card with no assignee would sit in 'ready' forever, so it stays an error."""
+    from tools import kanban_tools as kt
+    for args in ({"title": "no assignee"}, {"title": "no assignee", "triage": False}):
+        d = json.loads(kt._handle_create(args))
+        assert "assignee is required" in d["error"], (args, d)
+
+
+def test_create_triage_card_with_assignee_keeps_it(worker_env):
+    """A triage card may still name its assignee up front; the relaxed rule only
+    stops requiring one."""
+    from tools import kanban_tools as kt
+    d = json.loads(kt._handle_create({
+        "title": "pre-assigned triage", "assignee": "peer", "triage": True,
+    }))
+    assert d["ok"] is True, d
+    assert d["status"] == "triage"
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    conn = kbc.connect()
+    try:
+        card = kb.get_task(conn, d["task_id"])
+        assert card.assignee == "peer"
+        assert card.status == "triage"
+    finally:
+        conn.close()
+
+
+def test_create_schema_does_not_demand_assignee_globally():
+    """The handler accepting an unassigned triage card is only reachable if the
+    schema agrees: while ``assignee`` sat in ``required``, a strict-schema provider
+    rejected the call before it ever reached ``_handle_create``, so the relaxed rule
+    has to be asserted on the advertised schema and not just the handler."""
+    from tools import kanban_tools_schemas as kts
+
+    params = kts.KANBAN_CREATE_SCHEMA["parameters"]
+    assert params["required"] == ["title"], params["required"]
+    desc = params["properties"]["assignee"]["description"]
+    assert "triage" in desc, desc
+    assert "optional" in desc.lower(), desc
+
+
 @pytest.mark.parametrize("explicit", [{"workspace_kind": "scratch"}, {"project": ""}])
 @pytest.mark.parametrize("target_scoped", [False, True])
 def test_create_explicit_scratch_ignores_ambient_board_project(

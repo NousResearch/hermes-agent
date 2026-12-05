@@ -301,6 +301,9 @@ export function CapabilitiesView({
   const shellProps: React.ComponentProps<typeof PageSearchShell> & { 'data-capabilities-v2'?: true } = {
     ...props,
     activeTab: mode,
+    // An agent's editor grows to its content, so its host (the agent settings page, a Bot Mode
+    // dialog's resizable frame) owns the scroll instead of the shell clipping it.
+    className: [props.className, presentation.agentLayout && 'agent-capability-page'].filter(Boolean).join(' '),
     'data-capabilities-v2': presentation.pageFrame || undefined,
     hideHeader: meta.hideHeader,
     onTabChange: id => setMode(id as CapabilityMode),

@@ -227,7 +227,37 @@ _PREFIX_PATTERNS = [
 # ``token=``, ``KEYBOARD=``, ``PASSAGE=``) do not match — those are handled by the config/form/URL paths,
 # and a bare ``password=…`` in a form body must not be swallowed greedily by ``\S+``. See #77484.
 _SECRET_ENV_NAMES = r"(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PW|CREDENTIAL|AUTH)"
-_ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)(\S+)\2")
+# The ENV value stops at the NEXT ASSIGNMENT, not at whitespace.
+#
+# ``\S+`` ran to the next space, so a value inside inline code swallowed the closing
+# backtick AND every assignment that followed it: ``MAX_OUTPUT_TOKENS=1024`、`SDK_TIMEOUT=20s`、``
+# matched one key and masked all three as one opaque value. That is a false positive twice
+# over (``MAX_OUTPUT_TOKENS`` is a token BUDGET, not a credential) and it silently rewrote
+# the STORED copy of an assistant reply while the delivered copy kept the original text.
+# The two copies then differ, the turn's persisted-turn receipt loses its final-row id, and
+# the client cannot fold the streamed bubble into the stored row — the reply is shown twice.
+#
+# The value is ONE WHITESPACE-DELIMITED TOKEN and is masked whole. Do not cut it at a
+# character class and do not cut it at the "next assignment": a credential may contain any
+# character a password may contain — quotes (' and "), backticks, semicolons, and ``=``
+# (base64 padding, ``key=value`` pairs) — and cutting the value at one of them leaves its
+# tail in the clear.
+#
+# Cutting at the next assignment looked right and was wrong. ``API_KEY=Ap3xYz9Qw2Lp7Rt5Nh=
+# Ap3xYz9Qw2Lp7Rt5Nh`` was split at its middle, and beside a URL the ``=Ap3xYz9Qw2Lp7Rt5Nh``
+# tail stayed visible while the head was masked. The URL matters because the lowercase ENV
+# pass — whose ``\S+`` would have re-masked the tail — is skipped whenever the text contains
+# ``://`` (see _redact_assignments). A character-class boundary is wrong for the same reason:
+# cutting at an apostrophe left ``'w0rd!`` visible.
+#
+# The ONE place a value may be cut is the closing backtick of the inline-code span that
+# contains the assignment, so that a run of assignments in one span is not swallowed as one
+# opaque value. That cut lives in _env_assignment_sub, which leaves everything outside inline
+# code whole.
+_ENV_VALUE = r"\S+"
+_ENV_ASSIGN_RE = re.compile(
+    rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)({_ENV_VALUE})\2"
+)
 # Command-line credentials. ``--password=…``, ``--token …`` and ``docker login -p …`` reach
 # the approval card and the chat egress verbatim because the ENV passes only look at
 # ``NAME=value`` (issue #143982). The flag name is kept so the reader still knows what was
@@ -1279,6 +1309,42 @@ def _assignment_sub(render, *, check_keyword: bool):
     return _sub
 
 
+# A backtick that is not glued to a word ends the inline-code span around an assignment.
+_CODE_CLOSING_RE = re.compile(r"`(?![A-Za-z0-9_])")
+
+
+def _env_assignment_sub(mask, *, check_keyword: bool):
+    """ENV ``key=value`` sub: mask the value whole, or only up to the span's closing backtick
+    when the assignment sits inside inline code.
+
+    Outside inline code nothing is cut. A credential is one whitespace-delimited token, and
+    cutting it anywhere — at a quote, at an ``=``, at the "next assignment" — leaves its tail
+    in the clear. Only the closing backtick is a real delimiter, and only inside a code span
+    is one assignment entitled to end there.
+
+    Inside inline code the value must not run past that backtick, or one key swallows every
+    assignment that follows it in the span: ``MAX_OUTPUT_TOKENS=1024``...`、`` matched one
+    key and masked all of it as one opaque value. The delivered copy kept the original text,
+    the two copies then differ, the turn's persisted-turn receipt loses its final-row id, and
+    the reply is shown twice.
+
+    The cut is applied BEFORE the redaction gate, so the gate judges the part that would
+    actually be masked (``1024``, not the swallowed blob) and an inline-code run of
+    non-credentials is left verbatim.
+    """
+    def _sub(m):
+        key, quote, value = m.group(1), m.group(2), m.group(3)
+        head, tail = value, ""
+        if not quote and (m.string[:m.start(1)].count("`") & 1):
+            cut = _CODE_CLOSING_RE.search(value)
+            if cut:
+                head, tail = value[:cut.start()], value[cut.start():]
+        if not _should_redact_assignment(key, head, check_keyword=check_keyword):
+            return m.group(0)
+        return f"{key}={quote}{mask(head)}{quote}{tail}"
+    return _sub
+
+
 _JSON_VALUE_SUFFIX_RE = re.compile(r"[_.\-]?(?:value|Value|VALUE)$")
 
 
@@ -1324,7 +1390,7 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
         text = redact_cookie_assignments(text, mask)
         if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
             text = redact_spaced_cfg_assignments(text, mask)        # value stops at a quoted value's space
-        _redact_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{mask(g[2])}{g[1]}", check_keyword=True)
+        _redact_env = _env_assignment_sub(mask, check_keyword=True)
         text = _ENV_ASSIGN_RE.sub(_redact_env, text)
         if "://" not in text:  # lowercase names would match URL params
             # Skip URLs — the query string may contain ``token=``/``key=`` params that are intentionally
@@ -1822,7 +1888,7 @@ def redact_code_output(output: str, *, force: bool = False) -> str:
     redacted = redact_sensitive_text(output, force=force, code_file=True)
     if not redacted or "=" not in redacted or not (force or _redact_enabled()):
         return redacted
-    mask_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{_mask_token(g[2])}{g[1]}", check_keyword=True)
+    mask_env = _env_assignment_sub(_mask_token, check_keyword=True)
     return _ENV_DUMP_LINE_RE.sub(lambda m: _mask_env_dump_line(m, mask_env), redacted)
 
 # --- Prefix pre-screen: derived from _PREFIX_PATTERNS so a new prefix can't

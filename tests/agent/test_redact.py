@@ -2000,3 +2000,180 @@ class TestPasswordOnlyConnStrings:
             t0 = time.perf_counter()
             redact_sensitive_text(text, force=True)
             assert time.perf_counter() - t0 < 0.5, unit
+
+
+class TestEnvAssignmentValueBoundary:
+    """An ENV value is ONE whitespace-delimited token and is masked whole.
+
+    ``_ENV_ASSIGN_RE`` read its value with ``\\S+``, which ran to the next whitespace.
+    A value inside inline code therefore swallowed the closing backtick AND every
+    assignment after it: in ``MAX_OUTPUT_TOKENS=1024`、`SDK_TIMEOUT=20s`、`` the one
+    key ``MAX_OUTPUT_TOKENS`` (a token BUDGET, not a credential) masked all three
+    assignments as one opaque value.
+
+    That is what made a reply render twice: the storage boundary rewrote the stored
+    copy of the assistant reply while the delivered copy kept the original text, so
+    the two copies differed, the turn's persisted-turn receipt lost its final-row id,
+    and the client could not fold the streamed bubble into the stored row.
+
+    The fix cuts the value ONLY at the closing backtick of the inline-code span that
+    holds the assignment. Everywhere else the value is masked whole, because cutting a
+    credential anywhere leaves its tail in the clear. Two earlier boundaries were tried
+    and both leaked: cutting at a character class (``'``/``"``/backtick) left ``'w0rd!``
+    visible, and cutting at the "next assignment" split ``Ap3xYz…Nh=Ap3xYz…Nh`` at its
+    middle and left the ``=Ap3xYz…Nh`` tail visible beside a URL. The URL matters because
+    the lowercase ENV pass — whose ``\\S+`` would have re-masked the tail — is skipped
+    whenever the text contains ``://``.
+
+    Every value below is built to clear the opaque-value gate, so these tests exercise
+    masking rather than a skip. They must cover the characters a boundary might be
+    tempted to cut at: a test that omits them is a false green.
+    """
+
+    def test_inline_code_assignments_are_not_rewritten(self):
+        text = "试 `MAX_OUTPUT_TOKENS=1024`、`SDK_TIMEOUT=20s`、`WAIT_SECONDS=22s` 就行"
+        assert redact_sensitive_text(text) == text
+
+    def test_a_real_credential_between_inline_code_still_masked(self):
+        text = "`MAX_OUTPUT_TOKENS=1024` `API_KEY=sk-abcdef123456` `TIMEOUT=20s`"
+        result = redact_sensitive_text(text)
+        assert "sk-abcdef123456" not in result
+        assert "MAX_OUTPUT_TOKENS=1024" in result
+        assert "TIMEOUT=20s" in result
+
+    @pytest.mark.parametrize("text", [
+        "export API_KEY=sk-abc123DEF456ghi789jkl",
+        "DB_PASSWORD=Sup3rS3cret!",
+        "GITHUB_TOKEN=ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+        "api_key=supersecretvalue123",
+        'API_KEY="quotedsecret"',
+    ])
+    def test_credentials_are_still_masked(self, text):
+        result = redact_sensitive_text(text)
+        assert result != text
+        assert "***" in result
+
+    @pytest.mark.parametrize("value", [
+        "p@ss'w0rd!",
+        'it`s-s3cr3t!',
+        'abc"def',
+        "a'b\"c`d",
+    ])
+    def test_a_credential_containing_a_quote_is_masked_whole(self, value):
+        # A quote character inside a credential is legal, so the value must not be cut
+        # there: cutting it leaves the tail in the clear. The quoted form is bounded by
+        # its matching closing quote, the unquoted form by whitespace / CJK punctuation.
+        text = f"DB_PASSWORD={value}"
+        result = redact_sensitive_text(text)
+        assert result == "DB_PASSWORD=***"
+
+    @pytest.mark.parametrize("value", [
+        "p@ss'w0rd!",
+        'it`s-s3cr3t!',
+        'abc"def',
+    ])
+    def test_a_credential_containing_a_quote_is_masked_beside_a_url(self, value):
+        # The lowercase ENV pass is skipped when the text holds "://" (URL query params
+        # are passed through on purpose), so the uppercase pass must mask the credential
+        # on its own. A value cut at the quote character leaked its tail here.
+        text = f"DB_PASSWORD={value} see https://api.example.com/docs"
+        result = redact_sensitive_text(text)
+        assert result == "DB_PASSWORD=*** see https://api.example.com/docs"
+
+    @pytest.mark.parametrize("value", [
+        "p@ss'w0rd!",
+        'it`s-s3cr3t!',
+    ])
+    def test_a_quoted_credential_containing_a_quote_is_masked_whole(self, value):
+        text = f'DB_PASSWORD="{value}"'
+        result = redact_sensitive_text(text)
+        assert result == 'DB_PASSWORD="***"'
+
+    def test_a_quoted_value_with_spaces_keeps_the_base_behaviour(self):
+        # Not a regression of this fix: the base revision also cut a quoted value at its
+        # first space ("DB_PASSWORD=*** w0rd'"). Recorded here so a future change to the
+        # value boundary is visible if it moves this line.
+        assert redact_sensitive_text("DB_PASSWORD='p@ss w0rd'") == "DB_PASSWORD=*** w0rd'"
+
+    # Values long enough to clear the opaque-value gate, each carrying a character that a
+    # boundary might be tempted to cut at. Two of these are the shapes that DID leak when
+    # the boundary sat at the "next assignment": the '='-bearing credentials beside a URL.
+    @pytest.mark.parametrize("value", [
+        "Ap3xYz9Qw2Lp7Rt5Nh=Ap3xYz9Qw2Lp7Rt5Nh",  # '=' inside the credential
+        "Ap3xYz9Qw2Lp7Rt5Nh==",                   # base64 padding
+        "Ap3xYz9Qw2Lp7Rt5Nh=",                    # trailing '='
+        "Ap3xYz9Qw2Lp7Rt5Nh=def",                 # '=' then a short tail
+        "Ap3xYz9Qw2Lp7Rt5Nh='q'",                 # '=' then a quoted tail
+        "p@ss'w0rd!Ab3xYz9Q",                     # apostrophe
+        "it`s-s3cr3t!Ab3xYz9Q",                   # backtick
+        'abc"defAb3xYz9Qw2',                      # double quote
+        'a\'b"c`dAb3xYz9Qw2',                     # all three quote-ish chars
+        "Ab3xYz9Q、defAb3xYz9",                   # CJK comma
+        "Ab3xYz9Q；defAb3xYz9",                   # CJK semicolon
+    ])
+    @pytest.mark.parametrize("url", ["", " see https://api.example.com/docs"])
+    def test_a_credential_is_masked_as_one_whole_token(self, value, url):
+        """A credential is ONE whitespace-delimited token: masking must cover all of it.
+
+        Only ``_mask_token``'s deliberate 6-prefix / 4-suffix may survive. Anything the
+        value would have been cut at — an ``=``, a quote, a backtick, CJK punctuation —
+        must not be left visible with a tail behind it. The URL variant matters because
+        the lowercase ENV pass is skipped whenever the text holds ``://``, so the
+        uppercase pass has to mask the credential on its own.
+        """
+        text = "DB_PASSWORD=" + value + url
+        result = redact_sensitive_text(text, force=True)
+        assert result != text, value
+        middle = value[6:-4] if len(value) > 12 else value
+        assert middle not in result, f"{value!r} leaked its middle in {result!r}"
+        for cut in ("=", "'", '"', "`", "、", "，", "；", "）", "】"):
+            idx = value.find(cut)
+            # Only a tail that runs PAST _mask_token's deliberate 4-char suffix is a leak;
+            # anything inside that suffix is the mask's own head/tail design.
+            if idx >= 6:
+                tail = value[idx:len(value) - 4]
+                if tail:
+                    assert tail not in result, (
+                        f"{value!r} was cut at {cut!r}: tail {tail!r} in {result!r}")
+
+    @pytest.mark.parametrize("value", [
+        "Ap3xYz9Qw2Lp7Rt5Nh=Ap3xYz9Qw2Lp7Rt5Nh",
+        'it`s-s3cr3t!Ab3xYz9Q',
+    ])
+    def test_a_quoted_credential_is_masked_whole_beside_a_url(self, value):
+        text = 'DB_PASSWORD="' + value + '" see https://api.example.com/docs'
+        result = redact_sensitive_text(text, force=True)
+        middle = value[6:-4]
+        assert middle not in result, f"{value!r} leaked its middle in {result!r}"
+        assert result.startswith('DB_PASSWORD="'), result
+
+    def test_the_cut_only_happens_inside_inline_code(self):
+        """Outside a code span the same credential must stay whole.
+
+        ``API_KEY=abc`def`` has a backtick in its value. Inside a code span that backtick
+        is a closing delimiter and the value may end there; outside one it is just a
+        character in the password and cutting there would leave ``def`` in the clear.
+        """
+        value = "Ap3xYz9Q" + chr(96) + "w2Lp7Rt5Nh"
+        outside = "API_KEY" + "=" + value + " see https://x.co"
+        out_outside = redact_sensitive_text(outside, force=True)
+        assert value[6:-4] not in out_outside, out_outside
+        assert chr(96) + "w2Lp7Rt5Nh" not in out_outside, out_outside
+
+    def test_inline_code_run_is_left_verbatim_and_a_real_credential_there_is_masked(self):
+        """Both halves of the inline-code contract at once.
+
+        A run of non-credentials in a code span stays readable (it is prose, not a
+        secret), while a real credential in the same position is masked and the span's
+        closing backtick is kept.
+        """
+        tick = chr(96)
+        budget = "```" + "MAX_OUTPUT_TOKENS=" + "1024" + tick + "、" + tick + "SDK_TIMEOUT=20s" + tick + "、" + tick + "``"
+        assert redact_sensitive_text(budget, force=True) == budget
+
+        value = "Ap3xYz9Qw2Lp7Rt5Nh"
+        in_code = tick + "API_KEY=" + value + tick
+        result = redact_sensitive_text(in_code, force=True)
+        assert result != in_code
+        assert value[6:-4] not in result, result
+        assert result.endswith(tick), result

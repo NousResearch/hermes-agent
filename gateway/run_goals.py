@@ -14,6 +14,7 @@ import logging
 import time
 import uuid
 from contextlib import nullcontext, suppress
+from contextvars import copy_context
 from typing import TYPE_CHECKING, Any, Optional
 
 from gateway.config import Platform
@@ -187,12 +188,27 @@ class GatewayGoalsMixin:
             return  # `hermes pause`: leave the tick unclaimed so it fires after `hermes resume`
         from hermes_cli.heartbeat import HeartbeatManager
 
-        mgr = HeartbeatManager(session_id=session_id)
-        if not mgr.has_heartbeat():
-            watch.pop(quick_key, None)
+        watch_entry = watch.get(quick_key)
+        if watch_entry != (source, session_id):
             return
-        prompt = mgr.due_prompt()
+        mgr = await self._run_in_executor_with_context(HeartbeatManager, session_id)
+        if not mgr.has_heartbeat():
+            if watch.get(quick_key) is watch_entry:
+                watch.pop(quick_key, None)
+            return
+        from gateway.run_heartbeat_acceptance import claim_heartbeat_off_loop, refund_heartbeat_off_loop
+        prompt = await claim_heartbeat_off_loop(self, mgr)
         if not prompt:
+            return
+        # The worker yielded to incoming messages, /new and watch removal. A tick
+        # that can no longer claim this idle route must remain due.
+        if (watch.get(quick_key) is not watch_entry
+                or store is not None and store.peek_session_id(quick_key) != session_id
+                or self._is_session_running(quick_key)
+                or quick_key in adapter._active_sessions
+                or self._queue_depth(quick_key, adapter=adapter) > 0
+                or check_paused("heartbeat", logger)):
+            await refund_heartbeat_off_loop(self, mgr)
             return
         event = self._synthetic_prompt_event(source, prompt, internal=internal)
         event.metadata["gateway_session_key"] = quick_key
@@ -208,9 +224,26 @@ class GatewayGoalsMixin:
             task = getattr(adapter, "_session_tasks", {}).get(quick_key)
             if task is not None:
                 from gateway.run_heartbeat_acceptance import settle_heartbeat_attempt
-                task.add_done_callback(lambda done: settle_heartbeat_attempt(event, mgr))
+                def settle_off_loop(_done):
+                    if getattr(event, "_heartbeat_execution_started", False):
+                        return
+                    # Submit immediately so shutdown can quiesce the worker
+                    # even if its asyncio future is subsequently cancelled.
+                    try:
+                        future = asyncio.get_running_loop().run_in_executor(
+                            self._get_executor(), copy_context().run, settle_heartbeat_attempt, event, mgr,
+                        )
+                    except RuntimeError:
+                        # If shutdown already closed the executor, keep the
+                        # previous synchronous best-effort accounting.
+                        settle_heartbeat_attempt(event, mgr)
+                        return
+                    background = self.__dict__.setdefault("_background_tasks", set())
+                    background.add(future)
+                    future.add_done_callback(background.discard)
+                task.add_done_callback(settle_off_loop)
             elif quick_key not in adapter._active_sessions:
-                mgr.abandon_fire()
+                await refund_heartbeat_off_loop(self, mgr)
 
     def _revived_sender_authorized(self, source: Any, kind: str, session_id: str) -> bool:
         """Whether the sender who saved this heartbeat or /loop may still start turns. Its internal

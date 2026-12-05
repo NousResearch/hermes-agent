@@ -80,7 +80,7 @@ CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE = (
     "user input, say so clearly and stop."
 )
 
-# With /subgoal criteria: surfaced verbatim to the agent and to the judge.
+# With /goal add criteria: surfaced verbatim to the agent and to the judge.
 CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE = (
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
@@ -191,7 +191,7 @@ JUDGE_USER_PROMPT_TEMPLATE = (
     "Is the goal satisfied — done, blocked, continue, or wait?"
 )
 
-# With /subgoal criteria: the judge must see ALL of them met, not just the original goal.
+# With /goal add criteria: the judge must see ALL of them met, not just the original goal.
 JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE = (
     "Goal:\n{goal}\n\n"
     "Additional criteria the user added mid-loop (all must also be "
@@ -432,7 +432,7 @@ class GoalState:
     # Tracked separately from parse failures: a broken API key returns 401 every call and must
     # auto-pause instead of burning the budget on an unreachable judge.
     consecutive_transport_failures: int = 0   # judge API/transport errors in a row
-    # User-added criteria (/subgoal). Both the judge and continuation prompts include them.
+    # User-added criteria (/goal add). Both the judge and continuation prompts include them.
     subgoals: list[str] = field(default_factory=list)
     # Wait barrier (judge ``wait`` verdict or ``/goal wait``): parks the loop instead of re-poking the
     # agent into busy-work. pid → until exit; session → until that process_registry session's OWN
@@ -726,7 +726,7 @@ def _session_waiting(session_id: str) -> bool:
     if not session_id:
         return False
     try:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         return bool(process_registry.is_session_waiting(session_id))
     except Exception:
@@ -950,7 +950,7 @@ def count_active_delegations(session_id: Optional[str]) -> int:
     if not session_id:
         return 0
     try:
-        from tools.async_delegation import _LIVE_STATES, _session_records
+        from agent.subagents.background import _LIVE_STATES, _session_records
         return len(_session_records(_LIVE_STATES, "", "", str(session_id)))
     except Exception:
         return 0
@@ -1017,7 +1017,7 @@ def gather_background_processes(task_id: Optional[str] = None, *, owner_task_id:
     grandchild's ``proc_*`` session (one run: 7 of 7 root verdicts were WAIT on child-owned processes;
     parked 3 h 22 min at the end while nothing of its own was running)."""
     try:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         sessions = process_registry.list_sessions(task_id=task_id) or []
     except Exception as exc:
@@ -1134,9 +1134,11 @@ class GoalManager:
 
     # --- mutation -----------------------------------------------------
 
-    def _save(self) -> Optional[GoalState]:
-        save_goal(self.session_id, self._state)
-        return self._state
+    def _save(self) -> GoalState:
+        state = self._state
+        assert state is not None
+        save_goal(self.session_id, state)
+        return state
 
     def _require_goal(self) -> GoalState:
         if self._state is None or not self.has_goal():
@@ -1149,6 +1151,8 @@ class GoalManager:
         return self._state
 
     def _pause_state(self, reason: str) -> None:
+        if self._state is None:
+            return
         self._state.status = "paused"
         self._state.paused_reason = reason
         self._save()
@@ -1208,7 +1212,7 @@ class GoalManager:
         self._state.last_reason = reason
         self._save()
 
-    # --- /subgoal user controls ---------------------------------------
+    # --- /goal add|remove|subgoals user controls ---------------------------------------
 
     def add_subgoal(self, text: str) -> str:
         """Append a user-added criterion; raises ``RuntimeError`` without ``has_goal()``."""
@@ -1245,10 +1249,10 @@ class GoalManager:
         return self._clear_items("subgoals")
 
     def render_subgoals(self) -> str:
-        """Public helper for the /subgoal slash command."""
+        """Public helper for the /goal add|remove|subgoals forms."""
         if self._state is None:
             return "(no active goal)"
-        return self._state.render_subgoals_block() or "(no subgoals — use /subgoal <text> to add criteria)"
+        return self._state.render_subgoals_block() or "(no subgoals — use /goal add <criterion> to add criteria)"
 
     # --- /goal gate quality gates ---------------------------------------
 

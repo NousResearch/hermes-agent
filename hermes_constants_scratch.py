@@ -102,6 +102,17 @@ def _tree_bytes(path: Path) -> int:
 _TOUCHED = "touched"
 _SCAN_FAILED = "scan-failed"
 _IDLE = "idle"
+# A write cannot happen later than now, so an mtime further ahead than this is not activity
+# (a fixture dated 2038, a timestamp an archive restored) and must not keep its entry forever.
+# A day, not minutes: work written while the clock ran in the wrong timezone (a machine that
+# also boots Windows, before time sync corrects it; up to 14 hours ahead) is dated ahead of
+# the corrected clock and must stay activity, or it would be deleted minutes after it was made.
+_CLOCK_SKEW_ALLOWANCE_SECONDS = 86400.0
+
+
+def written_since(mtime: float, cutoff: float, now: float) -> bool:
+    """Whether *mtime* is a write at or after *cutoff* that can have happened by *now*."""
+    return cutoff <= mtime <= now + _CLOCK_SKEW_ALLOWANCE_SECONDS
 
 
 def subtree_touch_state(path: Path, cutoff: float) -> str:
@@ -117,8 +128,9 @@ def subtree_touch_state(path: Path, cutoff: float) -> str:
 def _scan_subtree(path: Path, cutoff: float) -> tuple[str, str | None]:
     """``(state, denied_dir)``: *denied_dir* is the directory below *path* that refused
     listing with EACCES/EPERM when that is why the scan failed (else None)."""
+    now = time.time()
     try:
-        if os.lstat(path).st_mtime >= cutoff:
+        if written_since(os.lstat(path).st_mtime, cutoff, now):
             return _TOUCHED, None
         if not path.is_dir() or path.is_symlink():
             return _IDLE, None
@@ -134,7 +146,8 @@ def _scan_subtree(path: Path, cutoff: float) -> tuple[str, str | None]:
                         st = child.stat(follow_symlinks=False)
                     except OSError as exc:
                         return _SCAN_FAILED, current if stuck.is_permission_error(exc) else None
-                    if st.st_mtime >= cutoff and not (st.st_nlink > 1 and child.is_file(follow_symlinks=False)):
+                    if written_since(st.st_mtime, cutoff, now) \
+                            and not (st.st_nlink > 1 and child.is_file(follow_symlinks=False)):
                         return _TOUCHED, None
                     if child.is_dir(follow_symlinks=False):
                         stack.append(child.path)
@@ -144,7 +157,8 @@ def _scan_subtree(path: Path, cutoff: float) -> tuple[str, str | None]:
 
 
 def subtree_touched_since(path: Path, cutoff: float) -> bool:
-    """True when *path* or anything beneath it has an mtime at or after *cutoff*.
+    """True when *path* or anything beneath it has an mtime at or after *cutoff* that is not
+    ahead of the clock (:func:`written_since`).
 
     Stops at the first recent entry, so a live tree costs one hit and only a truly idle
     tree pays for the full walk (once, right before it is deleted). Symlinks are never
@@ -158,6 +172,14 @@ def subtree_touched_since(path: Path, cutoff: float) -> bool:
 
 def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _entry_gone(path: str, root: str) -> bool:
+    """Whether the top-level entry of *root* that holds *path* no longer exists. A deleted cwd
+    inside a live entry belongs to that entry's owner (a job may remove its own working dir;
+    the shared pytest root holds concurrent runs), so only a whole removed entry orphans it."""
+    top = os.path.relpath(path, root).split(os.sep, 1)[0]
+    return top != os.curdir and not os.path.lexists(os.path.join(root, top))
 
 
 # The ancestry of the Hermes command that launched a detached pass (hermes_constants_scratch_detach),
@@ -241,7 +263,7 @@ def _own_lineage() -> set[int] | None:
 def _registered_live_pids(home: Path) -> set[int]:
     """Live pids Hermes registered for *home*: the machine spawn ledger (every long-lived entry
     point and MCP helper, ``hermes_cli.process_identity``) and the background-process checkpoint
-    (``tools.process_registry``, ``processes.json``). A recorded start time that no longer
+    (``terminal_backends.process_registry``, ``processes.json``). A recorded start time that no longer
     matches is a reused pid, not ownership."""
     import psutil
 
@@ -297,7 +319,7 @@ def _owned_by_hermes(proc, registered: set[int]) -> bool:
 
 def reap_processes_rooted_in(scratch_root: Path, doomed: list[Path], audit: logging.Logger = logger) -> int:
     """TERM (then KILL) same-user processes whose cwd is inside an entry about to be
-    pruned, or is a path under *scratch_root* that no longer exists. Returns the count.
+    pruned, or inside an entry of *scratch_root* that no longer exists. Returns the count.
 
     Only the cwd is consulted: a process merely holding a file open inside scratch (an
     editor, a log tail) is not ours to kill, but one *living* in a directory we are
@@ -329,7 +351,8 @@ def reap_processes_rooted_in(scratch_root: Path, doomed: list[Path], audit: logg
         cwd_path = cwd[: -len(" (deleted)")] if deleted else cwd
         if not _under(cwd_path, root):
             continue
-        if deleted or not os.path.exists(cwd_path) or any(_under(cwd_path, t) for t in targets):
+        gone = (deleted or not os.path.exists(cwd_path)) and _entry_gone(cwd_path, root)
+        if gone or any(_under(cwd_path, t) for t in targets):
             (lineage if skip is None or proc.pid in skip else victims).append((proc, cwd_path))
     # The owning home comes from the scratch path as configured, not its resolved target:
     # a cache/scratch symlinked onto another disk still belongs to <home>.
@@ -345,9 +368,9 @@ def reap_processes_rooted_in(scratch_root: Path, doomed: list[Path], audit: logg
             audit.info("scratch prune: kept %r — live Hermes process pid=%d (%r) works inside",
                        os.fspath(entry), proc.pid, name)
     # Re-filter against the shrunk *doomed*: an orphan in a kept entry is spared with it (the
-    # reap only exists to clear the way for rmtree); one whose cwd is already gone still goes.
+    # reap only exists to clear the way for rmtree); one whose entry is already gone still goes.
     victims = [(proc, cwd_path) for proc, cwd_path in victims if (proc, cwd_path) not in owned
-               and (not os.path.exists(cwd_path) or any(_under(cwd_path, os.path.realpath(str(e))) for e in doomed))]
+               and (_entry_gone(cwd_path, root) or any(_under(cwd_path, os.path.realpath(str(e))) for e in doomed))]
     if not victims:
         return 0
     for proc, cwd_path in victims:
@@ -450,8 +473,8 @@ def _prune_idle_entries(
             # A dir this user may not list (root-owned 0700) fails every idle scan: kept
             # (fail-closed) as before, but reported once and no longer re-scanned hourly.
             stuck.record(root, e, [denied_dir], audit)
-    # Runs even with nothing to delete: orphans whose cwd was removed by an earlier pass
-    # (or by hand) are found by the deleted-cwd rule, not by membership in ``doomed``.
+    # Runs even with nothing to delete: orphans whose entry was removed by an earlier pass
+    # (or by hand) are found by the gone-entry rule, not by membership in ``doomed``.
     try:
         reap_processes_rooted_in(root, doomed, audit)
     # health: allow BLE001 -- fail-closed boundary: any failure leaves who works inside unknown; audited below

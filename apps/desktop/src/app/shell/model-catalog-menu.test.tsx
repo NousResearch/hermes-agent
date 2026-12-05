@@ -30,6 +30,7 @@ import {
   setVisibleModels
 } from '@/store/model-visibility'
 import { $defaultReasoningEffort } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { ModelCatalogMenu, ModelMenuCloseContext, type ModelMenuController } from './model-catalog-menu'
@@ -86,6 +87,7 @@ afterEach(() => {
   // disappears so an in-flight app-level poll cannot schedule another tick.
   queryClient.setQueryData(localModelsKey(localModelsOwner(), 'jobs'), [])
   $defaultReasoningEffort.set('')
+  $shellChoice.set(null)
   vi.clearAllMocks()
 })
 
@@ -162,20 +164,23 @@ describe('usage-window plan rows', () => {
             kind: 'usage_window'
           },
           slug: 'nous',
-          usage_levels: { 'example/model-free:free': 'free', 'example/model-b': 'medium' }
+          usage_free_models: ['example/model-free:free'],
+          usage_multipliers: { 'example/model-b': 3 }
         }
       ]
     })
     renderMenu({ model: 'example/model-free:free', provider: 'nous' })
 
     await screen.findByText('Free')
-    // Only Large / Free carry a tag. A spent all-model allowance shows once under the provider, not on each row.
-    expect(screen.queryByText('Medium')).toBeNull()
+    // The gateway's multiplier in the old tag slot; no basis sent, so no basis line. A spent all-model
+    // allowance shows once under the provider, not on each row.
+    expect(screen.getByText('3×')).toBeTruthy()
+    expect(screen.queryByText(/1× =/)).toBeNull()
     expect(screen.getByText('Daily limit reached', { exact: false })).toBeTruthy()
     expect(screen.queryByText('used up')).toBeNull()
   })
 
-  it('marks only Large rows when the large-model limit is spent; pay as you go is said once, not per row', async () => {
+  it('shows the basis line once and words a top-tier limit once, never per row', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [
         {
@@ -191,18 +196,21 @@ describe('usage-window plan rows', () => {
             kind: 'usage_window'
           },
           slug: 'nous',
-          usage_levels: {
-            'example/model-a': 'low',
-            'example/model-free:free': 'free',
-            'example/model-b': 'top_tier'
-          }
+          usage_basis: 'example/model-a',
+          usage_basis_name: 'Model A',
+          usage_free_models: ['example/model-free:free'],
+          usage_multipliers: { 'example/model-a': 1, 'example/model-b': 0.5 },
+          // Tier words: ignored.
+          usage_levels: { 'example/model-b': 'top_tier' }
         }
       ]
     })
     renderMenu({ model: 'example/model-free:free', provider: 'nous' })
 
-    await screen.findByText('Large')
-    expect(screen.queryByText('Small')).toBeNull()
+    await screen.findByText('0.5×')
+    expect(screen.getByText('1×')).toBeTruthy()
+    expect(screen.getAllByText('1× = Model A price')).toHaveLength(1)
+    expect(screen.queryByText('Large')).toBeNull()
     expect(screen.queryByText('uses credits')).toBeNull()
     expect(screen.getByText('· Large models now use your credits (pay as you go)', { exact: false })).toBeTruthy()
   })
@@ -252,7 +260,7 @@ describe('the reasoning-effort badge (#51833)', () => {
     // …as a SIBLING of the truncating model-name span, so it can never read as
     // part of a differently-named model. The `-flash` variant tag is its own
     // chip between them (#118083); the name itself stays free of both.
-    const nameSpan = badge.parentElement?.querySelector('.truncate')
+    const nameSpan = badge.closest('[role="menuitem"]')?.querySelector('.truncate')
 
     expect(nameSpan?.className).toContain('truncate')
     expect(nameSpan?.contains(badge)).toBe(false)
@@ -418,6 +426,26 @@ describe('the catalog owns favorite models', () => {
     const googleHeading = screen.getByText('Google')
 
     expect(label.compareDocumentPosition(googleHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  // The star's promise is visible at a glance: a favorite is a solid glyph, an
+  // unfavorite an outline. The redesign's pixel set ships only the outline, so
+  // the favorite must paint a distinct filled twin (#HADESK-385).
+  it('draws a filled star for a favorite and the outline for the rest under the portal shell', async () => {
+    $shellChoice.set(true)
+    toggleFavoriteModel('google', 'gemini-2.5-flash')
+
+    renderMenu()
+
+    await screen.findByText('Favorites')
+
+    const favorite = screen.getByRole('button', { name: 'Remove from favorites' }).querySelector('svg')!
+    const plain = screen.getAllByRole('button', { name: 'Add to favorites' })[0].querySelector('svg')!
+
+    expect(favorite.dataset.pixelIcon).toBe('star-filled')
+    expect(plain.dataset.pixelIcon).toBe('star')
+    // Different geometry, not merely a different class: the favorite is solid.
+    expect(favorite.querySelector('path')?.getAttribute('d')).not.toBe(plain.querySelector('path')?.getAttribute('d'))
   })
 
   it('names each provider once over its favorites when the section mixes providers', async () => {
@@ -908,6 +936,69 @@ describe('the catalog renders per-model pricing', () => {
     await screen.findByText('Sonnet 5')
     expect(screen.queryByText(/\/Mtok/)).toBeNull()
     expect(screen.queryByText('free')).toBeNull()
+  })
+})
+
+describe('model rows give the name the free space', () => {
+  beforeEach(() => setShowModelPricing(true))
+  afterEach(() => setShowModelPricing(false))
+
+  it('keeps a name floor and wraps secondary tags instead of squeezing the name', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          models: ['anthropic/claude-sonnet-5'],
+          name: 'Nous Portal',
+          slug: 'nous',
+          pricing: {
+            'anthropic/claude-sonnet-5': {
+              input: '$1.60',
+              output: '$8.00',
+              cache: '$0.16',
+              free: false,
+              discount_percent: 20
+            }
+          }
+        }
+      ]
+    })
+
+    renderMenu()
+
+    const row = (await screen.findByText('Sonnet 5')).closest('[role="menuitem"]')!
+    const name = row.querySelector('span.min-w-0.truncate')
+    const nameGroup = name?.parentElement
+    const price = row.querySelector('[data-slot="model-price"]')
+
+    // One row, two independent columns: the name grows inside its floor while
+    // the price/sale/effort column wraps as a unit rather than stealing width.
+    expect(name?.className).toContain('min-w-0')
+    // The name sizes to its text so the variant tag and row badge stay snug
+    // against it; only a genuinely narrow row shrinks it.
+    expect(name?.className).not.toContain('flex-1')
+    expect(nameGroup?.className).toContain('min-w-28')
+    expect(nameGroup?.className).toContain('flex-1')
+    expect(price?.parentElement?.className).toContain('flex-wrap')
+    expect(price?.parentElement?.contains(name)).toBe(false)
+  })
+
+  it('keeps the variant tag snug against the name instead of stranding it at the row edge', async () => {
+    renderMenu()
+
+    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
+    const name = row.querySelector('span.min-w-0.truncate')
+    const tag = name?.nextElementSibling as HTMLElement | null
+
+    expect(tag?.textContent).toBe('Flash')
+    expect(name?.className).not.toContain('flex-1')
+  })
+
+  it('omits the empty trailing column when a row has no rates, badges, or settings', async () => {
+    renderMenu()
+
+    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
+
+    expect(row.querySelector('.flex-wrap')).toBeNull()
   })
 })
 

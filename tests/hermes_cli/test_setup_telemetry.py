@@ -190,3 +190,19 @@ def test_every_cli_promise_that_pre_opt_in_data_stays_local_names_the_install_no
     for text in (explainer, " ".join(_OFFER_DESCRIPTION.split())):
         assert "before you opt in" in text and "install note" in text.split("before you opt in")[0], text
     assert max(len(line) for line in _SEND_CONSENT_EXPLAINER) + 2 <= 80
+
+
+def test_chat_offer_is_skipped_when_the_config_is_ignored(monkeypatch):
+    from hermes_cli.observability import shared_metrics_consent as consent
+
+    asked = []
+    monkeypatch.setattr("hermes_cli.curses_ui.curses_radiolist", lambda *a, **k: asked.append(a) or 0)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.delenv("HERMES_DESKTOP", raising=False)
+    monkeypatch.delenv("HERMES_NONINTERACTIVE", raising=False)
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+
+    consent.offer_consent_before_chat(argparse.Namespace())
+
+    assert asked == []

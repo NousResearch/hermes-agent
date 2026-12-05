@@ -75,3 +75,74 @@ def close_cached_stores(adapter) -> None:
         if handle is not None:
             with contextlib.suppress(Exception):
                 handle.close()
+
+
+async def read_session_messages_response(adapter, request, *, coerce_bool, error_response, json_response):
+    """Handle ``GET /api/sessions/{session_id}/messages`` including opt-in ``tool_preview_chars``."""
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
+
+    session_id = request.match_info["session_id"]
+    _, err = await adapter._get_existing_session_or_404(session_id)
+    if err:
+        return err
+    store = adapter._store_beside(await adapter._ensure_store_async())
+    resolved_id = await store.aio.lineage.resolve_resume_target(session_id)
+    raw_limit, raw_offset = request.query.get("limit"), request.query.get("offset", "0")
+    order = request.query.get("order")
+    if order not in (None, "oldest", "latest"):
+        return error_response("order must be one of: oldest, latest", 400, code="invalid_pagination")
+    try:
+        offset = int(raw_offset)
+        requested_limit = None if raw_limit is None else int(raw_limit)
+    except (TypeError, ValueError):
+        offset = requested_limit = -1
+    if offset < 0 or (requested_limit is not None and requested_limit < 0):
+        return error_response("limit and offset must be non-negative integers", 400, code="invalid_pagination")
+    raw_preview = request.query.get("tool_preview_chars")
+    tool_preview_chars = None
+    if raw_preview is not None and raw_preview != "":
+        try:
+            tool_preview_chars = int(raw_preview)
+        except (TypeError, ValueError):
+            tool_preview_chars = -1
+        if tool_preview_chars < 1 or tool_preview_chars > 65536:
+            return error_response("tool_preview_chars must be an integer between 1 and 65536", 400, code="invalid_pagination")
+    default_page = requested_limit is None
+    latest_page = order == "latest" or (order is None and default_page)
+    limit = 500 if default_page else min(requested_limit, 500)
+    include_compacted = coerce_bool(request.query.get("include_compacted"), default=False)
+    messages = await store.aio.messages.read_transcript(resolved_id, TranscriptRead(
+        view=TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE, limit=limit, offset=offset,
+        latest=latest_page, include_lineage=True, tool_preview_chars=tool_preview_chars))
+    return json_response({
+        "object": "list", "session_id": resolved_id,
+        "data": [adapter._message_response(m.as_wire_row()) for m in messages],
+        "pagination": {
+            "limit": limit, "offset": offset,
+            "order": order or ("latest" if default_page else "oldest"),
+            "returned": len(messages)}})
+
+
+async def read_session_single_message_response(adapter, request, *, error_response, json_response):
+    """Handle ``GET /api/sessions/{session_id}/messages/{message_id}`` for preview expansion."""
+    session_id = request.match_info["session_id"]
+    try:
+        message_id = int(request.match_info["message_id"])
+    except (TypeError, ValueError):
+        return error_response("Message not found", 404, code="message_not_found")
+    if message_id < 1:
+        return error_response("Message not found", 404, code="message_not_found")
+    _, err = await adapter._get_existing_session_or_404(session_id)
+    if err:
+        return err
+    store = adapter._store_beside(await adapter._ensure_store_async())
+    resolved_id = await store.aio.lineage.resolve_resume_target(session_id)
+    row = await store.aio.messages.read_display_message(resolved_id, message_id, include_lineage=True)
+    if row is None:
+        return error_response("Message not found", 404, code="message_not_found")
+    return json_response({
+        "object": "hermes.message",
+        "session_id": resolved_id,
+        "data": adapter._message_response(row.as_wire_row()),
+    })
+

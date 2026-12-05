@@ -32,7 +32,6 @@ pull_request / push main
  │                             ├─ lint.yml, js-tests.yml, rust-tests.yml, catalog-tests.yml
  │                             ├─ remote-backends.yml, bootstrap-installer.yml, docs-site-checks.yml
  │                             ├─ e2e-desktop-core.yml, e2e-desktop-update.yml (release/dispatch only)
- │                             ├─ e2e-desktop.yml (disabled: `if: false`)
  │                             ├─ repo-guards.yml (one job: every cheap guard as a lane-gated step)
  │                             └─ all-checks-pass  ← the ONLY required branch-protection check
  │                                                   (+ the CI timing report steps)
@@ -43,12 +42,8 @@ pull_request / push main
 workflow_run CI started  → ci-review-comment.yml (live PR comment)
 PR labeled run-e2e       → label-rerun.yml (reruns CI, Docker, Nix)
 
-schedule daily 06:41 UTC → canary-release.yml → (release.py dispatches) desktop-bundled-release.yml
-                                                                         └─ desktop-bundle-smoke.yml
-Canary Release succeeded → canary-e2e.yml ─┬─ ci.yaml (release: true)
- (on the canary commit)                    ├─ install-e2e.yml
-                                           └─ windows-venv-e2e.yml
-Canary E2E completed     → install-e2e-red.yml (one tracker issue)
+schedule daily 06:41 UTC → canary-release.yml → (release.py dispatches) stable-release.yml
+                                                 └─ track-canary-red job → one `install-e2e-red` tracker issue
 
 release.py release       → stable-release.yml ─┬─ ci.yaml (release: true, strict gate)
  (pushes rc.N-vX.Y.Z,                          ├─ docker.yml (release-phase test → publish)
@@ -73,7 +68,7 @@ Stable Release completed (failed) → stable-release-publication.yml (rerun fail
 
 A reusable workflow does not show up as its own run in the Actions tab. Its
 jobs appear inside the caller's run, under the caller's job name (for example
-`Python tests / Run tests (1/2)`).
+`Python tests / Run tests (1/6)`).
 
 ### The `commit` input
 
@@ -100,16 +95,16 @@ The pattern repeats across files:
   `lint.yml`, …) still use `cancel-in-progress` for non-tag refs.
 - **Release / `commit`-pinned calls:** keyed on `github.run_id`, never
   cancelled. A parent rerun cannot kill a child that is still running.
-- **Release controllers:** `canary-release`, `canary-e2e`, `stable-release`
+- **Release controllers:** `canary-release`, `stable-release`
   (shared with `stable-release-publication`), `pages` (deploy),
   `docs-search-monitor`, `install-e2e-red-tracker`. All of them queue
   (`cancel-in-progress: false`).
   GitHub keeps only one *pending* run per group, so a newer queued run
-  replaces an older queued one. `canary-e2e` and `install-e2e-red-tracker`
-  therefore queue only the runs that will do work (group suffix `-auto`); a
-  run that will skip, or a dispatch, gets a group of its own. A live tracker
-  replay (`dry-run=false`) can write the issue, so it queues with the
-  automatic runs.
+  replaces an older queued one. `install-e2e-red-tracker-auto` serializes
+  automatic canary tracking (`stable-release.yml`'s `track-canary-red` job)
+  together with live manual replays (`install-e2e-red.yml`, `dry-run=false`)
+  so both cannot open a duplicate issue; dry-run previews get a group of
+  their own.
 
 ### "Skipped" is not "failed"
 
@@ -137,7 +132,8 @@ did not select it. In release mode a skipped required job **fails** the gate
 
 GitHub does not start workflows for `push` (including tags) or `release`
 events made with the default `GITHUB_TOKEN`. `workflow_dispatch` and
-`workflow_run` are the exceptions. This is why:
+`repository_dispatch` are the exceptions; a run dispatched that way still
+starts no `workflow_run` workflow when it completes. This is why:
 
 - Release controllers start their follow-up builds with explicit
   `gh workflow run` dispatches (`release.py`, `skills-index.yml` → `deploy-site.yml`).
@@ -151,11 +147,16 @@ events made with the default `GITHUB_TOKEN`. `workflow_dispatch` and
 
 ### Runners
 
-`blacksmith-*` labels are Blacksmith runners (`4vcpu` for small jobs,
-`32vcpu` for test suites and builds, `-arm` for native arm64). `macos-15`,
-`windows-latest` (standard, free on a public repository), `windows-latest-32-core`
-and `windows-latest-32-arm-core` (larger, billed) are GitHub-hosted. The Windows
-install/update legs (`install-e2e-windows-run.yml`'s `e2e` job) use `windows-latest`.
+`blacksmith-*` labels are Blacksmith runners (`2vcpu`/`4vcpu` for small jobs,
+`8vcpu`/`16vcpu`/`32vcpu` for test suites and builds, `-arm` for native arm64). For the
+CI jobs measured when right-sizing, a halving of the cores was kept only where the job got
+less than 15% slower (a second halving, 16 → 8, was tried only for jobs under 10% at the
+first); `catalog-tests` and `docs-site-checks` moved anyway (each added under a minute).
+The only GitHub-hosted
+labels are the org-created Windows arm64 larger runners (`windows-latest-8-core-arm`,
+`windows-latest-16-core-arm`, `windows-latest-32-arm-core`): Blacksmith has no Windows arm64
+runners. The arm64 OS tests run on 16 cores and the arm64 PM bundle on 8: most of their time
+is setup or a native build that does not scale with cores.
 No workflow runs on Intel macOS. Jobs that only run `docker buildx imagetools`
 (manifest lists, alias promotion) set up buildx with `docker/setup-buildx-action`
 and `driver: docker`, never `useblacksmith/setup-docker-builder`: its no-`cache-key`
@@ -207,6 +208,7 @@ Then a gate step in `ci.yaml` rewrites the result:
 | `site` | the Docusaurus site |
 | `bootstrap` | `install.sh` and its pin fragments and stamp |
 | `desktop_updater` | `scripts/desktop-update/` and its Windows hand-off tests |
+| `windows_arm64` | `pm/`, `hermes_platform/`, `pyproject.toml`, `uv.lock`, `setup-hermes.ps1`, `scripts/install.ps1` and its suites, `hermes_cli/main_desktop.py`, `hermes_cli/windows_ssh_runtime.py`, `scripts/desktop-update/`, Windows build-dep scripts |
 | `remote_backends` | the SSH/Docker terminal backends, the terminal tool, their real-backend tests |
 | `uv_lock` | `pyproject.toml` or `uv.lock` |
 | `deps` | `pyproject.toml` |
@@ -225,23 +227,23 @@ of every suite that reads it.
 |---|---|---|---|
 | Detect affected areas | inline | always | never |
 | Python tests | `tests.yml` | `python` or `e2e` or `e2e_upgrade` | none of those lanes |
-| ↳ `Run tests (1/2, 2/2)` | | always inside `tests.yml` | |
+| ↳ `Run tests (1/6 … 6/6)` | | always inside `tests.yml` | |
 | ↳ `e2e` | | `e2e` lane (release or dispatch) | every PR and every push to `main` |
 | ↳ `e2e-upgrade-plan`, `e2e-upgrade (shard)` | | `e2e_upgrade` lane (release or dispatch) | every PR and every push |
-| OS-specific tests | `tests-os.yml` | `python` or `desktop_updater` or `e2e` or `e2e_upgrade` | none of those |
-| ↳ macOS (2 slices), Windows x64, Windows arm64 (2 slices) | | always inside `tests-os.yml`; the real Windows hand-off tests only with `desktop_updater` | |
-| ↳ Windows install + update E2E | `windows-install-update-e2e.yml` | `e2e_upgrade` (release or dispatch) | PRs and pushes |
+| OS-specific tests | `tests-os.yml` | `python` or `desktop_updater` or `windows_arm64` or `e2e` or `e2e_upgrade` | none of those |
+| ↳ macOS, Windows x64 | | always inside `tests-os.yml`; the real Windows hand-off tests only with `desktop_updater` | |
+| ↳ Windows arm64 | | `windows_arm64` lane (path-gated on PRs; always on for push, dispatch, and release) | PRs outside ARM64 paths |
+| ↳ Windows install + update E2E: `Plan Windows install + update journeys`, then one job per journey file | `windows-install-update-e2e.yml` | `e2e_upgrade` (release or dispatch) | PRs and pushes |
 | ↳ Windows E2E (real processes) | | `e2e` (release or dispatch) | PRs and pushes |
 | Python lints | `lint.yml` (one job) | `python` or `frontend`; the job itself skips a frontend-only push | neither |
 | ↳ Windows footguns + sibling guards, `ruff check .` (steps) | | `python` | frontend-only |
 | ↳ code health ratchet (step) | | PR (Python and TS) | push / dispatch / release |
-| ↳ ruff + ty diff (advisory steps) | | PR and `python` | push, or frontend-only |
+| ↳ ruff + ty diff gate (blocking on new production `ty` errors) | | PR and `python` | push, or frontend-only |
 | JS & TS checks | `js-tests.yml` | `frontend` | no frontend change |
 | Rust tests | `rust-tests.yml` | `rust` | no Rust change |
 | Catalog tests | `catalog-tests.yml` | `catalog` | no catalog data change |
 | Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |
 | Bootstrap installer | `bootstrap-installer.yml` | `bootstrap` | no installer change |
-| Desktop E2E | `e2e-desktop.yml` | **never** (`if: false`, deferred as flaky) | always |
 | Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch) | PRs and pushes |
 | Desktop update E2E | `e2e-desktop-update.yml` | `e2e_desktop_update` (release or dispatch) | PRs and pushes |
 | Docs Site | `docs-site-checks.yml` | `site` | no site change |
@@ -255,7 +257,7 @@ of every suite that reads it.
 | ↳ Lint Docker scripts (steps) | | `docker_meta` | no Docker meta change |
 | ↳ Supply-chain scan / PyPI upper bounds (steps) | | PR and `scan` / `deps` | push, or neither lane |
 | All required checks pass (v2) | inline | `always()` | never |
-| ↳ CI timing report (advisory steps of the gate job) | | `always()`. Saves a baseline on `main`; makes a diff report on PRs | never |
+| ↳ CI timing report and execution budget check (advisory steps of the gate job) | | `always()`. Saves a baseline on `main`; makes a diff report on PRs and checks per-lane execution budgets (`scripts/ci/ci_budgets.json`) | never |
 
 Steps inside one job keep what told the old jobs apart: the lane gate is the step's
 `if:`, each guard runs whether or not an earlier one failed (`!cancelled()`), any red
@@ -293,8 +295,7 @@ ones. OSV runs on a weekly schedule.
   first). A run cancelled while still waiting in the concurrency group never
   runs its gate at all, so it leaves no gate behind. Otherwise it fails as
   before.
-- **Release mode:** every required job must be `success`. Only the deferred
-  `e2e-desktop` may skip. The PR-only checks are steps of `repo-guards`, which
+- **Release mode:** every required job must be `success`. The PR-only checks are steps of `repo-guards`, which
   runs on every event, so they never reach the gate as a skip.
 
 Branch protection requires only this check. The `(v2)` suffix is deliberate.
@@ -361,7 +362,7 @@ branch protection.
 
 | Workflow | Trigger | What it does / skip conditions |
 |---|---|---|
-| `js-autofix.yml`, **auto-fix lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | `generate-patch` (no write access) runs `eslint --fix`. `apply-patch` (write access, never runs repo code) runs only when there are fixes. It pushes `bot/js-autofix` and opens an auto-merge PR. |
+| `js-autofix.yml`, **auto-fix lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | `generate-patch` (no write access) runs `oxlint --fix`. `apply-patch` (write access, never runs repo code) runs only when there are fixes. It pushes `bot/js-autofix` and opens an auto-merge PR. |
 | `archive-inputs.yml`, **Archive pinned PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `scripts/termux/runtime_libs.json`, its script, itself; `workflow_dispatch`; `workflow_call(sha)` | Verifies every pinned HTTP input and archives it to R2 (env `release-signing`). The archive step is skipped with a notice when R2 secrets are missing. |
 | `deploy-site.yml`, **Deploy Site** | `push: main` on `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. Shared `pages` group, queued. |
 | `skills-index.yml`, **Build Skills Index** | `schedule` 06:00 and 18:00 UTC; `push: main` on its script or itself; `workflow_dispatch` | `build-index` runs on the upstream repo only. `trigger-deploy` dispatches `deploy-site.yml` with the new index, and only on schedule or dispatch (not on the path push). |
@@ -373,7 +374,6 @@ branch protection.
 | Workflow | Schedule (UTC) | Other triggers | What it does |
 |---|---|---|---|
 | `canary-release.yml` | daily 06:41 | dispatch | See [Canary](#canary-releases) |
-| `canary-e2e.yml` | after each successful Canary Release | dispatch | A claim's E2E set on the canary commit. See [Canary E2E](#canary-e2e) |
 | `skills-index.yml` | 06:00, 18:00 | push, dispatch | See above |
 | `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `/docs/api/skills-index.json` is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
 | `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
@@ -388,10 +388,10 @@ There are three release paths, and none of them starts from a tag push:
 
 | | Canary | Stable | One-off / channel build |
 |---|---|---|---|
-| Entry | `canary-release.yml` (daily cron or dispatch) | `python scripts/release.py release …` → dispatches `stable-release.yml` | `python scripts/release.py --build-commit REV [--channel NAME] --publish` → dispatches `desktop-bundled-release.yml` |
-| Identity | `v<stable>+canary.<UTC>` tag, separate `hermes-canary` app | `rc.<N>-vX.Y.Z` attempt ref, then a `vX.Y.Z` receipt at publish | commit: `hermes-<sha7>` app; channel: `Hermes NAME` or stable branding |
-| Tests | native smokes of each bundle; afterwards, a claim's E2E set on its commit ([Canary E2E](#canary-e2e), report only) | full CI (strict) + Docker + Nix + PM bundle + install/update E2E + signed upgrade acceptance, per the claim's lanes | native smokes |
-| Publishes | canary feeds, canary GitHub prerelease | Docker versioned tag → `stable`/`latest`, R2 stable feeds, App Installer, Store, APT, GitHub release | commit/channel pages under R2; never a feed or Store |
+| Entry | `canary-release.yml` (daily cron or dispatch) → dispatches `stable-release.yml` | `python scripts/release.py release …` → dispatches `stable-release.yml` | `python scripts/release.py --build-commit REV [--channel NAME] --publish` → dispatches `desktop-bundled-release.yml` |
+| Identity | `canary.<UTC>-v<stable>` claim tag, separate `hermes-canary` app | `rc.<N>-vX.Y.Z` attempt ref, then a `vX.Y.Z` receipt at publish | commit: `hermes-<sha7>` app; channel: `Hermes NAME` or stable branding |
+| Tests | full Stable Release lanes except signed-package `upgrade` (plus diagnostic Linux); scheduled runs report red suites without blocking publication, tracked by `stable-release.yml` (`track-canary-red`) | full CI (strict) + Docker + Nix + PM bundle + install/update E2E + signed upgrade acceptance, per the claim's lanes | native smokes |
+| Publishes | canary feeds, canary Docker aliases (`:canary`, `:canary-desktop`), canary GitHub prerelease | Docker versioned tag → `stable`/`latest`, R2 stable feeds, App Installer, Store, APT, GitHub release | commit/channel pages under R2; never a feed or Store |
 
 Long-form reference: `website/docs/developer-guide/stable-releases.md`.
 
@@ -405,10 +405,11 @@ Long-form reference: `website/docs/developer-guide/stable-releases.md`.
   was skipped or cancelled.
 - **No new commits:** `release.py --canary` resumes an unpublished canary
   until its protected head is live, or does nothing.
-- **Flow:** `tag` runs `release.py --canary --publish`, which pushes the tag,
-  drafts the prerelease, and **dispatches `desktop-bundled-release.yml`**
-  (a separate run). `prune` deletes canaries older than 14 days (GitHub, plus
-  R2 when secrets are present).
+- **Flow:** `tag` runs `release.py --canary --publish`, which pushes the
+  `canary.<UTC>-v<stable>` claim tag, drafts the prerelease, and **dispatches
+  `stable-release.yml`** (a separate run titled `Canary release <tag>`).
+  `prune` deletes canaries older than 14 days (GitHub, plus R2 when secrets
+  are present, keeping the live canary head and APT pool).
 - **Manual:** `gh workflow run canary-release.yml` (on `main`).
 - A queued dispatch that a newer one superseded ends as `cancelled`. Only
   `failure` signals a canary failure.
@@ -417,25 +418,13 @@ Long-form reference: `website/docs/developer-guide/stable-releases.md`.
 
 `canary-e2e.yml`, **Canary E2E** (run name `Canary E2E on <commit>`)
 
-- **Runs:** on `workflow_run` when **Canary Release** completes, or on
-  `workflow_dispatch` (`commit`: a full SHA; empty tests the dispatched ref).
-- **Skipped:** `resolve` (and so every call) skips unless the canary run
-  succeeded, ran on the default branch and belongs to the upstream repo. The
-  calls also skip when an automatic run already passed that commit: with no
-  new commits the canary resumes its last tag and succeeds again. A dispatch
-  always runs the set.
+- **Runs:** `workflow_dispatch` only (`commit`: a full SHA; empty tests the
+  dispatched ref). Daily canaries run these suites inside **Stable Release**
+  instead, where `track-canary-red` updates the `install-e2e-red` tracker.
 - **Flow:** the same three calls `stable-release.yml` makes for its `ci`,
   `install-e2e` and `windows-live` lanes, with the same inputs, permissions
-  and secrets (none), on the commit the canary tagged. A `workflow_run` run's
-  `github.sha` is `main`'s tip when the event fired, so the commit comes from
-  the canary run's `head_sha` and is passed down explicitly.
-- **Effect:** reporting only. The canary never waits on it and nothing is
-  published. `install-e2e-red.yml` keeps one `install-e2e-red` issue in step
-  with the latest automatic run.
-- **Concurrency:** automatic runs that will test share group `canary-e2e-auto`,
-  queued. A dispatch or a run that will skip gets its own group, so it never
-  replaces a queued set. About 1,400 job-minutes and 45 minutes wall clock per
-  run.
+  and secrets (none), on the dispatched commit.
+- **Effect:** reporting only; nothing is published.
 - **Manual:** `gh workflow run canary-e2e.yml -f commit=<sha>`.
 
 ### Stable releases
@@ -509,8 +498,10 @@ Long-form reference: `website/docs/developer-guide/stable-releases.md`.
 pipeline for darwin-arm64, win32-x64/arm64 (+ universal bundle and Store
 bundle), and Termux. There is no Intel macOS (darwin-x64) build. The
 linux-x64/arm64 groups build AppImages on tag builds only, as **diagnostic**
-jobs: they stage to the tag archive, write no feed, and gate nothing
-(`scripts.releases.job_groups.DIAGNOSTIC_JOBS`).
+jobs: they stage to the tag archive and gate nothing
+(`scripts.releases.job_groups.DIAGNOSTIC_JOBS`). On canaries, `stable-release.yml`'s
+`publish-linux-updater` writes the Linux canary feeds only when both arches staged and passed
+the diagnostic smoke and `publish-canary` succeeded; its failure blocks nothing.
 
 | Mode | How it starts | Key inputs | Publishes |
 |---|---|---|---|
@@ -527,12 +518,11 @@ Inside one run:
   outputs. The matching `… result` job collapses them.
 - `smoke-*` call **`desktop-bundle-smoke.yml`**. It needs a staged SHA and
   skips after a failed `validate`.
-- `publish-win32-updater` / `publish-darwin-updater` require
-  `upload_release=true` and no `build_commit`/`channel`.
 - `stage-receipt-*` run only for `release-phase=candidate`. `stable-*` jobs
   run only for `release-phase=publish`.
-- `builds-table` runs only for a plain uploading tag build (canary).
-  `commit-builds-summary` runs only for commit builds.
+- `commit-builds-summary` runs only for commit builds. Release download tables
+  and channel feeds are published from `stable-release.yml` (for both stable
+  and canary).
 
 Re-smoke an already staged artifact without rebuilding:
 
@@ -546,11 +536,11 @@ gh workflow run desktop-bundle-smoke.yml --ref <test-branch> \
 
 | Workflow | Triggers | Notes |
 |---|---|---|
-| `install-e2e.yml`, **Install & Update E2E** | `workflow_dispatch`; `workflow_call` from stable and Canary E2E (`route=all`) | "Can a user on a released version get to this commit?" `pick-releases` samples release tags (newest, oldest, spread; `tag-count` or `install-ref`). `generate-matrix` expands `scripts/sandbox/generate-e2e-matrix.mjs` into linux/windows/macos legs. The bundled legs need `windows-bundle-manifest` / `macos-bundle-manifest` and a matching `route`. **Never runs on PRs or pushes**; daily only through Canary E2E. |
+| `install-e2e.yml`, **Install & Update E2E** | `workflow_dispatch`; `workflow_call` from Stable Release and manual Canary E2E (`route=all`) | "Can a user on a released version get to this commit?" `pick-releases` samples release tags (newest, oldest, spread; `tag-count` or `install-ref`). `generate-matrix` expands `scripts/sandbox/generate-e2e-matrix.mjs` into linux/windows/macos legs. The bundled legs need `windows-bundle-manifest` / `macos-bundle-manifest` and a matching `route`. **Never runs on PRs or pushes**; daily through Stable Release canary runs. |
 | `install-e2e-run.yml` | `workflow_call` | Linux/OS-agnostic leg: real `curl \| bash` install, then update. Unsupported method pairs skip (grey). |
 | `install-e2e-windows-run.yml` | `workflow_call` | Windows leg (Hermes-Setup.exe via AutoHotkey, `install.ps1`, app "Update now" under Playwright). Packaged-bundle arm only with `install-method=packaged-app`. Also called by stable for signed acceptance. |
 | `install-e2e-macos-run.yml` | `workflow_call` | macOS leg (script installs, Hermes-Setup.dmg, packaged-bundle arm). Also called by stable. |
-| `install-e2e-red.yml`, **Canary E2E red tracker** | `workflow_run` of Canary E2E; `workflow_dispatch` (`run-id`, `dry-run` default true) | Keeps one `install-e2e-red` issue in sync with the latest Canary E2E run a canary started: a red run opens or rewrites it, a green run closes it. Dispatched and skipped Canary E2E runs leave it alone. |
+| `install-e2e-red.yml`, **Canary E2E red tracker** | `workflow_dispatch` (`run-id`, `dry-run` default true) | Manual preview or replay of `tests/install/e2e-assets/red-tracker.mjs`. Automatic tracking runs inside `stable-release.yml` (`track-canary-red`) after every `Canary release` run (skipping stable/cancelled runs and non-gating diagnostic builds): a red run opens or rewrites `install-e2e-red`, a green run closes it. |
 
 ```sh
 gh workflow run install-e2e.yml --ref main -f route=all
@@ -595,22 +585,21 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `archive-inputs.yml` | Archive pinned PM inputs | main (paths), dispatch, call | none |
 | `bootstrap-installer-build.yml` | Bootstrap installer build | dispatch | none |
 | `bootstrap-installer.yml` | Bootstrap installer | R | ci |
-| `canary-e2e.yml` | Canary E2E | workflow_run(Canary Release completed), dispatch | none |
+| `canary-e2e.yml` | Canary E2E | dispatch | none |
 | `canary-release.yml` | Canary Release | cron daily 06:41, dispatch | none |
 | `catalog-tests.yml` | Catalog tests | R | ci |
 | `ci-review-comment.yml` | CI review comment | workflow_run(CI in_progress) | none |
 | `ci.yaml` | CI | PR, main, dispatch, call | stable, canary-e2e |
 | `deploy-site.yml` | Deploy Site | main (paths), release published, dispatch | skills-index (dispatch) |
-| `desktop-bundled-release.yml` | Desktop Bundled Release | dispatch, call | stable; canary/release.py (dispatch) |
+| `desktop-bundled-release.yml` | Desktop Bundled Release | dispatch, call | stable; commit/channel builds (dispatch) |
 | `desktop-bundle-smoke.yml` | Desktop bundle smoke | dispatch, call | desktop-bundled-release |
 | `docker.yml` | Docker Build, Test, and Publish | PR, main, call | stable |
 | `docs-search-monitor.yml` | Docs Search Monitor | cron 6 h, workflow_run(Deploy Site), dispatch | none |
 | `docs-site-checks.yml` | Docs Site Checks | R | ci |
 | `e2e-desktop-core.yml` | E2E Desktop core | R | ci |
 | `e2e-desktop-update.yml` | E2E Desktop update | R | ci |
-| `e2e-desktop.yml` | E2E Desktop | R | ci (disabled) |
 | `install-e2e-macos-run.yml` | install-e2e macos leg | R | install-e2e, stable |
-| `install-e2e-red.yml` | Canary E2E red tracker | workflow_run(Canary E2E), dispatch | none |
+| `install-e2e-red.yml` | Canary E2E red tracker | dispatch | none |
 | `install-e2e-run.yml` | Install & Update E2E (reusable) | R | install-e2e, macos leg |
 | `install-e2e-windows-run.yml` | install-e2e windows leg | R | install-e2e, stable |
 | `install-e2e.yml` | Install & Update E2E | dispatch, call | stable, canary-e2e |
@@ -646,9 +635,6 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 These match the YAML today and are listed so nobody mistakes them for live
 coverage:
 
-- **`e2e-desktop.yml`** is wired into `ci.yaml` with a bare `if: false`
-  (deferred as flaky). Keep it a bare `false`. An expression form once made
-  GitHub's parser reject the whole of `ci.yaml`.
 - **`archive-inputs.yml`** declares `workflow_call`, but nothing in this
   directory calls it.
 - Some file header comments are older than the "E2E only on release or

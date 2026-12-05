@@ -213,10 +213,6 @@ def _config_language_cached(hermes_home: str) -> str | None:
         return None
 
 
-def _config_language() -> str | None:
-    return _config_language_cached(_current_home())
-
-
 def reset_language_cache() -> None:
     """Invalidate cached language resolution, merged catalogs and every layer view (call after
     ``save_config`` changes ``display.language``, after a pack registers/unregisters, or after editing

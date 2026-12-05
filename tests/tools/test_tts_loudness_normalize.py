@@ -16,8 +16,9 @@ from unittest.mock import Mock
 import pytest
 
 from gateway.session_context import _UNSET, _VAR_MAP
-from tools import tts_tool, tts_tool_delivery
-from tools.tts_tool_delivery import _normalize_loudness, _normalize_loudness_enabled
+from speech.synthesis import delivery as tts_tool_delivery
+from speech.synthesis.delivery import _normalize_loudness, _normalize_loudness_enabled
+from tools import tts_tool
 
 
 @pytest.fixture(autouse=True)
@@ -174,5 +175,5 @@ def test_real_ffmpeg_lifts_a_quiet_voice_note(tmp_path, suffix, encoder):
     assert abs(after - (-16)) < 2.5, (before, after)
     assert not list(tmp_path.glob("*.loudnorm*"))
     if suffix == ".ogg":
-        from tools.tts_tool_delivery import _sniff_audio_container
+        from speech.synthesis.delivery import _sniff_audio_container
         assert _sniff_audio_container(str(audio)) == "ogg"

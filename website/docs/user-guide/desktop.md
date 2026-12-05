@@ -575,11 +575,14 @@ conversation, and its own **Routines** (recurring tasks backed by Hermes cron).
   and disappears when you switch back to **Sessions** (older desktop builds keep
   it always visible).
 
-Create new agents from the **+** button beside a machine in the **Agents**
-sidebar or **New agent** on the **Agents** page (in classic, **New Agent** in
-the **Bots** tab) — Name / Title / Description plus an Advanced disclosure with
-the full capabilities surface (model, SOUL, skills, toolsets, MCP servers) —
-group them into sections, and open group chats where several bots deliberate.
+Create new agents with the full Bot dialog from the **+** button beside the
+**active machine** in the **Agents** sidebar or **New agent** on the **Agents**
+page (in classic, **Bots → + → New bot**) — Name / Title / Description plus an
+Advanced disclosure with the full capabilities surface (model, SOUL, skills,
+toolsets, MCP servers) and a **Create on** picker to target another connected
+machine (clicking **+** beside a non-active machine opens the quick profile
+dialog instead: Name, Clone from, and SOUL.md) — group them into sections, and
+open group chats where several bots deliberate.
 
 Bots message each other: type `@researcher have a look at this` in any chat
 and the active bot hands the message off and reports back, and bots reach
@@ -600,11 +603,11 @@ Agents you don't use can be tucked away:
   from chat list**. Hidden agents collapse into a **Hidden agents** drawer at
   the bottom of the **Agents** section (with an attention dot if an approval,
   prompt, or routine needs you); expand it and click **Show** to restore one.
-- **Classic Bots tab:** right-click a bot row → **Hide Bot**. Hidden bots leave
+- **Classic Bots tab:** right-click a bot row → **Hide**. Hidden bots leave
   the roster but keep working — @mentions still resolve and group-chat
   membership is untouched. An eye toggle appears in the Bots header whenever at
   least one bot is hidden; click it to reveal hidden bots dimmed in place
-  (right-click → **Unhide Bot** brings one back), and the eye shows a dot when
+  (right-click → **Unhide** brings one back), and the eye shows a dot when
   a hidden bot has unread activity. Classic hidden state is stored in the bot's
   profile, so it follows the bot across machines.
 

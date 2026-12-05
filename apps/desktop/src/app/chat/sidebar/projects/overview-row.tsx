@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
+import { replaceEqualDeep } from '@tanstack/react-query'
 import type * as React from 'react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { type NewSessionSplitHandler, startNewSessionDrag } from '@/app/chat/new-session-drag'
 import { Codicon } from '@/components/ui/codicon'
@@ -134,14 +135,56 @@ export function ProjectOverviewRow({
   // The tree payload previews only the most-recent few sessions per project
   // (kept light on purpose); "Show all" hydrates THIS project's lanes on demand
   // rather than widening every project's preview window.
-  const [expanded, setExpanded] = useState<SidebarProjectTree | null>(null)
+  const [expanded, setExpanded] = useState<{ forProject: SidebarProjectTree; tree: SidebarProjectTree } | null>(null)
   const [expanding, setExpanding] = useState(false)
+
+  // Keep an inline "Show all" expansion in sync with the backend overview node
+  // (mirroring `useEnteredProjectSessions`). Without this, `expanded` stays
+  // frozen at click time: sessions created afterwards disappear as soon as
+  // newer chats push them past the 3-row `previewSessions` cap, and older rows
+  // keep stale timestamps. `projects.tree` preserves unchanged nodes by
+  // reference (`replaceEqualDeep`), so this only refetches when this project
+  // actually changed.
+  useEffect(() => {
+    if (!expanded || !open) {
+      return
+    }
+
+    if (!projectProfile()) {
+      setExpanded(null)
+
+      return
+    }
+
+    if (expanded.forProject === project) {
+      return
+    }
+
+    let cancelled = false
+    const snapshot = project
+
+    void fetchProjectSessions(project.id, { supersedable: false })
+      .then(tree => {
+        if (!cancelled && tree) {
+          setExpanded(current => (current ? { forProject: snapshot, tree: replaceEqualDeep(current.tree, tree) } : current))
+        }
+      })
+      .catch(() => {
+        // Best-effort background refresh: keep the already-expanded rows.
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [expanded, open, project])
+
   const limit = showAllSessions || expanded ? Infinity : PROJECT_PREVIEW_COUNT
   const fetched = (previewSessions ?? []).slice(0, limit)
   const recent = fetched.length ? fetched : latestProjectSessions(project, limit)
   // The hydrated lanes come straight from the backend, so — like the drill-in
   // (index.tsx) — they haven't been through the tree's exclusion filter yet.
-  const visible = expanded && isSessionHidden ? excludeProjectSessions(expanded, isSessionHidden) : expanded
+  const expandedTree = expanded?.tree ?? null
+  const visible = expandedTree && isSessionHidden ? excludeProjectSessions(expandedTree, isSessionHidden) : expandedTree
   const preview = renderRows ? (visible ? expandedProjectSessions(recent, visible) : recent) : []
   // Once hydrated, the whole project is reachable but mounts a page at a time
   // (a project can hold thousands of chats; the collapsed preview stays 3).
@@ -170,9 +213,14 @@ export function ProjectOverviewRow({
       return
     }
 
+    const snapshot = project
     setExpanding(true)
     fetchProjectSessions(project.id, { supersedable: false })
-      .then(tree => void (tree && setExpanded(tree)))
+      .then(tree => {
+        if (tree) {
+          setExpanded({ forProject: snapshot, tree })
+        }
+      })
       .catch(() => onEnter?.(project.id))
       .finally(() => setExpanding(false))
   }

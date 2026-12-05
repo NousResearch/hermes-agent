@@ -22,6 +22,30 @@ describe('annotateInPage overlay', () => {
     expect(document.querySelector('hermes-annotate')).toBeNull()
   })
 
+  // A page with `html { zoom: 0.9 }` drew the
+  // hover box at 90% of the target's coordinates, above and left of it.
+  it('cancels the page zoom it inherits from <html>', () => {
+    const root = document.documentElement as HTMLElement & { currentCSSZoom?: number }
+    let zoom = 0.9
+    Object.defineProperty(root, 'currentCSSZoom', { configurable: true, get: () => zoom })
+
+    try {
+      const api = annotateInPage(document)
+      api.install()
+      const node = document.querySelector('hermes-annotate') as HTMLElement
+
+      expect(Number(node.style.getPropertyValue('zoom'))).toBeCloseTo(1 / 0.9, 5)
+
+      zoom = 1
+      api.relocate()
+
+      expect(node.style.getPropertyValue('zoom')).toBe('')
+      api.teardown()
+    } finally {
+      delete (root as { currentCSSZoom?: number }).currentCSSZoom
+    }
+  })
+
   it('numbers the markers for stacked pins', () => {
     const api = annotateInPage(document)
     api.install()

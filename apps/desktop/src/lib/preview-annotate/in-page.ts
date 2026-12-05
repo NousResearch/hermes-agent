@@ -383,6 +383,28 @@ export function annotateInPage(doc: Document): AnnotateInPage {
     return hit
   }
 
+  /**
+   * The host hangs off <html>, so it inherits
+   * a page's `html { zoom }`. Rects from getBoundingClientRect are viewport
+   * px, but `left/top` inside a zoomed subtree get scaled again: at zoom 0.9
+   * the outline landed at 90% of the target's position, above and left of
+   * the element under the cursor. Counter-zoom the host so its CSS px are
+   * viewport px. Re-checked every frame: a media query can change the zoom.
+   */
+  const unzoom = () => {
+    if (!host) {
+      return
+    }
+
+    const page = (doc.documentElement as Element & { currentCSSZoom?: number }).currentCSSZoom
+    const want = typeof page === 'number' && page > 0 && Math.abs(page - 1) > 0.0001 ? String(1 / page) : ''
+
+    if (host.getAttribute('data-annotate-unzoom') !== want) {
+      host.setAttribute('data-annotate-unzoom', want)
+      host.style.setProperty('zoom', want)
+    }
+  }
+
   const place = (el: HTMLElement, rect: AnnotatePageRect) => {
     style(el, {
       height: `${Math.max(1, rect.height)}px`,
@@ -393,6 +415,8 @@ export function annotateInPage(doc: Document): AnnotateInPage {
   }
 
   const relocate = () => {
+    unzoom()
+
     for (let i = 0; i < livePins.length; i++) {
       const pin = livePins[i]
 
@@ -543,6 +567,7 @@ export function annotateInPage(doc: Document): AnnotateInPage {
     shadow.appendChild(marquee)
     shadow.appendChild(pinsLayer)
     doc.documentElement.appendChild(host)
+    unzoom()
   }
 
   const onMove = (event: MouseEvent) => {
@@ -562,6 +587,7 @@ export function annotateInPage(doc: Document): AnnotateInPage {
       return
     }
 
+    unzoom()
     const hit = underPoint(event.clientX, event.clientY)
 
     if (!hit) {

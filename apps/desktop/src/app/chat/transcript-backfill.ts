@@ -18,7 +18,8 @@
 import {
   dropPageFoldsCutByTheBoundary,
   dropPageRowsOfStoppedTurns,
-  dropReceiptTurnsThePageHolds
+  dropReceiptTurnsThePageHolds,
+  keepLiveTurnsCutByTheBoundary
 } from '@/app/chat/transcript-receipt-turns'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
@@ -441,11 +442,139 @@ interface StoredRowSlot {
  *  everything trailing it from the grafted window so the pending-turn reconcilers every caller
  *  runs next see the same boundary as the short-chat path and re-attach live streams and queued
  *  follow-ups in order. */
-function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
+function withoutLiveTurnsThePageStores(
+  trailing: ChatMessage[],
+  page: ChatMessage[],
+  previous: ChatMessage[]
+): ChatMessage[] {
   const stored = new Set(page.flatMap(message => (message.submissionId ? [`user-${message.submissionId}`] : [])))
   const start = trailing.findIndex(message => message.role === 'user' && stored.has(message.id))
 
-  return start < 0 ? trailing : trailing.slice(0, start)
+  return start < 0 ? withoutLivePromptsThePageStores(trailing, page, previous) : trailing.slice(0, start)
+}
+
+const promptText = (message: ChatMessage) => chatMessageText(message).replace(/\s+/g, ' ').trim()
+
+const isUnboundPrompt = (message: ChatMessage) =>
+  message.role === 'user' && message.rowId === undefined && !message.hidden && !message.submissionId
+
+/**
+ * A stored prompt row carries no send id when the backend that wrote it does not persist one,
+ * so the send-id match above never fires and the live prompt drew again under its stored copy,
+ * with the running stream after it (#162028). Without a send id the pairing is by words and
+ * send order:
+ * - Only a stored prompt newer than every row the window holds can be a live prompt's copy;
+ *   an older row is an earlier send of the same words (or one the page reached back to).
+ * - The page stores sends in the order they were made, and queued follow-ups (not sent yet)
+ *   come after them, so each such stored prompt pairs with the earliest unpaired live prompt
+ *   with its words.
+ * - Paired live prompts go. The running turn is cut at its paired prompt, as the send-id path
+ *   does, only when no later live prompt was sent (has a reply drawn after it, or no turn is
+ *   streaming so it cannot be a queued follow-up); otherwise a later send has no stored copy
+ *   and must stay. An earlier paired prompt takes its settled live reply with it when the
+ *   page draws a stored reply after its stored copy.
+ */
+function withoutLivePromptsThePageStores(
+  trailing: ChatMessage[],
+  page: ChatMessage[],
+  previous: ChatMessage[]
+): ChatMessage[] {
+  const newestHeld = Math.max(0, ...previous.flatMap(transcriptRowIds))
+  // Stored prompts newer than the window, by words, in send order.
+  const unpaired = new Map<string, number[]>()
+
+  page.forEach((message, index) => {
+    if (
+      message.role === 'user' &&
+      message.rowId !== undefined &&
+      message.rowId > newestHeld &&
+      !message.submissionId &&
+      !message.hidden
+    ) {
+      const text = promptText(message)
+
+      if (text) {
+        unpaired.set(text, [...(unpaired.get(text) ?? []), index])
+      }
+    }
+  })
+
+  if (!unpaired.size) {
+    return trailing
+  }
+
+  // Live prompt index -> the page index of its stored copy.
+  const paired = new Map<number, number>()
+
+  trailing.forEach((message, index) => {
+    const queue = isUnboundPrompt(message) ? unpaired.get(promptText(message)) : undefined
+    const stored = queue?.shift()
+
+    if (stored !== undefined) {
+      paired.set(index, stored)
+    }
+  })
+
+  if (!paired.size) {
+    return trailing
+  }
+
+  const last = Math.max(...paired.keys())
+
+  const nextPrompt = (rows: ChatMessage[], index: number) => {
+    const end = rows.findIndex((message, at) => at > index && message.role === 'user')
+
+    return end < 0 ? rows.length : end
+  }
+
+  // A queued follow-up waits only while a turn streams; with no stream after the last
+  // paired prompt, every later live prompt was sent, reply drawn yet or not.
+  const streaming = trailing.some((message, index) => index > last && message.role === 'assistant' && message.pending)
+
+  // A prompt was sent when a reply follows it before the next prompt.
+  const sent = (index: number) =>
+    !streaming || trailing.slice(index + 1, nextPrompt(trailing, index)).some(message => message.role === 'assistant')
+
+  const laterSend = trailing.some((message, index) => index > last && isUnboundPrompt(message) && sent(index))
+
+  // The pending-turn reconcilers that re-attach a cut stream read a queued follow-up with the
+  // running prompt's own words as that prompt's stored copy and drop it, so with such a twin
+  // queued the running turn stays drawn as is and only its paired prompt goes.
+  const queuedTwin = trailing.some(
+    (message, index) =>
+      index > last && isUnboundPrompt(message) && !sent(index) && promptText(message) === promptText(trailing[last])
+  )
+
+  const cutsRunningTurn = !laterSend && !queuedTwin
+  const dropped = new Set(paired.keys())
+
+  // A paired prompt that stays out of the cut takes its settled live reply with it when the
+  // page draws a stored reply after its stored copy: both would draw otherwise.
+  for (const [index, stored] of paired) {
+    if (cutsRunningTurn && index === last) {
+      continue
+    }
+
+    const pageReply = page
+      .slice(stored + 1, nextPrompt(page, stored))
+      .some(message => message.role === 'assistant')
+
+    if (!pageReply) {
+      continue
+    }
+
+    for (let at = index + 1; at < nextPrompt(trailing, index); at += 1) {
+      const message = trailing[at]
+
+      if (message.role === 'assistant' && message.rowId === undefined && !message.pending) {
+        dropped.add(at)
+      }
+    }
+  }
+
+  const kept = cutsRunningTurn ? trailing.slice(0, last) : trailing
+
+  return kept.filter((_, index) => !dropped.has(index))
 }
 
 /**
@@ -461,10 +590,14 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     return refreshedTail
   }
 
-  const refreshedIds = new Set(refreshedTail.map(message => message.id))
+  // A turn the window watched live and the page cut at its boundary keeps the
+  // window's whole bubble; the page's partial copy goes (#162028).
+  const cut = keepLiveTurnsCutByTheBoundary(previous, refreshedTail)
+  const page = cut.page
+  const refreshedIds = new Set(page.map(message => message.id))
   const refreshedBySource = new Map<number, ChatMessage>()
 
-  for (const message of refreshedTail) {
+  for (const message of page) {
     for (const rowId of transcriptRowIds(message)) {
       refreshedBySource.set(rowId, message)
     }
@@ -473,7 +606,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   const byRowId = new Map<number, StoredRowSlot>()
   // A turn the page holds whole is the page's to draw, whatever stored ids
   // its live rows managed to bind (see transcript-receipt-turns).
-  const receiptDrop = dropReceiptTurnsThePageHolds(previous, refreshedTail)
+  const receiptDrop = dropReceiptTurnsThePageHolds(cut.window, page)
   // Local notices of a dropped turn, keyed by the page row they precede.
   const anchored = new Map<number, ChatMessage[]>()
 
@@ -545,10 +678,11 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
       receiptDrop.window.filter(message => !anchorNotice(message)),
       false
     ),
-    refreshedTail
+    page,
+    previous
   )
 
-  const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, refreshedTail))
+  const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, page))
   const refreshedTrailing = place(freshRows, true)
 
   const stored = [...byRowId.entries()]
@@ -598,13 +732,15 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
     // prefix row keeps travelling in front of the refreshed tail, and so does
     // an unstored row the page has no copy of (it can only have come from an
     // older page).
-    const refreshedIds = new Set(refreshedTail.map(message => message.id))
+    // A live bubble in the prefix whose turn the page cut at its boundary is the
+    // whole turn; the page's partial copy of it goes (#162028).
+    const cut = keepLiveTurnsCutByTheBoundary(previous.slice(0, anchor), refreshedTail)
+    const tail = cut.page
+    const refreshedIds = new Set(tail.map(message => message.id))
 
-    const prefix = previous
-      .slice(0, anchor)
-      .filter(message => message.rowId !== undefined || !refreshedIds.has(message.id))
+    const prefix = cut.window.filter(message => message.rowId !== undefined || !refreshedIds.has(message.id))
 
-    return retainCompletedTurnTools(prefix.length ? [...prefix, ...refreshedTail] : refreshedTail, previous)
+    return retainCompletedTurnTools(prefix.length ? [...prefix, ...tail] : tail, previous)
   }
 
   const refreshedIds = new Set(refreshedTail.map(message => message.id))

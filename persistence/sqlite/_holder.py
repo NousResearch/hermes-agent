@@ -695,6 +695,14 @@ class StoreHolder:
                 conn = self._get_read_conn(warn=False)
                 if conn is not None:
                     return conn
+                # If the retry hit a SQLite open error (backoff) or fd-headroom ceiling, degrade
+                # immediately without waiting out the rest of wait_s or logging pool saturation.
+                with self._read_conns_lock:
+                    failed_at = self._read_open_failed_at
+                    backing_off = failed_at and time.monotonic() - failed_at < _READ_OPEN_RETRY_SECONDS
+                    closed = self._read_conns_closed
+                if closed or backing_off or not _fd_headroom_ok():
+                    return None
                 if not notified or time.monotonic() >= deadline:
                     break
         note_read_pool_exhausted(self.db_path)
@@ -717,6 +725,31 @@ class StoreHolder:
         ``pooled_only``: None instead of the writer connection when no pooled reader is available."""
         return self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only)
 
+    def _release_thread_read_conn(self) -> None:
+        depth = getattr(self._thread_read_conn, "depth", 0) - 1
+        if depth > 0:
+            self._thread_read_conn.depth = depth
+            return
+        conn = getattr(self._thread_read_conn, "conn", None)
+        self._thread_read_conn.depth = 0
+        self._thread_read_conn.conn = None
+        if conn is None:
+            return
+        returned = False
+        with self._read_conns_lock:
+            if not self._read_conns_closed:
+                try:
+                    self._read_pool.put_nowait(conn)
+                    returned = True
+                except queue.Full:
+                    pass
+        if returned:
+            self._read_budget.notify_slot_returned()
+        else:
+            # close() drained the pool (or queue.Full: unreachable while
+            # permits == maxsize, load-bearing if they drift): surplus.
+            self._close_read_conn(conn)
+
     @contextmanager
     def _read_ctx_gen(self, *, reopen: bool = True, pooled_only: bool = False) -> Generator[Optional[sqlite3.Connection], None, None]:
         check_storage_io("read")
@@ -724,11 +757,15 @@ class StoreHolder:
         if pinned is not None:
             yield pinned
             return
-        # Nested _read_ctx() on the same thread reuses its already-checked-out pooled connection:
-        # avoids consuming a second permit and prevents self-deadlock while waiting for a slot.
+        # Nested _read_ctx() on the same thread reuses its already-checked-out pooled connection
+        # with an independent lease refcount so overlapping exits only return the connection on the last exit.
         active = getattr(self._thread_read_conn, "conn", None)
         if active is not None:
-            yield active
+            self._thread_read_conn.depth = getattr(self._thread_read_conn, "depth", 0) + 1
+            try:
+                yield active
+            finally:
+                self._release_thread_read_conn()
             return
         self._log_reopen_notice("read")
         if pooled_only:
@@ -741,24 +778,11 @@ class StoreHolder:
             conn = self._checkout_read_conn()
         if conn is not None:
             self._thread_read_conn.conn = conn
+            self._thread_read_conn.depth = 1
             try:
                 yield conn
             finally:
-                self._thread_read_conn.conn = None
-                returned = False
-                with self._read_conns_lock:
-                    if not self._read_conns_closed:
-                        try:
-                            self._read_pool.put_nowait(conn)
-                            returned = True
-                        except queue.Full:
-                            pass
-                if returned:
-                    self._read_budget.notify_slot_returned()
-                else:
-                    # close() drained the pool (or queue.Full: unreachable while
-                    # permits == maxsize, load-bearing if they drift): surplus.
-                    self._close_read_conn(conn)
+                self._release_thread_read_conn()
             return
         if pooled_only:
             yield None

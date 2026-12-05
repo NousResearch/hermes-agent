@@ -130,14 +130,21 @@ def test_prune_sessions_preserves_committed_ids_on_later_batch_contention(backen
     assert len(result.deleted_ids) == 10
 
 
-def test_prune_empty_ghost_sessions_clears_parent_ref_across_batches(backend, scope_a, tmp_path, monkeypatch):
+def test_prune_empty_ghost_sessions_clears_parent_ref_for_ordinary_child_and_keeps_compression_root(backend, scope_a, tmp_path, monkeypatch):
     store = backend.open(scope_a)
     old = time.time() - 3 * 86400
     payloads = [
+        # Ordinary empty ghost whose surviving non-ghost child MUST be detached (parent_session_id = NULL).
         {"id": "ghost-parent", "source": "tui", "started_at": old, "ended_at": old + 1, "end_reason": "completed", "model": "m", "messages": []},
-        {"id": "ghost-child", "source": "tui", "started_at": old + 2, "ended_at": old + 3, "end_reason": "completed", "model": "m", "parent_session_id": "ghost-parent", "messages": []},
+        {"id": "surviving-child", "source": "tui", "started_at": old + 2, "ended_at": old + 3, "end_reason": "completed", "model": "m", "parent_session_id": "ghost-parent", "messages": [{"role": "user", "content": "keep me", "timestamp": old + 2}]},
+        # Empty compression root whose surviving continuation MUST keep the root alive.
+        {"id": "comp-root", "source": "tui", "started_at": old, "ended_at": old + 1, "end_reason": "compression", "model": "m", "messages": []},
+        {"id": "comp-cont", "source": "tui", "started_at": old + 2, "ended_at": old + 3, "end_reason": "completed", "model": "m", "parent_session_id": "comp-root", "messages": [{"role": "user", "content": "continued", "timestamp": old + 2}]},
     ]
-    assert store.maintenance.import_sessions(payloads).imported == 2
+    assert store.maintenance.import_sessions(payloads).imported == 4
     monkeypatch.setattr(maint_mod, "_PRUNE_TX_BATCH", 1)
     removed = store.maintenance.prune_empty_ghost_sessions(media_root=str(tmp_path))
-    assert sorted(str(x) for x in removed) == ["ghost-child", "ghost-parent"]
+    assert [str(x) for x in removed] == ["ghost-parent"]
+    assert store.sessions.get("surviving-child").parent_session_id is None
+    assert store.sessions.get("comp-root") is not None
+    assert store.sessions.get("comp-cont").parent_session_id == "comp-root"

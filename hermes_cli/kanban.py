@@ -1149,6 +1149,22 @@ def _cmd_stats(args: argparse.Namespace) -> int:
     age = stats["oldest_ready_age_seconds"]
     if age is not None:
         print(f"\nOldest ready task age: {int(age)}s")
+    overdue = stats.get("scheduled_overdue") or []
+    if overdue:
+        # ``scheduled`` is not a stalled state, so without this line a parked
+        # card with an elapsed marker reads as a healthy board (t_ddceaa65).
+        print(f"\n⚠ scheduled past their SCHEDULED_UNTIL marker: {len(overdue)}")
+        for row in overdue:
+            if row["state"] == "invalid":
+                where = f"marker unreadable ({row['marker']!r})"
+            elif row["state"] == "body_marker":
+                where = f"marker in the card body only ({row['marker']!r})"
+            elif row["state"] == "stale":
+                where = (f"marker stale ({int((row['overdue_seconds'] or 0) / 3600)}h overdue, "
+                         f"NOT promoted — re-park or unblock)")
+            else:
+                where = f"overdue {int((row['overdue_seconds'] or 0) / 3600)}h"
+            print(f"  {row['id']:10s}  {where}")
     return 0
 
 

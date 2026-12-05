@@ -807,6 +807,105 @@ def _rule_stale_running(task, events, runs, now, cfg) -> list[Diagnostic]:
     )]
 
 
+def _rule_scheduled_marker_overdue(task, events, runs, now, cfg) -> list[Diagnostic]:
+    """``scheduled`` past its ``SCHEDULED_UNTIL`` marker, or with a marker that
+    cannot be read.
+
+    The marker is documented on ``kanban_schedule`` as the wake-up contract, and
+    the dispatcher promotes a due card on its normal pass — so a card still
+    ``scheduled`` after the grace window means either the tick is not running or
+    the marker is garbage. Both are otherwise invisible: ``scheduled`` is not a
+    stalled state in ``kanban stats`` (t_ddceaa65).
+    """
+    if _task_field(task, "status") != "scheduled":
+        return []
+    reason = None
+    scheduled_ts = 0
+    for ev in reversed(list(events)):
+        if _event_kind(ev) == "scheduled":
+            reason = _parse_payload(ev).get("reason")
+            scheduled_ts = _event_ts(ev)
+            break
+    from hermes_cli.kanban_db_scheduled import (
+        SCHEDULED_MARKER_STALE_AFTER_SECONDS,
+        parse_scheduled_marker,
+    )
+
+    raw, due = parse_scheduled_marker(reason)
+    source = "reason"
+    if raw is None:
+        # A marker in the card BODY is never read by a sweep; report it instead
+        # of trusting it (that is the silent-park shape this rule exists for).
+        body_raw, _ = parse_scheduled_marker(_task_field(task, "body"))
+        if body_raw is not None:
+            raw, due, source = body_raw, None, "body"
+    if raw is None:
+        return []  # a markerless park is a human state, not distress
+    task_id = _task_field(task, "id")
+    if due is None:
+        why = ("sits in the card body, which no sweep reads" if source == "body"
+               else "is not a parseable ISO-8601 timestamp")
+        actions = (
+            [_cli_hint(f"Re-park with an ISO marker in the reason: hermes kanban show {task_id}",
+                       f"hermes kanban show {task_id}", suggested=True)]
+            if task_id else []
+        )
+        return [Diagnostic(
+            kind="scheduled_marker_invalid", severity="warning",
+            title="Scheduled marker cannot be honoured",
+            detail=f"This card is parked and its SCHEDULED_UNTIL marker ({raw!r}) {why}, so no "
+                   f"dispatcher pass can ever wake it. Re-schedule it with an ISO marker in the "
+                   f"schedule reason, or unblock it explicitly.",
+            actions=actions,
+            first_seen_at=scheduled_ts or int(now), last_seen_at=scheduled_ts or int(now),
+            data={"marker": raw, "source": source},
+        )]
+    grace = float(cfg.get("scheduled_overdue_grace_seconds", 300))
+    overdue_seconds = now - due
+    if overdue_seconds > SCHEDULED_MARKER_STALE_AFTER_SECONDS:
+        # Beyond the staleness window the dispatcher deliberately does NOT wake
+        # the card: the window it was waiting for has closed, so running it now
+        # would act on a world that moved on. Report it instead.
+        stale_hours = int(overdue_seconds / 3600)
+        stale_actions: list[DiagnosticAction] = [
+            DiagnosticAction(kind="unblock", label="Unblock the card now", suggested=True),
+        ]
+        if task_id:
+            cmd = f"hermes kanban schedule {task_id} --reason 'SCHEDULED_UNTIL=<ISO8601>'"
+            stale_actions.append(_cli_hint(f"Re-park it deliberately: {cmd}", cmd))
+        return [Diagnostic(
+            kind="scheduled_marker_overdue", severity="error",
+            title=f"Scheduled marker passed {stale_hours}h ago and is stale",
+            detail=f"This card's SCHEDULED_UNTIL marker closed more than "
+                   f"{int(SCHEDULED_MARKER_STALE_AFTER_SECONDS / 3600)}h ago, so the dispatcher "
+                   f"deliberately did not promote it — a window that has closed must never fire "
+                   f"late. Re-park it with a fresh marker, or unblock it explicitly.",
+            actions=stale_actions,
+            first_seen_at=due, last_seen_at=due, count=1,
+            data={"marker": raw, "due_at": due, "overdue_seconds": int(overdue_seconds),
+                  "state": "stale"},
+        )]
+    if overdue_seconds < grace:
+        return []
+    actions: list[DiagnosticAction] = [
+        DiagnosticAction(kind="unblock", label="Unblock the card now", suggested=True),
+    ]
+    if task_id:
+        cmd = f"hermes kanban events {task_id}"
+        actions.append(_cli_hint(f"Check the wake path: {cmd}", cmd))
+    return [Diagnostic(
+        kind="scheduled_marker_overdue", severity="error",
+        title=f"Scheduled marker passed {int(overdue_seconds / 3600)}h ago",
+        detail="This card's SCHEDULED_UNTIL marker elapsed but the card is still 'scheduled'. "
+               "The dispatcher promotes a due card on its next pass, so the tick is not running "
+               "(or the marker was written after the last pass). A parked card also gates every "
+               "child card behind it while the board reports healthy.",
+        actions=actions,
+        first_seen_at=due, last_seen_at=due, count=1,
+        data={"marker": raw, "due_at": due, "overdue_seconds": int(overdue_seconds)},
+    )]
+
+
 # Order matters: earlier rules render first on severity ties.
 _RULES: list[RuleFn] = [
     _rule_hallucinated_cards,
@@ -818,6 +917,7 @@ _RULES: list[RuleFn] = [
     _rule_running_with_open_parents,
     _rule_stuck_in_blocked,
     _rule_block_unblock_cycling,
+    _rule_scheduled_marker_overdue,
     _rule_stranded_in_ready,
     _rule_stale_running,
 ]
@@ -838,6 +938,9 @@ DEFAULT_CONFIG = {
     # still `running` an hour past its expiry means every reclaim path declined
     # it. Same hour the heartbeat backstop uses.
     "stale_running_grace_seconds": 60 * 60,
+    # A due `scheduled` card is promoted on the dispatcher's next tick; only a
+    # tick that is not running (or a marker written later) leaves it parked.
+    "scheduled_overdue_grace_seconds": 5 * 60,
 }
 
 

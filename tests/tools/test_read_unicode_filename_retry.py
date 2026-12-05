@@ -71,3 +71,33 @@ class TestNearMissSuggestion:
         result = json.loads(read_file_tool(str(ws / "zzz_qqq.bin")))
         sims = result.get("similar_files") or []
         assert not any("AGENTS.md" in s for s in sims)
+
+
+class TestUnicodeVariantRepairDocuments:
+    """Extractable documents (.docx/.pdf/...) read through read_file_bytes, not the text path.
+    iOS uploads keep NFD names ("Travail économie.docx"); the model retypes them as NFC."""
+
+    @staticmethod
+    def _docx(path, text):
+        import zipfile
+        w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        with zipfile.ZipFile(path, "w") as package:
+            package.writestr("[Content_Types].xml", "<Types/>")
+            package.writestr("word/document.xml",
+                             f'<w:document xmlns:w="{w}"><w:body><w:p><w:r><w:t>{text}</w:t></w:r>'
+                             "</w:p></w:body></w:document>")
+
+    def test_nfc_spelling_of_nfd_document_repairs(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+        nfd = unicodedata.normalize("NFD", "Travail économie.docx")
+        self._docx(tmp_path / nfd, "sentinel paragraph")
+        result = json.loads(read_file_tool(str(tmp_path / unicodedata.normalize("NFC", nfd))))
+        assert not result.get("error"), result
+        assert "sentinel paragraph" in result.get("content", "")
+
+    def test_missing_document_still_not_found(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+        result = json.loads(read_file_tool(str(tmp_path / "absent.docx")))
+        assert result.get("error")

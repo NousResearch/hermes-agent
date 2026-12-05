@@ -717,6 +717,9 @@ class SessionListingMixin:
             """A reset or compression child carried this row's conversation on (the store's ``continued``)."""
             if row["end_reason"] == END_REASON_COMPRESSION:
                 return True
+            # A reset child's marker outlives a resume: the parent has to be ended *now* (#143767).
+            if row["end_reason"] not in _RESET_END_REASONS:
+                return False
             for child in table.values():
                 if child.get("parent_session_id") != sid:
                     continue

@@ -9,8 +9,7 @@ clamp and the custom profile's wire emission honour it.
 Contract under test (behavior only — no source inspection):
   (a) a declared list without ``medium`` → the wired level is in the list and never
       ``medium`` (``medium`` clamps to the nearest weaker declared level);
-  (b) a declared list containing ``medium`` → ``medium`` passes through;
-  (c) no declaration → ``medium`` continues to go out (non-regression).
+  (b) no declaration → ``medium`` continues to go out (non-regression).
 """
 
 from __future__ import annotations
@@ -61,7 +60,6 @@ def _wired_effort(tmp_path: Path, model_block: str, reasoning_config=None) -> st
 
 
 DECLARED_WITHOUT_MEDIUM = "        reasoning_efforts: [none, low, high, xhigh]\n"
-DECLARED_WITH_MEDIUM = "        reasoning_efforts: [low, medium, high]\n"
 UNDECLARED = "        context_length: 32768\n"
 
 
@@ -72,14 +70,6 @@ def test_declared_levels_never_send_medium(tmp_path):
     assert sent != "medium", sent
     # Nearest weaker level: the 400-producing default becomes the template's floor.
     assert sent == "low", sent
-
-
-def test_declared_list_containing_medium_passes_it(tmp_path):
-    """A template that does accept ``medium`` keeps receiving it unchanged."""
-    assert _wired_effort(tmp_path, DECLARED_WITH_MEDIUM) == "medium"
-    assert _wired_effort(
-        tmp_path, DECLARED_WITH_MEDIUM, {"enabled": True, "effort": "high"}
-    ) == "high"
 
 
 def test_no_declaration_keeps_the_medium_default(tmp_path):

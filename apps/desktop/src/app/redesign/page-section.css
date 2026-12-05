@@ -167,6 +167,16 @@
   padding-inline: var(--portal-settings-inset);
 }
 
+/* The default card keeps its chips and dates in one bottom-aligned footer block; the block itself
+   takes no inset, its two rows keep the same inline edge as the copy above them. */
+:root[data-shell='portal']
+  .catalog-filtered-results
+  [data-catalog-card]
+  > .catalog-card-footer-block
+  > :is(.catalog-card-metadata, .catalog-card-dates) {
+  padding-inline: var(--portal-settings-inset);
+}
+
 :root[data-shell='portal'] .catalog-developer {
   width: calc(100% + 2 * var(--portal-settings-inset));
   padding-inline: var(--portal-settings-inset);

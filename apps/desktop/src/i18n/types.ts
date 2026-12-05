@@ -2940,6 +2940,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     showMoreIn: (count: number, label: string) => string
     loading: string
     loadMore: string
+    loadOlder: string
     loadCount: (step: number) => string
     messageCount: (count: number) => string
     toolCallCount: (count: number) => string
@@ -3293,6 +3294,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       branchOffFrom: (base: string) => string
       switchTo: (branch: string) => string
       switchFailed: (branch: string) => string
+      branchInFolder: (branch: string, folder: string) => string
       worktrees: string
     }
   }

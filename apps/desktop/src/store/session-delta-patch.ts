@@ -19,7 +19,7 @@ import {
   type MergedOwnerSessionsDelta,
   type MergedSessionsChangeBatch
 } from '@/store/live-sync'
-import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-projects'
+import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-project-delta'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { ALL_PROFILES } from '@/store/profile'
 import { updateProjectTreeForOwner } from '@/store/projects'

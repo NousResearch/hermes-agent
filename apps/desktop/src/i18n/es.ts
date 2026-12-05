@@ -3794,6 +3794,7 @@ export const esOverrides = {
     showMoreIn: (count, label) => `Mostrar ${count} más en ${label}`,
     loading: 'Cargando…',
     loadMore: 'Cargar más',
+    loadOlder: 'Cargar anteriores',
     loadCount: step => `Cargar ${step} más`,
     messageCount: (count: number) => `${count} ${count === 1 ? 'mensaje' : 'mensajes'}`,
     toolCallCount: (count: number) => `${count} ${count === 1 ? 'llamada a herramienta' : 'llamadas a herramientas'}`,
@@ -4257,6 +4258,7 @@ export const esOverrides = {
       branchOffFrom: base => `Nueva rama desde ${base}`,
       switchTo: branch => `Cambiar a ${branch}`,
       switchFailed: branch => `No se pudo cambiar a ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}, activa en ${folder}`,
       worktrees: 'Worktrees'
     }
   },

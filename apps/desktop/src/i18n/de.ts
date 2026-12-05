@@ -3803,6 +3803,7 @@ export const deOverrides = {
     showMoreIn: (count, label) => `Noch ${count} mehr in ${label} anzeigen`,
     loading: 'Wird geladen…',
     loadMore: 'Mehr laden',
+    loadOlder: 'Ältere laden',
     loadCount: step => `${step} mehr laden`,
     messageCount: count => `${count} ${count === 1 ? 'Nachricht' : 'Nachrichten'}`,
     toolCallCount: count => `${count} ${count === 1 ? 'Tool-Aufruf' : 'Tool-Aufrufe'}`,
@@ -4266,6 +4267,7 @@ export const deOverrides = {
       branchOffFrom: base => `Neuer Branch von ${base}`,
       switchTo: branch => `Zu ${branch} wechseln`,
       switchFailed: branch => `Zu ${branch} konnte nicht gewechselt werden`,
+      branchInFolder: (branch, folder) => `${branch}, ausgecheckt in ${folder}`,
       worktrees: 'Worktrees'
     }
   },

@@ -253,11 +253,13 @@ class _PathReadBudget:
             with _read_budgets_lock:
                 _read_open_denied_fd_headroom += 1
             return False
-        if not self._acquire_process_permit():
+        # Acquire the per-path permit first (both are non-blocking): a path-saturated reader
+        # never takes and returns a temporary process permit, preventing missed cross-path wakeups.
+        if not self._acquire_path_permit(requester):
             return False
-        if self._acquire_path_permit(requester):
+        if self._acquire_process_permit():
             return True
-        _process_read_permits.release()
+        self.permits.release()
         return False
 
     def release(self) -> None:

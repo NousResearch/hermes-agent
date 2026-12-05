@@ -615,14 +615,37 @@ class SessionAuthority:
                 live.pending_retry_pending = False
                 live.pending_retry_local_info = False
 
-                def _run():
-                    if run_pending:
-                        self._publish_pending(ref)
-                    if run_local:
-                        from gateway.session_local import publish_local_session_info
-                        publish_local_session_info(self, ref, live=live)
+                async def _run_tracked():
+                    from gateway.session_runtime_workers import track_owner_thread, untrack_owner_thread
+                    done = loop.create_future()
 
-                task = asyncio.create_task(asyncio.to_thread(_run))
+                    def _worker():
+                        try:
+                            if run_pending:
+                                self._publish_pending(ref)
+                            if run_local:
+                                from gateway.session_local import publish_local_session_info
+                                publish_local_session_info(self, ref, live=live)
+                        except BaseException as exc:  # health: allow BLE001 -- forwards worker exception to asyncio Future
+                            if not loop.is_closed():
+                                loop.call_soon_threadsafe(lambda e=exc: not done.done() and done.set_exception(e))
+                        else:
+                            if not loop.is_closed():
+                                loop.call_soon_threadsafe(lambda: not done.done() and done.set_result(None))
+
+                    import contextvars
+                    ctx = contextvars.copy_context()
+                    worker = threading.Thread(  # health: allow HX012 -- track_owner_thread requires thread before start; context copied explicitly
+                        target=ctx.run, args=(_worker,), name=f'pending-retry-{ref.session_id[:12]}', daemon=True)
+                    track_owner_thread(self, worker)
+                    try:
+                        worker.start()
+                    except BaseException:
+                        untrack_owner_thread(self, worker)
+                        raise
+                    await done
+
+                task = asyncio.create_task(_run_tracked())
                 live.pending_retry_task = task
                 self._pending_retry_tasks.add(task)
 

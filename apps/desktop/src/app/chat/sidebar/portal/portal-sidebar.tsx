@@ -375,7 +375,7 @@ function buildAgentChatLimits(params: {
         removedIds: params.removedIds,
         searching: false
       })
-      projectCounts.set(project.id, view.count)
+      projectCounts.set(project.id, view.hasMore ? view.sessions.length + 1 : view.count)
     }
 
     projectRowsOverhead += countExpandedProjectRows(
@@ -732,8 +732,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
               const sessionsByProject = new Map<string, typeof ordered>()
               const projectCounts = new Map<string, number>()
+              const projectHasMore = new Map<string, boolean>()
               const projectHydrated = new Map<string, boolean>()
               const projectLoading = new Map<string, boolean>()
+              const projectLoadingMore = new Map<string, boolean>()
               const projectFailed = new Map<string, boolean>()
               const filterProjectRow =
                 statusFilter.length > 0
@@ -767,8 +769,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                   const sortedProjectSessions = sortPortalSessions(view.sessions, ordering, dotStates, chatOrder[key])
                   sessionsByProject.set(project.id, sortedProjectSessions)
                   projectCounts.set(project.id, view.count)
+                  projectHasMore.set(project.id, view.hasMore)
                   projectHydrated.set(project.id, view.hydrated)
                   projectLoading.set(project.id, view.loading)
+                  projectLoadingMore.set(project.id, view.loadingMore)
                   projectFailed.set(project.id, view.failed)
                 }
               }
@@ -786,8 +790,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                       owner={owner}
                       projectCounts={projectCounts}
                       projectFailed={projectFailed}
+                      projectHasMore={projectHasMore}
                       projectHydrated={projectHydrated}
                       projectLoading={projectLoading}
+                      projectLoadingMore={projectLoadingMore}
                       projects={agentProjects.projects}
                       renderChats={projectChats => (
                         <SimplifiedSessionList {...shared} searching={searching} sessions={projectChats} />

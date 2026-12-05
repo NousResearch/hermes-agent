@@ -86,12 +86,12 @@ import gateway.session_policy as sp
 sp.restore_policy = lambda frame: policy
 sp.register_worker_hooks = lambda policy: None
 sp.policy_scope = lambda policy, **kwargs: contextlib.nullcontext()
-import tools.process_registry as pr
+import terminal_backends.process_registry as pr
 pr.process_registry.recover_from_checkpoint = lambda: None
-import tools.approval as approval
+import approval.gate as approval
 approval.register_gateway_notify = lambda *args: None
 approval.unregister_gateway_notify = lambda *args: None
-import tools.approval_context as approval_context
+import approval.context as approval_context
 approval_context.set_current_session_key = lambda *args: None
 import gateway.session_worker_construct as construct
 construct.checkpoint_agent_kwargs = lambda *args: {}
@@ -191,6 +191,50 @@ def test_control_reader_handles_clean_finish_stop_and_owner_eof(mode):
         if mode == 'eof':
             assert state['stopped'] is True
         assert state['finished'] is True
+        assert 'Fatal Python error' not in error
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+@pytest.mark.platforms('linux', 'macos')
+def test_main_keeps_controls_private_and_delivers_read_ahead_with_stdin_open():
+    code = r'''
+import subprocess, sys
+from agent import managed_worker as mw
+
+def exercise(frame, channel, *control_args):
+    child = subprocess.run([sys.executable, '-c', 'import sys; print(repr(sys.stdin.buffer.read()))'],
+                           capture_output=True, text=True, timeout=3, check=True)
+    controls = mw.WorkerControls(channel, 'private-pipe', *control_args)
+    try:
+        finished = controls.finish.wait(3)
+    finally:
+        controls.close()
+    channel.send('probe', inherited_stdin=child.stdout.strip(), bootstrap=frame,
+                 finished=finished, reader_alive=controls.reader.is_alive())
+
+mw.hello = lambda: {}
+mw.validate_bootstrap = lambda frame: frame
+mw.execute = exercise
+raise SystemExit(mw.main())
+'''
+    proc = subprocess.Popen([sys.executable, '-c', code], cwd=ROOT,
+                            env={**os.environ, 'PYTHONPATH': str(ROOT)}, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        # One burst can place the control frame in the bootstrap reader's read-ahead buffer.
+        # Keep stdin open: neither child inheritance nor shutdown may depend on parent EOF.
+        proc.stdin.write('{"bootstrap":"kept"}\n{"type":"finish"}\n')
+        proc.stdin.flush()
+        proc.wait(timeout=8)
+        output = proc.stdout.read()
+        error = proc.stderr.read()
+        assert proc.returncode == 0, error
+        frames = [json.loads(line) for line in output.splitlines()]
+        assert frames[-1] == {'type': 'probe', 'inherited_stdin': "b''",
+                              'bootstrap': {'bootstrap': 'kept'}, 'finished': True, 'reader_alive': False}
         assert 'Fatal Python error' not in error
     finally:
         if proc.poll() is None:

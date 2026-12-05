@@ -34,14 +34,15 @@ RESULT_FIELDS = ('final_response', 'failed', 'interrupted', 'completed', 'partia
                  'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens',
                  'estimated_cost_usd', 'cost_status', 'cost_source', 'service_tier', 'failure_reason',
                  'session_id', 'requested_model', 'served_model', '_turn_input_tokens', '_turn_output_tokens',
-                 'failure_retryable', 'failure_resets_at', 'billing_block', 'free_tier', 'usage_window_message',
+                 'failure_retryable', 'failure_resets_at', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message',
                  'refused_turn_boundary_row_id')
 # The structured fields and their allowed keys: ``billing_block`` (``agent/billing_links.BillingBlock``
 # plus ``unverified``) and ``free_tier`` (``agent/turn_recovery._stamp_free_tier``). With
 # ``failure_reason``, ``failure_retryable`` and ``failure_resets_at`` they are what
 # ``agent.error_surface.build_error_surface_from_result`` reads for the owner's error card.
 BILLING_FIELDS = ('provider', 'provider_label', 'model', 'billing_url', 'is_nous', 'message', 'unverified')
-STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS, 'free_tier': ('kind', 'message')}
+STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS, 'free_tier': ('kind', 'message'),
+                     'free_plan_limit': ('org_id', 'billing_url')}
 
 
 def _scalar(value):
@@ -208,7 +209,7 @@ def _drain_background_delegations(budget):
     not amputate a near-done one mid-write. Best-effort and read-only; on timeout the caller's hard-exit
     guarantee still fires (those get recovered next boot as outcome unknown). Returns units still in flight."""
     try:
-        from tools.async_delegation import active_count
+        from agent.subagents.background import active_count
     except Exception:  # health: allow BLE001 -- best-effort on the owner-death exit path
         return 0
     deadline = time.monotonic() + budget
@@ -245,7 +246,7 @@ class _ControlPipeReader:
     """Read framed controls without parking a daemon in BufferedReader.readline().
 
     ``main`` uses one instance for the bootstrap and every control frame, so bytes read ahead by
-    the pipe can never be stranded in ``sys.stdin.buffer`` when the control reader starts.
+    the pipe can never be stranded in a buffered stream when the control reader starts.
     """
     POLL_SECONDS = 0.05
 
@@ -309,15 +310,16 @@ class _ControlPipeReader:
 
 
 class WorkerControls:
-    def __init__(self, channel, route, control_reader=None):
+    def __init__(self, channel, route, stream=None, control_reader=None):
         self.channel, self.route = channel, route
+        self.stream = stream if stream is not None else sys.stdin.buffer
         self.agent = None
         self.stopped = threading.Event()
         self.finish = threading.Event()
         self.reader_stopped = threading.Event()
         self.clarifications = {}
         self.lock = threading.Lock()
-        self.input_reader = control_reader or _ControlPipeReader(sys.stdin.fileno())
+        self.input_reader = control_reader or _ControlPipeReader(self.stream.fileno())
         self.reader = threading.Thread(target=self.read, name='managed-controls', daemon=True)
         self.reader.start()
 
@@ -341,7 +343,7 @@ class WorkerControls:
 
     def read(self):
         try:
-            from tools.approval import resolve_gateway_approval
+            from approval.gate import resolve_gateway_approval
             while not self.reader_stopped.is_set():
                 frame = self.input_reader.read_frame(self.reader_stopped)
                 if frame is None:
@@ -381,7 +383,7 @@ class WorkerControls:
             self.reader_stopped.set()
 
     def approval(self, data):
-        from tools.approval import ack_gateway_approval
+        from approval.gate import ack_gateway_approval
         fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
         self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
         ack_gateway_approval(self.route, data['request_id'])
@@ -409,7 +411,7 @@ class WorkerControls:
 
     def _ask(self, question, choices, multi_select):
         import uuid
-        from tools.clarify_gateway import get_clarify_timeout
+        from approval.clarify_gateway import get_clarify_timeout
         timeout = get_clarify_timeout()  # the frozen worker config; <= 0 is unlimited, as on every surface
         prompt_id = uuid.uuid4().hex
         state = {'event': threading.Event(), 'answer': None}
@@ -446,8 +448,8 @@ def discover_profile_mcp(policy):
     """The owner's MCP registry never crosses into this fresh interpreter; connect the profile's
     configured servers here, filtered to the frozen toolset selection, before tool discovery snapshots
     agent.tools. Safe mode keeps its deliberate no-MCP policy (discover_mcp_tools returns [])."""
-    from tools.mcp_oauth import suppress_interactive_oauth
-    from tools.mcp_tool_discovery import discover_mcp_tools
+    from tools.mcp.auth import suppress_interactive_oauth
+    from tools.mcp.manager import discover_mcp_tools
     with suppress_interactive_oauth():
         discover_mcp_tools(allowed_mcp_names=list(policy.toolsets))
 
@@ -481,7 +483,7 @@ def tool_frame(call_id, name, args, *result):
     return json.loads(json.dumps(frame, default=str))
 
 
-def execute(frame, channel, control_reader=None):
+def execute(frame, channel, controls_in=None, control_reader=None):
     # The owner RPC below imports gateway/config modules (hermes_cli.config, providers,
     # hermes_cli.plugins) transitively; the policy must already be frozen when they load.
     bind_worker_policy(frame)
@@ -501,7 +503,7 @@ def execute(frame, channel, control_reader=None):
     bind_worker_context(frame)
     # Background processes a previous admission of this session started outlive that worker
     # (F24); adopt them so process_manage in this turn can poll and kill them.
-    from tools.process_registry import process_registry
+    from terminal_backends.process_registry import process_registry
     process_registry.recover_from_checkpoint()
     # Store construction binds the delegation ledger before tool discovery.
     from gateway.session_policy import restore_policy, policy_scope, register_worker_hooks
@@ -509,13 +511,13 @@ def execute(frame, channel, control_reader=None):
     register_worker_hooks(policy)
     discover_profile_mcp(policy)
     from run_agent import AIAgent
-    from tools.approval import register_gateway_notify, unregister_gateway_notify
-    from tools.approval_context import set_current_session_key
+    from approval.gate import register_gateway_notify, unregister_gateway_notify
+    from approval.context import set_current_session_key
     set_current_session_key(frame['route'])
     os.environ['HERMES_GATEWAY_SESSION'] = '1'
     from gateway.session_worker_construct import checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
-    controls = WorkerControls(channel, frame['route'], control_reader)
+    controls = WorkerControls(channel, frame['route'], controls_in, control_reader)
     agent = None
     turn_done = threading.Event()  # ends forward_activity
     notify_registered = False
@@ -630,6 +632,35 @@ def hello():
     return {'pid': me.pid, 'birth': worker_birth(me), 'ancestors': [p.pid for p in me.parents()[:3]]}
 
 
+def _claim_stdin_control():
+    """Control frames come from a private, non-inheritable dup of stdin; fd 0 is left on NUL.
+
+    The owner keeps the control pipe's write end open for the whole run, so anything else holding
+    the pipe blocks on it instead of seeing EOF. A child started without ``stdin=`` gets fd 0 (and
+    on Windows a duplicate of ``STD_INPUT_HANDLE``): ``git rev-parse`` from the version probe never
+    returned and the worker hung before its first model call (#152551, #146955). On Windows a
+    blocking read on fd 0 also holds the UCRT per-fd lock, so a native DLL init that probes stdin
+    (libgfortran inside numpy, reached from ``mem0 -> qdrant_client``) waits on it forever (#142271).
+
+    The returned stream is this process's for its whole life: the reader may still be parked in it
+    when the process ends, so nothing closes it (a close would hand its fd number to the next open).
+    """
+    stream = os.fdopen(os.dup(sys.stdin.fileno()), 'rb')  # windows-footgun: ok — binary control frames; os.dup is non-inheritable
+    try:
+        null_fd = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null_fd, sys.stdin.fileno())
+        os.close(null_fd)
+    except BaseException:
+        stream.close()  # fd 0 still on the control pipe: give the dup back instead of leaking it while raising
+        raise
+    if sys.platform == 'win32':
+        import ctypes
+        import msvcrt
+        # Popen hands a child without stdin= GetStdHandle(STD_INPUT_HANDLE), not fd 0.
+        ctypes.windll.kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(0))  # type: ignore[attr-defined]  # STD_INPUT_HANDLE
+    return stream
+
+
 def main():
     channel = WorkerChannel(os.fdopen(os.dup(sys.stdout.fileno()), 'wb', buffering=0))  # windows-footgun: ok — binary frames
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
@@ -641,9 +672,11 @@ def main():
     logger.propagate = False
     try:
         channel.send('hello', **hello())
-        control_reader = _ControlPipeReader(sys.stdin.fileno())
+        # Claim the private pipe before any read, leaving child processes on NUL.
+        controls_in = _claim_stdin_control()
+        control_reader = _ControlPipeReader(controls_in.fileno())
         frame = validate_bootstrap(control_reader.read_frame())
-        execute(frame, channel, control_reader)
+        execute(frame, channel, controls_in, control_reader)
     except Exception:
         # Runtime exceptions can contain credentials; the owner gets no raw traceback.
         logger.exception('managed worker failed')

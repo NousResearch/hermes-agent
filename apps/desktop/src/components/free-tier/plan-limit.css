@@ -1,0 +1,51 @@
+/* Nous plan blue stays vivid on the CTA; lift the icon/link ink on dark surfaces. */
+.free-plan-limit-card,
+.free-plan-limit-strip {
+  --plan-blue: #0000f2;
+  --plan-accent: var(--plan-blue);
+  --plan-ink: #000d53;
+}
+
+:root.dark :is(.free-plan-limit-card, .free-plan-limit-strip) {
+  --plan-accent: color-mix(in srgb, var(--plan-blue) 35%, white);
+  --plan-ink: var(--ui-text-primary);
+}
+
+.aui-error-card.free-plan-limit-card {
+  max-width: none;
+  gap: 10px;
+  border: 0.5px solid color-mix(in srgb, var(--plan-accent) 40%, transparent);
+  background: color-mix(in srgb, var(--plan-accent) 1%, transparent);
+  color: var(--plan-ink);
+  line-height: 1.4;
+}
+
+.free-plan-limit-card .aui-error-card-icon {
+  color: var(--plan-accent);
+}
+
+.free-plan-limit-card .free-plan-limit-primary {
+  min-height: 30px;
+  border-radius: 4px;
+  background: var(--plan-blue);
+  color: var(--dt-primary-solid-foreground);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.free-plan-limit-card .free-plan-limit-primary:hover {
+  background: color-mix(in srgb, var(--plan-blue) 85%, black);
+  text-decoration: none;
+}
+
+.free-plan-limit-strip .free-plan-limit-link {
+  color: var(--plan-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.free-plan-limit-link.ref > svg {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}

@@ -1,6 +1,7 @@
 import type { ITheme, Terminal } from '@xterm/xterm'
 import type { CSSProperties } from 'react'
 
+import { browserUiScale } from '@/lib/browser-zoom'
 import { isComposerChord } from '@/lib/keybinds/chords'
 import { isMacPlatform } from '@/lib/platform'
 import type { DesktopTerminalPalette } from '@/themes/types'
@@ -130,10 +131,16 @@ export function terminalSelectionAnchor(host: HTMLDivElement): CSSProperties | n
     return null
   }
 
-  const hostRect = host.getBoundingClientRect()
+  const parent = host.parentElement
+  const parentRect = parent?.getBoundingClientRect()
+  const anchor = parent && parentRect && parentRect.width > 0 && parentRect.height > 0 ? parent : host
+  const anchorRect = anchor === parent && parentRect ? parentRect : host.getBoundingClientRect()
+  const scale = browserUiScale(anchor)
+  const width = anchorRect.width > 0 ? anchorRect.width / scale : host.clientWidth
+  const height = anchorRect.height > 0 ? anchorRect.height / scale : host.clientHeight
   const buttonWidth = 128
-  const left = Math.min(Math.max(rect.left - hostRect.left, 8), Math.max(8, host.clientWidth - buttonWidth - 8))
-  const top = Math.min(Math.max(rect.bottom - hostRect.top + 4, 8), Math.max(8, host.clientHeight - 34))
+  const left = Math.min(Math.max((rect.left - anchorRect.left) / scale, 8), Math.max(8, width - buttonWidth - 8))
+  const top = Math.min(Math.max((rect.bottom - anchorRect.top) / scale + 4, 8), Math.max(8, height - 34))
 
   return { left, top }
 }

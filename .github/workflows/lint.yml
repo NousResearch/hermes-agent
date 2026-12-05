@@ -7,8 +7,9 @@ name: Lint (ruff + ty)
 #      setup-pm interpreter, before the pinned-tool install below re-points `python`.
 #   2. Blocking ``ruff check .`` (`python`) — enforces the rules selected in ``ruff.toml``.
 #   3. Blocking code-health ratchet (``scripts/code_health``) for Python and TypeScript (PRs).
-#   4. Advisory ruff + ty diff vs the target branch (PRs, `python`). Writes a Markdown summary
-#      to the run page and never fails the job.
+#   4. Blocking ty new-error gate + ruff/ty diff summary vs the target branch (PRs, `python`).
+#      Fails on new production ty errors while grandfathering pre-existing diagnostics; warnings,
+#      `import-not-found` (ci-tools has no project deps) and `tests/` remain advisory in the summary.
 # ``just check`` (``python scripts/check``) runs every blocking check here locally with the same
 # pinned tools; each guard step below runs one of them by name, from the one list in scripts/check.
 #
@@ -49,8 +50,9 @@ jobs:
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ inputs.commit }}
-          # Full history: the diff's merge base + base worktree, and the ratchet's HEAD^1 (the
-          # merge commit's first parent, the base branch tip).
+          # useblacksmith/checkout mounts a local NVMe git mirror: fetch-depth: 0 copies refs
+          # locally (~5s), whereas shallow or blob:none fetches disable alternate ref discovery
+          # and force a ~79s server-side pack recomputation.
           fetch-depth: 0
 
       - uses: ./.github/actions/setup-pm
@@ -59,135 +61,45 @@ jobs:
           cache-python: true
           prune-python-cache: true
 
-      # ── Windows footguns and sibling static guards (blocking, python lane) ─────────────────
+      # ── Windows footguns and sibling static guards (blocking) ─────────────────────────────
 
-      # Static guardrails on Windows-unsafe Python primitives — os.kill(pid, 0),
-      # os.killpg, os.setsid, signal.SIGKILL without getattr fallback,
-      # shebang scripts via subprocess, bare open() without encoding=, etc.
-      # See scripts/check-windows-footguns.py for the full rule list.
-      - name: Run footgun checker
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
-        run: just check --only footguns
-
-      # A child in its own session/group (start_new_session, os.setsid/setpgid) does not die with
-      # a SIGKILLed Hermes. Long-lived children start through process_identity.spawn_owned; a line
-      # that must stay detached says why with `detached-spawn: ok — <why>`.
-      - name: Forbid detached spawns outside the owned-child helper
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
-        run: just check --only detached-spawns
-
-      # The install root has one owner, hermes_cli._startup_fast.project_root_str(); sys.path
-      # belongs to entry points. New __file__ climbs or import-time sys.path edits fail here.
-      - name: Forbid new install-root math and import-time sys.path edits
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
-        run: just check --only install-root
-
-      # Callers reach storage through persistence/ and persistence_assembly.py; only those two
-      # import the SQLite backend (tests excepted).
-      - name: Forbid SQLite backend imports outside the storage layer
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
-        run: python scripts/ci/check_backend_imports.py
-
-      # config.yaml is hand-edited and commented; a PyYAML dump of it destroys every comment
-      # (#92554, regressed repeatedly). All writers go through the hermes_cli.config writer seam.
-      - name: Forbid config.yaml writers that bypass the comment-preserving writer
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
-        run: just check --only config-writers
-
-      # Every read of a user config.yaml goes through hermes_cli.config_backend, so a non-file
-      # config backend (config-config design §4.1) sees every reader.
-      - name: Forbid config.yaml readers that bypass the config backend
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
-        run: just check --only config-readers
-
-      - name: Forbid profile creation outside the provisioning entry point
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
-        run: just check --only profile-create-entry
-
-      # Inside a tools/ package discovery imports only <pkg>/tool.py, so a tool registered from any
-      # other module in the package is missing with no error.
-      - name: Forbid tool registrations that discovery never imports
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
-        run: just check --only tool-discovery
-
-      # A module turned into a folder ships only if pyproject's packages.find include matches the
-      # new package; otherwise the installed wheel cannot import it while a checkout still can.
-      - name: Forbid imports of packages the wheel would not ship
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
-        run: just check --only packaged-imports
-
-      # The OS lanes import only files carrying the matching marker, so a test that fakes
-      # macOS (is_macos -> True, sys.platform -> "darwin") without `platforms("macos")` is green on
-      # Linux over a faked branch and never runs on macOS (#111866, tests/AGENTS.md § Don't fake the host OS).
-      - name: Forbid unmarked macOS fakes in tests
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
-        run: just check --only os-marker-fakes
-
-      # Files at old module paths that shipped updaters still reach after a move are generated from
-      # hermes_agent/compat/{moves,required_names}.py and must match the generator byte for byte.
-      - name: Keep the move shims in sync with their generator
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python }}
-        run: just check --only shims
+      # Run all blocking static guards in one single-process `just check` invocation across
+      # the runner's vCPUs with a shared file/AST index. A frontend-only PR (`inputs.python`
+      # false) runs only desktop-design-tokens. Every selected guard runs to completion even
+      # if another fails, emitting grouped output, exact rule IDs and GitHub annotations.
+      - name: Run static guards
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: >-
+          just check --only ${{ inputs.python
+            && 'footguns,detached-spawns,install-root,backend-imports,config-writers,config-readers,profile-create-entry,tool-discovery,packaged-imports,os-marker-fakes,desktop-design-tokens,shims'
+            || 'desktop-design-tokens' }}
 
       # ── Advisory footgun-family reports (pull requests, python lane) ──────────────────────
 
       # Advisory: continue-on-error and a step timeout each, so neither a failure nor an overrun
-      # reaches the blocking checks. They run on the setup-pm interpreter, as before the merge.
-      # Advisory: profile-scope hazard shapes on the lines this PR adds (child env from os.environ,
-      # raw os.getenv of a platform credential, HOME-only RPC binding, bare-PID liveness). One
-      # process serves many profiles; every pattern leaked the launch profile at least once. Printed
-      # into the log for the reviewer; never fails the job (root AGENTS.md § Rules that apply everywhere).
+      # reaches the blocking checks. Compare HEAD^1 (the base branch tip merged into HEAD) to
+      # HEAD directly without extra network deepening.
       - name: Profile-scope patterns on added lines (advisory)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python && github.event_name == 'pull_request' }}
         continue-on-error: true
         timeout-minutes: 3
-        env:
-          PR_HEAD: "+refs/pull/${{ github.event.pull_request.number }}/head:refs/remotes/origin/pr-head"
-        run: |
-          git fetch --no-tags --deepen=200 origin "${{ github.base_ref }}" "$PR_HEAD"
-          for i in 1 2 3; do
-            git merge-base "origin/${{ github.base_ref }}" origin/pr-head >/dev/null 2>&1 && break
-            git fetch --no-tags --deepen=1000 origin "${{ github.base_ref }}" "$PR_HEAD"
-          done
-          python scripts/check_profile_scope_patterns.py --base "origin/${{ github.base_ref }}" --head origin/pr-head
+        run: python scripts/check_profile_scope_patterns.py --base HEAD^1 --head HEAD
 
-      # Advisory: dropped public names / methods / test defs vs the PR base, printed into the log.
-      # A refactor that silently removes a public symbol breaks plugins that import it; the Sep 2026
-      # decomposition opened with 1,703 such drops that reviewers had to find by hand.
-      # Advisory: it never fails the job. The checkout above is depth-1, so deepen both sides until
-      # a merge-base exists (the script refuses to report a clean diff without one, by design).
-      # Diff the PR head ref, not the checked-out refs/pull/N/merge commit: that synthetic commit
-      # is recomputed server-side whenever main moves, and once it is unreachable no amount of
-      # deepening ever reaches its parents (run 34285107265: 4 fetches, 4m15s, "no merge-base").
       - name: Public-surface diff vs base (advisory)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.python && github.event_name == 'pull_request' }}
         continue-on-error: true
-        # Bound the advisory step so a long deepen/fetch (e.g. a distant or missing
-        # merge-base) can't consume the blocking job's 5-minute budget and cancel it.
-        # continue-on-error already keeps a step *failure* off the job; a step-level
-        # timeout keeps a step *overrun* off the job-level timeout the same way.
-        # Sizing: a --deepen=200 fetch took ~56s and a --deepen=1000 ~67s on the runner, and
-        # main gains ~170 commits/day, so a day-old branch legitimately needs both (~2 min).
         timeout-minutes: 3
-        env:
-          PR_HEAD: "+refs/pull/${{ github.event.pull_request.number }}/head:refs/remotes/origin/pr-head"
-        run: |
-          git fetch --no-tags --deepen=200 origin "${{ github.base_ref }}" "$PR_HEAD"
-          for i in 1 2 3; do
-            git merge-base "origin/${{ github.base_ref }}" origin/pr-head >/dev/null 2>&1 && break
-            git fetch --no-tags --deepen=1000 origin "${{ github.base_ref }}" "$PR_HEAD"
-          done
-          python scripts/ci/check_public_surface.py --base "origin/${{ github.base_ref }}" --head origin/pr-head
+        run: python scripts/ci/check_public_surface.py --base HEAD^1 --head HEAD
 
-      # ── Pinned ruff (+ ty for the advisory diff) ──────────────────────────────────────────
+      # ── Pinned ruff (+ ty for PR diffs and main baseline generation) ──────────────────────
 
       # Exports the ci-tools environment as `python` / `ruff` / `ty` for every later step.
-      - name: Install pinned ruff${{ inputs.event_name == 'pull_request' && inputs.python && ' + ty' || '' }}
+      - name: Install pinned ruff${{ inputs.python && (inputs.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && ' + ty' || '' }}
         id: tools
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         uses: ./.github/actions/retry
         with:
-          command: python -m scripts.ci.python_packages "$(python -m scripts.code_health --print-pins)" ${{ inputs.event_name == 'pull_request' && inputs.python && 'ty==0.0.89' || '' }}
+          command: python -m scripts.ci.python_packages "$(python -m scripts.code_health --print-pins)" ${{ inputs.python && (inputs.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && '"$(python scripts/ci/lint_baseline.py ty-pin)"' || '' }}
 
       # ── Blocking ruff (python lane) ────────────────────────────────────────────────────────
 
@@ -210,87 +122,76 @@ jobs:
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && inputs.event_name == 'pull_request' }}
         run: just check --only health --base HEAD^1
 
-      # ── Advisory ruff + ty diff (pull requests, python lane) ──────────────────────────────
+      # ── Main baseline cache (push to main, python lane) ───────────────────────────────────
 
-      - name: Determine base ref
+      - name: Compute lint baseline key (main)
+        id: main-baseline-key
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.python }}
+        continue-on-error: true
+        run: python scripts/ci/lint_baseline.py key --base-sha "$(git rev-parse HEAD)"
+
+      - name: Generate lint baseline (main)
+        id: main-baseline-gen
+        if: ${{ !cancelled() && steps.main-baseline-key.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.python }}
+        continue-on-error: true
+        run: python scripts/ci/lint_baseline.py generate --out-dir "$RUNNER_TEMP/lint-baseline"
+
+      - name: Save lint baseline cache (main)
+        if: ${{ !cancelled() && steps.main-baseline-gen.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.python }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lint-baseline
+          key: ${{ steps.main-baseline-key.outputs.key }}
+
+      # ── Blocking ty new-error gate + ruff/ty diff (pull requests, python lane) ────────────
+
+      - name: Determine base ref and baseline cache key
         id: base
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && inputs.event_name == 'pull_request' && inputs.python }}
         run: |
-          # For PRs, diff against the merge base with the target branch.
-          # For pushes to main, diff against the previous commit on main.
-          if [ "${{ inputs.event_name }}" = "pull_request" ]; then
-            BASE_SHA=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
-            BASE_REF="origin/${{ github.base_ref }}"
-          else
-            BASE_SHA=$(git rev-parse HEAD~1 2>/dev/null || git rev-parse HEAD)
-            BASE_REF="HEAD~1"
-          fi
-          echo "sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
-          echo "ref=${BASE_REF}" >> "$GITHUB_OUTPUT"
-          echo "Base SHA: ${BASE_SHA}"
-          echo "Base ref: ${BASE_REF}"
+          BASE_SHA=$(git rev-parse HEAD^1 2>/dev/null || git merge-base "origin/${{ github.base_ref }}" HEAD)
+          echo "ref=HEAD^1" >> "$GITHUB_OUTPUT"
+          python scripts/ci/lint_baseline.py key --base-sha "$BASE_SHA"
+
+      - name: Restore main lint baseline cache
+        id: baseline-cache
+        if: ${{ !cancelled() && steps.base.outcome == 'success' && steps.base.outputs.key != '' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lint-baseline
+          key: ${{ steps.base.outputs.key }}
 
       # Reports live under $RUNNER_TEMP, not the checkout: the clean-worktree step at the end of
-      # the job fails (or warns) on untracked files, and .lint-reports/ is not gitignored.
-      # Advisory: the three diff steps never fail the job.
-      - name: Run ruff + ty on HEAD
+      # the job fails on untracked files. Both CI and local `scripts/check --only ty` pin the same
+      # isolated stdlib + first-party analysis environment (`--python` empty venv, no third-party
+      # site-packages), so `import-not-found` stays advisory and results cannot drift across local
+      # `.venv`s or base/head trees; `tests/` stays advisory so test doubles do not block PRs.
+      # On cache hit, diffs full HEAD against cached main JSON with zero base scan; on cache miss,
+      # scans full base and head trees for ty while keeping ruff scoped to changed `.py` files.
+      - name: Run ruff + ty diff gate
         if: ${{ !cancelled() && steps.base.outcome == 'success' }}
-        continue-on-error: true
-        run: |
-          R="$RUNNER_TEMP/lint-reports"
-          mkdir -p "$R/head"
-          ruff check --output-format json --exit-zero \
-            > "$R/head/ruff.json" || true
-          ty check --output-format gitlab --exit-zero \
-            > "$R/head/ty.json" || true
-          echo "HEAD ruff: $(wc -c < "$R/head/ruff.json") bytes"
-          echo "HEAD ty:   $(wc -c < "$R/head/ty.json") bytes"
-
-      - name: Run ruff + ty on base (via git worktree)
-        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
-        continue-on-error: true
-        run: |
-          R="$RUNNER_TEMP/lint-reports"
-          mkdir -p "$R/base"
-          # Use a worktree so we don't clobber the main checkout. If the basex
-          # SHA is identical to HEAD (e.g. first commit), skip and leave the
-          # base reports empty — the diff script handles missing files.
-          HEAD_SHA=$(git rev-parse HEAD)
-          BASE_SHA="${{ steps.base.outputs.sha }}"
-          if [ "$BASE_SHA" = "$HEAD_SHA" ]; then
-            echo "Base SHA == HEAD SHA, skipping base scan."
-            echo '[]' > "$R/base/ruff.json"
-            echo '[]' > "$R/base/ty.json"
-          else
-            git worktree add --detach "$RUNNER_TEMP/lint-base" "$BASE_SHA"
-            (
-              cd "$RUNNER_TEMP/lint-base"
-              ruff check --output-format json --exit-zero \
-                > "$R/base/ruff.json" || true
-              ty check --output-format gitlab --exit-zero \
-                > "$R/base/ty.json" || true
-            )
-            git worktree remove --force "$RUNNER_TEMP/lint-base"
-          fi
-          echo "base ruff: $(wc -c < "$R/base/ruff.json") bytes"
-          echo "base ty:   $(wc -c < "$R/base/ty.json") bytes"
-
-      - name: Generate diff summary
-        if: ${{ !cancelled() && steps.base.outcome == 'success' }}
-        continue-on-error: true
         env:
-          HEAD_REF: ${{ inputs.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          HEAD_REF: ${{ github.head_ref || github.ref_name }}
         run: |
           R="$RUNNER_TEMP/lint-reports"
-          python scripts/lint_diff.py \
-            --base-ruff "$R/base/ruff.json" \
-            --head-ruff "$R/head/ruff.json" \
-            --base-ty   "$R/base/ty.json" \
-            --head-ty   "$R/head/ty.json" \
-            --base-ref  "${{ steps.base.outputs.ref }}" \
-            --head-ref  "$HEAD_REF" \
-            --output    "$R/summary.md"
-          cat "$R/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          python scripts/ci/lint_baseline.py diff \
+            --base-sha "${{ steps.base.outputs.sha }}" \
+            --base-ref "${{ steps.base.outputs.ref }}" \
+            --head-ref "$HEAD_REF" \
+            --baseline-dir "$RUNNER_TEMP/lint-baseline" \
+            --out-dir "$R" \
+            --ty-gate
+          rc=$?
+          set -e
+          if [ -f "$R/summary.md" ]; then
+            cat "$R/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
 
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that

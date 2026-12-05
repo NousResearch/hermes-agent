@@ -47,7 +47,7 @@ def test_an_uncertain_commit_keeps_the_archives(home):
 
 def test_archive_pages_fit_a_small_read_budget(home):
     from tools.file_tools import read_file_tool
-    from tools.tool_result_storage import write_pruned_original
+    from tools.results import write_pruned_original
 
     body = "".join(f"<{i:06d}>" for i in range(5_000))
     _host, stub = write_pruned_original(body, "s1", "terminal", "call_1")

@@ -140,7 +140,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     # resolve_model_threshold returns ``pct`` unchanged when model_thresholds is empty.
     from agent.context_compressor import resolve_model_threshold
     pct: float | None = None
-    if "threshold" in compression:
+    if isinstance(compression, dict) and "threshold" in compression:
         with contextlib.suppress(TypeError, ValueError):
             pct = float(compression["threshold"])
     if pct is None:
@@ -341,10 +341,10 @@ def _sync_session_key_after_compress(
     # Even if the approval module fails to import, anchor session_key on the continuation id.
     session["session_key"] = new_session_id
     with contextlib.suppress(Exception):
-        from tools import approval
+        from approval import gate as approval
         with contextlib.suppress(Exception):
             approval.unregister_gateway_notify(old_key)
-        from tools.approval_yolo import transfer_session_yolo
+        from approval.yolo import transfer_session_yolo
         transfer_session_yolo(old_key, new_session_id)
         with contextlib.suppress(Exception):
             approval.register_gateway_notify(new_session_id, lambda data: _emit_approval_request(sid, data))

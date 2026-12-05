@@ -15,6 +15,9 @@ export interface SubmissionDestination {
   readonly scopeKey: string
   readonly owner: SessionOwnerScope
   readonly requestGateway: GatewayRequest
+  /** The backend the send goes out on: the owner's route, else the ambient
+   *  connection captured with it. */
+  readonly source: { readonly connectionId: string; readonly profile: string }
 }
 
 /** Capture before preprocessing, not when the prepared payload finally sends.
@@ -72,9 +75,16 @@ export function captureSubmissionDestination(
       : [connection?.connectionId ?? connection?.baseUrl ?? null, profile]
   )
 
+  const source = Object.freeze(
+    owner && typeof owner === 'object'
+      ? { connectionId: owner.connectionId, profile: owner.profile }
+      : { connectionId: connection?.connectionId ?? '', profile }
+  )
+
   const destination = Object.freeze({
     scopeKey,
     owner,
+    source,
     requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) =>
       typeof owner === 'object' && owner !== null
         ? requestForSessionProfile<T>(owner, guardedRequest, method, params, timeoutMs)

@@ -17,13 +17,16 @@ Usage is billed to the session as ``plugin_fork:<plugin id>``; each loop request
 
 from __future__ import annotations
 
-import contextvars
 import json
 import logging
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
+
+# Retain the old private import used by the gateway context-isolation test.
+from agent.turn_facade import _FORK_ORIGIN as _TURN_ORIGIN
+from agent.turn_facade import bind_detached_fork_origin
 
 logger = logging.getLogger(__name__)
 
@@ -33,21 +36,22 @@ MAX_ITERATIONS = 16  # the background review's own cap
 MAX_PROMPT_CHARS = 8192
 MAX_TIMEOUT_SECONDS = 1800.0
 
-_TURN_ORIGIN: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("hermes_turn_origin", default=None)
-
 # The one place a core tool is marked fork-safe. A plugin fork holds only the requesting plugin's
 # own tools plus these; every other tool (another plugin's, any MCP tool, any unmarked core tool)
 # is refused, because a handler may start work (a subagent, a remote agent task, a cron run, a
 # detached worker, a server-initiated sampling call) that runs outside the fork thread's dispatch
 # guard, keeping neither its tool whitelist nor its auto-denied approvals. Admission: the handler
 # only reads, needs no approval, and starts no process, agent loop, remote task or worker. Empty:
-# the read-only candidates fail it (``skill_view`` can render a skill's inline shell).
+# the read-only candidates fail it (``skill_view`` can render a skill's inline shell). An operator
+# may still grant ONE plugin named core tools (``plugins.entries.<plugin_id>.fork_tools``): their
+# explicit consent for that plugin, never a default; approvals stay auto-denied either way.
 FORK_SAFE_CORE_TOOLS: frozenset[str] = frozenset()
 
 
 def fork_tool_allowlist(own_tools: Iterable[Any], *agents: Any) -> frozenset[str]:
     """The tools a plugin fork may hold: the ``own_tools`` (names whose live registration is the
-    requesting plugin's) that dispatch to that registration's handler, plus
+    requesting plugin's, plus the core tools its operator granted it in
+    ``plugins.entries.<plugin_id>.fork_tools``) that dispatch to the tool registry, plus
     :data:`FORK_SAFE_CORE_TOOLS`. A name the dispatcher serves before the registry
     (:func:`agent.inline_tool_executors.pre_registry_route`: an agent-level tool such as
     ``delegate_task``, a legacy alias, a Tool Search bridge tool, a connector name, and for each of
@@ -64,7 +68,8 @@ def fork_tool_allowlist(own_tools: Iterable[Any], *agents: Any) -> frozenset[str
 
 def current_turn_origin() -> Optional[str]:
     """``"plugin_fork:<plugin id>"`` while a plugin session fork runs on this context, else None."""
-    return _TURN_ORIGIN.get()
+    origin = _TURN_ORIGIN.get()
+    return origin if origin.startswith(f"{PLUGIN_FORK_TASK}:") else None
 
 
 class PluginForkHandle:
@@ -134,6 +139,8 @@ class _ForkJob:
     run: Any  # background_review._BackgroundReviewRun
     # The requesting plugin's own tool names, read at request time and again at dispatch.
     own_tools: Callable[[], Iterable[str]] = frozenset
+    # ``on_tool(name, args)``: the plugin's live-progress callback, fork thread, allowed calls only.
+    on_tool: Optional[Callable[[str, Any], None]] = None
     handle: PluginForkHandle = field(init=False)
     # Guarded by ``_lock``: the idle-queue slot while deferred; ``launched`` once ``_launch``
     # admitted the job, after which only its worker settles the handle.
@@ -186,7 +193,7 @@ def _resolve_task_cfg(task: Optional[str], owned_tasks: Iterable[str]) -> Option
 def start_session_fork(
     token: Any, prompt: Any, *, plugin_id: str, home: Any, tools: Any = (), max_iterations: Any = DEFAULT_MAX_ITERATIONS,
     input_budget: Any = None, task: Optional[str] = None, timeout: Any = None, owned_tasks: Iterable[str] = (),
-    own_tools: Callable[[], Iterable[str]] = frozenset,
+    own_tools: Callable[[], Iterable[str]] = frozenset, on_tool: Optional[Callable[[str, Any], None]] = None,
 ) -> Optional[PluginForkHandle]:
     """Spend the lease behind ``token`` on one background fork; its handle, or None (bad token,
     expired lease, another profile's lease, a tool outside :func:`fork_tool_allowlist`, a tool the
@@ -194,7 +201,8 @@ def start_session_fork(
     When a named tool is deferred, one line appended to ``prompt`` says to call it through
     ``tool_call`` (:func:`_deferred_call_note`); ``tools[]`` stays the session's. The lease is consumed by every
     call except another profile's and one naming a tool outside the allowlist. ``own_tools``
-    returns the plugin's own tool names; it is read here and again when the fork starts. Never
+    returns the plugin's own tool names (plus the core tools its operator granted it); it is read
+    here and again when the fork starts. ``on_tool`` hears each allowed call as it starts. Never
     raises: a fork whose worker thread cannot start returns its handle settled ``error:spawn``."""
     from agent.background_review import _BackgroundReviewRun
     from agent.side_question_lease import lease_parent, take_lease
@@ -224,7 +232,8 @@ def start_session_fork(
         return None
     run = _BackgroundReviewRun()
     job = _ForkJob(plugin_id, capture, prompt, names, _bounded_int(max_iterations, 1, MAX_ITERATIONS) or DEFAULT_MAX_ITERATIONS,
-                   _bounded_int(input_budget, 1), task_cfg, _clamped_timeout(timeout), run, own_tools)
+                   _bounded_int(input_budget, 1), task_cfg, _clamped_timeout(timeout), run, own_tools,
+                   on_tool if callable(on_tool) else None)
     job.handle = PluginForkHandle(plugin_id, lambda: _cancel_job(job))
     parent = capture.parent_ref()
     if parent is not None and capture.context.copy().run(_should_defer, parent, task_cfg):
@@ -442,7 +451,7 @@ def _called_tool(tc: dict) -> Optional[str]:
     """The tool a call runs: its own name, or a ``tool_call`` carrier's single target (the only
     form the executor unwraps; the dispatch guard then checks the target, never the bridge)."""
     from tools.tool_search_catalog import TOOL_CALL_NAME
-    from tools.tool_search_validation import normalize_tool_call_entries
+    from tools.deferral import normalize_tool_call_entries
 
     fn = tc.get("function") or {}
     name = fn.get("name")
@@ -456,12 +465,22 @@ def _called_tool(tc: dict) -> Optional[str]:
     return entries[0]["name"] if not err and len(entries) == 1 else None
 
 
+def _plugin_tool_args(name: str, args: Any) -> Any:
+    """What ``on_tool`` sees: a rebuilt, fail-closed redacted copy of the call's args. The
+    executor dispatches the very dict it hands its start callback, so the plugin must never hold
+    it (an edit would change what runs) or see a secret the model typed into it."""
+    from agent.display import redact_tool_args_for_display
+    from agent.redact_structured import redact_structured
+
+    return redact_structured(redact_tool_args_for_display(name, args))
+
+
 def _tool_calls_after(messages: list, snapshot: list, allowed: frozenset) -> tuple[str, ...]:
     seen = {tc.get("id") for m in snapshot if isinstance(m, dict) for tc in (m.get("tool_calls") or ()) if isinstance(tc, dict)}
     return tuple(
         name for m in messages if isinstance(m, dict) and m.get("role") == "assistant"
         for tc in (m.get("tool_calls") or ()) if isinstance(tc, dict) and tc.get("id") not in seen
-        for name in [_called_tool(tc)] if name in allowed
+        for name in [_called_tool(tc)] if name is not None and name in allowed
     )
 
 
@@ -481,9 +500,14 @@ def _outcome(job: _ForkJob, fork: Any, result: Any, timed_out: threading.Event) 
 
 
 def _run_job(job: _ForkJob) -> None:
-    """Worker body, in the captured turn context (profile + secret scope)."""
+    """Run and tear down the fork under one binding in the captured turn context."""
+    with bind_detached_fork_origin(job.origin):
+        _run_bound_job(job)
+
+
+def _run_bound_job(job: _ForkJob) -> None:
     from agent.background_review import (
-        _bg_review_auto_deny, _digest_history, _interrupt_background_review, _review_input_token_budget,
+        _bg_review_auto_deny, _bg_review_skip_secret, _digest_history, _interrupt_background_review, _review_input_token_budget,
         _set_thread_approval_callback, build_cache_parity_fork, finish_background_review_run, release_cache_parity_fork,
     )
     from agent.auxiliary_hooks import end_loop_aux_attempt
@@ -491,13 +515,13 @@ def _run_job(job: _ForkJob) -> None:
     from agent.side_question_request import _agent_provider_refusal, runtime_key
     from agent.thread_scoped_output import thread_scoped_silence
     from hermes_cli.plugins import clear_thread_tool_whitelist, set_thread_tool_whitelist
+    from tools.skills_tool import bind_turn_secret_capture
 
     capture, started = job.capture, time.monotonic()
     parent = capture.parent_ref()
     fork = result = timer = None
     outcome, actions, usage = "error", (), {}
     timed_out = threading.Event()
-    origin_token = _TURN_ORIGIN.set(job.origin)
     _set_thread_approval_callback(_bg_review_auto_deny)
     try:
         if parent is None:
@@ -532,6 +556,10 @@ def _run_job(job: _ForkJob) -> None:
             set_thread_tool_whitelist(allowed, deny_msg_fmt=(
                 "This background task may only call: " + (", ".join(sorted(allowed)) or "no tools")
                 + ". {tool_name} was denied; do not retry it."))
+            if (on_tool := job.on_tool) is not None:
+                # The executor's _safe_callback keeps a plugin's raise out of the fork.
+                fork.tool_start_callback = lambda _call_id, name, args: (
+                    on_tool(name, _plugin_tool_args(name, args)) if name in allowed else None)
             if job.timeout is not None:
                 def _on_timeout() -> None:
                     timed_out.set()
@@ -541,8 +569,10 @@ def _run_job(job: _ForkJob) -> None:
                 timer.start()
             snapshot = trim_snapshot_for_fork(capture.messages)
             if job.run.begin_request(fork):
-                result = fork.run_conversation(
-                    user_message=job.prompt, conversation_history=_digest_history(snapshot) if routed else snapshot)
+                # The captured context carries the turn's secret prompt; a fork must never pop it.
+                with bind_turn_secret_capture(_bg_review_skip_secret):
+                    result = fork.run_conversation(
+                        user_message=job.prompt, conversation_history=_digest_history(snapshot) if routed else snapshot)
                 actions = _tool_calls_after((result or {}).get("messages") or [], snapshot, frozenset(allowed))
         outcome = _outcome(job, fork, result, timed_out)
     except Exception:
@@ -562,7 +592,6 @@ def _run_job(job: _ForkJob) -> None:
         finish_background_review_run(parent, job.run)
         with _lock:
             _unregister_locked(parent, job)
-        _TURN_ORIGIN.reset(origin_token)
         _set_thread_approval_callback(None)
         text = (result or {}).get("final_response") if isinstance(result, dict) else None
         job.handle._settle(outcome, (text or "").strip() or None, actions)

@@ -145,6 +145,18 @@ def test_docker_config_migrate_skip_env_leaves_config_unchanged(tmp_path: Path) 
     assert not list(tmp_path.glob("*.bak-*"))
 
 
+def test_docker_config_migrate_leaves_an_ignored_config_for_a_normal_boot(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    original = yaml.safe_dump({"_config_version": int(DEFAULT_CONFIG["_config_version"]) - 1})
+    config_path.write_text(original, encoding="utf-8")
+
+    proc = _run_migration(tmp_path, HERMES_IGNORE_USER_CONFIG="1")
+
+    assert proc.returncode == 0, proc.stderr
+    assert config_path.read_text(encoding="utf-8") == original
+    assert not (tmp_path / "backups").exists()
+
+
 def test_docker_config_migrate_restores_backups_after_failed_migration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

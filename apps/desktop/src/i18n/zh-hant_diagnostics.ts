@@ -42,6 +42,8 @@ export const zhHantDiagnostics = {
       gatewayAuthFailed: '閘道認證失敗 — 請檢查你的 API_SERVER_KEY。',
       methodNotAllowed: '桌面後端拒絕了該請求 (405 Method Not Allowed)。請嘗試重新啟動 Hermes Desktop。',
       microphonePermission: '麥克風權限已被拒絕。',
+      errorPage: (status: null | number) =>
+        status === null ? '伺服器傳回了錯誤。請再試一次。' : `伺服器傳回了錯誤 (${status})。請再試一次。`,
       openaiRejectedApiKey: 'OpenAI 拒絕了該 API 金鑰。',
       openaiTtsNeedsKey: 'OpenAI TTS 需要 VOICE_TOOLS_OPENAI_KEY 或 OPENAI_API_KEY。',
       codeSkewRestartRequired: '更新後此後端仍在執行舊程式碼。請重新啟動以載入新程式碼。'
@@ -72,6 +74,14 @@ export const zhHantDiagnostics = {
       approvalTitleNamed: session => `需要核准 — ${session}`,
       approveAction: '核准',
       rejectAction: '拒絕',
+      accessTitle: '需要資料夾存取權',
+      accessTitleNamed: session => `需要資料夾存取權 — ${session}`,
+      accessReadBody: folder => `唯讀：${folder}`,
+      accessReadWriteBody: folder => `讀寫：${folder}`,
+      networkTitle: '需要網站存取權',
+      networkTitleNamed: session => `需要網站存取權 — ${session}`,
+      allowAction: '允許',
+      denyAction: '拒絕',
       inputTitle: '需要輸入',
       inputTitleNamed: session => `需要輸入 — ${session}`,
       inputBody: 'Hermes 正在等待你的回應。',

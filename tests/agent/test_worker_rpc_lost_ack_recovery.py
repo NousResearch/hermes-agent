@@ -134,19 +134,24 @@ def test_six_workers_reconcile_lost_ack_without_duplicate_usage_or_transcript(
             store.rpc.close()
 
 
-def test_second_lost_ack_keeps_outcome_unknown_and_the_exact_entry_pending(
+def test_exhausted_lost_ack_window_keeps_outcome_unknown_and_the_exact_entry_pending(
         receipt_owner, monkeypatch, tmp_path):
     from agent.runtime_session_store import RuntimeSessionStore, WorkerRPC
 
     state, db, scopes = receipt_owner
     state.drop_replies = True
     _fast_receipts(monkeypatch)
+    # Each real unanswered request costs one second on this clock. Exhaust the
+    # upstream recovery window after two sends without waiting 180 wall seconds.
+    import agent.runtime_session_store as session_store
+    monkeypatch.setattr(session_store, 'time', SimpleNamespace(monotonic=lambda: float(len(state.requests))))
+    monkeypatch.setattr(session_store, 'RECEIPT_RECOVERY_S', 2.0)
     scope = scopes[0]
     store = RuntimeSessionStore(WorkerRPC(tmp_path), scope, tmp_path / 'pending-outbox')
     try:
         with pytest.raises(TimeoutError, match='worker_receipt_timeout'):
             store.queue_token_counts(scope['session_id'], input_tokens=5)
-        assert len(state.requests) == 2  # one initial write and one exact receipt reconciliation only
+        assert len(state.requests) == 2  # the bounded window permits the initial write and one exact resend
         assert state.requests[0]['params'] == state.requests[1]['params']
         assert store.failure == 'worker_receipt_timeout'
         assert store.journal['pending'] == [{'sequence': 1, 'operation': 'usage.main',
@@ -180,3 +185,33 @@ def test_owner_fences_do_not_become_ambiguous_receipt_retries(
     finally:
         store._outbox_owner.close()
         store.rpc.close()
+
+
+@pytest.mark.parametrize('reason', ['timeout', 'connection_closed', 'stale_generation', 'permission_denied'])
+def test_initial_nonreceipt_errors_do_not_start_a_recovery_window(tmp_path, reason):
+    from websockets.exceptions import ConnectionClosedError
+    from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
+
+    errors = {'timeout': TimeoutError('dial_timeout'), 'connection_closed': ConnectionClosedError(None, None),
+              'stale_generation': WorkerPersistenceError('stale_generation'),
+              'permission_denied': PermissionError('permission_denied')}
+    calls = []
+
+    def rpc(method, **params):
+        calls.append((method, params))
+        raise errors[reason]
+
+    store = RuntimeSessionStore(rpc, {'session_id': 's', 'execution_id': 'w', 'epoch': 1}, tmp_path / 'outbox')
+    try:
+        with pytest.raises(type(errors[reason])):
+            store.queue_token_counts('s', input_tokens=5)
+        assert len(calls) == 1
+        assert calls[0][0] == 'worker.persist'
+        assert store.journal['pending'] == [{'sequence': 1, 'operation': 'usage.main',
+                                            'payload': {'input_tokens': 5}}]
+        assert store.journal['next_sequence'] == 2
+        with pytest.raises(WorkerPersistenceError):
+            store.queue_token_counts('s', input_tokens=9)
+        assert len(calls) == 1
+    finally:
+        store._outbox_owner.close()

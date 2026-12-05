@@ -16,7 +16,7 @@ import pytest
 from agent.context_compressor import ContextCompressor
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence_assembly import open_persistence, profile_scope
-from tools.tool_result_storage import archive_compaction_drops, archive_pruned_originals, cleanup_spillover_cache
+from tools.results import archive_compaction_drops, archive_pruned_originals, cleanup_spillover_cache
 
 
 @pytest.fixture
@@ -71,7 +71,7 @@ def test_every_shortened_result_is_archived_byte_exact_and_named_by_its_stub(hom
 
 def test_a_failed_archive_write_leaves_that_result_unpruned(home):
     msgs = _transcript()
-    real = __import__("tools.tool_result_storage", fromlist=["x"])._write_to_spillover
+    real = __import__("tools.results", fromlist=["x"])._write_to_spillover
     failed = {"n": 0}
 
     def flaky(content, filename, subdir="cache/spillover", exclusive=False):
@@ -80,7 +80,7 @@ def test_a_failed_archive_write_leaves_that_result_unpruned(home):
             return None
         return real(content, filename, subdir, exclusive)
 
-    with patch("tools.tool_result_storage._write_to_spillover", side_effect=flaky):
+    with patch("tools.results._write_to_spillover", side_effect=flaky):
         pruned, count = _compressor().prune_tool_results_only(msgs, current_tokens=100_000)
 
     assert failed["n"] == 1 and count
@@ -168,7 +168,7 @@ def test_read_file_pages_a_json_archive_by_the_text_it_wraps(home):
 def test_read_file_pages_a_json_array_archive_through_its_last_item(home):
     """A compact JSON array is one line; read_file must not lose entries past its line cap."""
     from tools.file_tools import read_file_tool
-    from tools.tool_result_storage import write_pruned_original
+    from tools.results import write_pruned_original
 
     rows = [{"rank": i, "detail": "x" * 120} for i in range(70)]
     rows[-1]["detail"] = "IMPORTANT: final search hit"
@@ -184,7 +184,7 @@ def test_read_file_pages_a_json_array_archive_through_its_last_item(home):
 
 def test_a_repeated_tool_call_id_never_overwrites_an_earlier_original(home):
     """Resumed histories can repeat a tool_call_id: each original gets its own file."""
-    from tools.tool_result_storage import write_pruned_original
+    from tools.results import write_pruned_original
 
     first = write_pruned_original("first body", "s1", "terminal", "dup")
     second = write_pruned_original("second body", "s1", "terminal", "dup")
@@ -218,8 +218,17 @@ def test_existing_pointer_is_not_archived_again(home):
     assert not (home / "cache" / "pruned").exists()
 
 
-def test_compaction_remote_backend_keeps_plain_stubs(home, monkeypatch):
-    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+def test_compaction_on_a_backend_without_the_archive_folder_keeps_plain_stubs(home, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "some_plugin_backend")
     original = [{"role": "tool", "content": "original" * 1000}]
     replacement = [{"role": "tool", "content": "shorter"}]
     assert archive_compaction_drops(original, replacement, "s1") == (replacement, [], 0)
+
+
+def test_compaction_on_a_synced_backend_names_the_remote_archive(home, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    original = [{"role": "tool", "content": "original" * 1000}]
+    replacement = [{"role": "tool", "content": "shorter"}]
+    rows, written, reverted = archive_compaction_drops(original, replacement, "s1")
+    assert (len(written), reverted) == (1, 0)
+    assert "full result: ~/.hermes/cache/pruned/" in rows[0]["content"]

@@ -67,6 +67,12 @@ def _has_extension_in(path: str, extensions: frozenset) -> bool:
     return (_strip_sidecar_marker(suffix) or suffix) in extensions
 
 
+def is_sqlite_database(path: str) -> bool:
+    """True for ``x.db`` / ``x.sqlite`` / ``x.sqlite3`` paths (not their sidecars).
+    Pure string, no I/O."""
+    return _lower_suffix(path) in _SQLITE_EXTENSIONS
+
+
 def is_sqlite_sidecar(path: str) -> bool:
     """True for ``x.db-wal`` / ``x.sqlite3-shm`` / ``x.db-journal`` paths.
     Pure string, no I/O — a sidecar path is never a legitimate text target

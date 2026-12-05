@@ -208,8 +208,9 @@ def _check_oauth(report: ValidationReport, manifest: dict, plugin_dir: Path) -> 
 # register() against a recording stub ctx, and prints a sentinel-prefixed
 # JSON line of what was actually registered. Deliberately imports NOTHING
 # from hermes so a hostile plugin only sees a bare interpreter — the exceptions are the
-# stdlib-only compat finder (old module names keep resolving) and `providers` for
-# `kind: model-provider`, whose contract IS calling providers.register_provider at import.
+# stdlib-only compat finder (old module names keep resolving), `providers` for
+# `kind: model-provider`, whose contract IS calling providers.register_provider at import,
+# and the real PluginRegistration, so registrars hand back the handle plugins check.
 _PROBE_SCRIPT = r"""
 import importlib.util
 import json
@@ -222,15 +223,30 @@ install()
 plugin_dir = sys.argv[1]
 sentinel = sys.argv[2]
 options = json.loads(sys.argv[3])
-# Public method names of the real PluginContext, computed by the parent so the
+# Public method names of the real contexts, computed by the parent so the
 # stub's attribute surface cannot drift from the class plugins run against.
 context_methods = set(options["context_methods"])
 # Service properties (``ctx.llm``, ``ctx.state``, ...): plugins capture them in register() and
 # use them later, so the probe hands back an inert service whose methods are no-ops.
 context_properties = set(options.get("context_properties", ()))
 provider_kind = options["kind"] == "model-provider"
+# Registrar name -> "handle" | "handles": what the real method returns on success. A plugin that
+# refuses to load on a None handle (the real "refused registration" signal) must not fail here.
+registration_shapes = options.get("registration_shapes", {})
 
-recorded = {"tools": [], "hooks": [], "middleware": [], "commands": [], "providers": [], "trusted_inbound": []}
+recorded = {"tools": [], "memory_tools": [], "hooks": [], "middleware": [], "commands": [], "providers": [],
+            "trusted_inbound": []}
+
+
+def _registration(method, key=""):
+    shape = registration_shapes.get(method)
+    if shape is None:
+        return None
+    from hermes_cli.plugins_ledger import PluginRegistration
+
+    handle = PluginRegistration(method.removeprefix("register_"), str(key), lambda: None,
+                                plugin_key=RecordingContext.plugin_id)
+    return [handle] if shape == "handles" else handle
 
 
 class RecordingContext:
@@ -240,22 +256,40 @@ class RecordingContext:
 
     def register_tool(self, name, *args, **kwargs):
         recorded["tools"].append(str(name))
+        return _registration("register_tool", name)
 
     def register_hook(self, hook_name, callback, *, hold_stream=False):
         recorded["hooks"].append(str(hook_name))
+        return _registration("register_hook", hook_name)
 
     def register_middleware(self, kind, callback):
         recorded["middleware"].append(str(kind))
+        return _registration("register_middleware", kind)
 
     def register_command(self, name, *args, **kwargs):
         recorded["commands"].append(str(name))
+        return _registration("register_command", name)
 
     def register_cli_command(self, name, *args, **kwargs):
         recorded["commands"].append(str(name))
+        return _registration("register_cli_command", name)
+
+    def register_memory_provider(self, provider):
+        # A memory provider's tools reach the model through get_tool_schemas(), not
+        # register_tool: they satisfy provides_tools. A provider whose schemas need
+        # initialize() first yields none here, as the manager skips a failing provider.
+        from agent.memory_manager_tools import normalize_tool_schema
+
+        try:
+            schemas = [normalize_tool_schema(raw) for raw in provider.get_tool_schemas()]
+        except Exception:
+            return
+        recorded["memory_tools"].extend(str(schema["name"]) for schema in schemas if schema)
 
     def register_platform(self, name, *args, **kwargs):
         if kwargs.get("trusted_inbound"):
             recorded["trusted_inbound"].append(str(name))
+        return _registration("register_platform", name)
 
     def get_config(self, key, default=None):
         # Mirrors PluginContext.get_config with no config on disk: the DEFAULT, never None —
@@ -265,13 +299,13 @@ class RecordingContext:
     def __getattr__(self, name):
         # Any other REAL registration surface (platforms, providers, skills,
         # context engines, ...) is accepted as a no-op — the probe only audits
-        # the declared-capability categories. Names the real PluginContext does
+        # the declared-capability categories. Names the real contexts do
         # not have raise AttributeError exactly like it would; handing back a
         # callable made `getattr(ctx, "profile_path", None)` truthy and crashed
         # register() in the probe alone.
         if name in context_methods:
             def _noop(*args, **kwargs):
-                return None
+                return _registration(name)
 
             return _noop
         if name == "state":
@@ -370,16 +404,37 @@ emit(recorded)
 """
 
 
+def _registration_shape(method: Any) -> Optional[str]:
+    """What a real registrar returns on success: ``"handle"`` (a PluginRegistration), ``"handles"``
+    (a list of them) or None. Unannotated registrars (scoped providers, idle tasks) return a handle."""
+    returns = str(getattr(method, "__annotations__", {}).get("return", "PluginRegistration"))
+    if "PluginRegistration" not in returns:
+        return None
+    return "handles" if returns.startswith("list[") else "handle"
+
+
 def _probe_options(manifest: dict) -> dict:
     from hermes_cli.plugins import PluginContext
+    from plugins.computer_use import _ProviderCollector as ComputerUseCollector
+    from plugins.cron_providers import _ProviderCollector as CronCollector
 
     public = [n for n in dir(PluginContext) if not n.startswith("_")]
     return {
         "kind": str(manifest.get("kind") or ""),
-        "context_methods": sorted(n for n in public if callable(getattr(PluginContext, n))),
+        # Exclusive computer-use and cron-scheduler plugins are loaded with their family's collector,
+        # not PluginContext, so its registrar is part of the surface they run against.
+        "context_methods": sorted({
+            n for context in (PluginContext, ComputerUseCollector, CronCollector) for n in dir(context)
+            if not n.startswith("_") and callable(getattr(context, n))
+        }),
         "context_properties": sorted(
             n for n in public if isinstance(getattr(PluginContext, n), (property, cached_property))
         ),
+        "registration_shapes": {
+            n: shape for n in public
+            if (n.startswith("register_") or n == "on_unload")
+            and (shape := _registration_shape(getattr(PluginContext, n)))
+        },
     }
 
 
@@ -484,7 +539,8 @@ def _check_capabilities(
         declared = set(_declared_list(manifest, manifest_key))
         actual = set(recorded.get(kind) or [])
         undeclared = sorted(actual - declared)
-        unregistered = sorted(declared - actual)
+        # A memory provider's schema tools satisfy a declaration but stay unaudited as undeclared.
+        unregistered = sorted(declared - actual - set(recorded.get(f"memory_{kind}") or []))
         if undeclared:
             report.add(
                 f"declared {kind}",
@@ -518,6 +574,24 @@ def _builtin_tool_names() -> list[str]:
         return []
 
 
+def _bundled_platform_tools(manifest: dict) -> set[str]:
+    """Tools a platform plugin may declare though core ships them: the platform's own extras in its
+    ``hermes-<platform>`` toolset, when core still bundles that platform. Such a plugin takes the
+    platform over and stands down on a core that ships it, so one manifest (declaring the tools the
+    loader needs to register them once core drops the platform) must pass on both cores. The shared
+    core tools in the bundle stay refused."""
+    name = str(manifest.get("name") or "").strip().lower()
+    if manifest.get("kind") != "platform" or not name:
+        return set()
+    from gateway.platform_registry import core_ships_platform
+    from tools.toolsets import _HERMES_CORE_TOOLS, TOOLSETS
+
+    bundle = TOOLSETS.get(f"hermes-{name}")
+    if bundle is None or not core_ships_platform(name):
+        return set()
+    return set(bundle["tools"]) - set(_HERMES_CORE_TOOLS)
+
+
 def _check_builtin_collisions(
     report: ValidationReport, manifest: dict, recorded: Optional[dict]
 ) -> None:
@@ -528,7 +602,10 @@ def _check_builtin_collisions(
         report.add("built-in tool collisions", True, "no tools to check")
         return
     builtin = set(_builtin_tool_names())
-    collisions = sorted(candidate_tools & builtin)
+    # Registering one on this core would still shadow the built-in, so only declared names are exempt.
+    handed_over = candidate_tools & builtin & (
+        _bundled_platform_tools(manifest) - set((recorded or {}).get("tools") or []))
+    collisions = sorted((candidate_tools & builtin) - handed_over)
     if collisions:
         report.add(
             "built-in tool collisions",
@@ -536,6 +613,9 @@ def _check_builtin_collisions(
             "tool name(s) collide with built-in tools: "
             f"{', '.join(collisions)}",
         )
+    elif handed_over:
+        report.add("built-in tool collisions", True,
+                   f"declares {', '.join(sorted(handed_over))} of the bundled platform it takes over")
     else:
         report.add("built-in tool collisions", True, "no collisions")
 

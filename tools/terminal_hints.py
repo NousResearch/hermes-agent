@@ -23,7 +23,7 @@ def _regex_hint(pattern: str, message: str | Callable[[str], str], flags: int = 
     def hint(command: str, output: str) -> Optional[str]:
         m = rx.search(output)
         if m:
-            return message(m.group(1)) if callable(message) else message.format(*m.groups())
+            return message.format(*m.groups()) if isinstance(message, str) else message(m.group(1))
         return None
 
     return hint
@@ -80,7 +80,7 @@ _EXIT_CODE_HINTS: dict[int, str] = {
 }
 
 # The per-command wrapper runs ``builtin cd -- <cwd> || exit 126`` before the command when it
-# may not fall back (an explicit workdir; tools/environments/base_session_env.py), so a 126 whose last line is bash's error
+# may not fall back (an explicit workdir; terminal_backends/environment_session_env.py), so a 126 whose last line is bash's error
 # for that ``cd`` means the command never ran: the working directory is the problem, and the
 # chmod hint above sends the model after the wrong file. The shell path may start with a drive
 # letter, and bash localizes "line N: " ("Zeile 2: ", "ligne 2 : ").

@@ -11,7 +11,7 @@
     "@whiskeysockets/baileys": "7.0.0-rc13",
     "express": "^4.21.0",
     "pino": "^9.0.0",
-    "playwright-core": "1.64.0",
+    "playwright-core": "1.65.0",
     "qrcode-terminal": "^0.12.0"
   },
   "overrides": {

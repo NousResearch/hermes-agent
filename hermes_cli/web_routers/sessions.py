@@ -1127,8 +1127,10 @@ async def prune_sessions_endpoint(body: SessionPrune):
     body = body.model_copy(update={
         "profile": destructive_profile(body.profile, "POST /api/sessions/prune")})
     older_than, source, fields = _prune_plan(body)  # a bad cutoff is a 400 before any lock or forward
-    filters = {key: value for key, value in (("older_than_days", older_than), ("source", source), *fields.items())
-               if value is not None}
+    # older_than_days stays even when None: an attribute-only prune has no age bound, and the owner's
+    # prune_sessions would otherwise put its 90-day default back.
+    filters = {"older_than_days": older_than,
+               **{key: value for key, value in (("source", source), *fields.items()) if value is not None}}
     from hermes_cli.web_server_sessions import _maintain_via_gateway_owner
     via_owner, result = await _maintain_via_gateway_owner(body.profile, {"filters": filters}, _prune_sessions, body)
     if not via_owner:

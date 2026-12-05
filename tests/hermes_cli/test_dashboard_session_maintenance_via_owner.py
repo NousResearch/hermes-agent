@@ -115,6 +115,29 @@ async def test_prune_under_a_gateway_is_run_by_the_owner(owned):
 
 
 @pytest.mark.asyncio
+async def test_an_attribute_only_prune_under_a_gateway_deletes_what_the_preview_listed(owned):
+    """An attribute filter alone lifts the age bound (``_prune_plan``); the owner must not put the 90-day default back."""
+    seed_session(owned.handle, 'cron-recent', 'cron')
+    seed_messages(owned.handle, 'cron-recent', {'role': 'user', 'content': 'x'})
+    _ended(owned.handle, 'cron-recent', 3)
+    preview = await routes.prune_sessions_endpoint(SessionPrune(source='cron', profile=None, dry_run=True))
+    result = await routes.prune_sessions_endpoint(SessionPrune(source='cron', profile=None))
+    assert preview['matched'] == result['removed'] == 1 and owned.calls
+    assert session_row(owned.handle, 'cron-recent') is None and session_row(owned.handle, 'kept') is not None
+
+
+@pytest.mark.asyncio
+async def test_an_attribute_only_prune_with_no_gateway_deletes_the_same_rows(home):
+    seed_session(home.handle, 'cron-recent', 'cron')
+    seed_messages(home.handle, 'cron-recent', {'role': 'user', 'content': 'x'})
+    _ended(home.handle, 'cron-recent', 3)
+    preview = await routes.prune_sessions_endpoint(SessionPrune(source='cron', profile=None, dry_run=True))
+    result = await routes.prune_sessions_endpoint(SessionPrune(source='cron', profile=None))
+    assert preview['matched'] == result['removed'] == 1 and not home.calls
+    assert session_row(home.handle, 'cron-recent') is None and session_row(home.handle, 'kept') is not None
+
+
+@pytest.mark.asyncio
 async def test_a_bad_prune_cutoff_is_refused_before_the_owner_is_asked(owned):
     with pytest.raises(HTTPException) as refused:
         await routes.prune_sessions_endpoint(SessionPrune(older_than_days=0, profile=None))

@@ -83,4 +83,14 @@ describe('portal composer pixel shapes', () => {
     expect(rule('[data-dictating] {')).toContain('display: flex;')
     expect(rule('[data-dictating][data-empty]')).toContain('display: none;')
   })
+
+  it('scrolls long drafts inside the capped portal editor instead of clipping them', () => {
+    const surface = rule("[data-portal-composer] [data-slot='composer-surface'] {")
+    const editor = rule("[data-portal-composer] [data-slot='composer-rich-input'] {")
+
+    expect(surface).toContain('--composer-input-max-height: min(15rem, 40dvh);')
+    expect(editor).toContain('overflow-y: auto;')
+    expect(editor).not.toContain('overflow-y: hidden;')
+    expect(editor).toContain('scrollbar-width: thin;')
+  })
 })

@@ -108,7 +108,7 @@ def test_only_trust_grants_are_gated(monkeypatch):
     assert _status(monkeypatch, fetch, posted) == "failure"
 
 
-def test_status_needs_every_pr_on_the_head_and_a_named_standing_approval(monkeypatch):
+def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch):
     def review(user, state):
         return {"user": user, "state": state}
 
@@ -136,3 +136,10 @@ def test_status_needs_every_pr_on_the_head_and_a_named_standing_approval(monkeyp
         assert _status(monkeypatch, fetch, posted, relayed=8) == expected
         fetch, posted = _github(base, head, [side, gated])
         assert _status(monkeypatch, fetch, posted, relayed=7) == expected
+
+    # Anyone can open a duplicate PR into main at a public head commit. The approval belongs to
+    # the commit, so an unapproved duplicate cannot hold the approved head red.
+    approved = _pr(7, promotion, [review(MARK, "APPROVED")], fork=True)
+    duplicate = _pr(9, promotion, [], fork=True)
+    fetch, posted = _github(base, head, [approved, duplicate])
+    assert _status(monkeypatch, fetch, posted, relayed=9) == "success"

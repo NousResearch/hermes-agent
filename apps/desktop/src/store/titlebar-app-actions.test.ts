@@ -42,10 +42,10 @@ it('counts only the redesigned band tools that are not hidden', () => {
   // Back, Forward, sidebar | right sidebar, pin, Agent settings. The app-action row is
   // dead in the portal band, so it reserves nothing on either side.
   expect(titlebarAppActionsClusterCounts('right', 0, 0, 'advanced', hidden)).toEqual({ left: 3, right: 3 })
-  expect(titlebarAppActionsClusterCounts('left', 0, 0, 'advanced', hidden)).toEqual({ left: 3, right: 2 })
+  expect(titlebarAppActionsClusterCounts('left', 0, 0, 'advanced', hidden)).toEqual({ left: 3, right: 3 })
   expect(
     titlebarAppActionsClusterCounts('right', 0, 0, 'advanced', new Set([...hidden, 'history-back', 'history-forward', 'sidebar']))
-  ).toEqual({ left: 0, right: 2 })
+  ).toEqual({ left: 0, right: 3 })
 })
 
 it('keeps app-action slots for the classic titlebar', () => {

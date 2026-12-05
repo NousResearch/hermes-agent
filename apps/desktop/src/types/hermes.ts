@@ -835,7 +835,9 @@ export interface SessionMessagesResponse {
   profile?: string
   messages: SessionMessage[]
   pagination?: {
+    has_more?: boolean
     limit: number
+    next_cursor?: null | string
     offset: number
     /** Order the backend actually applied, echoed back from the request.
      *  Absent on backends that predate the `order` param: they answered from

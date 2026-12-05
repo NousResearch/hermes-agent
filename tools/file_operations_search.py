@@ -575,7 +575,7 @@ class SearchMixin:
         if bundled:
             self._rg_resolution_cache[cmd] = bundled
             return bundled
-        result = self._exec("command -v rg 2>/dev/null")
+        result = self._exec("command -v rg 2>/dev/null", cwd="/")
         if result.exit_code == 0 and result.stdout.strip():
             resolved = result.stdout.strip().splitlines()[0]
             if resolved == "yes":  # compatibility with old boolean-probe fakes
@@ -613,7 +613,7 @@ class SearchMixin:
         """Cached actionable error unless rg can sort exactly (full SemVer, >= 14)."""
         if executable in self._rg_modified_capability:
             return self._rg_modified_capability[executable]
-        result = self._exec(f"{self._quote_executable(executable)} --version", timeout=10)
+        result = self._exec(f"{self._quote_executable(executable)} --version", cwd="/", timeout=10)
         match = self._RG_VERSION_RE.search(result.stdout or "")
         if result.exit_code == 0 and match and int(match.group(1)) >= 14:
             error = None
@@ -624,6 +624,13 @@ class SearchMixin:
         return error
 
     # --- native rg transport (local POSIX) --------------------------------------
+
+    def _session_cwd_usable(self) -> tuple[str, bool]:
+        """The session's working directory, and whether a child can be started in it: it exists
+        and is enterable. A removed worktree or an ``rm -rf`` of the cwd leaves it remembered."""
+        from terminal_backends.local import _cwd_usable  # health: allow PLC0415 -- measured: at module top it adds ~175 ms to importing tools.file_operations
+        cwd = getattr(self.env, "cwd", None) or self.cwd
+        return cwd, _cwd_usable(cwd)
 
     def _run_rg_native(self, argv: list[str], fetch_limit: int, timeout: int,
                        merge_stderr: bool = False, row_mark: str = "") -> ExecuteResult:
@@ -641,7 +648,12 @@ class SearchMixin:
         ``fetch_limit`` lines meant for results; it is prepended to stdout. ``row_mark``
         prefixes each stdout line, like the shell path's ``| sed``."""
         from terminal_backends.local import _kill_process_group_posix, _make_run_env
-        cwd = getattr(self.env, "cwd", None) or self.cwd
+        cwd, usable = self._session_cwd_usable()
+        if not usable:
+            # Popen would fail before rg starts. ``_path_exists_probe`` already refused every root
+            # that needs that directory, so the roots left are absolute and "/" changes no result.
+            # Never an ancestor: a relative root would find its namesake there.
+            cwd = "/"
         args = shlex.split(" ".join(argv))
         try:
             proc = subprocess.Popen(
@@ -823,8 +835,18 @@ class SearchMixin:
         """Existence probe; stdout contains "exists" or "not_found" (or the probe's
         ``cwd_error`` when the exec wrapper itself failed)."""
         if self._native_read_enabled():
-            full = path if os.path.isabs(path) else os.path.join(getattr(self.env, "cwd", None) or self.cwd, path)
-            return ExecuteResult(stdout="exists" if os.path.exists(full) else "not_found")
+            if os.path.isabs(path):
+                return ExecuteResult(stdout="exists" if os.path.exists(path) else "not_found")
+            cwd, usable = self._session_cwd_usable()
+            if not usable:
+                # The shell transport reports this through ``_exec``; without it "." reads as
+                # "Path not found" and the model goes looking for a path that was never the fault.
+                return ExecuteResult(exit_code=126, cwd_error=(
+                    f"working directory {cwd!r} does not exist or is not accessible on the active "
+                    f"terminal backend (check terminal.cwd or the session cwd); {path!r} is resolved "
+                    "against it and was not searched. Pass an absolute path, or cd to an existing "
+                    "directory first."))
+            return ExecuteResult(stdout="exists" if os.path.exists(os.path.join(cwd, path)) else "not_found")
         return self._exec(f"test -e {self._escape_shell_arg(path)} && echo exists || echo not_found")
 
     def _dispatch_search(self, pattern: str, path: str, target: str,

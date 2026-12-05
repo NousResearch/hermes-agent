@@ -428,8 +428,8 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception,
-    fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
-    typing_refresh_wanted)
+    fence_state_after, pending_recovery_owners, reply_file_off, start_replacement_pending, try_reply_file,
+    typing_metadata_for_turn, sender_may_see_activity, typing_pause_key, typing_refresh_wanted)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation)
@@ -3894,23 +3894,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         runner = getattr(self._message_handler, '__self__', None)
         return getattr(runner, 'session_authority', None) is not None and not event.get_command()
 
-    def _pending_recovery_owners(self, event: MessageEvent, session_key: str) -> list:
-        """Adapters whose pending slot may hold *event* after busy admission: this one, plus the
-        runner's current delivery adapter for its source when that replacement has no live guard."""
-        owners = [self]
-        runner = getattr(self, "gateway_runner", None)
-        if runner is not None:
-            try:
-                delivery_adapter = runner._delivery_adapter_for(event.source)
-            except Exception:
-                delivery_adapter = None
-                logger.debug("[%s] Delivery-adapter lookup failed during pending recovery",
-                             self.name, exc_info=True)
-            if (delivery_adapter is not None and delivery_adapter is not self
-                    and session_key not in delivery_adapter._active_sessions):
-                owners.append(delivery_adapter)
-        return owners
-
     async def _handle_message_while_active(self, event: MessageEvent, session_key: str) -> None:
         """Route a message that arrived while ``session_key`` is busy: bypass
         commands / clarify replies dispatch inline, everything else is queued."""
@@ -3977,7 +3960,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 # and start it on that slot's owner. A replacement with a live guard drains its
                 # own slot, so leave that one alone.
                 orphan = None
-                for owner in self._pending_recovery_owners(event, session_key):
+                for owner in pending_recovery_owners(self, event, session_key):
                     orphan = owner.get_pending_message(session_key)
                     if orphan is not None:
                         owner._start_session_processing(orphan, session_key)
@@ -4445,6 +4428,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             # Flush any timer that missed the in-band drain, then reconcile ownership.
             await self._flush_text_debounce_now(session_key)
             self._finish_session_task(session_key, interrupt_event)
+            start_replacement_pending(self, event, session_key)
 
     _REQUEUE_BACKOFF_INITIAL_SECONDS = 0.25
     # Kept at 1s: nothing wakes the back-off sleep, so a genuine message merged into the slot

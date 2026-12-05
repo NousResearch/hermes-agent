@@ -89,6 +89,38 @@ def carry_inbound_dedup(predecessor: Any, adapter: Any) -> None:
             current.absorb(previous)
 
 
+def pending_recovery_owners(adapter: Any, event: MessageEvent, session_key: str) -> list:
+    """Adapters whose pending slot may hold *event* after busy admission: *adapter*, plus the
+    runner's current delivery adapter for its source when that replacement has no live guard."""
+    owners = [adapter]
+    runner = getattr(adapter, "gateway_runner", None)
+    if runner is not None:
+        try:
+            delivery_adapter = runner._delivery_adapter_for(event.source)
+        except Exception:
+            delivery_adapter = None
+            logger.debug("[%s] Delivery-adapter lookup failed during pending recovery",
+                         adapter.name, exc_info=True)
+        if (delivery_adapter is not None and delivery_adapter is not adapter
+                and session_key not in delivery_adapter._active_sessions):
+            owners.append(delivery_adapter)
+    return owners
+
+
+def start_replacement_pending(adapter: Any, event: MessageEvent, session_key: str) -> None:
+    """A follow-up queued during *adapter*'s finished task (a /goal continuation) goes to the
+    runner's CURRENT delivery adapter; a reconnect that retired *adapter* mid-task leaves it on the
+    replacement, whose slot only that replacement's own session task drains. With none live there
+    and *adapter* no longer owning the session, start it on that owner (``pending_recovery_owners``)."""
+    if session_key in adapter._active_sessions:
+        return  # *adapter* still owns the session: its drain task runs next
+    for owner in pending_recovery_owners(adapter, event, session_key)[1:]:
+        pending = owner.get_pending_message(session_key)
+        if pending is not None:
+            owner._start_session_processing(pending, session_key)
+            return
+
+
 def hand_over_held_inbound(source: Any, target: Any) -> None:
     """Move inbound ``source`` is holding to ``target`` (#132829, #133399).
 

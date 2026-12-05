@@ -394,12 +394,32 @@ class GatewayGoalsMixin:
             return
         # Enqueue via the adapter's FIFO so a user message already in flight preempts naturally.
         try:
-            adapter = self._delivery_adapter_for(source)
-            _quick_key = self._session_key_for_source(source)
+            event = self._synthetic_prompt_event(source, prompt)
+            self._rebind_retired_transport(event, source)
+            adapter = self._delivery_adapter_for(event.source)
+            _quick_key = self._session_key_for_source(event.source)
             if adapter and _quick_key:
-                self._enqueue_fifo(_quick_key, self._synthetic_prompt_event(source, prompt), adapter)
+                self._enqueue_fifo(_quick_key, event, adapter)
         except Exception as exc:
             logger.debug("goal continuation: enqueue failed: %s", exc)
+
+    def _rebind_retired_transport(self, event: MessageEvent, source: Any) -> None:
+        """Re-verify a continuation whose receiving adapter a reconnect retired during the turn.
+
+        The turn's source still names the retired instance, so native admission of the continuation
+        refuses it (``not_found``) and its queued slot belongs to no running task. Only then, and
+        only for a source whose native provenance was verified at admission, the provenance is
+        verified again against the live registry (``restore_provenance``: same connector, homes and
+        route, else ``AuthorityRefusal``). Anything else is left exactly as it was."""
+        if self._transport_owner(source) is not None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return
+        provenance = getattr(source, "_verified_provenance", None)
+        if provenance is None:
+            return
+        from gateway.session_identity import replace_source
+        from gateway.session_ingress_context import restore_provenance
+        event.source = replace_source(event.source)  # never re-point the finished turn's own source
+        restore_provenance(self, event.source, provenance)
 
     async def _run_post_turn_hooks(
         self, *, agent_result: Any, source: Any, is_internal: bool, event: Any = None,

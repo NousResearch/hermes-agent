@@ -19,5 +19,15 @@ export const deUpdateChannel = {
   heldBody: (v: string) =>
     `Dieser Build ist neuer als das stabile Release ${v}, und deine Sitzungen nutzen bereits seine Gateway-Laufzeit, die ${v} nicht öffnen kann. Hermes bleibt bei diesem Build, bis ein neueres stabiles Release erscheint.`,
   rollbackAction: (v: string) => `Zurück auf ${v}`,
-  allChanges: 'Alle Änderungen ansehen'
+  allChanges: 'Alle Änderungen ansehen',
+  packagedStableDescription:
+    'Dieses Paket folgt stabilen Releases. Installiere Canary parallel, um tägliche Vorabversionen zu testen, ohne diese App zu ersetzen.',
+  packagedStoreDescription:
+    'Der Microsoft Store verwaltet Updates für diesen Stabil-Build. Installiere Canary parallel, um tägliche Vorabversionen zu testen.',
+  packagedCanaryDescription:
+    'Dieses Paket folgt täglichen Canary-Builds. Installiere Stabil parallel, wenn du auch veröffentlichte Releases nutzen möchtest.',
+  packagedChannelDescription: (c: string) =>
+    `Dieses Paket ist für den Kanal ${c} erstellt. Installiere Stabil parallel, wenn du auch veröffentlichte Releases nutzen möchtest.`,
+  downloadCanary: 'Canary herunterladen',
+  downloadStable: 'Stabil herunterladen'
 }

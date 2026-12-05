@@ -26,4 +26,10 @@ export interface UpdateChannelCopy {
   rollbackAction: (version: string) => string
   /** Update dialog link to every change in a commit-line update. */
   allChanges: string
+  packagedStableDescription: string
+  packagedStoreDescription: string
+  packagedCanaryDescription: string
+  packagedChannelDescription: (channel: string) => string
+  downloadCanary: string
+  downloadStable: string
 }

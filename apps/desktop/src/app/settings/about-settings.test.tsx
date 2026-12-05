@@ -67,6 +67,7 @@ vi.mock('@/store/updates', async (): Promise<Record<string, unknown>> => {
     refreshPrestagePreference: vi.fn<() => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
     setPrestagePreference: vi.fn<(enabled: boolean) => Promise<DesktopUpdatePrestagePreference | null>>().mockResolvedValue(null),
     setUpdateChannel: vi.fn<() => Promise<DesktopUpdateStatus | null>>().mockResolvedValue(null),
+    packagedUpdateChannel: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).packagedUpdateChannel,
     sourceUpdateChannel: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateChannel,
     sourceUpdateTrack: (await vi.importActual<typeof UpdatesStore>('@/store/updates')).sourceUpdateTrack,
     openUpdateOverlayFor: vi.fn(),
@@ -187,13 +188,82 @@ describe('AboutSettings', (): void => {
     })
     expect($confirmRequest.get()).toBeNull()
 
-    // An older runtime cannot save a channel, and a packaged install owns its own.
+    // An older source runtime cannot save a channel.
     $updateStatus.set({ ...source, channel: 'stable', channelSelectable: undefined })
     await waitFor((): void => {
       expect(screen.queryByText(about.title)).toBeNull()
     })
+
+    // A packaged build renders its baked channel read-only with a side-by-side download link.
     $updateStatus.set({ ...source, mechanism: 'electron-updater', channel: 'stable' })
-    expect(screen.queryByText(about.title)).toBeNull()
+    await waitFor((): void => {
+      expect(screen.getByText(about.title)).toBeTruthy()
+    })
+    expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: about.stable })).toBeNull()
+    expect(screen.queryByRole('button', { name: about.main })).toBeNull()
+    expect(screen.getByRole('link', { name: about.downloadCanary }).getAttribute('href')).toBe(
+      'https://hermes-assets.nousresearch.com/releases/canary/index.html'
+    )
+  })
+
+  it('shows read-only packaged channel and side-by-side download links across Store, MSIX, and Canary builds', (): void => {
+    const about = en.settings.about.channel
+    const openExternal = vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined)
+    vi.stubGlobal('hermesDesktop', { openExternal })
+
+    try {
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'microsoft-store',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'microsoft-store', updateAvailable: false })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.getByText(about.title)).toBeTruthy()
+      expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
+      expect(screen.getByText(about.packagedStoreDescription)).toBeTruthy()
+      const canaryLink = screen.getByRole('link', { name: about.downloadCanary })
+      expect(canaryLink.getAttribute('href')).toBe('https://hermes-assets.nousresearch.com/releases/canary/index.html')
+      fireEvent.click(canaryLink)
+      expect(openExternal).toHaveBeenCalledWith('https://hermes-assets.nousresearch.com/releases/canary/index.html')
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'app-installer',
+        channel: 'canary'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'app-installer', updateAvailable: false })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText(en.updates.channels.canary)).toBeTruthy()
+      expect(screen.getByText(about.packagedCanaryDescription)).toBeTruthy()
+      const stableLink = screen.getByRole('link', { name: about.downloadStable })
+      expect(stableLink.getAttribute('href')).toBe('https://hermes-agent.nousresearch.com/')
+      fireEvent.click(stableLink)
+      expect(openExternal).toHaveBeenCalledWith('https://hermes-agent.nousresearch.com/')
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'electron-updater',
+        channel: 'beta'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'beta' })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText('beta')).toBeTruthy()
+      expect(screen.getByText(about.packagedChannelDescription('beta'))).toBeTruthy()
+      expect(screen.getByRole('link', { name: about.downloadStable }).getAttribute('href')).toBe(
+        'https://hermes-agent.nousresearch.com/'
+      )
+      expect(setUpdateChannel).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('a commit client refuses updates without hiding an unrelated backend update', (): void => {
@@ -359,6 +429,48 @@ describe('AboutSettings', (): void => {
         expect(notifyError).toHaveBeenCalledWith(diskError, en.settings.about.prestageFailed)
         expect(refreshPrestagePreference).toHaveBeenCalledTimes(1)
       })
+    })
+
+    it('renders the read-only packaged channel row with side-by-side download link in the Version card', (): void => {
+      const about = en.settings.about.channel
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'electron-updater',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'electron-updater', channel: 'stable' })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.getByText(about.title)).toBeTruthy()
+      expect(screen.getByText(en.updates.channels.stable)).toBeTruthy()
+      expect(screen.getByText(about.packagedStableDescription)).toBeTruthy()
+      expect(screen.getByRole('link', { name: about.downloadCanary }).getAttribute('href')).toBe(
+        'https://hermes-assets.nousresearch.com/releases/canary/index.html'
+      )
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        updateMechanism: 'microsoft-store',
+        channel: 'stable'
+      })
+      $updateStatus.set({ supported: true, mechanism: 'microsoft-store' })
+      rerender(<AboutSettings />)
+
+      expect(screen.getByText(about.packagedStoreDescription)).toBeTruthy()
+
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        payload: 'bundled',
+        source: 'commit-build',
+        updateMechanism: 'external',
+        channel: null
+      })
+      $updateStatus.set({ supported: false, mechanism: 'external', reason: 'commit-build' })
+      rerender(<AboutSettings />)
+
+      expect(screen.queryByText(about.title)).toBeNull()
     })
   })
 })

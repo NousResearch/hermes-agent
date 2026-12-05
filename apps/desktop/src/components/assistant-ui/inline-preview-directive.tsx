@@ -501,6 +501,8 @@ function InlineHtmlFrame({
       ) : (
         <span className="relative block w-full transition-[height] duration-200" style={{ height }}>
           <PreviewDocumentFrame
+            // Lets a widget call requestFullscreen() from a user click; the sandbox is unchanged.
+            allow="fullscreen"
             className="absolute inset-0 size-full border-0 bg-transparent"
             loading="lazy"
             sandbox="allow-scripts"

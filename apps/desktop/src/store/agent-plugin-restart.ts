@@ -145,9 +145,10 @@ function pluginRequestOwner(ownerKey: string | undefined, profile: null | string
   }
 }
 
-/** The gateway `runGatewayRestart(scope)` restarted, routed as `capabilityScoped` routes it: an object pin's
- *  connection, else this window's; the named profile, or the primary when untagged; `undefined` → the active one. */
-function restartTarget(scope: ProfileScope): AgentPluginGatewayOwner {
+/** The gateway a restart request for `scope` reaches, routed as `capabilityScoped` routes it: an object pin's
+ *  connection, else this window's; the named profile, or the primary when untagged; `undefined` → the active one.
+ *  Resolve it when the restart is sent: the ambient scope can move while the restart is polled. */
+export function agentPluginRestartTarget(scope?: ProfileScope): AgentPluginGatewayOwner {
   if (scope && typeof scope === 'object') {
     return { connection: scope.connectionId?.trim() || ambientConnection(), profile: profileName(scope.profile) }
   }
@@ -160,13 +161,13 @@ export function clearAgentPluginRestartRequired(): void {
   dropPendingRestarts(() => true)
 }
 
-/** After a confirmed restart of `scope`'s gateway: clear the restarted profile and the `sharedProfiles` the same
- *  multiplexer serves, on that connection only. A standalone gateway beside it did not restart. */
+/** After a confirmed restart of `target` (from `agentPluginRestartTarget`): clear the restarted profile and the
+ *  `sharedProfiles` the same multiplexer serves, on that connection only. A standalone gateway beside it did not
+ *  restart. */
 export function clearAgentPluginRestartAfterGatewayRestart(
-  scope?: ProfileScope,
+  target: AgentPluginGatewayOwner,
   sharedProfiles: readonly string[] = []
 ): void {
-  const target = restartTarget(scope)
   const restarted = new Set([target.profile, ...sharedProfiles.map(profileName)])
 
   dropPendingRestarts(entry => entry.owner.connection === target.connection && restarted.has(entry.owner.profile))

@@ -239,6 +239,36 @@ describe('a confirmed restart clears only the plugin restarts its gateway covere
     }
   })
 
+  it('clears the profile an unscoped restart was sent for, even when the active one changes mid-restart', async () => {
+    const outcome = runGatewayRestart()
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(restartGateway).toHaveBeenCalledOnce()
+    setApiRequestProfile('research')
+
+    try {
+      await settlePollWindow()
+      await expect(outcome).resolves.toBe(true)
+      expect(stillPending()).toEqual([false, true, true, true])
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
+  it('clears the profile a backend-spawned restart was watched for, even when the active one changes', async () => {
+    const outcome = watchGatewayRestartOutcome()
+
+    setApiRequestProfile('research')
+
+    try {
+      await settlePollWindow()
+      await expect(outcome).resolves.toBe(true)
+      expect(stillPending()).toEqual([false, true, true, true])
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
   it('clears every profile a shared multiplexer serves, and still nothing on another connection', async () => {
     getStatus.mockResolvedValueOnce({ gateway_shared_with: ['default', 'workbot', 'research'] })
 

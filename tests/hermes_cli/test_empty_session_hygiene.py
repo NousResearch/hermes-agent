@@ -84,10 +84,13 @@ class TestDeleteSessionIfEmpty:
 
 
 class _PruningStore:
-    """The CLI's session store as these tests drive it: its empty-session prune deletes through the interface."""
+    """The CLI's session store as these tests drive it: session end and empty-session prune go through the interface."""
 
     def __init__(self, persistence):
         self.persistence = persistence
+
+    def end_session(self, session_id, reason):
+        self.persistence.sessions.end(session_id, reason)
 
     def delete_session_if_empty(self, session_id, sessions_dir=None):
         return bool(_delete_if_empty(self.persistence, session_id, sessions_dir))
@@ -126,3 +129,44 @@ class TestCLIDiscardSessionIfEmpty:
         cli.conversation_history = [{"role": "user", "content": "hello"}]
         assert cli._discard_session_if_empty("unflushed") is False
         assert session_row(store, "unflushed") is not None
+
+
+class TestSessionSwitchDiscardsEmptyRow:
+    """``_end_current_session`` is the row the classic CLI leaves behind on /resume and
+    /branch. A switch away from a session that never gained content must not leave a
+    titeless row for /resume and ``hermes sessions list`` to offer (#146165)."""
+
+    def _make_cli(self, store, session_id):
+        from cli import HermesCLI
+
+        cli = HermesCLI.__new__(HermesCLI)
+        cli._session_db = _PruningStore(store)
+        cli.conversation_history = []
+        cli.session_id = session_id
+        cli.agent = None
+        return cli
+
+    def test_switch_prunes_row_that_never_gained_content(self, store):
+        from hermes_cli.cli_session_switch import _end_current_session
+
+        seed_session(store, "abandoned", "cli", model="test")
+        cli = self._make_cli(store, "abandoned")
+
+        _end_current_session(cli, "resumed_other")
+
+        assert session_row(store, "abandoned") is None
+
+    def test_switch_keeps_row_that_has_messages(self, store):
+        """Ending the row is not deleting it: a session with content survives the switch
+        and carries the switch reason."""
+        from hermes_cli.cli_session_switch import _end_current_session
+
+        seed_session(store, "talked", "cli", model="test")
+        seed_messages(store, "talked", {"role": "user", "content": "hello"})
+        cli = self._make_cli(store, "talked")
+
+        _end_current_session(cli, "resumed_other")
+
+        row = session_row(store, "talked")
+        assert row is not None
+        assert row["end_reason"] == "resumed_other"

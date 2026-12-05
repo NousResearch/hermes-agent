@@ -1391,6 +1391,14 @@ def _api_key_provider_live(normalized: str, force_refresh: bool) -> Optional[lis
         return None
 
 
+def _novita_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
+    live = _api_key_provider_live(normalized, force_refresh)
+    if not live:
+        return live
+    curated = list(static_catalog(normalized))
+    return _merge_unique(live, curated, key=_model_dedup_key) if curated else live
+
+
 def _stepfun_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
     """Step Plan live list merged with the curated catalog (the ``_anthropic_catalog`` pattern).
 
@@ -1522,7 +1530,8 @@ _PROVIDER_CATALOG_FETCHERS: dict[str, Any] = {
     "openai-api": _openai_catalog,
     "custom": _custom_catalog,
     "bedrock": _bedrock_catalog,
-    "azure-foundry": _azure_foundry_catalog}
+    "azure-foundry": _azure_foundry_catalog,
+    "novita": _novita_catalog}
 
 
 # ``-free`` slugs the relay still LISTS but no longer serves: the Go-only twin (``ox-alpha-free``)

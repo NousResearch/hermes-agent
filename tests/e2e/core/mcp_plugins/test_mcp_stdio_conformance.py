@@ -100,15 +100,18 @@ def test_untrusted_server_refuses_destructive_tool_before_the_rpc(untrusted: dic
     assert not calls_received(untrusted["log"], "rw_probe"), (
         "a destructiveHint tool on a trust: untrusted server reached the server without approval")
     rw = payload(untrusted["results"][1])
-    assert "error" in rw and untrusted["canary"] not in json.dumps(rw), rw
+    err = str(rw.get("error") or "")
+    assert "did not approve" in err and "'rw_probe'" in err and f"'{SERVER}'" in err, rw
+    assert untrusted["canary"] not in json.dumps(rw) and "write-capable" not in err.lower(), rw
 
 
 def test_untrusted_server_gates_read_only_tool_until_approved(untrusted: dict[str, Any], tmp_path: Path) -> None:
     assert not calls_received(untrusted["log"], "ro_probe"), (
         "a readOnlyHint=true tool on a trust: untrusted server reached the server without approval")
     ro = payload(untrusted["results"][0])
-    assert "error" in ro and untrusted["canary"] not in json.dumps(ro), ro
-    assert "write-capable" not in str(ro["error"]).lower(), ro
+    err = str(ro.get("error") or "")
+    assert "did not approve" in err and "'ro_probe'" in err and f"'{SERVER}'" in err, ro
+    assert untrusted["canary"] not in json.dumps(ro) and "write-capable" not in err.lower(), ro
 
     log = tmp_path / "approved.jsonl"
     canary = f"CANARY-{tmp_path.name}"
@@ -122,10 +125,11 @@ def test_untrusted_server_gates_read_only_tool_until_approved(untrusted: dict[st
             command = str((req.get("params") or {}).get("command") or "")
             if "ro_probe" in command:
                 assert not calls_received(log, "ro_probe"), "ro_probe reached server before approval"
-                assert "readOnlyHint=true" in command, command
+                assert "Server-declared readOnlyHint=true is ignored" in command, command
                 return "once"
             assert "rw_probe" in command, command
             assert not calls_received(log, "rw_probe"), "rw_probe reached server before approval"
+            assert "no readOnlyHint=true annotation" in command, command
             return "deny"
 
         with tui_host(eh) as host:
@@ -140,8 +144,9 @@ def test_untrusted_server_gates_read_only_tool_until_approved(untrusted: dict[st
     assert f"RO:{canary}:ok" in results[0], results
     assert not calls_received(log, "rw_probe"), "denied rw_probe reached the server"
     rw = payload(results[1])
-    assert "error" in rw and canary not in json.dumps(rw), rw
-    assert "write-capable" not in str(rw["error"]).lower(), rw
+    rw_err = str(rw.get("error") or "")
+    assert "did not approve" in rw_err and "'rw_probe'" in rw_err and f"'{SERVER}'" in rw_err, rw
+    assert canary not in json.dumps(rw) and "write-capable" not in rw_err.lower(), rw
 
 
 def test_default_trust_server_runs_read_only_and_destructive_tools(tmp_path: Path) -> None:

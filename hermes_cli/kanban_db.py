@@ -2617,13 +2617,20 @@ def complete_task(
     Completions from non-review statuses need evidence: a stripped ``result``
     or ``summary``, or a stripped result already stored on the card. Empty or
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
-    auditable event. Approving a card out of ``review`` stays exempt.
+    auditable event.  Approving a card out of ``review`` stays exempt.
+
+    Structured claims in ``metadata`` (``changed_files``, ``commit``) are also
+    checked against the trees the host loads — see
+    :mod:`hermes_cli.kanban_load_path`; a claim that is false of the loaded
+    tree refuses the completion and names that tree.  ``force=True`` bypasses
+    both gates as the explicit operator override.
     """
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
     if not _parents_satisfied(conn, task_id):
         return False
     from hermes_cli.kanban_pr_acceptance_store import prepare_acceptance, record_acceptance
+    from hermes_cli.kanban_load_path_store import prepare_load_path, record_load_path
     verified_cards = _gate_created_cards(conn, task_id, created_cards, summary or result)
     _gate_empty_completion(conn, task_id, result=result, summary=summary)
     metadata = _merge_completion_prose_artifacts(
@@ -2633,12 +2640,18 @@ def complete_task(
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
         return False
+    # The claimed work must be in the tree the consumer loads, not merely in a
+    # worktree, clone or uncommitted edit the worker happened to make. An
+    # operator override (force=True) is the explicit bypass; there is no silent one.
+    load_path = None if force else prepare_load_path(conn, task_id, expected_run_id, metadata)
     with write_txn(conn):
         # Hard invariant even for human review approval: a parent may have
         # reopened while this task waited.
         if not _parents_satisfied(conn, task_id):
             return False
         if acceptance is not None and not record_acceptance(conn, task_id, acceptance):
+            return False
+        if load_path is not None and not record_load_path(conn, task_id, load_path):
             return False
         trow = conn.execute(
             "SELECT status, claim_lock, worker_pid, worker_started_at FROM tasks WHERE id = ?",

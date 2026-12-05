@@ -87,6 +87,9 @@ class LiveSession:
     # ``(revision key, payload)`` of the last ``session.context_breakdown``: Desktop re-polls it on
     # every idle mount and reconnect, and a rebuild walks the whole stored transcript (#140667).
     context_breakdown: tuple | None = None
+    # The compacted size an off-turn compaction published (``session_usage.publish_compacted_context``):
+    # what ``session.stats`` / a resume snapshot answers until an agent measures the session again.
+    compacted_context: dict | None = None
     # A viewer attached while a guarded deferred pick awaits consent: the next boundary asks again.
     reask_pick: bool = False
     # (principal, effort) of a ``/reasoning`` command that arrived while a turn ran: applied in memory at

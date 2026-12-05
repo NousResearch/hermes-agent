@@ -286,3 +286,90 @@ def test_oauth_vendor_helpers_cimd_and_provider_defaults(hermes_home) -> None:
         "https://as.example/mcp-issuer",
         SimpleNamespace(status_code=200, url="https://as.example/.well-known/oauth-authorization-server/mcp-issuer"),
     )
+
+
+def test_oauth_concurrent_401_refresh_storm_and_rejected_refresh(hermes_home) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer() as oauth_srv:
+        oauth_srv.config.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = oauth_srv.config.access_token
+        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+
+        started = start_flow(
+            str(hermes_home.path),
+            "storm_srv",
+            {"url": mcp_srv.url, "auth": "oauth"},
+            reconnect_live=False,
+            persist_config=False,
+            url_timeout=15.0,
+        )
+        _drive_browser_authorize(started["auth_url"])
+        wait_until(
+            lambda: poll_flow(started["session_id"], "storm_srv").get("status") in ("approved", "error"),
+            timeout=15.0,
+            what="storm oauth flow completion",
+        )
+        assert poll_flow(started["session_id"], "storm_srv")["status"] == "approved"
+
+        assert register_mcp_servers({
+            "storm_srv": {
+                "url": mcp_srv.url,
+                "trust": "full",
+                "auth": "oauth",
+                "supports_parallel_tool_calls": True,
+                "sampling": {"enabled": False},
+                "elicitation": {"enabled": False},
+            }
+        })
+        entry = registry.get_entry("mcp__storm_srv__read_item")
+        assert entry is not None
+        assert json.loads(json.loads(entry.handler({"item_id": "pre"}))["result"])["item_id"] == "pre"
+
+        from tools.mcp.auth.coordinator import get_manager
+
+        provider = get_manager().get_or_build_provider("storm_srv", mcp_srv.url, {})
+        assert provider is not None
+
+        all_stale_arrived = threading.Event()
+        release_stale_401 = threading.Event()
+        mcp_srv.faults.stale_401_rejected = 0
+        mcp_srv.faults.hold_stale_401_count = 3
+        mcp_srv.faults._stale_401_all_arrived = all_stale_arrived
+        mcp_srv.faults._stale_401_release = release_stale_401
+        mcp_srv.faults.require_bearer = oauth_srv.config.refreshed_token
+        as_meta_before = sum(1 for req in oauth_srv.config.requests if req["path"] == "/.well-known/oauth-authorization-server")
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            stale_futs = [pool.submit(lambda i=i: json.loads(entry.handler({"item_id": f"s-{i}"}))) for i in range(3)]
+            assert all_stale_arrived.wait(timeout=10.0), "3 stale-token requests did not arrive concurrently"
+            assert mcp_srv.faults.stale_401_rejected == 3
+
+            provider.context.token_expiry_time = 1.0
+            refresher = json.loads(entry.handler({"item_id": "refresher"}))
+            assert "result" in refresher, refresher
+            assert oauth_srv.config._refresh_count == 1
+
+            release_stale_401.set()
+            results = [f.result(timeout=20.0) for f in stale_futs]
+        assert all("result" in r for r in results), results
+        assert mcp_srv.faults.stale_401_rejected == 3
+        assert oauth_srv.config._refresh_count == 1
+        assert sum(1 for req in oauth_srv.config.requests if req["path"] == "/.well-known/oauth-authorization-server") == as_meta_before
+
+        mcp_srv.faults.hold_stale_401_count = 0
+        mcp_srv.faults._stale_401_all_arrived = None
+        mcp_srv.faults._stale_401_release = None
+        provider.context.token_expiry_time = 1.0
+        oauth_srv.config.reject_refresh = True
+        mcp_srv.faults.require_bearer = "never-matches"
+        err_res = json.loads(entry.handler({"item_id": "dead-refresh"}))
+        assert "error" in err_res
+
+    no_dev_cfg = OAuthServerConfig(advertise_device_endpoint=False)
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(no_dev_cfg) as oauth_srv:
+        oauth_srv.config.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = "never"
+        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+        with pytest.raises(Exception):
+            asyncio.run(login_device("no_dev_srv", mcp_srv.url, {}))

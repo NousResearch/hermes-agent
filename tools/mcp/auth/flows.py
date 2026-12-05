@@ -23,7 +23,7 @@ from functools import partialmethod
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from socketserver import ThreadingMixIn
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import TYPE_CHECKING, Any, Generator
 from urllib.parse import parse_qs, urlparse
 
 from tools.mcp.auth.storage import (
@@ -53,7 +53,7 @@ DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 
 
 @contextmanager
-def contextvar_set(var: contextvars.ContextVar, value) -> Iterator[None]:
+def contextvar_set(var: contextvars.ContextVar, value) -> Generator[None, None, None]:
     token = var.set(value)
     try:
         yield
@@ -81,6 +81,7 @@ class DashboardOAuthFlow:
     discovery_error: str = ""
     cancelled: bool = field(default=False, init=False)
     expected_state: str | None = field(default=None, init=False)
+    inherited_backup: Any = field(default=None, init=False)
     _callback: tuple[str, str | None, str | None] | None = field(default=None, init=False, repr=False)
     _callback_error: str | None = field(default=None, init=False, repr=False)
     _authorization_ready: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
@@ -257,7 +258,10 @@ def _bind_reserved(port: int) -> int | None:
 
 def _reserve_callback_port() -> int:
     """Pick an ephemeral callback port and keep its socket bound (parked)."""
-    return _bind_reserved(0)
+    port = _bind_reserved(0)
+    if port is None:
+        raise OSError("failed to bind an ephemeral OAuth callback port")
+    return port
 
 def _stdin_is_console() -> bool:
     """A human can type on stdin. ``isatty()`` alone is wrong on Windows: the CRT reports True for
@@ -363,12 +367,16 @@ def _claim_result(result: dict, lock: threading.Lock, **values: Any) -> bool:
         return True
 
 
-def _make_callback_handler() -> tuple[type, dict]:
+class _OAuthCallbackHandler(BaseHTTPRequestHandler):
+    result_lock: threading.Lock
+
+
+def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
     """Fresh ``(HandlerClass, result_dict)`` per flow so concurrent flows don't stomp on each other. The
     flow's writers share ``HandlerClass.result_lock``."""
     result: dict[str, Any] = {"auth_code": None, "state": None, "error": None, "iss": None}
 
-    class _Handler(BaseHTTPRequestHandler):
+    class _Handler(_OAuthCallbackHandler):
         result_lock = threading.Lock()
         timeout = 60
 
@@ -390,11 +398,11 @@ def _make_callback_handler() -> tuple[type, dict]:
             self.end_headers()
             self.wfile.write(f"<html><body>{body}</body></html>".encode())
 
-        def log_request(self, code: str = "-", size: str = "-") -> None:
+        def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
             logger.debug("OAuth callback: %s %s", self.command, urlparse(self.path).path)
 
-        def log_message(self, fmt: str, *args: Any) -> None:
-            logger.debug("OAuth callback: %s", fmt % args)
+        def log_message(self, format: str, *args: Any) -> None:
+            logger.debug("OAuth callback: %s", format % args)
 
     return _Handler, result
 
@@ -803,6 +811,8 @@ def _build_client_metadata(cfg: dict) -> OAuthClientMetadata:
     if port is None:
         raise ValueError("_configure_callback_port() must be called before _build_client_metadata()")
     metadata_cls = _sdk_class("OAuthClientMetadata")
+    if AnyUrl is None:
+        raise RuntimeError("pydantic.AnyUrl is required to build OAuthClientMetadata")
     auth_method = cfg.get("token_endpoint_auth_method") or ("client_secret_post" if cfg.get("client_secret") else "none")
     metadata_kwargs: dict[str, Any] = {
         "client_name": cfg.get("client_name", "Hermes Agent"),
@@ -833,7 +843,9 @@ def _invalidate_tokens_on_client_change(
     cline/cline#12983's "invalidate tokens when OAuth client changes" invariant.
     """
     existing = _read_json(storage._client_info_path())
-    old_client_id = existing.get("client_id") if isinstance(existing, dict) else None
+    if not isinstance(existing, dict):
+        return
+    old_client_id = existing.get("client_id")
     if not old_client_id or (old_client_id == new_client_id and (existing.get("client_secret") or None) == (new_client_secret or None)):
         return
     removed = False
@@ -918,7 +930,7 @@ def _device_oauth_metadata_cls():
         from pydantic import AnyHttpUrl  # health: allow PLC0415 -- keep mcp SDK lazy on startup
 
         class DeviceOAuthMetadata(OAuthMetadata):
-            authorization_endpoint: AnyHttpUrl | None = None
+            authorization_endpoint: AnyHttpUrl | None = None  # ty: ignore[incompatible-attribute-override]  # RFC 8628 device-grant servers may omit authorization_endpoint
             device_authorization_endpoint: AnyHttpUrl
 
         _DEVICE_OAUTH_METADATA_CLS = DeviceOAuthMetadata
@@ -1149,8 +1161,10 @@ async def login_device(name, server_url, oauth_config):
         raise RuntimeError("Device OAuth network request failed") from None
     previous = storage.snapshot()
     try:
-        await storage.set_client_info(provider.context.client_info)
-        storage.save_oauth_metadata(provider.context.oauth_metadata)
+        if provider.context.client_info is not None:
+            await storage.set_client_info(provider.context.client_info)
+        if provider.context.oauth_metadata is not None:
+            storage.save_oauth_metadata(provider.context.oauth_metadata)
         await storage.set_tokens(tokens)
     except OSError:
         storage.restore(previous)

@@ -161,6 +161,11 @@ docs-install:
 docs-build:
     npm run build:fast --prefix website
 
+# Typecheck the docs site TypeScript sources
+[group('docs')]
+docs-typecheck:
+    npm run typecheck --prefix website
+
 # Regenerate the skills dashboard data and the per-skill docs pages
 [group('docs')]
 docs-generate:
@@ -169,7 +174,7 @@ docs-generate:
 
 # Run every docs check CI runs, after regenerating the skill docs
 [group('docs')]
-docs-check: && docs-check-links docs-lint-diagrams
+docs-check: && docs-check-links docs-lint-diagrams docs-typecheck
     website/scripts/check_generated_skill_docs.sh {{ quote(just_executable()) }} docs-generate
 
 # Fail when the committed skill docs differ from the generator's output
@@ -210,6 +215,12 @@ ruff +files:
 [positional-arguments]
 oxlint +files:
     pnpm exec oxlint "$@"
+
+# Pre-push: fast changed-files lint, typecheck (ruff, oxlint, tsrs) and diff guards
+[group('hooks')]
+[positional-arguments]
+pre-push *args:
+    scripts/hermes-python scripts/pre_push.py "$@"
 
 # Rewrite imports and string targets for a move commit (libcst comes from a side environment)
 [group('move')]

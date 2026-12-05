@@ -95,7 +95,8 @@ export function background(source, env, ...args) {
   let output = ''
   child.stdout.on('data', data => { output += data })
   child.stderr.on('data', data => { output += data })
-  const exit = new Promise(done => child.on('exit', (code, signal) => done({ code, output, signal })))
+  // Wait for 'close' rather than 'exit' so stdout/stderr pipes finish draining before output is read.
+  const exit = new Promise(done => child.on('close', (code, signal) => done({ code, output, signal })))
 
   return {
     alive: () => {

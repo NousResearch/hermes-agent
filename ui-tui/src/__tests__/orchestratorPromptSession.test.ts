@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import type { GatewayRpc } from '../app/interfaces.js'
 import { patchUiState } from '../app/uiStore.js'
 import { startPromptLiveSession } from '../app/useMainApp.js'
 import { t } from '../i18n/runtime.js'
@@ -10,6 +11,12 @@ describe('startPromptLiveSession', () => {
     let finish!: (value: { model: string }) => void
     const dispatched: unknown[] = []
     const notices: string[] = []
+    const rpc = (async (method: string) =>
+      method === 'session.resume'
+        ? { revision: 8, execution_generation: 4 }
+        : new Promise<{ model: string }>(resolve => {
+            finish = resolve
+          })) as GatewayRpc
 
     const pending = startPromptLiveSession({
       dispatchSubmission: (text, destination) => dispatched.push({ text, destination }),
@@ -18,12 +25,7 @@ describe('startPromptLiveSession', () => {
       newLiveSession: async () => 'created',
       onModelSwitched: () => notices.push('model'),
       prompt: 'private prompt',
-      rpc: async method =>
-        method === 'session.resume'
-          ? { revision: 8, execution_generation: 4 }
-          : new Promise(resolve => {
-              finish = resolve
-            }),
+      rpc,
       sys: text => notices.push(text)
     })
 
@@ -51,13 +53,13 @@ describe('startPromptLiveSession', () => {
       },
       onModelSwitched: (value, result) => calls.push(['model-switched', { result, value }]),
       prompt: '  Build the thing  ',
-      rpc: async (method, params) => {
+      rpc: (async (method: string, params?: Record<string, unknown>) => {
         calls.push(['rpc', { method, params }])
 
         return method === 'session.resume'
           ? { revision: 8, execution_generation: 4 }
           : { model: 'kimi-k2.6', warning: '' }
-      },
+      }) as GatewayRpc,
       sys: text => calls.push(['sys', text])
     })
 
@@ -100,7 +102,7 @@ describe('startPromptLiveSession', () => {
         return 'abc123'
       },
       prompt: '   ',
-      rpc: async () => ({ value: 'unused' }),
+      rpc: (async () => ({ value: 'unused' })) as GatewayRpc,
       sys: () => calls.push('sys')
     })
 

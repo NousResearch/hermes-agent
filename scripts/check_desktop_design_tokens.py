@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -70,12 +71,17 @@ BASELINE = REPO / "scripts" / "desktop_design_tokens_baseline.json"
 # The rail pages' one column and the only file outside tokens/ that may lay it out.
 PAGE_COLUMN = "--portal-column-page"
 PAGE_STAGE_CONTRACT = "app/redesign/portal-pages.css"
-# Global Settings' one 640px column and surface bleed: only portal-layout.css lays the column, and
-# only portal-layout.css + global-overviews.css may bleed surfaces over --portal-settings-inset.
+# Global Settings' one 640px column and shared card bleed (HADESK-379): only portal-layout.css lays
+# the settings column, and only the shared surface contracts (portal-layout.css, global-overviews.css,
+# and page-section.css) may bleed surfaces over --portal-settings-inset.
 SETTINGS_COLUMN = "--portal-settings-column"
 SETTINGS_INSET = "--portal-settings-inset"
 SETTINGS_LAYOUT_CONTRACT = "app/redesign/portal-layout.css"
-SETTINGS_SURFACE_CONTRACTS = (SETTINGS_LAYOUT_CONTRACT, "app/settings/global-overviews.css")
+SETTINGS_SURFACE_CONTRACTS = (
+    SETTINGS_LAYOUT_CONTRACT,
+    "app/redesign/page-section.css",
+    "app/settings/global-overviews.css",
+)
 # Stylesheets whose rules only redesign markup can match: their classes and hooks
 # (``[data-page-surface]``, ``.onboarding-v2``, …) are emitted only on the redesign's branch of the
 # TSX. Which branch emits a class is not visible from the CSS, so the set is named, not derived.
@@ -339,8 +345,30 @@ def _rel(path: Path) -> str:
     return path.relative_to(SRC).as_posix()
 
 
+def _scan_files(src: Path, suffixes: tuple[str, ...]) -> list[Path]:
+    """List non-ignored files under ``src`` (git-aware when in a repo, else rglob)."""
+    proc = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
+        cwd=src,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode == 0:
+        out: list[Path] = []
+        for raw in proc.stdout.split(b"\0"):
+            if not raw:
+                continue
+            p = src / raw.decode("utf-8", errors="surrogateescape")
+            if p.suffix in suffixes and "node_modules" not in p.parts and p.is_file():
+                out.append(p)
+        return sorted(out)
+    return sorted(p for p in src.rglob("*") if p.suffix in suffixes and "node_modules" not in p.parts)
+
+
 def css_files(src: Path) -> list[Path]:
-    return sorted(p for p in src.rglob("*.css") if "node_modules" not in p.parts)
+    return _scan_files(src, (".css",))
 
 
 def file_findings(rel: str, text: str) -> list[Finding]:
@@ -373,7 +401,7 @@ _TS_DEF = re.compile(
 
 
 def _script_files(src: Path) -> list[Path]:
-    return sorted(p for p in src.rglob("*") if p.suffix in (".ts", ".tsx", ".mts") and "node_modules" not in p.parts)
+    return _scan_files(src, (".ts", ".tsx", ".mts"))
 
 
 def strip_comments(text: str, script: bool) -> str:

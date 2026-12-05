@@ -1129,8 +1129,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             # its served set in step with the live one (it is republished, never re-claimed).
             from gateway.host_rendezvous import ROLE_GATEWAY, owns_host_lock, publish_record
             if owns_host_lock(ROLE_GATEWAY):
-                from hermes_constants import get_hermes_home
-                publish_record(ROLE_GATEWAY, profiles=tuple(served), home=str(get_hermes_home()))
+                # Publish the launch home, never a context-local _profile_runtime_scope override (#164491).
+                from hermes_constants import get_process_hermes_home
+                publish_record(ROLE_GATEWAY, profiles=tuple(served), home=str(get_process_hermes_home()))
 
     async def _load_secondary_profile_config(self, profile_name: str, profile_home: Path):
         """Hydrate + enter ``profile_home``'s scope once; return its gateway config. Raises
@@ -1499,8 +1500,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         timing = busy_text_timing or getattr(self, "_busy_text_timing", None)
         if timing:
             adapter._busy_text_debounce_seconds, adapter._busy_text_hard_cap_seconds = timing
-        adapter._human_delay_range_ms = (
-            getattr(self, "_human_delay", None) if human_delay is _UNSET else human_delay)
+        resolved_delay = getattr(self, "_human_delay", None) if human_delay is _UNSET else human_delay
+        adapter._human_delay_range_ms = resolved_delay if isinstance(resolved_delay, tuple) else None
 
     def _configure_profile_adapter(
         self, adapter: BasePlatformAdapter, profile_name: str, platform: Platform

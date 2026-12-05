@@ -172,3 +172,18 @@ it('closes itself shortly after a create, but never calls back once it has unmou
 
   expect(gone).not.toHaveBeenCalled()
 })
+
+it('shows a proxy’s HTML error page as one short sentence, and keeps a gateway’s own reason as is', async () => {
+  const page = `502: <!DOCTYPE html>\n<html lang="en"><head><title>502 Bad Gateway</title></head><body>${'<div>origin unreachable</div>'.repeat(40)}</body></html>`
+  api.createProfile.mockRejectedValueOnce(new Error(page))
+  render(<CreateProfileDialog initialCloneFrom="research" onClose={vi.fn()} open />)
+  fireEvent.change(screen.getByRole('textbox', { name: en.profiles.nameLabel }), { target: { value: 'research-2' } })
+  fireEvent.click(screen.getByRole('button', { name: en.profiles.createAction }))
+
+  const shown = await screen.findByText(en.notifications.errors.errorPage(502))
+  expect(shown.closest('[role="dialog"]')?.textContent).not.toMatch(/<html|DOCTYPE|origin unreachable/i)
+
+  api.createProfile.mockRejectedValueOnce(new Error("Profile 'research-2' already exists"))
+  fireEvent.click(screen.getByRole('button', { name: en.profiles.createAction }))
+  expect(await screen.findByText("Profile 'research-2' already exists")).toBeTruthy()
+})

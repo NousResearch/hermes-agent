@@ -81,6 +81,10 @@ export const ruDelegationRouting: DelegationRoutingTranslations = {
   daybreakUnlisted: 'Эта модель не указана для Daybreak в вашем аккаунте. Выключите его или выберите другую модель.',
   daybreakNeedsPlugin:
     'Ваш плагин Advanced Delegation пока не поддерживает маршруты Daybreak. Обновите его или выключите это.',
+  contextLabel: 'Контекст',
+  contextStandard: 'Стандартный',
+  contextExtended: (size: string) => `Расширенный (${size})`,
+  contextHint: 'Большее окно контекста только для этого маршрута; расходует больше лимита плана за ход.',
   optional: 'необязательно',
   errors: { required: 'Обязательно', spaces: 'Без пробелов', duplicate: 'Это название уже использует другой маршрут' },
   saveRoute: 'Сохранить маршрут',

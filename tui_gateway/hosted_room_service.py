@@ -754,7 +754,20 @@ class HostedRoomService:
                     expected_latest_seq=cursor)
                 cursor = max(cursor, int(appended["seq"]))
             changed = True
+            if publication.record is not None:
+                cursor = self._append_tool_record(room_id, publication.record, cursor)
         return changed
+
+    def _append_tool_record(self, room_id: str, record: discussion.EventPlan, cursor: int) -> int:
+        """Append a settled reply's optional tool record after its settlement. The reply and settlement
+        already took exactly main's capacity; a record the room has no space for (or any other refusal)
+        is left out, never an error of the turn."""
+        try:
+            appended = hosted_rooms.append_event(self.store, placement=self.placement, **record.append_kwargs(room_id))
+        except Exception:
+            logger.debug("room %s: tool record %s not appended", room_id, record.event_id, exc_info=True)
+            return cursor
+        return max(cursor, int(appended["seq"]))
 
     def _append_room_status(
         self, room: Mapping[str, Any], decision: discussion.DiscussionDecision) -> None:

@@ -123,17 +123,25 @@ def _is_claim_run(row: dict, claim_tag: str, commit: str) -> bool:
         head_sha=row.get("headSha"), claim_tag=claim_tag, commit=commit)
 
 
-def _attempt_run(execute, repository: str, ref: str, commit: str) -> dict | None:
-    """The workflow run for ``ref`` at ``commit``, or None when none is listed."""
-    raw = execute([
+def _list_workflow_runs(run_gh, repository: str) -> list[dict]:
+    """Recent runs of ``WORKFLOW`` from ``gh run list``, refusing unparseable JSON."""
+    raw = run_gh([
         "gh", "run", "list", "--repo", repository, "--workflow", WORKFLOW, "--limit", "100",
         "--json", RUN_FIELDS,
     ])
     try:
         rows = json.loads(raw or "[]")
-    except json.JSONDecodeError:
-        return None
-    return next((row for row in rows if isinstance(row, dict) and _is_claim_run(row, ref, commit)
+    except json.JSONDecodeError as error:
+        raise ReleaseRefused(f"gh run list returned invalid JSON: {error}") from error
+    if not isinstance(rows, list):
+        raise ReleaseRefused("gh run list returned non-list JSON")
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _attempt_run(execute, repository: str, ref: str, commit: str) -> dict | None:
+    """The workflow run for ``ref`` at ``commit``, or None when none is listed."""
+    rows = _list_workflow_runs(execute, repository)
+    return next((row for row in rows if _is_claim_run(row, ref, commit)
                  and row.get("url") and row.get("databaseId") is not None), None)
 
 
@@ -446,11 +454,8 @@ def publish(version: str, *, repository: str, dispatch, inspect=None, head_versi
 
 def _in_progress_runs(inspect, repository: str, tag: str, commit: str) -> list[dict]:
     """Release runs of ``tag`` that have not completed, as ``gh run list`` rows."""
-    rows = json.loads(inspect([
-        "gh", "run", "list", "--repo", repository, "--workflow", WORKFLOW, "--limit", "100",
-        "--json", RUN_FIELDS,
-    ]) or "[]")
-    return [row for row in rows if row["status"] != "completed" and _is_claim_run(row, tag, commit)]
+    rows = _list_workflow_runs(inspect, repository)
+    return [row for row in rows if row.get("status") != "completed" and _is_claim_run(row, tag, commit)]
 
 
 def _abandon_attempt(version: str, attempt: int, tag: str, *, repo: Path, remote: str,

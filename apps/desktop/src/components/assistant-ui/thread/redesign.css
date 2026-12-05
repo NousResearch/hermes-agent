@@ -342,8 +342,8 @@
   pointer-events: auto;
 }
 
-/* Content-sized, borderless, 6px corners. The padding keeps a one-line prompt
-   at Figma's 32px while longer prompts take the 1.6 leading. */
+/* Fade in the outline as the fill fades so the sender's turn is still marked
+   at full transparency. The padding keeps a one-line prompt 32px high. */
 :root[data-shell='portal'] .composer-human-message {
   /* Invisible at 0% transparency, full outline at 100% — the setting promises exactly that. */
   border-color: color-mix(

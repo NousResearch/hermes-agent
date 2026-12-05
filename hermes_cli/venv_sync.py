@@ -216,7 +216,7 @@ def _sync_inputs_digest(root: Path) -> str:
     digest = hashlib.sha256()
     for name in _SYNC_INPUTS:
         try:
-            digest.update((root / name).read_bytes())
+            digest.update((root / name).read_bytes())  # NOSONAR  # names are fixed constants; root is the install checkout, not user input
         except OSError:
             digest.update(b"-")
         digest.update(b"\0")

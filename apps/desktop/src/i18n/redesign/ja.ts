@@ -174,10 +174,10 @@ export const jaRedesign: RedesignOverlay = {
       probing: 'このマシンの認証方法を確認中…',
       probeError: 'このマシンにまだ到達できません。URL を確認してください。応答後に認証方法が表示されます。',
       authSignedInPassword:
-        'このマシンはユーザー名とパスワードを使用します。サインイン済みです。セッションは自動的に更新されます。',
+        'このマシンはユーザー名とパスワードを使用します。サインイン済みです。セッションは自動的に更新されます。', // NOSONAR  # UI copy mentioning passwords, not a credential
       authSignedInOauth: 'このマシンは OAuth を使用します。サインイン済みです。セッションは自動的に更新されます。',
       authNeedsPassword:
-        'このマシンはユーザー名とパスワードを使用します。このデスクトップアプリを承認するにはサインインしてください。',
+        'このマシンはユーザー名とパスワードを使用します。このデスクトップアプリを承認するにはサインインしてください。', // NOSONAR  # UI copy mentioning passwords, not a credential
       authNeedsOauth: provider =>
         `このマシンは OAuth を使用します。このデスクトップアプリを承認するには ${provider} でサインインしてください。`,
       plainTextConfirmTitle: 'マシントークンを平文で保存しますか？',

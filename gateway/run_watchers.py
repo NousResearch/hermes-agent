@@ -53,6 +53,9 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
     """Session housekeeping / stall / catalog-refresh watcher loops for GatewayRunner (and, through
     ``GatewayAutoResumeMixin``, the ``delegation.auto_resume`` scheduler)."""
 
+    # Set by GatewayRunner; declared here so the mixin's own loops type-check.
+    _running: bool
+
     async def _session_housekeeping_watcher(self, interval: int = 300):
         """Reclaim resources without ending durable conversations."""
         await asyncio.sleep(60)

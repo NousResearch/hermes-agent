@@ -882,7 +882,7 @@ def persist_pool_entries(
             logger.warning(
                 "%s pool: write-through of borrowed root grant failed (%s); "
                 "not materializing a profile-local copy",
-                provider, exc,
+                provider, type(exc).__name__,
             )
         return None
     return write_credential_pool(

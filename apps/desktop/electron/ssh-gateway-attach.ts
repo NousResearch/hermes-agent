@@ -323,7 +323,7 @@ export async function attachSshGateway(
     throw attachError(`Could not run hermes gateway attach: ${cause?.message || cause}`, 'gateway-attach-retry', { cause })
   }
 
-  const code = Number(/__HERMES_DESKTOP_EXIT=(\d+)/.exec(stdout)?.[1] ?? NaN)
+  const code = Number(/__HERMES_DESKTOP_EXIT=(\d+)/.exec(stdout)?.[1] ?? Number.NaN)
   const payload = lastJsonLine(stdout.replace(/__HERMES_DESKTOP_EXIT=\d+/, ''))
 
   if (!payload) {

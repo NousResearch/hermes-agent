@@ -30,6 +30,8 @@ _BAD_INDEX = {"i/crlf", "i/mixed"}
 
 def _changed_paths(root: Path, base: str) -> set[str] | None:
     """Added/modified/renamed/type-changed paths since *base*, or None to fail open."""
+    if base.startswith("-"):  # a leading dash would be parsed as a git option, not a revision
+        return None
     proc = subprocess.run(
         ["git", "diff", "--name-status", "-z", base, "HEAD"],
         cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,

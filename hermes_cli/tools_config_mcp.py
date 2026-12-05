@@ -74,7 +74,8 @@ def _configure_mcp_tools_interactive(config: dict):
     from hermes_cli.mcp_config import save_mcp_server_tools_filter, server_configs_with_sources
     from hermes_cli.tools_config import save_config
 
-    native_servers = config.get("mcp_servers") if isinstance(config.get("mcp_servers"), dict) else {}
+    raw_native_servers = config.get("mcp_servers")
+    native_servers: dict = raw_native_servers if isinstance(raw_native_servers, dict) else {}
     mcp_servers, plugins = server_configs_with_sources(native_servers)
     if not mcp_servers:
         _print_info("No MCP servers configured.")

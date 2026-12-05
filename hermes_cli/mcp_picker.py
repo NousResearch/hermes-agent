@@ -206,7 +206,8 @@ def load_server_tools(server_name: str) -> tuple[tuple[PickerTool, ...], str | N
             str(res.get("error") or f"Could not read tools for '{server_name}'."),
             max_chars=120,
         )
-    tools_cfg = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
+    raw_tools_cfg = cfg.get("tools")
+    tools_cfg: dict = raw_tools_cfg if isinstance(raw_tools_cfg, dict) else {}
     include_raw = tools_cfg.get("include")
     exclude_raw = tools_cfg.get("exclude")
     include_set = {str(p) for p in include_raw} if isinstance(include_raw, list) else None
@@ -482,7 +483,7 @@ def run_mcp_picker(
         desc = f"-> {sanitize_display_text(status_line, max_chars=120)}" if status_line else None
         picked = radio(
             "MCP servers (configured & plugin)",
-            rows,
+            [tuple(row) for row in rows],
             selected=selected_idx,
             cancel_returns=-1,
             description=desc,

@@ -907,8 +907,8 @@ def _normalize_server_trust(value: Any) -> str:
     text = str(value).strip().lower()
     if text in (_models._TRUST_FULL, _models._TRUST_UNTRUSTED):
         return text
-    logger.warning("MCP trust: unrecognized trust value %r — treating as 'untrusted' (valid values: full, untrusted)",
-                   value)
+    logger.warning("MCP trust: unrecognized trust value (type %s, %d chars) — treating as 'untrusted' (valid values: full, untrusted)",
+                   type(value).__name__, len(str(value)))
     return _models._TRUST_UNTRUSTED
 
 

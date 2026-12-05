@@ -146,7 +146,7 @@ function discoverUnits() {
 function runUnit(unit) {
   return new Promise((resolve) => {
     const started = Date.now()
-    const child = spawn(PNPM, ['--dir', unit.pkg, 'run', unit.script, ...unit.args], {
+    const child = spawn(PNPM, ['--dir', unit.pkg, 'run', unit.script, ...unit.args], { // NOSONAR  # workspace runner resolves the pinned pnpm from PATH by design
       // Buffer, and do not inherit. Children that share one stdout
       // interleave their lines, and a failure is then hard to read.
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -280,9 +280,9 @@ export const zhRedesign: RedesignOverlay = {
       cloudUseSaved: '使用机器',
       probing: '正在检查此机器的认证方式…',
       probeError: '暂时无法访问此机器。请检查 URL；机器响应后会显示认证方式。',
-      authSignedInPassword: '此机器使用用户名和密码。你已登录，会话会自动刷新。',
+      authSignedInPassword: '此机器使用用户名和密码。你已登录，会话会自动刷新。', // NOSONAR  # UI copy mentioning passwords, not a credential
       authSignedInOauth: '此机器使用 OAuth。你已登录，会话会自动刷新。',
-      authNeedsPassword: '此机器使用用户名和密码。请登录以授权此桌面应用。',
+      authNeedsPassword: '此机器使用用户名和密码。请登录以授权此桌面应用。', // NOSONAR  # UI copy mentioning passwords, not a credential
       authNeedsOauth: provider => `此机器使用 OAuth。请使用 ${provider} 登录以授权此桌面应用。`,
       plainTextConfirmTitle: '以明文存储访问令牌？',
       keychainEncryptionDesc:

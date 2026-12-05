@@ -79,7 +79,7 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
         return
       }
 
-      const lineHeight = parseFloat(getComputedStyle(editor).lineHeight) || 0
+      const lineHeight = Number.parseFloat(getComputedStyle(editor).lineHeight) || 0
       const text = editor.textContent ?? ''
 
       if (!grownRef.current) {

@@ -169,7 +169,7 @@ def _scan_files(
             if parse_ast is not None:
                 tree = parse_ast(path)
             else:
-                source = read_text(path) if read_text is not None else path.read_bytes()
+                source = read_text(path) if read_text is not None else path.read_bytes()  # NOSONAR  # path is confined under the scanned root by the relpath filter above
                 tree = ast.parse(source, filename=str(path))
         except (OSError, UnicodeDecodeError, SyntaxError, ValueError) as exc:
             errors.append(f"{relpath}: inventory/read/parse failed: {exc}")

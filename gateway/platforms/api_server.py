@@ -2713,14 +2713,14 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         """GET /api/sessions/{session_id}/messages."""
         from gateway.platforms.api_server_store import read_session_messages_response
         return await read_session_messages_response(
-            self, request, coerce_bool=_coerce_request_bool, error_response=_error_response, json_response=web.json_response)
+            self, request, coerce_bool=_coerce_request_bool, error_response=_error_response, json_response=web.json_response)  # ty: ignore[missing-union-attribute]  # web is None only when aiohttp is absent; handlers run only when it is present
 
     @_require_auth
-    async def _handle_session_message(self, request: web.Request) -> web.Response:
+    async def _handle_session_message(self, request: web.Request) -> web.Response:  # ty: ignore[missing-union-attribute]  # web is None only when aiohttp is absent; handlers run only when it is present
         """GET /api/sessions/{session_id}/messages/{message_id} — full row expansion for previews."""
         from gateway.platforms.api_server_store import read_session_single_message_response
         return await read_session_single_message_response(
-            self, request, error_response=_error_response, json_response=web.json_response)
+            self, request, error_response=_error_response, json_response=web.json_response)  # ty: ignore[missing-union-attribute]  # web is None only when aiohttp is absent; handlers run only when it is present
 
     @_require_auth
     async def _handle_fork_session(self, request: web.Request) -> web.Response:

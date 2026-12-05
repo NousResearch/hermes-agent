@@ -183,8 +183,9 @@ def parse_css(text: str) -> Block:
             end = n if end < 0 else end
             body = text[i + 2:end].strip()
             if "token-exempt" in body:
-                if not "".join(buf).strip() and last_decl and last_decl[1] == line:
-                    last_decl[0].exempt = True
+                prev_decl = last_decl
+                if not "".join(buf).strip() and prev_decl is not None and prev_decl[1] == line:
+                    prev_decl[0].exempt = True
                 else:
                     pending_exempt = True
             elif not "".join(buf).strip():

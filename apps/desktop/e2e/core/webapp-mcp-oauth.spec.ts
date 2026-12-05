@@ -13,6 +13,7 @@
  * Linux (127.0.0.0/8 alias); needs the Webapp renderer (`pnpm run build:webapp`) and Chromium.
  */
 import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as http from 'node:http'
 import { connect, createServer, type Server as NetServer } from 'node:net'
@@ -298,7 +299,7 @@ test('Webapp MCP OAuth completes through the serving gateway public callback on 
   const model = await startScriptedProvider()
   const mcp = await startMockOAuthMcp()
   const sandbox = createCoreSandbox('webapp-mcp-oauth')
-  const password = `throwaway-${Math.random().toString(36).slice(2, 14)}`
+  const password = `throwaway-${randomBytes(9).toString('hex')}`
   let forwarder: NetServer | null = null
   let browser: Browser | null = null
 

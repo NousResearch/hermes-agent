@@ -1344,7 +1344,7 @@ async def _preflight_stdio_command(server_name: str, command: str, args: list) -
         # A sealed Windows payload's own npx cannot start its node through cmd.exe.
         packaged = await asyncio.to_thread(_packaged_npx_entry, command, args)
         if packaged:
-            logger.debug("MCP server '%s': running %s on the packaged node", server_name, packaged[1][0])
+            logger.debug("MCP server '%s': running on the packaged node", server_name)
             return packaged
         cached = _npx_cached_bin(args)
         if cached:

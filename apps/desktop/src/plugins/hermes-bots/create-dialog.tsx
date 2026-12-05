@@ -536,7 +536,7 @@ function saveCreatedAgentAppearance({
   const savedShape = resolveCreatedShape(portal, image, shape, slug)
 
   if (!remoteTarget) {
-    saveBotMeta(
+    void saveBotMeta(
       activeConnectionId && activeConnectionId !== 'local' ? { connectionId: activeConnectionId, name: slug } : slug,
       {
         shape: savedShape,

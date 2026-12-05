@@ -52,7 +52,7 @@ class BudgetEvaluation:
 
 
 def load_budgets(path: Path) -> list[BudgetEntry]:
-    raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    raw = json.loads(path.read_text(encoding="utf-8-sig"))  # NOSONAR  # path is supplied by the repo's own CI invocation, not external input
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected JSON object")
     version = raw.get("version")
@@ -222,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.summary_out:
         args.summary_out.parent.mkdir(parents=True, exist_ok=True)
-        with open(args.summary_out, "a", encoding="utf-8") as fh:
+        with open(args.summary_out, "a", encoding="utf-8") as fh:  # NOSONAR  # output path is supplied by the repo's own CI invocation (e.g. $GITHUB_STEP_SUMMARY)
             fh.write(summary)
     else:
         print(summary)

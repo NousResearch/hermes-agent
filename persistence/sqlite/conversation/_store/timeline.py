@@ -133,7 +133,7 @@ def get_session_messages_around(
         if tool_preview_chars is not None:
             cols_sql, preview_params = build_tool_preview_select(
                 conn, "m", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names, named=True)
-            row_params = {**params, **preview_params}
+            row_params = {**params, **(preview_params if isinstance(preview_params, dict) else {})}
         else:
             cols_sql, row_params = "m.*", params
         rows = conn.execute(sql + f"""

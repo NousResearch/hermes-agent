@@ -9,7 +9,7 @@ import random
 import threading
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
+from typing import Any, Callable, cast, Iterator, Optional, TYPE_CHECKING, TypeVar
 
 from hermes_constants import get_hermes_home
 from utils.files import probe_atomic_write
@@ -50,6 +50,8 @@ def borrowed_pool_root(provider: str) -> Optional[Path]:
 
 
 class CredentialPoolSelectionMixin:
+    # Set by CredentialPool.__init__; declared here so the mixin's own methods type-check.
+    provider: str
     # The store's view of each row this pool owns, as last read or written (id -> health stamp), or None while it holds
     # rows it does not own (a profile reading the root's pool through the fallback), whose membership it never decides.
     _store_seen: Optional[dict] = None
@@ -121,13 +123,13 @@ class CredentialPoolSelectionMixin:
         ``.anthropic_oauth.json`` a hermes_pkce rotation also commits: root's when borrowed, this home's otherwise) first.
         claude_code commits to the external CLI's file and Nous refreshes through its own store path: not probed.
         """
-        from agent.credential_pool import _singleton_target_for_entry
+        from agent.credential_pool import CredentialPool, _singleton_target_for_entry
         from hermes_cli import auth as auth_mod
         from hermes_cli.auth_oauth_grants import uses_single_use_refresh_grants
         if self.provider == "nous" or entry.source == "claude_code" or not uses_single_use_refresh_grants(self.provider):
             return True
         root = borrowed_pool_root(self.provider)
-        singleton = _singleton_target_for_entry(self, entry)
+        singleton = _singleton_target_for_entry(cast(CredentialPool, self), entry)
         if singleton is None and self.provider == "anthropic" and entry.source == "hermes_pkce":
             from agent.anthropic_credentials import _get_hermes_oauth_file
             singleton = _get_hermes_oauth_file()  # where _write_hermes_oauth_credentials writes with no target
@@ -138,9 +140,9 @@ class CredentialPoolSelectionMixin:
                 login = f"hermes -p {get_hermes_home().name} auth add {self.provider}"
                 hint = f", or give this profile its own login with '{login}'" if root else ""
                 logger.warning(
-                    "%s: not refreshing OAuth credential %s: its refresh token is single-use and the rotated one could "
-                    "not be saved to %s (%s). Make %s writable%s.",
-                    self.provider, entry.label or entry.id[:8], target, exc, target.parent, hint)
+                    "%s: not refreshing an OAuth credential: its refresh token is single-use and the rotated one could "
+                    "not be saved (%s). Make %s writable%s.",
+                    self.provider, type(exc).__name__, target.parent, hint)
                 return False
         return True
 

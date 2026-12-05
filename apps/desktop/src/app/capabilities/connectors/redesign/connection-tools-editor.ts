@@ -123,7 +123,7 @@ export function useConnectionToolsEditor({
 
   useEffect(lifecycle, [])
 
-  const savedKey = [...savedDisabled].sort().join('\u0000')
+  const savedKey = [...savedDisabled].sort((a, b) => a.localeCompare(b)).join('\u0000')
 
   useEffect(() => {
     // A refetch can land while a later write is in flight (the previous write's invalidation), and

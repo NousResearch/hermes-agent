@@ -91,7 +91,7 @@ async def acquire_refresh_fence(path: Path, *, timeout: float = _REFRESH_FENCE_T
 
         mkdir_under_hermes_home(lock_path.parent)
         secure_parent_dir(lock_path)
-        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        fd = await asyncio.to_thread(os.open, lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError as exc:
         raise RefreshFenceTimeout(
             f"refresh fence unavailable ({lock_path.name}): {exc}"
@@ -372,7 +372,7 @@ class HermesTokenStorage:
         info = self._load_model(
             self._client_info_path(), "OAuthClientInformationFull", "client info",
             lambda data: coerced.append(self._coerce_secret_auth_method(data)))
-        if info is not None and coerced[0]:
+        if info is not None and coerced and coerced[0]:
             _write_json(self._client_info_path(), _model_json(info))
         return info
 

@@ -1,3 +1,4 @@
+import { randomUuid } from '@hermes/shared'
 import { atom, type WritableAtom } from 'nanostores'
 
 import type { SessionInfo } from '@/hermes'
@@ -1092,7 +1093,7 @@ export function createPortalProject(
     return null
   }
 
-  const id = `pp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+  const id = `pp_${Date.now().toString(36)}_${randomUuid().slice(0, 8)}`
   const trimmedFolder = folder?.trim() || null
   const project: PortalProject = {
     createdAt: Date.now(),

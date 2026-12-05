@@ -29,7 +29,7 @@ export function discoverJsdomTsFiles(desktopRoot = DESKTOP_ROOT): string[] {
     }
   }
 
-  return jsdomFiles.sort()
+  return jsdomFiles.sort((a, b) => a.localeCompare(b))
 }
 
 export function createUiTestProjects(

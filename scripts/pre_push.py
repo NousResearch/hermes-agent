@@ -635,7 +635,7 @@ def plan_checks(
     jobs: list[CheckJob] = []
     if py_files:
         ruff = ruff_cmd if ruff_cmd is not None else resolve_ruff(repo)
-        jobs.append(CheckJob("ruff (changed .py)", (*ruff, "check", "--", *py_files), repo))
+        jobs.append(CheckJob("ruff (changed .py)", (*ruff, "check", "--config", str(repo / "ruff.toml"), "--", *py_files), repo))
 
     jobs.extend(_plan_scoped_guard_jobs(repo, existing_sorted, py_files, base, head, full_triggers))
 

@@ -2068,11 +2068,11 @@ def _external_process_spec(
         profile = None
     command_env_vars = tuple(getattr(profile, "process_command_env_vars", ()) or ())
     args_env_var = str(getattr(profile, "process_args_env_var", "") or "")
-    from hermes_cli.auth_external_process import external_process_command, resolve_external_process_command
-    command = external_process_command(profile)
+    from hermes_cli.auth_external_process import external_process_command_and_path
+    command, resolved_command = external_process_command_and_path(profile)
     raw_args = os.getenv(args_env_var, "").strip() if args_env_var else ""
     args = shlex.split(raw_args) if raw_args else list(getattr(profile, "process_args", ()) or [])
-    return command, args, base_url, resolve_external_process_command(command), command_env_vars
+    return command, args, base_url, resolved_command, command_env_vars
 
 
 def get_external_process_provider_status(provider_id: str) -> dict[str, Any]:

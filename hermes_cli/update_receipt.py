@@ -1061,16 +1061,50 @@ def settle_latest_receipt_fleet(fleet: list[dict[str, Any]], *, discharges) -> b
 
 
 def read_latest_receipt() -> Optional[dict[str, Any]]:
-    """Read the most recent update receipt, or None. Never raises."""
+    """Read the most recent update receipt, or None. Never raises.
+
+    Only an updater record qualifies. ``pm/receipt.py`` writes its own kinds (``sync``,
+    ``plugin-check``) into the same ``latest.json`` pointer, and a plugin check that runs
+    minutes after a successful update silently replaced it: readers then saw
+    ``outcome: updates-available`` with no ``stages``, no ``pre_update``/``post_update`` and an
+    ``update_id`` that matches no ``update_*.json``, which reads as a failed or unknown update.
+    An updater record is identified by its schema, not by recency: ``update_id`` plus the
+    pre/post snapshot pair, which PM's records never carry.
+    """
     with suppress(Exception):
         # The newest pointer wins (the root on a tie): the last writer of either store, exactly
         # as when updater and pm shared one folder.
         points = [d / "latest.json" for d in _receipt_dirs() if (d / "latest.json").is_file()]
-        if not points:
-            return None
-        path = max(points, key=lambda p: p.stat().st_mtime)
-        payload = json.loads(path.read_text(encoding="utf-8-sig"))
-        return payload if isinstance(payload, dict) else None
+        candidates = sorted(points, key=lambda p: p.stat().st_mtime, reverse=True)
+
+        def _is_updater(payload: Any) -> bool:
+            return (isinstance(payload, dict)
+                    and payload.get("kind") not in ("sync", "plugin-check")
+                    and bool(payload.get("update_id"))
+                    and ("stages" in payload or "pre_update" in payload))
+
+        for path in candidates:
+            with suppress(Exception):
+                payload = json.loads(path.read_text(encoding="utf-8-sig"))
+                if _is_updater(payload):
+                    return payload
+        # The pointer was taken over by a PM record: the update's own record still exists as its
+        # archive file, so read the newest one instead of reporting the PM run as the update.
+        archives = sorted(
+            (p for d in _receipt_dirs() for p in d.glob("update_*.json")),
+            key=lambda p: p.stat().st_mtime, reverse=True,
+        )
+        for path in archives:
+            with suppress(Exception):
+                payload = json.loads(path.read_text(encoding="utf-8-sig"))
+                if _is_updater(payload):
+                    return payload
+        # Nothing that looks like an updater record at all: fall back to the newest pointer, so a
+        # caller reading a genuinely older schema still sees something instead of None.
+        if candidates:
+            with suppress(Exception):
+                payload = json.loads(candidates[0].read_text(encoding="utf-8-sig"))
+                return payload if isinstance(payload, dict) else None
     return None
 
 

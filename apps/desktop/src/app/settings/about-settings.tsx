@@ -146,7 +146,7 @@ function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, ver
         <SettingsGroup id={settingElementId(SETTING_IDS.about.updates)} title={pages.version}>
           <SettingsCard>
             <AppVersionRow clientOwned={clientOwned} separateGateway={showBackend} version={version} />
-            {showBackend && <GatewayVersionRow />}
+            {showBackend && <GatewayVersionRow version={version} />}
             {!remote && <LocalAgentVersionRow version={version} />}
             {!clientOwned && <UpdateChannelRow />}
             {!clientOwned && <PrestageUpdatesRow />}
@@ -237,7 +237,9 @@ function AppVersionRow({ clientOwned, separateGateway, version }: AppVersionRowP
 function LocalAgentVersionRow({ version }: { version: DesktopVersionInfo | null }): ReactElement | null {
   const { t } = useI18n()
   const pages = useSettingsPagesCopy()
-  const agentVersion = version?.backendVersion || version?.clientVersion
+  const agentVersion = [version?.backendVersion, version?.clientVersion].find(
+    (value): value is string => !!value && value !== 'unknown'
+  )
 
   if (!agentVersion || sameVersionLine(version?.appVersion, agentVersion)) {
     return null
@@ -251,12 +253,14 @@ function LocalAgentVersionRow({ version }: { version: DesktopVersionInfo | null 
   )
 }
 
-function GatewayVersionRow(): ReactElement {
+function GatewayVersionRow({ version }: { version: DesktopVersionInfo | null }): ReactElement {
   const pages = useSettingsPagesCopy()
   const { lastChecked, status, view } = useUpdateStatusView('backend')
-  const current =
-    status?.currentVersion && status.currentVersion !== 'unknown' ? shortVersion(status.currentVersion) : null
-  const lead = current ? `v${current}` : ''
+  // The check owns the truth; a failed or older backend check still names the version it reported.
+  const reported = [status?.currentVersion, version?.backendVersion].find(
+    (value): value is string => !!value && value !== 'unknown'
+  )
+  const lead = reported ? `v${shortVersion(reported)}` : ''
 
   return (
     <ListRow

@@ -398,6 +398,44 @@ describe('AboutSettings', (): void => {
       expect(screen.queryByText(/^Version 0\.70\.0/)).toBeNull()
     })
 
+    it('skips the unknown backend sentinel and names the local agent from the client version', (): void => {
+      $desktopVersion.set({
+        ...$desktopVersion.get()!,
+        appVersion: '0.22.0',
+        backendVersion: 'unknown',
+        clientVersion: '0.25.0'
+      })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.getByText(pages.about.agentThisComputer)).toBeTruthy()
+      expect(screen.getByText(en.updates.version('0.25.0'))).toBeTruthy()
+      expect(screen.queryByText(en.updates.version('unknown'))).toBeNull()
+
+      // Neither side answered: no row rather than a "Version unknown" row.
+      $desktopVersion.set({ ...$desktopVersion.get()!, clientVersion: 'unknown' })
+      rerender(<AboutSettings />)
+      expect(screen.queryByText(pages.about.agentThisComputer)).toBeNull()
+    })
+
+    it('falls back to the reported backend version when the update check has none', (): void => {
+      $connection.set(connection('remote'))
+      $desktopVersion.set({ ...$desktopVersion.get()!, appVersion: '0.22.0', backendVersion: '0.25.0+4.gabcdef12' })
+      // The check wins while it names a version…
+      $backendUpdateStatus.set({ supported: true, behind: 0, currentVersion: '0.23.6+5.gabcdef12' })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(screen.getByText(/^v0\.23\.6\+5/)).toBeTruthy()
+
+      // …and a failed or older backend check still names the version the install reported.
+      $backendUpdateStatus.set({ supported: true, behind: 0 })
+      rerender(<AboutSettings />)
+      expect(screen.getByText(/^v0\.25\.0\+4/)).toBeTruthy()
+
+      $backendUpdateStatus.set(null)
+      rerender(<AboutSettings />)
+      expect(screen.getByText(/^v0\.25\.0\+4/)).toBeTruthy()
+    })
+
     it('offers Update now on the row whose target has one waiting', (): void => {
       $updateStatus.set({ supported: true, behind: 2 })
       render(<AboutSettings />)

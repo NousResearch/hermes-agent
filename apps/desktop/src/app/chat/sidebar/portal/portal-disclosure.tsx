@@ -54,7 +54,6 @@ export function PortalDisclosure({ children, className, open, ownerSelector }: P
   const [present, setPresent] = useState(open)
   const freshMount = useRef(open)
   const contentRef = useRef<HTMLDivElement>(null)
-  const ownerRef = useRef<HTMLElement | null>(null)
   const lastFocus = useRef<Element | null>(null)
   const initialized = useRef(false)
   const previousOpen = useRef(open)
@@ -88,11 +87,34 @@ export function PortalDisclosure({ children, className, open, ownerSelector }: P
     const settle = (value: boolean) => {
       stop()
       content.style.height = value ? 'auto' : '0px'
+
+      if (value) {
+        content.style.overflow = ''
+        content.style.willChange = ''
+        rows.forEach(row => {
+          row.style.opacity = ''
+          row.style.transform = ''
+        })
+        return
+      }
+
       content.style.overflow = 'hidden'
+      content.style.willChange = 'height'
       rows.forEach(row => {
-        row.style.opacity = value ? '1' : '0'
-        row.style.transform = value ? translateNone : translateOut
+        row.style.opacity = '0'
+        row.style.transform = translateOut
       })
+    }
+    const returnFocus = () => {
+      const active = document.activeElement
+      const focus = lastFocus.current
+      const trapped =
+        Boolean(active && content.contains(active)) ||
+        Boolean(focus && content.contains(focus) && (!active || active === document.body))
+
+      if (trapped) {
+        content.parentElement?.querySelector<HTMLElement>(ownerSelector)?.focus()
+      }
     }
 
     if (firstRender) {
@@ -100,6 +122,12 @@ export function PortalDisclosure({ children, className, open, ownerSelector }: P
       settle(open)
       previousOpen.current = open
       return
+    }
+
+    const wasOpen = previousOpen.current
+
+    if (!open && wasOpen) {
+      returnFocus()
     }
 
     if (reduced || typeof content.animate !== 'function') {
@@ -114,35 +142,20 @@ export function PortalDisclosure({ children, className, open, ownerSelector }: P
       return
     }
 
-    if (open === previousOpen.current) {
+    if (open === wasOpen) {
       return
     }
 
-    const wasOpen = previousOpen.current
     const fresh = freshMount.current
+    const fromHeight = fresh ? 0 : content.getBoundingClientRect().height
 
     freshMount.current = false
-
-    if (!open) {
-      ownerRef.current ??= content.parentElement?.querySelector<HTMLElement>(ownerSelector) ?? null
-
-      const active = document.activeElement
-      const focus = lastFocus.current
-      const trapped =
-        Boolean(active && content.contains(active)) ||
-        Boolean(focus && content.contains(focus) && (!active || active === document.body))
-
-      if (trapped) {
-        ownerRef.current?.focus()
-      }
-    }
-
-    const fromHeight = fresh ? 0 : content.getBoundingClientRect().height
     const starts = fresh ? collapsedRows(rows.length) : sampleRows(rows)
 
     stop()
     content.style.height = `${fromHeight}px`
     content.style.overflow = 'hidden'
+    content.style.willChange = 'height'
     rows.forEach((row, index) => {
       row.style.opacity = starts[index]?.opacity ?? '0'
       row.style.transform = starts[index]?.transform ?? translateOut
@@ -182,6 +195,8 @@ export function PortalDisclosure({ children, className, open, ownerSelector }: P
           }
 
           content.style.height = 'auto'
+          content.style.overflow = ''
+          content.style.willChange = ''
           rows.forEach(row => {
             row.style.opacity = ''
             row.style.transform = ''

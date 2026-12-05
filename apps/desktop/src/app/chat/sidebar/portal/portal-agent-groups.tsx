@@ -194,87 +194,85 @@ function AgentCard({
       data-slot="agent-group"
       role="group"
     >
-      <div className="portal-agent-heading-frame">
-        <svg aria-hidden="true" className="portal-agent-outline">
-          <rect height="100%" pathLength={1} ref={outlineRef} rx={9} ry={9} width="100%" />
-        </svg>
-        <PortalAgentContextMenu
-          agent={agent}
-          hidden={hidden}
-          moveDownDisabled={order.moveDownDisabled}
-          moveUpDisabled={order.moveUpDisabled}
-          onMove={order.onMove}
-          onOpen={() => onOpenAgent(agent)}
-          pending={pending !== null}
+      <PortalAgentContextMenu
+        agent={agent}
+        hidden={hidden}
+        moveDownDisabled={order.moveDownDisabled}
+        moveUpDisabled={order.moveUpDisabled}
+        onMove={order.onMove}
+        onOpen={() => onOpenAgent(agent)}
+        pending={pending !== null}
+      >
+        <div
+          className={cn(DROP_TARGET, order.dragging && DRAGGING)}
+          data-active-agent={selected ? '' : undefined}
+          data-drop-hover={order.dragOver ? 'true' : undefined}
+          data-slot="agent-heading"
+          data-working={collapsedLive.workingAttr}
+          draggable
+          onContextMenu={event => event.stopPropagation()}
+          onDragEnd={order.onDragEnd}
+          onDragLeave={order.onDragLeave}
+          onDragOver={order.onDragOver}
+          onDragStart={order.onDragStart}
+          onDrop={order.onDrop}
         >
-          <div
-            className={cn(DROP_TARGET, order.dragging && DRAGGING)}
-            data-active-agent={selected ? '' : undefined}
-            data-drop-hover={order.dragOver ? 'true' : undefined}
-            data-slot="agent-heading"
-            data-working={collapsedLive.workingAttr}
-            draggable
-            onContextMenu={event => event.stopPropagation()}
-            onDragEnd={order.onDragEnd}
-            onDragLeave={order.onDragLeave}
-            onDragOver={order.onDragOver}
-            onDragStart={order.onDragStart}
-            onDrop={order.onDrop}
-          >
-            <SimplifiedBotChatRow
-              agent={agent}
-              ariaLabel={rollupSpoken ? `${agent.label}, ${rollupSpoken}` : undefined}
-              fallbackSummary={summary}
-              summary={collapsedRollup}
-            />
-            <PortalAgentMenu
-              agent={agent}
-              hidden={hidden}
-              moveDownDisabled={order.moveDownDisabled}
-              moveUpDisabled={order.moveUpDisabled}
-              onMove={order.onMove}
-              onOpen={() => onOpenAgent(agent)}
-              pending={pending !== null}
-            />
-            <Tip label={c.newChat}>
+          <svg aria-hidden="true" className="portal-agent-outline">
+            <rect pathLength={1} ref={outlineRef} rx={9} ry={9} />
+          </svg>
+          <SimplifiedBotChatRow
+            agent={agent}
+            ariaLabel={rollupSpoken ? `${agent.label}, ${rollupSpoken}` : undefined}
+            fallbackSummary={summary}
+            summary={collapsedRollup}
+          />
+          <PortalAgentMenu
+            agent={agent}
+            hidden={hidden}
+            moveDownDisabled={order.moveDownDisabled}
+            moveUpDisabled={order.moveUpDisabled}
+            onMove={order.onMove}
+            onOpen={() => onOpenAgent(agent)}
+            pending={pending !== null}
+          />
+          <Tip label={c.newChat}>
+            <Button
+              aria-label={`${c.newChat}: ${agent.label}`}
+              className="portal-agent-new"
+              onClick={() => {
+                clearPendingPortalProjectNewChat()
+                recordAction('session.new', 'click')
+                recordIaAction('ia.new_session.agent_row')
+                startSimplifiedAgentSession(agent)
+              }}
+              size="icon-xs"
+              variant="ghost"
+            >
+              <Plus aria-hidden />
+            </Button>
+          </Tip>
+          {foldable && (
+            <Tip label={toggleLabel}>
               <Button
-                aria-label={`${c.newChat}: ${agent.label}`}
-                className="portal-agent-new"
+                aria-expanded={open}
+                aria-label={toggleLabel}
+                className="portal-agent-collapse"
+                disabled={forcedOpen}
                 onClick={() => {
-                  clearPendingPortalProjectNewChat()
-                  recordAction('session.new', 'click')
-                  recordIaAction('ia.new_session.agent_row')
-                  startSimplifiedAgentSession(agent)
+                  recordIaAction(open ? 'ia.section.agent_collapsed' : 'ia.section.agent_expanded')
+                  onToggle(agentKey(agent), open)
                 }}
                 size="icon-xs"
                 variant="ghost"
               >
-                <Plus aria-hidden />
+                <span className="portal-caret-flip" ref={caretRef}>
+                  <ChevronDown aria-hidden />
+                </span>
               </Button>
             </Tip>
-            {foldable && (
-              <Tip label={toggleLabel}>
-                <Button
-                  aria-expanded={open}
-                  aria-label={toggleLabel}
-                  className="portal-agent-collapse"
-                  disabled={forcedOpen}
-                  onClick={() => {
-                    recordIaAction(open ? 'ia.section.agent_collapsed' : 'ia.section.agent_expanded')
-                    onToggle(agentKey(agent), open)
-                  }}
-                  size="icon-xs"
-                  variant="ghost"
-                >
-                  <span className="portal-caret-flip" ref={caretRef}>
-                    <ChevronDown aria-hidden />
-                  </span>
-                </Button>
-              </Tip>
-            )}
-          </div>
-        </PortalAgentContextMenu>
-      </div>
+          )}
+        </div>
+      </PortalAgentContextMenu>
       <PortalDisclosure
         className="portal-agent-body-clip"
         open={open}

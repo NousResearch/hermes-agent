@@ -129,13 +129,9 @@ export function SimplifiedGatewayHeader({
           >
             <span className="portal-machine-name">{label}</span>
             {registered?.org && <span className="portal-machine-tag">{registered.org}</span>}
-            {agentCount > 0 && (
-              <span
-                aria-hidden={!count.mounted || undefined}
-                className="portal-machine-count"
-                ref={count.ref}
-              >
-                {count.mounted ? t.agents.agentsCount(agentCount) : null}
+            {agentCount > 0 && count.mounted && (
+              <span aria-hidden="true" className="portal-machine-count" ref={count.ref}>
+                {t.agents.agentsCount(agentCount)}
               </span>
             )}
           </RowButton>

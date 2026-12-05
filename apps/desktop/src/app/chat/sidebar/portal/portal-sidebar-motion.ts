@@ -20,7 +20,16 @@ export const PORTAL_DISCLOSURE_MOTION = {
   outlineDeviceHideMs: 140
 } as const
 
-export const DISCLOSURE_ROW_SELECTOR = '[data-slot="agent-heading"], .portal-agent-header-slot, .portal-session-row'
+export const DISCLOSURE_ROW_SELECTOR = [
+  '[data-slot="agent-heading"]',
+  '.portal-agent-header-slot',
+  '.portal-agent-section > .portal-section-header',
+  '.portal-project-empty',
+  '.portal-project-import-banner',
+  '.portal-project-item',
+  '.portal-session-more-row',
+  '.portal-session-row'
+].join(', ')
 
 const EXPAND_HEIGHT_EASE = 'cubic-bezier(.45,0,.55,1)'
 const EXPAND_ROW_EASE = 'cubic-bezier(.42,0,.8,.55)'
@@ -176,6 +185,8 @@ export function useCaretFlip(open: boolean): RefObject<HTMLSpanElement | null> {
   const reduced = useReducedMotion()
   const animation = useRef<Animation | null>(null)
   const initialized = useRef(false)
+  const previousOpen = useRef(open)
+  const previousReduced = useRef(reduced)
 
   useLayoutEffect(() => {
     const element = ref.current
@@ -185,16 +196,36 @@ export function useCaretFlip(open: boolean): RefObject<HTMLSpanElement | null> {
     }
 
     const target = open ? 'scaleY(-1)' : 'scaleY(1)'
-    animation.current?.cancel()
-    animation.current = null
+    const wasReduced = previousReduced.current
+    const openChanged = open !== previousOpen.current
 
-    if (!initialized.current || reduced || typeof element.animate !== 'function') {
+    previousOpen.current = open
+    previousReduced.current = reduced
+
+    if (reduced) {
+      animation.current?.cancel()
+      animation.current = null
       element.style.transform = target
       initialized.current = true
       return
     }
 
+    if (wasReduced || (initialized.current && !openChanged)) {
+      return
+    }
+
     const from = getComputedStyle(element).transform
+    const canAnimate = initialized.current && typeof element.animate === 'function'
+
+    animation.current?.cancel()
+    animation.current = null
+
+    if (!canAnimate) {
+      element.style.transform = target
+      initialized.current = true
+      return
+    }
+
     const next = element.animate([{ transform: from }, { transform: target }], {
       duration: PORTAL_DISCLOSURE_MOTION.caretMs,
       easing: 'ease-in-out',
@@ -245,30 +276,54 @@ export function useCountFade(open: boolean, enabled = true): CountFade {
   const reduced = useReducedMotion()
   const animation = useRef<Animation | null>(null)
   const initialized = useRef(false)
+  const previousOpen = useRef(open)
+  const previousEnabled = useRef(enabled)
+  const previousReduced = useRef(reduced)
 
   useLayoutEffect(() => {
     const element = ref.current
+    const wasReduced = previousReduced.current
+    const openChanged = open !== previousOpen.current
+    const enabledChanged = enabled !== previousEnabled.current
+
+    previousOpen.current = open
+    previousEnabled.current = enabled
+    previousReduced.current = reduced
 
     if (!element || !enabled) {
+      initialized.current = true
       return
     }
 
     const target = open ? '0' : '1'
-    animation.current?.cancel()
-    animation.current = null
 
-    if (!initialized.current || reduced || typeof element.animate !== 'function') {
+    if (reduced) {
+      animation.current?.cancel()
+      animation.current = null
       element.style.opacity = target
       initialized.current = true
-
-      if (reduced) {
-        setMounted(!open)
-      }
-
+      setMounted(!open)
       return
     }
 
-    const next = element.animate([{ opacity: String(computedOpacity(element)) }, { opacity: target }], {
+    if (wasReduced || (initialized.current && !openChanged && !enabledChanged)) {
+      return
+    }
+
+    const from = String(computedOpacity(element))
+    const canAnimate = initialized.current && typeof element.animate === 'function'
+
+    animation.current?.cancel()
+    animation.current = null
+
+    if (!canAnimate) {
+      element.style.opacity = target
+      initialized.current = true
+      setMounted(!open)
+      return
+    }
+
+    const next = element.animate([{ opacity: from }, { opacity: target }], {
       duration: open ? PORTAL_DISCLOSURE_MOTION.countOutMs : PORTAL_DISCLOSURE_MOTION.countInMs,
       easing: 'ease-in-out',
       fill: 'forwards'
@@ -307,16 +362,20 @@ export function useCountFade(open: boolean, enabled = true): CountFade {
 export function settleOutline(rect: SVGRectElement, visible: boolean) {
   rect.style.opacity = visible ? '.60' : '0'
   rect.style.strokeDashoffset = visible ? '0' : '1'
+  rect.closest('[data-slot="agent-heading"]')?.toggleAttribute('data-outline-visible', visible)
 }
 
 /** Draw the agent's SVG outline while the device and the agent are open. Collapsing only the chats
- *  leaves the outline alone; hiding the device fades it out without tracing the stroke backwards. */
+ *  keeps the outline visible; hiding the device fades it out without tracing the stroke backwards. */
 export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<SVGRectElement | null> {
   const ref = useRef<SVGRectElement>(null)
   const reduced = useReducedMotion()
   const animation = useRef<Animation | null>(null)
-  const visible = useRef(false)
-  const drawing = useRef(false)
+  const shown = useRef(false)
+  const initialized = useRef(false)
+  const previousOpen = useRef(open)
+  const previousDeviceOpen = useRef(deviceOpen)
+  const previousReduced = useRef(reduced)
 
   useLayoutEffect(() => {
     const rect = ref.current
@@ -329,12 +388,44 @@ export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<S
       animation.current?.cancel()
       animation.current = null
     }
+    const wasReduced = previousReduced.current
+    const openChanged = open !== previousOpen.current
+    const deviceChanged = deviceOpen !== previousDeviceOpen.current
 
-    if (reduced || typeof rect.animate !== 'function') {
+    previousReduced.current = reduced
+    previousOpen.current = open
+    previousDeviceOpen.current = deviceOpen
+
+    if (!initialized.current) {
+      initialized.current = true
       cancel()
       settleOutline(rect, open && deviceOpen)
-      visible.current = open && deviceOpen
-      drawing.current = false
+      shown.current = open && deviceOpen
+      return
+    }
+
+    if (reduced) {
+      cancel()
+      const keep = deviceOpen && (open || shown.current)
+
+      settleOutline(rect, keep)
+      shown.current = keep
+      return
+    }
+
+    // Turning the OS preference or the pause flag back off must never replay an animation.
+    if (wasReduced) {
+      return
+    }
+
+    if (typeof rect.animate !== 'function') {
+      cancel()
+      settleOutline(rect, open && deviceOpen)
+      shown.current = open && deviceOpen
+      return
+    }
+
+    if (!openChanged && !deviceChanged) {
       return
     }
 
@@ -342,15 +433,15 @@ export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<S
       const opacity = getComputedStyle(rect).opacity
       const offset = getComputedStyle(rect).strokeDashoffset
 
-      if (!visible.current && computedOpacity(rect) <= 0.001) {
+      if (!shown.current && computedOpacity(rect) <= 0.001) {
+        cancel()
         settleOutline(rect, false)
-        visible.current = false
-        drawing.current = false
+        shown.current = false
         return
       }
 
       cancel()
-      drawing.current = false
+      shown.current = true
       const next = rect.animate(outlineFadeKeyframes(opacity, offset), {
         duration: PORTAL_DISCLOSURE_MOTION.outlineDeviceHideMs,
         easing: OUTLINE_FADE_EASE,
@@ -365,7 +456,7 @@ export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<S
           }
 
           settleOutline(rect, false)
-          visible.current = false
+          shown.current = false
           next.cancel()
           animation.current = null
         })
@@ -374,14 +465,20 @@ export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<S
     }
 
     if (!open) {
+      cancel()
+      const keep = shown.current || computedOpacity(rect) > 0.001
+
+      settleOutline(rect, keep)
+      shown.current = keep
       return
     }
 
     const opacity = computedOpacity(rect)
     const offset = getComputedStyle(rect).strokeDashoffset || '1'
-    const plan = outlineDrawPlan(opacity, offset, visible.current || drawing.current)
+    const plan = outlineDrawPlan(opacity, offset, shown.current)
+
     cancel()
-    drawing.current = true
+    shown.current = true
     const next = rect.animate(plan.keyframes, {
       duration: plan.duration,
       easing: 'linear',
@@ -396,8 +493,7 @@ export function useAgentOutline(open: boolean, deviceOpen: boolean): RefObject<S
         }
 
         settleOutline(rect, true)
-        visible.current = true
-        drawing.current = false
+        shown.current = true
         next.cancel()
         animation.current = null
       })

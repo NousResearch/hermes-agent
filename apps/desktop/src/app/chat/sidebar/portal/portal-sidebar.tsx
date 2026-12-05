@@ -106,7 +106,7 @@ const ROW_STEP: Record<string, (index: number, count: number) => number> = {
 }
 
 /** Arrow keys walk the visible rows (sections, machines, agents, chats); Tab still reaches row actions. */
-function moveRowFocus(event: KeyboardEvent<HTMLElement>) {
+export function moveRowFocus(event: KeyboardEvent<HTMLElement>) {
   const step = ROW_STEP[event.key]
   const target = event.target as HTMLElement
 
@@ -115,7 +115,7 @@ function moveRowFocus(event: KeyboardEvent<HTMLElement>) {
   }
 
   const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-slot="row-button"]')].filter(
-    row => !row.closest('[hidden]')
+    row => !row.closest('[hidden], [inert]')
   )
 
   const next = rows[step(rows.indexOf(target), rows.length)]

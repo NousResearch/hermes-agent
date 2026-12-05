@@ -654,12 +654,8 @@ button.portal-section-title:hover {
   letter-spacing: var(--portal-tracking-ui);
 }
 /* Chat row states (Web Application Redesign 1252:38769): the open chat takes a quiet fill; a row
-   under the pointer or keyboard focus, or with its menu open, takes a rule and no fill. Both, and a
-   chat with unread news, read in full ink. */
-.portal-session-row:is(:hover, :focus-visible, :has(.portal-session-open:focus-visible)),
-.portal-session-item:where([data-state='open'], :has(.portal-row-action[data-state='open'])) > .portal-session-row {
-  box-shadow: inset 0 0 0 var(--portal-sidebar-row-hover-rule-width) var(--portal-sidebar-row-hover-rule);
-}
+   under the pointer, or with its menu open, crossfades the same fill. Hover must also light while the
+   pointer is on the row's trailing action, which sits beside the row inside its item. */
 
 .portal-session-row {
   isolation: isolate;
@@ -688,7 +684,10 @@ button.portal-section-title:hover {
   background: var(--portal-sidebar-row-selected);
 }
 
-.portal-session-row:hover::before {
+.portal-session-item:hover > .portal-session-row:not([aria-current='page'])::before,
+.portal-session-item:has(.portal-row-action[data-state='open'])
+  > .portal-session-row:not([aria-current='page'])::before,
+.portal-session-row:not([aria-current='page']):hover::before {
   opacity: 1;
 }
 
@@ -981,10 +980,9 @@ button.portal-section-title:hover {
 
 /* The folded row's agent count: the machine's listed agents, never its chats (HADESK-435). */
 .portal-machine-count {
-  display: inline-flex;
-  width: 3.5rem;
-  flex: none;
-  justify-content: center;
+  display: inline-block;
+  min-width: 0;
+  flex-shrink: 0;
   margin-inline-start: auto;
   overflow: hidden;
   opacity: 0;
@@ -1239,22 +1237,23 @@ button.portal-section-title:hover {
   padding-inline: var(--portal-sidebar-machine-pad) 0.25rem;
 }
 
-/* HADESK-436: the outline rides above the card without clipping into its rounded, textured box. */
-.portal-agent-heading-frame {
-  position: relative;
-}
-
+/* HADESK-436: the outline lives inside the heading so it moves with the card. Its geometry is inset
+   by half the stroke, keeping a crisp 1px rule inside the heading's rounded clip. */
 .portal-agent-outline {
   position: absolute;
   z-index: 1;
-  inset: -1px;
-  width: calc(100% + 2px);
-  height: calc(100% + 2px);
+  inset: 0;
+  width: 100%;
+  height: 100%;
   overflow: visible;
   pointer-events: none;
 }
 
 .portal-agent-outline rect {
+  x: 0.5px;
+  y: 0.5px;
+  width: calc(100% - 1px);
+  height: calc(100% - 1px);
   fill: none;
   stroke: var(--portal-text-brand);
   stroke-width: 1;
@@ -1264,10 +1263,15 @@ button.portal-section-title:hover {
   vector-effect: non-scaling-stroke;
 }
 
+/* The SVG rule replaces the card's inset rule while it is painted: one 1px border, never two. */
+.portal-sidebar [data-slot='agent-heading'][data-outline-visible] {
+  box-shadow: var(--portal-sidebar-agent-shadow);
+}
+
+/* The open card clears this inline pair when it settles; the animation itself owns them. */
 .portal-agent-body-clip,
 .portal-machine-agents-clip {
-  overflow: hidden;
-  will-change: height;
+  will-change: auto;
 }
 
 /* ── Agent cards (item 16292:15592): the colour tile, name over a mono second line, the caret ──── */
@@ -1601,10 +1605,8 @@ button.portal-section-title:hover {
 @media (prefers-reduced-motion: no-preference) {
   .portal-sidebar
     :is(
-      .portal-session-row,
       [data-slot='gateway-heading'],
       .portal-machine-status,
-      [data-slot='agent-heading'],
       .portal-row-action,
       .portal-session-meta,
       .portal-section-chevron,
@@ -1621,6 +1623,22 @@ button.portal-section-title:hover {
       opacity var(--portal-motion-fast) var(--portal-ease),
       transform var(--portal-motion-base) var(--portal-ease);
   }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .portal-sidebar :is(.portal-session-row, [data-slot='agent-heading']) {
+    transition:
+      background-color var(--portal-motion-fast) var(--portal-ease),
+      box-shadow var(--portal-motion-fast) var(--portal-ease),
+      color var(--portal-motion-fast) var(--portal-ease);
+  }
+}
+
+/* The renderer pause flag settles the same chrome without racing Web Animations. */
+:root[data-renderer-animations-paused]
+  .portal-sidebar
+  :is(.portal-session-row, [data-slot='agent-heading']) {
+  transition: none;
 }
 
 /* Agent settings reuses this dot for the owning machine's connection. */

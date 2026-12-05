@@ -201,13 +201,18 @@ describe('the device row’s resting and folded states', () => {
     expect(live?.textContent).not.toContain('1 agent')
   })
 
-  it('keeps the collapsed-count slot in the row while expanded, without announcing the count', () => {
+  it('unmounts the count while expanded so the device name keeps its full width', () => {
     mount({ agentCount: 1, open: true })
 
-    const slot = heading().querySelector('.portal-machine-count')
-    expect(slot).not.toBeNull()
-    expect(slot?.textContent).toBe('')
-    expect(slot?.getAttribute('aria-hidden')).toBe('true')
+    expect(heading().querySelector('.portal-machine-count')).toBeNull()
+  })
+
+  it('mounts the count as a truncating, non-announced label while collapsed', () => {
+    mount({ agentCount: 1, open: false })
+
+    const count = heading().querySelector('.portal-machine-count')
+    expect(count?.textContent).toBe('1 agent')
+    expect(count?.getAttribute('aria-hidden')).toBe('true')
   })
 
   it('draws the disclosure as a non-rotating vertical flip', () => {

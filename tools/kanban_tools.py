@@ -766,6 +766,15 @@ def _handle_complete(args: dict, **kw) -> str:
         # judge by calling kanban_complete before acceptance criteria are met. Only enforce when a judge is
         # actually reachable — see _goal_judge_available for why an unavailable judge fails open.
         task = kb.get_task(conn, tid)
+        run = kb.latest_run(conn, tid)
+        if (task and task.status == "done" and run and run.outcome == "completed"
+                and run.id == _worker_run_id(tid)):
+            # The commit can outlive its tool response. Return the stored
+            # receipt, never re-judge or replay the completed business action.
+            return _ok(task_id=tid, run_id=run.id, already_completed=True,
+                       note="Persisted completion receipt; retry arguments were not applied.",
+                       attachments=[_fields(a, _ATTACHMENT_FIELDS)
+                                    for a in kb.list_attachments(conn, tid)])
         _goal_gate("kanban_complete", task, tid, (summary or result or "").strip())
         try:
             ok = kb.complete_task(

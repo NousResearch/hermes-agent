@@ -1,9 +1,7 @@
 """Glyph-grammar transcript and bottom-anchored chrome for the classic CLI (``display.cli_layout``).
 
-Every row this module prints into scrollback is width-independent (a column-0 glyph, no boxes, no
-full-width rules), so resizing the terminal cannot re-wrap and garble what is already printed.
-Width-dependent chrome (the composer's top rule and the footer) lives only in prompt_toolkit's live
-region, which is redrawn on every resize. ``display.cli_layout: classic`` restores the boxed look.
+The default scrollback uses fixed-width rules to keep resizing from reflowing the rules.
+The composer and footer live in prompt_toolkit's region, which redraws on resize.
 """
 
 from __future__ import annotations
@@ -73,23 +71,31 @@ _SEPARATOR_WIDTH = 40
 # bar, blank line. A closing bar leaves the blank line owed; whatever prints next (a tool row, the
 # turn footer) pays it, and an opening bar pays it with its own leading blank line.
 _GAP_PENDING = False
+_DIVIDERS = "fixed"
 
 
-def separator(accent: bool) -> str:
-    """An opening bar: accent for user messages and answers, dim for reasoning. Every caller prints
-    a blank line ahead of it, so it also settles a gap the previous block owes."""
+def _separator(accent: bool, *, closing: bool = False) -> str | None:
+    """Render the rows at a block boundary and track the gap before the next block."""
     global _GAP_PENDING
-    _GAP_PENDING = False
-    color = _fg(_skin_hex("ui_accent", "#FFBF00")) if accent else _DIM
-    return f"{color}{'─' * _SEPARATOR_WIDTH}{_RST}"
+    _GAP_PENDING = closing and _DIVIDERS != "compact"
+    if _DIVIDERS == "compact" or (_DIVIDERS == "unfenced" and closing):
+        return None
+    if _DIVIDERS == "unfenced":
+        return ""
+    bar = ""
+    if _DIVIDERS != "blank":
+        width = _SEPARATOR_WIDTH
+        if _DIVIDERS == "full":
+            from cli import _terminal_columns
+            width = _terminal_columns()
+        color = _fg(_skin_hex("ui_accent", "#FFBF00")) if accent else _DIM
+        bar = f"{color}{'─' * width}{_RST}"
+    return bar if closing else "\n" + bar
 
 
-def closing_separator(accent: bool) -> str:
-    """The bar that closes a block; the blank line after it is owed to whatever prints next."""
-    global _GAP_PENDING
-    bar = separator(accent)
-    _GAP_PENDING = True
-    return bar
+def print_separator(print_fn, accent: bool, *, closing: bool = False) -> None:
+    if (rows := _separator(accent, closing=closing)) is not None:
+        print_fn(rows)
 
 
 def _take_gap() -> str:
@@ -108,7 +114,9 @@ def answer_label(timestamp: str = "") -> str:
     """The rows that open an answer: the accent bar, then the skin's brand glyph + name."""
     glyph, name = _brand_glyph()
     stamp = f" {_DIM}{timestamp}{_RST}" if timestamp else ""
-    return f"\n{separator(True)}\n{_fg(_skin_hex('ui_accent', '#FFBF00'), bold=True)}{glyph} {name}{_RST}{stamp}"
+    opener = _separator(True)
+    prefix = "" if opener is None else opener + "\n"
+    return f"{prefix}{_fg(_skin_hex('ui_accent', '#FFBF00'), bold=True)}{glyph} {name}{_RST}{stamp}"
 
 
 def thought_line(seconds: float | None) -> str:
@@ -131,10 +139,15 @@ def thought_rows(seconds: float | None, text: str, full: bool) -> list[str]:
     lines unless ``full``, as classic), then the ``∴ Thought for 3s`` summary."""
     lines = (text or "").strip().splitlines()
     shown = lines if full or len(lines) <= _REASONING_PREVIEW_LINES else lines[:_REASONING_PREVIEW_LINES]
-    rows = ["", separator(False), *(reasoning_text_line(line) for line in shown)]
+    opener = _separator(False)
+    rows = [] if opener is None else opener.split("\n")
+    rows.extend(reasoning_text_line(line) for line in shown)
     if len(shown) < len(lines):
         rows.append(f"{_DIM}  {t('cli.chat.reasoning_more_lines', count=len(lines) - len(shown))}{_RST}")
-    return [*rows, thought_line(seconds), closing_separator(False)]
+    rows.append(thought_line(seconds))
+    if (closer := _separator(False, closing=True)) is not None:
+        rows.append(closer)
+    return rows
 
 
 def completed_tool_line(cli, function_name: str, args: dict | None, duration: float, result=None,
@@ -173,9 +186,11 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _DIFF_FILE_RE = re.compile(r"^a/(.+?) → b/(.+)$")
 
 
-def set_active(enabled: bool) -> None:
-    global _ACTIVE
+def set_active(enabled: bool, dividers: str = "fixed") -> None:
+    global _ACTIVE, _DIVIDERS, _GAP_PENDING
     _ACTIVE = bool(enabled)
+    _DIVIDERS = dividers if dividers in ("fixed", "full", "blank", "unfenced", "compact") else "fixed"
+    _GAP_PENDING = False
 
 
 def _display_path(path: str) -> str:
@@ -267,10 +282,11 @@ def _activity_running(cli) -> bool:
     return getattr(cli, "_agent_running", False) or getattr(cli, "_command_running", False)
 
 
-def activity_fragments(cli) -> list:
+def activity_fragments(cli, *, inline: bool = False) -> list:
     """Live status on the left and the session title on the right."""
     # prompt_toolkit's terminal renderer reserves the last column.
     width = max(1, cli._get_tui_terminal_width() - 1)
+    rule = rule_style()
     left: list = []
     if _activity_running(cli):
         accent = f"fg:{_skin_hex('ui_accent', '#FFBF00')} bold"
@@ -280,13 +296,20 @@ def activity_fragments(cli) -> list:
         for extra in (_turn_elapsed(cli), cli._spinner_token_flow()):
             if extra:
                 left.append(("class:status-bar-dim bg:default", f" · {extra}"))
+    if inline and left:
+        left = [(rule, "── "), *left, (rule, " ")]
     title = cli._get_status_bar_session_title()
-    if title:
-        title = cli._trim_status_bar_text(title, width) if not left else title
-        pad = width - cli._status_bar_display_width(title) - sum(
-            cli._status_bar_display_width(text) for _, text in left)
-        if pad >= (2 if left else 0):
-            return left + [("", " " * pad), (f"fg:{_skin_hex('ui_label', '#DAA520')}", title)]
+    if not left:
+        title = cli._trim_status_bar_text(title, width - (3 if inline else 0))
+    right = [(f"fg:{_skin_hex('ui_label', '#DAA520')}", title)] if title else []
+    if inline and right:
+        right = [(rule, " "), *right, (rule, " ─")]
+    room = width - sum(cli._status_bar_display_width(text) for _, text in left)
+    pad = room - sum(cli._status_bar_display_width(text) for _, text in right)
+    if pad < (2 if left and not inline else 0):
+        right, pad = [], room
+    if inline or right:
+        left += [(rule, ("─" if inline else " ") * max(0, pad)), *right]
     return _fit(cli, left, width)
 
 
@@ -371,17 +394,22 @@ def modern_input_rules(cli, kb):
     from prompt_toolkit.layout import FormattedTextControl, Window
     from hermes_cli.cli_footer_split import FooterSplit
 
+    fenced = _DIVIDERS not in ("unfenced", "compact")
+    inline = fenced and not getattr(cli, "_cli_live_status", True)
+
     def activity_height() -> int:
         if _activity_running(cli) or cli._get_status_bar_session_title():
             return cli._tui_input_rule_height("top")
         return 0
 
+    activity = Window(
+        FormattedTextControl(lambda: _render_safely(lambda cli: activity_fragments(cli, inline=inline), cli)),
+        height=(lambda: cli._tui_input_rule_height("top")) if inline else activity_height, wrap_lines=False)
     top = FooterSplit([
-        Window(FormattedTextControl(lambda: _render_safely(activity_fragments, cli)),
-               height=activity_height, wrap_lines=False),
-        Window(char="─", height=lambda: cli._tui_input_rule_height("top"), style=rule_style),
-    ])
-    bottom = Window(char="─", height=lambda: cli._tui_input_rule_height("bottom"), style=rule_style)
+        activity, Window(char="─", height=lambda: cli._tui_input_rule_height("top"), style=rule_style),
+    ]) if fenced and not inline else activity
+    bottom = Window(char="─", height=lambda: cli._tui_input_rule_height("bottom") if fenced else 0,
+                    style=rule_style)
 
     def _can_queue() -> bool:
         from prompt_toolkit.application import get_app

@@ -209,11 +209,23 @@ Added multiply; pytest isn't installed here, so I ran the tests directly: 2 pass
 ```
 
 - A 40-column bar opens each user message and answer (accent) and each reasoning block (dim); reasoning streams live as in classic and ends with a `∴ Thought for 3s · <title>` line. `❯` your message, a finished tool call led by its emoji (`📖 Read`, `💻 $`; `✗` in red when it failed, with its exit code; a refused `skill_manage` write keeps its emoji and shows the reason dim, since the agent retries it itself), `│` an edit's diff under its row, `☤` the answer, and `─` the turn's summary line.
-- The row above the composer's top rule shows live activity (spinner, what's running, elapsed time, streamed tokens) on the left and the session title on the right.
+- The row above the composer's top rule shows live activity (spinner, what's running, elapsed time, streamed tokens) on the left and the session title on the right. Provider recovery updates this row in place.
 - The status line sits under the composer: the same fields as the classic status bar (model, context, cache hit, latency, tokens/s, background work, goal, duration, YOLO…) plus the working directory (with git branch) on the left; the keys that do something right now on the right.
 - The welcome banner is the same in both layouts.
 
-Set `display.cli_layout: classic` to keep the boxed reasoning and answer panels and the status bar above the input.
+Set `display.cli_layout: classic` for boxed reasoning and answer panels with the status bar above the input.
+
+In the modern layout, set `display.cli_dividers` in `config.yaml` to choose the dividers for submitted prompts, reasoning, answers, and the composer.
+
+| Value | Transcript | Composer |
+| --- | --- | --- |
+| `fixed` (default) | 40-column rules with the usual block spacing | Full-width rules |
+| `full` | Rules fill the terminal width when printed | Full-width rules |
+| `blank` | Empty rows in place of rules | Full-width rules |
+| `unfenced` | A blank line between blocks | No rules or reserved divider rows |
+| `compact` | Adjacent blocks with no separator rows | No rules or reserved divider rows |
+
+`display.cli_live_status` defaults to `true`. Set it to `false` to put status text inside the top composer rule when present and print each provider retry notice in scrollback. With `unfenced` or `compact`, activity still has its own row while the agent is working. Restart the CLI after changing either setting.
 
 The welcome banner shows your model, terminal backend, working directory, available tools, and installed skills at a glance.
 

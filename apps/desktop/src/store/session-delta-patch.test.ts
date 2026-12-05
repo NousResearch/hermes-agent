@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
-import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/live-sync'
+import { nextDeltaFenceTick, recordDeltaRefreshCommit, resetLiveSync } from '@/store/live-sync'
 import { $portalProjectSessions, portalProjectCacheKey } from '@/store/portal-projects'
 import { $projectTree } from '@/store/projects'
 
@@ -631,5 +631,54 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
 
     expect($sessions.get().find(r => r.id === 's-tree-race')?.title).toBe('Fresh from tree refresh')
     expect($projectTree.get()[0]?.previewSessions?.[0]?.title).toBe('Fresh from tree refresh')
+  })
+
+  it('aborts remaining reads and deletions in a batch when resetLiveSync runs mid-batch', async () => {
+    setSessions([makeSession({ id: 's-new-conn', last_active: 5000, title: 'New connection chat' })])
+
+    let resolveFirst!: (row: SessionInfo) => void
+    getSessionMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<SessionInfo>(resolve => {
+            resolveFirst = resolve
+          })
+      )
+      .mockResolvedValueOnce(makeSession({ id: 's-old-2', last_active: 2000, title: 'Outgoing conn row 2' }))
+
+    const pendingBatch = applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-old-1', 's-old-2']),
+          treeChanged: false
+        },
+        {
+          connectionId: null,
+          deletedIds: new Set(['s-new-conn']),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // User switches connections while row 1's GET is in flight -> resetLiveSync() bumps boot generation
+    // and the sidebar now holds the new connection's chat.
+    resetLiveSync()
+    setSessions([makeSession({ id: 's-new-conn', last_active: 5000, title: 'New connection chat' })])
+
+    resolveFirst(makeSession({ id: 's-old-1', last_active: 2000, title: 'Outgoing conn row 1' }))
+    const result = await pendingBatch
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    // Neither row 1 nor row 2 from the outgoing connection should be fetched/inserted, and s-new-conn must remain intact.
+    expect(getSessionMock).toHaveBeenCalledTimes(1)
+    expect($sessions.get().map(r => r.id)).toEqual(['s-new-conn'])
   })
 })

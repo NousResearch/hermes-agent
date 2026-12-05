@@ -616,10 +616,11 @@ function anyListTargetAllowed(allow: AllowedDeltaTargets): boolean {
 async function applySingleSessionDelta(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
-  activeConnectionId: null | string
+  activeConnectionId: null | string,
+  bootGeneration: number
 ): Promise<SessionDeltaPatchResult> {
   const stamp: DeltaWriteStamp = {
-    bootGeneration: $gatewayBootGeneration.get(),
+    bootGeneration,
     startedAt: nextDeltaFenceTick(),
     writeEpoch: advanceDeltaWriteFence(owner, sessionId)
   }
@@ -681,12 +682,21 @@ export async function applySessionsChangeDelta(
   entries: readonly MergedOwnerSessionsDelta[],
   activeConnectionId: null | string
 ): Promise<SessionDeltaPatchResult> {
+  const batchBootGeneration = $gatewayBootGeneration.get()
   let touchedArchived = false
 
   for (const entry of entries) {
+    if ($gatewayBootGeneration.get() !== batchBootGeneration) {
+      return { fallbackToFullRefresh: false, touchedArchived: false }
+    }
+
     const owner = { connectionId: entry.connectionId, profile: entry.profile }
 
     for (const deletedId of entry.deletedIds) {
+      if ($gatewayBootGeneration.get() !== batchBootGeneration) {
+        return { fallbackToFullRefresh: false, touchedArchived: false }
+      }
+
       advanceDeltaWriteFence(owner, deletedId)
       touchedArchived = removeSessionEverywhere(owner, deletedId, true) || touchedArchived
     }
@@ -696,7 +706,16 @@ export async function applySessionsChangeDelta(
         continue
       }
 
-      const single = await applySingleSessionDelta(owner, sessionId, activeConnectionId)
+      if ($gatewayBootGeneration.get() !== batchBootGeneration) {
+        return { fallbackToFullRefresh: false, touchedArchived: false }
+      }
+
+      const single = await applySingleSessionDelta(owner, sessionId, activeConnectionId, batchBootGeneration)
+
+      if ($gatewayBootGeneration.get() !== batchBootGeneration) {
+        return { fallbackToFullRefresh: false, touchedArchived: false }
+      }
+
       touchedArchived ||= single.touchedArchived
 
       if (single.fallbackToFullRefresh) {

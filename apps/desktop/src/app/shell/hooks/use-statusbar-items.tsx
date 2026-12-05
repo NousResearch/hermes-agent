@@ -10,6 +10,7 @@ import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
 import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
+import { useBackendLiveness } from '@/app/shell/hooks/use-backend-liveness'
 import { useChangeWorkspaceItem } from '@/app/shell/hooks/use-change-workspace'
 import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversation'
 import { useContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
@@ -424,8 +425,10 @@ export function useStatusbarItems({
 
   const gatewayOpen = gatewayState === 'open'
   const gatewayConnecting = gatewayState === 'connecting'
+  const backendLiveness = useBackendLiveness(gatewayState, activeGatewayProfile, connection?.mode === 'remote')
 
   const gatewayHealth = statusBarGatewayHealth({
+    backendLiveness,
     connectionState: gatewayState,
     copy: {
       backend: copy.backend,
@@ -437,7 +440,10 @@ export function useStatusbarItems({
       offline: copy.gatewayOffline,
       ready: copy.gatewayReady,
       restarting: copy.gatewayRestarting,
-      unavailable: copy.gatewayUnavailable
+      stopped: copy.backendStopped,
+      unavailable: copy.gatewayUnavailable,
+      unreachable: copy.backendUnreachable,
+      unreachableTitle: copy.backendUnreachableTitle
     },
     inferenceStatus,
     messagingRunning: statusSnapshot?.gateway_running,

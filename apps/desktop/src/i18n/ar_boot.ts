@@ -31,7 +31,8 @@ export const arBoot = {
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
       gatewaySignInRequired: 'تسجيل الدخول للبوابة مطلوب',
-      ipcBridgeUnavailable: 'جسر IPC لسطح المكتب غير متاح.'
+      ipcBridgeUnavailable: 'جسر IPC لسطح المكتب غير متاح.',
+      reconnectSwitchInFlight: 'جاري تبديل الاتصال بالفعل. حاول مرة أخرى بعد انتهائه.'
     },
     failure: {
       title: 'تعذر تشغيل Hermes',

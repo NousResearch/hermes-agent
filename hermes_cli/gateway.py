@@ -2838,9 +2838,55 @@ def legacy_launchd_labels_for_install(exclude=()) -> list[str]:
 
 
 def get_python_path() -> str:
+    """The interpreter launcher text and spawned children must name.
+
+    A committed PM store python wins. Failing that, the venv that actually carries this runtime:
+    the environment PM manages for the install, else the checkout's own ``venv``/``.venv``.
+    ``sys.executable`` is the last resort -- it is a bare toolchain interpreter whenever this
+    process was started by one (installer, update, a launcher generated under a PATH race), and
+    baking that into ``gateway.cmd``/``.vbs`` or a cron runner leaves every child it spawns
+    without the runtime (``ModuleNotFoundError: ruamel`` at import time).
+    """
     from hermes_cli._launchers import resolve_store_python
 
-    return str(resolve_store_python(PROJECT_ROOT) or sys.executable)
+    store = resolve_store_python(PROJECT_ROOT)
+    if store is not None:
+        return str(store)
+    for venv_python in (_managed_venv_python(), _checkout_venv_python()):
+        if venv_python is not None:
+            return str(venv_python)
+    return str(sys.executable)
+
+
+def _managed_venv_python() -> Path | None:
+    """The environment PM manages for this install, when there is one.
+
+    A PM install keeps the interpreter beside the source copy (``environments/<hash>/venv`` next
+    to ``.../workspace``) and records it in pm's own manifest, so neither the store lookup in
+    ``get_python_path`` nor the checkout's in-tree venv finds it. pm owns the answer.
+    """
+    try:
+        from pm.environments import venv_python
+        from pm.packages import Venv
+
+        venv_dir = Venv().venv_dir()
+    except Exception:
+        return None
+    if not venv_dir:
+        return None
+    python = venv_python(venv_dir)
+    return python if python.is_file() else None
+
+
+def _checkout_venv_python() -> Path | None:
+    """The checkout's own ``venv``/``.venv`` interpreter, when it exists."""
+    from hermes_constants import project_venv_dir, venv_python_path
+
+    venv_dir = project_venv_dir(PROJECT_ROOT)
+    if venv_dir is None:
+        return None
+    python = venv_python_path(venv_dir)
+    return python if python.is_file() else None
 
 
 # =============================================================================

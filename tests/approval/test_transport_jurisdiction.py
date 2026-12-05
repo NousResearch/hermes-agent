@@ -373,6 +373,99 @@ def test_unreadable_config_fails_closed(config_home, monkeypatch):
     assert approval_context._transport_has_jurisdiction([PATTERN_KEY]) is True
 
 
+# --- Gate-level fail-closed: the refusal is the gate's own result ------------
+#
+# The two tests above stop at the jurisdiction predicate. The two below drive
+# the real gate (real config readers, real detection, stubbed guardian only),
+# so the fail-closed claim is observed where it matters: the gate's result.
+# Post-deadline invalidation of a transport decision is NOT re-tested here —
+# it is covered by the host's existing
+# tests/hermes_cli/test_approval_transport.py::
+# test_host_rejects_decision_completed_after_deadline.
+
+
+def _gate_rig(monkeypatch, present):
+    """Interactive smart-mode gate rig over the real config readers.
+
+    Only the guardian verdict (stubbed to APPROVE) and the transport's
+    answer are fake; config, detection, the snapshot, the gate and the
+    transport validator are real. Yields the recorded transport requests.
+    """
+    session_key = "test-transport-jurisdiction-gate-level"
+    monkeypatch.setenv("HERMES_SESSION_KEY", session_key)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    for name in (
+        "HERMES_EXEC_ASK",
+        "HERMES_GATEWAY_SESSION",
+        "HERMES_CRON_SESSION",
+        "HERMES_YOLO_MODE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "smart")
+    monkeypatch.setattr(approval, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setattr(approval, "_smart_verdict", lambda *_a, **_k: "approve")
+    calls = []
+
+    def recording_present(request):
+        calls.append(request)
+        return present(request)
+
+    manager = PluginManager()
+    _context(manager).register_approval_transport("external-http", recording_present)
+    monkeypatch.setattr(approval_prompt, "get_plugin_manager", lambda: manager)
+    approval.clear_session(session_key)
+    approval._permanent_approved.clear()
+    approval._denial_tally.clear()
+    return calls, session_key
+
+
+def _run_gate(session_key):
+    try:
+        return approval.check_all_command_guards(COMMAND, "local")
+    finally:
+        approval.clear_session(session_key)
+        approval._permanent_approved.clear()
+        approval._denial_tally.clear()
+
+
+def test_malformed_patterns_refuse_at_the_gate(config_home, monkeypatch):
+    _write_config(
+        config_home,
+        "security:\n  approval:\n    transport: external-http\n"
+        "    transport_patterns:\n      delete in root path: true\n",
+    )
+    calls, session_key = _gate_rig(
+        monkeypatch, lambda request: request.respond("deny")
+    )
+    result = _run_gate(session_key)
+
+    # The guardian's APPROVE did not stand: the malformed section routed the
+    # class to the transport (one-shot only), and the authority's deny is
+    # the gate's answer.
+    assert len(calls) == 1
+    assert calls[0].allowed_choices == ("once", "deny")
+    assert result["approved"] is False
+    assert not result.get("smart_approved")
+
+
+def test_unreadable_config_refuses_at_the_gate(config_home, monkeypatch):
+    def _boom():
+        raise RuntimeError("config unreadable")
+
+    monkeypatch.setattr(hc, "load_config_readonly", _boom)
+    calls, session_key = _gate_rig(
+        monkeypatch, lambda request: request.respond("once")
+    )
+    result = _run_gate(session_key)
+
+    # The "config-error" selection resolves to no transport and denies; the
+    # registered transport is never invoked, and the guardian's APPROVE —
+    # which would have been final over a merely-unset section — is refused.
+    assert calls == []
+    assert result["approved"] is False
+    assert not result.get("smart_approved")
+
+
 def test_transport_failure_payload_separates_failure_from_decider(
     config_home, monkeypatch
 ):

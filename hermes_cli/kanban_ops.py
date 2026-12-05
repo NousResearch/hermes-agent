@@ -113,6 +113,7 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             "rate_limited": res.rate_limited,
             "skipped_locked": res.skipped_locked,
             "memory_pressure": res.memory_pressure,
+            "slot_wait": res.slot_wait,
         }, ascii=True)
         return 0
     print(f"Reclaimed:    {res.reclaimed}")
@@ -154,6 +155,11 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         print("Skipped: another dispatcher holds this board's lock (no writes this tick)")
     if res.memory_pressure:
         print(f"Memory pressure {res.memory_pressure}: new workers restricted this tick")
+    if res.slot_wait:
+        print(
+            f"Waiting for a concurrency slot ({res.slot_wait}): "
+            f"concurrency cap reached; no worker started this tick (not a fault)"
+        )
     return 0
 
 
@@ -215,7 +221,10 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
 
     def _on_tick(res):
         ready_pending = bool(res.skipped_unassigned) or _ready_queue_nonempty()
-        if ready_pending and not res.spawned:
+        if kbd.is_slot_wait_only([res]):
+            # Cap full is a wait, not a fault: don't let the streak fill.
+            health_state["bad_ticks"] = 0
+        elif ready_pending and not res.spawned:
             health_state["bad_ticks"] += 1
         else:
             health_state["bad_ticks"] = 0

@@ -1051,16 +1051,18 @@ def _no_models_probe_message(resp: Any, base_url: str) -> str:
 
 
 async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]) -> tuple[str, Any]:
-    """GET ``{base}/models``, then ``{base}/v1/models`` (or the ``/v1``-stripped variant) when the
-    first answers a non-success. Returns ``(resolved_base_url, response)`` — the base that served the
+    """GET ``{base}/models``, then ``{base}/v1/models`` when the typed URL is a bare root.
+    Returns ``(resolved_base_url, response)`` — the base that served the
     model list is what the caller must PERSIST: the runtime appends ``/chat/completions`` to the saved
     URL verbatim, so a bare host root that only "detected" via ``/v1/models`` would 404 every chat
     (#65488). ``response`` is None when no candidate could be reached at all."""
     base = base_url.rstrip("/")
-    alternate = base[:-3].rstrip("/") if base.lower().endswith("/v1") else base + "/v1"
+    # An explicit version path names the endpoint: probing the stripped domain as well
+    # would silently swap ``{base}/models`` for ``{domain}/models`` (#161909).
+    candidates = (base,) if base.lower().endswith("/v1") else (base, base + "/v1")
     resolved, resp = base, None
     async with _endpoint_probe_client(base, 8.0) as client:
-        for candidate in (base, alternate):
+        for candidate in candidates:
             try:
                 candidate_resp = await client.get(candidate + "/models", headers=headers)
             except Exception:

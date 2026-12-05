@@ -300,12 +300,12 @@ def get_catalog_entry(name: str, catalog_dir: Optional[Path] = None) -> Optional
 
 
 def filter_entries(entries: list[PluginCatalogEntry], query: str) -> list[PluginCatalogEntry]:
-    """Case-insensitive substring match over name, description and declared tools; empty query = all."""
+    """Case-insensitive substring match over name, title, description and declared tools; empty query = all."""
     q = (query or "").strip().lower()
     if not q:
         return entries
     return [e for e in entries
-            if any(q in h.lower() for h in (e.name, e.description, *e.capabilities.provides_tools))]
+            if any(q in h.lower() for h in (e.name, e.title, e.description, *e.capabilities.provides_tools))]
 
 
 def search_catalog(query: str) -> list[PluginCatalogEntry]:

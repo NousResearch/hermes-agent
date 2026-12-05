@@ -104,8 +104,10 @@ _SCAN_FAILED = "scan-failed"
 _IDLE = "idle"
 # A write cannot happen later than now, so an mtime further ahead than this is not activity
 # (a fixture dated 2038, a timestamp an archive restored) and must not keep its entry forever.
-# The hour covers another host's clock on a shared mount and an NTP step.
-_CLOCK_SKEW_ALLOWANCE_SECONDS = 3600.0
+# A day, not minutes: work written while the clock ran in the wrong timezone (a machine that
+# also boots Windows, before time sync corrects it; up to 14 hours ahead) is dated ahead of
+# the corrected clock and must stay activity, or it would be deleted minutes after it was made.
+_CLOCK_SKEW_ALLOWANCE_SECONDS = 86400.0
 
 
 def written_since(mtime: float, cutoff: float, now: float) -> bool:

@@ -57,8 +57,12 @@ def test_entry_written_now_or_within_clock_skew_is_kept(tmp_path, monkeypatch):
     # Ten minutes ahead is another host's clock on a shared mount, not a fixture date.
     skew = _idle_entry(root, "skew")
     _add_file(skew, "result.txt", time.time() + 600)
+    # Fourteen hours ahead is work written before a wrong-timezone clock was corrected.
+    wrong_zone = _idle_entry(root, "wrong-zone")
+    _add_file(wrong_zone, "result.txt", time.time() + 14 * _HOUR)
     monkeypatch.setattr(scratch, "reap_processes_rooted_in", lambda *_: 0)
 
     assert scratch.prune_idle_entries(root, 24, frozenset()) == 0
     assert (fresh / "probe" / "result.txt").exists()
     assert (skew / "probe" / "result.txt").exists()
+    assert (wrong_zone / "probe" / "result.txt").exists()

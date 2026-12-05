@@ -242,11 +242,11 @@ class InMemoryCoordinationRepository(SubagentRecords, DelegationLedger, Obligati
         return float(row[1]) if row is not None and row[0] == holder else None
 
     def list_active_turn_lease_ids(self) -> tuple[SessionId, ...]:
-        now = self._clock()
+        now = time.time()
         return tuple(
             SessionId(conv_id)
             for conv_id, (holder, expires_at) in self._table("coord_turn_leases").items()
-            if conv_id and float(expires_at) > now and not self._holder_dead(holder)
+            if conv_id and float(expires_at) > now and not _holder_process_is_dead(holder)
         )
 
     # ── hygiene streak ───────────────────────────────────────────────────

@@ -17,10 +17,13 @@ and titles still 4007, and lazy subagent watch windows are excluded.
 
 from __future__ import annotations
 
+import errno
+from pathlib import Path
+
 import pytest
 
 from persistence.conversation.sessions import SessionQuery
-from persistence_assembly import open_persistence, profile_scope
+from persistence_assembly import open_persistence, open_persistence_reader, profile_scope, store_exists
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tui_gateway import server
@@ -160,3 +163,97 @@ def test_resume_minted_key_claimed_by_other_profile_fails_closed(real_db):
 )
 def test_is_server_minted_key_shape(value, expected):
     assert server._is_server_minted_key(value) is expected
+
+# ── Cross-store: an id another profile's store already holds is not minted ────
+# A resume that reaches the wrong store (a profile's session resumed without its
+# profile, so it lands on the launch store) used to mint an empty second row
+# under an id that lives in another profile store: one id, two conversations.
+
+SIBLING_KEY = "20250101_000000_abc123"  # fictional, minted shape
+UNHELD_KEY = "20250101_000000_def456"  # fictional, minted shape, in no store
+
+
+@pytest.fixture()
+def install(real_db, monkeypatch, tmp_path):
+    """``real_db`` as the default root store of an install; named profiles go under ``profiles/``."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("{}\n", encoding="utf-8")
+    return real_db
+
+
+def _profile(root, name, *session_ids):
+    """A live named profile under ``root`` whose store holds ``session_ids`` (no store when none)."""
+    home = root / "profiles" / name
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    if session_ids:
+        with open_persistence(profile_scope(home=home)) as db:
+            for sid in session_ids:
+                seed_session(db, sid, "tui", title="Bot Chat")
+                seed_messages(db, sid, {"role": "user", "content": "hi"},
+                              {"role": "assistant", "content": "hello"})
+    return home
+
+
+def _row_in(home, session_id):
+    """The row in ``home``'s store, read without creating the store."""
+    scope = profile_scope(home=home)
+    if not store_exists(scope):
+        return None
+    with open_persistence_reader(scope.profile_dir) as reader:
+        return session_row(reader, session_id)
+
+
+def test_unscoped_resume_of_key_held_by_profile_store_4007s_without_row(install, tmp_path):
+    """Unscoped resume (launch store) of a minted-shape id that lives in a profile store."""
+    bot_home = _profile(tmp_path, "bot", SIBLING_KEY)
+
+    resp = _resume(session_id=SIBLING_KEY)
+
+    assert resp["error"]["code"] == 4007, resp
+    assert session_row(install, SIBLING_KEY) is None, "no second row in the launch store"
+    assert _row_in(bot_home, SIBLING_KEY)["message_count"] == 2
+
+
+def test_unreadable_profile_store_fails_closed(install, tmp_path):
+    """A store that exists but cannot be read may hold the id: do not mint."""
+    broken = _profile(tmp_path, "broken")
+    (broken / "state.db").write_bytes(b"not a sqlite database\n" * 64)
+
+    resp = _resume(session_id=UNHELD_KEY)
+
+    assert resp["error"]["code"] == 4007, resp
+    assert session_row(install, UNHELD_KEY) is None
+
+
+def test_unlistable_profiles_folder_fails_closed(install, tmp_path, monkeypatch):
+    """A backend denied ``profiles/`` lists only its own profile: siblings went unchecked, so do not mint."""
+    developer_home = _profile(tmp_path, "developer")
+    _profile(tmp_path, "bot", SIBLING_KEY)
+    monkeypatch.setenv("HERMES_HOME", str(developer_home))
+    profiles_root, real_iterdir = developer_home.parent, Path.iterdir
+
+    def iterdir(self):
+        if self == profiles_root:
+            raise PermissionError(errno.EACCES, "Access is denied", str(self))
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+
+    resp = _resume(session_id=SIBLING_KEY, profile="developer")
+
+    assert resp["error"]["code"] == 4007, resp
+    assert _row_in(developer_home, SIBLING_KEY) is None
+
+
+def test_key_in_no_store_still_materializes_beside_other_stores(install, tmp_path):
+    """#96793 control: populated and store-less profiles next door do not block an id that exists nowhere."""
+    bot_home = _profile(tmp_path, "bot", SIBLING_KEY)
+    _profile(tmp_path, "fresh")  # live profile that has not written a store yet
+
+    resp = _resume(session_id=UNHELD_KEY)
+
+    _assert_resumed_ok(resp, UNHELD_KEY)
+    assert session_row(install, UNHELD_KEY) is not None
+    assert _row_in(bot_home, UNHELD_KEY) is None
+    assert not store_exists(profile_scope(home=tmp_path / "profiles" / "fresh")), "probe must not create stores"

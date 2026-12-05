@@ -138,6 +138,8 @@ def _container_profile() -> str:
 
 
 from approval.context import get_current_session_key
+from gateway.session_context import get_session_env
+from utils import is_truthy_value
 from approval.gate import (
     check_all_command_guards as _check_all_guards_impl,
 )
@@ -278,7 +280,8 @@ def session_cwd_key(task_id: Optional[str]) -> str:
     turn's ``task_id`` (the session id, which rotates), and the gateway saves and restores the
     record under it. Else the ``task_id`` (cron, one-shot runs). A delegated child inherits its
     parent's session key (approvals, completion routing) but its directory is its own, and
-    siblings share that key, so its record stays under its task id.
+    siblings share that key, so its record stays under its task id. So does a cron run's: one the
+    model starts from a chat carries that chat's key (its approvals), not its directory.
 
     Every accessor below resolves its key here, so the terminal that records a ``cd`` and the
     tools that read it cannot disagree: keyed apart, ``execute_code`` and relative file-tool
@@ -286,7 +289,7 @@ def session_cwd_key(task_id: Optional[str]) -> str:
     own turn (a parent seeding its child, a session move) passes ``exact=True`` to the accessor.
     """
     session_key = get_current_session_key(default="")
-    if is_delegated_child_context():
+    if is_delegated_child_context() or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
         return task_id or session_key
     return session_key or task_id or ""
 

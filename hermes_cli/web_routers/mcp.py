@@ -218,7 +218,7 @@ async def test_mcp_server(name: str, profile: Optional[str] = None, refresh: boo
     return payload
 
 
-@router.post("/api/mcp/servers/{name}/auth")
+@router.post("/api/mcp/servers/{name:path}/auth")
 async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = None):
     """Start MCP OAuth and hand the authorization URL to the dashboard browser."""
     from hermes_cli.mcp_config import _get_mcp_servers

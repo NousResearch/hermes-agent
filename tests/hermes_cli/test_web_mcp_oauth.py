@@ -123,6 +123,26 @@ def test_webapp_public_url_callback_completes_flow_and_rejects_replay(mcp_webapp
     assert replay.status_code in (404, 409)
 
 
+def test_server_name_with_slash_starts_and_completes_over_http(mcp_webapp):
+    # The Webapp sends encodeURIComponent(name); the ASGI path arrives decoded, so `/` must not split the route.
+    _write_mcp_config(mcp_webapp.home, {"org/reports": {"auth": "oauth", "url": "https://mcp.example/org"}})
+    started = mcp_webapp.browser.post("/api/mcp/servers/org%2Freports/auth")
+    assert started.status_code == 200, started.text
+    body = started.json()
+    qs = parse_qs(urlparse(body["authorization_url"]).query)
+    assert qs["redirect_uri"] == ["http://localhost/api/mcp/oauth/callback/org%2Freports"]
+    assert mcp_webapp.recorded[-1]["server_name"] == "org/reports"
+
+    cb = mcp_webapp.anon.get(
+        "/api/mcp/oauth/callback/org%2Freports", params={"code": "slash-code", "state": qs["state"][0]}
+    )
+    assert cb.status_code == 200, cb.text
+    wait_until(
+        lambda: mcp_webapp.browser.get(f"/api/mcp/oauth/flows/{body['flow_id']}").json()["status"] == "approved",
+        timeout=5.0,
+    )
+
+
 def test_x_forwarded_prefix_shapes_callback_when_public_url_is_unset(mcp_webapp):
     started = mcp_webapp.browser.post(
         "/api/mcp/servers/reports/auth",

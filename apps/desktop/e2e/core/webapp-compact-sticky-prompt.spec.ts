@@ -455,3 +455,82 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
     }
   })
 })
+
+test('a mouse at the compact width reaches the prompt pin in the bubble', async () => {
+  test.setTimeout(180_000)
+
+  await withWebapp('webapp-compact-sticky-prompt-mouse', async (sandbox, provider, browser) => {
+    seedUiPreferences(sandbox.hermesHome, {
+      'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE_SEEN),
+      'hermes.desktop.interfaceMode.v1': 'advanced'
+    })
+
+    const context = await browser.newContext({ colorScheme: 'dark', viewport: { height: 657, width: 416 } })
+
+    await context.addInitScript(() => {
+      localStorage.setItem('hermes:update-toast-snooze-until', String(Date.now() + 86_400_000))
+    })
+
+    const page = await context.newPage()
+    const ws = recordWebSockets(page)
+    const U3 = `U3-mouse${nonce}`
+    const A3 = `A3-mouse${nonce}`
+
+    try {
+      await page.goto(webappLaunchLink(sandbox))
+      await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+      provider.script(U3, [{ text: LONG_PARAGRAPHS(A3, 20) }])
+      await send(
+        page,
+        `${U3} Review the synthetic workspace verification report and confirm every compact layout check passes before release.`,
+        'Enter',
+        ws
+      )
+      await expect
+        .poll(
+          () =>
+            ws.events.some(
+              event => event.type === 'message.complete' && String(event.payload?.text ?? '').includes(A3)
+            ),
+          { timeout: 120_000 }
+        )
+        .toBe(true)
+      await settleFrames(page)
+
+      // The bubble fills the narrow column, so the seat beside it is off screen. The pin sits in the
+      // bubble's own end corner, and a click there lands on it.
+      const prompt = page
+        .locator('[data-slot="aui_message-group"]')
+        .last()
+        .locator('[data-slot="aui_user-message-root"]')
+      const pin = prompt.locator('[data-slot="aui_user-prompt-pin"]')
+
+      await prompt.hover()
+      await expect(pin).toHaveAttribute('aria-pressed', 'true')
+
+      const reach = await pin.evaluate(element => {
+        const box = element.getBoundingClientRect()
+        const column = document.querySelector('[data-slot="aui_thread-viewport"]')!.getBoundingClientRect()
+        const text = element.parentElement!.querySelector('[data-slot="aui_user-message-text"]')!.getBoundingClientRect()
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+
+        return {
+          clearOfText: text.right <= box.left,
+          hit: Boolean(hit && element.contains(hit)),
+          onScreen: box.left >= column.left && box.right <= column.right
+        }
+      })
+
+      expect(reach.onScreen, 'the mouse pin sits inside the thread column').toBe(true)
+      expect(reach.hit, 'a click at the pin lands on the pin').toBe(true)
+      expect(reach.clearOfText, 'the bubble keeps its end corner clear of the prompt text').toBe(true)
+
+      await pin.click()
+      await expect(pin).toHaveAttribute('aria-pressed', 'false')
+      await expect(prompt).toHaveCSS('position', 'relative')
+      await expect(page.locator('[data-slot="aui_edit-composer-root"]')).toHaveCount(0)
+    } finally {
+      await context.close()
+    }
+  })
+})

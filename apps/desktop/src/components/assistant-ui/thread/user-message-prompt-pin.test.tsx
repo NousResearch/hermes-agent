@@ -181,7 +181,7 @@ describe('the prompt pin', () => {
     expect(pinButton()).toBeNull()
   })
 
-  it('puts the pin in the hover cluster on a mouse, without opening the editor', async () => {
+  it('offers the pin on a mouse without opening the editor', async () => {
     $touchPointer.set(false)
     const root = await renderThread()
     layOutPrompt(68)

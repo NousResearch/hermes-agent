@@ -388,6 +388,12 @@
   background: none;
 }
 
+/* The prompt's pin (mouse) sits in the bubble's own end corner, since a narrow column has no room
+   beside a full-width bubble; the bubble keeps that corner clear of text. */
+:root[data-shell='portal'] .composer-human-message:has(~ [data-slot='aui_user-prompt-pin']) {
+  padding-inline-end: 2rem;
+}
+
 /* Prompt timestamps sit above the bubble (491:40654), in caption ink. */
 :root[data-shell='portal'] [data-slot='aui_user-bubble-actions'] [data-slot='timeline-timestamp'] {
   order: -1;

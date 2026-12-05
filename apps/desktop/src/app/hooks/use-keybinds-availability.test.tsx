@@ -29,7 +29,8 @@ async function mountKeybinds() {
         requestGateway: vi.fn(),
         startFreshSession: vi.fn(),
         toggleCommandCenter: vi.fn(),
-        toggleSelectedPin: vi.fn()
+        toggleSelectedPin: vi.fn(),
+        isActiveRunBusy: vi.fn()
       }),
     { wrapper: ({ children }: { children: ReactNode }) => <MemoryRouter>{children}</MemoryRouter> }
   )

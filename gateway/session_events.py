@@ -61,6 +61,8 @@ class SessionEvents:
                 if started is not None:
                     record['duration_s'] = round(max(0.0, now - started), 3)
                 progress['done'].append(record)
+            else:
+                progress['omitted'] = progress.get('omitted', 0) + 1
         progress['at'] = now
 
     def progress_for(self, generation):
@@ -74,13 +76,14 @@ class SessionEvents:
             return {'progress_at': progress['at'], **({'tool': tools[-1]} if tools else {})}
 
     def tool_records_for(self, generation):
-        """The finished tool calls of *generation*'s execution, oldest first (``[]`` for another one): what a
-        hosted room keeps under the member's reply once the turn ends."""
+        """The finished tool calls of *generation*'s execution, oldest first, and how many past the cap were
+        left out (``([], 0)`` for another one): what a hosted room keeps under the member's reply once the
+        turn ends. One read, so the count always belongs to the records."""
         with self.lock:
             progress = self._progress
             if progress is None or progress['generation'] != generation:
-                return []
-            return [dict(record) for record in progress['done']]
+                return [], 0
+            return [dict(record) for record in progress['done']], progress.get('omitted', 0)
 
     def release(self):
         """The session ended with no viewer left (it may stay resumable): free its replay frames

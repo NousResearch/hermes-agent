@@ -16,7 +16,7 @@ Author in-repo SKILL.md files: frontmatter and structure.
 |---|---|
 | Source | Optional — install with `hermes skills install official/software-development/hermes-agent-skill-authoring` |
 | Path | `optional-skills/software-development/hermes-agent-skill-authoring` |
-| Version | `2.0.0` |
+| Version | `2.1.0` |
 | Author | Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
@@ -46,6 +46,27 @@ In-repo skills must meet the repo's **hardline authoring standards** (see AGENTS
 - You're committing a reusable workflow that should ship with hermes-agent
 - You're editing an existing skill under `skills/` or `optional-skills/` (use `patch` for small edits, `write_file` for rewrites; `skill_manage` still works for patch on in-repo skills, but not for `create`)
 - Don't use for: personal skills in `~/.hermes/skills/` (just use `skill_manage`)
+
+## Classify the Content First: Behavior, Information, or Flow Log
+
+Classify before drafting — the class decides the name, the trigger, and the tier.
+
+| Class | What it holds | Naming / trigger |
+|---|---|---|
+| **Behavior library** | reusable procedures, techniques, pitfalls, verification steps | the problem class (`service-unreachable-diagnostics`), never the project where it was first hit |
+| **Information library — owned environment** | durable facts about a host, app instance, or setup the user owns | that environment's name; update it in place when the environment changes |
+| **Information library — public/topic** | command references, protocol tables, format rules | the topic — the on-demand sibling of memory |
+| **Flow log — not a skill** | PR numbers, apply/retire dates, backup filenames, branch names, one-off session state | transcript or task tracker |
+
+A skill is a behavior library or an information library; anything in the fourth row belongs somewhere else. **Flow logs are what rot:** the procedure stays correct while the coordinates around it go stale, and nothing flags it. Keep the reusable lesson, drop the coordinates.
+
+Dated state follows the same rule — the value outlives the date:
+
+- current value carrying an as-of date (`parallel = 1, applied <date>`) → keep the value, drop the date;
+- status marker (`off since <date>`, `retired <date>`) → keep the status row, drop the date;
+- provenance on a rule (`verified <date>`) → keep the rule, replace the date with the command that re-derives it;
+- chronology or incident narrative → `references/<topic>-history.md`, not the body;
+- citation template or artifact filename (`flags-ab-<date>.md`) → keep — the date *is* the content.
 
 ## Decide the Tier First: Bundled vs Optional
 
@@ -213,6 +234,7 @@ A skill exists to make the agent's process more predictable — the agent reliab
 8. **Skipping the docs generator or pushing its unrelated drift.** Both directions are wrong: no regen = orphan skill with no docs page; blind regen = a ballooned diff full of other skills' drift.
 9. **Expecting the current session to see the new skill.** The loader is initialized at session start.
 10. **Letting skills accumulate sediment.** When adding a rule, remove the old wording it replaces.
+11. **Filing flow logs in the body.** PR numbers, apply dates, and session state read as correct while the coordinates rot around them — move them to `references/` or the task tracker and keep the reusable lesson (see Classify the Content First).
 
 ## Verification Checklist
 
@@ -225,6 +247,8 @@ A skill exists to make the agent's process more predictable — the agent reliab
 - [ ] `platforms:` audited against actual prose/scripts, not copied from a sibling
 - [ ] Every `related_skills` entry resolves in-repo
 - [ ] Body follows the modern section order; commands framed through Hermes tools
+- [ ] Content classified (behavior / information / flow log); no flow-log coordinates left in the body
+- [ ] Name and trigger match the problem class, the topic, or the owned environment — not the project where it was first hit
 - [ ] No machine-local paths anywhere in the file
 - [ ] Each ordered step has a checkable completion criterion
 - [ ] Tests at `tests/skills/test_<skill>_skill.py` pass under `scripts/run_tests.sh`

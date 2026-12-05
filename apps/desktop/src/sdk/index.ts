@@ -1850,6 +1850,11 @@ export {
   defaultAvatarIndexFor, formatOrbShape, parseOrbShape, type PortalAgentAvatarConfig, setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
 export { setProfileColor } from '@/store/profile'
+/** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
+ *  canonical Bot Chat is `hidden` and excluded from `$sessions`, so a surface
+ *  resolves its owner through this scope (or the roster's `canonical_session`),
+ *  never through the stored title alone. */
+export { $botChatScopes, $botChatSessionIds, type SessionTileWorkspaceScope } from '@/store/session-states'
 /** THE unread store behind `SessionStatusDot`'s emerald dot. A plugin that
  *  learns out-of-band that a session produced something the user hasn't seen
  *  (a roster poll's activity watermark, say) writes HERE rather than keeping

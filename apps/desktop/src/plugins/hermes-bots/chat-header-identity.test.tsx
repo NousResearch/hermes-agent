@@ -5,6 +5,7 @@ import { ChatHeader } from '@/app/chat/chat-header'
 import { registry } from '@/contrib'
 import { CHAT_HEADER_IDENTITY_AREA } from '@/lib/chat-header-identity'
 import { $sessions } from '@/store/session'
+import { $botChatScopes } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 
 import { botChatHeaderIdentity, botChatHeaderIdentityContribution } from './chat-header-identity'
@@ -52,6 +53,7 @@ describe('bot chat header identity', () => {
 
   beforeEach(() => {
     setPortalPreferred(false)
+    $botChatScopes.set({})
     $botMeta.set({})
     $lastRoster.set([ADA, BORIS])
     $sessions.set([ADA_SESSION, BORIS_SESSION, SIDE_CHAT])
@@ -68,6 +70,7 @@ describe('bot chat header identity', () => {
     dispose = undefined
     cleanup()
     setPortalPreferred(false)
+    $botChatScopes.set({})
     $botMeta.set({})
     $lastRoster.set([])
     $sessions.set([])
@@ -108,6 +111,27 @@ describe('bot chat header identity', () => {
     expect(screen.getByText('Boris')).toBeTruthy()
     expect(screen.queryByText('Ada Lovelace')).toBeNull()
     expect(container.querySelector('[data-bot-face="boris"]')).toBeTruthy()
+  })
+
+  it('resolves a hidden canonical bot chat without its row in $sessions', () => {
+    // Canonical Bot Chats are `hidden` and never reach this list; the roster's
+    // canonical_session is the identity, not the stored title.
+    $sessions.set([])
+
+    const identity = botChatHeaderIdentity({ sessionId: 'session-ada-tip', title: 'New session' })
+
+    expect(identity?.title).toBe('Ada Lovelace')
+  })
+
+  it('resolves a hidden bot chat through the Bot Mode workspace scope', () => {
+    $sessions.set([])
+    $botChatScopes.set({
+      'scoped-bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada' }
+    })
+
+    const identity = botChatHeaderIdentity({ sessionId: 'scoped-bot-chat', title: 'New session' })
+
+    expect(identity?.title).toBe('Ada Lovelace')
   })
 
   it('paints the compact badge in the portal shell as the agent orb', () => {

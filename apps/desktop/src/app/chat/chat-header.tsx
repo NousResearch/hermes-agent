@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $profiles } from '@/store/profile'
 import { $sessions, sessionMatchesStoredId, sessionPinId } from '@/store/session'
+import { $botChatScopes, type SessionTileWorkspaceScope } from '@/store/session-states'
 import { isAuxiliaryWindow } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -20,6 +21,22 @@ export interface ChatHeaderProps {
   onDeleteSelectedSession: () => void
   onToggleSelectedPin: () => void
   selectedSessionId: null | string
+}
+
+/** A hidden canonical Bot Chat has no row in `$sessions`; its Bot Mode scope
+ *  still carries the stored title, so the actions menu names the real chat. */
+function chatHeaderTitle(
+  session: null | SessionInfo,
+  botChatScopes: Readonly<Record<string, SessionTileWorkspaceScope>>,
+  selectedSessionId: null | string
+): string {
+  if (session) {
+    return sessionTitle(session)
+  }
+
+  const scoped = selectedSessionId ? botChatScopes[selectedSessionId]?.workspaceTabTitle : undefined
+
+  return scoped || NEW_SESSION_TITLE
 }
 
 /** Pins live on the durable lineage-root id, but selectedSessionId is the live
@@ -45,6 +62,7 @@ export function ChatHeader({
   selectedSessionId
 }: ChatHeaderProps) {
   const sessions = useStore($sessions)
+  const botChatScopes = useStore($botChatScopes)
   const pinnedSessionIds = useStore($pinnedSessionIds)
   const profiles = useStore($profiles)
 
@@ -53,7 +71,7 @@ export function ChatHeader({
       sessions.find(session => sessionMatchesStoredId(session, selectedSessionId || activeSessionId || ''))) ||
     null
 
-  const title = activeStoredSession ? sessionTitle(activeStoredSession) : NEW_SESSION_TITLE
+  const title = chatHeaderTitle(activeStoredSession, botChatScopes, selectedSessionId)
 
   // Which agent/persona owns this chat — glanceable in the header once a
   // second profile exists, so the open session's ownership is never ambiguous

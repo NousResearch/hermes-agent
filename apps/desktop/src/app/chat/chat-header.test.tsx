@@ -105,6 +105,41 @@ describe('ChatHeader identity slot', () => {
     expect(screen.getByTestId('bot-badge').parentElement?.className).toContain('shrink-0')
   })
 
+  it('keeps other plugin subscriptions alive when one disposer throws', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const disposedCleanly = vi.fn()
+    const disposeThrowing = registry.register({
+      area: CHAT_HEADER_IDENTITY_AREA,
+      data: {
+        resolve: () => null,
+        subscribe: () => () => {
+          throw new Error('broken plugin cleanup')
+        }
+      } satisfies ChatHeaderIdentityContribution,
+      id: 'test:throwing-identity'
+    })
+    const disposeClean = registry.register({
+      area: CHAT_HEADER_IDENTITY_AREA,
+      data: {
+        resolve: () => null,
+        subscribe: () => disposedCleanly
+      } satisfies ChatHeaderIdentityContribution,
+      id: 'test:clean-identity'
+    })
+
+    $sessions.set([PLAIN_SESSION])
+    const { unmount } = renderHeader('plain-session')
+
+    unmount()
+
+    expect(disposedCleanly).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalled()
+
+    disposeThrowing()
+    disposeClean()
+    warn.mockRestore()
+  })
+
   it('follows the selected session when switching between owned chats', () => {
     const names: Record<string, string> = { 'first-chat': 'First Bot', 'second-chat': 'Second Bot' }
     dispose = registry.register({

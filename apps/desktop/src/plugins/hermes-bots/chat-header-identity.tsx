@@ -10,7 +10,7 @@
  * keeps core's header untouched.
  */
 
-import { host } from '@hermes/plugin-sdk'
+import { $botChatScopes, host } from '@hermes/plugin-sdk'
 import type {
   ChatHeaderIdentity,
   ChatHeaderIdentityContribution,
@@ -23,7 +23,7 @@ import { $focusedBotOwner, focusedRosterOwner } from './bot-state'
 import { CANONICAL_CHAT_TITLE } from './canonical-chat'
 import { $botMeta, $lastRoster, isActiveRosterBot } from './data'
 import { displayName } from './labels'
-import { botRosterMeta } from './routing'
+import { botRosterMeta, botWorkspaceOwnerKey } from './routing'
 import type { RosterRow } from './types'
 
 /** Compact enough for the 24px title trigger, still legible as a face. */
@@ -46,6 +46,20 @@ function botForStoredId(roster: readonly RosterRow[], storedId: string): null | 
   )
 }
 
+/** The bot a chat was opened as, from the Bot Mode scope the shell remembers
+ *  for a stored id. Canonical Bot Chats are `hidden` and absent from
+ *  `$sessions`, so this — not a stored title — is how a surface that never sees
+ *  the row still knows whose chat it is. */
+function botForBotScope(roster: readonly RosterRow[], storedId: string): null | RosterRow {
+  const scope = storedId ? $botChatScopes.get()[storedId] : undefined
+
+  if (scope?.workspaceMode !== 'bots' || !scope.workspaceOwnerKey) {
+    return null
+  }
+
+  return roster.find(bot => botWorkspaceOwnerKey(bot) === scope.workspaceOwnerKey) ?? null
+}
+
 /** A gateway that does not report `canonical_session` still has one bot whose
  *  chat is on screen: the focused session's owner. Only the focused session
  *  titled exactly "Bot Chat" qualifies — never a tile the user is not looking
@@ -53,7 +67,7 @@ function botForStoredId(roster: readonly RosterRow[], storedId: string): null | 
 function focusedCanonicalBot(roster: readonly RosterRow[], props: ChatHeaderIdentityProps): null | RosterRow {
   const focused = String(host.state.focusedStoredSessionId?.get?.() ?? '')
 
-  if (props.title !== CANONICAL_CHAT_TITLE || props.sessionId !== focused) {
+  if (!props.sessionId || props.title !== CANONICAL_CHAT_TITLE || props.sessionId !== focused) {
     return null
   }
 
@@ -65,7 +79,8 @@ function focusedCanonicalBot(roster: readonly RosterRow[], props: ChatHeaderIden
 export function botChatHeaderIdentity(props: ChatHeaderIdentityProps): ChatHeaderIdentity | null {
   const { sessionId } = props
   const roster = $lastRoster.get()
-  const bot = botForStoredId(roster, sessionId) ?? focusedCanonicalBot(roster, props)
+  const bot =
+    botForStoredId(roster, sessionId) ?? botForBotScope(roster, sessionId) ?? focusedCanonicalBot(roster, props)
 
   if (!bot) {
     return null
@@ -101,7 +116,12 @@ export function botChatHeaderIdentity(props: ChatHeaderIdentityProps): ChatHeade
 export const botChatHeaderIdentityContribution: ChatHeaderIdentityContribution = {
   resolve: botChatHeaderIdentity,
   subscribe: onChange => {
-    const stops = [$lastRoster.listen(onChange), $botMeta.listen(onChange), $focusedBotOwner.listen(onChange)]
+    const stops = [
+      $lastRoster.listen(onChange),
+      $botMeta.listen(onChange),
+      $botChatScopes.listen(onChange),
+      $focusedBotOwner.listen(onChange)
+    ]
 
     if (typeof host.state.focusedStoredSessionId?.listen === 'function') {
       stops.push(host.state.focusedStoredSessionId.listen(onChange))

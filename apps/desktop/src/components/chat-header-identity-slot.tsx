@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { forwardRef, useEffect, useState, useSyncExternalStore } from 'react'
+import type * as React from 'react'
 
 import { useContributions } from '@/contrib'
 import {
@@ -44,41 +45,117 @@ function firstIdentity(
   return null
 }
 
+interface IdentityBridge {
+  emit: () => void
+  get: () => number
+  subscribe: (onChange: () => void) => () => void
+}
+
+/** Bridges plugin-store subscriptions into React without a per-render version
+ *  atom owned by one component: every contribution's `subscribe` wakes the
+ *  same listener set `useSyncExternalStore` observes. */
+function createBridge(): IdentityBridge {
+  let version = 0
+  const listeners = new Set<() => void>()
+
+  return {
+    emit: () => {
+      version += 1
+      listeners.forEach(listener => listener())
+    },
+    get: () => version,
+    subscribe: onChange => {
+      listeners.add(onChange)
+
+      return () => {
+        listeners.delete(onChange)
+      }
+    }
+  }
+}
+
 /**
- * The chat header's contributed identity: a plugin-owned name and compact
- * artwork (a bot's real name and badge) in place of the generic stored title,
- * inside the same session-actions trigger so rename/pin/delete stay put.
- *
- * The slot mounts every registration and lets each answer for its session —
- * a plugin's roster loads after the chat, so it must be able to subscribe and
- * repaint. Contributions that do not claim the session leave core's title
- * exactly as it was.
+ * Resolve the chat's contributed identity and keep it live while the plugin's
+ * own data loads. Shared by the in-flow identity bar (the visible surface) and
+ * the session-actions trigger (standalone ChatHeader).
  */
-export function ChatHeaderIdentitySlot({ sessionId, title }: ChatHeaderIdentityProps) {
+export function useChatHeaderIdentity({ sessionId, title }: ChatHeaderIdentityProps): ChatHeaderIdentity | null {
   const contributions = useContributions(CHAT_HEADER_IDENTITY_AREA)
-  const [, setEpoch] = useState(0)
+  const [bridge] = useState(createBridge)
+
+  // Subscribe before the plugin-store effect below: React's external-store
+  // subscription must exist before the post-subscribe resync can reach it.
+  useSyncExternalStore(bridge.subscribe, bridge.get, bridge.get)
 
   useEffect(() => {
+    let active = true
     const disposers: (() => void)[] = []
 
     for (const contribution of contributions) {
       const subscribe = contributionData(contribution.data)?.subscribe
 
-      if (!subscribe) {
+      if (typeof subscribe !== 'function') {
         continue
       }
 
       try {
-        disposers.push(subscribe(() => setEpoch(epoch => epoch + 1)))
+        const dispose = subscribe(() => {
+          if (active) {
+            bridge.emit()
+          }
+        })
+
+        if (typeof dispose === 'function') {
+          disposers.push(dispose)
+        } else {
+          console.warn(`[chat-header-identity] ${contribution.id} subscribe returned no disposer`)
+        }
       } catch (error) {
         console.warn(`[chat-header-identity] ${contribution.id} failed to subscribe`, error)
       }
     }
 
-    return () => disposers.forEach(dispose => dispose())
-  }, [contributions])
+    // A store that changed between render and this commit has already fired
+    // past us; re-resolve once now that every subscription is in place.
+    bridge.emit()
 
-  const identity = firstIdentity(contributions, { sessionId, title })
+    return () => {
+      active = false
 
-  return <TitleMenuTrigger leading={identity?.badge}>{identity?.title ?? title}</TitleMenuTrigger>
+      for (const dispose of disposers) {
+        try {
+          dispose()
+        } catch (error) {
+          console.warn(`[chat-header-identity] dispose failed`, error)
+        }
+      }
+    }
+  }, [bridge, contributions])
+
+  return firstIdentity(contributions, { sessionId, title })
 }
+
+type TriggerProps = Omit<React.ComponentProps<typeof TitleMenuTrigger>, 'children' | 'leading' | 'title'>
+
+export interface ChatHeaderIdentitySlotProps extends ChatHeaderIdentityProps, TriggerProps {}
+
+/**
+ * The chat header's contributed identity: a plugin-owned name and compact
+ * artwork (a bot's real name and badge) in place of the generic stored title,
+ * inside the same session-actions trigger so rename/pin/delete stay put.
+ *
+ * `SessionActionsMenu` clones this as its trigger, so every DOM prop and the
+ * ref it hands down (pointer/key handlers, ARIA state) must land on the button
+ * that Radix anchors the menu to.
+ */
+export const ChatHeaderIdentitySlot = forwardRef<HTMLButtonElement, ChatHeaderIdentitySlotProps>(
+  function ChatHeaderIdentitySlot({ sessionId, title, ...triggerProps }, ref) {
+    const identity = useChatHeaderIdentity({ sessionId, title })
+
+    return (
+      <TitleMenuTrigger {...triggerProps} leading={identity?.badge} ref={ref}>
+        {identity?.title ?? title}
+      </TitleMenuTrigger>
+    )
+  }
+)

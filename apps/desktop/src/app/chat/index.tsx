@@ -11,14 +11,16 @@ import { Thread } from '@/components/assistant-ui/thread'
 import { TranscriptWindowProvider } from '@/components/assistant-ui/thread/transcript-window'
 import { FreePlanLimitProvider, useFreePlanLimitOwner } from '@/components/assistant-ui/thread/use-free-plan-limit'
 import { Backdrop } from '@/components/Backdrop'
+import { ChatIdentityBar } from '@/components/chat-identity-bar'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
 import { IntroCopy } from '@/components/onboarding/first-run/intro-copy'
-import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { NO_PANE_GROUP, usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { $hoveredTreeGroup, $sessionTileDragging, $sessionTileEdgeHover } from '@/components/pane-shell/tree/store'
 import { PromptOverlays } from '@/components/prompt-overlays'
 import { type HermesGateway, type ResolvedOwner } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { type ChatMessage, retireSupersededErrorCards } from '@/lib/chat-messages'
+import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
@@ -47,6 +49,7 @@ import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
 import { isAuxiliaryWindow } from '@/store/windows'
+import type { SessionInfo } from '@/types/hermes'
 
 import { ChatDiscovery } from '../discovery/chat-discovery'
 import { useIntroUnlessHeld } from '../discovery/held-exchange'
@@ -442,6 +445,30 @@ function ClassicComposerHeartField() {
   return usePortalShell() ? null : <ComposerHeartField />
 }
 
+/** The identity the conversation-stage bar resolves. A canonical Bot Chat is
+ *  `hidden` and absent from `$sessions`, so the title here is only a fallback:
+ *  the contribution resolves its owner from the stored id (roster
+ *  `canonical_session` / Bot Mode scope), never from a listed title. */
+function chatIdentityForView(
+  sessions: readonly SessionInfo[],
+  storedId: null | string,
+  runtimeId: null | string
+): { sessionId: string; title: string } {
+  const sessionId = storedId || runtimeId || ''
+  const row = sessionId ? sessions.find(session => sessionMatchesStoredId(session, sessionId)) : undefined
+
+  return { sessionId, title: row ? sessionTitle(row) : NEW_SESSION_TITLE }
+}
+
+/** A route the list already knows has history must keep the loader up until a
+ *  display-authoritative transcript arrives. */
+function routedSessionHasHistory(sessions: readonly SessionInfo[], routedSessionId: null | string): boolean {
+  return Boolean(
+    routedSessionId &&
+    sessions.some(session => sessionMatchesStoredId(session, routedSessionId) && sessionShouldHaveTranscript(session))
+  )
+}
+
 // Memoized: the tile caller (session-tile.tsx) and the contrib surface re-render
 // on idle ticks unrelated to the chat; with stable callback props (hoisted to
 // useCallback at the call sites) memo() lets the whole chat shell skip those.
@@ -547,8 +574,8 @@ const ChatViewContent = memo(function ChatViewContent({
   const lastVisibleIsUser = useStore(view.$lastVisibleIsUser)
   const selectedSessionId = useStore(view.$storedId)
   const sessions = useStore($sessions)
+  const identity = chatIdentityForView(sessions, selectedSessionId, activeSessionId)
   const resumeExhaustedSessionId = useStore($resumeExhaustedSessionId)
-
   // Durable composer/queue scope (lineage root) so auto-compression tip rotation
   // does not wipe an in-progress draft or orphan /queue entries. For the
   // primary view, the route is authoritative over the store selection — the
@@ -640,10 +667,7 @@ const ChatViewContent = memo(function ChatViewContent({
   // session can't blank the current one.
   const resumeExhausted = isPrimary && isRoutedSessionView && resumeExhaustedSessionId === routedSessionId
 
-  const routedHasHistory = Boolean(
-    routedSessionId &&
-    sessions.some(session => sessionMatchesStoredId(session, routedSessionId) && sessionShouldHaveTranscript(session))
-  )
+  const routedHasHistory = routedSessionHasHistory(sessions, routedSessionId)
 
   const loadingSession = routedSessionIsLoading({
     activeSessionId,
@@ -715,6 +739,8 @@ const ChatViewContent = memo(function ChatViewContent({
       data-setup-chat={setupChat ? '' : undefined}
     >
       <Backdrop />
+      {/* `ChatHeader` is hidden inside the layout tree and tiles never mount it. */}
+      <ChatIdentityBar enabled={!messagesEmpty && groupId !== NO_PANE_GROUP} {...identity} />
       {/* Tiles get their chrome from the layout zone (chip strip); the modal
           prompt overlays stay active-session-scoped in the primary surface. */}
       {isPrimary && (

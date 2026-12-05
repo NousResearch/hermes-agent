@@ -3293,6 +3293,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       branchOffFrom: (base: string) => string
       switchTo: (branch: string) => string
       switchFailed: (branch: string) => string
+      branchInFolder: (branch: string, folder: string) => string
       worktrees: string
     }
   }

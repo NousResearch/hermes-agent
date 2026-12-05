@@ -5482,6 +5482,7 @@
     "statusStack.coding.agentShipUnavailable",
     "statusStack.coding.ahead",
     "statusStack.coding.behind",
+    "statusStack.coding.branchInFolder",
     "statusStack.coding.branchOffFrom",
     "statusStack.coding.changed",
     "statusStack.coding.clean",

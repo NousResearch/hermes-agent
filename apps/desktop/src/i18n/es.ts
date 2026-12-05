@@ -4257,6 +4257,7 @@ export const esOverrides = {
       branchOffFrom: base => `Nueva rama desde ${base}`,
       switchTo: branch => `Cambiar a ${branch}`,
       switchFailed: branch => `No se pudo cambiar a ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}, activa en ${folder}`,
       worktrees: 'Worktrees'
     }
   },

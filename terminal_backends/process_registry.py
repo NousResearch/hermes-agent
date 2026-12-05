@@ -38,10 +38,11 @@ from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
+from terminal_backends.process_registry_supersede import ProcessSupersedeMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import load_completed_results, output_tail, save_completed_result
 from terminal_backends.process_registry_env_log import fallback_exit_code, log_delta_command, parse_log_delta_reply
-from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
+from terminal_backends.process_registry_wsl import _WSL_CHAIN_NOTE, _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import max_wait_timeout
 
 logger = logging.getLogger(__name__)
@@ -255,14 +256,9 @@ _CHECKPOINT_DEFAULTS = {
 }
 
 
-_WSL_CHAIN_NOTE = (
-    "Spawned via a wsl[.exe] launcher: the recorded host PID is the short-lived "
-    "launcher, not the Linux-side workers. Inspect them with `wsl -e ps` / "
-    "`wsl --list --running` from the host."
-)
 
-
-class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin, ProcessOwnershipMixin, ProcessEnvScopeMixin):
+class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin,
+                          ProcessOwnershipMixin, ProcessEnvScopeMixin, ProcessSupersedeMixin):
     """In-memory registry of running and finished background processes.
     Thread-safe: accessed from executor threads (terminal_tool, process handlers),
     the gateway asyncio loop (watchers, reset checks) and the cleanup thread."""
@@ -1177,6 +1173,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 # Stable producer identity across checkpoint recovery (unlike a
                 # consumer-observed completion timestamp).
                 "started_at": session.started_at,
+                **({"superseded_by": _sup} if (_sup := self._superseded_by(session)) else {}),
             }
             _redact_process_result(notification)
             self.completion_queue.put(notification)

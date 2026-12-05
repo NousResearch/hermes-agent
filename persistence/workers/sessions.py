@@ -186,7 +186,7 @@ class WorkerSessionVerbs(Protocol):
         ...
 
     def patch_session_sidecars(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, patch: Mapping[str, JsonValue]) -> None:
-        """``session.sidecars``: merge ``patch`` (keys within :data:`persistence.workers.vocabulary.SIDECAR_KEYS`, ``None`` deletes) into ``model_config``."""
+        """``session.sidecars``: merge ``patch`` (keys within :data:`persistence.workers.vocabulary.SESSION_SIDECAR_KEYS`, ``None`` deletes) into ``model_config``."""
         ...
 
     def set_session_tool_pin(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, tool_pin: ToolPin | None) -> None:

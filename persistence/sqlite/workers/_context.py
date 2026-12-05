@@ -7,7 +7,7 @@ the ``session.context`` operation it served has no producer and no handler.
 import json
 
 from persistence.core.errors import AuthorityRefusal
-from persistence.workers.vocabulary import SIDECAR_KEYS
+from persistence.workers.vocabulary import SESSION_SIDECAR_KEYS
 
 
 def worker_context(holder, conn, session_id, payload):
@@ -36,7 +36,11 @@ def worker_prompt(holder, conn, session_id, payload):
 
 
 def worker_sidecars(holder, conn, session_id, payload):
-    if set(payload) != {'patch'} or not isinstance(payload['patch'], dict) or set(payload['patch']) - SIDECAR_KEYS:
+    if set(payload) != {'patch'} or not isinstance(payload['patch'], dict) or set(payload['patch']) - SESSION_SIDECAR_KEYS:
+        raise AuthorityRefusal('invalid_params')
+    # Provider resume binding for this session; None clears an unusable thread.
+    thread_id = payload['patch'].get('codex_thread_id')
+    if thread_id is not None and (not isinstance(thread_id, str) or not 0 < len(thread_id) <= 4096):
         raise AuthorityRefusal('invalid_params')
     from ..conversation._store.sessions import _merge_model_config_json
     merged = _merge_model_config_json(holder, conn, session_id, payload['patch'], on_missing='raise')

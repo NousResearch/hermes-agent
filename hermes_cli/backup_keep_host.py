@@ -727,6 +727,11 @@ def _publish_jobs(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional
         staged.parent.mkdir(parents=True)
         _extract_member_atomically(zf, member, staged, mode)
         with cron_jobs.use_cron_store(stage):
+            # The repairs the receiver's due scan would make (an ``id`` older writers left out):
+            # pause_job resolves the store by ``id``.
+            rows = cron_jobs.load_jobs()
+            if cron_jobs._normalize_due_scan_records(rows):
+                cron_jobs.save_jobs(rows, replace=True)
             for job in cron_jobs.list_jobs(include_disabled=True):
                 if _pausable(cron_jobs, job):
                     cron_jobs.pause_job(job["id"], reason="Paused by the transfer: resume it to run it here",

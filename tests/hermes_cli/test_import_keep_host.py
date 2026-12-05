@@ -559,6 +559,23 @@ def test_a_tick_at_any_point_of_a_transfer_never_runs_a_copied_routine(homes, mo
     assert _fired(witness) == (0 if transfer else 1)
 
 
+def test_a_job_an_older_writer_saved_without_an_id_arrives_paused(homes, monkeypatch):
+    """Older writers saved ``job_id`` instead of ``id`` (the due scan repairs it); the transfer
+    repairs it the same way before pausing, instead of failing the restore."""
+    from datetime import UTC, datetime, timedelta
+    src, dst, tmp = homes
+    (src / "cron/jobs.json").write_text(json.dumps({"jobs": [{
+        "job_id": "legacy01", "name": "Legacy", "prompt": "Collect links.",
+        "schedule": {"kind": "interval", "minutes": 60, "display": "every 60m"}, "enabled": True,
+        "state": "scheduled", "next_run_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat()}]}))
+
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True,
+            messaging_off=True, routines_paused=True)
+
+    legacy = _jobs(dst)["Legacy"]
+    assert legacy["id"] == "legacy01" and legacy["state"] == "paused"
+
+
 def test_moving_a_transferred_routine_over_runs_each_occurrence_once(homes, monkeypatch):
     """Pause there, resume here: the receiver's copy starts at its next future run, so the occurrence
     the sender already ran is not run again. A job the user had paused keeps its own resume."""

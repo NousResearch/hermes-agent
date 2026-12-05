@@ -2660,8 +2660,8 @@ def _run_with_fire_claim_heartbeat(job: dict, run) -> bool:
 
     heartbeat_thread = _start_heartbeat_thread(
         _heartbeat_loop, "cron-fire-claim-heartbeat",
-        lambda: logger.warning(
-            "Job '%s': could not start fire_claim heartbeat", job_id, exc_info=True))
+        lambda exc: logger.warning(
+            "Job '%s': could not start fire_claim heartbeat", job_id, exc_info=exc))
     if heartbeat_thread is None:
         _finish_unstarted("Fire claim heartbeat could not be started; execution was not run.")
         return True

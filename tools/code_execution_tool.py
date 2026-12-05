@@ -544,7 +544,7 @@ def _error_result(error: str, *, tool_calls_made: int = 0, duration: float = 0,
 def _remote_failure(exc: BaseException, exec_start: float, tool_calls_made: int) -> str:
     duration = round(time.monotonic() - exec_start, 2)
     logger.error("execute_code remote failed after %ss with %d tool calls: %s: %s",
-                 duration, tool_calls_made, type(exc).__name__, exc, exc_info=True)
+                 duration, tool_calls_made, type(exc).__name__, exc, exc_info=exc)
     return _error_result(str(exc), tool_calls_made=tool_calls_made, duration=duration)
 
 

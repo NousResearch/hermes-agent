@@ -856,7 +856,7 @@ async def _cancel_socket_tasks(tasks: Any) -> None:
         if task.cancelled():
             continue
         if task.exception() is not None:  # pragma: no cover - defensive logging
-            logger.debug("[Slack] Socket Mode task failed while stopping", exc_info=True)
+            logger.debug("[Slack] Socket Mode task failed while stopping", exc_info=task.exception())
     if still_running:  # pragma: no cover - defensive logging
         logger.warning(
             "[Slack] %d Socket Mode task(s) did not stop within %.1fs", len(still_running),
@@ -1350,7 +1350,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             exc = None
         if exc is not None:
             logger.warning(
-                "[Slack] Socket Mode watchdog exited with error; restarting: %s", exc, exc_info=True
+                "[Slack] Socket Mode watchdog exited with error; restarting: %s", exc, exc_info=exc
             )
         else:
             logger.warning("[Slack] Socket Mode watchdog exited; restarting")
@@ -1375,7 +1375,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         except Exception:  # pragma: no cover - defensive logging
             logger.debug("[Slack] Could not inspect Socket Mode task exception", exc_info=True)
         if exc is not None:
-            logger.warning("[Slack] Socket Mode task exited with error: %s", exc, exc_info=True)
+            logger.warning("[Slack] Socket Mode task exited with error: %s", exc, exc_info=exc)
         else:
             logger.warning("[Slack] Socket Mode task exited unexpectedly")
         try:

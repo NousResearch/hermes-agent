@@ -155,7 +155,7 @@ class _ManagedAttempt:
             raise exc
         logger.warning(
             "NeMo Relay LLM post-processing failed after provider success; returning the provider response",
-            exc_info=True,
+            exc_info=exc,
         )
         self._complete(defer_logical_completion)
         return self.raw_response["value"]
@@ -449,13 +449,13 @@ class ManagedLlmStream(Iterator[Any]):
             logger.warning(
                 "NeMo Relay stream post-processing failed after transformed output; "
                 "propagating rather than replaying provider chunks",
-                exc_info=True,
+                exc_info=exc,
             )
             return False
         if recoverable:
             logger.warning(
                 "NeMo Relay stream post-processing failed after provider success; preserving the provider result",
-                exc_info=True,
+                exc_info=exc,
             )
         return recoverable
 

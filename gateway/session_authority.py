@@ -116,6 +116,7 @@ class LiveSession:
     pending_retry_dirty: bool = False
     pending_retry_pending: bool = False
     pending_retry_local_info: bool = False
+    pending_retry_timer: object = None
     pending_retry_task: object = None
     # ``(execution stamp,)`` the last viewer close completed at: a drain alive then retires the closed
     # conversation at its idle exit unless a turn claimed since (gateway/session_retirement.py).
@@ -218,6 +219,7 @@ class SessionAuthority:
         self._classic_evict_at = {}  # route -> last leaked/reaped-slot eviction check (monotonic)
         self.executing = {}  # session id -> generation whose execution is in progress (publish fence)
         self._loop = None
+        self._stopping = False
         # session id -> end_reason of a last-viewer close still waiting for an idle FIFO
         # (gateway/session_viewer_close); a viewer attaching again cancels it.
         self.pending_closes = {}
@@ -584,9 +586,11 @@ class SessionAuthority:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             loop = getattr(self, '_loop', None)
-        if loop is None or loop.is_closed():
+        if loop is None or loop.is_closed() or getattr(self, '_stopping', False):
             return
         with live.event_stream.lock:
+            if getattr(self, '_stopping', False):
+                return
             if include_local_info:
                 live.pending_retry_local_info = True
             else:
@@ -598,9 +602,10 @@ class SessionAuthority:
 
         def retry():
             with live.event_stream.lock:
+                live.pending_retry_timer = None
                 live.pending_retry_scheduled = False
                 live.pending_retry_dirty = False
-                if self.sessions.get(ref.session_id) is not live:
+                if getattr(self, '_stopping', False) or self.sessions.get(ref.session_id) is not live:
                     live.pending_retry_pending = False
                     live.pending_retry_local_info = False
                     return
@@ -625,7 +630,9 @@ class SessionAuthority:
                 with live.event_stream.lock:
                     if live.pending_retry_task is done_task:
                         live.pending_retry_task = None
-                    if live.pending_retry_dirty and self.sessions.get(ref.session_id) is live:
+                    if (not getattr(self, '_stopping', False)
+                            and live.pending_retry_dirty
+                            and self.sessions.get(ref.session_id) is live):
                         live.pending_retry_dirty = False
                         rerun_local = live.pending_retry_local_info
                         rerun_pending = live.pending_retry_pending
@@ -639,8 +646,18 @@ class SessionAuthority:
 
             task.add_done_callback(_done)
 
+        def _arm_timer():
+            with live.event_stream.lock:
+                if getattr(self, '_stopping', False) or self.sessions.get(ref.session_id) is not live:
+                    live.pending_retry_scheduled = False
+                    live.pending_retry_dirty = False
+                    live.pending_retry_pending = False
+                    live.pending_retry_local_info = False
+                    return
+                live.pending_retry_timer = loop.call_later(0.05, retry)
+
         try:
-            loop.call_soon_threadsafe(loop.call_later, 0.05, retry)
+            loop.call_soon_threadsafe(_arm_timer)
         except RuntimeError:
             with live.event_stream.lock:
                 live.pending_retry_scheduled = False

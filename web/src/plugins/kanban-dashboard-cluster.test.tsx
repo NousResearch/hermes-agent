@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 /**
- * Contract (dashboard): the dependency cluster, the upstream/downstream
+* Dashboard: the dependency cluster, the upstream/downstream
  * classification, the hover drawn on the next animation frame, the legend and its i18n keys.
  *
  * `dependencyCluster` lives inside the plugin IIFE and is not exported, so it is
- * tested through the rendered board: the observable contract is the drawn paths
+ * tested through the rendered board: the observable result is the drawn paths
  * and their `data-relation` / `data-direction` / `data-dimmed` / `data-clamped`
  * attributes. Runs the REAL `plugins/kanban/dashboard/dist/index.js`
  * through the shared harness (`kanban-dashboard-harness.ts`).

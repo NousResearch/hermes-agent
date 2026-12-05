@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * Contract: the dashboard's dependency-lines modes and the `/config` key
+ * Dashboard: the dependency-lines modes and the `/config` key
  * `dashboard.kanban.dependency_lines` (off | hover | always, default hover).
  *
  * Runs the REAL `plugins/kanban/dashboard/dist/index.js` through the shared harness

@@ -67,17 +67,17 @@ def _git_unusable(cwd: Path | None = None) -> bool:
 
 
 def _run_git(repo_dir: Path, *args: str) -> str | None:
-    if _git_unusable(repo_dir):
-        return None
-    try:
-        result = subprocess.run(
-            ["git", *args], capture_output=True, stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-            timeout=3, cwd=str(repo_dir), check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    # Deadlock-safe probe. Raw ``subprocess.run(timeout=…)`` re-communicates *unbounded* after its
+    # timeout kill, and a Git-for-Windows launcher leaves the real ``git.exe`` holding duplicates of
+    # the captured pipes, so the reader-thread join never returns. Every fresh process that resolves
+    # version info (a managed Kanban worker, before its first turn) then hangs forever with no error.
+    from hermes_cli._subprocess_compat import bounded_probe_run
+
+    result = bounded_probe_run(["git", *args], timeout=3, cwd=str(repo_dir))
+    if result is None or result.returncode != 0:
         return None
     value = (result.stdout or "").strip()
-    return value if result.returncode == 0 and value else None
+    return value or None
 
 
 def _resolve_repo_dir() -> Path | None:
@@ -237,16 +237,10 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
             status_command.append("-uno")
         dirty = False
         if not _git_unusable(repo_dir):
-            dirty_result = subprocess.run(
-                status_command,
-                capture_output=True,
-                stdin=subprocess.DEVNULL,
-                text=True, encoding="utf-8", errors="replace",
-                timeout=3,
-                cwd=str(repo_dir),
-                check=False,
-            )
-            dirty = dirty_result.returncode == 0 and bool((dirty_result.stdout or "").strip())
+            from hermes_cli._subprocess_compat import bounded_probe_run
+
+            dirty_result = bounded_probe_run(status_command, timeout=3, cwd=str(repo_dir))
+            dirty = dirty_result is not None and dirty_result.returncode == 0 and bool((dirty_result.stdout or "").strip())
     except (OSError, subprocess.SubprocessError):
         dirty = False
 

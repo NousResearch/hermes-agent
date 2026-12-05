@@ -242,6 +242,23 @@ gateway:
       handoff: "Result: {summary}"
       review_detail: "Review feedback: {reason}\nInspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task."
       guidance: "This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist."
+      batch_header: "[kanban] Обновление по канбану — {count} карточек:"
+      batch_line: "{status} — {task_id} {title}"
+    detail:
+      header: "Детали ({count}):"
+    digest:
+      header: "Обновление канбана ({count}):"
+      line: "{status} — {title}"
+      line_essence: "{status} — {title}: {essence}"
+      status: "• статус: {status}"
+      completed: "✔ готово"
+      review_requested: "👀 готово к ревью"
+      changes_requested: "🛑 запрошены изменения"
+      blocked: "⏸ заблокировано"
+      gave_up: "⛔ провалено"
+      crashed: "✖ воркер упал"
+      timed_out: "⏱ просрочено"
+      block_loop_detected: "🛑 направлено в TRIAGE"
     ping:
       completed: "✔ {head} готово — {title}{handoff}"
       review_requested: "👀 {head} готово к ревью — {title}{handoff}"

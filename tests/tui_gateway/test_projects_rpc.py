@@ -779,6 +779,42 @@ def test_projects_tree_leaves_messaging_sessions_to_their_own_section(monkeypatc
     assert [s["id"] for s in home["previewSessions"]] == ["local-chat"]
 
 
+def test_projects_tree_lists_one_shot_runs_started_in_a_project_folder(monkeypatch, tmp_path):
+    """A one-shot run is not a conversation and stays out of the tree, except when it was started inside a
+    registered project's folder: an integration (e.g. a PR review bot running `hermes chat --oneshot` with that
+    folder as cwd) put it there on purpose. Only that project shows it; other one-shots and cron stay hidden."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    launch_home = _profile_dir(tmp_path, "launch")
+    review = tmp_path / "repos" / "code-review"
+    sibling = tmp_path / "repos" / "code-review-old"  # shares the prefix, is not inside the project
+    elsewhere = tmp_path / "repos" / "scratch"
+    for folder in (review, review / "nested", sibling, elsewhere):
+        folder.mkdir(parents=True, exist_ok=True)
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    project = _create_project(launch_home, "code-review", review)
+    with open_persistence(profile_scope(home=launch_home)) as db:
+        for session_id, source, cwd in (
+            ("local-chat", "desktop", review),
+            ("bot-review", "oneshot", review),
+            ("bot-nested", "oneshot", review / "nested"),
+            ("bot-sibling", "oneshot", sibling),
+            ("bot-elsewhere", "oneshot", elsewhere),
+            ("cron-in-project", "cron", review),
+        ):
+            seed_session(db, session_id, source, cwd=str(cwd))
+            seed_messages(db, session_id, {"role": "user", "content": f"hello from {session_id}"})
+
+    with _serving_launch_profile(launch_home):
+        tree = _call("projects.tree")
+
+    assert sorted(tree["scoped_session_ids"]) == ["bot-nested", "bot-review", "local-chat"]
+    listed = next(p for p in tree["projects"] if p.get("id") == project["id"])
+    assert listed["sessionCount"] == 3
+    assert sorted(s["id"] for s in listed["previewSessions"]) == ["bot-nested", "bot-review", "local-chat"]
+
+
 def test_project_tree_rows_name_every_lineage_segment():
     """A row names its segments in ``_lineage_ids`` whether or not it has a compression root: a compression tip
     carries its chain, a local conversation reset once carries both segments with no root, a plain row None."""

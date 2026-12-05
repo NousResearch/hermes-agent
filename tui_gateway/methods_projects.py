@@ -330,6 +330,25 @@ _MESSAGING_SESSION_SOURCES = (
     "yuanbao", "dingtalk", "feishu",
 )
 _PROJECT_TREE_EXCLUDED_SOURCES = ["cron", "kanban", "oneshot", *_MESSAGING_SESSION_SOURCES]
+# A finite one-shot run is not a conversation, so the tree drops it, except one started inside a folder of a
+# registered project: an integration that runs `hermes chat --oneshot` with that folder as its cwd (a review
+# bot, a scheduled report) put it in the project on purpose, and the tree is the only place grouped by project.
+_PROJECT_SCOPED_SOURCES = ("oneshot",)
+
+
+def _project_scoped_rows(persistence, projects: list[dict], limit: int) -> list:
+    """``_PROJECT_SCOPED_SOURCES`` rows whose cwd is at or under a folder of a (non-archived) project."""
+    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+    folders = sorted({str(f.get("path") or "") for p in projects if not p.get("archived")
+                      for f in (p.get("folders") or [])} - {""})
+    rows: dict = {}
+    for folder in folders:
+        for r in persistence.sessions.list_sessions(
+                SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
+                             sources=_PROJECT_SCOPED_SOURCES, cwd_prefix=folder, include_archived=False),
+                SessionWindow(limit=limit, offset=0), compact_rows=True):
+            rows.setdefault(r.session.session_id, r)
+    return list(rows.values())
 
 
 def _project_tree_row(entry) -> dict:
@@ -379,6 +398,10 @@ def _project_tree_inputs(
         if include_discovered:
             discovered = _discover_repos_payload(
                 None, conn=conn, backfill=False, include_cached=policy["enabled"], persistence=persistence)
+    scoped = [_project_tree_row(r) for r in _project_scoped_rows(persistence, projects, session_limit)]
+    if scoped:  # one listing again, newest first, same cap
+        git_probe.warm_roots(s["cwd"] for s in scoped if s.get("cwd"))
+        sessions = sorted(sessions + scoped, key=lambda s: s["last_active"], reverse=True)[:session_limit]
     return sessions, projects, discovered, active_id
 
 

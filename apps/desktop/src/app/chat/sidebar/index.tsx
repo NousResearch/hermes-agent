@@ -995,8 +995,11 @@ export function ChatSidebar({
   }, [overviewEnteredProject, enteredProjectTree, orderRepos, isHiddenFromProjects])
 
   const enteredProjectOverlaySessions = useMemo(
-    () => enteredProjectLiveRows(overviewEnteredProject, agentSessions, owners),
-    [agentSessions, overviewEnteredProject, owners]
+    () => enteredProjectLiveRows(overviewEnteredProject, agentSessions, owners, {
+        explicitProjects: projects,
+        snapshotOwners: projectOwners
+      }),
+    [agentSessions, overviewEnteredProject, owners, projects, projectOwners]
   )
 
   // Overlay live `$sessions` onto the entered project so a just-created session
@@ -1009,9 +1012,9 @@ export function ChatSidebar({
   const enteredProjectContent = useMemo(
     () =>
       enteredProject
-        ? overlayLiveLanes(enteredProject, enteredProjectOverlaySessions, removedSessionIds, projectOwners, ownerKey)
+        ? overlayLiveLanes(enteredProject, enteredProjectOverlaySessions, removedSessionIds, projectOwners, ownerKey, projects)
         : undefined,
-    [enteredProject, enteredProjectOverlaySessions, removedSessionIds, projectOwners, ownerKey]
+    [enteredProject, enteredProjectOverlaySessions, removedSessionIds, projectOwners, ownerKey, projects]
   )
 
   const scopedRepoPaths = useMemo(

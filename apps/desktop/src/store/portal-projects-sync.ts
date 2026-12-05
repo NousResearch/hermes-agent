@@ -695,6 +695,7 @@ export function fetchPortalProjectSessions(
         ? {
             hasMore: Boolean(node?.hasMore),
             nextCursor: node?.nextCursor ?? null,
+            removalSnapshot,
             shelfSessions: shelfRows
           }
         : undefined
@@ -758,6 +759,7 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
       appendPortalProjectSessionsPage(owner, projectId, pageRows, {
         hasMore: Boolean(node?.hasMore),
         nextCursor: node?.nextCursor ?? null,
+        removalSnapshot,
         sessionCount,
         sessionIds
       })
@@ -786,6 +788,7 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
   }
 
   const job = (async () => {
+    const removalSnapshot = captureSessionTombstoneGenerations()
     const paged = (await agentSupportsProjectSessionsPaging?.(owner.connectionId, owner.profile)) === true
     const pinnedIds = paged ? portalPinnedIds() : []
     const treeParams = paged
@@ -822,7 +825,7 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       const previewRows = allNodes.flatMap(node => [...(node.previewSessions ?? []), ...(node.shelfSessions ?? [])])
       observePortalBackendSessionsSupport(owner, previewRows)
       const explicit = allNodes.filter(node => !node.isAuto && !node.isNoProject)
-      const changedHydratedIds = applyBackendProjectTreeCounts(owner, explicit)
+      const changedHydratedIds = applyBackendProjectTreeCounts(owner, explicit, removalSnapshot)
       const expanded = $portalProjectExpanded.get()
 
       for (const projectId of changedHydratedIds) {

@@ -5,7 +5,13 @@ import { isUnderPath } from '@/lib/path-compare'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { dropPortalCarriedSessions, rekeyPortalCarriedSessions } from '@/store/portal-projects-carried'
-import type { SessionTombstoneGenerationSnapshot } from '@/store/session-removal'
+import {
+  $removedSessionIds,
+  captureSessionTombstoneGenerations,
+  sessionRemovalIntersected,
+  type SessionTombstoneGenerationSnapshot,
+  tombstoneRowIds
+} from '@/store/session-removal'
 
 export interface BackendProjectRecord {
   id: string
@@ -421,6 +427,9 @@ export interface PortalProjectBackendSessions {
   loadingMore?: boolean
   /** Pinned or currently running sessions belonging to this project that fell outside page 1. */
   shelfSessions?: SessionInfo[]
+  /** Tombstone generation snapshot when older pages were cached, so removals stay pruned even after
+   *  `applyProjectTreePayload` clears `$removedSessionIds`. */
+  tailRemovalSnapshot?: SessionTombstoneGenerationSnapshot
 }
 
 export interface BackendProjectTreeSummary {
@@ -509,39 +518,103 @@ function dedupeSessionsById(rows: readonly SessionInfo[]): SessionInfo[] {
   return out
 }
 
-function buildPagedPortalProjectEntry(
-  owner: AgentSidebarOwner,
-  node: BackendProjectTreeSummary,
-  prev: PortalProjectBackendSessions | undefined,
-  sessionIds: string[],
-  sessionCount: number
-): PortalProjectBackendSessions {
-  const freshPage1 = dedupeSessionsById((node.previewSessions ?? []).map(row => tagOwnedSession(row, owner)))
-  const shelfSessions = dedupeSessionsById((node.shelfSessions ?? []).map(row => tagOwnedSession(row, owner)))
-  const freshIds = new Set(freshPage1.map(row => row.id))
-  const olderCarried =
-    prev?.sessions && prev.sessions.length > freshPage1.length
-      ? prev.sessions.filter(row => !freshIds.has(row.id))
-      : []
-  const mergedSessions = olderCarried.length ? dedupeSessionsById([...freshPage1, ...olderCarried]) : freshPage1
-  const keptOlderTail = olderCarried.length > 0
-  const hasMore = keptOlderTail ? Boolean(prev?.hasMore) : Boolean(node.hasMore)
-  const nextCursor = keptOlderTail ? (prev?.nextCursor ?? null) : (node.nextCursor ?? null)
-  const combinedIds = Array.from(
-    new Set([...sessionIds, ...mergedSessions.map(row => row.id), ...shelfSessions.map(row => row.id)])
+interface PagedPortalHeadInput {
+  freshRows: SessionInfo[]
+  freshSessionCount: number
+  freshSessionIds: string[]
+  hasMore: boolean
+  loadingMore: boolean
+  nextCursor: null | string
+  removalSnapshot?: SessionTombstoneGenerationSnapshot
+  shelfSessions: SessionInfo[]
+}
+
+function isCachedPortalRowRemoved(
+  row: SessionInfo,
+  removedNow: ReadonlySet<string>,
+  snapshot: SessionTombstoneGenerationSnapshot | undefined
+): boolean {
+  return tombstoneRowIds(row).some(
+    id => removedNow.has(id) || (snapshot !== undefined && sessionRemovalIntersected(snapshot, id))
   )
+}
+
+/** Single pure reducer for first-page paged merges (used by both `projects.tree` and forced
+ *  `projects.project_sessions` head refreshes). Drops locally removed rows across tombstone clears,
+ *  drops stale tails when backend totals shrink externally, and resets to page 1 + fresh cursor when
+ *  a >=page-size burst leaves no overlap with previously loaded rows (preventing permanent gaps). */
+function mergePagedPortalProjectHead(
+  prev: PortalProjectBackendSessions | undefined,
+  input: PagedPortalHeadInput
+): PortalProjectBackendSessions {
+  const removedNow = $removedSessionIds.get()
+  const freshRows = input.freshRows.filter(row => !isCachedPortalRowRemoved(row, removedNow, input.removalSnapshot))
+  const shelfSessions = input.shelfSessions.filter(
+    row => !isCachedPortalRowRemoved(row, removedNow, input.removalSnapshot)
+  )
+  const freshIds = new Set(freshRows.map(row => row.id))
+  const prevRows = prev?.sessions ?? []
+  const prevSnapshot = prev?.tailRemovalSnapshot
+  const hadLoadedTail = prevRows.length > freshRows.length
+  const survivingPrev = hadLoadedTail
+    ? prevRows.filter(row => !isCachedPortalRowRemoved(row, removedNow, prevSnapshot))
+    : []
+  const locallyRemovedCount = hadLoadedTail ? prevRows.length - survivingPrev.length : 0
+  const prevIds = new Set(survivingPrev.map(row => row.id))
+  const overlapsPrev = freshRows.some(row => prevIds.has(row.id))
+  const contiguous = !input.hasMore || overlapsPrev
+  const unexpectedShrink =
+    prev !== undefined && input.freshSessionCount < Math.max(0, prev.sessionCount - locallyRemovedCount)
+  const olderTail =
+    hadLoadedTail && contiguous && !unexpectedShrink
+      ? survivingPrev.filter(row => !freshIds.has(row.id))
+      : []
+  const keptOlderTail = olderTail.length > 0
+  const mergedSessions = keptOlderTail ? dedupeSessionsById([...freshRows, ...olderTail]) : freshRows
+  const hasMore = keptOlderTail ? Boolean(prev?.hasMore) : input.hasMore
+  const nextCursor = keptOlderTail ? (prev?.nextCursor ?? null) : input.nextCursor
+  const combinedIds = Array.from(
+    new Set([...input.freshSessionIds, ...mergedSessions.map(row => row.id), ...shelfSessions.map(row => row.id)])
+  )
+  const tailRemovalSnapshot = keptOlderTail
+    ? (prevSnapshot ?? input.removalSnapshot ?? captureSessionTombstoneGenerations())
+    : (input.removalSnapshot ?? captureSessionTombstoneGenerations())
 
   return {
     failed: false,
     hasMore,
     loading: false,
-    loadingMore: prev?.loadingMore ?? false,
+    loadingMore: input.loadingMore,
     nextCursor,
-    sessionCount: Math.max(mergedSessions.length, sessionCount),
+    sessionCount: Math.max(mergedSessions.length, input.freshSessionCount),
     sessionIds: combinedIds,
     sessions: mergedSessions,
-    shelfSessions
+    shelfSessions,
+    tailRemovalSnapshot
   }
+}
+
+function buildPagedPortalProjectEntry(
+  owner: AgentSidebarOwner,
+  node: BackendProjectTreeSummary,
+  prev: PortalProjectBackendSessions | undefined,
+  sessionIds: string[],
+  sessionCount: number,
+  removalSnapshot?: SessionTombstoneGenerationSnapshot
+): PortalProjectBackendSessions {
+  const freshRows = dedupeSessionsById((node.previewSessions ?? []).map(row => tagOwnedSession(row, owner)))
+  const shelfSessions = dedupeSessionsById((node.shelfSessions ?? []).map(row => tagOwnedSession(row, owner)))
+
+  return mergePagedPortalProjectHead(prev, {
+    freshRows,
+    freshSessionCount: sessionCount,
+    freshSessionIds: sessionIds,
+    hasMore: Boolean(node.hasMore),
+    loadingMore: prev?.loadingMore ?? false,
+    nextCursor: node.nextCursor ?? null,
+    removalSnapshot,
+    shelfSessions
+  })
 }
 
 /** Merge authoritative `projects.tree` counts and session IDs for one owner into `$portalProjectSessions`.
@@ -550,7 +623,8 @@ function buildPagedPortalProjectEntry(
  *  directly so expanding the project needs no second RPC and already-loaded older pages stay intact. */
 export function applyBackendProjectTreeCounts(
   owner: AgentSidebarOwner,
-  nodes: readonly BackendProjectTreeSummary[]
+  nodes: readonly BackendProjectTreeSummary[],
+  removalSnapshot?: SessionTombstoneGenerationSnapshot
 ): string[] {
   const prefix = `${agentSidebarKey(owner)}::`
   const current = $portalProjectSessions.get()
@@ -581,7 +655,7 @@ export function applyBackendProjectTreeCounts(
 
     if (typeof node.hasMore === 'boolean') {
       changed = true
-      next[key] = buildPagedPortalProjectEntry(owner, node, prev, sessionIds, sessionCount)
+      next[key] = buildPagedPortalProjectEntry(owner, node, prev, sessionIds, sessionCount, removalSnapshot)
       continue
     }
 
@@ -663,6 +737,7 @@ export function setPortalProjectSessionsLoadingMore(
 export interface PortalProjectPagingMeta {
   hasMore?: boolean
   nextCursor?: null | string
+  removalSnapshot?: SessionTombstoneGenerationSnapshot
   shelfSessions?: SessionInfo[]
 }
 
@@ -679,52 +754,34 @@ export function setPortalProjectSessionsLoaded(
   const prev = current[key]
   const isPaged = paging !== undefined && typeof paging.hasMore === 'boolean'
 
-  if (isPaged && prev?.sessions && prev.sessions.length > sessions.length) {
-    // Forced page-1 refresh on a project that already loaded older pages: merge head onto tail.
-    const headIds = new Set(sessions.map(row => row.id))
-    const olderTail = prev.sessions.filter(row => !headIds.has(row.id))
-
-    if (olderTail.length > 0) {
-      const merged = dedupeSessionsById([...sessions, ...olderTail])
-      const shelfSessions = paging.shelfSessions ?? prev.shelfSessions ?? []
-      const combinedIds = Array.from(
-        new Set([...sessionIds, ...merged.map(row => row.id), ...shelfSessions.map(row => row.id)])
-      )
-
-      $portalProjectSessions.set({
-        ...current,
-        [key]: {
-          failed: false,
-          hasMore: Boolean(prev.hasMore),
-          loading: false,
-          loadingMore: false,
-          nextCursor: prev.nextCursor ?? null,
-          sessionCount: Math.max(merged.length, sessionCount),
-          sessionIds: combinedIds,
-          sessions: merged,
-          shelfSessions
-        }
+  if (isPaged) {
+    $portalProjectSessions.set({
+      ...current,
+      [key]: mergePagedPortalProjectHead(prev, {
+        freshRows: sessions,
+        freshSessionCount: sessionCount,
+        freshSessionIds: sessionIds,
+        hasMore: Boolean(paging.hasMore),
+        loadingMore: false,
+        nextCursor: paging.nextCursor ?? null,
+        removalSnapshot: paging.removalSnapshot,
+        shelfSessions: paging.shelfSessions ?? prev?.shelfSessions ?? []
       })
-      return
-    }
+    })
+    return
   }
 
   $portalProjectSessions.set({
     ...current,
     [key]: {
       failed: false,
+      hasMore: false,
       loading: false,
       loadingMore: false,
+      nextCursor: null,
       sessionCount,
       sessionIds,
-      sessions,
-      ...(isPaged
-        ? {
-            hasMore: Boolean(paging.hasMore),
-            nextCursor: paging.nextCursor ?? null,
-            shelfSessions: paging.shelfSessions ?? []
-          }
-        : { hasMore: false, nextCursor: null })
+      sessions
     }
   })
 }
@@ -737,6 +794,7 @@ export function appendPortalProjectSessionsPage(
   meta: {
     hasMore: boolean
     nextCursor: null | string
+    removalSnapshot?: SessionTombstoneGenerationSnapshot
     sessionCount: number
     sessionIds: string[]
   }
@@ -744,8 +802,14 @@ export function appendPortalProjectSessionsPage(
   const key = portalProjectCacheKey(owner, projectId)
   const current = $portalProjectSessions.get()
   const prev = current[key]
-  const merged = dedupeSessionsById([...(prev?.sessions ?? []), ...pageRows])
-  const shelfSessions = prev?.shelfSessions ?? []
+  const removedNow = $removedSessionIds.get()
+  const prevSnapshot = prev?.tailRemovalSnapshot
+  const survivingPrev = (prev?.sessions ?? []).filter(row => !isCachedPortalRowRemoved(row, removedNow, prevSnapshot))
+  const survivingPage = pageRows.filter(row => !isCachedPortalRowRemoved(row, removedNow, meta.removalSnapshot))
+  const merged = dedupeSessionsById([...survivingPrev, ...survivingPage])
+  const shelfSessions = (prev?.shelfSessions ?? []).filter(
+    row => !isCachedPortalRowRemoved(row, removedNow, prevSnapshot)
+  )
   const combinedIds = Array.from(
     new Set([
       ...(prev?.sessionIds ?? []),
@@ -766,7 +830,8 @@ export function appendPortalProjectSessionsPage(
       sessionCount: Math.max(merged.length, meta.sessionCount),
       sessionIds: combinedIds,
       sessions: merged,
-      shelfSessions
+      shelfSessions,
+      tailRemovalSnapshot: prevSnapshot ?? meta.removalSnapshot ?? captureSessionTombstoneGenerations()
     }
   })
 }

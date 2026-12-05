@@ -113,7 +113,7 @@ class GatewayAgent:
                  api_mode=None, max_iterations=90, quiet_mode=True, tool_progress_mode="all",
                  reasoning_config=None, service_tier=None, clarify_callback=None, connection_callback=None,
                  connection_update_callback=None,
-                 reasoning_callback=None, thinking_callback=None, tool_progress_callback=None,
+                 reasoning_callback=None, reasoning_peek_callback=None, thinking_callback=None, tool_progress_callback=None,
                  tool_start_callback=None, tool_complete_callback=None, stream_delta_callback=None,
                  tool_gen_callback=None, notice_callback=None, notice_clear_callback=None,
                  reaction_callback=None, interim_assistant_callback=None, connection=None,
@@ -141,6 +141,8 @@ class GatewayAgent:
         self.connection_update_callback = connection_update_callback
         self._reasoning_callback = None
         self._show_reasoning_sent = None
+        self.reasoning_peek_callback = reasoning_peek_callback
+        self._reasoning_peek_epoch = None
         self.thinking_callback = thinking_callback
         self.tool_progress_callback = tool_progress_callback
         self.tool_start_callback = tool_start_callback
@@ -237,6 +239,7 @@ class GatewayAgent:
             if self._turn_route.get("provider"):
                 self.provider = self._turn_route["provider"]
         self.reasoning_callback = reasoning_callback
+        self._sync_reasoning_peek()
         self.service_tier = service_tier
         state = self._state()
         # Before its first usage frame, the end this viewer already heard (a resume's saved clock).
@@ -468,6 +471,17 @@ class GatewayAgent:
             logger.debug("config.set show_reasoning failed: %s", exc)
             return
         self._show_reasoning_sent = (self.session_id, show, self.connection.epoch)
+
+    def _sync_reasoning_peek(self):
+        epoch = self.connection.epoch
+        if self.reasoning_peek_callback is None or self._reasoning_peek_epoch == epoch:
+            return
+        try:
+            self.connection.call("config.set", session_id=self.session_id, key="cli_reasoning_peek", value="1")
+        except GatewayClientError as exc:
+            logger.debug("config.set cli_reasoning_peek failed: %s", exc)
+            return
+        self._reasoning_peek_epoch = epoch
 
     @property
     def service_tier(self):
@@ -922,6 +936,7 @@ class GatewayAgent:
             self.connection.reattach(turn.session_id, abandon=self._stop(turn))
         self.connection.start()
         self._sync_show_reasoning()
+        self._sync_reasoning_peek()
         notice = self._lost_turn_notice()
         return f"Your message was not sent.\n{notice}" if notice else ""
 
@@ -1129,8 +1144,9 @@ class GatewayAgent:
             self.thinking_callback(payload.get("text") or "")
 
     def _on_reasoning(self, payload, stream_callback, starts):
-        if self.reasoning_callback is not None:
-            self.reasoning_callback(payload.get("text") or "")
+        callback = self.reasoning_callback or self.reasoning_peek_callback
+        if callback is not None:
+            callback(payload.get("text") or "")
 
     def _on_reasoning_available(self, payload, stream_callback, starts):
         if self.tool_progress_callback is not None:

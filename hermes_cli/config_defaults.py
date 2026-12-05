@@ -6,6 +6,7 @@ docs of config.yaml.
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
+from hermes_cli.config_defaults_resume import RESUME_DISPLAY_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
@@ -18,6 +19,11 @@ LEGACY_SANDBOX_IMAGE = LEGACY_SANDBOX_IMAGES[0]
 # Vercel Sandbox managed image (Vercel deprecated its `runtime` presets in Aug 2026).
 DEFAULT_VERCEL_IMAGE = "vercel/sandbox/universal:latest"
 LEGACY_VERCEL_RUNTIME = "node24"  # the seeded pre-49 default, never a user choice
+
+CLI_STREAM_PREVIEW_KEYS = {
+    "toggle": "tab", "full_height": "alt+f", "scroll_up": "alt+up", "scroll_down": "alt+down",
+}
+
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "model": "",
@@ -803,15 +809,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "display": {
         "compact": False,
         "personality": "",
-        "resume_display": "full",
-        # Recap tuning for /resume and startup resume.
-        "resume_exchanges": 10,            # max user+assistant pairs to show
-        "resume_max_user_chars": 300,      # truncate user message text
-        "resume_max_assistant_chars": 200, # truncate non-last assistant text
-        "resume_max_assistant_lines": 3,   # truncate non-last assistant lines
-        # Skip tool-call-only assistant entries in the recap so it isn't dominated by `[2 tool
-        # calls: ...]` lines; False shows them inline.
-        "resume_skip_tool_only": True,
+        **RESUME_DISPLAY_DEFAULTS,
         "busy_input_mode": "interrupt",  # interrupt | queue | steer
         # steer mode: false hides only the "Steered into current run" bubble; steering itself still
         # happens.
@@ -823,6 +821,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # `hermes`/`hermes chat` launches "cli" (prompt_toolkit REPL) | "tui" (Ink); --cli, --tui, HERMES_TUI=1 win.
         # cli_layout = the REPL's look: "modern" (glyph rows, status under the composer) | "classic" (boxed panels).
         "interface": "cli", "cli_layout": "modern",
+        "cli_stream_preview_lines": 5,
+        "cli_stream_preview_keys": CLI_STREAM_PREVIEW_KEYS.copy(),
         # Native TUI uses the terminal's primary buffer and scrollback instead of the custom
         # alternate-screen viewport. Flags win: `--native` / `--tui-native` and `--cli`.
         "tui_native": False,

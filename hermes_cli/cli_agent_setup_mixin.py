@@ -3,7 +3,7 @@ per-turn agent config, first-use build, resume preload + recap. ``cli.py`` helpe
 imported lazily inside each method (import cycle)."""
 
 from __future__ import annotations
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import sys
 
@@ -257,6 +257,9 @@ def _retire_agent(cli) -> None:
 
 class CLIAgentSetupMixin:
     """Agent construction + session-resume display methods for ``HermesCLI``."""
+
+    if TYPE_CHECKING:
+        def _remember_stream_preview(self, text: str) -> None: ...
 
     def _ensure_runtime_credentials(self, *, allow_fallback: bool = True) -> bool:
         """Re-resolve provider credentials before agent use so key rotation / token
@@ -729,6 +732,9 @@ class CLIAgentSetupMixin:
                 one_turn_reasoning=(pending_one_turn or {}).get("one_turn_reasoning") if one_turn else None,
                 one_turn_alias=(pending_one_turn or {}).get("one_turn_alias", "") if one_turn else "",
                 reasoning_callback=self._current_reasoning_callback(),
+                reasoning_peek_callback=(self._remember_stream_preview if not single_query_mode
+                                         and getattr(self, "_modern_layout", False)
+                                         and getattr(self, "_cli_stream_preview_lines", 0) else None),
                 fallback_model=self._fallback_model, thinking_callback=self._on_thinking,
                 checkpoints_enabled=self.checkpoints_enabled,
                 checkpoint_max_snapshots=self.checkpoint_max_snapshots,

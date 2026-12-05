@@ -15,6 +15,10 @@ from session_rules.hosted_rooms import room_tool_name
 _MAX_TOOL_RECORDS = 32
 
 
+def _takes_reasoning_peek(transport):
+    return getattr(transport, 'cli_reasoning_peek', False) is True
+
+
 class SessionEvents:
     def __init__(self):
         self.lock = threading.RLock()
@@ -90,6 +94,15 @@ class SessionEvents:
         now. A later publish or attach finds them gone and starts a new epoch, as after eviction."""
         with self.lock:
             event_replay.release_key(self._key)
+
+    def wants_reasoning_peek(self):
+        return any(_takes_reasoning_peek(transport) for transport in self.fanout.transports())
+
+    def publish_reasoning_peek(self, session_id, payload):
+        """Order hidden reasoning with live frames, without giving it a replay sequence."""
+        frame = {'jsonrpc': '2.0', 'method': 'event', 'params': {
+            **self.execution, 'type': 'reasoning.delta', 'session_id': session_id, 'payload': payload}}
+        return self.fanout.write(frame, only=_takes_reasoning_peek)
 
     def watermark(self):
         with self.lock:

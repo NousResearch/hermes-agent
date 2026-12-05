@@ -1419,6 +1419,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         """Callback for intermediate reasoning display during tool-call loops."""
         if not reasoning_text:
             return
+        self._remember_stream_preview(reasoning_text)
         self._reasoning_preview_buf = getattr(self, "_reasoning_preview_buf", "") + reasoning_text
         self._flush_reasoning_preview(force=False)
 

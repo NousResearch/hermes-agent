@@ -193,6 +193,9 @@ class CLITuiRuntimeMixin:
         """Post-turn bookkeeping after chat() returns (normal, error, or interrupt)."""
         from cli import _DIM, _RST, _cprint
         self._agent_running = self._pet_reasoning = False
+        self.__dict__.pop("_cli_stream_preview", None)
+        self.__dict__.pop("_cli_stream_preview_top", None)
+        self.__dict__.pop("_cli_stream_preview_full", None)
         self._sync_program_status()  # setup failures and early returns land here too
         self._sync_program_resume()
         self._spinner_text = self._last_scrollback_tool = ""
@@ -454,6 +457,9 @@ class CLITuiRuntimeMixin:
         # Kitty placeholders encode the image id in exact foreground RGB, so the whole app
         # runs 24-bit there. ColorDepth is imported lazily for tests that stub prompt_toolkit.
         extra_kw = {}
+        if getattr(self, "_modern_layout", False) and getattr(self, "_cli_stream_preview_lines", 0):
+            from hermes_cli.cli_modern_layout import sync_stream_preview_viewport
+            extra_kw["before_render"] = lambda app: sync_stream_preview_viewport(self, app)
         if terminal_image.supports_kitty_placeholders():
             from prompt_toolkit.output import ColorDepth
 
@@ -471,6 +477,7 @@ class CLITuiRuntimeMixin:
             key_bindings=kb,
             style=style,
             full_screen=False,
+            # Mouse reporting captures wheel events across the entire terminal window.
             mouse_support=False,
             # 0 (default) avoids fighting terminal auto-scroll in non-fullscreen mode.
             refresh_interval=float(CLI_CONFIG.get("display", {}).get("cli_refresh_interval", 0)),

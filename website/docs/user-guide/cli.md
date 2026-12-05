@@ -201,18 +201,21 @@ acknowledge it before continuing. Do not resend the queued input.
 ☤ Hermes
 Added multiply; pytest isn't installed here, so I ran the tests directly: 2 passed.
 ─ 15.0s · edited 1 file +4 -0 · read 2 files · 8:27 AM
-── ⠹ Running tests · 14s ─────────────────────────── Add multiply to calc.py ─
+⠹ Running tests · 14s                                  Add multiply to calc.py
+──────────────────────────────────────────────────────────────────────────────
 ❯ type to redirect this turn · Tab queues it for after
 ──────────────────────────────────────────────────────────────────────────────
  gpt-5-mini · ctx [░░░░░░░░] 4% · ~/project (main)     enter interrupt · tab queue · ctrl+c stop
 ```
 
 - A 40-column bar opens each user message and answer (accent) and each reasoning block (dim); reasoning streams live as in classic and ends with a `∴ Thought for 3s · <title>` line. `❯` your message, a finished tool call led by its emoji (`📖 Read`, `💻 $`; `✗` in red when it failed, with its exit code; a refused `skill_manage` write keeps its emoji and shows the reason dim, since the agent retries it itself), `│` an edit's diff under its row, `☤` the answer, and `─` the turn's summary line.
-- The composer's top rule carries the live activity (spinner, what's running, elapsed time, streamed tokens) on the left and the session title on the right; no spinner row is printed into the scrollback.
+- The row above the composer's top rule shows live activity (spinner, what's running, elapsed time, streamed tokens) on the left and the session title on the right.
 - The status line sits under the composer: the same fields as the classic status bar (model, context, cache hit, latency, tokens/s, background work, goal, duration, YOLO…) plus the working directory (with git branch) on the left; the keys that do something right now on the right.
 - The welcome banner is the same in both layouts.
 
 Set `display.cli_layout: classic` to keep the boxed reasoning and answer panels and the status bar above the input.
+
+While the modern CLI is working, press Tab on an empty prompt to peek at reasoning the provider streams, even with `/reasoning hide` (also `/thinking hide`). The peek opens below live activity and above the input divider. The answer appears in the transcript. With the peek open and the prompt empty, press Alt+F to toggle full height, and use Alt+Up and Alt+Down to scroll. Returning to the bottom follows live reasoning again. Set `display.cli_stream_preview_lines` to change the default compact height of five lines, or set it to `0` to disable the peek. Customize the shortcuts under `display.cli_stream_preview_keys`. Tab still queues a typed follow-up.
 
 The welcome banner shows your model, terminal backend, working directory, available tools, and installed skills at a glance.
 

@@ -63,6 +63,7 @@ gateway:
     current_label: "الحالي: `{model}` على {provider}"
     current_tag: " (الحالي)"
     more_models_suffix: " (+{count} آخر)"
+    picker_unavailable: "منتقي النماذج التفاعلي غير متاح على هذه المنصة. بدّل النماذج باستخدام أمر:"
     usage_switch_model: "`/model <name>` — تبديل النموذج"
     usage_switch_provider: "`/model <name> --provider <slug>` — تبديل المزوّد"
     usage_persist: "`/model <name> --global` — حفظ دائم"

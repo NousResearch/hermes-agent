@@ -63,6 +63,7 @@ gateway:
     current_label: "현재: `{model}` ({provider})"
     current_tag: " (현재)"
     more_models_suffix: " (+{count}개 더 있음)"
+    picker_unavailable: "이 플랫폼에서는 대화형 모델 선택기를 사용할 수 없습니다. 명령어로 모델을 전환하세요:"
     usage_switch_model: "`/model <name>` — 모델 전환"
     usage_switch_provider: "`/model <name> --provider <slug>` — 제공자 전환"
     usage_persist: "`/model <name> --global` — 영구 저장"

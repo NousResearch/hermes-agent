@@ -63,6 +63,7 @@ gateway:
     current_label: "Текущая: `{model}` на {provider}"
     current_tag: " (текущая)"
     more_models_suffix: " (+ещё {count})"
+    picker_unavailable: "Интерактивный выбор модели недоступен на этой платформе. Смените модель командой:"
     usage_switch_model: "`/model <name>` — сменить модель"
     usage_switch_provider: "`/model <name> --provider <slug>` — сменить провайдера"
     usage_persist: "`/model <name> --global` — сохранить навсегда"

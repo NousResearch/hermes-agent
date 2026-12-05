@@ -986,7 +986,9 @@ const unresolvedToolCallIds = (message: ChatMessage): string[] =>
  * settled row draws an unanswered call as "Result unavailable" for as long as
  * the tool runs. The rebuilt row of a call the local turn was waiting on
  * (`previous`, the transcript before the rebuild) takes that row's liveness
- * back. Newest row first: call ids repeat across turns.
+ * back. Newest row first, and that row settles an id whether or not its call
+ * was answered: call ids repeat across turns, and an older row reusing one is
+ * history.
  */
 export function keepWaitingToolCallsRunning(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   const waiting = new Map<string, ChatMessage>()
@@ -1001,16 +1003,22 @@ export function keepWaitingToolCallsRunning(messages: ChatMessage[], previous: C
 
   for (let index = messages.length - 1; index >= 0 && waiting.size > 0; index -= 1) {
     const message = messages[index]
-    const ids = message.role === 'assistant' ? unresolvedToolCallIds(message).filter(id => waiting.has(id)) : []
 
-    if (!ids.length) {
+    if (message.role !== 'assistant') {
       continue
     }
 
-    const local = waiting.get(ids[0])!
-    ids.forEach(id => waiting.delete(id))
+    const local = unresolvedToolCallIds(message)
+      .map(id => waiting.get(id))
+      .find(Boolean)
 
-    if (!message.pending) {
+    for (const part of message.parts) {
+      if (part.type === 'tool-call' && part.toolCallId) {
+        waiting.delete(part.toolCallId)
+      }
+    }
+
+    if (local && !message.pending) {
       next = next === messages ? [...messages] : next
       // A bubble a steer sealed is `interim` too: that is what un-pends it at the turn's completion.
       next[index] = { ...message, pending: true, ...(local.interim ? { interim: true } : {}) }
@@ -1027,8 +1035,18 @@ export function keepWaitingToolCallsRunning(messages: ChatMessage[], previous: C
  * dangling call from an earlier, crashed turn has rows after it and stays
  * history.
  */
+const isEmptyPendingAssistantShell = (message: ChatMessage | undefined): boolean =>
+  Boolean(message && message.role === 'assistant' && message.pending && message.parts.length === 0 && !message.error)
+
 export function rearmRunningToolTail(messages: ChatMessage[]): ChatMessage[] {
-  const index = messages.findLastIndex(message => !message.hidden)
+  let index = messages.findLastIndex(message => !message.hidden)
+
+  // Live resume projections append an empty `assistant-stream-*` shell after
+  // the stored tool-call row while the command is still executing.
+  while (index > 0 && isEmptyPendingAssistantShell(messages[index])) {
+    index = messages.slice(0, index).findLastIndex(message => !message.hidden)
+  }
+
   const tail = messages[index]
 
   if (tail?.role !== 'assistant' || tail.pending || !hasUnresolvedToolCall(tail)) {

@@ -253,6 +253,13 @@ Like the dashboard, the desktop keeps its own
 selection (persisted locally) and does not move the CLI's `current`
 pointer.
 
+To link straight to a board or a card, open the page with a query string:
+`/kanban?board=<slug>&task=<task-id>`, for example
+`/kanban?board=parked&task=t_1a2b3c4d`. Both parts are optional. The app selects
+that board, then opens the card once the board has loaded. A desktop plugin
+opens this link with `host.navigate('/kanban?board=parked&task=t_1a2b3c4d')`. If the
+board does not exist, the app ignores the link and stays on the current board.
+
 
 ## File attachments
 

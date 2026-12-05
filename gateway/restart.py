@@ -131,6 +131,7 @@ def read_launchd_exit_timeout_s(
 ) -> float | None:
     """Live ``ExitTimeOut`` (seconds) launchd enforces for this gateway's job.
 
+    The system domain also covers LaunchDaemons that set ``UserName``.
     Returns ``None`` — meaning "no launchd budget applies" — when the process
     is not launchd-owned (non-darwin, or no ``ai.hermes`` job label — see :func:`launchd_job_label`), ``launchctl`` is missing
     or fails, or the print output carries no ``exit timeout`` line. Callers
@@ -144,21 +145,25 @@ def read_launchd_exit_timeout_s(
         if getuid is None:
             return None
         uid = getuid()
-    domain = "system" if uid == 0 else f"gui/{uid}"
-    try:
-        proc = run(
-            ["launchctl", "print", f"{domain}/{label}"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    if proc.returncode != 0:
-        return None
-    return parse_launchd_exit_timeout(proc.stdout)
+    domains = ("system",) if uid == 0 else (f"gui/{uid}", f"user/{uid}", "system")
+    for domain in domains:
+        try:
+            proc = run(
+                ["launchctl", "print", f"{domain}/{label}"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue
+        if proc.returncode != 0:
+            continue
+        timeout = parse_launchd_exit_timeout(proc.stdout)
+        if timeout is not None:
+            return timeout
+    return None
 
 
 def resolve_launchd_capped_drain(

@@ -34,6 +34,8 @@ interface SkillsTabProps {
   onRefresh: () => void
   agentControls?: boolean
   agentLayout?: boolean
+  drilldownActive?: boolean
+  onDrilldownChange?: (active: boolean) => void
 }
 
 /** One management controller for the unified catalog, remounted on scope changes
@@ -51,7 +53,9 @@ function ScopedSkillsTab({
   installedPending = false,
   installedError,
   agentControls = true,
-  agentLayout = false
+  agentLayout = false,
+  drilldownActive,
+  onDrilldownChange
 }: SkillsTabProps) {
   const { t } = useI18n()
   // The redesign paints the catalog's frame at once; its add buttons wait for the installed list
@@ -264,8 +268,10 @@ function ScopedSkillsTab({
           </>
         }
         agentLayout={agentLayout}
+        drilldownActive={drilldownActive}
         installedPending={installedPending || Boolean(installedError)}
         notice={notice}
+        onDrilldownChange={onDrilldownChange}
         onQueryChange={onQueryChange}
         profile={profile}
         query={query}

@@ -450,7 +450,8 @@ def test_gemini_4_carbon_is_pickable_and_prices_like_argon(monkeypatch):
     if gemini_catalog:
         assert "gemini-4-carbon" in gemini_catalog
     assert (carbon.status, carbon.source) == ("estimated", "official_docs_snapshot")
-    assert carbon.amount_usd == argon.amount_usd and carbon.amount_usd > 0
+    assert carbon.amount_usd == argon.amount_usd
+    assert str(argon.amount_usd) == "24.20"  # post-intro rates from 2026-12-01: 4.00 + 20.00 + 0.20
 
 
 

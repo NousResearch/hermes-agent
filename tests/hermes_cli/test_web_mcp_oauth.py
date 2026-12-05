@@ -200,6 +200,26 @@ def test_named_profile_flow_is_isolated_across_poll_cancel_and_round_trip(mcp_we
     mcp_webapp.browser.delete(f"/api/mcp/oauth/flows/{retry_default.json()['flow_id']}", params={"profile": "default"})
 
 
+def test_poll_and_cancel_without_profile_only_reach_this_homes_flows(mcp_webapp):
+    # No ?profile= resolves to the request's own home, exactly as the start route does; it is not "any profile".
+    work_start = mcp_webapp.browser.post("/api/mcp/servers/work_srv/auth", params={"profile": "work"})
+    assert work_start.status_code == 200, work_start.text
+    work_flow_id = work_start.json()["flow_id"]
+
+    assert mcp_webapp.browser.get(f"/api/mcp/oauth/flows/{work_flow_id}").status_code == 404
+    unscoped_cancel = mcp_webapp.browser.delete(f"/api/mcp/oauth/flows/{work_flow_id}")
+    assert unscoped_cancel.json() == {"ok": True, "status": "expired"}
+    still_live = mcp_webapp.browser.get(f"/api/mcp/oauth/flows/{work_flow_id}", params={"profile": "work"})
+    assert still_live.json()["status"] == "authorization_required"
+    mcp_webapp.browser.delete(f"/api/mcp/oauth/flows/{work_flow_id}", params={"profile": "work"})
+
+    default_start = mcp_webapp.browser.post("/api/mcp/servers/reports/auth")
+    assert default_start.status_code == 200, default_start.text
+    default_flow_id = default_start.json()["flow_id"]
+    assert mcp_webapp.browser.get(f"/api/mcp/oauth/flows/{default_flow_id}").status_code == 200
+    assert mcp_webapp.browser.delete(f"/api/mcp/oauth/flows/{default_flow_id}").json()["status"] == "error"
+
+
 def test_user_config_ignored_blocks_config_server_oauth_before_starting_worker(mcp_webapp, monkeypatch):
     from hermes_cli import config_backend
 

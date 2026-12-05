@@ -282,18 +282,16 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
 
 
 def _lookup_mcp_oauth_flow(flow_id: str, profile: Optional[str]):
-    """Return ``flow_id`` only when it belongs to the caller's resolved profile scope."""
-    from hermes_constants import get_hermes_home, get_hermes_home_override, hermes_home_key
+    """Return ``flow_id`` only when it belongs to the caller's resolved profile scope. No ``profile``
+    is the request's own home (as on the start route), so the comparison always runs."""
+    from hermes_constants import get_hermes_home, hermes_home_key
 
     flow = _mcp_oauth_flows.get(flow_id)
     if flow is None:
         return None
-    if profile is not None or get_hermes_home_override():
-        with _profile_secret_scope(profile):
-            expected_home = hermes_home_key(get_hermes_home())
-        if hermes_home_key(flow.hermes_home) != expected_home:
-            return None
-    return flow
+    with _profile_secret_scope(profile):
+        expected_home = hermes_home_key(get_hermes_home())
+    return flow if hermes_home_key(flow.hermes_home) == expected_home else None
 
 
 @router.get("/api/mcp/oauth/flows/{flow_id}")

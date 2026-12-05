@@ -371,6 +371,38 @@ def _model_level_key_env(provider_id: str) -> str:
     return str(model_cfg.get("key_env") or model_cfg.get("api_key_env") or "").strip()
 
 
+def _model_level_api_key(provider_id: str) -> str:
+    """Inline ``model.api_key`` (or its ``model.api`` alias) when config.yaml's main model
+    targets *provider_id*, else ``""``.
+
+    Last resort only — :func:`_resolve_api_key_provider_secret` reaches it after
+    ``model.key_env``, the provider's own env vars and the credential pool. The provider
+    gate is the credential-isolation contract from
+    ``config.clear_model_endpoint_credentials``: a key left over from a previously
+    configured endpoint must never be sent to an unrelated provider.
+
+    It is read because ``hermes config set model.api_key`` is a supported writer: it keeps
+    the secret in the profile's ``.env`` and leaves ``${HERMES_MODEL_API_KEY}`` in
+    config.yaml, which ``load_config`` expands back to the literal seen here. A kanban
+    worker spawned without ``--api-key`` resolved ``Bearer None`` for exactly this
+    configuration (#55539).
+    """
+    try:
+        from hermes_cli.config import load_config
+        model_cfg = (load_config() or {}).get("model")
+    except Exception:
+        return ""
+    if not isinstance(model_cfg, dict):
+        return ""
+    if str(model_cfg.get("provider") or "").strip().lower() != str(provider_id or "").strip().lower():
+        return ""
+    for field in ("api_key", "api"):
+        value = model_cfg.get(field)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
 def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) -> tuple[str, str]:
     """Resolve an API-key provider's token and indicate where it came from."""
     profile = _credential_profile(provider_id)
@@ -421,6 +453,13 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
                     return val, pool_source
     except Exception:
         pass
+
+    # Last resort: an inline model.api_key for the provider the main model actually
+    # targets — the shape ``hermes config set model.api_key`` produces (#55539).
+    cfg_key = _usable_declared_secret(provider_id, _model_level_api_key(provider_id), "config:model.api_key")
+    if cfg_key:
+        return cfg_key, "config:model.api_key"
+
     return "", ""
 
 

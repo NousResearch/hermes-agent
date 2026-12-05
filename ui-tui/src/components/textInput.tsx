@@ -48,7 +48,6 @@ const PRINTABLE = /^[ -~\u00a0-\uffff]+$/
 const BRACKET_PASTE = new RegExp(`${ESC}?\\[20[01]~`, 'g')
 const FRAME_BATCH_MS = 16
 const MULTI_CLICK_MS = 500
-type MinimalEnv = Record<string, string | undefined>
 
 const invert = (s: string) => INV + s + INV_OFF
 
@@ -254,30 +253,6 @@ export async function cutSelection(
   return ok
 }
 
-export function shouldPreserveCtrlJNewline(env: MinimalEnv = process.env): boolean {
-  if (env.WT_SESSION) {
-    return true
-  }
-
-  if (env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) {
-    return true
-  }
-
-  if (env.GHOSTTY_RESOURCES_DIR || env.GHOSTTY_BIN_DIR) {
-    return true
-  }
-
-  if ((env.TERM ?? '').toLowerCase() === 'xterm-ghostty') {
-    return true
-  }
-
-  if ((env.TERM_PROGRAM ?? '').toLowerCase() === 'ghostty') {
-    return true
-  }
-
-  return (env.WSL_DISTRO_NAME ?? '').toLowerCase().includes('microsoft')
-}
-
 type ReturnDecisionKey = {
   ctrl: boolean
   meta: boolean
@@ -289,11 +264,9 @@ type ReturnDecisionKey = {
 /**
  * Decide whether a Return keypress should insert a newline instead of
  * submitting. An explicit modified Enter (Shift/Ctrl, or the platform action
- * modifier) always inserts a newline. Beyond that, terminals that can't send a
- * distinct Shift+Enter collapse a modified Enter / Ctrl+J down to a bare LF —
- * shouldPreserveCtrlJNewline() detects that via env (SSH, Windows Terminal,
- * Ghostty, WSL), and macOS terminals (Terminal.app, iTerm2 defaults) do it too
- * but aren't env-detectable, so a bare LF is treated as a newline there as well.
+ * modifier) always inserts a newline. So does a bare LF: plain Enter arrives
+ * as CR, so a bare LF is Ctrl+J or a modified Enter that the terminal
+ * collapsed because it cannot send a distinct Shift+Enter.
  * Plain Enter (CR) stays submit everywhere.
  */
 export function shouldInsertNewlineOnReturn(key: ReturnDecisionKey, sequence = ''): boolean {
@@ -301,7 +274,7 @@ export function shouldInsertNewlineOnReturn(key: ReturnDecisionKey, sequence = '
     return true
   }
 
-  return sequence === '\n' && (isMac || shouldPreserveCtrlJNewline())
+  return sequence === '\n'
 }
 
 function prevPos(s: string, p: number) {

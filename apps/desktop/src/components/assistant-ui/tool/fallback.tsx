@@ -93,6 +93,7 @@ import { ToolRunTicker } from './run-ticker'
 import {
   ToolOutputPreviewBar,
   type ToolOutputPreviewCopy,
+  type ToolOutputPreviewState,
   useToolOutputPreview
 } from './tool-output-preview'
 
@@ -457,6 +458,16 @@ function useIsDrawnFileEdit(toolName: string): boolean {
   return !recordView && isFileEditTool(toolName)
 }
 
+/** A record stores no output, so its rows never show a preview bar or "Show all", nor fetch a full
+ *  output (a chat's row id would name another session's message). */
+function useRowOutputPreview(
+  part: Pick<ToolPart, 'result' | 'resultRowId' | 'resultTruncated'>
+): ToolOutputPreviewState {
+  const recordView = useContext(ToolRecordViewContext)
+
+  return useToolOutputPreview(recordView ? { result: part.result } : part)
+}
+
 function ToolEntry({ part }: ToolEntryProps) {
   const { t } = useI18n()
   const copy = t.assistant.tool
@@ -500,7 +511,7 @@ function ToolEntry({ part }: ToolEntryProps) {
     $messages: $sessionMessages
   } = useSessionView()
 
-  const preview = useToolOutputPreview({ result, resultRowId, resultTruncated })
+  const preview = useRowOutputPreview({ result, resultRowId, resultTruncated })
   const { effectiveResult, isTruncatedPreview, maxRenderChars } = preview
 
   const stablePart = useMemo<ToolPart>(

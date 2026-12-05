@@ -18,17 +18,25 @@ vi.mock('@hermes/plugin-sdk', async () => {
     Button: (props: ComponentProps<'button'>) => <button {...props} />,
     Codicon: () => <span />, Tip: ({ children }: { children: ReactNode }) => <>{children}</> }
 })
+// The on-demand full-output fetch behind a tool row's "Show all" and Copy.
+const getSessionMessage = vi.hoisted(() => vi.fn())
+vi.mock('@/api/sessions', async importOriginal => ({ ...await importOriginal<Record<string, unknown>>(), getSessionMessage }))
 vi.mock('./canonical-group-labels', async () => {
   const { CANONICAL_GROUP_LOCALES } = await import('./canonical-group-locales')
 
   return { useCanonicalGroupLabels: () => ({ ...CANONICAL_GROUP_LOCALES.en, download: 'Download' }) }
 })
 
+import { AssistantRuntimeProvider, MessagePrimitive, type ThreadMessage, ThreadPrimitive, useExternalStoreRuntime } from '@assistant-ui/react'
+import { useMemo } from 'react'
+
 import { stubThreadEnvironment, stubThreadViewportSize } from '@/components/assistant-ui/test-utils'
+import { ToolFallback, ToolGroupSlot, ToolRecordViewContext } from '@/components/assistant-ui/tool/fallback'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
-import { $activeSessionId } from '@/store/session'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $portalShell, $shellChoice } from '@/store/shell-variant'
+import { clearToolOutputExpansions } from '@/store/tool-output-expansion'
 import { setToolViewMode } from '@/store/tool-view'
 
 import { CanonicalGroupHistory } from './canonical-group-history'
@@ -321,5 +329,50 @@ describe('a reply\'s tool record', () => {
     const whole = render(<CanonicalGroupHistory binding={binding} events={withTools([{ name: 'terminal', status: 'ok', duration_s: 0.1 }])} members={members} />)
     expect(whole.container.querySelector('[data-tool-records-omitted]')).toBeNull()
     expect(whole.container.textContent).not.toContain('not recorded')
+  })
+
+  // A row carrying a chat's truncated-output preview, painted as a record row (inside the record view) or as a chat's.
+  const PREVIEW_CALL = { type: 'tool-call', toolCallId: 'record-preview:0', toolName: 'terminal', args: {}, argsText: '',
+    result: { exit_code: 0, output: 'A'.repeat(2048) }, resultBytes: 9000, resultChars: 9000, resultRowId: 42, resultTruncated: true }
+  const PREVIEW_PARTS = { ToolGroup: ToolGroupSlot, tools: { Fallback: ToolFallback } } as const
+  const PREVIEW_MESSAGE = { Message: () => <MessagePrimitive.Parts components={PREVIEW_PARTS} /> }
+
+  function PreviewRow({ recordView }: { recordView: boolean }) {
+    const messages = useMemo(() => [{ id: `preview-${recordView}`, role: 'assistant', content: [PREVIEW_CALL],
+      status: { type: 'complete', reason: 'stop' }, createdAt: new Date(0),
+      metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} } } as unknown as ThreadMessage], [recordView])
+    const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, isRunning: false, onNew: async () => {} })
+
+    return (
+      <ToolRecordViewContext.Provider value={recordView}>
+        <AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Messages components={PREVIEW_MESSAGE} /></AssistantRuntimeProvider>
+      </ToolRecordViewContext.Provider>
+    )
+  }
+
+  const openRows = (container: HTMLElement) =>
+    container.querySelectorAll('[data-tool-row] button[aria-expanded="false"]').forEach(button => fireEvent.click(button))
+
+  it('never shows an output preview bar or Show all on a record row, nor fetches a full output', () => {
+    $selectedStoredSessionId.set('one-to-one-chat')
+    getSessionMessage.mockReset()
+    try {
+      // The same row in a chat offers the preview bar and Show all, so the record case below is not vacuous.
+      const chat = render(<PreviewRow recordView={false} />)
+      openRows(chat.container)
+      expect(chat.container.querySelector('[data-slot="tool-output-preview-bar"]')).not.toBeNull()
+      expect(screen.getByRole('button', { name: /show all/i })).toBeTruthy()
+      chat.unmount()
+
+      const { container } = render(<PreviewRow recordView />)
+      openRows(container)
+      expect(container.querySelector('[data-slot="tool-output-preview-bar"]')).toBeNull()
+      expect(screen.queryByRole('button', { name: /show all/i })).toBeNull()
+      screen.queryAllByRole('button', { name: /copy output/i }).forEach(button => fireEvent.click(button))
+      expect(getSessionMessage).not.toHaveBeenCalled()
+    } finally {
+      clearToolOutputExpansions()
+      $selectedStoredSessionId.set(null)
+    }
   })
 })

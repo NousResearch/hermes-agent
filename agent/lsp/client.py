@@ -37,7 +37,6 @@ _STREAM_LIMIT = 16 * 1024 * 1024
 INITIALIZE_TIMEOUT = 45.0
 DIAGNOSTICS_DOCUMENT_WAIT = 5.0
 DIAGNOSTICS_FULL_WAIT = 10.0
-DIAGNOSTICS_REQUEST_TIMEOUT = 3.0
 PUSH_DEBOUNCE = 0.15
 SHUTDOWN_GRACE = 1.0  # seconds after `exit` before SIGTERM, and between SIGTERM and SIGKILL
 # Retry policy for transient ContentModified errors: 0.5, 1.0, 2.0s.
@@ -694,7 +693,7 @@ class LSPClient:
 
     # ---- diagnostics: pull + wait ----
 
-    async def _pull_document_diagnostics(self, path: str) -> None:
+    async def _pull_document_diagnostics(self, path: str, *, timeout: float) -> None:
         """Send ``textDocument/diagnostic`` for one file into the pull store.  Results are tagged with the
         version captured at send time, so a didChange racing past the request makes them stale
         automatically.  Silently no-ops on errors (server may not support pull)."""
@@ -704,7 +703,7 @@ class LSPClient:
         try:
             result = await self._send_request_with_retry(
                 "textDocument/diagnostic", {"textDocument": {"uri": file_uri(abs_path)}},
-                timeout=DIAGNOSTICS_REQUEST_TIMEOUT,
+                timeout=timeout,
             )
         except (TimeoutError, LSPRequestError, LSPProtocolError) as e:
             if isinstance(e, LSPRequestError) and e.code == ERROR_METHOD_NOT_FOUND:
@@ -742,7 +741,10 @@ class LSPClient:
         # (push-only servers such as typescript-language-server reject it at once) is NOT re-sent:
         # re-sending it spun this loop hundreds of thousands of times per wait.  The push wait alone
         # then runs to the deadline.
-        pull = asyncio.create_task(self._pull_document_diagnostics(abs_path)) if self._pull_supported else None
+        # The shared deadline below cancels both channels. A shorter private pull timeout would
+        # throw away a valid reply on pull-only servers while the push waiter still has time left.
+        pull = (asyncio.create_task(self._pull_document_diagnostics(abs_path, timeout=timeout))
+                if self._pull_supported else None)
         push = asyncio.create_task(self._wait_for_fresh_push(abs_path, version, timeout))
         try:
             while True:

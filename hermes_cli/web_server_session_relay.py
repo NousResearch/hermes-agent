@@ -290,6 +290,9 @@ class SessionRelay:
                                        "since": time.time()}
         self._keeper: asyncio.Task | None = None
         self._local_sockets = 0
+        from hermes_cli.web_server_display_relay import DisplayAdmissions
+        #: Which browser credential asked for each display ticket the gateway minted (sign-out closes the viewer).
+        self.display_admissions = DisplayAdmissions()
 
     def snapshot(self) -> dict[str, Any]:
         """For ``/api/status``: bounded codes only; the detail (paths, remedies) stays in the log."""
@@ -406,6 +409,12 @@ class SessionRelay:
             with contextlib.suppress(Exception):  # cancelled mid-pipe (shutdown): never leak the gateway socket
                 await asyncio.shield(gateway.close())
 
+    async def relay_display(self, ws: Any, ticket: str) -> None:
+        """The accepted ``/api/display/ws`` viewer piped to the gateway that minted ``ticket``
+        (``web_server_display_relay``)."""
+        from hermes_cli.web_server_display_relay import relay_display
+        await relay_display(self, ws, ticket)
+
     async def _pipe(self, ws: Any, gateway: Any) -> None:
         from websockets.exceptions import ConnectionClosed
 
@@ -436,6 +445,8 @@ class SessionRelay:
                 async for data in gateway:  # not read again until the client took the last frame
                     if isinstance(data, str) and (data := prompts.to_client(data)) is None:
                         continue
+                    if isinstance(data, str):
+                        self.display_admissions.note(data, ws)
                     await (ws.send_text(data) if isinstance(data, str) else ws.send_bytes(data))
             return "gateway", gateway.close_code or 1006, gateway.close_reason or ""
 

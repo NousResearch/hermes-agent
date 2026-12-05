@@ -10,6 +10,8 @@ import type { CatalogEntry } from './catalog-data'
 interface CatalogDetailDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Return after calling `event.preventDefault()` to consume Escape inside the dialog (e.g. closing an inline editor). */
+  onEscapeKeyDown?: (event: KeyboardEvent) => void
   /** On-screen order to page through; wraps at both ends. */
   order: CatalogEntry[]
   selectedId: string
@@ -22,6 +24,7 @@ const EDITABLE = 'input, textarea, [contenteditable="true"]'
 export function CatalogDetailDialog({
   open,
   onOpenChange,
+  onEscapeKeyDown,
   order,
   selectedId,
   onSelect,
@@ -76,6 +79,7 @@ export function CatalogDetailDialog({
             .querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(selectedId)}"] [aria-haspopup="dialog"]`)
             ?.focus({ preventScroll: true })
         }}
+        onEscapeKeyDown={onEscapeKeyDown}
         onKeyDown={event => {
           if (
             (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') ||

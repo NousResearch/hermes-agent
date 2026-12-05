@@ -22,6 +22,7 @@
 - ``windows_hardline``: Windows hardline rules.
 - ``wmic``: the ``wmic shadowcopy delete`` matcher.
 - ``sudo_stdin``: the sudo stdin guard (``sudo -S`` with no profile ``SUDO_PASSWORD``).
+- ``sudo_flags``: sudo's own ``-s`` / ``-a`` / ``--stdin`` / ``--askpass`` options, not the wrapped command's.
 - ``variation_selectors``: the hidden variation-selector matcher.
 """
 from hermes_agent.compat.loaded_modules import rebind_loaded_modules

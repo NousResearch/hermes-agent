@@ -834,15 +834,9 @@ DANGEROUS_PATTERNS = [
     (rf'{_GIT}branch\b[^;|&\n]*?(?:-f\b|--force\b)[^;|&\n]*?(?:-d\b|--delete\b)', "git branch force delete (long flags, force-first)"),
     # chmod +x then immediate run: the script content may hold dangerous commands individual patterns miss.
     (r'\bchmod\s+\+x\b.*[;&|]+\s*\./', "chmod +x followed by immediate execution"),
-    # Sudo stdin/askpass/shell/list-privs flags. The agent has no TTY, so sudo invocations that succeed
-    # non-interactively read the password from stdin (-S) or askpass (-A); -s (shell) and -a (list) are gated as
-    # privilege chains (read SUDO_PASSWORD from .env -> sudo -S -s). Plain `sudo cmd` is TTY-bound and excluded. Input
-    # is lowercased, so S/s and A/a collapse. Lazy `[^;|&\n]*?` allows flag args without spanning separators. sudo
-    # resolves unambiguous long-flag prefixes: `--stdin` is the only long option starting with "st", `--askpass` the
-    # only one starting with "a".
-    (r'\bsudo\b[^;|&\n]*?\s+(?:-s\b|--st[a-z]*\b|-a\b|--a[a-z]*\b)', "sudo with privilege flag (stdin/askpass/shell/list)"),
-    # Combined short-flag form (-nS, -sa, -las).
-    (r'\bsudo\b[^;|&\n]*?\s+-[a-z]*[sa][a-z]*\b', "sudo with combined-flag privilege escalation"),
+    # Sudo stdin/askpass/shell/list-privs flags are NOT a regex rule. A lazy span over the rest of the
+    # line read the wrapped command's flags as sudo's (`sudo -n hubctl ps -a` is ps's `-a`), so they are
+    # decided by a positional walk of sudo's own options in `approval/detection/sudo_flags.py`.
     # Package-manager uninstall commands can remove installed software outside
     # the current project (notably `npm uninstall -g`). Treat their destructive
     # subcommands like other state-removing operations while leaving installs
@@ -1791,6 +1785,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     """Yield the description (= pattern key) of every dangerous match, in detection order; may repeat.
     *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag and
     gateway-splice checks, which no content rule is."""
+    from approval.detection.sudo_flags import sudo_own_flag_findings  # health: allow PLC0415 -- sudo_flags builds on this module's shell tokenizer, so the pair imports lazily
     if _command_parser_limit_exceeded(command):
         if only is None:
             yield _PARSER_LIMIT_DESCRIPTION
@@ -1806,6 +1801,9 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     ]
     capped: list[str] = []
     for command_variant in _command_detection_variants(command, capped=capped):
+        if only is None:
+            # sudo's own -s/-a/--stdin/--askpass first: a text rule cannot stop at the command word.
+            yield from sudo_own_flag_findings(command_variant)
         command_lower = _lower_preserving_flags(command_variant)
         masked_lower: str | None = None
         for pattern_re, description in patterns:

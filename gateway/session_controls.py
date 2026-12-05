@@ -691,8 +691,8 @@ class AuthorityConnection:
             from gateway.session_local_title import resolve_latest_session
             ref = await resolve_latest_session(self.authority, self.actor, params['latest'], params.get('workspace'))
         elif 'title' in params:
-            from gateway.session_local_title import resolve_titled_session
-            ref = resolve_titled_session(self.authority, self.actor, params['title'])
+            from gateway.session_local_title import resolve_titled_resume
+            ref = await resolve_titled_resume(self.authority, self.actor, params['title'])
         else:
             # The TUI exit hint abbreviates canonical local IDs to ``local-`` plus 16 hex
             # characters. Resolve only that family before authorization so a unique hint reaches

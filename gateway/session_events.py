@@ -78,9 +78,10 @@ class SessionEvents:
     def durable_watermark(self):
         """``(epoch, seq)`` of the newest frame other than a per-token chunk (``STREAMING_EVENT_TYPES``).
         Unchanged across a read, nothing a snapshot shows changed: a reply streaming meanwhile only sent
-        tokens a viewer joining after them would not have seen either."""
+        tokens a viewer joining after them would not have seen either. Unlike ``watermark`` it never takes
+        the shared replay lock, so the owner loop can read it; the join's ``watermark`` notices an eviction."""
         with self.lock:
-            return self.watermark()[0], self.durable_sequence
+            return self.epoch, self.durable_sequence
 
     def publish(self, session_id, payload, *, event_type="message.complete", execution=None):
         # ``execution`` stamps this frame alone; the shared stamp is read without the lock elsewhere.

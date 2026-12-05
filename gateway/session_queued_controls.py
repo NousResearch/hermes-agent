@@ -28,6 +28,7 @@ _TEXT_ONLY = frozenset({'text', 'surface_v1', 'display_v1', 'local_operator_v1'}
 # cron, kanban, a2a and hosted-room (bot_room) producers read a saved result for every outcome they
 # do not name, so a transfer or replacement would strand them: never offered, refused by name.
 _INTERACTIVE_SOURCES = frozenset({'cli', 'tui', 'gui', 'desktop', 'acp'})
+_UNREAD = object()
 
 
 def handlers(connection):
@@ -40,12 +41,13 @@ def _interactive(authority, session_id):
     Callers hold the stream lock: one plain read per session, cached (``get_session`` flushes token
     counts, a write). Under WAL it takes the lock-free reader pool, as ``_pending_rows`` does there."""
     sources = authority.launch_sources
-    if session_id not in sources:
+    source = sources.get(session_id, _UNREAD)
+    if source is _UNREAD:  # read into a local: a retirement may drop the cache entry meanwhile
         found = authority_persistence(authority).sessions.list_row(session_id)
         if found is None:
             return False
-        sources[session_id] = found.source
-    return sources[session_id] in _INTERACTIVE_SOURCES
+        source = sources[session_id] = found.source
+    return source in _INTERACTIVE_SOURCES
 
 
 def queued_controls(authority, row):

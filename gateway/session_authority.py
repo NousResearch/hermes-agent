@@ -383,26 +383,27 @@ class SessionAuthority:
         skipped; for a viewer that pages the transcript itself (Desktop over REST).
         *replay_from*: ``(epoch, sequence)`` this connection's reconnect replay answered (SessionEvents.catch_up)."""
         self.authorize(actor, ref, 'session:read')
-        from gateway.session_local_recovery import RESUME_RETRY_DELAYS, prepare_history, prepare_transcript_target
+        from gateway.session_local_recovery import (prepare_history, prepare_transcript_target, resume_attempts,
+                                                    resume_deadline)
         from gateway.session_live_listing import _execution_state
         from gateway.session_onboarding import keep_from_discard
         from gateway.session_queued_controls import with_steering
 
         live = self.sessions[ref.session_id]
-        prepared = await prepare_history(self, ref) if history else None
+        deadline = resume_deadline()  # one budget for every retry below, nested route restores included
+        prepared = await prepare_history(self, ref, deadline=deadline) if history else None
         prepared_target = prepared[0] if prepared is not None else None
-        # Nothing here waits on the loop: the worker takes the stream lock and reads the durable facts;
-        # the loop joins only if it gets the lock at once and nothing those facts show changed meanwhile
-        # (no frame but per-token chunks, ``durable_watermark``; the same route and transfers and
-        # transcript). Else it reads again; a busy lock is waited out by the next read's worker.
-        for attempt, delay in enumerate(RESUME_RETRY_DELAYS):
-            if delay:
-                await asyncio.sleep(delay)
+        # The loop never waits on the stream lock or storage here: the worker takes the lock and reads the
+        # durable facts; the loop joins only if it gets the lock at once and nothing those facts show
+        # changed meanwhile (no frame but per-token chunks, ``durable_watermark``; the same route and
+        # transfers and transcript). Else it reads again; a busy lock is waited out by the next read's worker.
+        async for attempt in resume_attempts(deadline):
             if self.sessions.get(ref.session_id) is not live:
                 raise AuthorityRefusal('not_found')
             if prepared_target is None:
-                prepared_target = await prepare_transcript_target(self, ref)
-            facts = await asyncio.to_thread(self._read_attach, ref, live, history, prepared, attempt)
+                prepared_target = await prepare_transcript_target(self, ref, deadline=deadline)
+            facts = await asyncio.to_thread(self._read_attach, ref, live, history, prepared, prepared_target,
+                                            attempt)
             if facts is None:
                 continue
             fence, row, admissions, steering, messages, target = facts
@@ -445,9 +446,10 @@ class SessionAuthority:
         from gateway.session_queued_controls import viewer_transfers
         return live.event_stream.durable_watermark(), live.source, viewer_transfers(self, ref)
 
-    def _read_attach(self, ref, live, history, prepared, attempt):
+    def _read_attach(self, ref, live, history, prepared, expected, attempt):
         """Worker: ``(fence, row, admissions, steering, messages, target)`` of *ref*, the stored facts in one
         read snapshot after the fence (``_attach_fence`` and ``shown_before_read``), or None to read again.
+        A *target* other than the *expected* one carries no transcript: the caller prepares it and reads again.
         A store with no pooled reader pins nothing, so any write landing meanwhile, another session's
         included, fails the check: from the second try that read stands, as ``_poll``'s does."""
         from gateway.session_local_recovery import local_history
@@ -469,7 +471,8 @@ class SessionAuthority:
                 target = (store.bindings.receipt(ref.session_id).current_target
                           if source is not None and source.platform == Platform.LOCAL
                           else self.physical_target(ref))
-                messages = tuple(local_history(self, ref, prepared, target=target)) if history else ()
+                messages = (tuple(local_history(self, ref, prepared, target=target))
+                            if history and target == expected else ())
                 return messages, target
 
             messages, target = self.unless_deleted(ref, read_transcript)

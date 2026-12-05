@@ -17,16 +17,7 @@ def resolve_titled_session(authority, actor, name, *, missing_ok=False):
     actor may read is returned, or one a messaging lane took over from a local surface
     (``handed_off_ref``); a foreign or other non-local match is ``not_found`` so another
     principal's titles are never confirmed."""
-    if not isinstance(name, str) or not name.strip():
-        raise AuthorityRefusal('invalid_params')
-    from gateway.session_persistence import authority_persistence
-    store = authority_persistence(authority)
-    row = store.sessions.get(name)
-    # Title-as-identity (not a literal id): skip deliberately archived rows so a
-    # retired hidden Bot Chat is not treated as still occupying the name (#139779).
-    # Recoverable auto-archives stay resolvable for unarchive_recoverable_session.
-    sid = row.session_id if row else store.sessions.resolve_by_title(name)
-    tip = store.sessions.get(store.lineage.tip(sid)) if sid else None
+    tip = _titled_tip(authority, name)
     if tip is None:
         if missing_ok:
             return None
@@ -39,6 +30,44 @@ def resolve_titled_session(authority, actor, name, *, missing_ok=False):
             return moved
         from gateway.session_local_migration import resolve_local_target
         ref = resolve_local_target(authority, actor, tip.session_id)
+    except AuthorityRefusal as exc:
+        if exc.reason == 'permission_denied':
+            raise AuthorityRefusal('not_found') from None
+        raise
+    return ref
+
+
+def _titled_tip(authority, name):
+    """The lineage-tip row *name* (an exact session id, else a title) resolves to, or None."""
+    if not isinstance(name, str) or not name.strip():
+        raise AuthorityRefusal('invalid_params')
+    from gateway.session_persistence import authority_persistence
+    store = authority_persistence(authority)
+    row = store.sessions.get(name)
+    # Title-as-identity (not a literal id): skip deliberately archived rows so a
+    # retired hidden Bot Chat is not treated as still occupying the name (#139779).
+    # Recoverable auto-archives stay resolvable for unarchive_recoverable_session.
+    sid = row.session_id if row else store.sessions.resolve_by_title(name)
+    return store.sessions.get(store.lineage.tip(sid)) if sid else None
+
+
+async def resolve_titled_resume(authority, actor, name):
+    """``resolve_titled_session`` for ``session.resume``: its reads run in a worker and a local route no
+    longer in memory is restored off the owner loop (``resolve_resume_local_target``), as for a resume by
+    id or ``latest``. A legacy row is still adopted on the loop."""
+    from gateway.session_local_migration import resolve_resume_local_target
+    from gateway.session_route_recovery import handed_off_ref
+
+    def facts():
+        tip = _titled_tip(authority, name)
+        return tip, (handed_off_ref(authority, tip.session_id) if tip is not None else None)
+
+    tip, moved = await asyncio.to_thread(facts)
+    if tip is None:
+        raise AuthorityRefusal('not_found')
+    try:
+        ref = moved or await resolve_resume_local_target(authority, actor, tip.session_id)
+        authority.authorize(actor, ref, 'session:read')
     except AuthorityRefusal as exc:
         if exc.reason == 'permission_denied':
             raise AuthorityRefusal('not_found') from None

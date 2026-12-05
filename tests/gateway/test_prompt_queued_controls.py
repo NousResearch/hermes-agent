@@ -246,3 +246,17 @@ async def test_pending_rows_name_the_controls_the_owner_serves(tmp_path, monkeyp
                                                      for r in authority._pending_rows(REF))}
     assert pending['follower'].get('controls') == ['steer', 'replace']
     assert not pending['head'].get('controls'), 'a started row has no queued-row controls'
+
+
+def test_launch_source_read_survives_a_retirement_dropping_its_cache_entry(monkeypatch):
+    """A resume's worker fills the launch-source cache while the loop's retirement may pop the entry."""
+    from gateway import session_queued_controls
+
+    class RetiredMeanwhile(dict):
+        def __setitem__(self, key, value):
+            super().__setitem__(key, value)
+            self.pop(key)  # ``retire_idle`` dropping the session's cached source between the two steps
+    authority = SimpleNamespace(launch_sources=RetiredMeanwhile())
+    store = SimpleNamespace(sessions=SimpleNamespace(list_row=lambda sid: SimpleNamespace(source='tui')))
+    monkeypatch.setattr(session_queued_controls, 'authority_persistence', lambda _authority: store)
+    assert session_queued_controls._interactive(authority, 'sid') is True

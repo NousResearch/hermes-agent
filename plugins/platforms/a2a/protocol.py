@@ -280,6 +280,7 @@ class Metrics:
     """Counters for A2A operations (module singleton ``metrics`` shared by the inbound adapter
     and outbound tools; not persisted)."""
 
+    inbound_total: int
     _COUNTERS = ("inbound_total", "outbound_total", "streams_started", "push_sent", "push_failed",
                  "tasks_completed", "tasks_failed", "anti_loop_triggers", "rate_limit_triggers")
 
@@ -410,13 +411,14 @@ class TaskStore:
             return fut
 
     def list(self, context_id: str = "", state: str = "", page_size: int = 50, offset: int = 0,
-             agent_slug: str = "", tenant: str = "", with_total: bool = False):
+             agent_slug: str = "", tenant: str = "", with_total: bool = False, reader_peer: str | None = None):
         """Filtered task page (newest first) as ``(records, next_offset)``, or
         ``(records, next_offset, total)`` with ``with_total`` (v1.0 ListTasks totalSize)."""
         page_size = max(1, min(int(page_size or 50), 100))
         with self._lock:
             recs = [dict(r) for r in reversed(self._tasks.values())
                     if self._in_scope(r, agent_slug, tenant)
+                    and (reader_peer is None or not r['task_id'].startswith('task-r-') or r['peer'] == reader_peer)
                     and (not context_id or r["context_id"] == context_id) and (not state or r["state"] == state)]
         total = len(recs)
         page = recs[offset:offset + page_size]

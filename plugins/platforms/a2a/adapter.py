@@ -28,7 +28,11 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.config import Platform
 from gateway.platforms._shared import coerce_port as _to_int, get_scoped_secret as _get_scoped_secret
 
-from . import protocol, security
+from . import protocol, receipts, security
+
+# The base adapter processes each event in its own task. Bind its final to the
+# originating event, not to the oldest HTTP waiter in a shared context.
+_result_event: contextvars.ContextVar[Any] = contextvars.ContextVar('a2a_result_event', default=None)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +42,9 @@ _DEFAULT_PORT = 9900
 _MIN_ORPHAN_TIMEOUT, _MAX_ORPHAN_TIMEOUT, _WATCHDOG_INTERVAL = 300, 86400, 60
 _MAX_BODY = 1_048_576  # 1MB max request body — prevents DoS via memory exhaustion
 _SSE_KEEPALIVE = 5  # seconds between SSE keepalive comments
+# Receipt finals whose journal write failed are kept in memory for the watchdog to retry. Bounded;
+# one that does not fit stays unsettled (WORKING) until this process exits and its successor settles it.
+_RECEIPT_FINALS_MAX, _RECEIPT_FINAL_BYTES_MAX = 64, 8 * 1024 * 1024
 _DEFAULT_DESCRIPTION = "Hermes Agent — a general-purpose agent reachable over A2A."
 
 _ok = protocol.jsonrpc_result
@@ -214,7 +221,9 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
         subpath = route["subpath"].rstrip("/") or "/"
         public_url = self._request_public_url() or None
         if subpath in ("/.well-known/agent.json", "/.well-known/agent-card.json"):
-            return self._json(200, adapter._build_card(public_url, agent=agent))
+            sec = adapter._security_context
+            peer = sec.authenticate(self.headers.get('Authorization'), self._client_ip())
+            return self._json(200, adapter._build_card(public_url, agent=agent, receipt_peer=peer))
         if subpath == "/metrics":
             return self._json(200, protocol.metrics.snapshot())
         if subpath not in ("/", "/health"):
@@ -264,6 +273,10 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
                     protocol.metrics.rate_limit_triggers += 1
                 return self._error(http, req_id, code, msg)
         agent = route["agent"]
+        if self._answer_receipt_rules(adapter, req_id, handler_name, params, identity, agent):
+            return
+        if handler_name == '_rpc_tasks_list':
+            return self._json(200, adapter._rpc_tasks_list(req_id, params, agent, reader_peer=identity))
         if handler_name == "_rpc_message_send":
             self._json(200, adapter._rpc_message_send(req_id, params, identity, agent=agent, v1_response=is_v1))
         elif handler_name == "_rpc_message_stream":
@@ -272,6 +285,39 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
             adapter._rpc_tasks_subscribe(self, req_id, params, agent=agent)
         else:  # plain JSON task / push-config queries
             self._json(200, getattr(adapter, handler_name)(req_id, params, agent=agent))
+
+    def _answer_receipt_rules(self, adapter: A2AAdapter, req_id: Any, handler_name: str, params: dict,
+                              identity: str, agent: dict) -> bool:
+        """The receipt rules ``do_POST`` applies after its shared checks, in their original order: True
+        once one of them has answered the request, False to continue with normal dispatch."""
+        metadata = params.get('metadata')
+        if handler_name == '_rpc_message_stream' and isinstance(metadata, dict) and receipts.EXT in metadata:
+            self._error(200, req_id, protocol.ERR_INVALID_PARAMS, 'receipts require SendMessage, not streaming')
+            return True
+        if handler_name in ('_rpc_message_send', '_rpc_message_stream') and not (isinstance(metadata, dict) and receipts.EXT in metadata):
+            message_id = protocol.extract_message_id(params)
+            if message_id and adapter._named_receipt_peer(identity):
+                try:
+                    claimed = receipts.already_claimed(protocol.extract_context_id(params), message_id,
+                                                       [identity, *adapter._scope_for_agent(agent)])
+                except receipts.ERRORS:
+                    claimed = True  # Cannot establish whether the send already ran.
+                if claimed:
+                    self._error(200, req_id, protocol.ERR_INVALID_PARAMS, 'already reserved; use exact GetTask')
+                    return True
+        task_id = params.get('taskId') or params.get('id')
+        if isinstance(task_id, str) and task_id.startswith('task-r-'):
+            if handler_name == '_rpc_tasks_get':
+                self._json(200, adapter._receipt_get(req_id, params, identity, agent))
+                return True
+            rec = adapter.tasks.get(task_id, *adapter._scope_for_agent(agent))
+            if not rec or rec['peer'] != identity:
+                self._error(200, req_id, protocol.ERR_TASK_NOT_FOUND, 'result not found')
+                return True
+            if handler_name == '_rpc_tasks_cancel':
+                self._error(200, req_id, protocol.ERR_TASK_NOT_CANCELABLE, 'receipt-backed work cannot be canceled here')
+                return True
+        return False
 
 
 class A2AAdapter(BasePlatformAdapter):
@@ -317,6 +363,9 @@ class A2AAdapter(BasePlatformAdapter):
         # Admission ids this process already forwarded; a resend of one is a retry, not a new turn.
         self._forwarded_inputs: OrderedDict[str, None] = OrderedDict()
         self._pending_lock = threading.Lock()
+        # taskId -> (ref, state, text, peer, size, record): finals awaiting a durable journal write.
+        self._receipt_finals: dict[str, tuple] = {}
+        self._receipt_finals_lock = threading.Lock()
 
     @property
     def name(self) -> str:
@@ -341,6 +390,9 @@ class A2AAdapter(BasePlatformAdapter):
             logger.error("A2A: could not bind %s:%s — %s", self.host, self.port, e)
             self._set_fatal_error("bind_failed", f"A2A bind failed: {e}", retryable=True)
             return False
+        # A rebound port alone is not proof the previous receiver stopped executing.
+        # The journal checks a process-held lock and skips every still-owned reservation.
+        self._maintain_receipts(recover=True)
         self._httpd.daemon_threads = True
         self._httpd.adapter = self  # type: ignore[attr-defined]
         self._server_thread = _daemon_thread(self._httpd.serve_forever, "a2a-http")
@@ -376,6 +428,13 @@ class A2AAdapter(BasePlatformAdapter):
             self._pending_order.clear()
             self._active_tasks.clear()
 
+    @staticmethod
+    def _maintain_receipts(*, recover=False):
+        try:
+            receipts.maintain(recover=recover)
+        except receipts.ERRORS as exc:
+            logger.warning('A2A receipt maintenance unavailable: %s', type(exc).__name__)
+
     def _watchdog_loop(self) -> None:
         """Background thread that fails orphaned tasks (keeps them queryable)."""
         while not self._watchdog_stop.wait(_WATCHDOG_INTERVAL):
@@ -386,6 +445,8 @@ class A2AAdapter(BasePlatformAdapter):
 
     def _fail_orphans_once(self) -> list[str]:
         """Fail stale tasks that no request still owns."""
+        self._maintain_receipts(recover=True)
+        self._retry_receipt_finals()
         with self._pending_lock:
             active_tasks = set(self._active_tasks)
         timeout = _orphan_timeout()
@@ -478,15 +539,24 @@ class A2AAdapter(BasePlatformAdapter):
             return {"error": f"tenant {tenant!r} does not match routed agent {agent.get('slug') or 'default'}"}
         return route
 
-    def _build_card(self, public_url: Optional[str] = None, agent: Optional[dict] = None) -> dict:
+    def _build_card(self, public_url: Optional[str] = None, agent: Optional[dict] = None, *, receipt_peer=None) -> dict:
         # Per-request public URL beats the bind host so peers behind a reverse proxy can call back.
         agent = agent or self._agents[""]
-        return protocol.build_agent_card(
+        card = protocol.build_agent_card(
             name=agent.get("name") or self.agent_name, url=_join_url(self._base_url(public_url), agent.get("path", "")),
             description=agent.get("description") or _DEFAULT_DESCRIPTION, skills=self._advertised_skills(agent),
             streaming=bool(agent.get("local", True)), push_notifications=True,
             auth_required=not self._security_context.localhost_only(), tenant=str(agent.get("tenant") or ""),
         )
+
+        if agent.get('local', True) and self._named_receipt_peer(receipt_peer):
+            card['capabilities']['extensions'] = [{'uri': receipts.EXT, 'required': False}]
+        return card
+
+    def _named_receipt_peer(self, peer):
+        sec = self._security_context
+        return (isinstance(peer, str) and not peer.startswith('ip:') and sec.is_trusted_peer(peer)
+                and any(name == peer for _, name in sec.peer_tokens))
 
     def _advertised_skills(self, agent: Optional[dict] = None) -> list[dict]:
         """Agent Card skills from the live tool registry, restricted by ``advertised_toolsets``;
@@ -567,7 +637,7 @@ class A2AAdapter(BasePlatformAdapter):
         protocol.metrics.tasks_failed += state == protocol.STATE_FAILED
         return protocol.build_task(rec["task_id"], rec["context_id"], state, text, created_at=rec["created_iso"]), None
 
-    def _prepare_task(self, params: dict, peer: str, agent: Optional[dict] = None) -> tuple[Optional[dict], Optional[dict]]:
+    def _prepare_task(self, params: dict, peer: str, agent: Optional[dict] = None, *, receipt=None) -> tuple[Optional[dict], Optional[dict]]:
         """Validate, register, and dispatch an inbound message (HTTP worker thread). Returns
         (terminal_task, None) when it ends immediately, else (None, pending) with the future to wait on."""
         agent = agent or self._agents[""]
@@ -586,7 +656,7 @@ class A2AAdapter(BasePlatformAdapter):
         # one whose id the LRU evicted or a restart forgot.
         retry = input_id is not None and (self._note_forwarded_input(input_id)
                                           or protocol.logged_input(context_id, input_id))
-        task_id = protocol.new_task_id()
+        task_id = receipt['taskId'] if receipt else protocol.new_task_id()
         # The owner answers a resend from the accepted admission; it is not another turn of the loop.
         turn = 0 if retry else self._turns.track(context_id)
         max_turns = protocol.max_pingpong_turns()
@@ -617,9 +687,12 @@ class A2AAdapter(BasePlatformAdapter):
                 self._pop_pending(task_id)
         if self._loop is None or self._message_handler is None:
             return self._end_task(rec, protocol.STATE_FAILED, "Agent gateway not ready to accept A2A tasks.")
-        fut = self._add_pending(task_id, context_id)
+        fut = Future() if receipt else self._add_pending(task_id, context_id)
         event = MessageEvent(text=framed, message_type=MessageType.TEXT, message_id=task_id,
                              source=self.build_source(chat_id=context_id, chat_name=f"a2a:{peer}", chat_type="dm", user_id=peer, user_name=peer))
+        if receipt:
+            self._activate_task(task_id)
+            event._a2a_result = (receipt, fut, peer)
         try:
             asyncio.run_coroutine_threadsafe(self.handle_message(event), self._loop)
         except Exception as e:
@@ -659,8 +732,14 @@ class A2AAdapter(BasePlatformAdapter):
     def _record_outcome(self, task_id: str, context_id: str, peer: str, state: str, reply: str,
                         started: Optional[float] = None) -> None:
         """Persist + audit + count a finished task, mark it terminal, and fire its push callback."""
-        protocol.persist_message(context_id, "agent", reply, task_id)
-        security.audit("outbound", peer, task_id, reply)
+        logged = reply
+        if task_id.startswith('task-r-'):
+            # A receipt's text lives only in the result journal, which expires it. The long-lived
+            # conversation and audit logs get the facts, never a second copy of the text.
+            logged = (f'[result receipt {task_id}: {state}, {len(reply)} characters; the text is kept only in the '
+                      f'result journal until it expires]')
+        protocol.persist_message(context_id, "agent", logged, task_id)
+        security.audit("outbound", peer, task_id, logged)
         m = protocol.metrics
         if state in (protocol.STATE_COMPLETED, protocol.STATE_INPUT_REQUIRED):
             m.outbound_total, m.tasks_completed = m.outbound_total + 1, m.tasks_completed + 1
@@ -708,6 +787,42 @@ class A2AAdapter(BasePlatformAdapter):
                                   (protocol.STATE_FAILED, "[agent did not reply in time]"))
 
     def _rpc_message_send(self, req_id: Any, params: dict, peer: str, agent: Optional[dict] = None, v1_response: bool = False) -> dict:
+        metadata = params.get('metadata')
+        if isinstance(metadata, dict) and receipts.EXT in metadata:
+            try:
+                ref = receipts.reference(req_id, protocol.extract_context_id(params), protocol.extract_message_id(params))
+                if (metadata[receipts.EXT] != ref or not (agent or {}).get('local', True)
+                        or (params.get('tenant') or '') != self._scope_for_agent(agent)[1]
+                        or not self._named_receipt_peer(peer)):
+                    raise ValueError('receipt requires the original named peer and local route')
+                try:
+                    fresh, row = receipts.reserve('in', ref, [peer, *self._scope_for_agent(agent)], receipts.fingerprint(params),
+                                                  issued_at=metadata.get(receipts.ISSUED), require_issued=True)
+                except receipts.NotAccepted as exc:
+                    # Binding validated; this new job never reached preparation or execution.
+                    task = receipts.task(ref, protocol.STATE_REJECTED, str(exc))
+                    return _ok(req_id, protocol.send_message_response(task) if v1_response else task)
+                if fresh:
+                    initial, pending = self._prepare_task(params, peer, agent=agent, receipt=ref)
+                    if initial is not None:
+                        state = initial['status']['state']
+                        text = protocol.extract_text(initial['status'].get('message') or {})
+                        if not self._finish_receipt(ref, state, text, peer, record=False):
+                            state, text = receipts.WORKING, ''
+                    else:
+                        if pending is None:
+                            raise ValueError('dispatch ownership unknown')
+                        # Expiry means WORKING, not failure. The
+                        # event hook owns the final; no second dispatch or waiter is needed.
+                        state, text = self._await_future(pending['future'], pending['started'] + _reply_timeout(), None,
+                                                         (receipts.WORKING, ''))
+                else:
+                    state, text = row['state'], row['text']
+                task = receipts.task(ref, state, text, expired=not fresh and row.get('expired', False))
+                return _ok(req_id, protocol.send_message_response(task) if v1_response else task)
+            except receipts.ERRORS as exc:
+                logger.warning('A2A result reservation refused: %s', type(exc).__name__)
+                return _err(req_id, protocol.ERR_INVALID_PARAMS, 'result reservation refused; do not resend')
         task, pending = self._prepare_task(params, peer, agent=agent)
         if task is None:
             if pending is None:
@@ -792,13 +907,27 @@ class A2AAdapter(BasePlatformAdapter):
         _task_id, rec, error = self._find_task(req_id, params, agent)
         return error or _ok(req_id, protocol.TaskStore.to_task(rec))
 
-    def _rpc_tasks_list(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
+    def _receipt_get(self, req_id, params, peer, agent):
+        """Read only, including after restart. Never adopt, forward or dispatch a job."""
+        try:
+            ref = (params.get('metadata') or {})[receipts.EXT]
+            expected = receipts.reference(ref['requestId'], ref['contextId'], ref['messageId'])
+            if (ref == expected and params.get('taskId') == ref['taskId'] and self._named_receipt_peer(peer)
+                    and (params.get('tenant') or '') == self._scope_for_agent(agent)[1]):
+                row = receipts.lookup('in', ref['requestId'], ref['contextId'])
+                if row and row['message'] == ref['messageId'] and json.loads(row['route']) == [peer, *self._scope_for_agent(agent)]:
+                    return _ok(req_id, receipts.task(ref, row['state'], row['text'], expired=row['expired']))
+        except (KeyError, TypeError, *receipts.ERRORS):
+            pass
+        return _err(req_id, protocol.ERR_TASK_NOT_FOUND, 'result not found')
+
+    def _rpc_tasks_list(self, req_id: Any, params: dict, agent: Optional[dict] = None, *, reader_peer=None) -> dict:
         offset = _to_int(params.get("pageToken") or 0, 0)
         page_size = _to_int(params.get("pageSize") or 50, 50)
         agent_slug, tenant = self._scope_for_agent(agent)
         recs, next_offset, total = self.tasks.list(
             context_id=str(params.get("contextId") or ""), state=str(params.get("status") or params.get("state") or ""),
-            page_size=page_size, offset=max(0, offset), agent_slug=agent_slug, tenant=tenant, with_total=True)
+            page_size=page_size, offset=max(0, offset), agent_slug=agent_slug, tenant=tenant, with_total=True, reader_peer=reader_peer)
         include_artifacts = bool(params.get("includeArtifacts", False))
         return _ok(req_id, {"tasks": [protocol.TaskStore.to_task(r, include_artifacts=include_artifacts) for r in recs],
                             "nextPageToken": str(next_offset) if next_offset else "",
@@ -882,6 +1011,9 @@ class A2AAdapter(BasePlatformAdapter):
         the caller; progress/status/preview sends must not."""
         if not (metadata or {}).get("notify"):
             logger.debug("A2A: ignoring non-final send for context %s", chat_id)
+        elif (event := _result_event.get()) is not None:
+            if event.source.chat_id == chat_id:
+                event._a2a_final = content
         elif not self._resolve_oldest_for_context(chat_id, protocol.STATE_COMPLETED, content or ""):
             logger.debug("A2A: send() for context %s had no pending waiter", chat_id)  # late chunk / out-of-band
         return SendResult(success=True, message_id=str(int(time.time() * 1000)))
@@ -892,11 +1024,94 @@ class A2AAdapter(BasePlatformAdapter):
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": f"a2a:{chat_id}", "type": "dm"}
 
+    async def _handle_message_while_active(self, event: MessageEvent, session_key: str) -> None:
+        if not getattr(event, '_a2a_result', None):
+            return await super()._handle_message_while_active(event, session_key)
+        # The gateway owns this session guard. A queued transport event would lose its
+        # live return binding. Settle this job, not the running one, without queueing it.
+        await asyncio.to_thread(self._settle_event_result, event, protocol.STATE_REJECTED,
+                                'Conversation busy; this job was not executed.')
+
+    async def on_processing_start(self, event: MessageEvent) -> None:
+        _result_event.set(event if getattr(event, '_a2a_result', None) else None)
+
+    def _commit_event_result(self, event, outcome):
+        state, text = protocol.STATE_FAILED, '[agent processing failed]'
+        if outcome == ProcessingOutcome.CANCELLED:
+            state, text = protocol.STATE_CANCELED, ''
+        elif outcome == ProcessingOutcome.SUCCESS:
+            raw = getattr(event, '_streamed_final_response', None) or getattr(event, '_a2a_final', None)
+            if isinstance(raw, str) and raw.strip():
+                state, text = protocol.STATE_COMPLETED, security.redact_outbound(raw)
+                if text.lstrip().upper().startswith(protocol.INPUT_REQUIRED_MARKER):
+                    state, text = protocol.STATE_INPUT_REQUIRED, text.lstrip()[len(protocol.INPUT_REQUIRED_MARKER):].strip()
+            else:
+                text = '[no verified terminal text]'
+        self._settle_event_result(event, state, text)
+
+    def _settle_event_result(self, event, state, text):
+        ref, fut, peer = event._a2a_result
+        if fut.done():
+            return
+        try:
+            durable = self._finish_receipt(ref, state, text, peer, record=True)
+            # Until the journal holds the terminal, the caller sees WORKING: no false success, no replay.
+            fut.set_result((state, text) if durable else (receipts.WORKING, ''))
+        finally:
+            self._pop_pending(ref['taskId'])
+
+    def _finish_receipt(self, ref, state, text, peer, *, record):
+        """Write a receipt terminal; on a storage fault keep it in memory for the watchdog's retry."""
+        try:
+            if receipts.finish('in', ref, state, text) and record:
+                self._record_outcome(ref['taskId'], ref['contextId'], peer, state, text)
+            return True
+        except receipts.TRANSIENT as exc:
+            logger.warning('A2A terminal receipt not yet durable (%s); retained for the maintenance tick, no replay',
+                           type(exc).__name__)
+            self._retain_receipt_final(ref, state, text, peer, record)
+        except receipts.ERRORS as exc:
+            logger.warning('A2A terminal receipt refused (%s); no replay', type(exc).__name__)
+        return False
+
+    def _retain_receipt_final(self, ref, state, text, peer, record):
+        size = len(text.encode())
+        with self._receipt_finals_lock:
+            held = self._receipt_finals
+            if ref['taskId'] not in held and (len(held) >= _RECEIPT_FINALS_MAX
+                                              or sum(item[4] for item in held.values()) + size > _RECEIPT_FINAL_BYTES_MAX):
+                logger.warning('A2A terminal receipt not retained (memory bound); it stays unsettled until this process exits')
+                return False
+            held[ref['taskId']] = (ref, state, text, peer, size, record)
+            return True
+
+    def _retry_receipt_finals(self) -> None:
+        """Watchdog step: land retained finals in order. Stops at the first storage fault (one attempt per tick)."""
+        with self._receipt_finals_lock:
+            items = list(self._receipt_finals.items())
+        for task_id, (ref, state, text, peer, _size, record) in items:
+            try:
+                changed = receipts.finish('in', ref, state, text)
+            except receipts.TRANSIENT as exc:
+                logger.warning('A2A retained receipt still not durable (%s); next maintenance tick', type(exc).__name__)
+                return
+            except receipts.ERRORS as exc:
+                changed = False
+                logger.warning('A2A retained receipt refused (%s); dropped, journal unchanged', type(exc).__name__)
+            with self._receipt_finals_lock:
+                self._receipt_finals.pop(task_id, None)
+            if changed and record:
+                self._record_outcome(ref['taskId'], ref['contextId'], peer, state, text)
+
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Resolve the task future when processing ends without a reply send (failures,
         cancellations, empty runs, or a reply the gateway already streamed to the user) so the
         HTTP thread returns promptly."""
         task_id = str(getattr(event, "message_id", "") or "")
+        if getattr(event, '_a2a_result', None):
+            _result_event.set(None)
+            await asyncio.to_thread(self._commit_event_result, event, outcome)
+            return
         if task_id:
             # A streamed turn never calls send() with notify=True (the gateway suppresses the
             # normal final send once streaming delivered the body), so the SUCCESS default must

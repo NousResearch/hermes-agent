@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import http.client
+import sqlite3
 import logging
 import urllib.error
 import urllib.request
@@ -14,7 +16,7 @@ from typing import Any, Optional
 
 from gateway.platforms._shared import coerce_port as _coerce_int, get_scoped_secret as _get_scoped_secret
 
-from . import protocol, security
+from . import protocol, receipts, security
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +61,31 @@ def _http_get_json(url: str, headers: dict, timeout: int) -> dict:
     return _http_json(url, headers, timeout, "GET")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _bound_post(endpoint, body, headers, timeout):
+    """Never forward a receipt or its credential to a redirect; verify the RPC response id."""
+    req = urllib.request.Request(endpoint, json.dumps(body).encode(),
+                                 {**headers, 'Content-Type': 'application/json', 'A2A-Version': protocol.PROTOCOL_VERSION})
+    with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as response:
+        # A sized HTTPResponse.read() may return a short body without raising, even
+        # when Content-Length is known. Complete JSON is not proof of a complete frame.
+        declared = response.length
+        raw = response.read(1_048_577)
+    if len(raw) > 1_048_576:
+        raise ValueError('oversized receipt response')
+    if declared is not None and len(raw) < declared:
+        raise http.client.IncompleteRead(raw, declared - len(raw))
+    packet = json.loads(raw)
+    if not (isinstance(packet, dict) and packet.get('jsonrpc') == '2.0' and packet.get('id') == body['id']
+            and 'result' in packet and 'error' not in packet):
+        raise ValueError('receipt unavailable or unmatched RPC response')
+    return packet['result']
+
+
 def _http_post_json(url: str, body: dict, headers: dict, timeout: int) -> dict:
     hdrs = {"Content-Type": "application/json", "A2A-Version": protocol.PROTOCOL_VERSION, **headers}
     return _http_json(url, hdrs, timeout, "POST", json.dumps(body).encode("utf-8"))
@@ -92,9 +119,9 @@ def _rpc_url(base_url: str, card: Optional[dict]) -> str:
     return base_url.rstrip("/")
 
 
-def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> tuple[str, str, str]:
+def _send_task(agent_label: str, peer: dict, message: str, context_id: str, *, negotiate_receipt: bool = False) -> tuple[str, str, str]:
     """One SendMessage to a peer -> (reply_text, context_id, state). Raises urllib errors /
-    ValueError for the caller to format; handles redaction, audit, persistence, metrics."""
+    ValueError for the caller to format. Only callers that surface WORKING may opt into receipts."""
     base_url = peer.get("url", "")
     headers = _auth_header(peer.get("auth", {}) or {})
     timeout = int(peer.get("timeout", _DEFAULT_TIMEOUT))
@@ -116,10 +143,46 @@ def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> t
     tenant = str(iface["tenant"]) if iface and iface.get("tenant") else str(peer.get("tenant") or "")
     if tenant:
         rpc_body["params"]["tenant"] = tenant
+    endpoint = _rpc_url(base_url, card)
+    extensions = ()
+    if negotiate_receipt:
+        extensions = ((card or {}).get('capabilities') or {}).get('extensions') or ()
+    ref = None
+    if (headers and not agent_label.startswith(('http://', 'https://'))
+            and any(isinstance(ext, dict) and ext.get('uri') == receipts.EXT for ext in extensions)):
+        if not receipts.same_origin(base_url, endpoint):
+            raise ValueError('advertised receipt endpoint differs from the configured origin; not sent')
+        ref = receipts.reference(rpc_body['id'], ctx, rpc_body['params']['message']['messageId'])
+        # The issue time lets the peer refuse an old copy of this request by its age, so neither side
+        # has to keep its ID fence forever.
+        issued = receipts._now()
+        rpc_body['params']['metadata'] = {receipts.EXT: ref, receipts.ISSUED: issued}
+        route = [agent_label, base_url, endpoint, str(peer.get('tenant') or ''), tenant]
+        fresh, _ = receipts.reserve('out', ref, route, receipts.fingerprint(rpc_body['params']), issued_at=issued)
+        if not fresh:
+            raise ValueError('request already recorded; use history, not another send')
     security.audit("outbound", agent_label, rpc_body["id"], safe_message)
     protocol.persist_message(ctx, "user", safe_message, rpc_body["id"])
     protocol.metrics.outbound_total += 1
-    resp = _http_post_json(_rpc_url(base_url, card), rpc_body, headers, timeout)
+    if ref:
+        try:
+            result = _bound_post(endpoint, rpc_body, headers, timeout)
+            state, reply = receipts.read_task(protocol.unwrap_send_message_response(result), ref)
+            if state != receipts.WORKING:
+                receipts.finish('out', ref, state, reply)
+            else:
+                reply = f"Use a2a_history(context_id={ctx!r}, request_id={ref['requestId']!r}); do not resend."
+            protocol.metrics.inbound_total += 1
+            return reply, ctx, state
+        except receipts.ExpiredResult as exc:
+            raise ValueError(f"Result text expired; use a2a_history(context_id={ctx!r}, "
+                             f"request_id={ref['requestId']!r}); do not resend.") from exc
+        except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error, http.client.HTTPException) as exc:
+            reason = f'HTTP {exc.code}' if isinstance(exc, urllib.error.HTTPError) else (
+                'timed out' if isinstance(exc, TimeoutError) else 'unverified')
+            raise ValueError(f"A2A result {reason}; use a2a_history(context_id={ctx!r}, "
+                             f"request_id={ref['requestId']!r}); do not resend.") from exc
+    resp = _http_post_json(endpoint, rpc_body, headers, timeout)
     if "error" in resp:
         raise ValueError(f"Peer '{agent_label}' returned an error: {resp['error'].get('message', resp['error'])}")
     payload = protocol.unwrap_send_message_response(resp.get("result", {}))
@@ -189,7 +252,7 @@ def a2a_call(args: dict, **_: Any) -> str:
     if not peer or not peer.get("url"):
         return f"Error: unknown agent '{agent}'. Configure it under 'a2a_agents' in config.yaml or pass a full http(s):// URL."
     try:
-        reply, reply_ctx, state = _send_task(agent, peer, message, context_id)
+        reply, reply_ctx, state = _send_task(agent, peer, message, context_id, negotiate_receipt=True)
     except urllib.error.HTTPError as e:
         return _HTTP_CALL_ERRORS.get(e.code, "Error: call to '{agent}' failed — HTTP {code}.").format(agent=agent, code=e.code)
     except ValueError as e:
@@ -228,13 +291,63 @@ def a2a_list(args: dict | None = None, **_: Any) -> str:
     return "\n".join(lines)
 
 
+def _recover_result(context, request):
+    row = receipts.lookup('out', request, context)
+    if not row:
+        return 'Error: no matching outbound request'
+    ref = receipts.reference(request, context, row['message'])
+    label, base, endpoint, configured_tenant, tenant = json.loads(row['route'])
+    state, text = row['state'], row['text']
+    if row['expired']:
+        return f'Result text expired (original state {state}); do not resend.'
+    if state == receipts.WORKING:
+        peer = _resolve_peer(label)
+        if not (peer and peer.get('url') == base and str(peer.get('tenant') or '') == configured_tenant
+                and receipts.same_origin(base, endpoint) and (headers := _auth_header(peer.get('auth') or {}))):
+            return 'Error: original authenticated peer route unavailable'
+        params = {'taskId': ref['taskId'], 'metadata': {receipts.EXT: ref}, **({'tenant': tenant} if tenant else {})}
+        result = _bound_post(endpoint, {'jsonrpc':'2.0', 'id':protocol.new_task_id(), 'method':'GetTask', 'params':params},
+                             headers, int(peer.get('timeout', _DEFAULT_TIMEOUT)))
+        try:
+            state, text = receipts.read_task(result, ref)
+        except receipts.ExpiredResult as exc:
+            receipts.finish('out', ref, exc.state, '', expired=True)
+            return f'Result text expired (original state {exc.state}); do not resend.'
+        if state != receipts.WORKING:
+            receipts.finish('out', ref, state, text)
+    return f"[{label} · context {context} · request {request} · task {ref['taskId']} · {state}]\n{text}"
+
+
 def a2a_history(args: dict, **_: Any) -> str:
     """Recall a persisted A2A conversation (survives compaction/restarts)."""
     context_id = str(args.get("context_id") or args.get("contextId") or "").strip()
     if not context_id:
         return "Error: 'context_id' is required (see a2a_list for known conversations)."
     limit = max(1, min(_coerce_int(args.get("limit") or 50, 50), 200))
+    if 'request_id' in args:
+        request = args['request_id']
+        if not isinstance(request, str) or not request:
+            return 'Error: original request_id required'
+        try:
+            return _recover_result(context_id, request)
+        except urllib.error.HTTPError as exc:
+            return f'Error: result recovery returned HTTP {exc.code}; do not resend'
+        except (TypeError, KeyError, RecursionError, http.client.HTTPException, *receipts.ERRORS):
+            return f'Error: result unverified; use a2a_history(context_id={context_id!r}, request_id={request!r}); do not resend.'
     messages = protocol.load_conversation(context_id, limit=limit)
+    # Ordinary history is always local. Join landed replies with their own send,
+    # never query a peer merely because someone reads a conversation.
+    visible = []
+    for msg in messages:
+        visible.append(msg)
+        if msg.get('role') == 'user' and (rid := msg.get('task_id')):
+            row = receipts.lookup('out', rid, context_id)
+            if row:
+                if row['state'] in receipts.FINAL:
+                    visible.append({'role':'agent', 'text':'[result text expired]' if row['expired'] else row['text']})
+                else:
+                    visible.append({'role':'pending', 'text':f'No verified terminal. Use request_id={rid!r} to recover; do not resend.'})
+    messages = visible[-limit:]
     if not messages:
         return f"No persisted conversation for context '{context_id}'."
     lines = [f"Conversation {context_id} (last {len(messages)} messages):"]
@@ -253,7 +366,8 @@ def _match_peers_by_capability(capability: str) -> list[tuple[str, dict]]:
 def _call_peer_sync(agent_name: str, peer_entry: dict, message: str, context_id: str = "") -> tuple[str, str]:
     """Call a single peer synchronously -> (agent_name, reply_text)."""
     try:
-        reply, _ctx, _state = _send_task(agent_name, _peer_from_entry(peer_entry), message, context_id)
+        # Fan-out ranks reply text; a receipt for unfinished work is not an answer.
+        reply, _ctx, _state = _send_task(agent_name, _peer_from_entry(peer_entry), message, context_id, negotiate_receipt=False)
         return (agent_name, reply or "(no reply)")
     except Exception as e:
         return (agent_name, f"Error: {e}")
@@ -317,15 +431,17 @@ _TOOLS: dict[str, tuple[Any, str, dict, list[str]]] = {
                  ["agent", "message"]),
     "a2a_list": (a2a_list, "List configured A2A peer agents, persisted A2A conversations, and metrics.", {}, []),
     "a2a_history": (a2a_history,
-                    "Recall a persisted A2A conversation transcript by context_id. It survives restarts and "
-                    "context compaction; use a2a_list to see known context ids.",
+                    "Recall local A2A history. With an exact request_id, retrieve a negotiated result from the "
+                                        "original authenticated peer by GetTask without running the job again.",
                     {"context_id": _str("Context id of the conversation to recall."),
+                     "request_id": _str("Original receipt request id from a timed-out or working call; never resends."),
                      "limit": {"type": "integer", "description": "Max messages to return (default 50, max 200)."}},
                     ["context_id"]),
     "a2a_orchestrate": (a2a_orchestrate,
                         "Fan-out a task to multiple peer agents by capability. Peers are matched from config.yaml "
                         "a2a_agents.*.capabilities. Modes: 'all' (return all replies), 'first' (first successful), "
-                        "'best' (longest successful reply).",
+                        "'best' (longest successful reply). Fan-out uses ordinary synchronous calls; "
+                        "use a2a_call for a recoverable pending job.",
                         {"capability": _str("Capability to match (e.g. 'research', 'code') or '*' for all peers."),
                          "message": _str("The task to send to all matching peers."),
                          "mode": {"type": "string", "enum": ["all", "first", "best"], "description": "How to aggregate results. Default: 'all'."},

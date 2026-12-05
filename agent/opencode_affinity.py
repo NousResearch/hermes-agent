@@ -89,6 +89,14 @@ def resolve_affinity_key(session_id: Optional[str] = None) -> str:
         return str(session_id or "")
 
 
+def _affinity_key_or_oneshot(session_id: Optional[str] = None) -> str:
+    """The conversation affinity key, or an ephemeral ``oneshot-<hex>`` one when none resolves.
+
+    Stateless one-shot requests (commit messages, summaries, standalone prompts outside a session)
+    have no ambient conversation or session id, but relays that require the header reject them."""
+    return resolve_affinity_key(session_id) or f"oneshot-{uuid.uuid4().hex[:16]}"
+
+
 def opencode_session_headers(
     provider: Optional[str],
     base_url: Optional[str],
@@ -101,21 +109,20 @@ def opencode_session_headers(
     the header, #105841)."""
     if not is_opencode_target(provider, base_url):
         return {}
-    key = resolve_affinity_key(session_id)
-    if not key:
-        # Stateless one-shot requests (commit messages, summaries, standalone prompts outside
-        # a session) lack an ambient conversation or session id. OpenCode Go strictly requires
-        # x-opencode-session on every request (HTTP 400 MissingSessionID if absent, #105841)
-        # so generate an ephemeral session id fallback.
-        key = f"oneshot-{uuid.uuid4().hex[:16]}"
-    return {OPENCODE_SESSION_HEADER: key}
+    # OpenCode Go strictly requires x-opencode-session on every request (HTTP 400 MissingSessionID
+    # if absent, #105841).
+    return {OPENCODE_SESSION_HEADER: _affinity_key_or_oneshot(session_id)}
 
 
 def custom_provider_session_affinity_headers(
     base_url: Optional[str],
     session_id: Optional[str] = None,
 ) -> dict[str, str]:
-    """Return ``{<session_affinity_header>: <key>}`` when the route's provider entry declares one, else ``{}``."""
+    """Return ``{<session_affinity_header>: <key>}`` when the route's provider entry declares one, else ``{}``.
+
+    Like the OpenCode header, a declared header always gets a key: a gateway in front of OpenCode Go
+    (LiteLLM maps ``x-litellm-session-id`` to ``x-opencode-session``) rejects one-shot requests that
+    arrive without it (#160926)."""
     try:
         from hermes_cli.config import get_custom_provider_session_affinity_header
 
@@ -124,8 +131,7 @@ def custom_provider_session_affinity_headers(
         return {}
     if not header:
         return {}
-    key = resolve_affinity_key(session_id)
-    return {header: key} if key else {}
+    return {header: _affinity_key_or_oneshot(session_id)}
 
 
 def merge_session_affinity_headers(

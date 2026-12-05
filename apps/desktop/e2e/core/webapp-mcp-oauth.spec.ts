@@ -3,7 +3,7 @@
  * and real Chromium on a non-loopback origin (127.0.0.2).
  *
  * Proves HADESK-142 end to end:
- *  - clicking Authenticate/Sign in in the Webapp Connections UI hits POST /api/mcp/servers/{name}/auth;
+ *  - clicking Authenticate in the server's Connections sheet hits POST /api/mcp/servers/{name}/auth;
  *  - the gateway registers and emits redirect_uri = <serving origin>/api/mcp/oauth/callback/<name>
  *    (never a backend 127.0.0.1 loopback listener);
  *  - Chromium opens the provider tab synchronously, follows the redirect back to the gateway's
@@ -358,10 +358,13 @@ test('Webapp MCP OAuth completes through the serving gateway public callback on 
     await page.goto(`${origin}/`)
     await expect(composer(page)).toBeVisible({ timeout: 120_000 })
 
-    // Deep-link directly to the Connectors page with the reports MCP server sheet/dialog open.
+    // Deep-link directly to the Connectors page with the reports MCP server sheet open.
     await page.goto(`${origin}/#/capabilities?tab=connectors&server=reports`)
 
-    const authButton = page.getByRole('button', { name: /^(Authenticate|Sign in|Connect)$/i }).first()
+    // Click Authenticate inside that sheet. An unscoped button query also matches the onboarding
+    // notice's "Sign in", which renders before the deep-linked sheet opens and starts no MCP flow.
+    const sheet = page.locator('[data-slot="connection-sheet"]')
+    const authButton = sheet.getByRole('button', { name: 'Authenticate', exact: true })
 
     await expect(authButton).toBeVisible({ timeout: 60_000 })
 
@@ -387,8 +390,6 @@ test('Webapp MCP OAuth completes through the serving gateway public callback on 
     const oauthDir = path.join(sandbox.hermesHome, 'mcp-tokens')
 
     expect(fs.existsSync(oauthDir) && fs.readdirSync(oauthDir).length > 0).toBe(true)
-    const sheet = page.locator('[data-slot="connection-sheet"]')
-
     await expect(sheet).toContainText(/Connected/i, { timeout: 30_000 })
     await expect(sheet).toContainText(/Review all 1|1 tools/i, { timeout: 30_000 })
 

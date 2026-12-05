@@ -13,6 +13,7 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
+from agent.redact_url import url_carries_secret
 from tools.tool_backend_helpers import selection_error, selection_exists
 from utils.url_safety import normalize_url_for_request
 from tools.web_tools_rescue import _rescue_eligible, _rescue_extract
@@ -87,29 +88,10 @@ def _merge_in_order(
     return [merged[i] for i in range(total)]
 
 
-def _url_carries_secret(url: str) -> bool:
-    """Scoped secret check for one URL form (#164266): userinfo, query and fragment keep the
-    full ``_PREFIX_RE`` check (keys travel there), while host and path block only on an opaque
-    prefixed token, so a path word that merely starts like a key (``/sk-hynix-...``) passes."""
-    from agent.redact import _PREFIX_RE, _is_opaque_prefixed_token
-    from urllib.parse import urlsplit
-
-    parts = urlsplit(url)
-    userinfo, _, host = parts.netloc.rpartition("@")
-    if any(_PREFIX_RE.search(p) for p in (userinfo, parts.query, parts.fragment)):
-        return True
-    return any(
-        _is_opaque_prefixed_token(m.group(1))
-        for m in _PREFIX_RE.finditer(host + parts.path)
-    )
-
-
 def _validate_extract_urls(urls: list[Any]):
     """Normalize model-supplied items and block URLs carrying secrets (percent-encoded forms are unquoted
     and checked too). Returns ``(normalized_urls, normalized_indices, invalid_urls, blocked_json)``;
     ``blocked_json`` is a whole-call refusal (exfiltration prevention) or None."""
-    from urllib.parse import unquote
-
     normalized_urls, normalized_indices, invalid_urls = [], [], {}
     for index, item in enumerate(urls):
         _url = _web_extract_url(item)
@@ -117,10 +99,7 @@ def _validate_extract_urls(urls: list[Any]):
             invalid_urls[index] = _result_entry("", _INVALID_ITEM_ERROR.format(index))
             continue
         normalized_url = normalize_url_for_request(_url)
-        if any(
-            _url_carries_secret(c)
-            for c in (_url, unquote(_url), normalized_url, unquote(normalized_url))
-        ):
+        if url_carries_secret(_url) or url_carries_secret(normalized_url):
             return _refuse_all(
                 "Blocked: URL contains what appears to be an API key or token. "
                 "Secrets must not be sent in URLs."

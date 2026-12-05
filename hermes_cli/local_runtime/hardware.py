@@ -465,19 +465,24 @@ def usable_beside_prompt_cache(live: HardwareBudget, residents: int = 1) -> int:
     return min(live.usable_vram_bytes, max(0, int(share * (1 - _UMA_HEADROOM_FRACTION))))
 
 
-def _gpu_engine_runs_the_model() -> bool:
-    """Whether a Vulkan/HIP engine runs the model: the serving or installed engine, else the one
-    setup would install for ``local_runtime.backend``. False when the engine can't be resolved."""
+def _model_engine_backend() -> str | None:
+    """Backend of the engine that runs the model: the serving or installed engine, else the one
+    setup would install for ``local_runtime.backend``. None when the engine can't be resolved."""
     with suppress(Exception):
         engine = _configured_engine()
         if engine is not None:
-            return engine.backend in _GPU_ENGINE_BACKENDS
+            return engine.backend
         from hermes_cli.config import load_config_readonly
         from hermes_cli.local_runtime.binaries import resolve_backend
 
         section = load_config_readonly().get("local_runtime") or {}
-        return resolve_backend(section.get("backend") or "auto") in _GPU_ENGINE_BACKENDS
-    return False
+        return resolve_backend(section.get("backend") or "auto")
+    return None
+
+
+def _gpu_engine_runs_the_model() -> bool:
+    """Whether a Vulkan/HIP engine runs the model. False when the engine can't be resolved."""
+    return _model_engine_backend() in _GPU_ENGINE_BACKENDS
 
 
 def _windows_igpu_bytes(device: dict | None) -> int | None:
@@ -545,10 +550,10 @@ def probe_budget(*, planning: bool = False) -> HardwareBudget:
         # Integrated GPU, Metal, CPU, or no answer: budget from RAM as unified memory, capped at what
         # Windows lets an integrated GPU allocate (18 GB of 31.5 on an Arc B390). llama.cpp loads
         # lazy tensors up front on an AMD/Intel integrated GPU, where reading them on demand halved
-        # prefill (#28160).
+        # prefill (#28160). Its CPU engine reads them from disk on those machines too.
         pool = min(ram_total, _windows_igpu_bytes(device) or ram_total)
         return _uma_budget(pool if planning else min(pool, ram_avail), pool,
-                           lazy_reads=gpu_class() not in ("amd", "intel"))
+                           lazy_reads=gpu_class() not in ("amd", "intel") or _model_engine_backend() == "cpu")
 
     total, free, gpu_name, gpu_pci_id = vram
     margin = max(_MARGIN_FLOOR, int(total * _MARGIN_FRACTION))

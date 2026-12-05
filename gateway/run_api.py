@@ -37,6 +37,22 @@ _REUSE_FIXED_PORT = os.name != "nt"
 # SO_REUSEADDR, and a more specific address (127.0.0.1 under a 0.0.0.0 bind) then takes its connections.
 _EXCLUSIVE_FIXED_PORT = os.name == "nt"
 
+# Chromium refuses to dial these ports from a renderer ("restricted ports", net::ERR_UNSAFE_PORT —
+# IRC and friends, plus 10080). The desktop window is a renderer, the main process is Node, so an
+# ephemeral gateway port that lands on one of them gives a gateway that reports READY over a window
+# that can never connect ("WebSocket error before open"). The OS-assigned range can reach them on a
+# host whose `netsh int ipv4 show dynamicport tcp` was lowered (1024-15000 instead of 49152-65535).
+_CHROMIUM_UNSAFE_PORTS = frozenset({
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95,
+    101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161,
+    179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563,
+    587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061,
+    6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+})
+# A blocked draw is rare (~0.1% of ephemeral draws) and each retry is one syscall before listen(),
+# so a handful of attempts settles it; the cap keeps a pathological range from spinning.
+_EPHEMERAL_PORT_ATTEMPTS = 24
+
 
 @dataclass
 class GatewayAPIHandle:
@@ -241,6 +257,35 @@ def _bind_primary(listener, address, companion) -> None:
     listener.bind(address)
 
 
+def _bind_dialable_ephemeral(*, family, kind, proto, address, companion, dual_stack):
+    """An OS-assigned listener socket whose port the desktop renderer is allowed to dial.
+
+    Only the ephemeral (``port=0``) path needs this: a caller-chosen port is its own decision. A
+    draw that lands in ``_CHROMIUM_UNSAFE_PORTS`` is discarded before ``listen()`` — nothing has
+    been published yet — and drawn again. Falls back to the last draw if every attempt is blocked,
+    so a host that somehow only offers restricted ports still starts rather than failing outright.
+    """
+    listener = None
+    for attempt in range(_EPHEMERAL_PORT_ATTEMPTS):
+        listener = _listener_socket(family, kind, proto, 0, dual_stack=dual_stack)
+        try:
+            _bind_primary(listener, address, companion)
+        except BaseException:
+            listener.close()
+            raise
+        bound = listener.getsockname()[1]
+        if bound not in _CHROMIUM_UNSAFE_PORTS:
+            return listener
+        if attempt + 1 == _EPHEMERAL_PORT_ATTEMPTS:
+            logger.warning(
+                "Ephemeral gateway port %d is blocked by Chromium and every redraw landed in the "
+                "same set (%d attempts); starting on it anyway", bound, _EPHEMERAL_PORT_ATTEMPTS)
+            return listener
+        listener.close()
+        listener = None
+    raise OSError(errno.EADDRINUSE, "no ephemeral port outside Chromium's restricted set")
+
+
 def _companion_socket(host: str, port: int, backlog: int) -> socket.socket:
     """The listening loopback socket on *port* beside a specific-address bind; a failure names it."""
     family, kind, proto, _, address = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0]
@@ -299,12 +344,19 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
     family, kind, proto, _, address = socket.getaddrinfo(
         host, port, type=socket.SOCK_STREAM,
     )[0]
-    listener = _listener_socket(family, kind, proto, port,
-                                dual_stack=family == socket.AF_INET6 and address[0] == "::")
+    dual_stack = family == socket.AF_INET6 and address[0] == "::"
     _ACTIVE_RUNNER = runner
+    listener = None
     companion = None
     try:
-        _bind_primary(listener, address, state.loopback_companion)
+        if port:
+            listener = _listener_socket(family, kind, proto, port, dual_stack=dual_stack)
+            _bind_primary(listener, address, state.loopback_companion)
+        else:
+            # The desktop renderer must be able to dial whatever the OS hands out.
+            listener = _bind_dialable_ephemeral(
+                family=family, kind=kind, proto=proto, address=address,
+                companion=state.loopback_companion, dual_stack=dual_stack)
         if port:
             # Under SO_REUSEADDR another socket may bind a fixed port too, and the first to listen
             # owns it. Listening now settles that before the dashboard mounts, so a lost race falls
@@ -330,7 +382,8 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
         if not server.started or server.should_exit:
             raise RuntimeError("gateway API lifespan startup failed")
     except BaseException:
-        listener.close()
+        if listener is not None:
+            listener.close()
         if companion is not None:
             companion.close()
         _ACTIVE_RUNNER = None

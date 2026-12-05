@@ -692,7 +692,8 @@ export const ruRedesign: RedesignOverlay = {
     },
     approvalMode: {
       perProfile: 'Для каждого агента',
-      perProfileDescription: 'Режим подтверждения задаётся отдельно для каждого агента. Откройте агента, чтобы изменить его режим.'
+      perProfileDescription:
+        'Режим подтверждения задаётся отдельно для каждого агента. Откройте агента, чтобы изменить его режим.'
     },
     statusbar: {
       gateway: 'Компьютер',

@@ -2,11 +2,9 @@
 // Kept out of the locale files themselves: those are at their line cap.
 import type { PortalComposerCopy } from './portal-composer-types'
 
-export const portalComposerCopy: Record<
-  'ar' | 'de' | 'es' | 'fr' | 'ja' | 'ru' | 'zh' | 'zhhant',
-  PortalComposerCopy
-> = {
-  ar: {
+export const portalComposerCopy: Record<'ar' | 'de' | 'es' | 'fr' | 'ja' | 'ru' | 'zh' | 'zhhant', PortalComposerCopy> =
+  {
+    ar: {
       messageHermes: 'راسل Hermes',
       portalPlaceholders: ['اسأل Hermes أي شيء', 'أعطِ Hermes مهمة', 'أنشئ روتينًا مع Hermes'],
       talkToHermes: 'تحدث مع Hermes',
@@ -36,9 +34,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ للملفات، / للأوامر',
       moreOptions: 'خيارات إضافية',
       changeModel: 'تغيير النموذج',
-      queuedForRun: 'في الانتظار · يُرسل عند انتهاء التشغيل',
-  },
-  de: {
+      queuedForRun: 'في الانتظار · يُرسل عند انتهاء التشغيل'
+    },
+    de: {
       messageHermes: 'Nachricht an Hermes',
       portalPlaceholders: ['Frag Hermes alles', 'Gib Hermes eine Aufgabe', 'Erstelle eine Routine mit Hermes'],
       talkToHermes: 'Mit Hermes sprechen',
@@ -68,9 +66,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ für Dateien, / für Befehle',
       moreOptions: 'Weitere Optionen',
       changeModel: 'Modell wechseln',
-      queuedForRun: 'In Warteschlange · sendet am Ende des Laufs',
-  },
-  es: {
+      queuedForRun: 'In Warteschlange · sendet am Ende des Laufs'
+    },
+    es: {
       messageHermes: 'Mensaje a Hermes',
       portalPlaceholders: ['Pregunta lo que quieras a Hermes', 'Dale una tarea a Hermes', 'Crea una rutina con Hermes'],
       talkToHermes: 'Hablar con Hermes',
@@ -100,9 +98,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ para archivos, / para comandos',
       moreOptions: 'Más opciones',
       changeModel: 'Cambiar modelo',
-      queuedForRun: 'En cola · se envía al terminar este turno',
-  },
-  fr: {
+      queuedForRun: 'En cola · se envía al terminar este turno'
+    },
+    fr: {
       messageHermes: 'Message à Hermes',
       portalPlaceholders: ['Demandez tout à Hermes', 'Donnez une tâche à Hermes', 'Créez une routine avec Hermes'],
       talkToHermes: 'Parler à Hermes',
@@ -132,9 +130,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ pour les fichiers, / pour les commandes',
       moreOptions: 'Plus d’options',
       changeModel: 'Changer de modèle',
-      queuedForRun: 'En file · envoyé à la fin de ce tour',
-  },
-  ja: {
+      queuedForRun: 'En file · envoyé à la fin de ce tour'
+    },
+    ja: {
       messageHermes: 'Hermes へのメッセージ',
       portalPlaceholders: ['Hermes に何でも聞く', 'Hermes にタスクを渡す', 'Hermes とルーティンを作る'],
       talkToHermes: 'Hermes と話す',
@@ -164,9 +162,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ でファイル、/ でコマンド',
       moreOptions: 'その他のオプション',
       changeModel: 'モデルを変更',
-      queuedForRun: 'キュー済み · この実行の終了後に送信',
-  },
-  ru: {
+      queuedForRun: 'キュー済み · この実行の終了後に送信'
+    },
+    ru: {
       messageHermes: 'Сообщение Hermes',
       portalPlaceholders: ['Спросите Hermes о чём угодно', 'Дайте Hermes задачу', 'Создайте рутину с Hermes'],
       talkToHermes: 'Поговорить с Hermes',
@@ -196,9 +194,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ для файлов, / для команд',
       moreOptions: 'Ещё',
       changeModel: 'Сменить модель',
-      queuedForRun: 'В очереди · отправится по завершении',
-  },
-  zh: {
+      queuedForRun: 'В очереди · отправится по завершении'
+    },
+    zh: {
       messageHermes: '给 Hermes 发消息',
       portalPlaceholders: ['向 Hermes 提问', '给 Hermes 一个任务', '和 Hermes 创建例行任务'],
       talkToHermes: '与 Hermes 对话',
@@ -228,9 +226,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ 选择文件，/ 选择命令',
       moreOptions: '更多选项',
       changeModel: '切换模型',
-      queuedForRun: '已排队 · 本轮结束后发送',
-  },
-  zhhant: {
+      queuedForRun: '已排队 · 本轮结束后发送'
+    },
+    zhhant: {
       messageHermes: '傳訊息給 Hermes',
       portalPlaceholders: ['向 Hermes 提問', '給 Hermes 一個任務', '與 Hermes 建立例行工作'],
       talkToHermes: '與 Hermes 對話',
@@ -260,6 +258,6 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ 選擇檔案，/ 選擇指令',
       moreOptions: '更多選項',
       changeModel: '切換模型',
-      queuedForRun: '已排隊 · 本輪結束後傳送',
-  },
-}
+      queuedForRun: '已排隊 · 本輪結束後傳送'
+    }
+  }

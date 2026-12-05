@@ -169,7 +169,8 @@ const copy = {
     noProject: 'Sans projet',
     other: 'Autre',
     actions: 'Actions de discussion',
-    upgrade: 'Les modifications sécurisées des discussions sont indisponibles. Mettez Hermes à jour, actualisez et réessayez.',
+    upgrade:
+      'Les modifications sécurisées des discussions sont indisponibles. Mettez Hermes à jour, actualisez et réessayez.',
     errorHint: 'Actualisez et réessayez. Une suppression échouée n’est jamais comptée comme réussie.',
     searching: 'Recherche dans le reste de l’historique…',
     unknown: 'Indisponible',

@@ -41,7 +41,12 @@ interface PortalVoiceOptionsMenuProps {
  * Voice settings. The engine picker and its missing-key banner live THERE now, not in this tray —
  * a quick toggle should not become a configuration surface.
  */
-export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak, profile }: PortalVoiceOptionsMenuProps) {
+export function PortalVoiceOptionsMenu({
+  autoSpeak,
+  disabled,
+  onToggleAutoSpeak,
+  profile
+}: PortalVoiceOptionsMenuProps) {
   const { t } = useI18n()
   const c = t.composer
   const navigate = useNavigate()
@@ -138,7 +143,10 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
           className={dropdownMenuRow}
           onSelect={() => {
             void navigate(
-              agentSettingsHref({ connectionId, profile: (profile || activeProfile || 'default').trim() || 'default' }, 'voice')
+              agentSettingsHref(
+                { connectionId, profile: (profile || activeProfile || 'default').trim() || 'default' },
+                'voice'
+              )
             )
           }}
         >

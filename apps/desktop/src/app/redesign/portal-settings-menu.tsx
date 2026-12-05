@@ -52,9 +52,7 @@ export function PortalSettingsMenu({ active }: PortalSettingsMenuProps) {
   const editorCopy = useAgentSettingsEditorCopy()
 
   const currentTab =
-    pathname === SETTINGS_ROUTE
-      ? (new URLSearchParams(search).get('tab') ?? REDESIGN_SETTINGS_SECTIONS[0])
-      : null
+    pathname === SETTINGS_ROUTE ? (new URLSearchParams(search).get('tab') ?? REDESIGN_SETTINGS_SECTIONS[0]) : null
 
   // Providers & Keys is an agent page however it is reached: the menu opens the active agent's.
   const providersActive = currentTab === 'providers' || currentTab === 'agent:providers'
@@ -159,72 +157,74 @@ export function PortalSettingsMenu({ active }: PortalSettingsMenuProps) {
             </span>
           </button>
           <div className="portal-settings-menu-divider" role="separator" />
-            {REDESIGN_SETTINGS_SECTIONS.map(section => {
-              const selected = currentTab === section
+          {REDESIGN_SETTINGS_SECTIONS.map(section => {
+            const selected = currentTab === section
 
-              return (
-                <Fragment key={section}>
+            return (
+              <Fragment key={section}>
+                <button
+                  aria-current={selected ? 'page' : undefined}
+                  className="portal-settings-menu-item"
+                  data-active={selected || undefined}
+                  onClick={() => {
+                    setOpen(false)
+                    void navigate(`${SETTINGS_ROUTE}?tab=${section}`)
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <span className="truncate">{labels[section]}</span>
+                </button>
+                {section === 'billing' && (
                   <button
-                    aria-current={selected ? 'page' : undefined}
+                    aria-current={providersActive ? 'page' : undefined}
                     className="portal-settings-menu-item"
-                    data-active={selected || undefined}
+                    data-active={providersActive || undefined}
                     onClick={() => {
                       setOpen(false)
-                      void navigate(`${SETTINGS_ROUTE}?tab=${section}`)
+                      void navigate(
+                        agentSettingsHref(
+                          { connectionId: activeConnectionId, profile: activeProfile || 'default' },
+                          'providers'
+                        )
+                      )
                     }}
                     role="menuitem"
                     type="button"
                   >
-                    <span className="truncate">{labels[section]}</span>
+                    <span className="truncate">{editorCopy.providers}</span>
                   </button>
-                  {section === 'billing' && (
-                    <button
-                      aria-current={providersActive ? 'page' : undefined}
-                      className="portal-settings-menu-item"
-                      data-active={providersActive || undefined}
-                      onClick={() => {
-                        setOpen(false)
-                        void navigate(
-                          agentSettingsHref(
-                            { connectionId: activeConnectionId, profile: activeProfile || 'default' },
-                            'providers'
-                          )
-                        )
-                      }}
-                      role="menuitem"
-                      type="button"
-                    >
-                      <span className="truncate">{editorCopy.providers}</span>
-                    </button>
-                  )}
-                </Fragment>
+                )}
+              </Fragment>
+            )
+          })}
+          <div className="portal-settings-menu-divider" role="separator" />
+          <button
+            className="portal-settings-menu-item"
+            onClick={() => {
+              setOpen(false)
+              void navigate(
+                agentPageHref({ connectionId: activeConnectionId || 'local', profile: activeProfile || 'default' })
               )
-            })}
-            <div className="portal-settings-menu-divider" role="separator" />
-            <button
-              className="portal-settings-menu-item"
-              onClick={() => {
-                setOpen(false)
-                void navigate(agentPageHref({ connectionId: activeConnectionId || 'local', profile: activeProfile || 'default' }))
-              }}
-              role="menuitem"
-              type="button"
-            >
-              <span className="truncate">{navCopy.agentSettings}</span>
-            </button>
-            <button
-              className="portal-settings-menu-item"
-              onClick={() => {
-                setOpen(false)
-                void openExternalLink(DOCS_URL)
-              }}
-              role="menuitem"
-              type="button"
-            >
-              <span className="truncate">{t.catalog.documentation}</span>
-              <Codicon aria-hidden className="ms-auto size-3.5 opacity-60" name="link-external" />
-            </button>
-          </div>
+            }}
+            role="menuitem"
+            type="button"
+          >
+            <span className="truncate">{navCopy.agentSettings}</span>
+          </button>
+          <button
+            className="portal-settings-menu-item"
+            onClick={() => {
+              setOpen(false)
+              void openExternalLink(DOCS_URL)
+            }}
+            role="menuitem"
+            type="button"
+          >
+            <span className="truncate">{t.catalog.documentation}</span>
+            <Codicon aria-hidden className="ms-auto size-3.5 opacity-60" name="link-external" />
+          </button>
+        </div>
       </PopoverContent>
     </Popover>
   )

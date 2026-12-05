@@ -75,7 +75,13 @@ import { $dismissedAutoProjectIds, $pinnedSessionIds, filterVisibleProjects } fr
 import { openPetGenerate } from '@/store/pet-generate'
 import { toggleBrowserTab } from '@/store/preview'
 import { $activeGatewayProfile, requestFreshSession } from '@/store/profile'
-import { $projectTree, goToProject, openFolderAsProject, projectRootCwd, requestStartWorkSession } from '@/store/projects'
+import {
+  $projectTree,
+  goToProject,
+  openFolderAsProject,
+  projectRootCwd,
+  requestStartWorkSession
+} from '@/store/projects'
 import { $cronSessions, $messagingSessions, $sessions } from '@/store/session'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'

@@ -49,7 +49,8 @@ interface Machine {
 
 /** A listed machine and where New agent stands for it: the owner to open the dialog for, or what
  *  it waits for. */
-export type NewAgentOffer = Machine & ({ owner: AgentSettingsOwner; waiting?: never } | { owner?: never; waiting: string })
+export type NewAgentOffer = Machine &
+  ({ owner: AgentSettingsOwner; waiting?: never } | { owner?: never; waiting: string })
 
 /** New agent for every machine the sidebar lists, in the list's order. A machine's row and the
  *  Agents header both read this, so they cannot say different things about the same machine. */
@@ -76,7 +77,11 @@ export function useNewAgentOffers({ agents, owner }: ReturnType<typeof useSimpli
     // profile list: a row listed only for its chats may be of a profile the machine no longer has,
     // and the dialog reads and creates through this one.
     const rostered = roster?.agents.find(agent => agent.connectionId === connectionId && agent.reachable !== false)
-    const profile = rostered ? rostered.targetProfile || rostered.profile : connectionId === owner ? profiles[0]?.name : undefined
+    const profile = rostered
+      ? rostered.targetProfile || rostered.profile
+      : connectionId === owner
+        ? profiles[0]?.name
+        : undefined
 
     return profile
       ? { ...machine, owner: { connectionId: agentMachine(connectionId), profile }, tip: t.profiles.newProfile }

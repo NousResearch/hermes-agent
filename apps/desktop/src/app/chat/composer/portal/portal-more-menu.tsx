@@ -41,13 +41,7 @@ interface PortalMoreMenuProps {
 
 /** The narrow width's `…`: the model slot and the voice options fold here, so the toolbar never
  *  stacks and Send plus the text field never move. */
-export function PortalMoreMenu({
-  autoSpeak,
-  disabled,
-  model,
-  onToggleAutoSpeak,
-  profile
-}: PortalMoreMenuProps) {
+export function PortalMoreMenu({ autoSpeak, disabled, model, onToggleAutoSpeak, profile }: PortalMoreMenuProps) {
   const { t } = useI18n()
   const c = t.composer
   const navigate = useNavigate()
@@ -95,7 +89,10 @@ export function PortalMoreMenu({
                 return
               }
 
-              recordAction(next ? DESKTOP_BUTTON_ACTIONS.voiceWakeWordOn : DESKTOP_BUTTON_ACTIONS.voiceWakeWordOff, 'menu')
+              recordAction(
+                next ? DESKTOP_BUTTON_ACTIONS.voiceWakeWordOn : DESKTOP_BUTTON_ACTIONS.voiceWakeWordOff,
+                'menu'
+              )
               if (next) {
                 recordFeatureUse('voice_wake_word_on')
               }
@@ -137,9 +134,7 @@ export function PortalMoreMenu({
                 <Codicon name="brain" size="0.875rem" />
                 <span>{t.shell.modelOptions.effort}</span>
               </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="w-52 p-0">
-                {model.reasoningMenuContent}
-              </DropdownMenuSubContent>
+              <DropdownMenuSubContent className="w-52 p-0">{model.reasoningMenuContent}</DropdownMenuSubContent>
             </DropdownMenuSub>
           </>
         )}

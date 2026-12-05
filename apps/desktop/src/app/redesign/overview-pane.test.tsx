@@ -11,18 +11,8 @@ import { $clarifyRequests } from '@/store/clarify'
 import { beginCronJobsRequest, commitCronJobsRequest, invalidateCronJobsRequests } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { _resetItemIndexForTests } from '@/store/item-index'
-import {
-  clearApprovalRequest,
-  clearSecretRequest,
-  clearSudoRequest,
-  setApprovalRequest
-} from '@/store/prompts'
-import {
-  $gatewayState,
-  setActiveSessionId,
-  setSelectedStoredSessionId,
-  setSessions
-} from '@/store/session'
+import { clearApprovalRequest, clearSecretRequest, clearSudoRequest, setApprovalRequest } from '@/store/prompts'
+import { $gatewayState, setActiveSessionId, setSelectedStoredSessionId, setSessions } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
 import { OverviewPane } from './overview-pane'

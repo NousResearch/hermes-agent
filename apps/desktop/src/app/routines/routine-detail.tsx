@@ -68,10 +68,7 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
         actions={<RoutineHeaderActions actions={actions} job={job} />}
         breadcrumb={
           <PageBreadcrumb
-            items={[
-              onBack ? { label: t.cron.title, onClick: onBack } : { label: t.cron.title },
-              { label: title }
-            ]}
+            items={[onBack ? { label: t.cron.title, onClick: onBack } : { label: t.cron.title }, { label: title }]}
             label={t.cron.title}
           />
         }

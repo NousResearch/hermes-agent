@@ -11,11 +11,7 @@ import { usePortalVoiceMetrics } from './use-portal-voice-metrics'
 
 vi.mock('@/store/desktop-metrics', () => ({ recordFeatureUse: vi.fn() }))
 
-function playback(
-  source: 'read-aloud' | 'voice-conversation',
-  status: 'preparing' | 'speaking',
-  sequence: number
-) {
+function playback(source: 'read-aloud' | 'voice-conversation', status: 'preparing' | 'speaking', sequence: number) {
   $voicePlayback.set({ audioElement: null, messageId: null, sequence, source, status })
 }
 
@@ -54,7 +50,9 @@ describe('usePortalVoiceMetrics', () => {
     act(() => playback('read-aloud', 'speaking', 9))
     act(() => playback('read-aloud', 'speaking', 9))
 
-    expect(vi.mocked(recordFeatureUse).mock.calls.filter(([area]) => area === 'voice_read_aloud_played')).toHaveLength(1)
+    expect(vi.mocked(recordFeatureUse).mock.calls.filter(([area]) => area === 'voice_read_aloud_played')).toHaveLength(
+      1
+    )
   })
 
   it('records wake-word enable and detections, including one that landed while unmounted', () => {
@@ -63,7 +61,14 @@ describe('usePortalVoiceMetrics', () => {
 
     expect(recordFeatureUse).toHaveBeenCalledWith('voice_wake_word_fired')
 
-    $wakeWord.set({ available: true, enabled: true, listening: false, notice: '', pending: false, phrase: 'hey hermes' })
+    $wakeWord.set({
+      available: true,
+      enabled: true,
+      listening: false,
+      notice: '',
+      pending: false,
+      phrase: 'hey hermes'
+    })
 
     renderHook(() => usePortalVoiceMetrics({ autoSpeak: false }))
 

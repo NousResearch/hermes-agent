@@ -25,7 +25,16 @@ import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { DESKTOP_PLUGIN_TOOLSETS } from '@/lib/desktop-toolsets'
 import { triggerHaptic } from '@/lib/haptics'
-import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw } from '@/lib/icons'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FolderOpen,
+  Loader2,
+  Monitor,
+  MoreHorizontal,
+  Package,
+  RefreshCw
+} from '@/lib/icons'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
@@ -784,7 +793,13 @@ export function PluginActions({
         <DropdownMenu>
           <Tip label={t.catalog.more}>
             <DropdownMenuTrigger asChild>
-              <Button aria-label={t.catalog.more} className="h-9 w-9 shrink-0" size="icon-sm" type="button" variant="ghost">
+              <Button
+                aria-label={t.catalog.more}
+                className="h-9 w-9 shrink-0"
+                size="icon-sm"
+                type="button"
+                variant="ghost"
+              >
                 <MoreHorizontal className="size-4" />
               </Button>
             </DropdownMenuTrigger>
@@ -1243,8 +1258,8 @@ export const PluginsTab = memo(function PluginsTab({
       const busy = pkg.agent ? busyKey === (pkg.agent.key ?? pkg.agent.name) || busyKey === pkg.agent.name : false
       const needsRestart = Boolean(
         pkg.agent?.status === 'enabled' &&
-          pkg.agent.key &&
-          isAgentPluginRestartRequired(pendingRestart, pkg.agent.key, scope, requestGateway.ownerKey)
+        pkg.agent.key &&
+        isAgentPluginRestartRequired(pendingRestart, pkg.agent.key, scope, requestGateway.ownerKey)
       )
 
       return (
@@ -1360,7 +1375,18 @@ export const PluginsTab = memo(function PluginsTab({
         {restartAlert}
       </>
     )
-  }, [agentLayout, error, p.loadFailed, pendingRestartNames, requestGateway, restarting, scope, status, t.catalog.retry, triggerRestart])
+  }, [
+    agentLayout,
+    error,
+    p.loadFailed,
+    pendingRestartNames,
+    requestGateway,
+    restarting,
+    scope,
+    status,
+    t.catalog.retry,
+    triggerRestart
+  ])
 
   return (
     <CatalogBrowser

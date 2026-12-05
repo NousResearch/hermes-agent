@@ -1135,9 +1135,7 @@ export function useMessageStream({
         // tool-call parts that never saw their completion event.
         // A bubble a steer sealed while its tool ran stays pending for that tool's
         // result; the turn is over now, so a lost tool.complete must not keep it spinning.
-        nextMessages = nextMessages.map(message =>
-          message.pending ? { ...message, pending: false } : message
-        )
+        nextMessages = nextMessages.map(message => (message.pending ? { ...message, pending: false } : message))
         nextMessages = bindReceiptUserRows(sealOpenToolParts(nextMessages), persistedTurn)
 
         const hasInlineError = nextMessages.some(

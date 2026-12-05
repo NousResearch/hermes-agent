@@ -104,9 +104,12 @@ describe('notifyBotOpenFailure', () => {
     const { requestForBot } = await import('./routing')
 
     // The tab's gateway refuses the profile before the registry lookup leaves it.
-    const unserved = Object.assign(new Error('This machine does not serve agent "research", so this tab cannot open it.'), {
-      name: 'UnservedProfileError'
-    })
+    const unserved = Object.assign(
+      new Error('This machine does not serve agent "research", so this tab cannot open it.'),
+      {
+        name: 'UnservedProfileError'
+      }
+    )
 
     vi.mocked(requestForBot).mockRejectedValueOnce(unserved)
 
@@ -124,7 +127,10 @@ describe('notifyBotOpenFailure', () => {
 
   it('a refusal for a parked or restarting runtime says the agent is not running, by its reason', async () => {
     const { notifyBotOpenFailure } = await load()
-    const refusal = Object.assign(new Error('the routed profile is parked'), { code: 4090, data: { reason: 'runtime_draining' } })
+    const refusal = Object.assign(new Error('the routed profile is parked'), {
+      code: 4090,
+      data: { reason: 'runtime_draining' }
+    })
 
     notifyBotOpenFailure(refusal, BOT, 'open', { botName: 'ops', explain: true })
 
@@ -160,17 +166,29 @@ describe('notifyBotOpenFailure', () => {
   it('an unrecognised failure keeps the plain next step and the raw text in detail', async () => {
     const { notifyBotOpenFailure } = await load()
 
-    notifyBotOpenFailure(new Error('RPC -32000: session.create exploded'), BOT, 'open', { botName: 'ops', explain: true })
+    notifyBotOpenFailure(new Error('RPC -32000: session.create exploded'), BOT, 'open', {
+      botName: 'ops',
+      explain: true
+    })
 
-    expect(lastToast()).toMatchObject({ title: 'Could not open ops’s chat', message: 'Try again.', detail: 'RPC -32000: session.create exploded' })
+    expect(lastToast()).toMatchObject({
+      title: 'Could not open ops’s chat',
+      message: 'Try again.',
+      detail: 'RPC -32000: session.create exploded'
+    })
   })
 
   it('a redesign agent row refused for version skew says to update, not just "try again"', async () => {
     const { notifyBotOpenFailure } = await load()
-    const raw = 'invalid params for session.create: request_id: Extra inputs are not permitted — the client and the Hermes backend are out of sync (different versions); run `hermes update` and restart both'
+    const raw =
+      'invalid params for session.create: request_id: Extra inputs are not permitted — the client and the Hermes backend are out of sync (different versions); run `hermes update` and restart both'
 
     notifyBotOpenFailure(new Error(raw), BOT, 'open', { botName: 'default', explain: true })
 
-    expect(lastToast()).toMatchObject({ title: 'Could not open default’s chat', message: 'Update Studio Mac, then try again.', detail: raw })
+    expect(lastToast()).toMatchObject({
+      title: 'Could not open default’s chat',
+      message: 'Update Studio Mac, then try again.',
+      detail: raw
+    })
   })
 })

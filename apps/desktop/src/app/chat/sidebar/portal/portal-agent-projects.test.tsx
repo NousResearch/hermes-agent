@@ -453,9 +453,7 @@ describe('PortalAgentProjects reordering', () => {
     const rendered = renderProjectList({
       agent: localAgent,
       owner: localOwner,
-      sessionsByProject: new Map([
-        [alphaId, [{ id: 'session-1', title: 'Chat in Alpha' } as unknown as SessionInfo]]
-      ])
+      sessionsByProject: new Map([[alphaId, [{ id: 'session-1', title: 'Chat in Alpha' } as unknown as SessionInfo]]])
     })
     const orderKey = agentSidebarKey(localOwner)
     const dataTransfer = transfer()

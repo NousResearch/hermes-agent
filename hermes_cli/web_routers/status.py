@@ -1033,8 +1033,10 @@ async def get_logs(
     log_name = LOG_FILES.get(file)
     if not log_name:
         raise HTTPException(status_code=400, detail=f"Unknown log file: {file}")
-    with _config_profile_scope(profile):
-        log_path = get_hermes_home() / "logs" / log_name
+    # Entering the profile scope may wait on the YAML environment publication lock. Keep that
+    # thread lock off the Gateway event loop just like the log-file read below.
+    log_home = await config_scoped_to_thread(profile, get_hermes_home)
+    log_path = log_home / "logs" / log_name
     if not log_path.exists():
         return {"file": file, "lines": []}
 

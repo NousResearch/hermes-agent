@@ -14,7 +14,8 @@ def _wait_while_viewer_answers(answer):
     controls.register_clarify('skip-session', 1, entry)
     sent = Future()
     sent.set_result(SimpleNamespace(success=True))
-    controls.respond('skip-session', 1, entry.clarify_id, {'answer': answer}, kind='clarify')
+    controls.respond('skip-session', 1, entry.clarify_id, {'answer': answer},
+                     kind='clarify', session_key='skip-route')
     try:
         return _clarify_send_then_wait(sent, clarify_id=entry.clarify_id, session_key=entry.session_key,
                                        clarify_mod=clarify_gateway), clarify_gateway.SKIPPED

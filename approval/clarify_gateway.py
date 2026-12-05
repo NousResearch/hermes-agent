@@ -11,6 +11,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
+from enum import Enum, auto
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,10 @@ TEXT_NO_PENDING = "no_pending"
 SKIP_WORD = "skip"
 SKIPPED = "\x00skipped"
 CANCELLED = "\x00cancelled"
+
+
+class _LegacySessionKey(Enum):
+    OMITTED = auto()
 
 
 def register(clarify_id: str, session_key: str, question: str, choices: Optional[list[str]],
@@ -104,11 +109,21 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
     return entry.response
 
 
-def resolve_gateway_clarify(clarify_id: str, response: str) -> bool:
-    """Unblock the waiter on ``clarify_id``; False if already resolved/expired/unknown."""
+def resolve_gateway_clarify(
+    clarify_id: str, response: str, *,
+    session_key: str | None | _LegacySessionKey = _LegacySessionKey.OMITTED,
+) -> bool:
+    """Resolve a pending answer; return False for an expired or already settled prompt.
+
+    Pass the key retained from ``send_clarify`` to enforce session ownership.
+    An explicitly empty or mismatched key fails. The documented two-argument
+    call remains available to existing plugins that authorize answers themselves.
+    """
     with _lock:
         entry = _entries.get(clarify_id)
         if entry is None or entry.event.is_set():
+            return False
+        if session_key is not _LegacySessionKey.OMITTED and (not session_key or entry.session_key != session_key):
             return False
         entry.response = str(response) if response is not None else ""
         entry.event.set()
@@ -241,7 +256,7 @@ def _attempt_text_response(entry: Optional[_ClarifyEntry], response: str) -> str
     coerced, reason = _coerce_text_response_detailed(entry, response)
     if coerced is None:
         return TEXT_REJECTED_SELECTION if reason == "invalid_selection" else TEXT_REJECTED_PROSE
-    if resolve_gateway_clarify(entry.clarify_id, coerced):
+    if resolve_gateway_clarify(entry.clarify_id, coerced, session_key=entry.session_key):
         return TEXT_RESOLVED
     return TEXT_NO_PENDING  # lost a race with a button/callback resolution — no work left
 

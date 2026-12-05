@@ -245,12 +245,19 @@ $GAPI drive get FILE_ID
 # Upload a local file (auto-detects MIME type)
 $GAPI drive upload /path/to/report.pdf
 $GAPI drive upload /path/to/image.png --name "Logo.png" --parent FOLDER_ID
+# Import as a native Google Doc/Sheet/Slides (docx/odt/rtf/html/txt → Doc,
+# xlsx/ods/csv/tsv → Sheet, pptx/odp → Slides); name defaults to the file stem
+$GAPI drive upload /path/to/budget.xlsx --convert
 
 # Download (binary files download as-is; Google-native files export to a
 # sensible default — Docs→pdf, Sheets→csv, Slides→pdf, Drawings→png)
 $GAPI drive download FILE_ID
 $GAPI drive download DOC_ID --output ~/doc.pdf
 $GAPI drive download DOC_ID --export-mime text/plain --output ~/doc.txt
+# A shortcut downloads the file it points to (search/get show shortcutDetails.targetId)
+
+# Rename a file or folder (ID, link, content and sharing unchanged)
+$GAPI drive rename FILE_ID "Q4 budget"
 
 # Create a folder
 $GAPI drive create-folder "Reports"
@@ -304,6 +311,8 @@ $GAPI docs create --title "Draft" --body "First paragraph..."
 # Append text to the end of an existing Doc
 $GAPI docs append DOC_ID --text "Additional content to append"
 $GAPI docs append DOC_ID --tab TAB_ID --text "..."   # --tab required when the Doc has multiple tabs
+# Add an empty tab (last, top-level by default); --parent nests it under a tabId
+$GAPI docs add-tab DOC_ID "Meeting notes" [--parent TAB_ID] [--index 0]
 ```
 
 ## Output Format
@@ -321,16 +330,18 @@ All commands return JSON. Parse with `jq` or read directly. Key fields:
 - **Drive download**: `{status: "downloaded", id, name, path, mimeType}`
 - **Drive create-folder**: `{status: "created", id, name, webViewLink}`
 - **Drive share**: `{status: "shared", permissionId, fileId, role, type}`
+- **Drive rename**: `{status: "renamed", id, name, webViewLink}`
 - **Drive delete**: `{status: "trashed" | "deleted", fileId, permanent}`
 - **Contacts list**: `[{name, emails: [...], phones: [...]}]`
 - **Sheets get**: `[[cell, cell, ...], ...]`
 - **Sheets create**: `{status: "created", spreadsheetId, title, spreadsheetUrl}`
 - **Docs create**: `{status: "created", documentId, title, url}`
 - **Docs append**: `{status: "appended", documentId, inserted_at, characters}`
+- **Docs add-tab**: `{status: "tab_added", documentId, tabId, title}`
 
 ## Rules
 
-1. **Never send email, create/delete calendar events, delete Drive files, share files, or modify Docs/Sheets without confirming with the user first.** Show what will be done (recipients, file IDs, content, share role) and ask for approval. For `drive delete`, prefer the default trash (reversible) over `--permanent`.
+1. **Never send email, create/delete calendar events, delete or rename Drive files, share files, or modify Docs/Sheets without confirming with the user first.** Show what will be done (recipients, file IDs, content, share role) and ask for approval. For `drive delete`, prefer the default trash (reversible) over `--permanent`.
 2. **Check auth before first use** — run `setup.py --check`. If it fails, guide the user through setup.
 3. **Use the Gmail search syntax reference** for complex queries — load it with `skill_view("google-workspace", file_path="references/gmail-search-syntax.md")`.
 4. **Calendar times must include timezone** — always use ISO 8601 with offset (e.g., `2026-03-01T10:00:00-06:00`) or UTC (`Z`).

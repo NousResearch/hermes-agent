@@ -476,6 +476,15 @@ describe('Portal sidebar', () => {
     expect(within(hermes()).queryByRole('button', { name: 'Load more' })).toBeNull()
   })
 
+  it('offers Show less after a page only when folding would hide a chat', async () => {
+    $sessionProfilesTruncated.set({ default: true })
+    mount()
+    const hermes = () => screen.getByRole('group', { name: /^Hermes ·/ })
+
+    fireEvent.click(await within(hermes()).findByRole('button', { name: 'Load more' }))
+    expect(within(hermes()).queryByRole('button', { name: 'Show less' })).toBeNull()
+  })
+
   it('retains agent expansion across navigation remounts and hide/show', () => {
     $sessions.set([
       ...$sessions.get(),

@@ -147,3 +147,93 @@ def test_handle_image_generate_postprocesses_plugin_result(monkeypatch, tmp_path
 
     assert seen_task_ids == ["plugin-task"]
     assert result["agent_visible_image"] == "/home/remote/.hermes/cache/images/plugin.png"
+
+
+def test_postprocess_keeps_the_result_when_the_path_cannot_be_mapped(monkeypatch, tmp_path):
+    from tools import image_generation_tool
+
+    env = SimpleNamespace(_remote_home="/home/remote", _sync_manager=None)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr(image_generation_tool, "_active_terminal_env", lambda task_id: env)
+
+    raw = json.dumps({"success": True, "image": "/bad\x00path.png"})
+    assert image_generation_tool._postprocess_image_generate_result(raw, task_id="t") == raw
+
+
+def test_postprocess_keeps_the_result_when_the_docker_mounts_cannot_be_read(monkeypatch, tmp_path):
+    from terminal_backends import credential_files
+    from tools import image_generation_tool
+
+    def broken(host_path, **kwargs):
+        raise RuntimeError("the container's mounts could not be read")
+    image = tmp_path / ".hermes" / "cache" / "images" / "a.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setattr(image_generation_tool, "_active_terminal_env", lambda task_id: None)
+    monkeypatch.setattr(credential_files, "to_agent_visible_cache_path", broken)
+
+    raw = json.dumps({"success": True, "image": str(image)})
+    assert image_generation_tool._postprocess_image_generate_result(raw, task_id="t") == raw
+
+
+def test_postprocess_follows_a_live_remote_env_under_a_docker_profile(monkeypatch, tmp_path):
+    from terminal_backends import credential_files
+    from tools import image_generation_tool
+
+    def docker_only(host_path, **kwargs):
+        raise AssertionError("a task bound to a remote host has no container mounts to ask")
+    image = tmp_path / ".hermes" / "cache" / "images" / "a.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+    env = SimpleNamespace(_remote_home="/home/remote", _sync_manager=None)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setattr(image_generation_tool, "_active_terminal_env", lambda task_id: env)
+    monkeypatch.setattr(credential_files, "to_agent_visible_cache_path", docker_only)
+
+    raw = json.dumps({"success": True, "image": str(image)})
+    result = json.loads(image_generation_tool._postprocess_image_generate_result(raw, task_id="t"))
+    assert result["agent_visible_image"] == "/home/remote/.hermes/cache/images/a.png"
+
+
+def test_postprocess_reads_no_terminal_policy_for_a_live_remote_env(monkeypatch, tmp_path):
+    from terminal_backends import credential_files
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable
+    from tools import image_generation_tool
+
+    def unreadable():
+        raise TerminalPolicyUnavailable("cannot read the routed profile's config")
+    image = tmp_path / ".hermes" / "cache" / "images" / "a.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+    env = SimpleNamespace(_remote_home="/home/remote", _sync_manager=None)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr(image_generation_tool, "_active_terminal_env", lambda task_id: env)
+    monkeypatch.setattr(credential_files, "_terminal_backend", unreadable)
+
+    raw = json.dumps({"success": True, "image": str(image)})
+    result = json.loads(image_generation_tool._postprocess_image_generate_result(raw, task_id="t"))
+    assert result["agent_visible_image"] == "/home/remote/.hermes/cache/images/a.png"
+
+
+def test_postprocess_keeps_the_result_when_a_container_task_cannot_read_its_policy(monkeypatch, tmp_path):
+    from terminal_backends import credential_files
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable
+    from tools import image_generation_tool
+
+    class DockerEnvironment:
+        _sync_manager = None
+
+    def unreadable():
+        raise TerminalPolicyUnavailable("cannot read the routed profile's config")
+    image = tmp_path / ".hermes" / "cache" / "images" / "a.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"png")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr(image_generation_tool, "_active_terminal_env", lambda task_id: DockerEnvironment())
+    monkeypatch.setattr(credential_files, "_terminal_backend", unreadable)
+
+    raw = json.dumps({"success": True, "image": str(image)})
+    assert image_generation_tool._postprocess_image_generate_result(raw, task_id="t") == raw

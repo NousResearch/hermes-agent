@@ -133,6 +133,8 @@ interface ScreenPortalWatch {
   refCount: number
   retaining: boolean
   retentionRelease: (() => void) | null
+  retentionRetryIndex: number
+  retentionRetryTimer: ReturnType<typeof setTimeout> | null
   retryIndex: number
   retryTimer: ReturnType<typeof setTimeout> | null
 }
@@ -161,8 +163,17 @@ function clearWatchRetry(watch: ScreenPortalWatch): void {
   }
 }
 
+function clearWatchRetentionRetry(watch: ScreenPortalWatch): void {
+  if (watch.retentionRetryTimer !== null) {
+    clearTimeout(watch.retentionRetryTimer)
+    watch.retentionRetryTimer = null
+  }
+}
+
 function releaseWatchRetention(watch: ScreenPortalWatch): void {
   watch.readyWhileRetaining = false
+  watch.retentionRetryIndex = 0
+  clearWatchRetentionRetry(watch)
   const release = watch.retentionRelease
   watch.retentionRelease = null
   release?.()
@@ -208,8 +219,28 @@ function ensureWatchRetention(watch: ScreenPortalWatch, refreshAfterRetain = fal
       probeWatchStatus(watch)
     } else {
       watch.readyWhileRetaining = false
+
+      if (!release) {
+        scheduleWatchRetentionRetry(watch)
+      }
     }
   })
+}
+
+/** A refused lease leaves a live screen with no socket to carry its pushes or a later `gateway.ready`,
+ *  so retry it on the status backoff and catch up on status once it holds. Stopping, going unavailable
+ *  and unmounting all cancel the retry and reset its budget in releaseWatchRetention. */
+function scheduleWatchRetentionRetry(watch: ScreenPortalWatch): void {
+  if (watch.retentionRetryTimer !== null || watch.retentionRetryIndex >= SCREEN_STATUS_RETRY_DELAYS_MS.length) {
+    return
+  }
+
+  const delayMs = SCREEN_STATUS_RETRY_DELAYS_MS[watch.retentionRetryIndex]
+  watch.retentionRetryIndex += 1
+  watch.retentionRetryTimer = setTimeout(() => {
+    watch.retentionRetryTimer = null
+    ensureWatchRetention(watch, true)
+  }, delayMs)
 }
 
 function probeWatchStatus(watch: ScreenPortalWatch): void {
@@ -383,6 +414,8 @@ function createScreenPortalWatch(bot: RosterRow): ScreenPortalWatch {
     refCount: 0,
     retaining: false,
     retentionRelease: null,
+    retentionRetryIndex: 0,
+    retentionRetryTimer: null,
     retryIndex: 0,
     retryTimer: null
   }

@@ -3676,7 +3676,6 @@ export const en: Translations = {
     link: 'Link',
     attachTipSimple: paste => `Drag files or paste (${paste})`,
     attachTipAdvanced: '@ for files, / for commands',
-    approvalsOff: 'Approvals off',
     moreOptions: 'More options',
     changeModel: 'Change model',
     queuedForRun: 'Queued · sends when this run finishes',

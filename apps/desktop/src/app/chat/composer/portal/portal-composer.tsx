@@ -39,7 +39,7 @@ function composerView(state: { attachments: number; dictating: boolean; empty: b
  * Everything inside the composer card, for the redesign only. Classic never mounts it.
  *
  * The card is Yuna's grid: the queued line, the attachment chips, then one lane of
- * `add · field · tools`. The Engineer/Simple sub-row is NOT here — it renders out in
+ * `add · field · tools`. Simple's `Approvals off` chip is NOT here — it renders out in
  * `ChatBar`, under the card, so the card itself is always a single 52–54px bar.
  */
 export function PortalComposer(props: PortalComposerProps) {

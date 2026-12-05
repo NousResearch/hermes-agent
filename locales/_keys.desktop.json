@@ -958,7 +958,6 @@
     "composer.addFilesOrLinks",
     "composer.announceListening",
     "composer.announceTalking",
-    "composer.approvalsOff",
     "composer.attach",
     "composer.attachLabel",
     "composer.attachTipAdvanced",

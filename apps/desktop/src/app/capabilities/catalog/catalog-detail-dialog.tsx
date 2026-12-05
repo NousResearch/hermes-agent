@@ -2,8 +2,9 @@ import type { ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Dialog, DialogContent } from '@/components/ui/dialog'
+import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog'
 import { useI18n } from '@/i18n'
+import { X } from '@/lib/icons'
 
 import type { CatalogEntry } from './catalog-data'
 
@@ -55,18 +56,38 @@ export function CatalogDetailDialog({
     </Button>
   )
 
+  // The detail art is full-bleed and can be any value, light or dark. A fixed dark disc with white
+  // ink keeps the X's own contrast at 8:1 or better over either polarity (and in either theme),
+  // while the hairline ring keeps its edge visible on artwork that is near-black.
+  const closeButton = (
+    <DialogClose asChild data-slot="dialog-close-button">
+      <Button
+        aria-label={t.common.close}
+        className="absolute right-3 top-3 z-20 rounded-full bg-black/70 text-white ring-1 ring-white/35 backdrop-blur-sm hover:bg-black/80 hover:text-white"
+        size="icon-sm"
+        variant="ghost"
+      >
+        <X className="size-4" />
+        <span className="sr-only">{t.common.close}</span>
+      </Button>
+    </DialogClose>
+  )
+
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent
         aria-describedby={undefined}
         bodyClassName="gap-5 p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         chrome={
-          pageable && (
-            <>
-              {pager(-1)}
-              {pager(1)}
-            </>
-          )
+          <>
+            {pageable && (
+              <>
+                {pager(-1)}
+                {pager(1)}
+              </>
+            )}
+            {closeButton}
+          </>
         }
         className="max-w-2xl"
         // Focus returns to the card of the entry the user paged to, when it's rendered.
@@ -87,6 +108,7 @@ export function CatalogDetailDialog({
           event.preventDefault()
           step(event.key === 'ArrowLeft' ? -1 : 1)
         }}
+        showCloseButton={false}
       >
         {children}
       </DialogContent>

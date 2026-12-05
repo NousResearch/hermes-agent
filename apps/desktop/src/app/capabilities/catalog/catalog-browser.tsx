@@ -45,6 +45,7 @@ import { type CatalogEntry, type CatalogKind, useCatalog } from './catalog-data'
 import { CatalogDetail } from './catalog-detail'
 import { CatalogDetailDialog } from './catalog-detail-dialog'
 import { CatalogDiscovery } from './catalog-discovery'
+import { CatalogDrilldownHead, useCatalogDrilldown } from './catalog-drilldown'
 import { CatalogFilterBar } from './catalog-filter-bar'
 import { CatalogListRow } from './catalog-list-row'
 import { CATALOG_POINTER_ENABLED, trackCatalogPointer } from './catalog-pointer'
@@ -497,11 +498,17 @@ function CatalogMoreButton({ onMore }: { onMore: () => void }) {
 function CatalogFilteredCards({
   entries,
   card,
+  head,
+  grid,
   more,
   onMore
 }: {
   entries: CatalogEntry[]
   card: React.ComponentProps<typeof CatalogDiscovery>['card']
+  /** The drill-down's breadcrumb/back/title, above the row. */
+  head?: ReactNode
+  /** Portal rows share one height (`.catalog-grid`); Classic keeps its masonry lanes. */
+  grid: boolean
   more: boolean
   onMore: () => void
 }) {
@@ -509,7 +516,8 @@ function CatalogFilteredCards({
 
   return (
     <div className="catalog-filtered-results pt-(--capabilities-gap-lead) pb-2">
-      {CATALOG_MASONRY ? (
+      {head}
+      {CATALOG_MASONRY && !grid ? (
         <Masonry data-catalog-hover-group>{cards}</Masonry>
       ) : (
         <div className="catalog-grid" data-catalog-hover-group>
@@ -525,8 +533,11 @@ const CatalogCards = memo(function CatalogCards({
   actions,
   card,
   discover,
+  drilled,
   entries,
   facets,
+  grid,
+  head,
   kind,
   limit,
   onCategory,
@@ -536,8 +547,12 @@ const CatalogCards = memo(function CatalogCards({
   actions?: ReactNode
   card: React.ComponentProps<typeof CatalogDiscovery>['card']
   discover: boolean
+  /** A category drill-down is open: shelves stay mounted (hidden) so Back restores their state. */
+  drilled: boolean
   entries: CatalogEntry[]
   facets: CatalogFacets
+  grid: boolean
+  head?: ReactNode
   kind: CatalogKind
   limit: number
   onCategory: (category: string) => void
@@ -547,20 +562,25 @@ const CatalogCards = memo(function CatalogCards({
   return (
     <div className="flex h-full min-h-0 flex-col" data-catalog-cards={kind}>
       <div className="capabilities-scroll" data-catalog-scroll key={scrollKey}>
-        {discover ? (
-          <CatalogDiscovery
-            actions={actions}
-            byCategory={facets.categories.length > 1}
-            card={card}
-            entries={entries}
-            kind={kind}
-            narrowed={facets.sources.length > 0 || facets.categories.length > 1}
-            onCategory={onCategory}
-          />
-        ) : (
+        {(discover || drilled) && (
+          <div hidden={!discover}>
+            <CatalogDiscovery
+              actions={actions}
+              byCategory={facets.categories.length > 1}
+              card={card}
+              entries={entries}
+              kind={kind}
+              narrowed={facets.sources.length > 0 || facets.categories.length > 1}
+              onCategory={onCategory}
+            />
+          </div>
+        )}
+        {!discover && (
           <CatalogFilteredCards
             card={card}
             entries={entries.slice(0, limit)}
+            grid={grid}
+            head={head}
             more={entries.length > limit}
             onMore={onMore}
           />
@@ -884,6 +904,11 @@ function AgentCatalog({
   )
 }
 
+/** Drilling swaps the shelves for one category; the key must not remount them, or Back would rebuild
+ *  the discovery paging it should return to. Every other filter still resets. */
+const catalogFilterKey = (facets: CatalogFacets, drilled: boolean) =>
+  [facets.sources, drilled ? [] : facets.categories, facets.tags].map(list => list.join(',')).join(':')
+
 /** The redesigned catalog is cards-only; classic keeps the list/card choice it persisted. */
 function useCatalogCardView(twoRow: boolean) {
   const saved = useStore($catalogCardView)
@@ -944,7 +969,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   }
 
   const filters = useCatalogFilters(kind, resetSelection)
-  const { facets, sort } = filters
+  const { chooseCategory, facets, restore, sort, toggleTag } = filters
 
   // Clearing the query only widens results, and a deep link clears it while selecting its target.
   useEffect(() => {
@@ -966,6 +991,16 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   }, [selectedEntryId])
 
   const root = useRef<HTMLDivElement>(null)
+  // The redesign scrolls the page (its catalog box gives up the wheel); Classic scrolls the tab.
+  const pageScroller = useCallback(() => {
+    const node = root.current
+
+    return (
+      (node?.closest('.page-scroll') as HTMLElement | null) ??
+      node?.querySelector<HTMLElement>('[data-catalog-scroll]') ??
+      null
+    )
+  }, [])
   useEffect(
     () => (CATALOG_POINTER_ENABLED && !redesign && root.current ? trackCatalogPointer(root.current) : undefined),
     [redesign]
@@ -1005,6 +1040,15 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     setDetailOpen(true)
   }, [])
 
+  const { active, back, drill } = useCatalogDrilldown({
+    enabled: twoRow,
+    facets,
+    onChoose: chooseCategory,
+    onRestore: restore,
+    scroller: pageScroller
+  })
+  const head = <CatalogDrilldownHead active={active} count={filtered.length} kind={kind} onBack={back} />
+
   const loadMore = useCallback(() => setLimit(value => value + PAGE_SIZE), [])
   // Installed entries get the owner's switch + ⋯ menu; the rest get a one-way +.
   // Hero cards and the detail have room to spell it out: "+ Install".
@@ -1042,15 +1086,15 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         action={entryAction(entry, variant === 'hero')}
         entry={entry}
         key={entry.id}
-        onCategory={filters.chooseCategory}
+        onCategory={drill}
         onOpen={openEntry}
         onSearch={searchFor}
-        onTag={filters.toggleTag}
+        onTag={toggleTag}
         style={placement}
         variant={variant}
       />
     ),
-    [entryAction, filters.chooseCategory, filters.toggleTag, openEntry, searchFor]
+    [drill, entryAction, openEntry, searchFor, toggleTag]
   )
   const details = selected ? (
     <CatalogDetail
@@ -1059,10 +1103,10 @@ export const CatalogBrowser = memo(function CatalogBrowser({
       entry={selected}
       kind={kind}
       management={renderInstalledDetail?.(selected)}
-      onCategory={filters.chooseCategory}
+      onCategory={drill}
       onRelated={entry => setSelectedId(entry.id)}
       onSearch={searchFor}
-      onTag={filters.toggleTag}
+      onTag={toggleTag}
       related={related}
     />
   ) : null
@@ -1074,7 +1118,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   // Row 2's Sort is standalone (after Filters) and skills-only; classic keeps its popover select.
   const sortControl = catalogSortControl(twoRow, kind, visible, sort, filters.setSort)
 
-  const filterKey = [facets.sources, facets.categories, facets.tags].map(list => list.join(',')).join(':')
+  const filterKey = catalogFilterKey(facets, Boolean(active))
 
   if (agentLayout) {
     return (
@@ -1153,11 +1197,14 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                   actions={actions}
                   card={card}
                   discover={discover}
+                  drilled={Boolean(active)}
                   entries={filtered}
                   facets={facets}
+                  grid={twoRow}
+                  head={head}
                   kind={kind}
                   limit={limit}
-                  onCategory={filters.chooseCategory}
+                  onCategory={drill}
                   onMore={loadMore}
                   scrollKey={`${filterKey}:${sort}:${deferredQuery}:${facets.installedOnly}:${facets.updatesOnly}`}
                 />

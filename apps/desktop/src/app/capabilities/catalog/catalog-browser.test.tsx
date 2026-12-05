@@ -10,7 +10,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import { PageSearchShell } from '../../page-search-shell'
 
 import { CatalogBrowser } from './catalog-browser'
-import { type CatalogKind, parseCatalog } from './catalog-data'
+import { type CatalogEntry, type CatalogKind, parseCatalog } from './catalog-data'
 import { $catalogCardView } from './store'
 
 beforeEach(() => {
@@ -25,23 +25,25 @@ afterEach(() => {
   $catalogCardView.set(true)
 })
 
-function setup(kind: CatalogKind, agentLayout = false, portal = false) {
-  const entries = parseCatalog(
-    kind,
-    ['alpha', 'beta'].map(name => ({
-      name,
-      identifier: `official/${name}`,
-      installIdentifier: `official/${name}`,
-      source: 'official',
-      tier: 'official',
-      category: name === 'alpha' ? 'memory' : 'voice',
-      description: `${name} workflow`,
-      tags: [`${name}-tag`],
-      repo: `https://github.com/example/${name}`,
-      sourceUrl: `https://github.com/example/${name}`,
-      docsUrl: `https://example.com/${name}`
-    }))
-  )
+function setup(kind: CatalogKind, agentLayout = false, portal = false, rows?: CatalogEntry[]) {
+  const entries =
+    rows ??
+    parseCatalog(
+      kind,
+      ['alpha', 'beta'].map(name => ({
+        name,
+        identifier: `official/${name}`,
+        installIdentifier: `official/${name}`,
+        source: 'official',
+        tier: 'official',
+        category: name === 'alpha' ? 'memory' : 'voice',
+        description: `${name} workflow`,
+        tags: [`${name}-tag`],
+        repo: `https://github.com/example/${name}`,
+        sourceUrl: `https://github.com/example/${name}`,
+        docsUrl: `https://example.com/${name}`
+      }))
+    )
 
   queryClient.setQueryData(['public-catalog', kind], entries)
   const onInstall = vi.fn()
@@ -186,6 +188,42 @@ it('shares the saved layout choice when moving between Skills and Plugins', () =
   expect(container.querySelector('[data-catalog-list="plugins"]')).not.toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Card view' }))
   expect($catalogCardView.get()).toBe(true)
+})
+
+// The issue's whole path: a shelf overflows into "See all", the category's own page opens, and Back
+// puts the caller under the same shelf at the same offset instead of at a filtered top.
+it('drills a shelf into its category and Back restores the exact scroll offset', async () => {
+  $shellChoice.set(true)
+  const entries = parseCatalog(
+    'skills',
+    Array.from({ length: 13 }, (_, index) => ({
+      name: `memory-${index}`,
+      identifier: `community/memory-${index}`,
+      source: 'community',
+      category: 'memory',
+      description: `Memory skill ${index}`,
+      tags: []
+    }))
+  )
+  const { container } = setup('skills', false, true, entries)
+
+  const page = container.querySelector<HTMLElement>('.page-scroll')!
+  page.scrollTop = 640
+  fireEvent.click(screen.getByRole('button', { name: 'See all' }))
+
+  expect(screen.getByRole('button', { name: 'Back to results' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: 'Memory', level: 2 })).toBeTruthy()
+  // The category page opens at its own head, so its Back is visible; the old offset is kept for it.
+  expect(page.scrollTop).toBe(0)
+  expect(container.querySelector('.catalog-grid')).not.toBeNull()
+  expect(container.querySelector('.masonry')).toBeNull()
+  await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(13))
+
+  fireEvent.click(screen.getByRole('button', { name: 'Back to results' }))
+
+  await waitFor(() => expect(screen.getByRole('button', { name: 'See all' })).toBeTruthy())
+  expect(screen.queryByRole('button', { name: 'Back to results' })).toBeNull()
+  expect(page.scrollTop).toBe(640)
 })
 
 it.each(['skills', 'plugins'] as const)('supports compact agent facet filtering and clearing for %s', async kind => {

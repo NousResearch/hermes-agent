@@ -112,3 +112,61 @@ describe('hermes:fs:logsRoot', () => {
     }
   })
 })
+
+// The Files-pane editor saves through `hermes:fs:writeText`. A save that runs
+// out of disk space must keep the file's old text: truncate-then-write left
+// it empty (Claude Desktop v18.19841.1 fixed the same loss in its Files pane).
+describe('hermes:fs:writeText', () => {
+  const save = (target: string, text: string) => electron.handlers.get('hermes:fs:writeText')!({}, target, text)
+
+  const enospc = () => Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('keeps the old text and leaves no temp file when the disk fills mid-save', async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, 'full-'))
+    const file = path.join(dir, 'notes.md')
+    fs.writeFileSync(file, 'the original notes\n')
+
+    // Every write path runs out of space after part of the new text lands,
+    // the way a real full disk fails: in-place writes truncate first.
+    vi.spyOn(fs.promises, 'writeFile').mockImplementation(async target => {
+      fs.writeFileSync(target as string, 'partial')
+      throw enospc()
+    })
+    const realOpen = fs.promises.open.bind(fs.promises)
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (...args: Parameters<typeof fs.promises.open>) => {
+      const handle = await realOpen(...args)
+      handle.writeFile = async () => {
+        await handle.write('partial')
+        throw enospc()
+      }
+
+      return handle
+    })
+
+    await expect(save(file, 'x'.repeat(4096))).rejects.toMatchObject({ code: 'ENOSPC' })
+    expect(fs.readFileSync(file, 'utf8')).toBe('the original notes\n')
+    expect(fs.readdirSync(dir)).toEqual(['notes.md'])
+  })
+
+  it('saves through a symlink into the real file, keeping the link and its mode', async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, 'link-'))
+    const real = path.join(dir, 'real.sh')
+    const link = path.join(dir, 'link.sh')
+    fs.writeFileSync(real, 'old\n', { mode: 0o750 })
+    fs.symlinkSync(real, link)
+
+    await expect(save(link, 'new\n')).resolves.toEqual({ path: link })
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true)
+    expect(fs.readFileSync(real, 'utf8')).toBe('new\n')
+
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(real).mode & 0o777).toBe(0o750)
+    }
+
+    expect(fs.readdirSync(dir).sort()).toEqual(['link.sh', 'real.sh'])
+  })
+})

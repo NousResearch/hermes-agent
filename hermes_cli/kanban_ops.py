@@ -57,6 +57,226 @@ def _cmd_tail(args: argparse.Namespace) -> int:
     return _poll_loop(args.interval, tick)
 
 
+def _spawn_state(spawned: list[tuple]) -> dict[str, tuple]:
+    """``{task_id: (current_run_id, worker_pid)}`` for tasks this pass spawned.
+
+    The printed count must be checkable, not trusted: a dispatcher that says
+    ``Spawned: 1`` and cannot show the run row and a live PID is exactly how an
+    orchestrator ends up double-dispatching (#SHA-5726).
+    """
+    ids = [tid for (tid, _who, _ws) in spawned]
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    try:
+        with kbc.connect_closing() as conn:
+            rows = conn.execute(
+                f"SELECT id, current_run_id, worker_pid FROM tasks WHERE id IN ({marks})",
+                ids,
+            ).fetchall()
+        return {row["id"]: (row["current_run_id"], row["worker_pid"]) for row in rows}
+    except Exception:
+        # Read-back is evidence, never a reason to fail the dispatch that worked.
+        return {}
+
+
+def _spawn_state_entry(state: dict[str, tuple], task_id: str) -> dict:
+    """JSON fragment for one spawned row (empty when the read-back is unavailable)."""
+    if task_id not in state:
+        return {}
+    run_id, pid = state[task_id]
+    return {"run_id": run_id, "worker_pid": pid}
+
+
+_BUCKET_LABELS = {
+    "spawn_failed": "raised",
+    "spawn_failed_blocked": "blocked",
+    "rate_limited": "rate-limited",
+    "already_claimed": "claimed",
+    "no_capacity": "out of capacity",
+    "not_ready": "not ready",
+}
+
+
+def _no_spawn_reason(
+    res: kbd.DispatchResult, buckets: dict[str, int], *, board_has_ready_work: bool = False
+) -> str:
+    """One plain sentence saying WHY this pass started nothing.
+
+    A bare ``Spawned: 0`` reads as "board empty" or as "the dispatcher is
+    broken", and both readings cause duplicate work. Every zero names its
+    reason: lock held elsewhere, capacity, lost claim, a spawn that raised, a
+    quota release, or genuinely nothing to do (#SHA-5726).
+
+    The sentence must never contradict the buckets printed above it, so when
+    more than one bucket is non-zero it names all of them instead of claiming
+    the first one accounts for every candidate. The "empty board" answer is
+    reserved for a pass that really enumerated nothing — if the board still has
+    dispatchable rows that is stated, because that is the lie this issue exists
+    to stop (AR finding 1, 2).
+    """
+    if res.skipped_locked:
+        return (
+            "another dispatcher holds this board's lock and is dispatching the same rows "
+            "(no writes from this pass)"
+        )
+    if res.capacity_reason:
+        n = len(res.capacity_deferred)
+        return (
+            f"{res.capacity_reason}. {n} ready/review row(s) wait for the next dispatcher tick "
+            f"(gateway/daemon, kanban.dispatch_interval_seconds)"
+        )
+    # One label per bucket, and the label comes from the bucket KEY only. The
+    # previous build swapped in "blocked" for every entry when any card had been
+    # blocked by the circuit breaker, so a pass with spawn_failed=1,
+    # already_claimed=1 printed "blocked=1, blocked=1" — two different counts
+    # under one name (#SHA-5726 AR 1). no_capacity is named here too, or a pass
+    # with a failed spawn plus waiting rows omits capacity entirely (AR 3).
+    named = [
+        f"{_BUCKET_LABELS[key]}={buckets[key]}"
+        for key in (
+            "spawn_failed",
+            "rate_limited",
+            "already_claimed",
+            "no_capacity",
+            "not_ready",
+        )
+        if buckets.get(key)
+    ]
+    if buckets.get("spawn_failed_blocked"):
+        # Counted apart from the parent bucket, not substituted for it.
+        named.append(f"blocked={buckets['spawn_failed_blocked']}")
+    detail = _spawn_failure_detail(res)
+    if len(named) > 1:
+        # A blocked card is in this branch too (spawn_failed + blocked are two
+        # keys), so the next step has to travel with the sentence: the per-card
+        # truth, not a generic "wait for the next tick" (#SHA-5726 AR 2).
+        next_step = _spawn_failure_next_step(res)
+        return (
+            f"{', '.join(named)} — nothing started, and the reason is not a single "
+            f"cause: read the per-row lines above"
+            + (f". {next_step}" if next_step else "")
+            + (f". {detail}" if detail else "")
+        )
+    if buckets.get("spawn_failed"):
+        if _spawn_failure_next_step(res):
+            return (
+                f"{buckets['spawn_failed']} row(s) were claimed and the spawn failed; "
+                f"{_spawn_failure_next_step(res)}"
+                + (f". {detail}" if detail else "")
+            )
+        return (
+            f"{buckets['spawn_failed']} row(s) were claimed and the spawn raised; the claim "
+            f"was released, so the card(s) wait for the next dispatcher tick"
+            + (f". {detail}" if detail else "")
+        )
+    if buckets.get("rate_limited"):
+        return (
+            f"{buckets['rate_limited']} row(s) were released to ready by a provider rate limit "
+            f"(no failure counted); they wait for the next dispatcher tick"
+        )
+    if buckets.get("already_claimed"):
+        only = not any(
+            buckets.get(k) for k in ("spawn_failed", "no_capacity", "not_ready")
+        ) and not res.rate_limited
+        if only:
+            return (
+                f"every candidate was claimed by another dispatcher first "
+                f"({buckets['already_claimed']} row(s)); those workers own the cards"
+            )
+        return (
+            f"{buckets['already_claimed']} candidate(s) were claimed by another dispatcher "
+            f"first; other rows were not claimed (see the buckets above)"
+        )
+    if buckets.get("not_ready"):
+        return f"{buckets['not_ready']} row(s) are not dispatchable yet (reasons above)"
+    if board_has_ready_work:
+        # Every bucket is zero yet the board still holds dispatchable work. This
+        # is the exact shape AR measured: a spawn raised, the card was released
+        # back to ready, and the failure was not counted anywhere. Say the
+        # half-truth out loud rather than assert an empty board.
+        return (
+            "nothing was spawned, but this board still has ready/review rows — they were "
+            "left waiting without a named reason (dispatcher bug: report it, do not re-dispatch)"
+        )
+    return "no ready or review rows on this board"
+
+
+def _spawn_failure_next_step(res: kbd.DispatchResult) -> str:
+    """What happens to a spawn failure NEXT: the truth per card, not one guess.
+
+    Three shapes, and they need three different instructions:
+
+    * the spawn merely raised and the claim was released — the card is back in
+      its lane and the next dispatcher tick picks it up again;
+    * the card was blocked by the circuit breaker on the plain failure budget —
+      ``recompute_ready`` skips it while ``consecutive_failures`` sits at the
+      limit, so it needs an operator to raise ``max_retries``/the failure limit
+      or reassign it, and it does not come back on its own;
+    * the block is sticky (explicit block, protocol violation, terminal provider)
+      — same operator action, and ``recompute_ready`` will never lift it.
+
+    Telling a blocked card it "waits for the next dispatcher tick" is the AR-2
+    defect: the next tick skips it (#SHA-5726 AR 2).
+    """
+    blocked = len(res.spawn_failed_blocked)
+    stuck = [tid for tid in res.spawn_failed_stuck if tid in res.spawn_failed_blocked]
+    if not blocked:
+        return ""
+    waits = [tid for tid in res.spawn_failed if tid not in res.spawn_failed_blocked]
+    parts = []
+    if blocked == len(res.spawn_failed):
+        parts.append(
+            f"{blocked} row(s) hit the failure limit and are blocked: the dispatcher will not "
+            f"respawn them; an operator must raise the retry budget or reassign the card"
+        )
+    else:
+        if waits:
+            parts.append(
+                f"{len(waits)} row(s) wait for the next dispatcher tick"
+            )
+        parts.append(
+            f"{blocked} hit the failure limit and are blocked for an operator "
+            f"(no automatic respawn)"
+        )
+    if stuck and len(stuck) == blocked:
+        parts.append("the block is sticky, so it will not lift on its own")
+    elif stuck:
+        parts.append(f"{len(stuck)} of the blocked cards are sticky")
+    return "; ".join(parts)
+
+
+def _spawn_failure_detail(res: kbd.DispatchResult) -> str:
+    """Name the spawn failures by kind when the buckets cannot tell them apart."""
+    parts = []
+    if res.spawn_failed_blocked:
+        parts.append(
+            f"blocked by the circuit breaker (operator action): {', '.join(res.spawn_failed_blocked)}"
+        )
+    if res.spawn_failed_infrastructure:
+        parts.append(
+            f"the host refused the worker, no retry spent: {', '.join(res.spawn_failed_infrastructure)}"
+        )
+    return "; ".join(parts)
+
+
+def _board_has_ready_work() -> bool:
+    """True when the active board still holds a row a dispatcher could act on.
+
+    Read-only, best effort, and deliberately narrow: it only decides whether a
+    pass that started nothing may say "no ready or review rows". A read error
+    answers False so an unreadable board never manufactures a bug report.
+    """
+    try:
+        with kbc.connect_closing() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM tasks WHERE status IN ('ready', 'review')"
+            ).fetchone()
+        return bool(row and int(row["n"]) > 0)
+    except Exception:
+        return False
+
+
 def _cmd_dispatch(args: argparse.Namespace) -> int:
     # Honour kanban.default_assignee, kanban.max_in_progress,
     # kanban.max_in_progress_per_profile and kanban.max_spawn with the same
@@ -91,14 +311,34 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             default_assignee=default_assignee,
             max_in_progress_per_profile=max_in_progress_per_profile,
         )
+    dry = bool(getattr(args, "dry_run", False))
+    buckets = res.bucket_counts()
+    # Read back the run + pid this pass created, so the printed count can be
+    # checked instead of trusted (#SHA-5726). Empty on dry runs: nothing ran.
+    spawn_state = _spawn_state(res.spawned) if (res.spawned and not dry) else {}
     if getattr(args, "json", False):
         _print_json({
             **{k: getattr(res, k)
                for k in ("reclaimed", "crashed", "timed_out", "stale", "auto_blocked", "promoted",
                          "reaped_terminal_workers")},
+            "dry_run": dry,
+            "buckets": buckets,
             "spawned": [
-                {"task_id": tid, "assignee": who, "workspace": ws} for (tid, who, ws) in res.spawned
+                {
+                    "task_id": tid,
+                    "assignee": who,
+                    "workspace": ws,
+                    **_spawn_state_entry(spawn_state, tid),
+                }
+                for (tid, who, ws) in res.spawned
             ],
+            "claim_lost": res.claim_lost,
+            "spawn_failed": res.spawn_failed,
+            "spawn_failed_blocked": res.spawn_failed_blocked,
+            "spawn_failed_infrastructure": res.spawn_failed_infrastructure,
+            "capacity_deferred": res.capacity_deferred,
+            "capacity_reason": res.capacity_reason,
+            "spawn_budget": res.spawn_budget,
             "skipped_unassigned": res.skipped_unassigned,
             "skipped_nonspawnable": res.skipped_nonspawnable,
             "skipped_per_profile_capped": [
@@ -128,10 +368,27 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         if items:
             print(f"  {', '.join(items)}")
     print(f"Promoted:     {res.promoted}")
-    print(f"Spawned:      {len(res.spawned)}")
-    tag = " (dry)" if args.dry_run else ""
+    # One labeled count per bucket. A single opaque total made "0" mean any of
+    # four different things, and orchestrators re-dispatched on it.
+    if dry:
+        print(f"Would spawn:  {buckets['spawned']}  (dry run — nothing was started)")
+    else:
+        print(f"Spawned:      {buckets['spawned']}")
+    print(f"Already claimed: {buckets['already_claimed']}")
+    print(f"No capacity:  {buckets['no_capacity']}")
+    print(f"Not ready:    {buckets['not_ready']}")
+    # A claim that was released after a failed spawn, and a quota release, are
+    # neither "spawned" nor "not ready": before these lines they printed nothing
+    # and the pass read as an empty board (#SHA-5726 AR finding 1).
+    if buckets["spawn_failed"]:
+        print(f"Spawn failed: {buckets['spawn_failed']}")
+    tag = " (dry)" if dry else ""
     for tid, who, ws in res.spawned:
-        print(f"  - {tid}  ->  {who}  @ {ws or '-'}{tag}")
+        run_note = ""
+        if tid in spawn_state:
+            run_id, pid = spawn_state[tid]
+            run_note = f"  run={run_id if run_id is not None else '-'} pid={pid if pid is not None else '-'}"
+        print(f"  - {tid}  ->  {who}  @ {ws or '-'}{run_note}{tag}")
     if res.auto_assigned_default:
         print(
             f"Auto-assigned to kanban.default_assignee={default_assignee!r}: "
@@ -150,10 +407,37 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         print(f"Guarded ({reason}): {tid}")
     if res.rate_limited:
         print(f"Rate-limited (released to ready, no failure counted): {', '.join(res.rate_limited)}")
+    if res.claim_lost:
+        print(f"Claimed by another dispatcher first: {', '.join(res.claim_lost)}")
+    if res.spawn_failed:
+        waits = [tid for tid in res.spawn_failed if tid not in res.spawn_failed_blocked]
+        if waits:
+            print(f"Spawn failed (claim released, card waits): {', '.join(waits)}")
+        if res.spawn_failed_blocked:
+            print(f"Spawn failed (blocked by the failure limit): {', '.join(res.spawn_failed_blocked)}")
+            if res.spawn_failed_stuck:
+                print(
+                    "  will not respawn on the next tick (operator action): "
+                    f"{', '.join(res.spawn_failed_stuck)}"
+                )
+        if res.spawn_failed_infrastructure:
+            print(f"  host refused the worker (no retry spent): {', '.join(res.spawn_failed_infrastructure)}")
     if res.skipped_locked:
         print("Skipped: another dispatcher holds this board's lock (no writes this tick)")
     if res.memory_pressure:
         print(f"Memory pressure {res.memory_pressure}: new workers restricted this tick")
+    if res.capacity_reason:
+        print(f"Capacity: {res.capacity_reason}")
+    if res.capacity_deferred:
+        shown = ", ".join(res.capacity_deferred[:10])
+        rest = len(res.capacity_deferred) - 10
+        more = f" (+{rest} more)" if rest > 0 else ""
+        print(f"Deferred to the next dispatcher tick: {shown}{more}")
+    if not dry and not res.spawned:
+        print(
+            f"Nothing started this pass: "
+            f"{_no_spawn_reason(res, buckets, board_has_ready_work=_board_has_ready_work())}"
+        )
     return 0
 
 

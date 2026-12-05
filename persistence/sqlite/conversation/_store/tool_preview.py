@@ -33,43 +33,15 @@ _GENERIC_LARGE_TEXT_TOOLS: tuple[str, ...] = (
     "session_search",
 )
 
-# Text body fields inside standard JSON tool envelopes (terminal, execute_code, read_file, etc.).
-_JSON_BODY_KEYS: tuple[str, ...] = (
-    "output",
-    "stdout",
-    "stderr",
-    "content",
-    "snapshot",
-    "matches_text",
-    "text",
-    "markdown",
-    "body",
-)
-
-# Small scalar metadata keys preserved when slicing a standard JSON tool envelope so Desktop
-# keeps exit codes, error/success status, line counts, durations, and target labels accurate.
-_JSON_SCALAR_KEYS: tuple[str, ...] = (
-    "exit_code",
-    "success",
-    "ok",
-    "status",
-    "duration_s",
-    "duration_seconds",
-    "elapsed_s",
-    "total_lines",
-    "file_size",
-    "total_count",
-    "count",
-    "truncated",
-    "next_offset",
-    "is_binary",
-    "output_total_chars",
-    "path",
-    "file",
-    "filepath",
-    "url",
-    "title",
-    "command",
+# The JSON tool envelopes a preview slices in place, as (tool names, text body keys, scalar keys): the bodies
+# are cut to the preview length while `error` and the scalars (exit codes, line counts, targets) survive, so
+# Desktop's status badges stay accurate. Every other tool output is cut as raw text. Both the SQL projection
+# and the reference backend's Python mirror are built from this one table.
+_ENVELOPE_FAMILIES: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
+    (("terminal", "execute_code"), ("output", "stdout", "stderr"),
+     ("exit_code", "success", "ok", "status", "duration_s", "duration_seconds")),
+    (("read_file",), ("content",), ("total_lines", "file_size", "path", "truncated", "next_offset", "is_binary")),
+    (("search_files", "browser_snapshot"), ("matches_text", "snapshot"), ("total_count", "count", "truncated", "url", "title")),
 )
 
 _DELIVERY_COMMAND_RE = re.compile(r"-p\s+.*chat.*-q\s+.*Message from", re.IGNORECASE | re.DOTALL)
@@ -119,46 +91,23 @@ def _json_envelope_preview_sql(alias: str, limit_expr: str) -> str:
     redundant JSON parses on generic/plain-text tool outputs."""
     col = f"{alias}.content"
     tname = f"COALESCE({alias}.tool_name, '')"
-
-    term_pairs = ", ".join([
-        f"'output', {_json_body_slice_expr(col, 'output', limit_expr)}",
-        f"'stdout', {_json_body_slice_expr(col, 'stdout', limit_expr)}",
-        f"'stderr', {_json_body_slice_expr(col, 'stderr', limit_expr)}",
-        f"'error', {_json_scalar_expr(col, 'error', limit_expr)}",
-        *(f"'{k}', {_json_scalar_expr(col, k, '256')}" for k in ("exit_code", "success", "ok", "status", "duration_s", "duration_seconds")),
-    ])
-    term_has_body = (
-        f"(json_type({col}, '$.output') = 'text' OR json_type({col}, '$.stdout') = 'text' "
-        f"OR json_type({col}, '$.stderr') = 'text')"
-    )
-
-    read_pairs = ", ".join([
-        f"'content', {_json_body_slice_expr(col, 'content', limit_expr)}",
-        f"'error', {_json_scalar_expr(col, 'error', limit_expr)}",
-        *(f"'{k}', {_json_scalar_expr(col, k, '256')}" for k in ("total_lines", "file_size", "path", "truncated", "next_offset", "is_binary")),
-    ])
-    read_has_body = f"json_type({col}, '$.content') = 'text'"
-
-    search_pairs = ", ".join([
-        f"'matches_text', {_json_body_slice_expr(col, 'matches_text', limit_expr)}",
-        f"'snapshot', {_json_body_slice_expr(col, 'snapshot', limit_expr)}",
-        f"'error', {_json_scalar_expr(col, 'error', limit_expr)}",
-        *(f"'{k}', {_json_scalar_expr(col, k, '256')}" for k in ("total_count", "count", "truncated", "url", "title")),
-    ])
-    search_has_body = f"(json_type({col}, '$.matches_text') = 'text' OR json_type({col}, '$.snapshot') = 'text')"
-
-    # SQLite does not guarantee AND short-circuiting, so json_type/json_extract live strictly
-    # inside the `CASE WHEN json_valid(...)` branch.
-    return (
-        f"CASE "
-        f"WHEN {tname} IN ('terminal', 'execute_code') AND substr(ltrim({col}), 1, 1) = '{{' AND json_valid({col}) "
-        f"THEN CASE WHEN {term_has_body} THEN json_patch('{{}}', json_object({term_pairs})) ELSE substr({col}, 1, {limit_expr}) END "
-        f"WHEN {tname} = 'read_file' AND substr(ltrim({col}), 1, 1) = '{{' AND json_valid({col}) "
-        f"THEN CASE WHEN {read_has_body} THEN json_patch('{{}}', json_object({read_pairs})) ELSE substr({col}, 1, {limit_expr}) END "
-        f"WHEN {tname} IN ('search_files', 'browser_snapshot') AND substr(ltrim({col}), 1, 1) = '{{' AND json_valid({col}) "
-        f"THEN CASE WHEN {search_has_body} THEN json_patch('{{}}', json_object({search_pairs})) ELSE substr({col}, 1, {limit_expr}) END "
-        f"ELSE substr({col}, 1, {limit_expr}) END"
-    )
+    branches = []
+    for names, body_keys, scalar_keys in _ENVELOPE_FAMILIES:
+        pairs = ", ".join([
+            *(f"'{k}', {_json_body_slice_expr(col, k, limit_expr)}" for k in body_keys),
+            f"'error', {_json_scalar_expr(col, 'error', limit_expr)}",
+            *(f"'{k}', {_json_scalar_expr(col, k, '256')}" for k in scalar_keys),
+        ])
+        has_body = " OR ".join(f"json_type({col}, '$.{k}') = 'text'" for k in body_keys)
+        # SQLite does not guarantee AND short-circuiting, so json_type/json_extract live strictly
+        # inside the `CASE WHEN json_valid(...)` branch.
+        branches.append(
+            f"WHEN {tname} IN ({', '.join(repr(n) for n in names)}) "
+            f"AND substr(ltrim({col}), 1, 1) = '{{' AND json_valid({col}) "
+            f"THEN CASE WHEN ({has_body}) THEN json_patch('{{}}', json_object({pairs})) "
+            f"ELSE substr({col}, 1, {limit_expr}) END "
+        )
+    return f"CASE {''.join(branches)}ELSE substr({col}, 1, {limit_expr}) END"
 
 
 def _eligibility_sql(alias: str, limit_expr: str, whole_names_sql: str, generic_names_sql: str) -> str:
@@ -305,7 +254,7 @@ def apply_tool_preview_python(
                 out.append(msg)
                 continue
 
-        msg["content"] = _slice_content_python(content, limit)
+        msg["content"] = _slice_content_python(content, limit, tool_name)
         msg["content_truncated"] = True
         msg["content_bytes"] = len(content.encode("utf-8"))
         msg["content_chars"] = len(content)
@@ -313,37 +262,30 @@ def apply_tool_preview_python(
     return out
 
 
-def _slice_content_python(content: str, limit: int) -> str:
-    stripped = content.lstrip()
-    if stripped.startswith("{"):
-        try:
-            parsed = json.loads(content)
-        except ValueError:
-            parsed = None
-        if isinstance(parsed, dict):
-            body_lens = {k: len(parsed[k]) for k in _JSON_BODY_KEYS if isinstance(parsed.get(k), str)}
-            body_sum = sum(body_lens.values())
-            if body_sum > 0 and (any(n > limit for n in body_lens.values()) or body_sum * 2 >= len(content)):
-                rebuilt: dict[str, Any] = {}
-                both_std = isinstance(parsed.get("stdout"), str) and isinstance(parsed.get("stderr"), str)
-                for k in _JSON_BODY_KEYS:
-                    val = parsed.get(k)
-                    if isinstance(val, str):
-                        cap = max(limit // 2, 1) if (both_std and k in ("stdout", "stderr")) else limit
-                        rebuilt[k] = val[:cap]
-                err = parsed.get("error")
-                if isinstance(err, (bool, int, float)):
-                    rebuilt["error"] = err
-                elif isinstance(err, str):
-                    rebuilt["error"] = err[:limit]
-                for k in _JSON_SCALAR_KEYS:
-                    val = parsed.get(k)
-                    if isinstance(val, (bool, int, float)):
-                        rebuilt[k] = val
-                    elif isinstance(val, str):
-                        rebuilt[k] = val[:256]
-                return json.dumps(rebuilt, separators=(",", ":"))
-    return content[:limit]
+def _slice_content_python(content: str, limit: int, tool_name: str) -> str:
+    """Python mirror of :func:`_json_envelope_preview_sql` (``ltrim`` strips spaces only, as in SQLite)."""
+    family = next((f for f in _ENVELOPE_FAMILIES if tool_name in f[0]), None)
+    if family is None or not content.lstrip(" ").startswith("{"):
+        return content[:limit]
+    try:
+        parsed = json.loads(content)
+    except ValueError:
+        return content[:limit]
+    _names, body_keys, scalar_keys = family
+    if not isinstance(parsed, dict) or not any(isinstance(parsed.get(k), str) for k in body_keys):
+        return content[:limit]
+    both_std = isinstance(parsed.get("stdout"), str) and isinstance(parsed.get("stderr"), str)
+    rebuilt: dict[str, Any] = {}
+    for key in body_keys:
+        if isinstance(parsed.get(key), str):
+            rebuilt[key] = parsed[key][:max(limit // 2, 1) if both_std and key in ("stdout", "stderr") else limit]
+    for key, cap in (("error", limit), *((k, 256) for k in scalar_keys)):
+        value = parsed.get(key)
+        if isinstance(value, (bool, int, float)):
+            rebuilt[key] = value
+        elif isinstance(value, str):
+            rebuilt[key] = value[:cap]
+    return json.dumps(rebuilt, separators=(",", ":"), ensure_ascii=False)
 
 
 def fetch_rows_by_ids_with_preview(

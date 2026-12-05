@@ -419,6 +419,7 @@ interface CatalogControlRowsProps {
   twoRow: boolean
   updateCount: number
   cardView: boolean
+  drilldownActive: boolean
   onToggleView: () => void
 }
 
@@ -443,6 +444,7 @@ function CatalogControlRows({
   twoRow,
   updateCount,
   cardView,
+  drilldownActive,
   onToggleView
 }: CatalogControlRowsProps) {
   const filterBar = (
@@ -484,9 +486,15 @@ function CatalogControlRows({
 
   return (
     <PageStickySecondaryControls>
-      <CatalogSearchHeader hints={searchHints} kind={kind} onQueryChange={onQueryChange} query={query} />
+      <CatalogSearchHeader
+        actions={drilldownActive ? headerActions : undefined}
+        hints={searchHints}
+        kind={kind}
+        onQueryChange={onQueryChange}
+        query={query}
+      />
       {filterBar}
-      {headerActions ? <div className="catalog-row-actions">{headerActions}</div> : null}
+      {!drilldownActive && headerActions ? <div className="catalog-row-actions">{headerActions}</div> : null}
     </PageStickySecondaryControls>
   )
 }
@@ -1284,6 +1292,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
             actions={actions}
             cardView={cardView}
             categories={categories}
+            drilldownActive={Boolean(drilldownActive)}
             facets={facets}
             filters={filters}
             headerActions={headerActions}

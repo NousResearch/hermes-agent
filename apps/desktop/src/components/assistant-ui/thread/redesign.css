@@ -13,6 +13,9 @@
   --portal-conversation-body-size: calc(var(--portal-type-body-size) * var(--chat-text-scale, 1));
   --portal-conversation-meta-size: calc(var(--portal-type-meta-size) * var(--chat-text-scale, 1));
   --portal-conversation-meta-line: calc(1rem * var(--chat-text-scale, 1));
+  /* The factor a transcript line drawn at a fixed size (a room's author, notice and typing lines,
+     a tool's counts and output) multiplies its size by; unset, so 1, in the classic shell. */
+  --conversation-meta-scale: var(--chat-text-scale, 1);
   --dt-line-height: 1.6;
   --message-text-indent: 0px;
   --paragraph-gap: 0.75rem;

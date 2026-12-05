@@ -1724,8 +1724,6 @@ class TestConfigNormalizationDoesNotOverwriteUserValues:
         assert "max_turns" not in raw.get("agent", {})
         assert raw["memory"]["user_char_limit"] == 2200
 
-
-
     def test_normalize_max_turns_does_not_inject_default(self):
         result = _normalize_max_turns_config(
             {"_config_version": DEFAULT_CONFIG["_config_version"]}

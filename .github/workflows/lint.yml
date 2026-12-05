@@ -204,6 +204,15 @@ jobs:
       - name: Forbid unmarked macOS fakes in tests
         run: python scripts/ci/check_os_marker_fakes.py
 
+      # Agent-facing text is enforced, not remembered: the 32,000-char delivery cap for
+      # AGENTS.md (agent/subdirectory_hints.py truncates the tail past it, so a longer file
+      # literally cannot be read), backticked path drift, and per-file ratchets for the
+      # 2,000-line limit, literal-key if/elif ladders, foreign-cmdline identity, ~/.hermes
+      # path literals, and tests that read source text. AGENTS.md keeps only what no check
+      # can decide.
+      - name: Agent-facing docs + code-shape contracts
+        run: python scripts/ci/check_agent_docs.py --strict
+
       # Advisory: profile-scope hazard shapes on the lines this PR adds (child env from os.environ,
       # raw os.getenv of a platform credential, HOME-only RPC binding, bare-PID liveness). One
       # process serves many profiles; every pattern leaked the launch profile at least once. Printed

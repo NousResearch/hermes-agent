@@ -184,38 +184,8 @@ source .venv/bin/activate   # or: source venv/bin/activate
 
 ## Project Structure
 
-Counts shift constantly; the filesystem is canonical. Load-bearing entry points:
-
-```
-hermes-agent/
-├── run_agent.py          # AIAgent facade; the turn loop lives in agent/turn_*.py
-├── model_tools.py        # Tool orchestration, discover_builtin_tools(), handle_function_call()
-├── toolsets.py           # TOOLSETS dict, _HERMES_CORE_TOOLS
-├── cli.py                # HermesCLI (REPL, slash dispatch) + hermes_cli/cli_*_mixin.py
-├── hermes_state.py       # SessionDB facade; hermes_state_*.py siblings
-├── hermes_constants.py   # get_hermes_home(), display_hermes_home() — profile-aware paths
-├── hermes_logging.py     # agent.log / errors.log / gateway.log (profile-aware)
-├── batch_runner.py       # Parallel batch processing
-├── agent/                # turn_*.py loop phases, providers, memory, compression, prompt builder
-├── hermes_cli/           # CLI subcommands, setup, config, plugins loader, skins, updater
-│   └── web_routers/      # Dashboard FastAPI routers (one per surface); web_server.py mounts them
-├── tools/                # Tool implementations, auto-discovered via tools/registry.py
-│   └── environments/     # Terminal backends (local, docker, ssh, modal, daytona, singularity)
-├── gateway/              # run.py facade + run_*.py phases + session*.py + platforms/
-│   ├── platforms/        # One adapter per platform; see platforms/ADDING_A_PLATFORM.md
-│   └── builtin_hooks/    # Always-registered gateway hooks (extension point; none shipped)
-├── plugins/              # memory/, context_engine/, model-providers/, kanban/, image_gen/, ...
-├── skills/               # Built-in skills (by category)   optional-skills/: shipped, not active
-├── ui-tui/               # Ink (React) terminal UI — `hermes --tui`
-├── tui_gateway/          # Python JSON-RPC backend for TUI + Desktop — server.py + methods_*.py
-├── apps/desktop/         # Electron desktop app (+ apps/shared JSON-RPC client)   web/: dashboard SPA
-├── acp_adapter/          # ACP server (VS Code / Zed / JetBrains)
-├── cron/                 # jobs.py + scheduler.py (+ scheduler_*.py)
-├── evals/                # Offline benchmarks (codebase_navigability/, compaction/, ...)
-├── scripts/              # run_tests.sh, release.py, check_compat_pointers.py, ci/
-├── website/              # Docusaurus docs (developer-guide/ holds the long-form area docs)
-└── tests/                # Pytest suite (~39k tests / ~3.7k files, Sep 2026)
-```
+Counts shift constantly; the filesystem is canonical (`ls`, then the routing table below). Only
+the non-obvious wiring is worth stating:
 
 **User state:** `~/.hermes/config.yaml` (settings), `~/.hermes/.env` (secrets only),
 `~/.hermes/logs/` (`agent.log` INFO+, `errors.log` WARNING+, `gateway.log`); all
@@ -223,6 +193,7 @@ profile-aware via `get_hermes_home()`. Browse logs with `hermes logs [--follow] 
 
 **Dependency chain:** `tools/registry.py` (no deps) ← `tools/*.py` (register at import) ←
 `model_tools.py` (discovery) ← `run_agent.py`, `cli.py`, `batch_runner.py`, `environments/`.
+Extensions arrive through `plugins/` and `skills/`, never by growing that chain.
 
 ### Facade + siblings layout (Sep 2026 decomposition)
 
@@ -246,10 +217,9 @@ families: `hermes_state.py` (21), `gateway/run.py` (15), `tools/mcp_tool.py` (15
   in-tree code or tests; `scripts/check_compat_pointers.py` runs in CI, and
   `-W error::hermes_cli.plugin_compat.HermesPluginCompatWarning` catches them in the suite.
   They are removed 2026-09-14 by reverting one commit. Import from the defining module.
-- **Don't recreate god files.** A file passing ~2,000 lines or a function passing ~300 lines /
-  cyclomatic complexity 30 is the signal to split along `<stem>_<topic>` FIRST, in its own
-  commit. New behaviour goes in a new or topical sibling — never appended to a facade.
-- **No `if/elif` ladders ≥ 4 branches keyed on a name/kind** — use a dict/table → handler
+- **File size and literal-key `if/elif` ladders are machine-gated** (`scripts/ci/check_agent_docs.py
+  --strict`: 2,000-line ratchet, 4-branch cap). The fix a check cannot suggest: split along
+  `<stem>_<topic>` in its own commit, and replace a ladder with a dict → handler table
   (`_SLASH_DISPATCH` in `cli.py`, `_command_handler_table` in the gateway are the shape).
 - **No re-export shims for internal moves** ("keep the old name importable"). Internal paths
   are not API; external compat is handled ONCE by the compat layer, not per PR.

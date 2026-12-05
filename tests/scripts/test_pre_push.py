@@ -370,6 +370,33 @@ def test_rename_sources_and_mts_cts_select_workspaces(tmp_path):
     assert "health" in pre_push._select_fast_guards(["apps/bootstrap-installer/src/helper.mts"])
 
 
+def test_every_workspace_oxlint_job_tolerates_config_ignored_only_changes(tmp_path):
+    # A push whose only change in a workspace is a file its oxlint config ignores (e.g. the
+    # regenerated apps/shared/src/gateway-contract.generated.ts) must not fail with oxlint's
+    # "No files found to lint"; every workspace oxlint job, direct or diff-scoped, must opt out.
+    repo = tmp_path / "repo"
+    changed = []
+    for ws in pre_push.WORKSPACES:
+        rel = f"{ws.root}/{ws.lint_roots[0]}gen.generated.ts"
+        changed.append(rel)
+    for rel in (*changed, "scripts/ci/oxlint-check.mjs", "node_modules/oxlint/bin/oxlint"):
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("", encoding="utf-8")
+
+    jobs, _ = pre_push.plan_checks(repo, changed, "base", "head", ruff_cmd=["ruff"], has_js_tools=True)
+    oxlint_jobs = {j.label: j for j in jobs if j.label.startswith("oxlint (")}
+    assert len(oxlint_jobs) == len(pre_push.WORKSPACES)
+    for ws in pre_push.WORKSPACES:
+        job = oxlint_jobs[f"oxlint ({ws.name}, 1 file(s))"]
+        if ws.diff_scoped_oxlint:
+            # Covered by tests-js/oxlint-check.test.mjs (ignored-only targets pass, errors still fail).
+            assert job.argv[1].endswith("oxlint-check.mjs"), ws.name
+        else:
+            assert "--no-error-on-unmatched-pattern" in job.argv, ws.name
+            assert "--deny-warnings" in job.argv, ws.name
+
+
 def test_empty_stdin_does_nothing_and_head_other_uses_snapshot(tmp_path, monkeypatch):
     repo = _init_repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")

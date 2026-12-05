@@ -530,7 +530,7 @@ function collectBaseWarningCounts({ oxlintBin, scope, candidateFiles, targets })
     }
     const flagArgs = extractFlagArgs(targets)
 
-    const res = spawnSync(process.execPath, [oxlintBin, '--format', 'json', ...flagArgs, ...fileArgs], {
+    const res = spawnSync(process.execPath, [oxlintBin, '--format', 'json', '--no-error-on-unmatched-pattern', ...flagArgs, ...fileArgs], {
       cwd: baseCwd,
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
@@ -672,7 +672,9 @@ function parseArgs(argv) {
 export function runOxlintCheck(argv, { cwd = process.cwd() } = {}) {
   const { base, targets } = parseArgs(argv)
   const oxlintBin = findOxlintBin(cwd)
-  const res = spawnSync(process.execPath, [oxlintBin, '--format', 'json', ...targets], {
+  // Targets that the workspace config ignores (e.g. generated files) lint zero files; treat that
+  // as clean instead of oxlint's non-JSON "No files found to lint" exit 1.
+  const res = spawnSync(process.execPath, [oxlintBin, '--format', 'json', '--no-error-on-unmatched-pattern', ...targets], {
     cwd,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,

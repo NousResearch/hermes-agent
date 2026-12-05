@@ -14,7 +14,7 @@ from typing import Dict
 
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.turn_lineage import mark_turn_child_env
-from terminal_backends.workspace_paths import _registered_task_cwd_override
+from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
 from tools.terminal_tool import get_session_cwd
 
 # Logger name kept as the origin module's so existing log expectations hold.
@@ -321,7 +321,8 @@ def _child_cwd_ladder(mode: str, staging_dir: str, task_id: str = "") -> tuple[s
             return session_cwd, missing
         missing = missing or str(session_cwd or "")
     raw = scope_terminal_cwd().strip()
-    configured = os.path.expanduser(raw) if raw else ""
+    # "auto", "cwd" and "." mean "not configured": no directory to look for, or to report as gone.
+    configured = "" if raw.lower() in _TERMINAL_CWD_SENTINELS else os.path.expanduser(raw)
     if configured and os.path.isdir(configured):
         return configured, missing
     missing = missing or configured

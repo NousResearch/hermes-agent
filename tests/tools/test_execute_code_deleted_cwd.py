@@ -9,7 +9,9 @@ import shutil
 import pytest
 
 from model_tools import handle_function_call
+from terminal_backends.local import LocalEnvironment
 from tests.tools._child_env_fixtures import child_env  # the fixture, taken by name below
+from tools.mcp.transport import _interpolate_env_vars
 
 _PRINT_CWD = {"code": "import os; print(os.getcwd())"}
 
@@ -27,9 +29,10 @@ def _execute_code(task_id):
 
 @pytest.mark.platforms("posix")
 @pytest.mark.usefixtures("child_env")
-def test_execute_code_still_runs_and_says_where_after_the_launch_directory_is_deleted(tmp_path, monkeypatch):
+def test_tools_still_answer_after_the_directory_hermes_was_started_in_is_deleted(tmp_path, monkeypatch):
     launch = tmp_path / "launch-dir-gone"
     launch.mkdir()
+    (tmp_path / "note.txt").write_text("kept")  # the fixture's HOME is tmp_path
     monkeypatch.setenv("TERMINAL_CWD", str(launch))
     monkeypatch.chdir(launch)  # teardown puts the runner back in a directory that exists
     shutil.rmtree(launch)
@@ -37,8 +40,20 @@ def test_execute_code_still_runs_and_says_where_after_the_launch_directory_is_de
     result, ran_in = _execute_code("launch-gone")
 
     assert os.path.isdir(ran_in)
-    assert "launch-dir-gone" in result["cwd_fallback"]
+    assert "launch-dir-gone" in result["cwd_fallback"]  # the configured directory is the one named
+    assert "os.chdir()" in result["cwd_fallback"]  # the remedy that moves the next script everywhere
     assert os.path.samefile(_directory_the_notice_names(result["cwd_fallback"]), ran_in)
+
+    # With nothing configured only the process's own directory is missing. The notice says so, and
+    # the other readers of that directory answer from the home folder instead of raising.
+    monkeypatch.delenv("TERMINAL_CWD")
+    unnamed, _ = _execute_code("launch-gone-unnamed")
+    assert "the directory it was started in" in unnamed["cwd_fallback"]
+    read = json.loads(handle_function_call(
+        "read_file", {"path": "note.txt"}, task_id="launch-gone-unnamed", session_id="launch-gone-unnamed"))
+    assert "kept" in read.get("content", ""), read
+    assert os.path.isabs(_interpolate_env_vars("${workspaceFolder}"))  # an MCP server's config
+    assert os.path.isabs(LocalEnvironment(cwd="relative-project").cwd)  # a relative terminal.cwd
 
 
 @pytest.mark.platforms("posix")

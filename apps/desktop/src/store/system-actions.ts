@@ -5,7 +5,7 @@ import { getActionStatus, getStatus, hermesApi, restartGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { sharedGatewayProfiles } from '@/lib/shared-gateway-restart'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
-import { clearAgentPluginRestartRequired } from '@/store/agent-plugins'
+import { clearAgentPluginRestartAfterGatewayRestart } from '@/store/agent-plugins'
 import { confirm } from '@/store/confirm'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { notify, notifyError } from '@/store/notifications'
@@ -144,7 +144,7 @@ export async function runGatewayRestart(profile?: ProfileScope): Promise<boolean
       notify({ kind: 'success', message: translateNow('commandCenter.sharedGatewayRestarted', shared.length) })
     }
 
-    clearAgentPluginRestartRequired(profile)
+    clearAgentPluginRestartAfterGatewayRestart(profile, shared ?? [])
 
     return true
   } catch (err) {
@@ -176,7 +176,7 @@ export async function watchGatewayRestartOutcome(profile?: ProfileScope): Promis
 
   try {
     await awaitAction(GATEWAY_RESTART_ACTION, profile)
-    clearAgentPluginRestartRequired(profile)
+    clearAgentPluginRestartAfterGatewayRestart(profile)
 
     return true
   } catch {

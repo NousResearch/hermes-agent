@@ -7,6 +7,7 @@ import {
   $agentPluginsPendingRestart,
   $agentPluginsProfile,
   type AgentPluginRow,
+  clearAgentPluginRestartAfterGatewayRestart,
   clearAgentPluginRestartRequired,
   type GatewayRequest,
   inspectAgentPlugin,
@@ -496,7 +497,7 @@ describe('toggleAgentPlugin restart-required outcome (HADESK-215)', () => {
     })
     await toggleAgentPlugin(ownerB as GatewayRequest, 'demo', true, 'Failed', 'workbot')
 
-    clearAgentPluginRestartRequired({ connectionId: 'conn-a', profile: 'workbot' })
+    clearAgentPluginRestartAfterGatewayRestart({ connectionId: 'conn-a', profile: 'workbot' })
     expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(false)
     expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerB.ownerKey)).toBe(true)
 

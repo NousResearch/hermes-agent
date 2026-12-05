@@ -1799,6 +1799,7 @@ def register(ctx) -> None:
         setup_fn=interactive_setup, apply_yaml_config_fn=_apply_yaml_config, cron_deliver_env_var="WHATSAPP_HOME_CHANNEL",
         standalone_sender_fn=_standalone_send, max_message_length=4096, emoji="💬", allow_update_command=True,
         platform_hint=_PLATFORM_HINT,
+        latest_text_reply_anchor=True,
         # Baileys bridge supports /edit.
         display_tier="medium",
         env_overrides=gateway_env.ENV_OVERRIDES,

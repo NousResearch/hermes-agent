@@ -1,0 +1,18 @@
+manifest_version: 1
+name: simplelisten
+connector_slug: simplelisten
+description: Turn articles, newsletters, notes, and finished AI answers into episodes in a personal podcast feed.
+source: https://simplelisten.com/listen-to-chatgpt
+transport:
+  type: http
+  url: https://simplelisten.com/mcp
+auth:
+  type: oauth
+suggest:
+  keywords:
+    - simplelisten
+  hosts:
+    - simplelisten.com
+post_install: |
+  On first connection, authorize Hermes in your SimpleListen account.
+  Restart the session to load the tools.

@@ -205,7 +205,7 @@ describe('Bot Mode roster sections', () => {
 
   /** Each section heading inside a machine with the agents under it, in render order. */
   const sectionsShown = () =>
-    [...document.querySelectorAll<HTMLElement>('.portal-agent-section')].map(section => [
+    [...window.document.querySelectorAll<HTMLElement>('.portal-agent-section')].map(section => [
       section.getAttribute('aria-label'),
       ...[...section.querySelectorAll('[data-slot="agent-group"]')].map(card => card.getAttribute('aria-label'))
     ])

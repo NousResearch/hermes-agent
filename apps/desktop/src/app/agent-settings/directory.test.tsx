@@ -354,7 +354,7 @@ describe('Bot Mode roster sections on the Agents page', () => {
 
   /** Each section with the agents its grid shows, in render order. */
   const sectionsShown = () =>
-    [...document.querySelectorAll<HTMLElement>('.agent-directory-group')].map(group => [
+    [...window.document.querySelectorAll<HTMLElement>('.agent-directory-group')].map(group => [
       group.getAttribute('aria-label'),
       ...[...group.querySelectorAll('.agent-directory-card')].map(card => card.getAttribute('aria-label'))
     ])
@@ -421,7 +421,7 @@ describe('Bot Mode roster sections on the Agents page', () => {
       [expect.stringMatching(/unassigned/i), 'Notes · Laptop']
     ])
     // The page's own count is still every agent.
-    expect(document.querySelector('[data-slot="portal-section"] > [data-slot="portal-section-head"]')?.textContent).toBe(
+    expect(window.document.querySelector('[data-slot="portal-section"] > [data-slot="portal-section-head"]')?.textContent).toBe(
       'Your agents3'
     )
 
@@ -480,7 +480,7 @@ describe('Bot Mode roster sections on the Agents page', () => {
     // Membership is filed (beforeEach) but no section exists: the one difference from Bot Mode off is
     // New section, the way a first section gets made; take it out and the page is the same, byte for byte.
     expect(surfaceOf('New section')).toBe(off)
-    expect(document.querySelector('.agent-directory-group')).toBeNull()
+    expect(window.document.querySelector('.agent-directory-group')).toBeNull()
   })
 
   it('shows nothing new with Bot Mode off, even with stale section data', () => {

@@ -6,12 +6,9 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import queue
 import signal
 import subprocess
 import sys
-import time
-import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -81,45 +78,21 @@ class TuiHost:
         timeout: float = TURN_TIMEOUT,
     ) -> tuple[str, list[dict[str, Any]]]:
         """Submit one prompt, answer server→client ``approval`` requests via ``decide``, and wait for completion."""
-        assert self.proc.stdin is not None
-        submit_id = f"approve-submit-{uuid.uuid4().hex[:8]}"
-        self.proc.stdin.write(json.dumps({
-            "jsonrpc": "2.0", "id": submit_id, "method": "prompt.submit",
-            "params": {"session_id": sid, "text": text},
-        }) + "\n")
-        self.proc.stdin.flush()
         approvals: list[dict[str, Any]] = []
-        deadline = time.monotonic() + timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise AssertionError(f"no 'message.complete' within {timeout}s\nhost stderr:\n{self.cap.stderr[-2000:]}")
-            try:
-                raw = self.cap.stdout_lines.get(timeout=min(remaining, 0.5))
-            except queue.Empty:
-                continue
-            if raw is None:
-                raise AssertionError(f"JSON-RPC transport closed\nhost stderr:\n{self.cap.stderr[-2000:]}")
-            msg = json.loads(raw)
-            if msg.get("id") == submit_id:
-                assert "error" not in msg, f"prompt.submit failed: {msg['error']}"
-            elif "id" in msg and msg.get("method") == "approval":
-                approvals.append(msg)
-                choice = decide(msg)
-                self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"choice": choice}}) + "\n")
-                self.proc.stdin.flush()
-            elif "id" in msg and "method" in msg:
-                self.proc.stdin.write(json.dumps({
-                    "jsonrpc": "2.0", "id": msg["id"],
-                    "error": {"code": -32601, "message": f"unexpected server request: {msg.get('method')}"},
-                }) + "\n")
-                self.proc.stdin.flush()
-            elif msg.get("method") == "event":
-                ev = msg.get("params") or {}
-                self.rpc.events.append(ev)
-                if ev.get("type") == "message.complete" and ev.get("session_id") == sid:
-                    out = (ev.get("payload") or {}).get("text")
-                    return (out if isinstance(out, str) else json.dumps(out)), approvals
+
+        def handle_request(msg: dict[str, Any]) -> dict[str, Any] | None:
+            if msg.get("method") != "approval":
+                return None
+            approvals.append(msg)
+            return {"choice": decide(msg)}
+
+        prev = self.rpc.on_server_request
+        self.rpc.on_server_request = handle_request
+        try:
+            reply = self.turn(sid, text, timeout=timeout)
+        finally:
+            self.rpc.on_server_request = prev
+        return reply, approvals
 
 
 @contextlib.contextmanager

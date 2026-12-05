@@ -1226,7 +1226,7 @@ def export_scratch_tmp_env() -> bool:
     """Boot hook: apply :func:`apply_scratch_tmp_env` to this process and reset ``tempfile``'s
     cached default so ``tempfile.gettempdir()`` follows. Call again after anything that
     re-homes the process (``--profile`` resolution); a user-set temp var is never overridden,
-    and the home's scratch dir is offered its hourly prune either way."""
+    and a scratch dir the home already has is offered its hourly prune either way."""
     changed = apply_scratch_tmp_env(os.environ)
     if changed:
         import tempfile
@@ -1235,9 +1235,11 @@ def export_scratch_tmp_env() -> bool:
         # A temp var the user or the OS already set is left alone (macOS exports TMPDIR to every
         # process, git-bash sets all three), so the scratch dir was never asked for above, and
         # nothing else on the boot path asks for it. Hermes still works in it (the system prompt
-        # names it): this home's root gets its prune here, with the home resolved as above.
+        # names it), so an existing one gets its prune here; a home without one is not touched.
         with contextlib.suppress(RuntimeError, OSError):
-            get_scratch_dir(get_process_hermes_home())
+            scratch = get_process_hermes_home() / "cache" / "scratch"
+            if scratch.is_dir():
+                _prune_scratch_dir_once(scratch)
     return changed
 
 

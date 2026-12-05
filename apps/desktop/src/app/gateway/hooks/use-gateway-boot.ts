@@ -608,7 +608,7 @@ export function useGatewayBoot({
         return
       }
 
-      let runPostReconnectRefresh = false
+      let refreshRevision: number | null = null
 
       try {
         // Drop a stale REMOTE backend cache before re-dialing. After sleep/wake a
@@ -709,7 +709,7 @@ export function useGatewayBoot({
         // A manual retry may finish after the user has moved to another route.
         if (!manual || (isActivePrimary() && gatewayActivationEpoch() === manual.activationEpoch)) {
           reconcileBusyStatesOnReconnect()
-          runPostReconnectRefresh = true
+          refreshRevision = dialRevision
         }
 
         wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
@@ -749,10 +749,12 @@ export function useGatewayBoot({
         }
       }
 
-      if (runPostReconnectRefresh) {
+      if (refreshRevision !== null) {
+        const shouldPublish = () => !cancelled && primaryRouteRevision === refreshRevision
+
         await Promise.all([
-          callbacksRef.current.refreshHermesConfig().catch(() => undefined),
-          callbacksRef.current.refreshSessions().catch(() => undefined)
+          callbacksRef.current.refreshHermesConfig(false, shouldPublish).catch(() => undefined),
+          callbacksRef.current.refreshSessions(shouldPublish).catch(() => undefined)
         ])
       }
     }

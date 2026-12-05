@@ -687,7 +687,7 @@ function ConfigSettingsInner({
                 ? VOICE_MODE_LABELS
                 : undefined
           }
-          profile={writeScope ?? scopeProfile}
+          profile={writeScope ?? requestScope}
           schema={field}
           schemaKey={key}
           segmented={compactAgent && key === 'voice.voice_chat_mode'}

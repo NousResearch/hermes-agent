@@ -140,11 +140,14 @@ async def test_publish_pending_never_emits_an_overtaken_stale_snapshot(tmp_path,
     authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
     live = authority.sessions[ref.session_id]
     info_frames = []
+    loop = asyncio.get_running_loop()
+    published = asyncio.Event()
     real_publish = live.event_stream.publish
 
     def record_publish(sid, payload, **kwargs):
         if kwargs.get('event_type') == 'session.info':
             info_frames.append(payload)
+            loop.call_soon_threadsafe(published.set)
         return real_publish(sid, payload, **kwargs)
 
     monkeypatch.setattr(live.event_stream, 'publish', record_publish)
@@ -162,7 +165,5 @@ async def test_publish_pending_never_emits_an_overtaken_stale_snapshot(tmp_path,
     authority._publish_pending(ref)
     assert info_frames == []  # never emits a known-stale snapshot
     overtaking = False
-    deadline = time.monotonic() + 2.0
-    while not info_frames and time.monotonic() < deadline:
-        await asyncio.sleep(0.02)
+    await asyncio.wait_for(published.wait(), 2.0)
     assert len(info_frames) == 1  # coalesced retry converges once contention subsides

@@ -1204,7 +1204,9 @@ def _processes_with_hermes_home_under(roots) -> list[int]:
             continue
         try:
             home = proc.environ().get("HERMES_HOME")
-        except (psutil.Error, OSError):
+        # SystemError: psutil's macOS C extension can fail sysctl(KERN_PROCARGS2) without raising
+        # its own AccessDenied ("proc_environ returned a result with an exception set").
+        except (psutil.Error, OSError, SystemError):
             continue
         if not home:
             continue

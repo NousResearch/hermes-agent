@@ -343,3 +343,49 @@ def test_rate_limit_reset_rides_the_surface():
 
     bare = _rate_limit({}, {"error": {"message": "Rate limit exceeded"}})
     assert "resets_at" not in build_error_surface_from_exception(bare, provider="openai", model="gpt-5")
+
+
+def test_exception_rate_limited_and_transient_auth_errors_do_not_blame_credentials():
+    import time
+    from hermes_cli.auth import AuthError
+    from hermes_cli.auth_constants import CODEX_RATE_LIMITED_CODE, MODEL_RATE_LIMITED_CODE
+
+    before = time.time()
+    cooling = AuthError(
+        "All Anthropic credentials are cooling down after 429.",
+        provider="anthropic",
+        code=MODEL_RATE_LIMITED_CODE,
+        retry_after=120,
+    )
+    surface = build_error_surface_from_exception(cooling, model="claude-sonnet-4-6")
+    assert surface["layer"] == LAYER_PROVIDER
+    assert surface["code"] == "rate_limit"
+    assert surface["retryable"] is True
+    assert surface["provider"] == "anthropic"
+    assert "auth_kind" not in surface and "api_key_env" not in surface
+    assert before + 115 <= surface["resets_at"] <= time.time() + 125
+
+    codex_429 = AuthError(
+        "Codex usage limit reached.",
+        provider="openai-codex",
+        code=CODEX_RATE_LIMITED_CODE,
+    )
+    codex_surface = build_error_surface_from_exception(codex_429)
+    assert (codex_surface["layer"], codex_surface["code"], codex_surface["retryable"]) == (
+        LAYER_PROVIDER, "rate_limit", True
+    )
+    assert codex_surface["provider"] == "openai-codex" and "auth_kind" not in codex_surface
+    assert "resets_at" not in codex_surface
+
+    outage = AuthError(
+        "Nous Portal is temporarily unavailable.",
+        provider="nous",
+        code="temporarily_unavailable",
+        retryable=True,
+    )
+    outage_surface = build_error_surface_from_exception(outage)
+    assert (outage_surface["layer"], outage_surface["code"], outage_surface["retryable"]) == (
+        LAYER_PROVIDER, "overloaded", True
+    )
+    assert outage_surface["provider"] == "nous" and "auth_kind" not in outage_surface
+

@@ -322,3 +322,28 @@ def test_oauth_auth_kind_override_survives_authority_and_managed_worker():
     assert managed['error_surface']['auth_kind'] == 'oauth'
     assert 'api_key_env' not in managed['error_surface']
 
+
+def test_rate_limited_auth_error_resolution_failure_stays_retryable_rate_limit(monkeypatch):
+    """Cooling credentials after 429 are still valid; resolution must surface rate_limit, not auth_permanent."""
+    from hermes_cli.auth import AuthError
+    from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE
+
+    policy = _stub_policy('anthropic', 'claude-sonnet-4-6')
+
+    def _raise_cooling(**_kwargs):
+        try:
+            raise AuthError(
+                'All Anthropic credentials are cooling down after 429.',
+                provider='anthropic',
+                code=MODEL_RATE_LIMITED_CODE,
+            )
+        except AuthError as exc:
+            raise RuntimeError(str(exc)) from exc
+
+    complete = _complete(*_resolution_failed_turn(Platform.LOCAL, _raise_cooling, monkeypatch=monkeypatch, policy=policy))
+    surface = complete['error_surface']
+    assert (surface['layer'], surface['code'], surface['retryable']) == ('provider', 'rate_limit', True)
+    assert surface['provider'] == 'anthropic'
+    assert 'auth_kind' not in surface and 'api_key_env' not in surface
+
+

@@ -1416,15 +1416,23 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
     resolution-time walker shared by the gateway and oneshot. ``ValueError``/other errors are genuine
     misconfiguration (unknown ``--provider`` ...) and propagate unchanged, so a typo is never silently
     rerouted onto a provider the operator did not ask for. When every entry fails, the *primary* error is
-    re-raised: a fallback entry's failure is not what the operator configured first (#81209). The entry's
-    ``model`` is the model the caller must send.
+    re-raised: a fallback entry's failure is not what the operator configured first (#81209), with each
+    entry's ``"provider/model: reason"`` on its ``fallback_failures`` for copy that names every route tried.
+    The entry's ``model`` is the model the caller must send.
     """
     from hermes_cli.auth import AuthError, primary_failure_wording
+    primary_kwargs: dict[str, Any] = {"requested": requested, "target_model": target_model}
+    # Omit absent overrides so the call shape matches a direct resolve_runtime_provider()
+    # call (callers assert on it, and a None explicit_* is indistinguishable from absent).
+    if explicit_base_url is not None:
+        primary_kwargs["explicit_base_url"] = explicit_base_url
+    if explicit_api_key is not None:
+        primary_kwargs["explicit_api_key"] = explicit_api_key
     try:
-        return resolve_runtime_provider(requested=requested, target_model=target_model,
-                                        explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key), None
+        return resolve_runtime_provider(**primary_kwargs), None
     except AuthError as primary_exc:
         from hermes_cli.fallback_config import effective_runtime_provider, fallback_entry_runtime_kwargs, get_fallback_chain
+        primary_exc.fallback_failures = failures = []
         for entry in get_fallback_chain(config):
             provider = (entry.get("provider") or "").strip().lower()
             model = (entry.get("model") or "").strip()
@@ -1434,10 +1442,12 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
                 runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
             except AuthError as fb_exc:
                 logger.debug("Fallback entry %s/%s failed: %s", provider, model, fb_exc)
+                failures.append(f"{provider}/{model}: {format_runtime_provider_error(fb_exc)}")
                 continue
             except Exception as fb_exc:
                 # Not a credential problem: a mistyped provider/base_url must be visible, not silently skipped.
                 logger.warning("Fallback entry %s/%s is misconfigured and was skipped: %s", provider, model, fb_exc)
+                failures.append(f"{provider}/{model}: {fb_exc}")
                 continue
             # Named custom entries resolve to the bare "custom" class; persist the configured identity (#98739).
             runtime["provider"] = effective_runtime_provider(entry, runtime)

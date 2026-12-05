@@ -1,11 +1,13 @@
 """Pin x delegation.fallback_providers decision table for child agents (#80450, #65038)."""
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from agent.subagents.spawn import _build_child_agent
 from agent.subagents.config import _resolve_child_fallback_chain
+from tools.registry import registry
 from tests.tools.test_delegate import _make_mock_parent
 
 PARENT_CHAIN = [
@@ -238,6 +240,80 @@ def test_declared_child_chain_activates_on_primary_failure():
 
     assert child.model == "deepseek-chat"
     assert child.provider == "deepseek"
+
+
+
+
+def test_dispatch_uses_first_resolvable_delegation_fallback():
+    """A quota-walled primary must fail over to the route's own chain instead of refusing the spawn."""
+    from hermes_cli.auth import AuthError
+
+    fallback_url = "https://fallback.example/v1"
+    cfg = {
+        "provider": "nous",
+        "model": "primary-model",
+        "max_spawn_depth": 2,
+        "fallback_providers": [
+            {"provider": "anthropic", "model": "unavailable-model"},
+            {"provider": "backup", "model": "backup-model", "base_url": fallback_url},
+        ],
+    }
+
+    def resolve(requested, **kwargs):
+        if requested == "nous":
+            raise AuthError("quota exhausted", provider=requested, code="insufficient_credits")
+        if requested == "anthropic":
+            raise AuthError("no API key", provider=requested, code="missing_api_key")
+        assert kwargs["explicit_base_url"] == fallback_url
+        return {"provider": "custom", "base_url": fallback_url, "api_key": "test-key",
+                "api_mode": "chat_completions"}
+
+    # Nested delegation runs synchronously through the registry.
+    parent = _parent(list(PARENT_CHAIN))
+    parent._delegate_depth = 1
+    with (
+        patch("agent.subagents.config._load_config", return_value=cfg),
+        patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=resolve) as mock_resolve,
+        patch("run_agent.AIAgent") as mock_agent,
+    ):
+        mock_agent.return_value.run_conversation.return_value = {
+            "final_response": "done", "completed": True, "api_calls": 1,
+        }
+        response = registry.dispatch(
+            "delegate_task", {"tasks": [{"goal": "Use the backup route"}]}, parent_agent=parent,
+        )
+
+    result = json.loads(response) if isinstance(response, str) else response
+    assert "error" not in result, result
+    assert result["results"][0]["status"] == "completed"
+    assert [(c.kwargs["requested"], c.kwargs["target_model"]) for c in mock_resolve.call_args_list] == [
+        ("nous", "primary-model"), ("anthropic", "unavailable-model"), ("backup", "backup-model"),
+    ]
+    child = mock_agent.call_args.kwargs
+    assert (child["provider"], child["model"], child["base_url"], child["api_key"]) == (
+        "backup", "backup-model", fallback_url, "test-key",
+    )
+
+
+def test_exhausted_chain_names_each_route_without_blaming_config():
+    """When the primary and every fallback fail credential resolution, the refusal names each tried route and
+    its reason instead of telling the operator to fix a configuration that is fine (quota is transient)."""
+    from hermes_cli.auth import AuthError
+    from agent.subagents.config import _resolve_delegation_credentials
+
+    cfg = {"provider": "nous", "model": "primary-model",
+           "fallback_providers": [{"provider": "anthropic", "model": "claude-x"}]}
+
+    def resolve(requested, **kwargs):
+        raise AuthError(f"{requested} quota exhausted", provider=requested)
+
+    with patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=resolve):
+        with pytest.raises(ValueError) as exc_info:
+            _resolve_delegation_credentials(cfg, _parent())
+    message = str(exc_info.value)
+    assert "nous quota exhausted" in message
+    assert "anthropic/claude-x: anthropic quota exhausted" in message
+    assert "Check that the provider is configured" not in message
 
 
 if __name__ == "__main__":

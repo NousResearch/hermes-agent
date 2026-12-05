@@ -153,6 +153,25 @@ def run_auto_archive(store, idle_days: float = 3, min_interval_hours: int = 24, 
     return result
 
 
+def run_suppressed_cron_reap(store, *, store_home, media_root: str, sessions_dir: Optional[Path] = None,
+                             min_interval_hours: int = 24) -> tuple[SessionId, ...]:
+    """Owner-side reap of suppressed cron fires' empty rows (``prune_suppressed_cron_sessions``), independent of ``sessions.auto_prune``; the ``last_suppressed_cron_reap`` state key gates runs within ``min_interval_hours``. Returns the deleted ids. Never raises."""
+    try:
+        now = time.time()
+        since = _seconds_since(now, store.state_meta.get("last_suppressed_cron_reap"))
+        if since is not None and since < min_interval_hours * 3600:
+            return ()
+        reaped = store.maintenance.prune_suppressed_cron_sessions(media_root=media_root)
+        store.state_meta.set("last_suppressed_cron_reap", str(now))
+        if reaped:
+            logger.info("state.db: deleted %d suppressed cron fire session(s)", len(reaped))
+            after_sessions_removed(store, store_home, reaped, reason="prune", sessions_dir=sessions_dir)
+        return reaped
+    except Exception as exc:  # health: allow BLE001 -- the reap never blocks the rest of housekeeping
+        logger.warning("state.db suppressed cron reap failed: %s", exc)
+        return ()
+
+
 def _seconds_since(now: float, raw) -> Optional[float]:
     """Age of a state key timestamp; None when unset or corrupt (= no prior run)."""
     try:

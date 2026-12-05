@@ -36,7 +36,7 @@ from speech.transcription.local import (
     _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model,
     _normalize_local_stt_language, _transcribe_local_command, _try_lazy_install_stt,
     build_local_transcribe_kwargs)
-# The ``_transcribe_<provider>`` handlers are looked up in this module's globals by _dispatch_stt_provider.
+# The ``_transcribe_<provider>`` handlers are looked up in this module's globals by _route_stt_provider.
 from speech.transcription.cloud import (
     _has_xai_stt_credentials, _resolve_openai_audio_client_config, _transcribe_deepinfra,
     _transcribe_elevenlabs, _transcribe_groq, _transcribe_mistral, _transcribe_openai,
@@ -370,7 +370,7 @@ def _transcribe_local(
 ) -> dict[str, Any]:
     """Transcribe using faster-whisper (local, free)."""
     if not _HAS_FASTER_WHISPER and not _try_lazy_install_stt():
-        return _error_result("faster-whisper not installed")
+        return _error_result("faster-whisper not installed", error_type="backend_unavailable")
     try:
         stt_config = _load_stt_config()
         local_cfg = stt_config.get("local") or {}
@@ -462,10 +462,7 @@ def _transcribe_prepared_audio(
         if remote:
             limit = upload_limit(provider, _limit_model_name(provider, stt_config, model))
             if exceeds_upload_limit(file_path, limit):
-                # Hints are resolved once for the whole recording, not once per segment.
-                hints = _resolve_dispatch_hints(file_path, provider, stt_config, model, source)
-                return transcribe_oversized(
-                    file_path, limit, lambda part: _route_stt_provider(part, provider, stt_config, *hints))
+                return _dispatch_stt_provider(file_path, provider, stt_config, model, source, limit=limit)
         return _dispatch_stt_provider(file_path, provider, stt_config, model, source)
 
 
@@ -514,10 +511,50 @@ def _resolve_dispatch_hints(
 
 def _dispatch_stt_provider(
     file_path: str, provider: str, stt_config: dict[str, Any], model: Optional[str] = None,
-    source: Optional[str] = None) -> dict[str, Any]:
-    """Route *file_path* to the handler for *provider* (built-in > command > plugin)."""
-    return _route_stt_provider(
-        file_path, provider, stt_config, *_resolve_dispatch_hints(file_path, provider, stt_config, model, source))
+    source: Optional[str] = None, *, limit: Optional[tuple[int, Optional[float]]] = None,
+) -> dict[str, Any]:
+    """Dispatch one recording, with the same provider and hints for every segment."""
+    model, language, prompt = _resolve_dispatch_hints(file_path, provider, stt_config, model, source)
+
+    def dispatch(path: str) -> dict[str, Any]:
+        return _route_stt_provider(path, provider, stt_config, model, language, prompt)
+
+    result = dispatch(file_path) if limit is None else transcribe_oversized(file_path, limit, dispatch)
+    # Chunk preparation failures lack a provider. A failed command segment, on the other hand,
+    # can recover the whole recording once without mixing transcripts or losing echo provenance.
+    if result.get("success") or result.get("no_speech") or result.get("provider") != provider:
+        return result
+    command_config = _resolve_command_stt_provider_config(provider, stt_config)
+    if command_config is None:
+        return result
+    fallback = str(command_config.get("fallback_provider") or command_config.get("fallback") or "")
+    if fallback.strip().lower().replace("_", "-") not in {"local", "faster-whisper"}:
+        return result
+    return _fallback_from_command_stt(file_path, provider, stt_config, result, language, prompt)
+
+
+def _fallback_from_command_stt(
+    file_path: str, provider: str, stt_config: dict[str, Any], command_result: dict[str, Any],
+    language: Optional[str], prompt: Optional[str],
+) -> dict[str, Any]:
+    # The command's model override isn't a faster-whisper model. Use the native local resolver.
+    model = _normalize_local_model(_builtin_model_name("local", stt_config, None))
+    logger.warning("STT command provider '%s' failed; trying configured local fallback", provider)
+    fallback = _transcribe_local(file_path, model, language=language, prompt=prompt)
+    if fallback.get("error_type") == "backend_unavailable":
+        # Nothing ran locally; the gateway may still have an installed local command backend.
+        return command_result
+    command_error = command_result.get("error", "unknown error")
+    result = {**fallback, "fallback_from": provider, "fallback_reason": command_error}
+    if result.get("success"):
+        result["warning"] = f"STT provider '{provider}' failed; fell back to local faster-whisper."
+    else:
+        local_error = fallback.get("error", "unknown error")
+        result["error"] = (
+            f"STT provider '{provider}' failed ({command_error}); "
+            f"fallback provider 'local' also failed ({local_error})"
+        )
+    return result
 
 
 def _route_stt_provider(

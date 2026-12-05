@@ -62,9 +62,9 @@ class TestPreserveMode:
         real_replace = utils_mod.atomic_replace
         seen: list[int] = []
 
-        def spying_replace(tmp, dst):
+        def spying_replace(tmp, dst, *, require_atomic=False):
             seen.append(stat.S_IMODE(os.stat(tmp).st_mode))
-            return real_replace(tmp, dst)
+            return real_replace(tmp, dst, require_atomic=require_atomic)
 
         monkeypatch.setattr(utils_mod, "atomic_replace", spying_replace)
         atomic_write_text(target, "new\n", preserve_mode=True)

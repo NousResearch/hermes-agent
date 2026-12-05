@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 
-def _failing_replace(tmp, target):
+def _failing_replace(tmp, target, *, require_atomic=False):
     raise OSError("simulated disk full")
 
 

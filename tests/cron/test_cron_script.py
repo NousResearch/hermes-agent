@@ -227,9 +227,6 @@ class TestRunJobScript:
             def poll(self):
                 return self.returncode
 
-            def communicate(self, timeout=None):
-                return ("ok\n", "")
-
             def wait(self, timeout=None):
                 return self.returncode
 
@@ -238,6 +235,11 @@ class TestRunJobScript:
         monkeypatch.setattr(sched_mod.sys, "executable", str(venv_python))
         monkeypatch.setattr(sched_script, "windows_hide_flags", lambda: 0x08000000)
         monkeypatch.setattr(sched_mod.subprocess, "Popen", fake_run)
+        monkeypatch.setattr(
+            sched_script, "capture_script_output",
+            lambda *args: (SimpleNamespace(text=lambda encoding: "ok\n", truncated=False),
+                           SimpleNamespace(text=lambda encoding: "", truncated=False)),
+        )
 
         success, output = _run_job_script("probe.py")
 
@@ -832,3 +834,85 @@ class TestScriptTimeoutTreeKill:
                     psutil.Process(gpid).kill()
                 except psutil.NoSuchProcess:
                     pass
+
+
+def test_script_bounds_both_output_pipes_while_reading(cron_env, monkeypatch):
+    import tracemalloc
+    from cron import scheduler, scheduler_script
+
+    monkeypatch.setattr(scheduler, "load_config", lambda: {"cron": {"script_output_max_bytes": 4096}})
+    script = cron_env / "scripts" / "output_probe.py"
+    script.write_text(
+        "import os, threading\n"
+        "def write(fd, label):\n"
+        "    os.write(fd, label + b' first\\n')\n"
+        "    for _ in range(128):\n"
+        "        os.write(fd, b'x' * 65535 + b'\\n')\n"
+        "    os.write(fd, label + b' last\\n')\n"
+        "other = threading.Thread(target=write, args=(2, b'err'))\n"
+        "other.start()\n"
+        "write(1, b'out')\n"
+        "other.join()\n"
+        "raise SystemExit(7)\n",
+        encoding="utf-8",
+    )
+    # Warm up imports to isolate the capture allocation from module initialization.
+    warmup = cron_env / "scripts" / "warmup.py"
+    warmup.write_text("print('ready')\n", encoding="utf-8")
+    assert scheduler_script._run_job_script(warmup.name) == (True, "ready")
+    tracemalloc.start()
+    try:
+        success, output = scheduler_script._run_job_script(script.name)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert not success
+    assert peak < 4 * 1024 * 1024
+    assert len(output.encode()) < 10 * 1024
+    assert "Script exited with code 7" in output
+    assert "out first" in output and "out last" in output
+    assert "err first" in output and "err last" in output
+    assert output.count("truncated") == 2
+
+
+@pytest.mark.parametrize("ending", ["", "\n", "\r\n"])
+def test_oversize_secret_line_returns_only_truncation_notice(cron_env, monkeypatch, ending):
+    from agent.redact import redact_sensitive_text
+    from agent.redact_secret_sources import publish_secret_source_values
+    from cron import scheduler, scheduler_script
+
+    secret = "SYNTHETIC" + "q" * 50 + "VALUE!"
+    assert len(secret.encode()) == 65
+    publish_secret_source_values(cron_env, {"CUSTOM_API_KEY": secret})
+    try:
+        assert secret not in redact_sensitive_text(secret)
+        monkeypatch.setattr(scheduler, "load_config", lambda: {"cron": {"script_output_max_bytes": 64}})
+        script = cron_env / "scripts" / "secret_line.py"
+        script.write_text(
+            f"import sys\nsys.stdout.buffer.write({(secret + ending).encode()!r})\n",
+            encoding="utf-8",
+        )
+
+        assert scheduler_script._run_job_script(script.name) == (
+            True, f"[stdout truncated: {65 + len(ending)} bytes received, cap 64 bytes]",
+        )
+    finally:
+        publish_secret_source_values(cron_env, {})
+
+
+def test_overflowing_script_is_refused_for_monitor_and_wake_gate(cron_env, monkeypatch):
+    from cron import monitor, scheduler, scheduler_script
+
+    monkeypatch.setattr(scheduler, "load_config", lambda: {"cron": {"script_output_max_bytes": 96}})
+    script = cron_env / "scripts" / "gate_probe.py"
+    script.write_text(
+        "print('x' * 128)\nprint('{\"wakeAgent\": false}')\n",
+        encoding="utf-8",
+    )
+    gate_ok, gate_output = scheduler_script._run_job_script_with_claim_heartbeat({}, script.name)
+    monitor_ok, monitor_output = monitor._run_monitor_source({"monitor_script": script.name})
+
+    assert not gate_ok and not monitor_ok
+    assert "complete output is required" in gate_output
+    assert "complete output is required" in monitor_output

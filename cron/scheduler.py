@@ -1452,7 +1452,8 @@ def _run_no_agent_job(
     job: dict, job_id: str, job_name: str, cancel_event,
 ) -> tuple[bool, str, str, Optional[str]]:
     """no_agent short-circuit — the script IS the job (no AIAgent, no tokens). stdout → delivered
-    verbatim; empty stdout or wakeAgent=false → silent success; non-zero exit/timeout → error alert.
+    verbatim; empty stdout or wakeAgent=false → silent success; truncated stdout, non-zero exit or
+    timeout → error alert.
     """
     prepare_no_agent_delivery(job, job_id)  # .env + delivery code loaded before the script runs
     script_path = job.get("script")
@@ -1467,6 +1468,8 @@ def _run_no_agent_job(
     try:
         ok, output = _run_job_script_with_claim_heartbeat(
             job, script_path, workdir=_job_workdir, cancel_event=cancel_event)
+    except store_health.CronStorageExhausted:
+        raise
     except Exception as exc:
         logger.exception("Job '%s': script execution raised unexpectedly", job_id)
         ok, output = False, f"Script execution failed: {exc}"
@@ -1476,12 +1479,14 @@ def _run_no_agent_job(
 
     if not ok:
         # Deliver the error: a silently broken watchdog is the worst-case outcome.
+        # Keep script text out of the error used to make delivery decisions.
+        error = output.partition("\n\n")[0] if output.startswith(_STDOUT_OVERFLOW_PREFIX) else output
         alert = (
             f"⚠ Cron watchdog '{job_name}' script failed\n\n"
             f"{output}\n\n"
             f"Time: {now_iso}"
         )
-        return False, f"{header}**Status:** script failed\n\n{output}\n", alert, output
+        return False, f"{header}**Status:** script failed\n\n{output}\n", alert, error
 
     # wakeAgent=false is a silent signal, same as empty stdout.
     if not _parse_wake_gate(output):
@@ -2436,20 +2441,10 @@ def run_job(
     job: dict, *, defer_agent_teardown: Optional[list] = None, extra_prompt: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, execution_id: Optional[str] = None,
 ) -> tuple[bool, str, str, Optional[str]]:
-    """Execute a single cron job. Returns (success, full_output_doc, final_response, error).
-    ``defer_agent_teardown``: if a list, the live agent is appended instead of torn down; the caller
-    MUST call ``_teardown_cron_agent(agent)`` AFTER delivery (a torn-down async client can't
-    deliver). ``extra_prompt``: per-fire context, never persisted.
+    """Return (success, full_output_doc, final_response, error) for one cron run.
 
-    ``defer_agent_teardown``: when a caller passes a list, ``run_job`` skips the agent's async-resource
-    teardown (``agent.close()`` + ``cleanup_stale_async_clients()``) in its ``finally`` block and instead
-    appends the live agent to that list. The caller is then responsible for calling
-    ``_teardown_cron_agent(agent)`` AFTER it has delivered the result. This closes the ordering window in
-    #58720 where delivery ran against a torn-down async client (defense-in-depth alongside the
-    interpreter-shutdown guard). When ``None`` (the default) teardown happens inline as before, so every
-    existing caller is unchanged.
-    ``extra_prompt``: optional per-run context from ``cronjob(action='run', prompt=...)`` (#57331). Appended
-    to the stored prompt for this fire only — never persisted to the job definition.
+    If a teardown list is supplied, append the live agent so the caller can close it after
+    delivery, which needs the async client (#58720). Extra prompt text applies only to this fire.
     """
     from gateway.session_cron import current_execution
     owner_execution = current_execution()
@@ -2523,6 +2518,9 @@ def run_job(
         _audit.write(dict(result, response_silent=_is_cron_silence_response(final_response or "")), None)
         return True, output, final_response, None
 
+    except store_health.CronStorageExhausted as exc:
+        error = str(exc)
+        return False, error, "", error
     except (Exception, ConfigBackendUnavailable) as e:  # the plane being down fails THIS fire only
         if scope is None:
             # Preparation exceptions historically propagate to the owner, rather than becoming
@@ -2945,14 +2943,25 @@ def _save_compose_deliver(
         if not owns_output:
             raise _FireClaimLostDuringSideEffect
         # remove_job() already deleted this job's output dir; saving would re-create an orphan.
-        output_file = (
-            None if self_removal_delivery_allowed(job["id"])
-            else save_job_output(job["id"], output))
+        output_file = None
+        guarded = bool(job.get("script"))
+        exhausted = (guarded and not d.success and not d.agent_declared
+                     and (d.error or "").startswith(store_health.STORAGE_EXHAUSTED_PREFIX))
+        if not exhausted and not self_removal_delivery_allowed(job["id"]):
+            try:
+                output_file = (save_job_output(job["id"], output, guard_capacity=True) if guarded
+                               else save_job_output(job["id"], output))
+            except store_health.CronStorageExhausted as exc:
+                d.success, d.error, d.agent_declared = False, str(exc), False
+            except OSError as exc:
+                if not guarded or exc.errno not in store_health.CAPACITY_ERRNOS:
+                    raise
+                d.success, d.error, d.agent_declared = False, str(store_health.CronStorageExhausted(
+                    "cron output", exc.errno, exc.strerror)), False
     if verbose and output_file is not None:
         logger.info("Output saved to: %s", output_file)
 
-    # A shutdown-killed tool subprocess can leave a plausible final_response from truncated
-    # output; force the honest "interrupted" failure path. Peek-only (consumed later).
+    # A shutdown-killed subprocess may still have returned a plausible report.
     if d.success and _is_interrupted(job["id"], execution_token):
         d.success = False
         d.error = (
@@ -2965,7 +2974,6 @@ def _save_compose_deliver(
     ) = _compose_run_delivery(
         job, success=d.success, error=d.error, final_response=final_response,
         output_file=output_file, agent_declared=d.agent_declared)
-    # Whitespace-only == empty: skip delivery; the guard below marks it a soft failure.
     d.should_deliver = bool(deliver_content.strip()) and not _silent_alert
     if d.should_deliver and not d.success and (job.get("_model_unreachable") or job.get("_session_storage_busy")):
         # No tool ran and a bounded automatic re-run will be scheduled
@@ -2977,12 +2985,7 @@ def _save_compose_deliver(
             d.should_deliver = False
             logger.info(
                 "Job '%s': suppressing failure notice — automatic re-run pending", job["id"])
-    # Not a substring check: bare "SILENT"/"NO_REPLY" or a report quoting "[SILENT]" must
-    # not be swallowed; bracketed-prefix / trailing-line tolerance is kept.
     if d.should_deliver and d.success and _is_cron_silence_response(deliver_content):
-        # Cron silence suppression — see _is_cron_silence_response. Replaces the old `SILENT_MARKER in
-        # ...upper()` substring check, which both leaked bracketless near-markers ("SILENT" / "NO_REPLY")
-        # and wrongly swallowed a real report that merely quoted "[SILENT]" mid-sentence (#51438, #46917).
         logger.info("Job '%s': agent returned %s — skipping delivery", job["id"], SILENT_MARKER)
         d.should_deliver = False
 
@@ -4247,7 +4250,8 @@ from cron.scheduler_delivery import (
     _resolve_delivery_target, _resolve_delivery_targets,
 )
 from cron.scheduler_script import (
-    _get_session_db_timeout, _run_job_script_with_claim_heartbeat, _start_heartbeat_thread,
+    _STDOUT_OVERFLOW_PREFIX, _get_session_db_timeout, _run_job_script_with_claim_heartbeat,
+    _start_heartbeat_thread,
 )
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,

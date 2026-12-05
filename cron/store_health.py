@@ -30,6 +30,13 @@ UNWRITABLE_ERRNOS = frozenset({errno.EROFS, errno.EACCES, errno.EPERM, errno.ENO
 # `hermes doctor` warns below this, before the store actually starts failing.
 LOW_FREE_BYTES = 100 << 20
 FIX_HINT = "free disk space, remount it read-write, or fix permissions on {store}"
+CAPACITY_ERRNOS = (errno.ENOSPC, errno.EDQUOT)
+STORAGE_EXHAUSTED_PREFIX = "Storage exhausted: "
+
+
+class CronStorageExhausted(RuntimeError):
+    def __init__(self, area: str, code: int, detail: str):
+        super().__init__(f"{STORAGE_EXHAUSTED_PREFIX}{area} ({errno.errorcode[code]}): {detail}")
 
 
 def describe_error(exc: OSError) -> str:
@@ -253,16 +260,52 @@ def probe_report(cron_dir: Path) -> Optional[dict]:
     return _report_fields(str(cron_dir), describe_error(error), since)
 
 
+def _writable_bytes(path: Path, stats: Optional[os.statvfs_result] = None) -> int:
+    if stats is None:
+        return shutil.disk_usage(path).free
+    blocks = stats.f_bfree if _is_root() else stats.f_bavail
+    return blocks * stats.f_frsize
+
+
+def _is_root() -> bool:
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
 def free_bytes(path: Path) -> Optional[int]:
     """Bytes this process can still write. Root may also fill the reserved blocks that
     ``disk_usage().free`` leaves out, so a 'full' disk is not full for root."""
     try:
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            stats = os.statvfs(path)
-            return stats.f_bfree * stats.f_frsize
-        return shutil.disk_usage(path).free
+        return _writable_bytes(path, os.statvfs(path) if _is_root() else None)
     except OSError:
         return None
+
+
+def check_write_capacity(directory: Path, area: str, *, required_bytes: int = 1) -> None:
+    """Sample the filesystem backing a new file and any directories it needs."""
+    directory = directory.resolve()
+    inodes_needed = 1
+    statvfs = getattr(os, "statvfs", None)
+    while True:
+        try:
+            stats = statvfs(directory) if statvfs else None
+            available = _writable_bytes(directory, stats)
+            break
+        except FileNotFoundError:
+            if directory == directory.parent:
+                return
+            directory = directory.parent
+            inodes_needed += 1
+        except OSError as exc:
+            if exc.errno in CAPACITY_ERRNOS:
+                raise CronStorageExhausted(area, exc.errno, exc.strerror) from exc
+            # An unavailable sample cannot replace the result of the actual write.
+            return
+    if available < required_bytes:
+        raise CronStorageExhausted(area, errno.ENOSPC, "not enough writable bytes")
+    if stats is not None and stats.f_files > 0:
+        inodes = stats.f_ffree if _is_root() else stats.f_favail
+        if 0 <= inodes <= stats.f_files and inodes < inodes_needed:
+            raise CronStorageExhausted(area, errno.ENOSPC, "not enough available inodes")
 
 
 def probe_store(cron_dir: Path) -> Optional[OSError]:

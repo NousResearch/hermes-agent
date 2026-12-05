@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 # After this many consecutive non-success attempts on a task/profile the
 # dispatcher parks the task in ``blocked`` with a reason — prevents retry storms.
-DEFAULT_FAILURE_LIMIT = 2
+DEFAULT_FAILURE_LIMIT = 3
 
 # Keep a little wall-clock budget for the worker to observe a terminal timeout
 # and make a terminal board call (kanban_block/kanban_complete/kanban_request_review)
@@ -1393,6 +1393,7 @@ def _record_task_failure(
         else:
             effective_limit, limit_source = int(failure_limit), "dispatcher"
 
+        tripped_by_run_budget = not force_trip and failures >= effective_limit
         if infrastructure or not (force_trip or failures >= effective_limit):
             if release_claim:
                 # Spawn path: restore the claimed source phase + clear claim.
@@ -1419,6 +1420,14 @@ def _record_task_failure(
                 )
                 _kb._append_event(conn, task_id, outcome, {"error": error, **detail}, run_id=run_id)
             return False
+
+        if tripped_by_run_budget:
+            # Keep the underlying cause visible: the operator must see WHY the
+            # budget ran out, not only that it did.
+            error = (
+                f"run budget exhausted ({failures} runs, no successful completion): "
+                f"{error}"
+            )[:500]
 
         # Spawn path (release_claim) is still running and also clears claim
         # state; the timeout/crash path already did.

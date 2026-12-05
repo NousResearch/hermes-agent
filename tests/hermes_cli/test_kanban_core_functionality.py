@@ -1250,7 +1250,7 @@ def test_protocol_violation_budget_not_consumed_by_other_failures(kanban_home):
         tid = kb.create_task(conn, title="mixed", assignee="worker")
 
         # One real crash: unified counter ticks to 1 (below
-        # DEFAULT_FAILURE_LIMIT=2 — task stays ready).
+        # DEFAULT_FAILURE_LIMIT=3 — task stays ready).
         _drive_nonzero_crash(conn, tid, 991000)
         task = kb.get_task(conn, tid)
         assert task.status == "ready"

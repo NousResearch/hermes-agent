@@ -441,22 +441,30 @@ function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
             return
           }
 
+          const changed = (tools.data ?? []).filter(
+            toolset => toolset.configured && toolset.enabled !== enabled
+          )
+
+          if (!changed.length) {
+            return
+          }
+
           setBusy(true)
-          const previous = items.filter(item => item.enabled !== enabled)
 
           try {
-            await setMany(tools.data ?? [], enabled)
+            await setMany(changed, enabled)
             notify({
               action: {
                 label: copy.undo,
-                onClick: () =>
+                onClick: () => {
                   void setMany(
-                    previous.map(item => tools.data!.find(row => row.name === item.id)!),
+                    changed.filter(toolset => tools.data?.some(row => row.name === toolset.name)),
                     !enabled
-                  )
+                  ).catch(() => {})
+                }
               },
               kind: 'success',
-              message: copy.bulkDone(items.length, enabled),
+              message: copy.bulkDone(changed.length, enabled),
               title: copy.actions
             })
           } finally {
@@ -536,7 +544,7 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
       failed={status === 'error'}
       findMore={() => navigate(agentCapabilityHref('plugins', owner))}
       items={items}
-      loading={!owned}
+      loading={!owned && status !== 'error'}
       onRetry={() => void loadAgentPlugins(request, owner.profile)}
       onToggle={(item, enabled) => setMany([item], enabled)}
       onToggleAll={async enabled => {

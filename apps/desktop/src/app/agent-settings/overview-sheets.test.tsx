@@ -2,7 +2,13 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ChoiceSheet, RoutinesSheet } from './overview-sheets'
+import { ChoiceSheet, NameColorSheet, RoutinesSheet } from './overview-sheets'
+
+const persistAppearance = vi.hoisted(() => vi.fn())
+
+vi.mock('@/store/portal-agent-avatar-sync', () => ({
+  persistPortalAgentAppearance: persistAppearance
+}))
 
 const routineQuery = {
   data: [] as unknown[],
@@ -17,7 +23,10 @@ vi.mock('../routines/agent-routines', () => ({
   useScheduleWords: () => () => 'Every day at 8:00 AM'
 }))
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  persistAppearance.mockReset()
+})
 
 beforeEach(() => {
   routineQuery.data = []
@@ -84,5 +93,37 @@ describe('routines sheet', () => {
     expect(screen.getByRole('alert').textContent).toContain('Couldn’t load this list.')
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     expect(routineQuery.refetch).toHaveBeenCalledOnce()
+  })
+})
+
+describe('name and color sheet', () => {
+  it('puts the swatch back and retries the failed appearance write', async () => {
+    persistAppearance.mockRejectedValueOnce(new Error('gateway down')).mockResolvedValueOnce(undefined)
+
+    render(
+      <NameColorSheet
+        onClose={() => {}}
+        owner={{ connectionId: 'local', profile: 'default' }}
+        profile={{
+          has_env: false,
+          is_default: true,
+          model: null,
+          name: 'default',
+          path: '/t/default',
+          provider: null,
+          skill_count: 0
+        }}
+      />
+    )
+
+    const swatches = [...window.document.querySelectorAll<HTMLButtonElement>('.agent-sheet-swatch')]
+    const before = swatches.find(button => button.getAttribute('aria-pressed') === 'true')!
+    const next = swatches.find(button => button.getAttribute('aria-pressed') !== 'true')!
+    fireEvent.click(next)
+
+    expect(await screen.findByText('Couldn’t save. Your change was reverted.')).toBeTruthy()
+    expect(before.getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(persistAppearance).toHaveBeenCalledTimes(2)
   })
 })

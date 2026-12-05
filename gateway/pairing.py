@@ -353,6 +353,7 @@ class PairingStore:
         _migrate_split_pairing_dirs(home=profile_home, active=self._dir)
         self._lock = threading.RLock()  # adapters run concurrently in threads sharing one store
         self._profile = profile  # for diagnostics / log lines
+        self._home = profile_home  # None = the active context's HERMES_HOME
         self._approved_cache: dict = {}
 
     @property
@@ -483,7 +484,25 @@ class PairingStore:
             self._save_json(path, approved)
             # Keep the allowlist mirror in sync (no-op if added by other means).
             _sync_allowlist_remove(platform, user_id)
-            return True
+        self._pause_cron_jobs_of(platform, user_id)
+        return True
+
+    def _pause_cron_jobs_of(self, platform: str, user_id: str) -> None:
+        """Pause the scheduled jobs this user created from chat. Revoking access must also stop the
+        agent runs they scheduled, which would otherwise keep firing and delivering to them."""
+        from cron.jobs import list_jobs, pause_job, use_cron_store
+
+        home = self._home or get_hermes_home()
+        try:
+            with use_cron_store(home):
+                for job in list_jobs():
+                    origin = job.get("origin") or {}
+                    if (str(origin.get("platform") or "").lower() == platform.lower()
+                            and _user_ids_match(platform, str(origin.get("user_id") or ""), user_id)):
+                        pause_job(job["id"], reason=f"creator's {platform} access was revoked")
+                        logger.info("Paused cron job %s: its creator's %s access was revoked", job["id"], platform)
+        except (OSError, ValueError):
+            logger.warning("Revoked %s on %s but could not pause their cron jobs", user_id, platform, exc_info=True)
 
     # ----- Pending codes -----
 

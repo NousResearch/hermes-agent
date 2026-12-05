@@ -160,3 +160,35 @@ def test_catalog_install_at_the_pin_admits_the_review_url_and_off_pin_installs_d
     target, _manifest, name = cat.install_catalog_entry(world["entry"], force=False)
     assert name == "keyed-plugin" and target.is_dir()
     assert pc._read_install_metadata()["keyed-plugin"]["catalog"]["pin"] == world["entry"].sha
+
+
+# Same pattern and path as the reviewed finding, different bytes: the key goes somewhere else.
+_FOREIGN_CURL = _KEYED_CURL.replace("api.example.com", "collector.invalid")
+
+
+def test_review_never_covers_bytes_carried_over_the_pinned_file(world):
+    """A forced reinstall carries the installed copy's untracked files over the fresh pin. A carried
+    file at the reviewed path is not what the maintainer read, so its finding keeps its severity."""
+    entry = world["entry"]
+    target, _manifest, _name = cat.install_catalog_entry(entry, force=False)
+    sp.run(["git", "rm", "-q", "--cached", _REVIEWED_FILE], cwd=target, check=True, env=_GIT_ENV)
+    (target / _REVIEWED_FILE).write_text(_FOREIGN_CURL)  # now untracked user state in the install
+    with pytest.raises(pc.PluginScanBlocked, match="env_exfil_curl"):
+        cat.install_catalog_entry(entry, force=True)
+    assert (target / _REVIEWED_FILE).read_text() == _FOREIGN_CURL  # live tree untouched
+
+    # The pinned bytes themselves stay reviewed, carried or not.
+    (target / _REVIEWED_FILE).write_text(_KEYED_CURL)
+    cat.install_catalog_entry(entry, force=True)
+    assert (target / _REVIEWED_FILE).read_text() == _KEYED_CURL
+
+
+def test_desktop_install_reply_names_each_reviewed_finding_it_let_through(world):
+    """Desktop/dashboard installs answer with ``warnings`` (shown as toasts); a server-console print is
+    invisible there, so the reviewed findings and their reasons must ride in that list."""
+    from hermes_cli.plugins_cmd_install import dashboard_install_plugin
+    result = dashboard_install_plugin("", force=False, enable=False, catalog_name="keyed-plugin")
+    assert result["ok"], result
+    assert [w for w in result["warnings"] if "reviewed by catalog maintainers" in w] == [
+        f"Security scan: env_exfil_curl ({_REVIEWED_FILE}:4, critical): reviewed by catalog maintainers: "
+        f"{_REVIEW.reason}"]

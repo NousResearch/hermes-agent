@@ -199,7 +199,7 @@ def _scan_on_install_enabled() -> bool:
 
 
 def _scan_plugin_tree(plugin_dir: Path, identifier: str, *, force: bool, scan_decision_cb=None,
-                      reviewed_pin: bool = False, reviewed: tuple = ()):
+                      reviewed_pin: bool = False, reviewed: tuple = (), notes: Optional[list] = None):
     """Scan *plugin_dir* and enforce the install policy.
 
     Verdicts: safe → proceed; caution → needs confirmation (``force=True`` or a truthy
@@ -209,7 +209,8 @@ def _scan_plugin_tree(plugin_dir: Path, identifier: str, *, force: bool, scan_de
     accepted without a prompt (the Desktop has none). Dangerous still blocks — a signature
     added after review is exactly the case the backstop exists for. *reviewed* is the catalog entry's
     ``reviewed_scan_findings``, which the caller passes only for a tree at that entry's pin: those exact
-    findings were read by a maintainer and leave the verdict; each is printed with its reason.
+    findings were read by a maintainer and leave the verdict; each is reported with its reason, appended
+    to *notes* (the caller's result ``warnings``, which Desktop and the dashboard show) or else printed.
     Returns the ScanResult, or None when scanning is disabled.
     """
     if not _scan_on_install_enabled():
@@ -239,7 +240,9 @@ def _scan_plugin_tree(plugin_dir: Path, identifier: str, *, force: bool, scan_de
             "plugins.scan_on_install in config.yaml.)",
             scan_result=result)
     logger.info("plugin scan passed for %s: %s", plugin_dir.name, reason)
-    if reviewed_note:
+    if notes is not None:
+        notes.extend(f"Security scan: {line}" for line in reviewed_finding_lines(result))
+    elif reviewed_note:
         # The reason is catalog text: printed literally, never as Rich markup.
         _console().print(f"Security scan:{reviewed_note}", highlight=False, markup=False)
     return result

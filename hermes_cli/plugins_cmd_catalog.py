@@ -326,18 +326,19 @@ def refuse_incompatible_catalog_entry(entry: PluginCatalogEntry) -> None:
 def install_catalog_entry(entry: PluginCatalogEntry, *, force: bool, ref: Optional[str] = None,
                           allow_removed: bool = False, scan_decision_cb=None, python_deps: bool = True,
                           assume_deps_consent: bool = False, before_swap=None,
-                          inspected_sha: Optional[str] = None) -> tuple:
+                          inspected_sha: Optional[str] = None, scan_notes: Optional[list] = None) -> tuple:
     """``_install_plugin_core`` at the catalog pin (an explicit *ref* wins) + provenance recorded on the
     install-metadata record at the sha ACTUALLY checked out (a ``--ref`` install is not at the reviewed
     pin, so ``update_available`` must say so). *inspected_sha*: the commit an install dialog showed; the
-    checkout must be that commit. Returns the core's ``(target, manifest, installed_name)``."""
+    checkout must be that commit. *scan_notes* collects the maintainer-reviewed findings the scan let through.
+    Returns the core's ``(target, manifest, installed_name)``."""
     from hermes_cli.plugins_cmd import _install_plugin_core
     if not allow_removed:
         raise_if_removed(entry.name, entry.repo)
     refuse_incompatible_catalog_entry(entry)
     target, manifest, installed_name = _install_plugin_core(
         entry.install_identifier, force=force, ref=ref or entry.sha, scan_decision_cb=scan_decision_cb,
-        reviewed_pin=entry.sha, reviewed_scan_findings=entry.reviewed_scan_findings,
+        reviewed_pin=entry.sha, reviewed_scan_findings=entry.reviewed_scan_findings, scan_notes=scan_notes,
         python_deps=python_deps, assume_deps_consent=assume_deps_consent,
         allow_removed=allow_removed, before_swap=before_swap, app_title=entry.title or None,
         catalog={"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha},
@@ -709,11 +710,13 @@ def repin_catalog_plugin(
     _stash_local_files(target, modified, backup)
     from hermes_cli.plugins_transaction import update_plugin
 
+    scan_notes: list[str] = []
     update_plugin(
         target,
         catalog_entry=entry,
         interactive=interactive,
         carry_user_files=lambda staged: _carry_user_files(target, staged, local),
+        scan_notes=scan_notes,
     )
     matches = []
     for installed_name, row in _read_install_metadata().items():
@@ -732,7 +735,7 @@ def repin_catalog_plugin(
         )
     installed_name = matches[0]
     new_target = target.parent / installed_name
-    warnings: list[str] = []
+    warnings = scan_notes
     if modified:
         warnings.append(f"Local edits to {len(modified)} tracked file(s) were not carried over; copies are under "
                         f"{backup} (the previous version's files, re-apply by hand).")
@@ -760,6 +763,7 @@ def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, inter
     :class:`RepinConsentRequired` / ``PluginOperationError`` with nothing changed (the caller reports them)."""
     from hermes_cli.plugins_cmd import (
         _ask_yes, _declared_capabilities_from_manifest, _is_tty, _read_manifest, _run_capability_consent)
+    from rich.markup import escape
     console.print(f"[dim]Checking catalog pin for {name}...[/dim]")
 
     def _confirm_widening(delta: dict[str, list[str]]) -> bool:
@@ -776,7 +780,8 @@ def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, inter
     verb = "updated to" if result.changed else "is already at catalog pin"
     console.print(f"[green]✓[/green] Plugin [bold]{result.installed_name}[/bold] {verb} {result.sha[:8]}.")
     for warning in result.warnings:
-        console.print(f"[yellow]⚠ {warning}[/yellow]")
+        # A warning may quote catalog text (a reviewed finding's reason): never parsed as Rich markup.
+        console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
     if result.changed:
         # PM admitted Python dependencies before publishing the replacement. Host capabilities use
         # their separate grant store, so additions stay ungranted until the user consents here.

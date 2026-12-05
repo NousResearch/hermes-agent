@@ -18,6 +18,7 @@ from persistence.conversation.messages import (
     TOOL_PREVIEW_ENVELOPE_FAMILIES,
     WHOLE_CARD_TOOL_NAMES,
 )
+from session_rules.turns import tool_call_id_variants, tool_result_id_variants
 
 # The agent-delivery command (``hermes -p <agent> chat -q "Message from ..."``); SQLite matches it with LIKE.
 _DELIVERY_COMMAND_RE = re.compile(r"-p\s+.*chat.*-q\s+.*Message from", re.IGNORECASE | re.DOTALL)
@@ -58,7 +59,13 @@ def apply_tool_preview_python(
             issuer = next((prev for prev in reversed(rows[:idx]) if prev.get("role") == "assistant"), None)
             calls = issuer.get("tool_calls") if issuer else None
             elements = calls if isinstance(calls, list) else list(calls.values()) if isinstance(calls, dict) else []
-            if any(_issued_by(call, call_id) and _DELIVERY_COMMAND_RE.search(json.dumps(call)) for call in elements):
+            result_ids = tool_result_id_variants(call_id)
+            if any(
+                isinstance(call, dict)
+                and tool_call_id_variants(call) & result_ids
+                and _DELIVERY_COMMAND_RE.search(json.dumps(call))
+                for call in elements
+            ):
                 out.append(msg)
                 continue
 
@@ -80,12 +87,6 @@ def apply_tool_preview_python(
         msg["content_chars"] = len(content)
         out.append(msg)
     return out
-
-
-def _issued_by(call: Any, call_id: str) -> bool:
-    """Whether *call* issued the result *call_id*: its ``call_id`` or ``id`` equal, or a bridged ``call_id|item`` id."""
-    ids = (call.get("call_id"), call.get("id")) if isinstance(call, dict) else ()
-    return any(isinstance(i, str) and (i == call_id or i.startswith(call_id + "|")) for i in ids)
 
 
 def _slice_content_python(content: str, limit: int, tool_name: str) -> str:

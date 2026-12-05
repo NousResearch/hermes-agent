@@ -81,16 +81,29 @@ def _json_envelope_preview_sql(alias: str, limit_expr: str) -> str:
     return f"CASE {''.join(branches)}ELSE substr({col}, 1, {limit_expr}) END"
 
 
+def _id_variants_sql(expr: str) -> list[str]:
+    """SQL for one id and, when it is a bridged ``a|b`` id, each half (NULL otherwise)."""
+    bar = f"instr({expr}, '|')"
+    return [
+        expr,
+        f"CASE WHEN {bar} > 0 THEN substr({expr}, 1, {bar} - 1) END",
+        f"CASE WHEN {bar} > 0 THEN substr({expr}, {bar} + 1) END",
+    ]
+
+
 def _eligibility_sql(alias: str, limit_expr: str, whole_names_sql: str, generic_names_sql: str) -> str:
     # Row ids are global to the store, so other chats' rows interleave with this one: the issuing call
     # is this session's nearest earlier assistant row, and "later in the turn" ends at its next user row.
     col = f"{alias}.content"
-    call_id = f"{alias}.tool_call_id"
-    # A call's pairing id is its call_id or id, or the head of a bridged ``call_id|item`` id.
-    ids = [f"json_extract(_ad.tool_calls, _tc.fullkey || '.{key}')" for key in ("call_id", "id")]
+    # A call issued this result when their pairing ids meet, as in session_rules.turns.tool_call_id_variants
+    # and tool_result_id_variants: a call's call_id, id and response_item_id, the result's tool_call_id, and
+    # both halves of a bridged ``call_id|response_item_id`` on either side.
+    call_ids = [v for key in ("call_id", "id", "response_item_id")
+                for v in _id_variants_sql(f"json_extract(_ad.tool_calls, _tc.fullkey || '.{key}')")]
     issued_by_call = (
-        f"({call_id} IN ({', '.join(ids)}) OR {call_id} || '|' IN "
-        f"({', '.join(f'substr({i}, 1, length({call_id}) + 1)' for i in ids)}))"
+        f"EXISTS (SELECT 1 FROM json_each(json_array({', '.join(call_ids)})) AS _cv "
+        f"JOIN json_each(json_array({', '.join(_id_variants_sql(f'{alias}.tool_call_id'))})) AS _rv "
+        f"ON _cv.value = _rv.value WHERE _cv.value <> '')"
     )
     return (
         f"({alias}.role = 'tool' "

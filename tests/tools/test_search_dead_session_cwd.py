@@ -35,6 +35,7 @@ def deleted_session_cwd(tmp_path, monkeypatch):
     kept = tmp_path / "kept"
     kept.mkdir()
     (kept / "needle.txt").write_text("NEEDLE kept\n")
+    (kept / "notes.txt").mkdir()  # a filename search also lists matching directories
     gone = tmp_path / "proj" / "gone"
     gone.mkdir(parents=True)
     (tmp_path / "proj" / "needle.txt").write_text("NEEDLE one level up\n")
@@ -42,6 +43,8 @@ def deleted_session_cwd(tmp_path, monkeypatch):
         assert _call("terminal", command=f"cd {shlex.quote(str(gone))}")["exit_code"] == 0
         if not _get_file_ops(_TASK)._has_command("rg"):
             pytest.skip("the native search lane requires ripgrep in the search environment")
+        # Like any session that searched before its directory went away: ``find`` is already looked up.
+        assert len(_call("search_files", pattern="*.txt", target="files", path=str(kept))["files"]) == 2
         shutil.rmtree(gone)
         yield gone, kept
     finally:
@@ -54,8 +57,8 @@ def test_absolute_search_answers_and_relative_search_says_why(deleted_session_cw
 
     content = _call("search_files", pattern="NEEDLE", path=str(kept))
     assert content.get("total_count") == 1 and hit in json.dumps(content), content
-    files = _call("search_files", pattern="*.txt", target="files", path=str(kept))
-    assert files.get("files") == [hit], files
+    files = _call("search_files", pattern="*.txt", target="files", path=str(kept), limit=40)
+    assert sorted(files.get("files", [])) == [hit, str(kept / "notes.txt")], files
 
     # ``needle.txt`` also exists one level up: a fallback to the nearest ancestor would search it.
     for relative in (".", "needle.txt"):

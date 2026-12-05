@@ -3874,6 +3874,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     truncated: string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string
+    model3dLoading: string
+    model3dFailed: string
     edit: string
     editing: string
     unsavedChanges: string

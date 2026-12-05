@@ -495,3 +495,63 @@ def test_set_and_append_notes(deck, workdir):
 def test_render_help_flag():
     proc = run_raw("pptx_render.py", "--help")
     assert proc.returncode == 0 and "usage" in proc.stdout.lower()
+
+
+def _load_pptx_render():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "pptx_render", os.path.join(SCRIPTS, "pptx_render.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_render_prefers_windows_console_soffice_and_isolates_profile(tmp_path):
+    mod = _load_pptx_render()
+    exe = tmp_path / "soffice.exe"
+    exe.write_bytes(b"")
+    assert mod._resolve_soffice_path(str(exe), is_windows=True) == str(exe)
+
+    com = tmp_path / "soffice.com"
+    com.write_bytes(b"")
+    assert mod._resolve_soffice_path(str(exe), is_windows=True) == str(com)
+    assert mod._resolve_soffice_path(str(exe), is_windows=False) == str(exe)
+
+    profile = tmp_path / "lo_profile"
+    profile.mkdir()
+    cmd = mod._build_soffice_cmd(str(com), str(profile), str(tmp_path), "deck.pptx")
+    assert cmd[0] == str(com)
+    assert "--headless" in cmd
+    assert "--norestore" in cmd
+    assert f"-env:UserInstallation={profile.resolve().as_uri()}" in cmd
+    assert cmd[-5:] == ["--convert-to", "pdf", "--outdir", str(tmp_path), "deck.pptx"]
+
+
+def test_render_passes_isolated_profile_to_soffice(tmp_path, monkeypatch):
+    mod = _load_pptx_render()
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append((cmd, kwargs))
+        if "--convert-to" in cmd:
+            outdir = cmd[cmd.index("--outdir") + 1]
+            with open(os.path.join(outdir, "deck.pdf"), "wb") as fh:
+                fh.write(b"%PDF-1.4\n")
+        else:
+            out_prefix = cmd[-1]
+            with open(out_prefix + "-1.png", "wb") as fh:
+                fh.write(b"\x89PNG\r\n\x1a\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(mod, "find_tools", lambda: ("/fake/soffice", "/fake/pdftoppm", []))
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+
+    out_dir = tmp_path / "slides"
+    result = mod.render(str(tmp_path / "deck.pptx"), str(out_dir), "slide", 100)
+    assert result["rendered"] is True
+    assert len(result["files"]) == 1
+    soffice_cmd = seen[0][0]
+    assert "--norestore" in soffice_cmd
+    user_inst = [a for a in soffice_cmd if a.startswith("-env:UserInstallation=file://")]
+    assert len(user_inst) == 1
+    assert "lo_profile" in user_inst[0]

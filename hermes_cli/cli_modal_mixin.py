@@ -16,6 +16,7 @@ import webbrowser
 
 from agent.i18n import t
 from hermes_cli.callbacks import prompt_for_secret
+from hermes_cli.cli_approval_panel import print_full_approval_text
 from typing import Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
@@ -1156,8 +1157,8 @@ class CLIModalMixin:
                            smart_denied: bool = False) -> str:
         """Dangerous-command approval through the prompt_toolkit UI (agent thread).
 
-        Choices: once / session / always / deny (see ``_approval_choices``), plus 'view' for long
-        commands. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
+        Choices: once / session / always / deny (see ``_approval_choices``), plus 'view' for a long
+        command or description. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
         so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered.
         """
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
@@ -1170,6 +1171,7 @@ class CLIModalMixin:
                 "description": description,
                 "choices": self._approval_choices(
                     command,
+                    description=description,
                     allow_permanent=allow_permanent,
                     allow_session=allow_session,
                     smart_denied=smart_denied),
@@ -1192,18 +1194,19 @@ class CLIModalMixin:
                 "⚠", t("cli.approval.label"), command, _approval_outcome_label(result))
             return result
 
-    def _approval_choices(self, command: str, *, allow_permanent: bool = True,
+    def _approval_choices(self, command: str, *, description: str = "", allow_permanent: bool = True,
                           allow_session: bool = True,
                           smart_denied: bool = False) -> list[str]:
         """Smart-DENY overrides and re-ask-every-time gates (allow_session=False) show only
-        once/deny; ``allow_permanent=False`` for another reason hides only 'always'."""
+        once/deny; ``allow_permanent=False`` for another reason hides only 'always'. 'view' is
+        offered when the command or the description is long enough for the panel to cut it."""
         if smart_denied or not allow_session:
             choices = ["once", "deny"]
         elif allow_permanent:
             choices = ["once", "session", "always", "deny"]
         else:
             choices = ["once", "session", "deny"]
-        if len(command) > 70:
+        if len(command) > 70 or len(description or "") > 70:
             choices.append("view")
         return choices
 
@@ -1221,6 +1224,7 @@ class CLIModalMixin:
             return
         chosen = choices[selected]
         if chosen == "view":
+            print_full_approval_text(state["command"], state.get("description") or "")
             state["show_full"] = True
             new_choices = [choice for choice in choices if choice != "view"]
             state["choices"] = new_choices

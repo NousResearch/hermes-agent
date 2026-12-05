@@ -508,4 +508,49 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
     expect($sessions.get().find(r => r.id === 's-mark-read')?.unread).toBe(false)
   })
+
+  it('promotes a project member outside the preview window into previewSessions and updates lastActive on unhydrated trees', async () => {
+    const top = makeSession({ id: 's-top', last_active: 2000, title: 'Top' })
+    const mid = makeSession({ id: 's-mid', last_active: 1500, title: 'Mid' })
+    const older = makeSession({ id: 's-older', last_active: 1000, title: 'Older' })
+    setSessions([top, mid, older])
+
+    const tree: SidebarProjectTree[] = [
+      {
+        id: 'proj-unhydrated',
+        label: 'Unhydrated Project',
+        lastActive: 2000,
+        path: '/repo/p',
+        previewSessions: [top, mid],
+        repos: [],
+        sessionCount: 3,
+        sessionIds: ['s-top', 's-mid', 's-older']
+      }
+    ]
+    $projectTree.set(tree)
+
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({ id: 's-older', last_active: 3500, message_count: 5, title: 'Older chat woke up' })
+    )
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-older']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    const updatedProject = $projectTree.get()[0]
+    expect(updatedProject?.lastActive).toBe(3500)
+    expect(updatedProject?.previewSessions?.map(r => r.id)).toEqual(['s-older', 's-top'])
+    expect(updatedProject?.previewSessions?.[0]?.title).toBe('Older chat woke up')
+  })
 })

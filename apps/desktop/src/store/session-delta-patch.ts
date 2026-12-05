@@ -1,3 +1,4 @@
+import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-groups'
 import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
 import { sameCronSignature } from '@/lib/session-signatures'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
@@ -10,7 +11,7 @@ import {
 } from '@/store/live-sync'
 import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-projects'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
-import { patchProjectTreeSessionRow, removeProjectTreeSessionRow } from '@/store/projects'
+import { updateProjectTreeForOwner } from '@/store/projects'
 import {
   $cronSessions,
   $messagingSessions,
@@ -138,6 +139,182 @@ function removeFromArchivedSlice(owner: { connectionId: null | string; profile: 
   return true
 }
 
+const DEFAULT_PROJECT_PREVIEW_CAP = 5
+
+function projectNodeMatchesOwner(
+  project: SidebarProjectTree,
+  owner: { connectionId: null | string; profile: string }
+): boolean {
+  if (project.connectionId && !changeNoticeConnectionMatches(project.connectionId, owner.connectionId)) {
+    return false
+  }
+
+  if (project.profile) {
+    return normalizeChangeProfile(project.profile) === normalizeChangeProfile(owner.profile)
+  }
+
+  const sampleRow = project.previewSessions?.[0] ?? project.repos[0]?.groups[0]?.sessions[0]
+
+  return sampleRow ? rowMatchesOwner(sampleRow, owner) : true
+}
+
+function upsertProjectPreviewRow(
+  project: SidebarProjectTree,
+  owner: { connectionId: null | string; profile: string },
+  updated: SessionInfo,
+  claimedByProject: boolean
+): SessionInfo[] | undefined {
+  const prev = project.previewSessions
+  const existingIndex = prev
+    ? prev.findIndex(row => sessionMatchesStoredId(row, updated.id) && rowMatchesOwner(row, owner))
+    : -1
+
+  if (existingIndex < 0 && !claimedByProject) {
+    return prev
+  }
+
+  const base = prev ?? []
+  const merged =
+    existingIndex >= 0
+      ? base.map((row, idx) => (idx === existingIndex ? { ...row, ...updated } : row))
+      : [...base, updated]
+  merged.sort((a, b) => recencyOf(b) - recencyOf(a))
+
+  const cap =
+    base.length > 0
+      ? project.sessionCount > base.length
+        ? base.length
+        : Math.max(base.length, DEFAULT_PROJECT_PREVIEW_CAP)
+      : DEFAULT_PROJECT_PREVIEW_CAP
+
+  return merged.slice(0, cap)
+}
+
+function mapProjectRepos(
+  repos: SidebarProjectTree['repos'],
+  transformList: (list: SessionInfo[]) => SessionInfo[]
+): { changed: boolean; repos: SidebarProjectTree['repos'] } {
+  let anyChanged = false
+  const nextRepos = repos.map(repo => {
+    let repoChanged = false
+    const groups = repo.groups.map(group => {
+      if (!group.sessions.length) {
+        return group
+      }
+
+      const sessions = transformList(group.sessions)
+
+      if (sessions === group.sessions) {
+        return group
+      }
+
+      repoChanged = true
+      anyChanged = true
+
+      return { ...group, sessions }
+    })
+
+    return repoChanged ? { ...repo, groups } : repo
+  })
+
+  return { changed: anyChanged, repos: anyChanged ? nextRepos : repos }
+}
+
+function patchProjectTreeSessionRow(
+  owner: { connectionId: null | string; profile: string },
+  updated: SessionInfo
+): boolean {
+  const bumpedLastActive = recencyOf(updated)
+
+  return updateProjectTreeForOwner(owner, current => {
+    let changedAny = false
+    const next = current.map(project => {
+      const claimed = Boolean(
+        project.sessionIds?.some(id => sessionMatchesStoredId(updated, id)) && projectNodeMatchesOwner(project, owner)
+      )
+      const previewSessions = upsertProjectPreviewRow(project, owner, updated, claimed)
+      const mapped = mapProjectRepos(project.repos, list => {
+        let changed = false
+        const out = list.map(row => {
+          if (!sessionMatchesStoredId(row, updated.id) || !rowMatchesOwner(row, owner)) {
+            return row
+          }
+
+          changed = true
+
+          return { ...row, ...updated }
+        })
+
+        return changed ? out : list
+      })
+      const nextLastActive =
+        bumpedLastActive && (previewSessions !== project.previewSessions || mapped.changed || claimed)
+          ? Math.max(project.lastActive ?? 0, bumpedLastActive)
+          : project.lastActive
+
+      if (
+        previewSessions === project.previewSessions &&
+        !mapped.changed &&
+        nextLastActive === project.lastActive
+      ) {
+        return project
+      }
+
+      changedAny = true
+
+      return {
+        ...project,
+        ...(nextLastActive !== undefined ? { lastActive: nextLastActive } : {}),
+        ...(previewSessions ? { previewSessions } : {}),
+        repos: mapped.repos
+      }
+    })
+
+    return changedAny ? next : current
+  })
+}
+
+function removeProjectTreeSessionRow(
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string
+): boolean {
+  const stripRow = (list: SessionInfo[]) => {
+    const kept = list.filter(row => !(sessionMatchesStoredId(row, sessionId) && rowMatchesOwner(row, owner)))
+
+    return kept.length === list.length ? list : kept
+  }
+
+  return updateProjectTreeForOwner(owner, current => {
+    let changedAny = false
+    const next = current.map(project => {
+      const previewSessions = project.previewSessions?.length
+        ? stripRow(project.previewSessions)
+        : project.previewSessions
+      const mapped = mapProjectRepos(project.repos, stripRow)
+      const nextSessionIds =
+        project.sessionIds?.length && projectNodeMatchesOwner(project, owner)
+          ? project.sessionIds.filter(id => id !== sessionId)
+          : project.sessionIds
+      const idsChanged = nextSessionIds !== project.sessionIds && nextSessionIds?.length !== project.sessionIds?.length
+
+      if (previewSessions === project.previewSessions && !mapped.changed && !idsChanged) {
+        return project
+      }
+
+      changedAny = true
+
+      return {
+        ...project,
+        ...(previewSessions ? { previewSessions } : {}),
+        ...(idsChanged && nextSessionIds ? { sessionIds: nextSessionIds } : {}),
+        repos: mapped.repos
+      }
+    })
+
+    return changedAny ? next : current
+  })
+}
+
 function removeSessionEverywhere(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
@@ -240,6 +417,35 @@ function derivePatchedUnread(
   return existing?.unread
 }
 
+function resolvePatchedLastActive(
+  fetched: SessionInfo & { last_activity_at?: number },
+  existing: SessionInfo | undefined
+): number {
+  return Math.max(
+    Number(existing?.last_active || 0),
+    Number(fetched.last_active || 0),
+    Number(fetched.last_activity_at || 0),
+    Number(fetched.ended_at || 0),
+    Number(fetched.started_at || 0)
+  )
+}
+
+function resolvePatchedConnectionId(
+  fetched: SessionInfo,
+  owner: { connectionId: null | string; profile: string },
+  activeConnectionId: null | string
+): null | string {
+  if (fetched.connection_id) {
+    return null
+  }
+
+  if (owner.connectionId) {
+    return owner.connectionId
+  }
+
+  return activeConnectionId && activeConnectionId !== 'local' ? 'local' : null
+}
+
 function normalizePatchedRow(
   fetched: SessionInfo,
   existing: SessionInfo | undefined,
@@ -252,26 +458,18 @@ function normalizePatchedRow(
     last_read_at?: null | number
   }
   const profile = normalizeChangeProfile(fetched.profile || owner.profile)
-  const fallbackLastActive = Math.max(
-    Number(existing?.last_active || 0),
-    Number(fetched.last_active || 0),
-    Number(raw.last_activity_at || 0),
-    Number(fetched.ended_at || 0),
-    Number(fetched.started_at || 0)
-  )
-  const nowSec = Date.now() / 1000
+  const fallbackLastActive = resolvePatchedLastActive(raw, existing)
   const isActive =
     fetched.is_active !== undefined
       ? Boolean(fetched.is_active)
-      : fetched.ended_at == null && nowSec - fallbackLastActive < 300
+      : fetched.ended_at == null && Date.now() / 1000 - fallbackLastActive < 300
   const unread = derivePatchedUnread(raw, existing, fallbackLastActive)
-  const stampedConnectionId =
-    owner.connectionId ?? (activeConnectionId && activeConnectionId !== 'local' ? 'local' : null)
+  const stampedConnectionId = resolvePatchedConnectionId(fetched, owner, activeConnectionId)
 
   return {
     ...(existing ?? {}),
     ...fetched,
-    ...(stampedConnectionId && !fetched.connection_id ? { connection_id: stampedConnectionId } : {}),
+    ...(stampedConnectionId ? { connection_id: stampedConnectionId } : {}),
     archived: Boolean(fetched.archived),
     is_active: isActive,
     is_default_profile: profile === 'default',

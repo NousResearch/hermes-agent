@@ -489,24 +489,11 @@ function stampProjectSessions(sessions: SessionInfo[], owner: ProjectRowOwner): 
     : sessions
 }
 
-function projectTreeRowMatchesOwner(
-  session: SessionInfo,
-  owner: { connectionId: null | string; profile: string }
-): boolean {
-  if (normalizeProfileKey(session.profile) !== normalizeProfileKey(owner.profile)) {
-    return false
-  }
-
-  const rowConn = (session.connection_id ?? '').trim() || null
-  const targetConn = (owner.connectionId ?? '').trim() || null
-
-  return (rowConn === 'local' ? null : rowConn) === (targetConn === 'local' ? null : targetConn)
-}
-
-function transformProjectTreeSessions(
+/** Apply a pure tree transform only when `$projectTree` is non-empty and belongs to `owner`'s connection.
+ *  Keeps `projects.ts` the sole writer of `$projectTree` while delta-patch transforms stay in session-delta-patch. */
+export function updateProjectTreeForOwner(
   owner: { connectionId: null | string; profile: string },
-  transformList: (list: SessionInfo[]) => SessionInfo[],
-  bumpedLastActive?: number
+  transform: (projects: SidebarProjectTree[]) => SidebarProjectTree[]
 ): boolean {
   const current = $projectTree.get()
 
@@ -521,88 +508,15 @@ function transformProjectTreeSessions(
     return false
   }
 
-  let changedAny = false
-  const next = current.map(project => {
-    const previewSessions = project.previewSessions?.length ? transformList(project.previewSessions) : project.previewSessions
-    let projectChanged = previewSessions !== project.previewSessions
-    const repos = project.repos.map(repo => {
-      let repoChanged = false
-      const groups = repo.groups.map(group => {
-        if (!group.sessions.length) {
-          return group
-        }
+  const next = transform(current)
 
-        const sessions = transformList(group.sessions)
-
-        if (sessions === group.sessions) {
-          return group
-        }
-
-        repoChanged = true
-        projectChanged = true
-
-        return { ...group, sessions }
-      })
-
-      return repoChanged ? { ...repo, groups } : repo
-    })
-
-    if (!projectChanged) {
-      return project
-    }
-
-    changedAny = true
-
-    return {
-      ...project,
-      ...(bumpedLastActive ? { lastActive: Math.max(project.lastActive ?? 0, bumpedLastActive) } : {}),
-      ...(previewSessions ? { previewSessions } : {}),
-      repos
-    }
-  })
-
-  if (changedAny) {
-    $projectTree.set(next)
+  if (next === current) {
+    return false
   }
 
-  return changedAny
-}
+  $projectTree.set(next)
 
-/** Patch one updated session row in place inside `$projectTree` for steady-state S5 deltas. */
-export function patchProjectTreeSessionRow(
-  owner: { connectionId: null | string; profile: string },
-  updated: SessionInfo
-): boolean {
-  return transformProjectTreeSessions(
-    owner,
-    list => {
-      let changed = false
-      const next = list.map(row => {
-        if (!sessionMatchesStoredId(row, updated.id) || !projectTreeRowMatchesOwner(row, owner)) {
-          return row
-        }
-
-        changed = true
-
-        return { ...row, ...updated }
-      })
-
-      return changed ? next : list
-    },
-    Number(updated.last_active || updated.started_at || 0)
-  )
-}
-
-/** Remove one deleted/archived session row from `$projectTree` in place. */
-export function removeProjectTreeSessionRow(
-  owner: { connectionId: null | string; profile: string },
-  sessionId: string
-): boolean {
-  return transformProjectTreeSessions(owner, list => {
-    const kept = list.filter(row => !(sessionMatchesStoredId(row, sessionId) && projectTreeRowMatchesOwner(row, owner)))
-
-    return kept.length === list.length ? list : kept
-  })
+  return true
 }
 
 function tagProjectSessionConnection(project: SidebarProjectTree, owner: ProjectRowOwner): SidebarProjectTree {

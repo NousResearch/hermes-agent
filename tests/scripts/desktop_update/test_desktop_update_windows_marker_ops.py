@@ -3,6 +3,7 @@ production release / heartbeat functions, on real processes and files.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -91,7 +92,7 @@ def test_marker_op_withdraw(tmp_path: Path, sleeper: subprocess.Popen) -> None:
 
 HARNESS = r"""
 param([string]$MarkerPs1, [string]$Marker, [string]$Body, [string]$Action, [string]$InstallRoot = '', [int]$Heartbeat = 300,
-      [string]$StaleCt = '', [string]$Exited = '')
+      [string]$StaleCt = '', [string]$Exited = '', [int]$Update = 0, [int]$Retry = 0)
 $MarkerPath = $Marker
 $NoMarkerCleanup = $false
 function Write-HandoffLog([string]$Message) { [Console]::Error.WriteLine($Message) }
@@ -106,6 +107,12 @@ $own = Format-Ct (Get-LiveProcessCt $PID).Ct
 $script:MarkerClaim = 'claimed'
 $exitedDelegate = if ($Exited) { @{ Pid = [int64]$Exited.Split(' ')[0]; CtText = $Exited.Split(' ')[1] } } else { $null }
 if ($Action -eq 'release') { Invoke-MarkerRelease $exitedDelegate }
+if ($Action -eq 'update-step') {   # the hand-off around its update: name it, watch it exit, then retry or release
+    # Without a published delegate line the release deletes the marker on main too.
+    if ((Add-MarkerDelegate @($Update)) -ne 'published') { throw 'the update was never named as the delegate' }
+    Complete-MarkerDelegate $Update
+    if ($Retry) { [void](Add-MarkerDelegate @($Retry)) } else { Invoke-MarkerRelease }
+}
 if ($Action -eq 'heartbeat') { $script:MarkerHeartbeatSeconds = 0; Update-MarkerHeartbeat }
 [Console]::Out.Write("$PID $own")
 """
@@ -171,6 +178,26 @@ def test_release_never_hands_the_claim_to_a_delegate_the_caller_saw_exit(
         assert not (tmp_path / MARKER).exists(), (tmp_path / MARKER).read_bytes()
     else:
         assert (tmp_path / MARKER).read_bytes().decode() == f'{sleeper.pid}\n{started}\nct:{dct}\nrun:desk-3\n'
+
+
+@pytest.mark.platforms('windows')
+@pytest.mark.parametrize('then', ['release', 'retry'])
+def test_handoff_never_judges_by_pid_the_update_it_watched_exit(
+    tmp_path: Path, sleeper: subprocess.Popen, then: str,
+) -> None:
+    """The hand-off names its update as the delegate and watches it exit through its own handle.
+    By its release Windows may have given that pid to a process that reads live (the sleeper
+    stands in for it: same pid, creation time inside the tolerance). The release still deletes
+    the marker, and a retried update is still named as the delegate; the marker never goes to,
+    or stays with, whatever wears the exited update's pid."""
+    started = int(time.time()) - 60
+    body = f'{{self}}\n{started}\nct:{{selfct}}\nrun:desk-3\n'
+    retry = ('-Retry', str(os.getpid())) if then == 'retry' else ()
+    _harness(tmp_path, body, 'update-step', '-Update', str(sleeper.pid), *retry)
+    if then == 'release':
+        assert not (tmp_path / MARKER).exists(), (tmp_path / MARKER).read_bytes()
+    else:
+        assert f'\ndelegate:{os.getpid()} ' in (tmp_path / MARKER).read_bytes().decode()
 
 
 @pytest.mark.platforms('windows')

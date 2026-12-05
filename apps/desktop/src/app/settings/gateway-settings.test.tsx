@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { en } from '@/i18n/en'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $notifications } from '@/store/notifications'
+import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
@@ -18,7 +19,7 @@ const { registry, activeId, selectConnection } = vi.hoisted(() => ({
   selectConnection: vi.fn().mockResolvedValue(undefined)
 }))
 
-vi.mock('@nanostores/react', () => ({ useStore: (store: any) => store.value }))
+vi.mock('@nanostores/react', () => ({ useStore: (store: any) => (typeof store.get === 'function' ? store.get() : store.value) }))
 vi.mock('@/store/connections', () => ({
   $connectionsRegistry: registry,
   $activeConnectionId: activeId,
@@ -26,10 +27,24 @@ vi.mock('@/store/connections', () => ({
   selectConnection,
   setConnectionsRegistry: vi.fn()
 }))
-vi.mock('./connections-registry', async importOriginal => ({
-  ...(await importOriginal<any>()),
-  ConnectionsRegistrySection: () => null
-}))
+const machineRegistry = vi.hoisted(() => ({ render: false }))
+
+vi.mock('./connections-registry', async importOriginal => {
+  const actual = await importOriginal<any>()
+
+  return {
+    ...actual,
+    ConnectionsRegistrySection: (props: any) => {
+      if (!machineRegistry.render) {
+        return null
+      }
+
+      const Registry = actual.ConnectionsRegistrySection
+
+      return <Registry {...props} />
+    }
+  }
+})
 
 // Radix Select calls scrollIntoView / pointer-capture APIs jsdom lacks.
 beforeAll(() => {
@@ -61,6 +76,7 @@ const localConnection = {
 }
 
 beforeEach(() => {
+  $shellChoice.set(false)
   registry.value = null
   selectConnection.mockReset().mockResolvedValue(undefined)
   getConnectionConfig.mockResolvedValue(localConnection)
@@ -82,6 +98,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   Reflect.deleteProperty(window, '__HERMES_AUTH_REQUIRED__')
   Reflect.deleteProperty(window, 'hermesDesktop')
   window.document.documentElement.removeAttribute('data-hermes-desktop-host')
@@ -91,6 +108,47 @@ afterEach(() => {
 })
 
 describe('GatewaySettings', () => {
+  it('keeps Saved connections and Advanced on the redesign overview and links Web access', async () => {
+    $shellChoice.set(true)
+    machineRegistry.render = true
+    Object.assign(window.hermesDesktop, {
+      connections: {
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            {
+              authMode: 'token',
+              headerNames: [],
+              id: 'saved-b',
+              kind: 'remote',
+              label: 'Saved gateway',
+              tokenSet: true,
+              url: 'https://saved.example'
+            }
+          ],
+          launchMode: 'primary',
+          primary: 'saved-b',
+          secureTokenStorage: true,
+          version: 1
+        }),
+        onChanged: vi.fn(() => () => {})
+      }
+    })
+
+    try {
+      const { container } = render(<GatewaySettings />)
+
+      expect(await screen.findByText('Saved connections')).toBeTruthy()
+      const overview = container.querySelector('.global-settings-overview')
+      expect(overview).toBeTruthy()
+      expect(within(overview as HTMLElement).getByText('Saved connections')).toBeTruthy()
+      expect(within(overview as HTMLElement).getByText('Advanced')).toBeTruthy()
+      expect(within(overview as HTMLElement).getAllByText('Web access').length).toBeGreaterThan(0)
+    } finally {
+      machineRegistry.render = false
+      $shellChoice.set(null)
+    }
+  })
+
   it('releases a pending save after a late probe invalidates its response', async () => {
     const saved = { ...localConnection, mode: 'remote', remoteUrl: 'https://a.example', remoteTokenSet: true }
     getConnectionConfig.mockResolvedValue(saved)

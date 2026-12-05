@@ -14,11 +14,17 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
-from tools.mcp.auth.provider import interactive_login
+from tools.mcp.auth.coordinator import interactive_login
 
 logger = logging.getLogger(__name__)
 
 URL_TIMEOUT_SECONDS = 30.0
+
+
+class _OAuthFlowError(RuntimeError):
+    def __init__(self, message: str, *, failure_class: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.failure_class = failure_class
 
 
 def probe_with_rollback(
@@ -59,11 +65,11 @@ def probe_with_rollback(
             server_name, cfg, connect_timeout=login_connect_timeout(cfg), details=details)
         if not _oauth_tokens_present(server_name):
             details["initialized"] = False
-            no_token = RuntimeError(
+            raise _OAuthFlowError(
                 "The server responded, but no OAuth token was obtained — "
-                "this provider may require a manually-registered OAuth client.")
-            no_token.failure_class = "auth_required"  # type: ignore[attr-defined]
-            raise no_token
+                "this provider may require a manually-registered OAuth client.",
+                failure_class="auth_required",
+            )
     except Exception as exc:
         if not details.get("initialized"):
             undo()
@@ -354,9 +360,10 @@ def start(
                 auth_url=snapshot["authorization_url"], flow=flow,
                 detail=_ssh_detail(flow.redirect_uri) if client_redirect_uri is None else "")
         if snapshot.get("status") == "error":
-            failed = RuntimeError(snapshot.get("error") or "the OAuth flow failed before authorization")
-            failed.failure_class = getattr(flow, "failure_class", None)  # type: ignore[attr-defined]
-            raise failed
+            raise _OAuthFlowError(
+                snapshot.get("error") or "the OAuth flow failed before authorization",
+                failure_class=getattr(flow, "failure_class", None),
+            )
         time.sleep(0.05)
     flow.mark_error("Timed out waiting for MCP authorization URL")
     raise TimeoutError(f"timed out waiting for the authorization URL for '{server_name}'")

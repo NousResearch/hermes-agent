@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any, Iterator, Optional, Sequence
 
+from dataclasses import replace
+
 from persistence import ProfileScope, RowVisibility
 from session_rules.media import ARCHIVE_POINTER_MARKERS
 from persistence.conversation.messages import (
@@ -34,6 +36,7 @@ from persistence.core.identity import MessageId, SessionId
 
 from .._authority import authority_state
 from . import _turn_policy as policy
+from ._tool_preview import apply_tool_preview_python
 from .messages_base import MessageBase
 from .transcript_store import (
     _display_key,
@@ -90,7 +93,15 @@ class MessageReadsMixin(MessageBase):
         else:
             chosen = [p for p in pairs if keep(p[1]) and (request.after_id is None or p[1].id > int(request.after_id))]
         page = _page(chosen, limit=request.limit, offset=request.offset, latest=request.latest)
-        return tuple(row.as_transcript_row(sid) for sid, row in page)
+        rows = tuple(row.as_transcript_row(sid) for sid, row in page)
+        if request.tool_preview_chars is None:
+            return rows
+        return _apply_preview_to_transcript_rows(
+            rows,
+            context_rows=tuple(row.as_transcript_row(sid) for sid, row in chosen),
+            limit=request.tool_preview_chars,
+            extra_whole_tool_names=request.extra_whole_tool_names,
+        )
 
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
         scope = self._backend.scope
@@ -233,7 +244,15 @@ class MessageReadsMixin(MessageBase):
             limit=limit, after_row_id=after_row_id, returned=len(page), total=len(prompts), has_more=has_more,
             next_cursor=page[-1][0] if has_more else None)
 
-    def read_prompt_page(self, session_id: SessionId, row_id: MessageId, *, limit: int = 120) -> Optional[PromptPage]:
+    def read_prompt_page(
+        self,
+        session_id: SessionId,
+        row_id: MessageId,
+        *,
+        limit: int = 120,
+        tool_preview_chars: Optional[int] = None,
+        extra_whole_tool_names: frozenset[str] = frozenset(),
+    ) -> Optional[PromptPage]:
         scope = self._backend.scope
         anchor = self._row_in_session(scope, session_id, row_id)
         if anchor is None or anchor.message.role != "user" or anchor.visibility is RowVisibility.REWOUND:
@@ -246,8 +265,30 @@ class MessageReadsMixin(MessageBase):
             return None
         offset = sum(1 for slot, _pair in slots if slot < start)
         page = [pair for slot, pair in slots if slot >= start][:limit]
-        return PromptPage(messages=tuple(row.as_transcript_row(sid) for sid, row in page), row_id=row_id, limit=limit, returned=len(page),
+        rows = tuple(row.as_transcript_row(sid) for sid, row in page)
+        if tool_preview_chars is not None:
+            rows = _apply_preview_to_transcript_rows(
+                rows,
+                context_rows=tuple(row.as_transcript_row(sid) for _slot, (sid, row) in slots),
+                limit=tool_preview_chars,
+                extra_whole_tool_names=extra_whole_tool_names,
+            )
+        return PromptPage(messages=rows, row_id=row_id, limit=limit, returned=len(rows),
                           offset=offset, total=len(slots), has_older=offset > 0, has_newer=offset + len(page) < len(slots))
+
+    def read_display_message(
+        self,
+        session_id: SessionId,
+        message_id: MessageId,
+        *,
+        include_lineage: bool = True,
+    ) -> Optional[TranscriptRow]:
+        scope = self._backend.scope
+        ids = self._ids(scope, session_id, include_lineage)
+        for sid, row in self._pairs(scope, ids):
+            if row.id == int(message_id) and row.visibility is not RowVisibility.REWOUND and not _is_model_only_row(row):
+                return row.as_transcript_row(sid)
+        return None
 
     def latest_conversation_role(self, session_id: SessionId) -> Optional[str]:
         scope = self._backend.scope
@@ -440,3 +481,39 @@ def _todo_content(rows: Sequence[_StoredRow], index: int, max_chars: int) -> Opt
     except (ValueError, TypeError):
         return None
     return content
+
+
+def _is_model_only_row(row: _StoredRow) -> bool:
+    meta = row.message.display_metadata
+    return isinstance(meta, dict) and bool(meta.get("model_only"))
+
+
+def _apply_preview_to_transcript_rows(
+    rows: tuple[TranscriptRow, ...],
+    *,
+    context_rows: tuple[TranscriptRow, ...],
+    limit: int,
+    extra_whole_tool_names: frozenset[str],
+) -> tuple[TranscriptRow, ...]:
+    by_id = {
+        int(item["id"]): item
+        for item in apply_tool_preview_python(
+            [row.as_wire_row() for row in context_rows],
+            limit=limit,
+            extra_whole_tool_names=extra_whole_tool_names,
+        )
+    }
+    out: list[TranscriptRow] = []
+    for row in rows:
+        projected = by_id.get(int(row.id))
+        if projected and projected.get("content_truncated"):
+            out.append(replace(
+                row,
+                content=projected["content"],
+                content_truncated=True,
+                content_bytes=projected.get("content_bytes"),
+                content_chars=projected.get("content_chars"),
+            ))
+        else:
+            out.append(row)
+    return tuple(out)

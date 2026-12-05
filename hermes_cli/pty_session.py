@@ -181,16 +181,18 @@ class PtySession:
                 return True
             generation = self._attach_generation
 
-            def viewer_fence(write):
-                def admitted_write():
-                    with self._viewer_lock:
-                        if self._ws is not ws or self._attach_generation != generation or not self.alive:
-                            return None
-                        return write()
-
-                return fence(admitted_write)
-
             if fence is not None:
+                active_fence = fence
+
+                def viewer_fence(write):
+                    def admitted_write():
+                        with self._viewer_lock:
+                            if self._ws is not ws or self._attach_generation != generation or not self.alive:
+                                return None
+                            return write()
+
+                    return active_fence(admitted_write)
+
                 bridge_options["fence"] = viewer_fence
             task = self._input_task = asyncio.create_task(self.bridge.write(data, **bridge_options))
             try:

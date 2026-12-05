@@ -5,6 +5,7 @@ import { type CSSProperties, lazy, Suspense, useEffect, useLayoutEffect, useRef,
 import { isElementInHiddenPane, PANE_HIDDEN_ATTR } from '@/components/pane-shell/pane-visibility'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { markRightPanePerf } from '@/debug/right-pane-events'
+import { browserUiScale } from '@/lib/browser-zoom'
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
 import { $paneStates } from '@/store/panes'
 
@@ -126,11 +127,15 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
       }
 
       markRightPanePerf('terminal-measure', reason)
+      const scale = browserUiScale(slot)
       const r = slot.getBoundingClientRect()
-      // floor top/left + ceil right/bottom: overlay always covers the slot's
-      // full pixel footprint, so half-pixel rects can't leak page bg through.
-      const top = Math.floor(r.top)
-      const left = Math.floor(r.left)
+      // floor top/left + ceil right/bottom in layout (CSS) px: overlay always
+      // covers the slot's full pixel footprint without double-scaling under
+      // Webapp CSS zoom. A tiny epsilon absorbs IEEE-754 division jitter
+      // (e.g. 110 / 1.1 = 99.99999999999999) while keeping half-pixel coverage.
+      const eps = 1e-4
+      const top = Math.floor(r.top / scale + eps)
+      const left = Math.floor(r.left / scale + eps)
 
       // Inactive keep-alive panes deliberately retain the same rect as the
       // foreground pane, so visibility must be sampled independently.
@@ -138,8 +143,8 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
         hidden: isElementInHiddenPane(slot),
         top,
         left,
-        width: Math.ceil(r.right) - left,
-        height: Math.ceil(r.bottom) - top
+        width: Math.max(0, Math.ceil(r.right / scale - eps) - left),
+        height: Math.max(0, Math.ceil(r.bottom / scale - eps) - top)
       }
 
       if (!sameRect(prev, next)) {
@@ -171,6 +176,11 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
       }
 
       if (frame !== 0) {
+        // A zoom that lands behind a queued frame keeps its settle pass below.
+        if (reason === 'zoom') {
+          pendingReason = reason
+        }
+
         return
       }
 
@@ -179,7 +189,10 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
         frame = 0
         const reason = pendingReason
 
-        if (measure(reason)) {
+        // Blink lags `currentCSSZoom` and `getBoundingClientRect()` by one
+        // frame after `documentElement.style.zoom` changes, so a zoom trigger
+        // always takes a settle pass even when the first frame matches `prev`.
+        if (measure(reason) || reason === 'zoom') {
           scheduleMeasure('settle')
         }
       })
@@ -242,6 +255,7 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
     // and file-tree updates are unrelated and used to wake this tracker).
     const unsubscribeLayout = $layoutTree.listen(() => scheduleMeasure('layout-tree'))
     const unsubscribePanes = $paneStates.listen(() => scheduleMeasure('pane-state'))
+    const unsubscribeZoom = window.hermesDesktop?.zoom?.onChanged?.(() => scheduleMeasure('zoom'))
 
     const handleResize = () => scheduleMeasure('window-resize')
 
@@ -254,6 +268,7 @@ export function PersistentTerminal({ onAddSelectionToChat }: PersistentTerminalP
       positionObserver?.disconnect()
       unsubscribeLayout()
       unsubscribePanes()
+      unsubscribeZoom?.()
       window.removeEventListener('resize', handleResize)
       scrollTargets.forEach(target => target.removeEventListener('scroll', handleScroll))
       pauseController?.dispose()

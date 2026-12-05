@@ -9,6 +9,7 @@ An administrator with no split token (UAC off, the built-in Administrator) has n
 lock out, so that client still starts its gateway.
 """
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -67,7 +68,7 @@ def test_an_elevated_client_without_a_split_token_still_starts(tmp_path, monkeyp
     monkeypatch.setattr(hermes_dir_acl, "process_elevation_type", lambda: hermes_dir_acl.TOKEN_ELEVATION_TYPE_DEFAULT)
     monkeypatch.setattr(start, "start_gateway_job", lambda *a, **k: None)  # macOS: the direct spawn, too
     spawned = []
-    monkeypatch.setattr(start.subprocess, "Popen", lambda *a, **k: spawned.append(a) or object())
+    monkeypatch.setattr(start.subprocess, "Popen", lambda *a, **k: spawned.append(a) or SimpleNamespace(pid=1, wait=lambda: 0))
     start.spawn_unmanaged_gateway(tmp_path / "profile", deadline=time.monotonic() + 5)
     assert len(spawned) == 1
 
@@ -85,7 +86,7 @@ def test_the_gate_reads_this_hosts_real_token(tmp_path, monkeypatch):
     if elevation_type != hermes_dir_acl.TOKEN_ELEVATION_TYPE_DEFAULT:
         assert hermes_dir_acl.process_elevation() is (elevation_type == 2)
     spawned = []
-    monkeypatch.setattr(start.subprocess, "Popen", lambda *a, **k: spawned.append(a) or object())
+    monkeypatch.setattr(start.subprocess, "Popen", lambda *a, **k: spawned.append(a) or SimpleNamespace(pid=1, wait=lambda: 0))
     try:
         start.spawn_unmanaged_gateway(tmp_path / "profile", deadline=time.monotonic() + 5)
         refused = False

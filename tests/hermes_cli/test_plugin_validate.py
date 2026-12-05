@@ -289,6 +289,25 @@ class TestCapabilityProbe:
         assert report.ok, report.failures
 
 
+    def test_probe_registrars_return_handles_like_the_real_context(self, tmp_path):
+        """Real registrars return a PluginRegistration (None = refused); a plugin that refuses to
+        load on a None handle must validate clean, not fail as a "refused registration"."""
+        d = _make_plugin(
+            tmp_path,
+            manifest={**BASE_MANIFEST, "provides_tools": ["t"], "provides_hooks": ["on_session_start"]},
+            init_py=(
+                "def register(ctx):\n"
+                "    handles = [ctx.register_tool('t', schema={}, handler=lambda **kw: None),\n"
+                "               ctx.register_hook('on_session_start', lambda **kw: None),\n"
+                "               ctx.register_skill('s', 'SKILL.md'), ctx.on_unload(lambda: None),\n"
+                "               *ctx.register_locale_dir('locales')]\n"
+                "    if not all(h is not None and h.active for h in handles):\n"
+                "        raise RuntimeError('refused registration')\n"
+                "    handles[0].dispose()\n"),
+        )
+        report = validate_plugin_dir(d)
+        assert report.ok, report.failures
+
     def test_probe_state_matches_plugin_state_shape(self, tmp_path):
         """``ctx.state`` in register() behaves like PluginState: real Path values and get() defaults,
         as the authoring guide shows (``ctx.state.get("cursor", default={...})``)."""

@@ -40,6 +40,7 @@ import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timel
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
 import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant-ui/tool/approval-activity'
+import { ToolDrawerAutoRetract } from '@/components/assistant-ui/tool/tool-step'
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button'
 import { formatElapsed } from '@/components/chat/activity-timer'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
@@ -235,6 +236,9 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   onDismissError
 }) => {
   const messageId = useAuiState(s => s.message.id)
+  // Tool drawers retract when this message's agent moves on, and a message
+  // mounted out of history rests with every drawer closed (HADESK-328).
+  // Subscribed in a leaf so status/step flips never re-render this root.
   const messageRuntime = useMessageRuntime()
   const threadRuntime = useThreadRuntime()
   const responseIds = useContext(ResponseMessageIds)
@@ -322,6 +326,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
       onDoubleClick={collapsedNotice ? undefined : onDoubleClick}
       ref={enterRef}
     >
+      <ToolDrawerAutoRetract messageId={messageId} />
       {collapsedNotice ?? (
         <>
           <div

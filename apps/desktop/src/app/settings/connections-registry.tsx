@@ -513,9 +513,14 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
           notify({ title: row.label, message: row.detail || s.updateAllDone })
         } else if (row.skipped && row.reason === 'cloud-managed') {
           notify({ title: row.label, message: s.updateSkippedCloud })
-        } else if (row.skipped && row.reason === 'darwin-drain-unsupported' && row.detail) {
-          // A deliberate per-row skip (e.g. a macOS SSH remote whose running
-          // serve Desktop cannot safely stop) — informational, not a failure.
+        } else if (
+          row.skipped &&
+          (row.reason === 'darwin-drain-unsupported' || row.reason === 'remote-gateway-attached') &&
+          row.detail
+        ) {
+          // A deliberate per-row skip (a macOS SSH remote whose running serve
+          // Desktop cannot safely stop, or a remote whose own gateway Desktop
+          // attached to and never restarts) — informational, not a failure.
           notify({ title: row.label, message: row.detail })
         } else {
           notifyError(new Error(row.error || row.detail || row.reason || row.label), s.updateAllFailed)
@@ -763,7 +768,7 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
           )}
           {!editor && updateAllRow}
         </SettingsCard>
-        {editor && <div className="global-settings-card gateway-connection-editor">{editorFields}</div>}
+        {editor && <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>}
       </SettingsGroup>
       <SettingsDisclosure
         count={advancedCount + 1}

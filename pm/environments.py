@@ -229,13 +229,17 @@ def payload_venv(project_root: Path) -> Path | None:
     """The environment a sealed payload ships with its tree, or ``None``."""
     root = Path(project_root).resolve()
     payload = _payload_manifest(root)
-    venv = payload[0].get("venv") if payload else None
+    if not payload:
+        return None
+    venv = payload[0].get("venv")
     return _payload_path(payload[1], venv, "environment") if venv else None
 
 
 def _payload_hermes_command(root: Path) -> Path | None:
     payload = _payload_manifest(root)
-    command = payload[0].get("runtime", {}).get("commands", {}).get("hermes") if payload else None
+    if not payload:
+        return None
+    command = payload[0].get("runtime", {}).get("commands", {}).get("hermes")
     return _payload_path(payload[1], command, "launcher") if command else None
 
 
@@ -295,9 +299,10 @@ def store_root(project_root: Path, *, honor_runtime_override: bool = True) -> Pa
             return Path(override).resolve()
     root = Path(project_root).resolve()
     payload = _payload_manifest(root)
-    store = payload[0].get("store") if payload else None
-    if store:
-        return _payload_path(payload[1], store, "store")
+    if payload:
+        store = payload[0].get("store")
+        if store:
+            return _payload_path(payload[1], store, "store")
     from pm.paths import install_stamp_path
 
     for directory in (root, *root.parents):

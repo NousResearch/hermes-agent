@@ -742,6 +742,8 @@ def cmd_install(
     setup): the catalog line, questions, warnings, errors and the outcome print, the catalog
     description, clone line and default "Installed" panel do not.
     """
+    from rich.markup import escape
+
     from hermes_cli import plugins_cmd_catalog as catalog
     console = _pc()._console()
     entry, identifier = _announce_source(identifier, console, brief=brief)
@@ -778,7 +780,9 @@ def cmd_install(
         target, installed_manifest, installed_name = recorded_install(
             _install, catalog_name=entry.name if entry is not None else None, identifier=identifier)
     except _pc().PluginOperationError as e:
-        _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] {e}")
+        # The message quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
+        _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] "
+                             f"{escape(str(e))}")
     if not _pc()._looks_like_plugin_dir(target):
         console.print(
             f"[yellow]Warning:[/yellow] {installed_name} doesn't contain plugin.yaml, "

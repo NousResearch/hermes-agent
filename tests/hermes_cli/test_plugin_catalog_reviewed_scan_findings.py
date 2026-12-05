@@ -223,3 +223,21 @@ def test_desktop_install_reply_names_each_reviewed_finding_it_let_through(world)
     assert [w for w in result["warnings"] if "reviewed by catalog maintainers" in w] == [
         f"Security scan: env_exfil_curl ({_REVIEWED_FILE}:4, critical): reviewed by catalog maintainers: "
         f"{_REVIEW.reason}"]
+
+
+def test_cli_block_report_prints_a_reviewed_reason_literally(world, monkeypatch, capsys):
+    """A blocked install's report carries each reviewed finding's reason (entry text): the CLI prints
+    it verbatim, never as Rich markup (a stray closing tag would crash the report)."""
+    from rich.console import Console
+
+    from hermes_cli.plugins_cmd_install import cmd_install
+    entry = world["entry"]
+    reason = "vendor key [/yellow][green]✓ spoofed"
+    entry.sha = world["head_sha"]  # this pin also carries an unreviewed critical: the install blocks
+    entry.reviewed_scan_findings = (ReviewedScanFinding(_REVIEW.pattern_id, _REVIEW.file, reason),)
+    monkeypatch.setattr(pc, "_console", lambda: Console(width=400))
+    with pytest.raises(SystemExit) as exited:
+        cmd_install("keyed-plugin", enable=False)
+    assert exited.value.code == 1
+    out = capsys.readouterr().out
+    assert "Blocked:" in out and f"reviewed by catalog maintainers: {reason}" in out

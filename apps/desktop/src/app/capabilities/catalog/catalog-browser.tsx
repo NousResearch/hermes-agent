@@ -915,6 +915,11 @@ function useDetailExitOnChange(entryId: string | undefined, onDetailExit?: () =>
   )
 }
 
+/** True when clearing detailOpen actually hides the detail surface (dialogs or <sm single-column Classic list). */
+function hidesDetailOnClose(inDialog: boolean): boolean {
+  return inDialog || (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(width < 40rem)').matches))
+}
+
 // Props take no destructuring defaults: React Compiler 1.0 skips components that have them.
 export const CatalogBrowser = memo(function CatalogBrowser({
   kind,
@@ -950,6 +955,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   // The redesigned catalog is cards/discovery only, even if classic saved a list preference;
   // classic keeps that stored choice for itself.
   const { cardView, savedCardView } = useCatalogCardView(twoRow)
+  const inDialog = Boolean(agentLayout || cardView)
 
   const { data, fetched, installed, isPending, error, refetch } = useDeferredCatalog(
     kind,
@@ -964,10 +970,29 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const [detailOpen, setDetailOpen] = useState(false)
   const [limit, setLimit] = useState(PAGE_SIZE)
 
+  const handleDetailOpenChange = useCallback(
+    (open: boolean) => {
+      setDetailOpen(open)
+
+      if (!open) {
+        onDetailExit?.()
+      }
+    },
+    [onDetailExit]
+  )
+
+  const closeDetailSurface = useCallback(() => {
+    setDetailOpen(false)
+
+    if (hidesDetailOnClose(inDialog)) {
+      onDetailExit?.()
+    }
+  }, [inDialog, onDetailExit])
+
   const resetSelection = () => {
     setLimit(PAGE_SIZE)
     setSelectedId(null)
-    setDetailOpen(false)
+    closeDetailSurface()
   }
 
   const filters = useCatalogFilters(kind, resetSelection)
@@ -1011,29 +1036,17 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const selected = (selectedId ? visibleById.get(selectedId) : undefined) ?? filtered[0]
   const related = detailRelated(filtered, selected, !cardView || detailOpen)
-  const inDialog = Boolean(agentLayout || cardView)
 
   useDetailExitOnChange(selected?.id, onDetailExit)
-
-  const handleDetailOpenChange = useCallback(
-    (open: boolean) => {
-      setDetailOpen(open)
-
-      if (!open) {
-        onDetailExit?.()
-      }
-    },
-    [onDetailExit]
-  )
 
   const searchFor = useCallback(
     (value: string) => {
       onQueryChange?.(value)
       setLimit(PAGE_SIZE)
       setSelectedId(null)
-      setDetailOpen(false)
+      closeDetailSurface()
     },
-    [onQueryChange]
+    [closeDetailSurface, onQueryChange]
   )
 
   const clearFilters = () => {
@@ -1118,8 +1131,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   ) : null
 
   const toggleView = () => {
-    setDetailOpen(false)
-    onDetailExit?.()
+    handleDetailOpenChange(false)
     $catalogCardView.set(!savedCardView)
   }
   // Row 2's Sort is standalone (after Filters) and skills-only; classic keeps its popover select.
@@ -1230,7 +1242,10 @@ export const CatalogBrowser = memo(function CatalogBrowser({
               </>
             ) : (
               <div
-                className={cn('h-full min-h-0', detailOpen ? '[&_aside]:max-sm:hidden' : '[&_main]:max-sm:hidden')}
+                className={cn(
+                  'h-full min-h-0',
+                  detailOpen ? '[&_aside]:max-sm:hidden' : '[&_main]:max-sm:hidden [&>.master-detail>section]:max-sm:hidden'
+                )}
                 data-catalog-list={kind}
               >
                 <MasterDetail pane={renderDetailPane?.(selected)} resizeId="capabilities-split" split="wide">

@@ -466,13 +466,13 @@ def validate_windows_arch_bundle(bundle: Path, row: dict) -> None:
 def validate_windows_bundle(bundle: Path, windows: list[dict]) -> None:
     if sorted(row["arch"] for row in windows) != ["arm64", "x64"]:
         raise ValueError("Windows metadata must include both architectures")
-    for field in ("identity", "publisher", "version", "applicationId"):
-        if not windows[0].get(field) or windows[0][field] != windows[1].get(field):
-            raise ValueError(f"Windows packages disagree on {field}")
+    for key in ("identity", "publisher", "version", "applicationId"):
+        if not windows[0].get(key) or windows[0][key] != windows[1].get(key):
+            raise ValueError(f"Windows packages disagree on {key}")
     with zipfile.ZipFile(bundle) as archive:
         manifest = ET.fromstring(archive.read("AppxMetadata/AppxBundleManifest.xml"))  # noqa: S314 -- release tooling runs on CI's stdlib-only Python and parses our own build artifact
     identity = manifest.find("{*}Identity")
-    if identity is None or any(identity.get(attr) != windows[0][field] for attr, field in
+    if identity is None or any(identity.get(attr) != windows[0][key] for attr, key in
                                (("Name", "identity"), ("Publisher", "publisher"), ("Version", "version"))):
         raise ValueError("Universal bundle identity does not match its packages")
     if sorted(p.get("Architecture", "") for p in manifest.findall("{*}Packages/{*}Package")

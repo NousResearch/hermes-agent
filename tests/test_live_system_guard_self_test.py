@@ -234,7 +234,7 @@ def test_host_gateway_start_blocked_but_container_exec_allowed():
 
 def test_subprocess_run_string_shell_true_blocked():
     with pytest.raises(RuntimeError, match="live-system guard"):
-        subprocess.run(
+        subprocess.run(  # noqa: S602 -- the guard's refusal of this exact call is what the test asserts
             "systemctl --user restart hermes-gateway",
             shell=True,
             check=False,

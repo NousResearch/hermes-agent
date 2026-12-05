@@ -153,6 +153,7 @@ except ImportError as _import_exc:
 
 import sys
 
+from gateway import rich_sent_store
 from gateway.authz_mixin import _coerce_allow_set
 from agent.i18n import get_language, t
 from gateway.config import Platform, PlatformConfig
@@ -227,7 +228,7 @@ from plugins.platforms.telegram.telegram_send_path_recovery import TelegramSendP
 from plugins.platforms.telegram.telegram_flood_cooldown import TelegramFloodCooldownMixin, land_persisted_state
 from plugins.platforms.telegram.telegram_send_errors import LOST, classify_send_exception, explain_username_chat_not_found, is_entity_parse_error, maybe_delivered_result as _maybe_delivered_result, send_error_kind, FLOOD, UNSENT, rich_failure_result
 from plugins.platforms.telegram.telegram_split import (
-    REPLY_FILE_MAX_BYTES, reply_message_count, send_reply_document, split_reply_anchor)
+    REPLY_FILE_MAX_BYTES, reply_message_count, send_reply_document, sent_chat_id, split_reply_anchor, split_reply_scope)
 from plugins.platforms.telegram.telegram_typing_gate import claim_ai_action, typing_may_fire
 from plugins.platforms.telegram.telegram_voice_mention import admit_media, cache_inbound_voice
 from plugins.platforms.telegram.telegram_group_observe import apply_group_observe_attribution, observed_media_note, shared_sender_suffix
@@ -1346,23 +1347,20 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """A send that may already be in the chat is never retried or re-sent as plain text."""
         return isinstance(result.raw_response, dict) and bool(result.raw_response.get("delivery_uncertain"))
 
-    @staticmethod
-    async def _record_sent_text(chat_id: Any, message_id: Any, content: str) -> None:
-        """Index the text of a message we sent: Telegram does not echo a message body back in
-        ``reply_to_message``, so a later quote-reply can only be resolved from this index.
-
-        Covers BOTH send paths (rich ``sendRichMessage`` and legacy MarkdownV2 ``sendMessage``)
-        and the legacy finalize edit — anything the user can see and quote.
-
-        Awaited so the store's read-modify-write + ``os.replace`` runs off the loop."""
-        from gateway import rich_sent_store
-        # The store never raises (a failed index write must not fail a send that landed), so its
-        # result is the only signal: a broken index silently degrades every later quote-reply.
-        if not await rich_sent_store.record_async(str(chat_id), str(message_id), content):
+    async def _record_sent_text(self, chat_id: Any, message_id: Any, content: str,
+                                *, prior_ids: Optional[list[str]] = None, total: int = 1) -> None:
+        """Index confirmed Telegram text without turning an index write error into a send failure."""
+        if total > 1:
+            scope = split_reply_scope(str(chat_id), getattr(getattr(self, "config", None), "token", None))
+            saved = await rich_sent_store.record_split_part(scope, str(chat_id), str(message_id), content, prior_ids or [], total)
+        else:
+            saved = await rich_sent_store.record_async(str(chat_id), str(message_id), content)
+        if not saved:
             logger.warning("[Telegram] failed to index sent message %s for quote-reply recovery", message_id)
 
     async def _try_send_rich(
-        self, chat_id: str, content: str, reply_to: Optional[str], metadata: Optional[dict[str, Any]]) -> Optional[SendResult]:
+        self, chat_id: str, content: str, reply_to: Optional[str], metadata: Optional[dict[str, Any]], *,
+        prior_ids: Optional[list[str]] = None, total: int = 1) -> Optional[SendResult]:
         """Attempt a single ``sendRichMessage``. Returns a SendResult (success, or a transient failure the
         caller must NOT legacy-resend), or ``None`` = fall back to legacy MarkdownV2."""
         thread_id = self._metadata_thread_id(metadata)
@@ -1399,7 +1397,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if message_id is None:  # accepted with no id: delivery unknown, never proof of it (#147616)
             from plugins.platforms.telegram.telegram_send_errors import idless_send_result
             return idless_send_result(self.name, chat_id, "sendRichMessage")
-        await self._record_sent_text(chat_id, message_id, content)
+        await self._record_sent_text(sent_chat_id(msg, chat_id), message_id, content, prior_ids=prior_ids, total=total)
         return SendResult(success=True, message_id=str(message_id))
 
     def _rich_payload_base(self, chat_id: str, content: str) -> dict[str, Any]:
@@ -1419,7 +1417,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return True
 
     async def _try_edit_rich(
-        self, chat_id: str, message_id: str, content: str, metadata: Optional[dict[str, Any]] = None) -> Optional[SendResult]:
+        self, chat_id: str, message_id: str, content: str, metadata: Optional[dict[str, Any]] = None, *,
+        total: int = 1) -> Optional[SendResult]:
         """Edit a message in place as rich (``editMessageText`` + ``rich_message``) so a streamed preview
         finalizes without send+delete. Same contract as :meth:`_try_send_rich`."""
         # No topic routing on edits: message_thread_id/direct_messages_topic_id make Telegram reject it.
@@ -1438,7 +1437,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return None
             return self._rich_transient_result(exc, "rich editMessageText")
         # Mirror the fresh-send index: a streamed final finalized via edit is otherwise never recorded.
-        await self._record_sent_text(chat_id, message_id, content)
+        await self._record_sent_text(chat_id, message_id, content, total=total)
         return SendResult(success=True, message_id=message_id)
 
     def _should_attempt_rich_draft(self, content: str) -> bool:
@@ -3437,7 +3436,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     async def _send_chunks(
         self, chat_id: str, chunks: list[str], delivered: list[str], reply_to: Optional[str],
-        metadata: Optional[dict[str, Any]], error_types: tuple) -> SendResult:
+        metadata: Optional[dict[str, Any]], error_types: tuple, *, unconfirmed: int = 0) -> SendResult:
         """Deliver ``chunks`` in order, appending landed ids to ``delivered`` (pre-seeded on resume: the
         routing chunk index continues). A mid-loop refusal returns the ``partial_overflow`` result."""
         thread_id, used_thread_fallback, prior = self._metadata_thread_id(metadata), False, len(delivered)
@@ -3449,11 +3448,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             if isinstance(outcome, SendResult):
                 # Every SendResult returned here is a DEFINITE non-delivery (flood cap, DM-topic refusal);
                 # ambiguous timeouts raise instead, so the remainder is safe to resume from.
-                return self._with_partial_send(outcome, chunks[len(delivered) - prior:], delivered)
+                return self._with_partial_send(outcome, chunks[len(delivered) - prior:], delivered, unconfirmed=unconfirmed)
             msg, used_thread_fallback = outcome
+            await self._record_sent_text(sent_chat_id(msg, chat_id), msg.message_id, quotable_text(chunk, mdv2=True),
+                                         prior_ids=delivered, total=prior + len(chunks) + unconfirmed)
             delivered.append(str(msg.message_id))
-            # Telegram echoes no body in ``reply_to_message``: a later quote-reply resolves only here.
-            await self._record_sent_text(chat_id, msg.message_id, quotable_text(chunk, mdv2=True))
         await self._retrigger_typing(chat_id, metadata)
         return SendResult(
             success=True, message_id=delivered[0] if delivered else None,
@@ -3462,20 +3461,24 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     @staticmethod
     def _with_partial_send(
-        result: SendResult, undelivered: list[str], delivered: list[str], *, tail_certain: bool = True) -> SendResult:
+        result: SendResult, undelivered: list[str], delivered: list[str], *, tail_certain: bool = True,
+        unconfirmed: int = 0) -> SendResult:
         """Mark a split-send failure after earlier chunks landed with the ``partial_overflow`` contract (the key
         ``_edit_overflow_split`` sets and the stream consumer reads), so no caller re-sends the visible head;
         ``undelivered`` (for :meth:`_resume_partial_send`) is attached only when ``tail_certain``. An uncertain
         failure reports ``unattempted_chunks``: the messages after the one in flight, which never left."""
         raw = dict(result.raw_response) if isinstance(result.raw_response, dict) else {}
+        if unconfirmed:
+            raw["split_unconfirmed"] = unconfirmed
         if not tail_certain and len(undelivered) > 1:
             raw["unattempted_chunks"] = tuple(undelivered[1:])
         if delivered:
             raw.update({
                 "partial_overflow": True, "delivered_chunks": len(delivered), "total_chunks": len(delivered) + len(undelivered),
-                "last_message_id": delivered[-1], "continuation_message_ids": tuple(delivered[1:])})
+                "last_message_id": delivered[-1], "continuation_message_ids": tuple(delivered[1:]),
+                "delivered_message_ids": tuple(delivered)})
             if tail_certain and undelivered:
-                raw["undelivered_chunks"], raw["delivered_message_ids"] = tuple(undelivered), tuple(delivered)
+                raw["undelivered_chunks"] = tuple(undelivered)
         result.raw_response = raw or result.raw_response
         return result
 
@@ -3491,17 +3494,20 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return None
         delivered = list(raw.get("delivered_message_ids") or ())
         prior = len(delivered)
+        unconfirmed = raw.get("split_unconfirmed", 0) + int(not raw.get("undelivered_chunks"))
         async with self._chat_send_lock(chat_id):
             cooldown = self._send_flood_cooldown_remaining(chat_id)
             if cooldown is not None:
-                return self._with_partial_send(_flood_cap_result(cooldown), list(undelivered), delivered)
+                return self._with_partial_send(_flood_cap_result(cooldown), list(undelivered), delivered, unconfirmed=unconfirmed)
             error_types = self._telegram_error_types()
             try:
-                return await self._send_chunks(chat_id, list(undelivered), delivered, reply_to, metadata, error_types)
+                return await self._send_chunks(chat_id, list(undelivered), delivered, reply_to, metadata, error_types,
+                                               unconfirmed=unconfirmed)
             except Exception as e:
                 classified = classify_send_exception(self, e)
                 return self._with_partial_send(
-                    classified, list(undelivered)[len(delivered) - prior:], delivered, tail_certain=classified.retryable)
+                    classified, list(undelivered)[len(delivered) - prior:], delivered,
+                    tail_certain=classified.retryable, unconfirmed=unconfirmed)
 
     async def send_or_update_status(
         self, chat_id: str, status_key: str, content: str, *, metadata: Optional[dict[str, Any]] = None) -> SendResult:
@@ -6397,34 +6403,22 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return chat_topic, topic_skill
 
     def _reply_context(self, message: Message) -> tuple:
-        """``(reply_to_id, reply_to_text)`` for the replied-to message: Telegram's native partial quote
-        first, then text/caption (hidden link URLs inlined), rich echo, then the sent index."""
-        if not message.reply_to_message:
+        """A manual quote selects a passage. An ordinary reply can name a whole split delivery."""
+        replied = message.reply_to_message
+        if not replied:
             return None, None
-        reply_to_id = str(message.reply_to_message.message_id)
+        reply_to_id, chat_id = str(replied.message_id), str(message.chat.id)
         quote = getattr(message, "quote", None)
-        quote_text = expand_quote_link_entities(quote, message.reply_to_message) if quote is not None else None
-        if quote_text:
-            return reply_to_id, quote_text
-        reply_to_text = expand_link_entities(message.reply_to_message) or None
+        author = getattr(replied, "from_user", None)
+        if getattr(quote, "is_manual", None) is not True and getattr(author, "is_bot", None) is not False:
+            scope = split_reply_scope(chat_id, getattr(getattr(self, "config", None), "token", None))
+            if split_text := rich_sent_store.lookup_split(scope, reply_to_id):
+                return reply_to_id, split_text
+        quote_text = expand_quote_link_entities(quote, replied) if quote is not None else None
+        reply_to_text = (
+            quote_text or expand_link_entities(replied) or rich_message_text(replied)
+            or rich_sent_store.lookup(chat_id, reply_to_id))
         if not reply_to_text:
-            reply_to_text = rich_message_text(message.reply_to_message) or None
-        if not reply_to_text:
-            try:
-                from gateway import rich_sent_store
-                reply_to_text = rich_sent_store.lookup(str(message.chat.id), reply_to_id)
-            except Exception:
-                # Extract reply context if this message is a reply. Prefer Telegram's native partial quote
-                # (message.quote, TextQuote) so a user replying to a single selected substring of a prior
-                # multi-section message doesn't get the whole replied-to message injected into the agent's
-                # context — which can cause the agent to act on unrelated actionable-looking text the user
-                # didn't quote (#22619). Fall back to the full replied-to message text / caption when no
-                # native quote is present.
-                reply_to_text = None
-        if not reply_to_text:
-            # The quoted body is unrecoverable: Telegram echoed nothing and the sent index has no
-            # entry. Say so — a silently dropped quote makes the agent answer a question whose
-            # subject it cannot see, and nothing in the logs shows why.
             logger.warning(
                 "[%s] reply_to_id=%s carries no recoverable text: Telegram echoed no body and the sent index has no entry",
                 self.name, reply_to_id)

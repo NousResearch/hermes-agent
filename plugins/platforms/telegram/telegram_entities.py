@@ -206,6 +206,11 @@ def expand_quote_link_entities(quote: Any, replied: Any) -> str:
     replied-to message is a wrapped cron delivery: a selected line ("Deploy prod now") must keep
     reading as part of a past report, not as the user's own request (#26714)."""
     text = _expand_quote_links(quote, replied)
+    if not isinstance(text, str) or not text:
+        rich = getattr(quote, "rich_texts", None)
+        if rich is None and isinstance(kwargs := getattr(quote, "api_kwargs", None), Mapping):
+            rich = kwargs.get("rich_texts")
+        text = "\n".join(_rich_inline(span) for span in rich) if isinstance(rich, (list, tuple)) else ""
     source = getattr(replied, "text", None) or getattr(replied, "caption", None) or ""
     if (text and isinstance(source, str) and source.startswith(_CRON_DELIVERY_PREFIX)
             and not text.startswith(_CRON_DELIVERY_PREFIX)):

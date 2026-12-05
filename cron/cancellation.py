@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Protocol
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 
 from cron.executions import cancellable_execution
 
@@ -61,7 +61,7 @@ def request_cancel(execution_id: str, *, reason: Optional[str] = None) -> Path:
     that describes why the operator acted.
     """
     path = _marker_path(execution_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    mkdir_under_hermes_home(path.parent)
     if not path.exists():
         _publish_first(path, (reason or _DEFAULT_REASON).strip().encode("utf-8"))
     _prune_stale_markers()

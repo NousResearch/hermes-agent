@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 374
+   "undecided": 375
   },
   "rpc": {
    "authority": 121,
@@ -169,6 +169,7 @@
   {"current_path": "hermes_cli.web_routers.oauth:list_oauth_providers", "decision": "undecided", "handler": "GET /api/providers/oauth", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:nous_handoff_status", "decision": "undecided", "handler": "GET /api/providers/oauth/nous/handoff", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.oauth:poll_oauth_session", "decision": "undecided", "handler": "GET /api/providers/oauth/{provider_id}/poll/{session_id}", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.chat_ws:pty_status", "decision": "undecided", "handler": "GET /api/pty/status", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_sessions", "decision": "undecided", "handler": "GET /api/sessions", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:count_empty_sessions_endpoint", "decision": "undecided", "handler": "GET /api/sessions/empty/count", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:search_sessions", "decision": "undecided", "handler": "GET /api/sessions/search", "kind": "http", "ref": ""},

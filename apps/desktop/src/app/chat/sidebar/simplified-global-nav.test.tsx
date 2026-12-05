@@ -11,10 +11,10 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { registry } from '@/contrib/registry'
 import { en } from '@/i18n/en'
 import { GLOBAL_NAV_BRAND_AREA } from '@/sdk/areas'
+import { $clerkSession, DISABLED_CLERK_SNAPSHOT } from '@/store/clerk-session'
 import { $freeTierStatus } from '@/store/free-tier'
 import { $globalNavCollapsed, $globalNavWidth, GLOBAL_NAV_DEFAULT_WIDTH } from '@/store/global-nav'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
-import { $unitalkAgent, resetUnitalkAgent } from '@/store/unitalk-agent'
 import type { FreeTierStatus } from '@/types/hermes'
 
 import { usePageSidebarOpen } from '../../overlays/page-sidebar'
@@ -31,7 +31,7 @@ afterEach(() => {
   $globalNavCollapsed.set(false)
   $globalNavWidth.set(GLOBAL_NAV_DEFAULT_WIDTH)
   $freeTierStatus.set(null)
-  resetUnitalkAgent()
+  $clerkSession.set({ ...DISABLED_CLERK_SNAPSHOT })
 })
 
 /** A page that owns a sidebar panel (Agents, Schedules, Settings) is on screen. */
@@ -110,14 +110,48 @@ it('mounts a globalNav.brand contribution in the header and falls back to the ma
   expect(header.querySelector('[data-slot="global-nav-badge"]')).toBeTruthy()
 })
 
-it('shows the Unitalk agent name in the brand, falling back to Unitalk until it resolves', () => {
+it('shows the active Clerk organization name and logo in the brand, falling back to Unitalk', () => {
   mount('/')
 
   const brand = () => screen.getByRole('navigation').querySelector('.portal-nav-brand')
   expect(brand()?.textContent).toBe(en.updates.appName)
 
-  act(() => $unitalkAgent.set({ error: null, name: 'med-inc', status: 'ready' }))
-  expect(brand()?.textContent).toBe('med-inc')
+  act(() =>
+    $clerkSession.set({
+      ...DISABLED_CLERK_SNAPSHOT,
+      activeOrganization: {
+        id: 'org_1',
+        imageUrl: 'https://example.test/acme.png',
+        membersCount: 1,
+        name: 'Acme',
+        role: 'org:admin',
+        slug: 'acme'
+      }
+    })
+  )
+  expect(brand()?.textContent).toBe('Acme')
+  expect(
+    screen.getByRole('navigation').querySelector('[data-slot="global-nav-badge"] img')?.getAttribute('src')
+  ).toBe('https://example.test/acme.png')
+})
+
+it('shows organization initials when the active organization has no logo', () => {
+  act(() =>
+    $clerkSession.set({
+      ...DISABLED_CLERK_SNAPSHOT,
+      activeOrganization: {
+        id: 'org_1',
+        imageUrl: null,
+        membersCount: 1,
+        name: 'Acme Cloud',
+        role: 'org:admin',
+        slug: 'acme'
+      }
+    })
+  )
+  mount('/')
+
+  expect(screen.getByRole('navigation').querySelector('[data-slot="global-nav-badge"] span')?.textContent).toBe('AC')
 })
 
 it('does not add the fork-hidden Nous sign-in chip for a free-tier guest', () => {

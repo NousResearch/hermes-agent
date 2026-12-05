@@ -16,3 +16,9 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env: []
+
+reviewed_scan_findings:
+  - pattern_id: env_exfil_curl
+    file: skills/msa-search-nim/SKILL.md
+    lines: [78, 222, 257]
+    reason: NGC_API_KEY is sent only to NVIDIA's own NGC model registry (api.ngc.nvidia.com) to list the MSA-search NIM database files

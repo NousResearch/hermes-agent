@@ -885,7 +885,7 @@ class GatewaySessionCommandsMixin:
         runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)
 
         tmp_agent = await self._build_manual_compression_agent(session_entry.session_id, model, runtime_kwargs)
-        tell_viewers = None
+        started_id, tell_viewers = session_entry.session_id, None
         try:
             # Not a bare run_in_executor: the profile secret scope is a contextvar the default
             # executor hop would drop, failing aux-client credential resolution closed.
@@ -908,7 +908,10 @@ class GatewaySessionCommandsMixin:
             summary = result.summary
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)
-            self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files
+            cached = self._cached_agent_for(session_key, lockless_fallback=True)
+            if cached is None or getattr(cached, "session_id", None) in {started_id, tmp_agent.session_id}:
+                self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files
+            # else a /resume or /new took the key mid-summary: the cached agent is the new session's
             if tell_viewers is not None:  # after the evict: a snapshot then answers the size the frame shows
                 tell_viewers()
             # Off-loop + bounded: teardown can block on subprocess/network/SQLite.
@@ -969,8 +972,8 @@ class GatewaySessionCommandsMixin:
             if not await self.async_session_store.persist_rotated_compression_child(
                     session_entry.session_id, new_session_id, compressed):
                 raise RuntimeError(f"failed to persist compressed transcript for session {new_session_id}")
-            route = self.async_session_store._entries.get(session_entry.session_key)
-            if getattr(route, "session_id", None) != session_entry.session_id:
+            if not await self.async_session_store.adopt_compression_child(
+                    session_entry.session_key, session_entry.session_id, new_session_id):
                 # A /resume or /new moved the route while the summary ran: the child stays a durable
                 # continuation of the old session, but repointing the route or the topic binding to
                 # it would undo that switch (the next message's binding heal follows the binding).
@@ -978,16 +981,14 @@ class GatewaySessionCommandsMixin:
                             session_entry.session_key, session_entry.session_id, new_session_id)
                 return
             session_entry.session_id = new_session_id
-            await self.async_session_store._save()
-            # A /resume landing during the save owns the topic: bind under the same lock its own bind
-            # takes, and only while the route still names the child.
-            await asyncio.to_thread(self._bind_telegram_topic_if_route_holds, source, session_entry,
+            await asyncio.to_thread(self._sync_telegram_topic_binding, source, session_entry,
                                     reason="compress-command")
         elif not getattr(tmp_agent, "_last_compaction_in_place", False):
             logger.warning(
                 "Manual /compress: session rotation did not occur (session_id unchanged) and in-place "
                 "mode is off — preserving original transcript instead of overwriting it (#44794).")
-        await self.async_session_store.update_session(session_entry.session_key, last_prompt_tokens=0)
+        await self.async_session_store.update_session(session_entry.session_key, last_prompt_tokens=0,
+                                                      expected_session_id=session_entry.session_id)
 
     # ------------------------------------------------------------------------ /topic
 

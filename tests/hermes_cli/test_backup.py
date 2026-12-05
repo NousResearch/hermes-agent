@@ -266,6 +266,31 @@ class TestIterBackupFiles:
         selected = {str(rel) for _, rel in _iter_backup_files(root, tmp_path / "out.zip")}
         assert {rel for rel in files if str(Path(rel)) in selected} == {rel for rel, keep in files.items() if keep}
 
+    def test_prunes_host_sandbox_storage_at_home_roots_only(self, tmp_path):
+        """``sandboxes/`` is host-side terminal-backend storage, not agent data (#158797 family).
+
+        Every sandbox home is regenerated on demand, and on Windows the npm cache inside one runs
+        past MAX_PATH, so walking it raises ``WinError 3`` for hundreds of entries and the whole
+        archive fails before it is written. It must never enter an archive, at the root or under
+        ``profiles/<name>/``; a skill's own ``sandboxes/`` folder is user data.
+        """
+        from hermes_cli.backup import _iter_backup_files
+
+        root = tmp_path / ".hermes"
+        root.mkdir()
+        files = {
+            "sandboxes/docker/default_ws_abc/home/.npm/_cacache/content-v2/sha512/aa/bb/cc": False,
+            "sandboxes/docker/default_ws_abc/home/.hermes/skills/learnt/SKILL.md": False,
+            "profiles/coder/sandboxes/docker/ws/home/.npm/_cacache/aa": False,
+            "skills/example/sandboxes/SKILL.md": True,
+        }
+        for rel in files:
+            f = root / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x")
+        selected = {str(rel) for _, rel in _iter_backup_files(root, tmp_path / "out.zip")}
+        assert {rel for rel in files if str(Path(rel)) in selected} == {rel for rel, keep in files.items() if keep}
+
     def test_prunes_regenerable_caches_but_keeps_durable_and_nested(self, tmp_path):
         from hermes_cli.backup import _iter_backup_files
 

@@ -180,10 +180,12 @@ test('waitForComposerIdle accepts Classic voice and legacy submit Send controls 
 })
 
 test('waitForComposerIdle rejects a stuck Stop control inside composer-root', async (): Promise<void> => {
+  // A visible idle control sits beside each Stop that only one Stop branch matches, so the
+  // rejection comes from that branch: aria-label for Classic, the class for localized Portal.
   const cases = [
-    '<form data-slot="composer-root"><button type="submit" aria-label="Stop"></button></form>',
+    '<form data-slot="composer-root"><button type="submit" aria-label="Stop"></button><button aria-label="Start voice conversation" type="button"></button></form>',
     '<form data-slot="composer-root"><button class="portal-composer-stop" aria-label="Stop" type="button"></button></form>',
-    '<form data-slot="composer-root"><button class="portal-composer-stop" aria-label="停止" type="button"></button></form>',
+    '<form data-slot="composer-root"><button class="portal-composer-stop" aria-label="停止" type="button"></button><button class="portal-composer-talk" aria-label="Hermes に話す" type="button"></button></form>',
     '<form data-slot="composer-root"><button class="portal-composer-stop" aria-label="Stop" type="button"></button><button class="portal-composer-talk" aria-label="Talk to Hermes" type="button"></button></form>',
   ]
 

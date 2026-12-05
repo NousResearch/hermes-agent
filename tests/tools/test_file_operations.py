@@ -457,6 +457,9 @@ class TestSearchFilesIncludesDirectories:
         retry must print only the matches, not the hidden directories it prunes
         (GNU find prints the whole expression when it has no action)."""
         root = tmp_path / "repo"
+        if any(part.startswith(".") for part in (*root.parts, *root.resolve().parts)):
+            # Below a dot-named directory another filter drops hidden results, with or without the bug.
+            pytest.skip(f"the search root {root} has a dot-named ancestor, which hides this bug")
         (root / ".git" / "objects").mkdir(parents=True)
         (root / "pkg" / ".cache").mkdir(parents=True)
         (root / "pkg" / "nodes.yaml").write_text("x")

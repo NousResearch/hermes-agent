@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import sqlite3
+
+from storage_errors import is_sqlite_lock_error
 import os
 import time
 from dataclasses import asdict
@@ -79,12 +81,14 @@ def _group_lineage_batches(
         if ra != rb:
             uf[rb] = ra
 
+    seen_conversations: set[tuple[str, ...]] = set()
     for sid in session_ids:
         whole = conversations.get(sid)
-        if whole is not None:
-            for member in whole:
-                if member in candidate_set:
-                    union(sid, member)
+        if whole is not None and whole not in seen_conversations:
+            seen_conversations.add(whole)
+            present = [member for member in whole if member in candidate_set]
+            for member in present[1:]:
+                union(present[0], member)
         if parents:
             parent_id = parents.get(sid)
             if parent_id and parent_id in candidate_set:
@@ -361,8 +365,8 @@ class SQLiteSessionMaintenance(SessionPortability):
                             conn.execute(f"DELETE FROM sessions WHERE id IN ({ph})", chunk)
                         return retired
                     removed_ids.extend(holder._execute_write(_do_batch))
-            except sqlite3.OperationalError:
-                if not removed_ids:
+            except sqlite3.OperationalError as exc:
+                if not removed_ids or not is_sqlite_lock_error(exc):
                     raise
                 logger.warning("prune_sessions stopped early after %d committed deletes due to lock contention", len(removed_ids))
             # Phase 3: reclaim expired tombstones and any newly unreferenced system prompts.
@@ -372,8 +376,8 @@ class SQLiteSessionMaintenance(SessionPortability):
                     _delete_unreferenced_system_prompts(conn)
             try:
                 holder._execute_write(_do_cleanup)
-            except sqlite3.OperationalError:
-                if not removed_ids:
+            except sqlite3.OperationalError as exc:
+                if not removed_ids or not is_sqlite_lock_error(exc):
                     raise
                 logger.warning("prune_sessions deferred post-delete cleanup after %d committed deletes", len(removed_ids))
         return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
@@ -405,14 +409,16 @@ class SQLiteSessionMaintenance(SessionPortability):
                             conn.execute(f"DELETE FROM sessions WHERE id IN ({_placeholders(chunk)})", chunk)
                         return retired
                     removed_ids.extend(holder._execute_write(_do_batch))
-            except sqlite3.OperationalError:
-                if not removed_ids:
+            except sqlite3.OperationalError as exc:
+                if not removed_ids or not is_sqlite_lock_error(exc):
                     raise
                 logger.warning("prune_empty_ghost_sessions stopped early after %d committed deletes", len(removed_ids))
             if removed_ids:
                 try:
                     holder._execute_write(_delete_unreferenced_system_prompts)
-                except sqlite3.OperationalError:
+                except sqlite3.OperationalError as exc:
+                    if not is_sqlite_lock_error(exc):
+                        raise
                     logger.warning("prune_empty_ghost_sessions deferred prompt cleanup after %d deletes", len(removed_ids))
         return tuple(SessionId(sid) for sid in removed_ids)
 
@@ -459,14 +465,16 @@ class SQLiteSessionMaintenance(SessionPortability):
                             conn.execute(f"DELETE FROM sessions WHERE id IN ({cph})", chunk)
                         return retired
                     removed_ids.extend(holder._execute_write(_do_batch))
-            except sqlite3.OperationalError:
-                if not removed_ids:
+            except sqlite3.OperationalError as exc:
+                if not removed_ids or not is_sqlite_lock_error(exc):
                     raise
                 logger.warning("prune_stale_open_empty_sessions stopped early after %d committed deletes", len(removed_ids))
             if removed_ids:
                 try:
                     holder._execute_write(_delete_unreferenced_system_prompts)
-                except sqlite3.OperationalError:
+                except sqlite3.OperationalError as exc:
+                    if not is_sqlite_lock_error(exc):
+                        raise
                     logger.warning("prune_stale_open_empty_sessions deferred prompt cleanup after %d deletes", len(removed_ids))
         return tuple(SessionId(sid) for sid in removed_ids)
 

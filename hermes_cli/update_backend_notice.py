@@ -109,27 +109,106 @@ def _sibling_profiles(plan) -> frozenset[str]:
     return frozenset(str(name) for name in getattr(plan, "profiles", None) or ()) - {mine}
 
 
-def update_saw_old_backend(plan, restart) -> bool:
-    """Did this update already meet a serve/dashboard backend no Desktop owns that is not a sibling
-    profile's? Reads only what the update collected (its pre-update plan and its restart bookkeeping),
-    and never starts a process or opens a connection."""
+def _serve_runtimes_and_units(plan, restart) -> tuple[list, list[str]]:
+    """The serve/dashboard runtimes no Desktop owns in the update's inventory, and the serve/dashboard unit
+    names its restart phase touched."""
     from hermes_cli.update_cmd_fleet import _is_serve_or_dashboard_unit
-    from hermes_cli.update_inventory import (
-        _SERVE_KINDS,
-        CLIENT_OWNED_SERVE_SUPERVISORS,
-        _serve_unit_matches_profile,
-    )
+    from hermes_cli.update_inventory import _SERVE_KINDS, CLIENT_OWNED_SERVE_SUPERVISORS
     runtimes = [runtime for runtime in getattr(plan, "runtimes", None) or ()
                 if runtime.kind in _SERVE_KINDS and runtime.supervisor not in CLIENT_OWNED_SERVE_SUPERVISORS]
     # A scope-qualified name (``user/hermes-dashboard``) is the same unit.
     units = [name for name in (str(unit).rsplit("/", 1)[-1].removesuffix(".service") for unit in (
         *getattr(restart, "restarted_services", ()), *getattr(restart, "failed_or_stale_units", ())))
         if _is_serve_or_dashboard_unit(f"{name}.service")]
+    return runtimes, units
+
+
+def _runtime_homes(runtimes) -> list[str | None]:
+    """The home (``hermes_home_key``) each met serve/dashboard runtime really runs in, from the spawn ledger's
+    live rows. Never the runtime's ``profile``, which is the ``--open-profile`` label: ``hermes -p work
+    dashboard`` routes to the machine dashboard in the default home and labels it ``work``.
+
+    A row is the met backend itself when kind, PID and creation time all match (a reused PID is another
+    process). Otherwise the update may have restarted it: its successor is the ONE other live row of the same
+    kind on the same bind address and port (two profiles' dashboards can share a port number on different
+    addresses). No such row, or more than one: None, the home is not known and nothing is guessed."""
+    from hermes_cli.process_identity import ledger_entries
+    rows = [row for row in ledger_entries() if row.get("hermes_home")]
+    details = [getattr(runtime, "detail", None) or {} for runtime in runtimes]
+    same = [next((row for row in rows if row.get("purpose") == runtime.kind and row.get("pid") == runtime.pid
+                  and row.get("create_time") == detail.get("create_time")), None)
+            for runtime, detail in zip(runtimes, details)]
+    taken = {id(row) for row in same if row is not None}
+    homes: list[str | None] = []
+    for runtime, detail, row in zip(runtimes, details, same):
+        if row is None and detail.get("port") is not None:
+            successors = [r for r in rows if id(r) not in taken and r.get("purpose") == runtime.kind
+                          and r.get("port") == detail["port"]
+                          and str(r.get("host") or "") == str(detail.get("host") or "")]
+            row = successors[0] if len(successors) == 1 else None
+        homes.append(str(row["hermes_home"]) if row else None)
+    return homes
+
+
+def _met_profiles(plan, restart) -> tuple[bool, tuple[str, ...], tuple[str, ...]]:
+    """``(this profile, other profiles, unconfirmed other profiles)`` whose serve/dashboard backend this update
+    met: a unit by its name, a runtime by the home it runs in (:func:`_runtime_homes`). A runtime whose home
+    is not known is judged by its label, as before the ledger was read: this profile's unless the label names
+    another, and then that other profile's as *unconfirmed* (planned and named, never moved: a move is
+    carried out only in a home the update met a backend in)."""
+    from hermes_cli.update_inventory import _serve_unit_matches_profile
+    runtimes, units = _serve_runtimes_and_units(plan, restart)
     if not runtimes and not units:  # the common update: nothing else is resolved
-        return False
+        return False, (), ()
     siblings = _sibling_profiles(plan)
-    return (any(runtime.profile not in siblings for runtime in runtimes)
-            or any(not any(_serve_unit_matches_profile(name, unit) for name in siblings) for unit in units))
+    own = any(not any(_serve_unit_matches_profile(name, unit) for name in siblings) for unit in units)
+    names = {name for name in siblings for unit in units if _serve_unit_matches_profile(name, unit)}
+    labeled: set[str] = set()
+    if runtimes:
+        from hermes_cli.profiles import get_profile_dir
+        from hermes_constants import get_hermes_home, hermes_home_key
+        mine, sibling_homes = hermes_home_key(get_hermes_home()), {}
+        for name in siblings:
+            try:
+                sibling_homes[hermes_home_key(get_profile_dir(name))] = name
+            except Exception:  # health: allow BLE001 -- a profile that cannot be resolved is not guessed at
+                logger.debug("Old backend of profile %s: home not resolved", name, exc_info=True)
+        for runtime, home in zip(runtimes, _runtime_homes(runtimes)):
+            if home is None and runtime.profile in siblings:
+                labeled.add(runtime.profile)
+            elif home is None or home == mine:
+                own = True
+            elif home in sibling_homes:
+                names.add(sibling_homes[home])
+    return own, tuple(sorted(names)), tuple(sorted(labeled - names))
+
+
+def update_saw_old_backend(plan, restart) -> bool:
+    """Did this update already meet a serve/dashboard backend no Desktop owns that runs in this profile's
+    home? Reads what the update collected (its pre-update plan and its restart bookkeeping) and, for a
+    runtime, the spawn ledger; never starts a process or opens a connection."""
+    return _met_profiles(plan, restart)[0]
+
+
+def _profile_homes(names) -> tuple[tuple[str, Path], ...]:
+    from hermes_cli.profiles import get_profile_dir
+    found = []
+    for name in names:
+        try:
+            home = Path(get_profile_dir(name))
+        except Exception:  # health: allow BLE001 -- a profile that cannot be resolved is not guessed at
+            logger.debug("Old backend of profile %s: home not resolved", name, exc_info=True)
+            continue
+        if home.is_dir():
+            found.append((name, home))
+    return tuple(found)
+
+
+def sibling_profiles_with_old_backend(plan, restart) -> tuple[tuple[str, Path], ...]:
+    """``(profile, home)`` for each OTHER profile whose serve/dashboard backend this update met, from the same
+    evidence as :func:`update_saw_old_backend` (empty when none, so the common update resolves nothing more)."""
+    names = _met_profiles(plan, restart)[1]
+    return _profile_homes(names) if names else ()
 
 
 def _run_with_deadline(fn, timeout: float):
@@ -151,13 +230,32 @@ def _run_with_deadline(fn, timeout: float):
     return box[0] if box else None
 
 
-def print_old_backend_notice(plan, restart, *, timeout: float = _SCAN_TIMEOUT_SECONDS) -> None:
-    """Print :func:`old_backend_notice` after an update that saw an old backend (``plan`` is the update's
-    pre-update inventory, ``restart`` its restart outcome). Never raises, prints nothing on timeout or failure."""
+def print_old_backend_notice(plan, restart, *, timeout: float = _SCAN_TIMEOUT_SECONDS,
+                             update_complete: bool | None = None) -> None:
+    """After an update that saw an old backend (``plan`` is the update's pre-update inventory, ``restart`` its
+    restart outcome), move it to the gateway when nothing rules that out, else print :func:`old_backend_notice`
+    and why it was not moved (``update_backend_migration``); the same for each other profile whose backend the
+    update met. Runs after the tail's multiplex fold, so every plan sees the gateways the fold left. The tail
+    of an update that is still owed a follow-up calls it with no ``update_complete``. On an agent Hermes Cloud
+    runs it does nothing at all. Never raises."""
+    from hermes_cli.hosting import hosted_by_nous_cloud
     from hermes_cli.update_cmd_common import _best_effort
+    if hosted_by_nous_cloud():
+        return  # the Cloud Portal uses this agent's dashboard: nothing is looked for, moved or said
     with _best_effort("Old backend notice after update failed: %s"):  # never fails a committed update
-        if not update_saw_old_backend(plan, restart):
+        notice = _run_with_deadline(old_backend_notice, timeout) if update_saw_old_backend(plan, restart) else None
+        siblings = sibling_profiles_with_old_backend(plan, restart) if restart is not None else ()
+        # A backend whose home the ledger does not show, labeled with another profile: looked at, never moved.
+        labeled = _met_profiles(plan, restart)[2] if restart is not None else ()
+        unconfirmed = _profile_homes(labeled) if labeled else ()
+        if not notice and not siblings and not unconfirmed:
             return
-        notice = _run_with_deadline(old_backend_notice, timeout)
-        if notice:
-            print(f"\n{notice}")
+        from hermes_constants import get_hermes_home
+        try:
+            from hermes_cli.update_backend_migration import move_or_explain
+            move_or_explain(get_hermes_home(), notice, restart, update_complete=update_complete, siblings=siblings,
+                            unconfirmed=unconfirmed)
+        except (Exception, SystemExit) as exc:  # health: allow BLE001 -- a committed update never fails here
+            logger.warning("Old backend move after update failed: %s", exc, exc_info=True)
+            if notice:
+                print(f"\n{notice}\n  Not moved automatically: {exc or type(exc).__name__}.")

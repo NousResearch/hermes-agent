@@ -524,8 +524,9 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
         if _receipt_path is not None:
             logger.info("Update receipt written: %s", _receipt_path)
 
-    # Read-only, and only when this update saw a serve/dashboard backend: runs last on each path so a
-    # slow or interrupted notice can skip no required update step.
+    # Only when this update saw a serve/dashboard backend: moves it to the gateway when the update finished
+    # and its plan is clean, else prints why not. Runs last on each path so a slow or interrupted notice can
+    # skip no required update step.
     from hermes_cli.update_backend_notice import print_old_backend_notice
     if restart.incomplete:
         print_old_backend_notice(_pre_update_plan, restart)
@@ -540,4 +541,4 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
         except (Exception, SystemExit) as exc:  # health: allow BLE001 -- a SystemExit here must not fail a committed update
             logger.warning('Multiplex auto-migration after update failed: %s', exc)
             print(f"  ⚠ Gateway multiplex migration did not finish: {exc} (run `hermes gateway migrate` later)")
-    print_old_backend_notice(_pre_update_plan, restart)
+    print_old_backend_notice(_pre_update_plan, restart, update_complete=bool(update_complete))

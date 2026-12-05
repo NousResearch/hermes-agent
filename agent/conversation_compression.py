@@ -2284,6 +2284,31 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     return _continuation_marker_outcome(original_messages, compressed)
 
 
+def _drop_reinserted_reply_left_as_tail(
+    original_messages: list, compressed: list, anchor: dict, *, session_id: Optional[str] = None,
+) -> bool:
+    """Remove a reinserted reply that would end a transcript whose original continued after it.
+
+    The reply anchor's tail fallback is safe only when the reply really was the last row (idle
+    compaction) or when the user-turn anchor appends a turn behind it. Mid-turn neither holds:
+    the guard accepts any real user row anywhere, so an engine that kept only its own reset row
+    leaves ``[..., user, assistant]``, and a provider without assistant prefill answers with
+    HTTP 400 (#162510). The reply stays readable in the summary; returns True when dropped.
+    """
+    if not compressed or compressed[-1] is not anchor:
+        return False
+    last = next((m for m in reversed(original_messages) if isinstance(m, dict)), None)
+    if last is not None and last.get("role") == "assistant" and not last.get("tool_calls"):
+        return False  # The original ended on the reply too (idle compaction): a genuine tail.
+    compressed.pop()
+    logger.warning(
+        "Compression: the reinserted assistant reply would end the transcript although the original "
+        "continued after it; not reinserting it so the request ends on a user or tool row (session=%s).",
+        session_id or "none",
+    )
+    return True
+
+
 def _messages_match_scoped_identity(left: Any, right: Any) -> bool:
     """Compare the live turn identity we care about for rotation stamping."""
     if (
@@ -4104,6 +4129,10 @@ def compress_context(
             )
         _fold_todo_snapshot(agent, compressed)
         compressed_user_turn_outcome = _ensure_compressed_has_user_turn(messages, compressed)
+        if reinserted_reply is not None and _drop_reinserted_reply_left_as_tail(
+            messages, compressed, reinserted_reply, session_id=agent.session_id,
+        ):
+            reinserted_reply = None
         new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message)
         commit = _commit_compaction(
             agent, messages, compressed, in_place=in_place, lease=lease, new_system_prompt=new_system_prompt,

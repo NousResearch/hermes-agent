@@ -8,7 +8,6 @@ from typing import Any, Iterator, Optional, Sequence
 from dataclasses import replace
 
 from persistence import ProfileScope, RowVisibility
-from persistence.sqlite.conversation._store.tool_preview import apply_tool_preview_python
 from session_rules.media import ARCHIVE_POINTER_MARKERS
 from persistence.conversation.messages import (
     CONTENT_JSON_PREFIX,
@@ -37,6 +36,7 @@ from persistence.core.identity import MessageId, SessionId
 
 from .._authority import authority_state
 from . import _turn_policy as policy
+from ._tool_preview import apply_tool_preview_python
 from .messages_base import MessageBase
 from .transcript_store import (
     _display_key,

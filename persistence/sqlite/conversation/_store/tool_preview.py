@@ -10,42 +10,13 @@ whole.
 
 from __future__ import annotations
 
-import itertools
-import json
-import re
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Optional, Sequence
 
-from persistence.conversation.messages import CONTENT_JSON_PREFIX, WHOLE_CARD_TOOL_NAMES
-
-# Tool names that produce large generic text/log payloads unrelated to MEDIA: attachments.
-# A non-generic tool followed in the same turn by an assistant message containing `MEDIA:`
-# is kept whole so plugin media renderers can still find the producing tool call's metadata.
-_GENERIC_LARGE_TEXT_TOOLS: tuple[str, ...] = (
-    "terminal",
-    "execute_code",
-    "read_file",
-    "search_files",
-    "list_files",
-    "web_extract",
-    "browser_exec",
-    "browser_snapshot",
-    "skill_view",
-    "session_search",
+from persistence.conversation.messages import (
+    GENERIC_LARGE_TEXT_TOOL_NAMES,
+    TOOL_PREVIEW_ENVELOPE_FAMILIES,
+    WHOLE_CARD_TOOL_NAMES,
 )
-
-# The JSON tool envelopes a preview slices in place, as (tool names, text body keys, scalar keys): the bodies
-# are cut to the preview length while `error` and the scalars (exit codes, line counts, targets) survive, so
-# Desktop's status badges stay accurate. Every other tool output is cut as raw text. Both the SQL projection
-# and the reference backend's Python mirror are built from this one table.
-_ENVELOPE_FAMILIES: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
-    (("terminal", "execute_code"), ("output", "stdout", "stderr"),
-     ("exit_code", "success", "ok", "status", "duration_s", "duration_seconds")),
-    (("read_file",), ("content",), ("total_lines", "file_size", "path", "truncated", "next_offset", "is_binary")),
-    (("search_files", "browser_snapshot"), ("matches_text", "snapshot"), ("total_count", "count", "truncated", "url", "title")),
-)
-
-_DELIVERY_COMMAND_RE = re.compile(r"-p\s+.*chat.*-q\s+.*Message from", re.IGNORECASE | re.DOTALL)
-
 
 def _sql_in_list(names: Sequence[str], *, named_prefix: Optional[str] = None) -> tuple[str, dict[str, Any] | list[Any]]:
     if named_prefix is not None:
@@ -92,7 +63,7 @@ def _json_envelope_preview_sql(alias: str, limit_expr: str) -> str:
     col = f"{alias}.content"
     tname = f"COALESCE({alias}.tool_name, '')"
     branches = []
-    for names, body_keys, scalar_keys in _ENVELOPE_FAMILIES:
+    for names, body_keys, scalar_keys in TOOL_PREVIEW_ENVELOPE_FAMILIES:
         pairs = ", ".join([
             *(f"'{k}', {_json_body_slice_expr(col, k, limit_expr)}" for k in body_keys),
             f"'error', {_json_scalar_expr(col, 'error', limit_expr)}",
@@ -173,7 +144,7 @@ def build_tool_preview_select(
 
     if named:
         whole_sql, whole_params = _sql_in_list(whole_names, named_prefix="tp_whole")
-        generic_sql, generic_params = _sql_in_list(_GENERIC_LARGE_TEXT_TOOLS, named_prefix="tp_gen")
+        generic_sql, generic_params = _sql_in_list(GENERIC_LARGE_TEXT_TOOL_NAMES, named_prefix="tp_gen")
         assert isinstance(whole_params, dict) and isinstance(generic_params, dict)
         params_dict: dict[str, Any] = {"tp_limit": limit, **whole_params, **generic_params}
         elig = _eligibility_sql(alias, limit_expr, whole_sql, generic_sql)
@@ -194,7 +165,7 @@ def build_tool_preview_select(
     # Positional mode: elig appears 4 times (content, _content_truncated, _content_bytes, _content_chars),
     # so pass each occurrence's parameter slice in exact SQL evaluation order.
     whole_sql, whole_list = _sql_in_list(whole_names, named_prefix=None)
-    generic_sql, generic_list = _sql_in_list(_GENERIC_LARGE_TEXT_TOOLS, named_prefix=None)
+    generic_sql, generic_list = _sql_in_list(GENERIC_LARGE_TEXT_TOOL_NAMES, named_prefix=None)
     assert isinstance(whole_list, list) and isinstance(generic_list, list)
     elig = _eligibility_sql(alias, limit_expr, whole_sql, generic_sql)
     elig_params = [*whole_list, *generic_list]
@@ -215,97 +186,6 @@ def build_tool_preview_select(
     cols.append(f"CASE WHEN {elig} THEN length({alias}.content) ELSE NULL END AS _content_chars")
     pos_params.extend(elig_params)
     return ", ".join(cols), pos_params
-
-
-def apply_tool_preview_python(
-    rows: Sequence[Mapping[str, Any]],
-    *,
-    limit: int,
-    extra_whole_tool_names: frozenset[str] = frozenset(),
-) -> list[dict[str, Any]]:
-    """Reference-backend equivalent of :func:`build_tool_preview_select` over decoded row dicts."""
-    if type(limit) is not int or limit <= 0:
-        raise ValueError("tool_preview_chars must be a positive int")
-    whole_names = WHOLE_CARD_TOOL_NAMES | frozenset(extra_whole_tool_names)
-    generic_names = frozenset(_GENERIC_LARGE_TEXT_TOOLS)
-
-    out: list[dict[str, Any]] = []
-    for idx, row in enumerate(rows):
-        msg = dict(row)
-        content = msg.get("content")
-        tool_name = msg.get("tool_name") or ""
-        if (
-            msg.get("role") != "tool"
-            or not isinstance(content, str)
-            or len(content) <= limit
-            or content.startswith(CONTENT_JSON_PREFIX)
-            or not tool_name
-            or tool_name in whole_names
-            or "MEDIA:" in content
-        ):
-            out.append(msg)
-            continue
-
-        # Agent-delivery terminal call: the issuing call is the nearest earlier assistant row.
-        call_id = msg.get("tool_call_id")
-        if tool_name == "terminal" and call_id:
-            issuer = next((prev for prev in reversed(rows[:idx]) if prev.get("role") == "assistant"), None)
-            calls = issuer.get("tool_calls") if issuer else None
-            elements = calls if isinstance(calls, list) else list(calls.values()) if isinstance(calls, dict) else []
-            if any(_issued_by(call, call_id) and _DELIVERY_COMMAND_RE.search(json.dumps(call)) for call in elements):
-                out.append(msg)
-                continue
-
-        # Plugin-media non-generic tool followed later in its turn by an assistant MEDIA: attachment.
-        if tool_name not in generic_names:
-            turn_rest = itertools.takewhile(lambda nxt: nxt.get("role") != "user", rows[idx + 1:])
-            if any(
-                nxt.get("role") == "assistant"
-                and isinstance(nxt.get("content"), str)
-                and "MEDIA:" in nxt["content"]
-                for nxt in turn_rest
-            ):
-                out.append(msg)
-                continue
-
-        msg["content"] = _slice_content_python(content, limit, tool_name)
-        msg["content_truncated"] = True
-        msg["content_bytes"] = len(content.encode("utf-8"))
-        msg["content_chars"] = len(content)
-        out.append(msg)
-    return out
-
-
-def _issued_by(call: Any, call_id: str) -> bool:
-    """Python mirror of the SQL pairing-id match: ``call_id`` or ``id`` equal, or a bridged ``call_id|item`` id."""
-    ids = (call.get("call_id"), call.get("id")) if isinstance(call, dict) else ()
-    return any(isinstance(i, str) and (i == call_id or i.startswith(call_id + "|")) for i in ids)
-
-
-def _slice_content_python(content: str, limit: int, tool_name: str) -> str:
-    """Python mirror of :func:`_json_envelope_preview_sql` (``ltrim`` strips spaces only, as in SQLite)."""
-    family = next((f for f in _ENVELOPE_FAMILIES if tool_name in f[0]), None)
-    if family is None or not content.lstrip(" ").startswith("{"):
-        return content[:limit]
-    try:
-        parsed = json.loads(content)
-    except ValueError:
-        return content[:limit]
-    _names, body_keys, scalar_keys = family
-    if not isinstance(parsed, dict) or not any(isinstance(parsed.get(k), str) for k in body_keys):
-        return content[:limit]
-    both_std = isinstance(parsed.get("stdout"), str) and isinstance(parsed.get("stderr"), str)
-    rebuilt: dict[str, Any] = {}
-    for key in body_keys:
-        if isinstance(parsed.get(key), str):
-            rebuilt[key] = parsed[key][:max(limit // 2, 1) if both_std and key in ("stdout", "stderr") else limit]
-    for key, cap in (("error", limit), *((k, 256) for k in scalar_keys)):
-        value = parsed.get(key)
-        if isinstance(value, (bool, int, float)):
-            rebuilt[key] = value
-        elif isinstance(value, str):
-            rebuilt[key] = value[:cap]
-    return json.dumps(rebuilt, separators=(",", ":"), ensure_ascii=False)
 
 
 def fetch_rows_by_ids_with_preview(

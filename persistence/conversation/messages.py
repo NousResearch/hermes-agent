@@ -22,7 +22,9 @@ __all__ = [
     "CONTENT_REFUSED_METADATA_KEY",
     "CONTENT_REFUSED_NOTICE",
     "DB_PERSISTED_MARKER_KEY",
+    "GENERIC_LARGE_TEXT_TOOL_NAMES",
     "QUEUED_PROMPT_METADATA_KEY",
+    "TOOL_PREVIEW_ENVELOPE_FAMILIES",
     "WHOLE_CARD_TOOL_NAMES",
     "AnchoredView",
     "AnchoredWindow",
@@ -100,6 +102,32 @@ WHOLE_CARD_TOOL_NAMES: frozenset[str] = frozenset({
     "vision_analyze",
     "web_search",
 })
+
+#: Tools whose long results are generic text or logs. A result from any other tool is kept whole when an
+#: assistant ``MEDIA:`` reply follows it in its turn, so plugin media renderers still find the producing call.
+GENERIC_LARGE_TEXT_TOOL_NAMES: tuple[str, ...] = (
+    "terminal",
+    "execute_code",
+    "read_file",
+    "search_files",
+    "list_files",
+    "web_extract",
+    "browser_exec",
+    "browser_snapshot",
+    "skill_view",
+    "session_search",
+)
+
+#: The JSON tool envelopes a preview slices in place, as (tool names, text body keys, scalar keys): the bodies
+#: are cut to the preview length while ``error`` and the scalars (exit codes, line counts, targets) survive, so
+#: Desktop's status badges stay accurate. Every other tool output is cut as raw text. Every backend's preview
+#: is built from this one table.
+TOOL_PREVIEW_ENVELOPE_FAMILIES: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]], ...] = (
+    (("terminal", "execute_code"), ("output", "stdout", "stderr"),
+     ("exit_code", "success", "ok", "status", "duration_s", "duration_seconds")),
+    (("read_file",), ("content",), ("total_lines", "file_size", "path", "truncated", "next_offset", "is_binary")),
+    (("search_files", "browser_snapshot"), ("matches_text", "snapshot"), ("total_count", "count", "truncated", "url", "title")),
+)
 
 #: Prefix of a stored ``content`` cell holding JSON-encoded structured content; NUL cannot collide with text.
 CONTENT_JSON_PREFIX = "\x00json:"

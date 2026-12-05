@@ -488,7 +488,7 @@ def test_full_only_tool_results_are_found_by_their_turn_not_row_id_distance(prev
     result and the row that makes it full-only. An agent-delivery result whose call was issued earlier
     in its turn, and a plugin result whose MEDIA: reply comes later in its turn, stay whole on both
     backends; a MEDIA: reply in a later turn does not count."""
-    from persistence.sqlite.conversation._store.tool_preview import apply_tool_preview_python
+    from tests.contracts._reference.conversation._tool_preview import apply_tool_preview_python
 
     db, client, _ = preview_client
     seed_session(db, "busy-other", "desktop")
@@ -547,7 +547,7 @@ def test_full_only_tool_results_are_found_by_their_turn_not_row_id_distance(prev
 def test_tool_results_without_a_name_stay_whole(preview_client):
     """A row with no tool_name (written before results carried one) can't be told apart from a card such
     as a patch diff, which a raw-text cut would break, so both backends send it whole."""
-    from persistence.sqlite.conversation._store.tool_preview import apply_tool_preview_python
+    from tests.contracts._reference.conversation._tool_preview import apply_tool_preview_python
 
     db, client, _ = preview_client
     diff = json.dumps({"success": True, "diff": "+" + "x" * 6000, "files_modified": ["a.py"]})
@@ -579,7 +579,7 @@ def test_agent_delivery_keeps_only_its_own_result_whole(preview_client, delivery
     delivery's result whole; the ordinary command's long output is still previewed, on both backends.
     The call is found by its exact id (``call_id``, ``id``, or a bridged ``call_id|item`` id), so one
     id that prefixes another (``call_1`` and ``call_10``) never borrows the delivery's exemption."""
-    from persistence.sqlite.conversation._store.tool_preview import apply_tool_preview_python
+    from tests.contracts._reference.conversation._tool_preview import apply_tool_preview_python
 
     db, client, _ = preview_client
     delivery = json.dumps({"output": "Reply " + "R" * 5000 + "\nsession_id: s-2", "exit_code": 0})
@@ -612,7 +612,7 @@ def test_agent_delivery_keeps_only_its_own_result_whole(preview_client, delivery
 def test_reference_backend_previews_every_tool_envelope_like_sqlite(preview_client):
     """The in-memory reference is the storage contract's oracle, so its preview of a row must equal the
     SQLite one: the same envelope families sliced in place, every other tool cut as raw text."""
-    from persistence.sqlite.conversation._store.tool_preview import apply_tool_preview_python
+    from tests.contracts._reference.conversation._tool_preview import apply_tool_preview_python
 
     db, client, _ = preview_client
     long = "L" * 6000

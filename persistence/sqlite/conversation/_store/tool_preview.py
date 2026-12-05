@@ -10,6 +10,7 @@ whole.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from typing import Any, Mapping, Optional, Sequence
@@ -161,6 +162,8 @@ def _json_envelope_preview_sql(alias: str, limit_expr: str) -> str:
 
 
 def _eligibility_sql(alias: str, limit_expr: str, whole_names_sql: str, generic_names_sql: str) -> str:
+    # Row ids are global to the store, so other chats' rows interleave with this one: the issuing call
+    # is this session's nearest earlier assistant row, and "later in the turn" ends at its next user row.
     col = f"{alias}.content"
     return (
         f"({alias}.role = 'tool' "
@@ -171,15 +174,17 @@ def _eligibility_sql(alias: str, limit_expr: str, whole_names_sql: str, generic_
         f"AND instr({col}, 'MEDIA:') = 0 "
         f"AND NOT ({alias}.tool_name = 'terminal' AND {alias}.tool_call_id IS NOT NULL AND EXISTS ("
         f"SELECT 1 FROM messages AS _ad "
-        f"WHERE _ad.session_id = {alias}.session_id "
-        f"AND _ad.id < {alias}.id AND _ad.id >= {alias}.id - 64 "
-        f"AND _ad.role = 'assistant' AND _ad.tool_calls IS NOT NULL "
+        f"WHERE _ad.id = (SELECT _ap.id FROM messages AS _ap WHERE _ap.session_id = {alias}.session_id "
+        f"AND _ap.id < {alias}.id AND _ap.role = 'assistant' ORDER BY _ap.id DESC LIMIT 1) "
+        f"AND _ad.tool_calls IS NOT NULL "
         f"AND instr(_ad.tool_calls, {alias}.tool_call_id) > 0 "
         f"AND _ad.tool_calls LIKE '%-p %chat%-q%Message from%')) "
         f"AND NOT (COALESCE({alias}.tool_name, '') NOT IN ({generic_names_sql}) AND EXISTS ("
         f"SELECT 1 FROM messages AS _pm "
         f"WHERE _pm.session_id = {alias}.session_id "
-        f"AND _pm.id > {alias}.id AND _pm.id <= {alias}.id + 16 "
+        f"AND _pm.id > {alias}.id AND _pm.id < COALESCE((SELECT _nu.id FROM messages AS _nu "
+        f"WHERE _nu.session_id = {alias}.session_id AND _nu.id > {alias}.id AND _nu.role = 'user' "
+        f"ORDER BY _nu.id LIMIT 1), 9223372036854775807) "
         f"AND _pm.role = 'assistant' AND _pm.content IS NOT NULL "
         f"AND instr(_pm.content, 'MEDIA:') > 0)))"
     )
@@ -279,26 +284,23 @@ def apply_tool_preview_python(
             out.append(msg)
             continue
 
-        # Agent-delivery terminal call check against preceding assistant rows.
+        # Agent-delivery terminal call: the issuing call is the nearest earlier assistant row.
         call_id = msg.get("tool_call_id")
         if tool_name == "terminal" and call_id:
-            if any(
-                prev.get("role") == "assistant"
-                and prev.get("tool_calls")
-                and call_id in json.dumps(prev["tool_calls"])
-                and _DELIVERY_COMMAND_RE.search(json.dumps(prev["tool_calls"]))
-                for prev in rows[max(0, idx - 64) : idx]
-            ):
+            issuer = next((prev for prev in reversed(rows[:idx]) if prev.get("role") == "assistant"), None)
+            calls = json.dumps(issuer["tool_calls"]) if issuer and issuer.get("tool_calls") else ""
+            if call_id in calls and _DELIVERY_COMMAND_RE.search(calls):
                 out.append(msg)
                 continue
 
-        # Plugin-media non-generic tool followed by assistant MEDIA: attachment.
+        # Plugin-media non-generic tool followed later in its turn by an assistant MEDIA: attachment.
         if tool_name not in generic_names:
+            turn_rest = itertools.takewhile(lambda nxt: nxt.get("role") != "user", rows[idx + 1:])
             if any(
                 nxt.get("role") == "assistant"
                 and isinstance(nxt.get("content"), str)
                 and "MEDIA:" in nxt["content"]
-                for nxt in rows[idx + 1 : idx + 17]
+                for nxt in turn_rest
             ):
                 out.append(msg)
                 continue

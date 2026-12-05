@@ -1,4 +1,4 @@
-import { REASONING_EFFORTS } from '@hermes/shared'
+import { REASONING_EFFORTS, type ReasoningEffort } from '@hermes/shared'
 
 import {
   DropdownMenuItem,
@@ -17,6 +17,12 @@ import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from 
 
 // Hermes' real reasoning levels live in lib/reasoning-effort; `none` is owned
 // by the Thinking toggle, not the radio.
+
+/** The radio's levels: only the model's declared ones when it declares any
+ *  (#164122: a template that rejects `medium` never offers it), else all. */
+export function declaredEffortChoices(levels?: readonly string[] | null): readonly ReasoningEffort[] {
+  return levels?.length ? REASONING_EFFORTS.filter(value => levels.includes(value)) : REASONING_EFFORTS
+}
 
 /** How "fast" is achieved for a given model — two different mechanisms:
  *  - `param`: the Anthropic/OpenAI `speed=fast` request parameter.
@@ -115,6 +121,9 @@ interface ModelEditSubmenuProps {
   /** Gateway-reported level the route actually sends for `effort` (active row
    *  only; '' = unknown). A clamped pick is spelled out on its radio row. */
   effortWire?: string
+  /** The levels this model declares it accepts (`capabilities.reasoning_efforts`,
+   *  the same list the request builder clamps to). Absent/empty = the full ladder. */
+  effortLevels?: readonly string[] | null
   /** How fast mode is offered for this model (param toggle vs. variant swap). */
   fastControl: FastControl
   serviceTier?: string
@@ -157,6 +166,7 @@ export function ModelOptionsContent({
   daybreak,
   defaultEffort,
   effort,
+  effortLevels,
   effortWire,
   fastControl,
   serviceTier,
@@ -173,6 +183,7 @@ export function ModelOptionsContent({
   const clamp = reasoningEffortClamp(effortValue, effortWire)
   const thinkingOn = isThinkingEnabled(effort, defaultEffort)
   const showThinkingToggle = reasoning && canDisableReasoning !== false
+  const effortChoices = declaredEffortChoices(effortLevels)
 
   const setFast = (enabled: boolean) => {
     if (fastControl.kind === 'variant') {
@@ -283,7 +294,7 @@ export function ModelOptionsContent({
             {copy.effort}
           </DropdownMenuLabel>
           <DropdownMenuRadioGroup onValueChange={value => onSetOptions({ effort: value })} value={effortValue}>
-            {REASONING_EFFORTS.map(value => (
+            {effortChoices.map(value => (
               <DropdownMenuRadioItem
                 className={dropdownMenuRow}
                 key={value}

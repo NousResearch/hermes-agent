@@ -361,11 +361,15 @@ class SQLiteSessionMaintenance(SessionPortability):
                        if sid not in excluded and not _write_guards_reject(holder, conn, sid)]
             if not victims:
                 return []
-            # Re-apply every predicate under the write lock.
+            # Re-apply every predicate under the write lock.  Stamp the row with its own last
+            # activity rather than wall clock: the session died at its last message, and usage
+            # rollups attribute a session's totals to ``ended_at`` -- stamping ``now`` relabels
+            # months of history as if it happened on the day the gateway restarted.
             conn.execute(
-                f"UPDATE sessions SET ended_at = ?, end_reason = 'startup_orphan_reap'"
+                f"UPDATE sessions SET ended_at = {_sql_session_last_active('sessions')},"
+                f" end_reason = 'startup_orphan_reap'"
                 f" WHERE id IN ({_placeholders(victims)}) AND ended_at IS NULL{scope_sql}",
-                (time.time(), *victims, *scope_params))
+                (*victims, *scope_params))
             return victims
         with translated():
             holder = self._store.holder()

@@ -558,7 +558,7 @@ import {
 import { enableRendererAccessibility } from './renderer-accessibility'
 import { missingRendererAssets, presentRendererIndexes } from './renderer-bundle'
 import { applyLaunchSwitches, readDesktopLaunchConfig } from './renderer-heap-flags'
-import { loadRendererLoadErrorPage } from './renderer-load-error-page'
+import { loadRendererLoadErrorPage, type RendererLoadErrorDetails } from './renderer-load-error-page'
 import { attachRendererConsoleCapture, formatRendererBoundaryReport } from './renderer-log'
 import { fetchRosterSourceData } from './roster-source-fetch'
 import { rosterSourceStatus } from './roster-source-status'
@@ -13186,9 +13186,15 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   // crashed peer renderer now logs and recovers exactly like the primary one.
   const mainContentsId = mainWindow.webContents.id
 
-  const recoveryLocale = () =>
-    readLocalDisplayLanguage(HERMES_HOME, windowConnectionRoutes.get(mainContentsId)?.profile ?? primaryProfileKey()) ??
-    app.getLocale()
+  const showRecovery = (details: RendererLoadErrorDetails) => {
+    if (!mainWindow) { return }
+    const profile = windowConnectionRoutes.get(mainContentsId)?.profile ?? primaryProfileKey()
+    void loadRendererLoadErrorPage(mainWindow, {
+      ...details,
+      locale: readLocalDisplayLanguage(HERMES_HOME, profile) ?? app.getLocale(),
+      reloadUrl: details.reloadUrl ?? (DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString())
+    })
+  }
 
   installWindowRendererLifecycle(mainWindow, {
     kind: 'main',
@@ -13245,15 +13251,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           rememberLog(
             '[renderer] Windows stack-cookie crash loop (0xC0000409) with GPU fallback unavailable; surfacing error page (#108047)'
           )
-          if (mainWindow) {
-            void loadRendererLoadErrorPage(mainWindow, {
-              locale: recoveryLocale(),
-              errorCode: details?.exitCode,
-              failure: 'gpuCrashLoop',
-              repairHint: 'hermes desktop --force-build',
-              reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-            })
-          }
+          showRecovery({ failure: 'gpuCrashLoop', errorCode: details?.exitCode, repairHint: 'hermes desktop --force-build' })
 
           return
         }
@@ -13304,16 +13302,9 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           `[renderer:main] load-failure budget exhausted; loading visible error page` +
             `${details?.errorCode === undefined ? '' : ` code=${String(details.errorCode)}`}`
         )
-        if (mainWindow) {
-          void loadRendererLoadErrorPage(mainWindow, {
-            locale: recoveryLocale(),
-            errorCode: details?.errorCode,
-            url: details?.url,
-            failure: 'repeatedLoad',
-            repairHint: 'hermes desktop --force-build',
-            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-          })
-        }
+        showRecovery({
+          failure: 'repeatedLoad', errorCode: details?.errorCode, url: details?.url, repairHint: 'hermes desktop --force-build'
+        })
       },
       // #116472: the OS/Chromium can kill a renderer while the window is live (memory
       // reclaim, an external SIGTERM/SIGKILL). The lifecycle reloads that under the shared
@@ -13329,15 +13320,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
         const reason = details?.reason ? String(details.reason) : 'unknown'
         const exit = details?.exitCode === undefined ? '' : `, exit code ${String(details.exitCode)}`
         rememberLog(`[renderer:main] renderer terminated while live (reason=${reason}${exit}); surfacing recovery page`)
-        if (mainWindow) {
-          void loadRendererLoadErrorPage(mainWindow, {
-            locale: recoveryLocale(),
-            failure: 'terminated',
-            terminationReason: details?.reason,
-            exitCode: details?.exitCode,
-            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
-          })
-        }
+        showRecovery({ failure: 'terminated', terminationReason: details?.reason, exitCode: details?.exitCode })
       }
     },
     isIntentionalTeardown: rendererTeardownInProgress,
@@ -13370,8 +13353,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
       `[renderer] primary window: chosen renderer bundle ${rendererIndex} is incomplete ` +
         `(${tornAssets.length} missing asset(s)); loading visible repair page instead of a white screen`
     )
-    void loadRendererLoadErrorPage(mainWindow, {
-      locale: recoveryLocale(),
+    showRecovery({
       errorCode: 'ERR_FILE_NOT_FOUND',
       failure: 'incomplete',
       missingAssets: tornAssets,

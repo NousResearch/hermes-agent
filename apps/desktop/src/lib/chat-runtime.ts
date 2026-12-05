@@ -484,10 +484,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       metadata: {
         custom: {
           ...timelineMeta,
-          ...(message.noticeKind ? { noticeKind: message.noticeKind } : {}),
-          ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
-          ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
-          ...(message.failedTurn ? { failedTurn: true } : {}),
+          ...runtimeNoticeFields(message),
           ...pluginCardMeta(message),
           ...contentRefusedMeta(message)
         }
@@ -633,4 +630,13 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
   }
 
   return out
+}
+
+function runtimeNoticeFields(message: ChatMessage) {
+  return {
+    ...(message.noticeKind ? { noticeKind: message.noticeKind } : {}),
+    ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
+    ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+    ...(message.failedTurn ? { failedTurn: true } : {})
+  }
 }

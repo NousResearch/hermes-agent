@@ -105,11 +105,26 @@ function localizeFailedTurn(text: string, labels: Translations['assistant']['thr
   return text
 }
 
-export const SystemMessage: FC = () => {
-  const { locale, t } = useI18n()
+function refusalNotice(saved: string | undefined, fallback: string) {
+  return !saved || saved.trim() === en.assistant.thread.contentRefusedNotice ? fallback : saved
+}
+
+function reviewCopy(groups: Record<string, string>, locale: string) {
+  const label = groups.label.trim()
+  const detail = groups.detail.trim()
+
+  return locale === 'ru' ? russianReviewNotice(label, detail) : { label, detail }
+}
+
+function useTimelineText(locale: string) {
   const storedText = useAuiState(s => messageContentText(s.message.content))
   const noticeKind = useAuiState(s => s.message.metadata.custom?.noticeKind)
-  const text = locale === 'ru' ? russianTimelineNotice(noticeKind, storedText) : storedText
+  return locale === 'ru' ? russianTimelineNotice(noticeKind, storedText) : storedText
+}
+
+export const SystemMessage: FC = () => {
+  const { locale, t } = useI18n()
+  const text = useTimelineText(locale)
   const failedTurn = useAuiState(s => s.message.metadata.custom?.failedTurn === true)
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
   const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
@@ -122,8 +137,7 @@ export const SystemMessage: FC = () => {
   // A safety-refused turn, kept for display only: the user's own message, greyed
   // and non-interactive, with a short notice. Not a user bubble, not a reply.
   if (contentRefused) {
-    const saved = contentRefused.notice
-    const notice = !saved || saved.trim() === en.assistant.thread.contentRefusedNotice ? t.assistant.thread.contentRefusedNotice : saved
+    const notice = refusalNotice(contentRefused.notice, t.assistant.thread.contentRefusedNotice)
 
     return <ContentRefusedNote notice={notice} userText={text} />
   }
@@ -161,8 +175,7 @@ export const SystemMessage: FC = () => {
   const reviewNote = text.match(REVIEW_NOTE_RE)
 
   if (reviewNote?.groups) {
-    const saved = { label: reviewNote.groups.label.trim(), detail: reviewNote.groups.detail.trim() }
-    const { label, detail } = locale === 'ru' ? russianReviewNotice(saved.label, saved.detail) : saved
+    const { label, detail } = reviewCopy(reviewNote.groups, locale)
 
     return (
       <MessagePrimitive.Root

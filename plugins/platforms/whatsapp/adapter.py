@@ -692,7 +692,7 @@ def _wa_compress_video(path: str, max_bytes: int = _WA_VIDEO_MAX_BYTES, crf: int
                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
                "-movflags", "+faststart", out]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
             return r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 0
         except Exception:
             return False

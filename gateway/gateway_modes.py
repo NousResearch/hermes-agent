@@ -29,7 +29,7 @@ def load_modes() -> dict[str, Any]:
     }
     try:
         if path.exists():
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
             if isinstance(raw, dict):
                 base.update(raw)
     except Exception as exc:

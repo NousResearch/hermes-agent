@@ -111,6 +111,8 @@ class LiveSession:
     # The same for ``session.info`` pending publishes (``SessionAuthority._publish_pending``).
     pending_ticket: int = 0
     pending_published: int = 0
+    pending_retry_scheduled: bool = False
+    pending_retry_task: object = None
     # ``(execution stamp,)`` the last viewer close completed at: a drain alive then retires the closed
     # conversation at its idle exit unless a turn claimed since (gateway/session_retirement.py).
     closed_stamp: tuple | None = None
@@ -558,8 +560,51 @@ class SessionAuthority:
                     'revision': handle.revision,
                 }, event_type='session.info')
                 break
+        else:
+            self._schedule_pending_retry(live, ref)
         from gateway.session_bot_mailbox import wake_bot_receipts
         wake_bot_receipts(self, ref.session_id)
+
+    def _schedule_pending_retry(self, live, ref):
+        """All reads of ``_publish_pending`` were overtaken by durable frames (e.g. rapid tool events):
+        never paint a known-stale snapshot, and schedule one coalesced fresh retry on the owner loop."""
+        import logging
+        logging.getLogger(__name__).warning(
+            'Pending snapshot for %s overtaken %d times; scheduling fresh publish',
+            ref.session_id, READ_THEN_LOCK_READS)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = getattr(self, '_loop', None)
+        if loop is None or loop.is_closed():
+            return
+        with live.event_stream.lock:
+            if live.pending_retry_scheduled:
+                return
+            live.pending_retry_scheduled = True
+
+        def retry():
+            with live.event_stream.lock:
+                live.pending_retry_scheduled = False
+            if self.sessions.get(ref.session_id) is not live:
+                return
+            task = asyncio.create_task(asyncio.to_thread(self._publish_pending, ref))
+            live.pending_retry_task = task
+
+            def _done(done_task):
+                if live.pending_retry_task is done_task:
+                    live.pending_retry_task = None
+                if not done_task.cancelled() and done_task.exception() is not None:
+                    logging.getLogger(__name__).warning(
+                        'Pending snapshot retry failed for %s: %r', ref.session_id, done_task.exception())
+
+            task.add_done_callback(_done)
+
+        try:
+            loop.call_soon_threadsafe(loop.call_later, 0.05, retry)
+        except RuntimeError:
+            with live.event_stream.lock:
+                live.pending_retry_scheduled = False
 
     def _schedule(self, ref):
         from gateway.session_retirement import restore_retired
@@ -1679,6 +1724,7 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     await asyncio.to_thread(release_superseded_bot_chat_at_boot, persistence, runner.session_store)
     authority = SessionAuthority(runner, profile_id=profile_id, instance_id=instance_id, epoch=epoch,
                                  persistence=persistence)
+    authority._loop = asyncio.get_running_loop()
     # Prepare while private; publish and register in one loop step, with no intervening await.
     from gateway.session_local_startup import recover_local_sessions_async
     await recover_local_sessions_async(authority, initial=True)

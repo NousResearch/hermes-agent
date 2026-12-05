@@ -487,12 +487,21 @@ def publish_local_session_info(authority, ref, payload=None, *, live=None):
     stream = target.event_stream
     read_then_lock = getattr(stream, 'read_then_lock', None)
     if callable(handle_fn) and callable(read_then_lock):
+        from gateway.session_events import Overtaken
+
         def publish(handle):
             frame = dict(info)
             frame.setdefault('execution_generation', handle.execution_generation)
             frame.setdefault('revision', handle.revision)
             return stream.publish(ref.session_id, frame, event_type='session.info')
-        return read_then_lock(lambda: handle_fn(ref), publish)
+        try:
+            return read_then_lock(lambda: handle_fn(ref), publish)
+        except Overtaken:
+            # Already-committed caller mutations (e.g. service_tier_config) must not fail because
+            # durable frames overtook the info refresh; log and publish the latest handle read.
+            import logging
+            logging.getLogger(__name__).warning(
+                'publish_local_session_info overtaken by durable frames for %s', ref.session_id)
     if callable(handle_fn):
         handle = handle_fn(ref)  # reads storage: before stream.lock (persistence.core.io_guard)
         info.setdefault('execution_generation', handle.execution_generation)

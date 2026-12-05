@@ -150,11 +150,19 @@ async def test_publish_pending_never_emits_an_overtaken_stale_snapshot(tmp_path,
     monkeypatch.setattr(live.event_stream, 'publish', record_publish)
     real_handle = authority._handle
 
-    def overtake_every_read(ref_arg):
+    overtaking = True
+
+    def overtake_while_busy(ref_arg):
         h = real_handle(ref_arg)
-        real_publish(ref.session_id, {'text': 'durable'})  # advances durable_sequence mid-read
+        if overtaking:
+            real_publish(ref.session_id, {'text': 'durable'})  # advances durable_sequence mid-read
         return h
 
-    monkeypatch.setattr(authority, '_handle', overtake_every_read)
+    monkeypatch.setattr(authority, '_handle', overtake_while_busy)
     authority._publish_pending(ref)
-    assert info_frames == []
+    assert info_frames == []  # never emits a known-stale snapshot
+    overtaking = False
+    deadline = time.monotonic() + 2.0
+    while not info_frames and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    assert len(info_frames) == 1  # coalesced retry converges once contention subsides

@@ -1161,6 +1161,19 @@ hosted_rooms:
 # dashboard:
 #   startup_orphan_sweep: true
 
+# Optional Kanban presentation lanes in Hermes Desktop, keyed by board slug.
+# Each layout lists every native status exactly once. Archived cards remain
+# behind the archived filter. Merge this into your existing dashboard section.
+# dashboard:
+#   kanban:
+#     board_layouts:
+#       shipping:
+#         - {label: ToDo, statuses: [triage, todo]}
+#         - {label: DoNext, statuses: [scheduled, ready]}
+#         - {label: Doing, statuses: [running]}
+#         - {label: Blocked, statuses: [blocked, review]}
+#         - {label: Done, statuses: [done]}
+
 # ─────────────────────────────────────────────────────────────────────────────
 # API Server — per-client model routing
 # ─────────────────────────────────────────────────────────────────────────────

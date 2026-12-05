@@ -289,6 +289,50 @@ def _link_tasks(conn: sqlite3.Connection, links: dict[str, list[str]]) -> list[d
 
 # --- GET /board -------------------------------------------------------------
 
+def _validate_board_layout(raw: Any) -> list[dict]:
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("expected a non-empty list of lanes")
+    remaining = set(BOARD_COLUMNS)
+    lanes = []
+    for lane in raw:
+        if not isinstance(lane, dict) or set(lane) != {"label", "statuses"}:
+            raise ValueError("each lane must have a label and statuses")
+        label, statuses = lane["label"], lane["statuses"]
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("lane label must be a non-empty string")
+        if not isinstance(statuses, list) or not statuses:
+            raise ValueError("lane statuses must be a non-empty list")
+        for status in statuses:
+            if not isinstance(status, str) or status not in remaining:
+                raise ValueError(f"unknown, reserved, or repeated status: {status!r}")
+            remaining.remove(status)
+        lanes.append({"label": label.strip(), "statuses": statuses})
+    if remaining:
+        raise ValueError(f"missing native statuses: {', '.join(sorted(remaining))}")
+    return lanes
+
+
+def _board_layout(board: str) -> list[dict] | None:
+    from hermes_cli.config import read_raw_config_readonly
+
+    # Layout is public presentation metadata; never expand secret/env references.
+    config = read_raw_config_readonly()
+    for key in ("dashboard", "kanban", "board_layouts"):
+        if key not in config:
+            return None
+        config = config[key]
+        if not isinstance(config, dict):
+            log.warning("Ignoring Kanban board layouts: dashboard.kanban.board_layouts requires mappings")
+            return None
+    if board not in config:
+        return None
+    try:
+        return _validate_board_layout(config[board])
+    except ValueError as exc:
+        log.warning("Ignoring dashboard.kanban.board_layouts.%s: %s", board, exc)
+        return None
+
+
 def get_board(
     tenant: Optional[str] = Query(None, description="Filter to a single tenant"),
     include_archived: bool = Query(False),
@@ -350,9 +394,13 @@ def get_board(
         # lane immediately, matching the assignee picker at /assignees
         # which already uses this helper.
         assignees = [entry["name"] for entry in kanban_db.known_assignees(conn)]
-        return {
+        result = {
             "columns": [{"name": name, "tasks": columns[name]} for name in columns], "tenants": tenants,
             "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time())}
+        layout = _board_layout(board) if board is not None else None
+        if layout is not None:
+            result["layout"] = layout
+        return result
 
 
 _read_board = coalesced_read(get_board)

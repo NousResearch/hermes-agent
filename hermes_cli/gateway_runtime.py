@@ -308,6 +308,14 @@ def _missing_owner_verdict(home: Path) -> GatewayDiscovery:
     answers an unserved secondary with this same verdict."""
     from hermes_cli.gateway_runtime_discovery import missing_owner_state
     state = missing_owner_state(home)
+    if state == "absent":
+        from hermes_cli.profiles import profile_is_parked, profile_is_standalone
+        from hermes_constants import named_profile_home
+        # A host skips a parked secondary until an explicit profile start removes its marker.
+        if profile_is_parked(home) and named_profile_home(home) == home and not profile_is_standalone(home):
+            from shlex import quote
+            return GatewayDiscovery("inaccessible", reason_code="profile_parked",
+                                    detail=f"Start the parked profile with: hermes -p {quote(home.name)} gateway start")
     if state == "inaccessible" and os.name != "nt":
         from gateway.runtime_ownership import unreadable_lock_recovery
         if detail := unreadable_lock_recovery(home / "gateway.lock"):

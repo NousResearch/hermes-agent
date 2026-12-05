@@ -433,6 +433,37 @@ def test_unmanaged_root_home_child_ignores_sticky_active_profile(tmp_path, monke
     assert resolved["argv"] == ["hermes", "gateway", "run", "--quiet"], resolved
 
 
+def test_ensure_does_not_wait_for_host_to_serve_stopped_profile(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime as runtime
+    from hermes_cli.profiles import parked_marker_path
+
+    root = tmp_path / ".hermes"
+    home = root / "profiles" / "alpha"
+    home.mkdir(parents=True)
+    parked_marker_path(home).touch()
+    monkeypatch.setattr(runtime, "_starting_multiplexer_root", lambda _: root)
+
+    result = runtime.ensure_gateway_runtime(home, timeout=0.3)
+    assert (result.state, result.reason_code) == ("inaccessible", "profile_parked")
+    assert "hermes -p alpha gateway start" in result.detail
+    parked_marker_path(home).unlink()
+    assert runtime.discover_gateway_endpoint(home).state == "absent"
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["default", "standalone"])
+def test_parked_marker_only_controls_multiplexed_named_profiles(tmp_path, standalone):
+    from hermes_cli import gateway_runtime as runtime
+    from hermes_cli.profiles import parked_marker_path
+
+    root = tmp_path / ".hermes"
+    home = root / "profiles" / "alpha" if standalone else root
+    home.mkdir(parents=True)
+    if standalone:
+        (home / "config.yaml").write_text("gateway:\n  standalone: true\n", encoding="utf-8")
+    parked_marker_path(home).touch()
+    assert runtime.discover_gateway_endpoint(home).state == "absent"
+
+
 @pytest.mark.parametrize("standalone", [False, True])
 def test_named_profile_without_multiplex_evidence_starts_the_host_gateway(tmp_path, monkeypatch, standalone):
     """`gateway run` refuses a profiles/<name> home a gateway of its own, so ensure must start the host."""

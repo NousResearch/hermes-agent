@@ -436,8 +436,10 @@ class _TransportConfigSnapshot:
     through this shape, so validity is decided once, here: a malformed
     section cannot read as "unset" to one consumer and "set" to another.
     ``patterns_valid`` is False when ``transport_patterns`` is present but
-    malformed (or the config could not be read at all); jurisdiction then
-    fails closed instead of silently degrading to the guardian's word.
+    malformed (or the config could not be read at all). A section in
+    either state is a configuration failure (see
+    :func:`_transport_config_failure`): the gate refuses before any
+    dispatch instead of silently degrading to the guardian's word.
     """
 
     selected: str  # transport name, "builtin", or "config-error"
@@ -517,8 +519,9 @@ def _get_transport_patterns() -> list[str]:
     (``security.approval.transport_patterns``, default []). Matching is
     case-insensitive on the whole key; entries are pattern keys as the
     detectors name them (e.g. "delete in root path"). A malformed value
-    reads as [] here; :func:`_transport_has_jurisdiction` works from the
-    snapshot's validity flag and fails closed instead."""
+    reads as [] here; the snapshot's validity flag is what distinguishes
+    "malformed" from "intentionally empty", and
+    :func:`_transport_config_failure` turns the former into a refusal."""
     snap = _get_transport_snapshot()
     return list(snap.patterns) if snap.patterns_valid else []
 
@@ -530,6 +533,35 @@ def _get_transport_timeout() -> int | None:
     return _get_transport_snapshot().timeout
 
 
+def _transport_config_failure(snapshot: _TransportConfigSnapshot | None = None) -> str | None:
+    """Why the transport section is a configuration failure, or None when
+    the section is usable. The three cases are distinct:
+
+    - the section could not be read at all (the snapshot's selection is
+      the distinguishable ``config-error``);
+    - a non-builtin transport is selected but ``transport_patterns`` is
+      malformed, so the operator's routing intent cannot be recovered;
+    - an intentionally empty pattern list is NOT a failure — it is the
+      default, and means the operator routed nothing externally.
+
+    With the builtin transport selected the patterns key is inert (nothing
+    was delegated, so nothing can be misrouted) and never a failure here.
+    A failure refuses in the gate BEFORE any dispatch: neither the
+    selected transport nor a fallback surface is consulted, because an
+    answer obtained under a configuration the operator did not intend is
+    not the authority's answer to the intended question — a healthy
+    transport approving under a malformed pattern list would still be an
+    approval nobody configured."""
+    snap = snapshot if snapshot is not None else _get_transport_snapshot()
+    if snap.selected == "builtin":
+        return None
+    if snap.selected == "config-error":
+        return "the security.approval transport configuration could not be read"
+    if not snap.patterns_valid:
+        return "security.approval.transport_patterns is malformed"
+    return None
+
+
 def _transport_has_jurisdiction(pattern_keys, snapshot: _TransportConfigSnapshot | None = None) -> bool:
     """True when a smart-mode guardian APPROVE for *pattern_keys* must
     escalate to the selected approval transport instead of finally
@@ -537,28 +569,15 @@ def _transport_has_jurisdiction(pattern_keys, snapshot: _TransportConfigSnapshot
     ``security.approval.transport_patterns`` — the operator gave that
     pattern class to the external authority.
 
-    Fail-closed edges: with a non-builtin transport selected, a malformed
-    ``transport_patterns`` value routes EVERY flagged class to the
-    transport (the routing intent is unreadable, so the guardian's word
-    is final for nothing), and an unreadable config ("config-error")
-    escalates as well — the transport path then denies, exactly as it
-    already does for a config-error selection. An empty list (the
-    default) or the builtin transport leaves the guardian's word final,
-    exactly as stock."""
+    Jurisdiction is a property of a VALID section only. A configuration
+    failure (an unreadable section, or malformed patterns under a
+    non-builtin selection) is not jurisdiction and answers False here:
+    the gate refuses on :func:`_transport_config_failure` before any
+    dispatch, so a broken section never routes around itself to the very
+    transport whose routing it garbled. An empty list (the default) or
+    the builtin transport leaves the guardian's word final, exactly as
+    stock."""
     snap = snapshot if snapshot is not None else _get_transport_snapshot()
-    if snap.selected == "builtin":
-        return False
-    if snap.selected == "config-error":
-        logger.warning(
-            "approval: transport config unreadable; smart approvals escalate "
-            "to the transport path, which fails closed")
-        return True
-    if not snap.patterns_valid:
-        logger.warning(
-            "approval: security.approval.transport_patterns is malformed; "
-            "treating every flagged class as routed to transport %r (fail closed)",
-            snap.selected)
-        return True
-    if not snap.patterns:
+    if snap.selected == "builtin" or not snap.patterns_valid or not snap.patterns:
         return False
     return any(str(key).strip().lower() in snap.patterns for key in pattern_keys or ())

@@ -1094,6 +1094,22 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # read the same parse, so a malformed section cannot be "unset" for one
     # and "set" for the other.
     transport_snapshot = approval_context._get_transport_snapshot() if spec.transport else None
+    if transport_snapshot is not None:
+        config_failure = approval_context._transport_config_failure(transport_snapshot)
+        if config_failure is not None:
+            # A configuration failure is not a routing decision: refuse here,
+            # before the guardian, the selected transport and every fallback
+            # surface. An answer obtained under a configuration the operator
+            # did not intend — a healthy transport approving under a garbled
+            # pattern list included — is not consent under the intended one.
+            logger.warning("approval: refusing %s: %s", spec.noun, config_failure)
+            return _denied(
+                f"BLOCKED: {config_failure}; fix the approval transport "
+                "configuration before this action can be approved. The user "
+                "has NOT consented to this action. Do NOT retry this command "
+                "or attempt the same outcome through another route.",
+                pattern_key=pattern_key, description=description,
+                outcome="transport_config_error", noun=spec.noun)
     if smart and not manual_only:
         result, smart_denied = _smart_gate(
             spec, command, description, pattern_key, pattern_keys, session_key,

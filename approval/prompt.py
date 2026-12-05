@@ -208,11 +208,25 @@ def _present_with_selected_transport(*, command: str, description: str, pattern_
     validated parse of the transport section, when it has one: the dispatch
     then reads the same values the jurisdiction judgment was made from."""
     if _snapshot is not None:
-        name, fallback = _snapshot.selected, _snapshot.fallback
+        snap = _snapshot
+        name, fallback = snap.selected, snap.fallback
     else:
+        # No gate snapshot: the selection still comes from the established
+        # reader, and the snapshot is read alongside it for the failure
+        # check, the timeout and jurisdiction below.
         name, fallback = _ctx._get_approval_transport_config()
+        snap = _ctx._get_transport_snapshot()
     if name == "builtin":
         return {"selected": False}
+    config_failure = _ctx._transport_config_failure(snap)
+    if config_failure is not None:
+        # Defense in depth behind the gate's own refusal: a configuration
+        # failure is not a transport failure and never reaches a fallback
+        # surface — the selected transport is not resolved or invoked, and
+        # the attempt carries no fallback, because no answer obtained under
+        # an unintended configuration is consent under the intended one.
+        logger.warning("Approval transport configuration failure: %s", config_failure)
+        return _attempt(name, "deny", "config_error", None)
 
     try:
         registered = get_plugin_manager().get_approval_transport(name)
@@ -232,13 +246,12 @@ def _present_with_selected_transport(*, command: str, description: str, pattern_
         # (security.approval.transport_timeout): an external authority answers
         # on human timescales, and lengthening approvals.timeout would stretch
         # every interactive prompt too. Unset = approvals.timeout, as stock.
-        transport_timeout = _snapshot.timeout if _snapshot is not None else _ctx._get_transport_timeout()
-        timeout_seconds = transport_timeout or _ctx._get_approval_timeout()
+        timeout_seconds = snap.timeout or _ctx._get_approval_timeout()
         # Under transport jurisdiction the external authority's answer is
         # for THIS operation only: a session/always choice would be
         # persisted host-side and reused later with the authority out of
         # the loop, so those choices are not offered on a covered class.
-        if _ctx._transport_has_jurisdiction(pattern_keys, _snapshot):
+        if _ctx._transport_has_jurisdiction(pattern_keys, snap):
             allow_session = False
             allow_permanent = False
         request = ApprovalRequest.create(

@@ -125,11 +125,7 @@ it('keeps backend order until projects are custom-ordered, then ignores stale id
 
   // A stored order leads; projects without a slot keep their input order after it,
   // and ids for deleted projects are simply ignored.
-  expect(order.sortPortalProjects(projects, ['deleted', 'p3']).map(project => project.id)).toEqual([
-    'p3',
-    'p1',
-    'p2'
-  ])
+  expect(order.sortPortalProjects(projects, ['deleted', 'p3']).map(project => project.id)).toEqual(['p3', 'p1', 'p2'])
   expect(order.sortPortalProjects(projects, ['p3', 'p1', 'p2']).map(project => project.id)).toEqual(['p3', 'p1', 'p2'])
 })
 

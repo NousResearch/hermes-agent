@@ -506,11 +506,7 @@ function StatusRow({ label, good, waiting, value }: { label: string; good: boole
         )}
       >
         <StatusDot
-          className={
-            good || waiting
-              ? undefined
-              : 'bg-transparent ring-1 ring-(--portal-stroke-strong) ring-inset'
-          }
+          className={good || waiting ? undefined : 'bg-transparent ring-1 ring-(--portal-stroke-strong) ring-inset'}
           tone={good ? 'good' : waiting ? 'warn' : 'muted'}
         />
         {value}

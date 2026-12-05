@@ -156,7 +156,15 @@ function ordinaryUpdateStatus({
   }
 
   if (applying) {
-    return { applying, line: u.installing, prestaging: false, readyToRestart: false, supported, tone: 'available', updateAvailable }
+    return {
+      applying,
+      line: u.installing,
+      prestaging: false,
+      readyToRestart: false,
+      supported,
+      tone: 'available',
+      updateAvailable
+    }
   }
 
   if (updateAvailable) {

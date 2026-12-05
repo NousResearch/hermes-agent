@@ -48,11 +48,11 @@ from agent.inline_tool_executors import (
     is_memory_provider_tool,
     tool_hook_ids,
 )
-from agent.message_metadata import stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
-    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
+    _context_pruned_argument_paths, _plan_tool_batch_segments, blocked_body_result, make_tool_result_message,
+    stamp_tool_metadata,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
 from terminal_backends.lifecycle import get_active_env
@@ -659,8 +659,8 @@ def _blocked_tool_result(agent, ref: _ToolCallRef, *, block_body: dict[str, Any]
     """Synthesize the result for a call blocked by scope/plugin/pruned-args (``block_body``, the
     JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal post_tool_call."""
     if block_body is not None:
-        result = json.dumps(block_body, ensure_ascii=False)
-        error_type, error_message = block_error_type, block_body.get("message") or block_body["error"]
+        result, error_message = blocked_body_result(agent.tool_progress_callback, ref.name, ref.args, block_body)
+        error_type = block_error_type
     else:
         result = agent._guardrail_block_result(guardrail_decision)
         error_type = "guardrail_block"
@@ -1192,7 +1192,7 @@ def _commit_tool_result(
                 tool_message["display_metadata"] = metadata
         except Exception as callback_error:
             logging.debug("Tool result metadata callback error: %s", callback_error)
-    stamp_data_use(tool_message, sorted(data_use))
+    stamp_tool_metadata(tool_message, data_use, function_name, tool_call_id)
     messages.append(tool_message)
     if not _flush_session_db_after_tool_progress(agent, messages, stage=f"tool result {function_name}"):
         return None

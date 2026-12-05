@@ -10,7 +10,7 @@ import type { MessagingCatalogPlatform, MessagingPlatformInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { ShieldCheck, Star } from '@/lib/icons'
 import { platformStatusTone } from '@/lib/platform-status'
-import { normalize } from '@/lib/text'
+import { normalize, prettyName } from '@/lib/text'
 import { cn } from '@/lib/utils'
 
 import { PageStickyControls } from '../page-search-shell'
@@ -60,11 +60,28 @@ export function clampMessagingFilter(
   return filter !== 'all' && tones.length > 1 && tones.includes(filter) ? filter : 'all'
 }
 
+/** Team Gateway owns the platform's connection, so it is set up from the relay, not a direct bot. */
+const platformIsSetUp = (platform: MessagingPlatformInfo) =>
+  platform.configured || Boolean(platform.relay_exclusive)
+
+const CHIP_TONES: Record<StatusTone, 'danger' | 'good' | 'neutral' | 'warn'> = {
+  bad: 'danger',
+  good: 'good',
+  muted: 'neutral',
+  warn: 'warn'
+}
+
 /** The one status chip a row carries, plus the waiting count beside it. */
 export function platformChip(
   platform: MessagingPlatformInfo,
   m: Translations['messaging']
-): null | { label: string; tone: 'attention' | 'danger' | 'good' | 'warn' } {
+): null | { label: string; tone: 'attention' | 'danger' | 'good' | 'neutral' | 'warn' } {
+  // Team Gateway fronts this platform even before a direct bot is configured: its own link flow
+  // is the setup, so it must never wear the direct adapter's "Needs setup" pill.
+  if (platform.relay_exclusive) {
+    return { label: m.relayLink.title, tone: 'good' }
+  }
+
   if (!platform.configured) {
     return { label: m.needsSetup, tone: 'warn' }
   }
@@ -85,7 +102,12 @@ export function platformChip(
     return { label: m.needsSetup, tone: 'warn' }
   }
 
-  return null
+  // A configured platform's resting or transitional state still needs a pill: an empty chip would
+  // read as "nothing wrong" while the gateway is stopped, disconnected, starting, or off.
+  return {
+    label: platform.state ? (m.states[platform.state] ?? prettyName(platform.state)) : m.unknown,
+    tone: CHIP_TONES[platformStatusTone(platform)]
+  }
 }
 
 /** A platform status chip (Figma `2937:10668`): reads as plain text, painted by tone. */
@@ -261,7 +283,7 @@ function MessagingRow({
         </span>
       </button>
       <button className="conn-cta-btn is-manage msg-row-action" onClick={onOpen} type="button">
-        {platform.configured ? m.manage : m.setUp}
+        {platformIsSetUp(platform) ? m.manage : m.setUp}
       </button>
     </div>
   )
@@ -339,12 +361,12 @@ export function MessagingList({
   const sections: SectionSpec<MessagingPlatformInfo | MessagingCatalogPlatform>[] = [
     {
       id: 'set-up',
-      items: visiblePlatforms.filter(platform => platform.configured),
+      items: visiblePlatforms.filter(platform => platformIsSetUp(platform)),
       title: m.sections.setUp
     },
     {
       id: 'not-set-up',
-      items: visiblePlatforms.filter(platform => !platform.configured),
+      items: visiblePlatforms.filter(platform => !platformIsSetUp(platform)),
       title: m.sections.notSetUp
     },
     { id: 'available', items: visibleCatalog, title: m.catalog.sectionTitle }

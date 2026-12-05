@@ -243,10 +243,58 @@ describe('Messaging redesign list', () => {
     expect(await screen.findByRole('heading', { name: 'Set up' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Filter/ })).toBeNull()
   })
+
+  it('labels an unconfigured Team Gateway platform and keeps configured status chips', async () => {
+    getMessagingPlatforms.mockResolvedValue({
+      available: [],
+      platforms: [
+        platform({
+          configured: false,
+          enabled: false,
+          id: 'telegram',
+          name: 'Telegram',
+          relay_exclusive: true,
+          state: 'disabled'
+        }),
+        platform({
+          configured: true,
+          enabled: true,
+          gateway_running: false,
+          id: 'discord',
+          name: 'Discord',
+          state: 'gateway_stopped'
+        }),
+        platform({ configured: true, enabled: true, id: 'slack', name: 'Slack', state: 'disconnected' }),
+        platform({ configured: true, enabled: true, id: 'teams', name: 'Microsoft Teams', state: 'starting' }),
+        platform({ configured: true, enabled: false, id: 'signal', name: 'Signal', state: 'disabled' })
+      ]
+    })
+
+    await renderMessaging()
+
+    const relayRow = screen.getByText('Telegram', { selector: '.conn-app-name' }).closest('.msg-app-row') as HTMLElement
+
+    expect(within(relayRow).getByText('Team Gateway')).toBeTruthy()
+    expect(within(relayRow).queryByText('Needs setup')).toBeNull()
+    expect(within(relayRow).getByRole('button', { name: 'Manage' })).toBeTruthy()
+    expect(within(relayRow.closest('section') as HTMLElement).getByRole('heading', { name: 'Set up' })).toBeTruthy()
+
+    const chipTone = (name: string, label: string) => {
+      const chip = within(rowFor(name)).getByText(label).closest('.msg-chip')
+
+      expect(chip?.getAttribute('data-tone')).toBeTruthy()
+      return chip?.getAttribute('data-tone')
+    }
+
+    expect(chipTone('Discord', 'Messaging gateway stopped')).toBe('warn')
+    expect(chipTone('Slack', 'Disconnected')).toBe('warn')
+    expect(chipTone('Microsoft Teams', 'Starting')).toBe('warn')
+    expect(chipTone('Signal', 'Disabled')).toBe('neutral')
+  })
 })
 
 function rowFor(name: string): HTMLElement {
-  return screen.getByText(name).closest('.msg-app-row') as HTMLElement
+  return screen.getByText(name, { selector: '.conn-app-name' }).closest('.msg-app-row') as HTMLElement
 }
 
 function createCatalog(name: string, title: string): MessagingCatalogPlatform {
@@ -333,6 +381,37 @@ describe('Messaging redesign platform sheet', () => {
     fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-1' } })
     expect(screen.getByText('Unsaved changes')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Save changes' }).hasAttribute('disabled')).toBe(false)
+  })
+
+  it('shows the restart banner inside the open sheet after a save the gateway could not apply', async () => {
+    getMessagingPlatforms.mockResolvedValue({
+      available: [],
+      platforms: [
+        platform({ configured: true, enabled: true, id: 'telegram', name: 'Telegram', state: 'connected' })
+      ]
+    })
+
+    await renderMessaging('/connections?tab=messaging&platform=telegram')
+
+    const sheet = await screen.findByRole('dialog', { name: 'Telegram' })
+
+    await act(async () => {
+      fireEvent.click(within(sheet).getByRole('switch', { name: 'Disable Telegram' }))
+    })
+
+    await waitFor(() =>
+      expect(updateMessagingPlatform).toHaveBeenCalledWith('telegram', { enabled: false }, 'default')
+    )
+
+    expect(await within(sheet).findByText(/Saved\. Restart/)).toBeTruthy()
+
+    const restart = within(sheet).getByRole('button', { name: 'Restart now' })
+
+    await act(async () => {
+      fireEvent.click(restart)
+    })
+
+    await waitFor(() => expect(runGatewayRestart).toHaveBeenCalled())
   })
 
   it('keeps section headings sentence-case', async () => {

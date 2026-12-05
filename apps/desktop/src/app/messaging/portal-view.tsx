@@ -189,6 +189,7 @@ export function MessagingPortal({
           open={Boolean(sheetPlatform)}
           pending={pendingByPlatform[activeSheet.platform.id] ?? []}
           platform={activeSheet.platform}
+          restartNotice={restartNotice}
           revokeDialog={revokeDialog}
           saving={saving}
           scopeProfile={scopeProfile}

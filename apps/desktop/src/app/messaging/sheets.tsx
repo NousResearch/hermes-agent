@@ -241,6 +241,8 @@ interface PlatformSheetProps {
   open: boolean
   pending: PairingUser[]
   platform: MessagingPlatformInfo
+  /** The page's restart banner, repeated inside the drawer so it is not hidden behind the scrim. */
+  restartNotice?: React.ReactNode
   revokeDialog: React.ReactNode
   saving: null | string
   scopeProfile: ProfileScope | undefined
@@ -265,6 +267,7 @@ export function PlatformSheet({
   open,
   pending,
   platform,
+  restartNotice,
   revokeDialog,
   saving,
   scopeProfile
@@ -331,6 +334,8 @@ export function PlatformSheet({
           </header>
 
           <div className="msg-sheet-body">
+            {restartNotice ? <div className="msg-notices">{restartNotice}</div> : null}
+
             {viaRelay ? (
               <p className="msg-sheet-help">{m.relayLink.managed}</p>
             ) : (

@@ -17,9 +17,9 @@ describe('titlebarAppActionsClusterCounts', () => {
   })
 
   it('releases the space of every tool Simple mode hides, on both sides', () => {
-    // Sidebar toggle + what Simple keeps of the app actions; nothing fixed on the right.
-    expect(titlebarAppActionsClusterCounts('right', 0, 0, 'simple')).toEqual({ left: 1, right: 2 })
-    expect(titlebarAppActionsClusterCounts('left', 0, 0, 'simple')).toEqual({ left: 3, right: 0 })
+    // Sidebar toggle + what Simple keeps of the app actions; right keeps the pin (window chrome, not machinery).
+    expect(titlebarAppActionsClusterCounts('right', 0, 0, 'simple')).toEqual({ left: 1, right: 3 })
+    expect(titlebarAppActionsClusterCounts('left', 0, 0, 'simple')).toEqual({ left: 3, right: 1 })
   })
 })
 
@@ -39,16 +39,16 @@ describe('$titlebarAppActionsSide', () => {
 it('counts only the redesigned band tools that are not hidden', () => {
   const hidden = new Set(['settings', 'hud', 'flip-panes'] as const)
 
-  // Back, Forward, sidebar | right sidebar, Agent settings. The app-action row is
+  // Back, Forward, sidebar | right sidebar, pin, Agent settings. The app-action row is
   // dead in the portal band, so it reserves nothing on either side.
-  expect(titlebarAppActionsClusterCounts('right', 0, 0, 'advanced', hidden)).toEqual({ left: 3, right: 2 })
-  expect(titlebarAppActionsClusterCounts('left', 0, 0, 'advanced', hidden)).toEqual({ left: 3, right: 2 })
+  expect(titlebarAppActionsClusterCounts('right', 0, 0, 'advanced', hidden)).toEqual({ left: 3, right: 3 })
+  expect(titlebarAppActionsClusterCounts('left', 0, 0, 'advanced', hidden)).toEqual({ left: 3, right: 3 })
   expect(
     titlebarAppActionsClusterCounts('right', 0, 0, 'advanced', new Set([...hidden, 'history-back', 'history-forward', 'sidebar']))
-  ).toEqual({ left: 0, right: 2 })
+  ).toEqual({ left: 0, right: 3 })
 })
 
 it('keeps app-action slots for the classic titlebar', () => {
-  // Sidebar | Settings, Layout, HUD with the tab strip on the right.
-  expect(titlebarAppActionsClusterCounts('left', 0, 0, 'advanced')).toEqual({ left: 4, right: 2 })
+  // Sidebar | Settings, Layout, HUD and the pin, with the tab strip on the right.
+  expect(titlebarAppActionsClusterCounts('left', 0, 0, 'advanced')).toEqual({ left: 4, right: 3 })
 })

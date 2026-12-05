@@ -154,14 +154,15 @@ def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch)
     duplicate = _pr(9, promotion, [], fork="mallory")  # another fork: found only through search
     fetch, posted = _github(base, head, [approved, duplicate])
     assert _status(monkeypatch, fetch, posted, relayed=9) == "success"
-    # A flood of newer duplicates neither hides the approval nor multiplies the reads.
-    flood = [approved] + [_pr(100 + n, promotion, [], fork=f"m{n}") for n in range(gate.MAX_PRS_JUDGED + 5)]
+    # A flood of duplicates, older or newer, neither hides the approval nor multiplies the
+    # diff reads: the grants are read once for the head.
+    late = _pr(500, promotion, [review(MARK, "APPROVED")], fork=True)
+    flood = [late] + [_pr(100 + n, promotion, [], fork=f"m{n}") for n in range(25)]
     fetch, posted = _github(base, head, flood)
     reads = []
     assert _status(monkeypatch, lambda m, path, b: (reads.append(path), fetch(m, path, b))[1],
                    posted, relayed=110) == "success"
     assert sum("/files" in path for path in reads) == 1
-    assert sum("/reviews" in path for path in reads) <= gate.MAX_PRS_JUDGED
     # Search down (its rate limit is low): the relayed PR is still judged, and a run that loses
     # the PR it would need fails closed rather than keeping the head's old status.
     monkeypatch.setattr(gate, "SEARCH_BACKOFF_S", 0)

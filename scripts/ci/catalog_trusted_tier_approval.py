@@ -155,21 +155,18 @@ def approved_by(reviews: list[dict], sha: str) -> list[str]:
             if review["state"] == "APPROVED" and review.get("commit_id") == sha]
 
 
-MAX_PRS_JUDGED = 20
-
-
 def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
     """(commit status state, description) for one head commit, judged across the open PRs into
     the default branch that have it as their head.
 
     The status belongs to the commit, and so does the approval: every such PR lands the same
-    commit on the same branch, so what it grants is read once (from the oldest PR), and a named
-    approver's standing approval of that commit on any of them approves it. A duplicate PR at the
-    same head can neither green it without a named approval nor hold an approved head red. Anyone
-    can open duplicates, so only the ``MAX_PRS_JUDGED`` oldest are read: a duplicate is newer
-    than the PR it copies, and one left unread can only drop an approval (red), never add one.
+    commit on the same branch, so what it grants is read once, and a named approver's standing
+    approval of that commit on any of them approves it. A duplicate PR at the same head can neither
+    green it without a named approval nor hold an approved head red. Every PR's reviews are read:
+    which PR copied which cannot be told apart, and the PR count is already bounded by the lookups
+    in ``find_prs`` (one search page plus one branch page), at one reviews read each.
     """
-    judged = sorted(prs, key=lambda pr: pr["number"])[:MAX_PRS_JUDGED]
+    judged = sorted(prs, key=lambda pr: pr["number"])
     gated = gated_entries(fetch, repo, judged[0])
     for line in gated:
         # Paths are PR-controlled; printed plainly, never inside a workflow command.

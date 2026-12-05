@@ -191,6 +191,10 @@ export interface OverlayNavGroup extends OverlayNavLink {
   /** Visual break before this group — a spacer on the rail, a separator in
    *  the dropdown. */
   gapBefore?: boolean
+  /** True when `onSelect` opens the group's own overview page rather than its
+   *  first child (e.g. Settings ▸ Plugins). Absent/false means `onSelect` lands
+   *  on `children[0]`, so clicking the group crumb from that child is a no-op. */
+  hasOverview?: boolean
 }
 
 // Data-driven pane nav: one model renders a persistent left rail on wide

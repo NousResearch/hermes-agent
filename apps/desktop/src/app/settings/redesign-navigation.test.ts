@@ -213,4 +213,54 @@ it('draws Advanced as one page under Advanced, with no breadcrumb on any of its 
   const page = settingsNavigationPresentation([advanced], true, 'config:advanced', 'runtime')
   expect(page.headerGroup?.label).toBe('config:advanced')
   expect(page.headerChild).toBeUndefined()
+  expect(page.headerGroupNavigable).toBe(false)
+})
+
+it('marks the middle crumb navigable only when clicking it reaches a different page', () => {
+  const main = group('config:model:main', undefined, true)
+  const fallbacks = group('config:model:fallbacks')
+  const modelAtDefault = group('config:model', [main, fallbacks], true)
+
+  // On the first/default child with no overview, group.onSelect re-selects the same page.
+  expect(
+    settingsNavigationPresentation([modelAtDefault, group('config:advanced')], true, 'config:model', 'main')
+      .headerGroupNavigable
+  ).toBe(false)
+  expect(
+    settingsNavigationPresentation([modelAtDefault, group('config:advanced')], false, 'config:model', 'main')
+      .headerGroupNavigable
+  ).toBe(false)
+
+  // On a non-default child, group.onSelect navigates back to the first child.
+  const modelAtSecond = group(
+    'config:model',
+    [group('config:model:main'), group('config:model:fallbacks', undefined, true)],
+    true
+  )
+  expect(
+    settingsNavigationPresentation([modelAtSecond, group('config:advanced')], true, 'config:model', 'fallbacks')
+      .headerGroupNavigable
+  ).toBe(true)
+
+  // Single-page destinations still navigate back to their landing when a deep-linked subpage is open.
+  const notifications = group(
+    'notifications',
+    [group('notifications:alerts'), group('notifications:sounds', undefined, true)],
+    true
+  )
+  expect(settingsNavigationPresentation([notifications], true, 'notifications', 'sounds').headerGroupNavigable).toBe(
+    true
+  )
+
+  // A group with its own overview (Plugins) keeps its crumb and stays navigable even on child[0].
+  const pluginEntry = group('plugins:desktop:weather:main', undefined, true)
+  const plugins: OverlayNavGroup = { ...group('plugins', [pluginEntry], true), hasOverview: true }
+  const pluginPresentation = settingsNavigationPresentation(
+    [plugins, group('config:advanced')],
+    true,
+    'plugins',
+    undefined
+  )
+  expect(pluginPresentation.headerChild).toBe(pluginEntry)
+  expect(pluginPresentation.headerGroupNavigable).toBe(true)
 })

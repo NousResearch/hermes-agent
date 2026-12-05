@@ -179,14 +179,27 @@ export function settingsNavigationPresentation(
 ) {
   const activeGroup = groups.find(group => group.active)
   const activeChild = activeGroup?.children?.find(child => child.active)
+  const activeGrandchild = activeChild?.children?.find(grandchild => grandchild.active)
+  // A group crumb is clickable only when clicking it navigates to a different page: groups with
+  // their own overview (Plugins) always return there, and a grandchild or non-default child returns
+  // to the group's first subpage; on the first/default child itself, `group.onSelect` is a no-op.
+  const groupNavigable = Boolean(
+    activeGroup &&
+      activeChild &&
+      (activeGroup.hasOverview || Boolean(activeGrandchild) || activeChild !== activeGroup.children?.[0])
+  )
 
   if (!redesign) {
-    return { groups, headerGroup: activeGroup, headerChild: activeChild }
+    return { groups, headerGroup: activeGroup, headerChild: activeChild, headerGroupNavigable: groupNavigable }
   }
 
   const appearanceLanding = view === 'config:appearance' && subpage === 'general'
   // Billing tracks its sub-view in `bview`, not `page`: its overview is the Account & Plan landing.
-  const overviewLanding = REDESIGN_LANDING_PAGES[view] === subpage || activeChild?.id === 'bview:overview'
+  // Require a configured landing page so views without `page=` subpages (e.g. Plugins) never match
+  // `undefined === undefined`.
+  const landingSubpage = REDESIGN_LANDING_PAGES[view]
+  const overviewLanding =
+    (landingSubpage !== undefined && landingSubpage === subpage) || activeChild?.id === 'bview:overview'
 
   const redesigned = redesignSettingsNavigation(groups, labels).map(group =>
     (group.id === 'config:appearance' && appearanceLanding) || (group.id === 'billing' && group.children?.length === 1)
@@ -197,10 +210,12 @@ export function settingsNavigationPresentation(
   )
 
   const headerGroup = redesigned.find(group => group.id === activeGroup?.id) ?? activeGroup
+  const headerChild = overviewLanding || REDESIGN_WHOLE_PAGES.has(view) ? undefined : activeChild
 
   return {
     groups: redesigned,
     headerGroup,
-    headerChild: overviewLanding || REDESIGN_WHOLE_PAGES.has(view) ? undefined : activeChild
+    headerChild,
+    headerGroupNavigable: Boolean(headerChild && groupNavigable)
   }
 }

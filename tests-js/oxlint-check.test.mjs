@@ -162,6 +162,40 @@ describe('oxlint-check.mjs diff-scoped warning ratchet', () => {
     expect(errRes.stderr).toContain('error')
   }, SPAWN_TIMEOUT_MS)
 
+  test('passes when every target is ignored by the workspace config but still fails on real errors', () => {
+    const dir = initFixtureRepo('export const a = 1\n')
+    writeFileSync(
+      path.join(dir, '.oxlintrc.json'),
+      JSON.stringify({
+        categories: { correctness: 'off' },
+        ignorePatterns: ['*.generated.js'],
+        rules: { 'no-debugger': 'error' }
+      })
+    )
+    writeFileSync(path.join(dir, 'contract.generated.js'), 'debugger\n')
+    git(dir, 'add', '.')
+    git(dir, 'commit', '-q', '-m', 'regenerate ignored contract')
+
+    // Only an ignored file changed: oxlint lints zero files, which must not block the push.
+    const ignoredRes = spawnSync(process.execPath, [CHECK_SCRIPT, 'contract.generated.js'], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, OXLINT_WARN_BASE: '' }
+    })
+    expect(ignoredRes.status).toBe(0)
+    expect(ignoredRes.stdout).toContain('oxlint: 0 error(s)')
+
+    // A real error in a linted file alongside the ignored one still fails.
+    writeFileSync(path.join(dir, 'sample.js'), 'debugger\nexport const a = 1\n')
+    const errRes = spawnSync(process.execPath, [CHECK_SCRIPT, 'contract.generated.js', 'sample.js'], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, OXLINT_WARN_BASE: '' }
+    })
+    expect(errRes.status).toBe(1)
+    expect(errRes.stderr).toContain('sample.js:1:')
+  }, SPAWN_TIMEOUT_MS)
+
   test('catches warnings introduced on an unchanged line by a deletion-only edit while keeping shifted pre-existing warnings non-blocking', () => {
     const dir = makeTempDir('oxlint-deletion-only-')
     git(dir, 'init', '-q')

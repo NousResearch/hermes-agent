@@ -98,15 +98,17 @@ const ALL_DELTA_TARGETS: AllowedDeltaTargets = {
 
 function allowedTargetsFor(
   owner: { connectionId: null | string; profile: string },
-  stamp: DeltaWriteStamp
+  stamp: DeltaWriteStamp,
+  sessionId: string
 ): AllowedDeltaTargets {
   return {
-    archived: isDeltaTargetCurrent('archived', owner, stamp.startedAt),
-    cron: isDeltaTargetCurrent('cron', owner, stamp.startedAt),
-    isPortalProjectCurrent: projectId => isDeltaTargetCurrent('portalProjects', owner, stamp.startedAt, projectId),
-    messaging: isDeltaTargetCurrent('messaging', owner, stamp.startedAt),
-    projectTree: isDeltaTargetCurrent('projectTree', owner, stamp.startedAt),
-    recents: isDeltaTargetCurrent('recents', owner, stamp.startedAt)
+    archived: isDeltaTargetCurrent('archived', owner, stamp.startedAt, { sessionId }),
+    cron: isDeltaTargetCurrent('cron', owner, stamp.startedAt, { sessionId }),
+    isPortalProjectCurrent: projectId =>
+      isDeltaTargetCurrent('portalProjects', owner, stamp.startedAt, { projectId, sessionId }),
+    messaging: isDeltaTargetCurrent('messaging', owner, stamp.startedAt, { sessionId }),
+    projectTree: isDeltaTargetCurrent('projectTree', owner, stamp.startedAt, { sessionId }),
+    recents: isDeltaTargetCurrent('recents', owner, stamp.startedAt, { sessionId })
   }
 }
 
@@ -636,7 +638,7 @@ async function applySingleSessionDelta(
       return { fallbackToFullRefresh: false, touchedArchived: false }
     }
 
-    const allow = allowedTargetsFor(owner, stamp)
+    const allow = allowedTargetsFor(owner, stamp, sessionId)
 
     if (isNotFoundError(err)) {
       const removedArchived = removeSessionEverywhere(owner, sessionId, true, allow)
@@ -651,7 +653,7 @@ async function applySingleSessionDelta(
     return { fallbackToFullRefresh: false, touchedArchived: false }
   }
 
-  const allow = allowedTargetsFor(owner, stamp)
+  const allow = allowedTargetsFor(owner, stamp, sessionId)
 
   if (!fetched || typeof fetched !== 'object') {
     return { fallbackToFullRefresh: anyListTargetAllowed(allow), touchedArchived: false }

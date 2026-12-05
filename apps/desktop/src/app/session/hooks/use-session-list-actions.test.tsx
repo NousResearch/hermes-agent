@@ -43,6 +43,7 @@ import {
 } from '@/store/session'
 import { applySessionsChangeDelta } from '@/store/session-delta-patch'
 import {
+  $sessionTiles,
   $workingSessionIds,
   clearAllSessionStates,
   publishSessionState,
@@ -1902,6 +1903,157 @@ describe('live rows stay on the backend that runs them', () => {
     // Failed profile's delta must still land; succeeded profile's stale delta must be fenced.
     expect($sessions.get().find(s => s.id === 's-cod-1')?.title).toBe('Coder updated via delta')
     expect($sessions.get().find(s => s.id === 's-def-1')?.title).toBe('Default fresh from list')
+  })
+
+  it('keeps older open-tile chats carried forward by mergeSessionPage eligible for pending delta renames', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    $sessionTiles.set([{ runtimeId: 'rt-old-open', storedSessionId: 's-old-open' }])
+    setSessions([
+      row('s-recent-1', { last_active: 5000, profile: 'default', title: 'Recent initial' }),
+      row('s-old-open', { last_active: 100, profile: 'default', title: 'Older open chat before rename' }),
+      row('s-gone', { last_active: 4000, profile: 'default', title: 'Deleted chat' })
+    ])
+
+    const carriedDelta = deferred<SessionInfo>()
+    const recentDelta = deferred<SessionInfo>()
+    const deletedDelta = deferred<SessionInfo>()
+    getSession.mockReset()
+    getSession
+      .mockReturnValueOnce(carriedDelta.promise)
+      .mockReturnValueOnce(recentDelta.promise)
+      .mockReturnValueOnce(deletedDelta.promise)
+
+    const pendingCarried = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-old-open']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pendingRecent = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-recent-1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pendingDeleted = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-gone']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // Refresh returns only the top page (s-recent-1); mergeSessionPage carries s-old-open forward
+    // because it is open in a tile, while s-gone is dropped as deleted.
+    listSidebarSessions.mockResolvedValueOnce(
+      sidebar({
+        sessions: [row('s-recent-1', { last_active: 6000, profile: 'default', title: 'Recent fresh from page' })]
+      })
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    // All three in-flight deltas resolve after the refresh:
+    carriedDelta.resolve(
+      row('s-old-open', { last_active: 100, profile: 'default', title: 'Older open chat renamed' })
+    )
+    recentDelta.resolve(row('s-recent-1', { last_active: 5500, profile: 'default', title: 'Stale recent delta' }))
+    deletedDelta.resolve(row('s-gone', { last_active: 4000, profile: 'default', title: 'Zombie deleted chat' }))
+    await Promise.all([pendingCarried, pendingRecent, pendingDeleted])
+
+    // Carried-forward open tile receives its rename; page-covered row stays fresh; deleted row cannot resurrect.
+    expect($sessions.get().find(s => s.id === 's-old-open')?.title).toBe('Older open chat renamed')
+    expect($sessions.get().find(s => s.id === 's-recent-1')?.title).toBe('Recent fresh from page')
+    expect($sessions.get().some(s => s.id === 's-gone')).toBe(false)
+
+    $sessionTiles.set([])
+  })
+
+  it('keeps older Load-more messaging chats carried forward by publishMessagingRefresh eligible for pending delta renames', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    const seed = Array.from({ length: MESSAGING_SECTION_LIMIT }, (_, i) =>
+      row(`tg-${i}`, { last_active: 5000 - i, profile: 'default', source: 'telegram', started_at: 4000 - i })
+    )
+    const paged = row('tg-paged-old', {
+      last_active: 100,
+      profile: 'default',
+      source: 'telegram',
+      started_at: 90,
+      title: 'Paged TG before'
+    })
+    setMessagingSessions([...seed, paged])
+
+    const pagedDelta = deferred<SessionInfo>()
+    const topDelta = deferred<SessionInfo>()
+    getSession.mockReset()
+    getSession.mockReturnValueOnce(pagedDelta.promise).mockReturnValueOnce(topDelta.promise)
+
+    const pendingPaged = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['tg-paged-old']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pendingTop = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['tg-0']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // Capped messaging refresh returns only seed (tg-0..tg-99) and carries tg-paged-old forward.
+    const refreshedSeed = seed.map((item, i) => (i === 0 ? { ...item, title: 'Top TG fresh' } : item))
+    listSidebarSessions.mockResolvedValueOnce(sidebar({ sessions: [] }, [], refreshedSeed))
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    pagedDelta.resolve({ ...paged, title: 'Paged TG renamed' })
+    topDelta.resolve({ ...seed[0], title: 'Top TG stale delta' })
+    await Promise.all([pendingPaged, pendingTop])
+
+    expect($messagingSessions.get().find(s => s.id === 'tg-paged-old')?.title).toBe('Paged TG renamed')
+    expect($messagingSessions.get().find(s => s.id === 'tg-0')?.title).toBe('Top TG fresh')
   })
 })
 

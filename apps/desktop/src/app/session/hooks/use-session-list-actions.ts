@@ -154,7 +154,7 @@ function publishMessagingRefresh(
   profileScope: string,
   sessionProfile: string,
   listServer: MessagingListServer | null
-): boolean {
+): { committed: SessionInfo[]; truncated: boolean } {
   const windowEdge = messagingWindowEdge(fetched, MESSAGING_SECTION_LIMIT)
 
   const scope = {
@@ -162,13 +162,15 @@ function publishMessagingRefresh(
     profile: botModeFetchScope(profileScope)?.displayProfile ?? sessionProfile
   }
 
+  let committed: SessionInfo[] = rows
   setMessagingSessions(prev => {
     const next = reconcileMessagingRefresh(prev, rows, windowEdge, scope)
+    committed = next
 
     return sameCronSignature(prev, next) ? prev : next
   })
 
-  return windowEdge !== null
+  return { committed, truncated: windowEdge !== null }
 }
 
 // Rows a session refresh must preserve even if the aggregator omits them:
@@ -358,11 +360,58 @@ function failedProfileNames(errors: unknown): string[] | undefined {
   return typeof errors === 'object' ? Object.keys(errors as Record<string, unknown>) : undefined
 }
 
+function collectRowIds(row: SessionInfo, target: Set<string>): void {
+  if (row.id) {
+    target.add(row.id)
+  }
+
+  if (row._lineage_root_id) {
+    target.add(row._lineage_root_id)
+  }
+
+  for (const id of row._lineage_ids ?? []) {
+    if (id) {
+      target.add(id)
+    }
+  }
+}
+
+/** Session IDs preserved in the committed list even though the server page did not
+ *  return them (e.g. selected/open-tile rows kept by `mergeSessionPage` or older
+ *  Load-more messaging rows). Leaving them out of the refresh watermark keeps their
+ *  in-flight delta renames eligible while page-covered and deleted rows stay fenced. */
+function carriedForwardSessionIds(
+  committed: readonly SessionInfo[] | null,
+  fetched: readonly SessionInfo[] | undefined
+): string[] | undefined {
+  if (!committed?.length) {
+    return undefined
+  }
+
+  const fetchedIds = new Set<string>()
+
+  for (const row of fetched ?? []) {
+    collectRowIds(row, fetchedIds)
+  }
+
+  const carried = new Set<string>()
+
+  for (const row of committed) {
+    if (row.id && !fetchedIds.has(row.id)) {
+      collectRowIds(row, carried)
+    }
+  }
+
+  return carried.size > 0 ? [...carried] : undefined
+}
+
 function recordListSliceRefreshCommit(
   target: DeltaWriteTarget,
   params: {
+    committed?: readonly SessionInfo[] | null
     connectionId: null | string
     errors?: unknown
+    fetched?: readonly SessionInfo[]
     sessionProfile: string
     startedAt: number
     uncoveredConnections?: readonly string[]
@@ -373,6 +422,7 @@ function recordListSliceRefreshCommit(
     connectionId: params.connectionId,
     excludedConnections: params.uncoveredConnections,
     excludedProfiles: failedProfileNames(params.errors),
+    excludedSessionIds: carriedForwardSessionIds(params.committed ?? null, params.fetched),
     kind: isAll ? 'all' : 'owner',
     profile: params.sessionProfile,
     startedAt: params.startedAt,
@@ -456,10 +506,18 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       setMessagingListServer(listServer)
 
-      const truncated = publishMessagingRefresh(rows, result.sessions, profileScope, sessionProfile, listServer)
+      const { committed: committedMessaging, truncated } = publishMessagingRefresh(
+        rows,
+        result.sessions,
+        profileScope,
+        sessionProfile,
+        listServer
+      )
       recordListSliceRefreshCommit('messaging', {
+        committed: committedMessaging,
         connectionId: fetchConn,
         errors: result.errors,
+        fetched: result.sessions,
         sessionProfile,
         startedAt: fetchStartedAt,
         uncoveredConnections: result.uncovered_connections
@@ -756,8 +814,10 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             return sameCronSignature(prev, next) ? prev : next
           })
           recordListSliceRefreshCommit('recents', {
+            committed: committedRecents,
             connectionId: fetchConn,
             errors: recentsErrors,
+            fetched: recents.sessions,
             sessionProfile,
             startedAt: fetchStartedAt,
             uncoveredConnections: recents.uncovered_connections
@@ -803,6 +863,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // resolves via sessionByAnyId), signature-gated like above. The
           // optimistic tombstone applies here too — the batched page can carry
           // a cron run whose delete/archive RPC is still in flight (#50928).
+          let committedCron: SessionInfo[] | null = null
           setCronSessions(prev => {
             const page = dropRemovalRaced(dropTombstoned(result.cron.sessions ?? []), removalSnapshot)
             // Filter the carried rows too: the remembered rows can hold a run whose removal is in flight.
@@ -812,12 +873,15 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
               null,
               result.cron.uncovered_connections
             )), removalSnapshot)
+            committedCron = incoming
 
             return sameCronSignature(prev, incoming) ? prev : incoming
           })
           recordListSliceRefreshCommit('cron', {
+            committed: committedCron,
             connectionId: fetchConn,
             errors: result.cron.errors ?? result.errors,
+            fetched: result.cron.sessions,
             sessionProfile,
             startedAt: fetchStartedAt,
             uncoveredConnections: result.cron.uncovered_connections
@@ -845,7 +909,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
           setMessagingListServer(listServer)
 
-          const messagingCapped = publishMessagingRefresh(
+          const { committed: committedMessaging, truncated: messagingCapped } = publishMessagingRefresh(
             messagingRows,
             result.messaging.sessions,
             profileScope,
@@ -853,8 +917,10 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             listServer
           )
           recordListSliceRefreshCommit('messaging', {
+            committed: committedMessaging,
             connectionId: fetchConn,
             errors: messagingErrors,
+            fetched: result.messaging.sessions,
             sessionProfile,
             startedAt: fetchStartedAt,
             uncoveredConnections: result.messaging.uncovered_connections

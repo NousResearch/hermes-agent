@@ -623,6 +623,7 @@ export interface DeltaRefreshCommit {
   connectionId?: null | string
   excludedConnections?: readonly string[]
   excludedProfiles?: readonly string[]
+  excludedSessionIds?: readonly string[]
   kind: 'all' | 'connection' | 'owner'
   profile?: string
   projectId?: string
@@ -634,7 +635,9 @@ interface StoredDeltaRefreshCommit {
   connKey: null | string
   excludedConnections: Set<null | string>
   excludedProfiles: Set<string>
-  kind: 'all' | 'connection'
+  excludedSessionIds: Set<string>
+  kind: 'all' | 'connection' | 'owner'
+  profile: string
   startedAt: number
 }
 
@@ -695,6 +698,7 @@ export function recordDeltaRefreshCommit(commit: DeltaRefreshCommit): void {
   const connKey = normalizeChangeConnectionId(commit.connectionId)
   const excludedConnections = new Set((commit.excludedConnections ?? []).map(c => normalizeChangeConnectionId(c)))
   const excludedProfiles = new Set((commit.excludedProfiles ?? []).map(p => normalizeChangeProfile(p)))
+  const excludedSessionIds = new Set((commit.excludedSessionIds ?? []).filter(Boolean))
 
   if (commit.kind === 'owner') {
     const profile = normalizeChangeProfile(commit.profile)
@@ -703,18 +707,36 @@ export function recordDeltaRefreshCommit(commit: DeltaRefreshCommit): void {
       return
     }
 
-    const ownerKey = changeNoticeOwnerKey(connKey, profile)
+    if (excludedSessionIds.size === 0) {
+      const ownerKey = changeNoticeOwnerKey(connKey, profile)
 
-    if (commit.projectId) {
-      bumpMax(bucket.ownerProjectMax, ownerProjectWatermarkKey(ownerKey, commit.projectId), commit.startedAt)
-    } else {
-      bumpMax(bucket.ownerMax, ownerKey, commit.startedAt)
+      if (commit.projectId) {
+        bumpMax(bucket.ownerProjectMax, ownerProjectWatermarkKey(ownerKey, commit.projectId), commit.startedAt)
+      } else {
+        bumpMax(bucket.ownerMax, ownerKey, commit.startedAt)
+      }
+
+      return
+    }
+
+    bucket.exclusionCommits.push({
+      connKey,
+      excludedConnections,
+      excludedProfiles,
+      excludedSessionIds,
+      kind: 'owner',
+      profile,
+      startedAt: commit.startedAt
+    })
+
+    if (bucket.exclusionCommits.length > MAX_EXCLUSION_COMMITS_PER_TARGET) {
+      bucket.exclusionCommits.shift()
     }
 
     return
   }
 
-  const hasExclusions = excludedConnections.size > 0 || excludedProfiles.size > 0
+  const hasExclusions = excludedConnections.size > 0 || excludedProfiles.size > 0 || excludedSessionIds.size > 0
 
   if (!hasExclusions) {
     if (commit.kind === 'all') {
@@ -734,7 +756,9 @@ export function recordDeltaRefreshCommit(commit: DeltaRefreshCommit): void {
     connKey,
     excludedConnections,
     excludedProfiles,
+    excludedSessionIds,
     kind: commit.kind,
+    profile: '',
     startedAt: commit.startedAt
   })
 
@@ -748,8 +772,13 @@ export function recordDeltaRefreshCommit(commit: DeltaRefreshCommit): void {
 function exclusionCommitCoversOwner(
   commit: StoredDeltaRefreshCommit,
   ownerConn: null | string,
-  ownerProfile: string
+  ownerProfile: string,
+  sessionId?: string
 ): boolean {
+  if (sessionId && commit.excludedSessionIds.has(sessionId)) {
+    return false
+  }
+
   if (commit.excludedConnections.has(ownerConn)) {
     return false
   }
@@ -758,17 +787,23 @@ function exclusionCommitCoversOwner(
     return false
   }
 
+  if (commit.kind === 'owner') {
+    return commit.connKey === ownerConn && commit.profile === ownerProfile
+  }
+
   return commit.kind === 'all' || commit.connKey === ownerConn
 }
 
 /** True when no authoritative refresh for `target` that started after `deltaStartedAt`
- *  has committed coverage for `owner` (and optional `projectId`). */
+ *  has committed coverage for `owner` (and optional `projectId` / `sessionId`). */
 export function isDeltaTargetCurrent(
   target: DeltaWriteTarget,
   owner: { connectionId: null | string; profile: string },
   deltaStartedAt: number,
-  projectId?: string
+  scope?: { projectId?: string; sessionId?: string } | string
 ): boolean {
+  const projectId = typeof scope === 'string' ? scope : scope?.projectId
+  const sessionId = typeof scope === 'string' ? undefined : scope?.sessionId
   const bucket = refreshWatermarksByTarget[target]
 
   if (bucket.globalMax > deltaStartedAt) {
@@ -793,7 +828,7 @@ export function isDeltaTargetCurrent(
   }
 
   for (const commit of bucket.exclusionCommits) {
-    if (commit.startedAt > deltaStartedAt && exclusionCommitCoversOwner(commit, ownerConn, ownerProfile)) {
+    if (commit.startedAt > deltaStartedAt && exclusionCommitCoversOwner(commit, ownerConn, ownerProfile, sessionId)) {
       return false
     }
   }

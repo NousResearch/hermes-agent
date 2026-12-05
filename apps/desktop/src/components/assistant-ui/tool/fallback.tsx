@@ -441,6 +441,22 @@ function useHidesUndrawnEdit(settledEdit: boolean, view: { inlineDiff?: string; 
   return settledEdit && view.status !== 'error' && !view.inlineDiff && !recordView
 }
 
+/** A record holds no arguments or result, so its rows never offer the technical payload (it would
+ *  show the runtime's empty placeholders as if they were the call's). */
+function useRowToolViewMode(): ToolViewMode {
+  const mode = useStore($toolViewMode)
+
+  return useContext(ToolRecordViewContext) ? 'product' : mode
+}
+
+/** An edit drawn as one (diff card, path title, no duration). A record's edit has no diff by design,
+ *  so there it is a plain row: label, outcome and duration. */
+function useIsDrawnFileEdit(toolName: string): boolean {
+  const recordView = useContext(ToolRecordViewContext)
+
+  return !recordView && isFileEditTool(toolName)
+}
+
 function ToolEntry({ part }: ToolEntryProps) {
   const { t } = useI18n()
   const copy = t.assistant.tool
@@ -449,7 +465,7 @@ function ToolEntry({ part }: ToolEntryProps) {
   const messageRunning = useAuiState(selectMessageRunning)
   const embedded = useContext(ToolEmbedContext)
   const runDisclosureId = useContext(ToolRunDisclosureContext)
-  const toolViewMode = useStore($toolViewMode)
+  const toolViewMode = useRowToolViewMode()
   const hideCodeDiffs = useStore($hideCodeDiffs)
   const instantMotion = useDrawerMotionInstant()
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -525,7 +541,7 @@ function ToolEntry({ part }: ToolEntryProps) {
 
   const isPending = messageRunning && effectiveResult === undefined && completedAt === undefined
   const inlineDiff = inlineDiffFromResult(toolResultRecord(stablePart))
-  const isFileEdit = isFileEditTool(toolName)
+  const isFileEdit = useIsDrawnFileEdit(toolName)
   // A file edit showing its inline diff is the deliverable, not activity: it
   // keeps its own disclosure namespace so the next step never retracts it and a
   // reload never strips its open state.

@@ -29,6 +29,7 @@ import { setInterfaceMode } from '@/store/interface-mode'
 import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { $activeSessionId } from '@/store/session'
 import { $portalShell, $shellChoice } from '@/store/shell-variant'
+import { setToolViewMode } from '@/store/tool-view'
 
 import { CanonicalGroupHistory } from './canonical-group-history'
 import type { CanonicalGroupEvent } from './canonical-group-history'
@@ -250,6 +251,22 @@ describe('a reply\'s tool record', () => {
     expect(toolRows(container)).toHaveLength(3)
     // The failed edit keeps its error state.
     expect(toolRows(container).filter(row => row.querySelector('.text-destructive'))).toHaveLength(1)
+    // Each edit shows its duration, like any other recorded call.
+    expect(toolRows(container).map(row => row.querySelector('[data-slot="tool-duration"]')?.textContent)).toEqual(['200ms', '300ms', '100ms'])
+  })
+
+  it('never offers a technical payload the record does not hold', () => {
+    $shellChoice.set(true)
+    setToolViewMode('technical')
+    try {
+      const { container } = render(<CanonicalGroupHistory binding={binding} events={withTools([{ name: 'read_file', status: 'ok', duration_s: 0.2 },
+        { name: 'terminal', status: 'ok', duration_s: 0.3 }])} members={members} />)
+      fireEvent.click(summaryOf(container)!)
+      toolRows(container).forEach(row => row.querySelector('button') && fireEvent.click(row.querySelector('button')!))
+      expect(container.querySelector('[data-room-message]')!.textContent).not.toContain('Tool payload')
+    } finally {
+      setToolViewMode('product')
+    }
   })
 
   it('counts an edit beside a read in the same summary', () => {

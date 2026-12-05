@@ -929,7 +929,76 @@ class TestAncestryUnderUnreadableProcesses:
 
         assert _is_ancestor_pid(2000 + _MAX_ANCESTRY_DEPTH * 2 - 1) is False
 
-    def test_acquire_accepts_the_orchestrator_behind_an_unreadable_init(
+    def test_psutil_oserror_falls_back_to_stdlib_ancestry(self, monkeypatch):
+        """A procfs psutil cannot read must not erase a live ancestor claim.
+
+        Some containers return ENOTCONN for /proc/stat, so ``psutil.Process().parent()``
+        raises a bare OSError rather than ``psutil.Error``. The walk then has to use
+        ppid probes, exactly as it does when psutil cannot be imported at all.
+        """
+        from hermes_cli.update_lock import _is_ancestor_pid
+
+        psutil = pytest.importorskip("psutil")
+
+        class BrokenProcess:
+            def __init__(self):
+                self.pid = os.getpid()
+
+            def parent(self):
+                raise OSError(errno.ENOTCONN, "Transport endpoint is not connected", "/proc/stat")
+
+        monkeypatch.setattr(psutil, "Process", lambda *a, **k: BrokenProcess())
+        parent = {os.getpid(): 2000, 2000: 3000}
+        monkeypatch.setattr(
+            "hermes_cli.update_lock._stdlib_parent_pid", lambda child: parent.get(child)
+        )
+
+        assert _is_ancestor_pid(3000) is True
+
+    def test_unreadable_process_table_is_not_a_runtime_host(self, monkeypatch):
+        """An unreadable process table degrades to 'not a host', never a lock refusal."""
+        from hermes_cli.update_lock import _runtime_host_below
+
+        psutil = pytest.importorskip("psutil")
+
+        class BrokenProcess:
+            def __init__(self):
+                self.pid = os.getpid()
+
+            def parent(self):
+                raise OSError(errno.ENOTCONN, "Transport endpoint is not connected", "/proc/stat")
+
+        monkeypatch.setattr(psutil, "Process", lambda *a, **k: BrokenProcess())
+
+        assert _runtime_host_below(2000) is False
+
+    def test_acquire_accepts_the_orchestrator_behind_an_unreadable_procfs(
+        self, marker, monkeypatch
+    ):
+        """The reporter's end-to-end symptom: an owed tail refusing its own updater."""
+        psutil = pytest.importorskip("psutil")
+
+        class BrokenProcess:
+            def __init__(self):
+                self.pid = os.getpid()
+
+            def parent(self):
+                raise OSError(errno.ENOTCONN, "Transport endpoint is not connected", "/proc/stat")
+
+        monkeypatch.setattr(psutil, "Process", lambda *a, **k: BrokenProcess())
+        monkeypatch.setattr("hermes_cli.update_lock._pid_alive", lambda pid: True)
+        parent = {os.getpid(): 2000, 2000: 3000}
+        monkeypatch.setattr(
+            "hermes_cli.update_lock._stdlib_parent_pid", lambda child: parent.get(child)
+        )
+        marker.write_text(f"3000\n{int(time.time())}\n", encoding="utf-8")
+
+        lock = UpdateLock(path=marker)
+        assert lock.acquire() is True, "the completion child runs under 3000's claim"
+        assert lock.acquired is False
+        lock.release()
+
+    def test_acquire_accepts_the_orchestrator_behind_an_unreadable_process(
         self, marker, monkeypatch
     ):
         """The reporter's end-to-end symptom: exit 2 on every GUI update."""

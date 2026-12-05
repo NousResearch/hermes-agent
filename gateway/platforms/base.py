@@ -2257,7 +2257,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Set the handler for platform-native emoji-reaction events: a normalised dict
         (``platform``, ``event_name`` "reaction:added"/"reaction:removed", ``reaction``,
         ``user_id``, ``item_user_id``, ``channel_id``, ``message_ts``, ``event_ts``, ``raw_event``)
-        fanned out via ``HookRegistry.emit``."""
+        fanned out to the gateway hooks (``gateway.hooks.fire``)."""
         self._reaction_handler = handler
 
     def set_authorization_check(

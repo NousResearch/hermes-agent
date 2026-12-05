@@ -110,8 +110,9 @@ async def test_reset_gateway_events_reach_only_the_owning_profile_hooks(tmp_path
     """An unscoped /new must not dispatch B's session events to default's installed hooks. The key
     names the owner of the session that ended, so a source that routes elsewhere (no profile on it)
     must not move the hooks either."""
-    from gateway.hooks import HookRegistry, ProfileHookRegistries
-    from hermes_constants import hermes_home_key
+    import gateway.hooks as gh
+    from hermes_cli.plugins import get_plugin_manager
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
     prof_b = _profile_b(tmp_path, monkeypatch)
     key = "agent:b:telegram:dm:1"
@@ -121,9 +122,8 @@ async def test_reset_gateway_events_reach_only_the_owning_profile_hooks(tmp_path
     runner._finalize_session_off_loop = AsyncMock(return_value=[])
     runner._deliver_session_end_messages = AsyncMock()
     seen = []
-    hooks = ProfileHookRegistries()
     for home, label in ((tmp_path / ".hermes", "default"), (prof_b, "b")):
-        registry = HookRegistry()
+        registry = gh.HookRegistry()
 
         def record(event_type, payload, *, _label=label):
             seen.append((
@@ -131,10 +131,13 @@ async def test_reset_gateway_events_reach_only_the_owning_profile_hooks(tmp_path
                 (secret_scope.current_secret_scope() or {}).get("HINDSIGHT_LLM_API_KEY"),
             ))
 
-        registry._handlers["session:end"] = [record]
-        registry._handlers["session:reset"] = [record]
-        hooks._by_home[hermes_home_key(home)] = registry
-    runner.hooks = hooks
+        registry._registrations = [(event, gh._bus_callback(event, record)) for event in ("session:end", "session:reset")]
+        token = set_hermes_home_override(str(home))
+        try:  # each profile home's plugin manager carries that profile's HOOK.yaml callbacks
+            gh._by_manager[get_plugin_manager()] = registry
+        finally:
+            reset_hermes_home_override(token)
+    runner.hooks = gh.ProfileHookRegistries()
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="1", user_id="1",
                            chat_type="dm", profile=source_profile)
 

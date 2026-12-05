@@ -13,6 +13,7 @@ import hermes_yaml as yaml
 import pytest
 
 from gateway.hooks import HookRegistry
+from hermes_cli.plugins import PluginManager
 from hermes_constants import get_hermes_home
 
 MODULE = "hermes_hook_isoprobe"
@@ -44,7 +45,9 @@ async def test_user_hook_handler_loads_in_the_gateway_under_every_isolation_mode
         assert (hook_dir / "imported").read_text() == "True"
         assert sys.modules[MODULE].__file__ == str(hook_dir / "handler.py")
         assert [h["name"] for h in reg.loaded_hooks] == ["isoprobe"]
-        assert await reg.emit_collect("agent:start", {}) == ["user-hook"]
+        manager = PluginManager(scope_key=str(tmp_path / "home"))
+        reg.wire(manager)
+        assert await manager.ainvoke_hook("agent:start", event_type="agent:start", context={}) == ["user-hook"]
     finally:
         sys.modules.pop(MODULE, None)
 

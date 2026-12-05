@@ -19,7 +19,9 @@ const { registry, activeId, selectConnection } = vi.hoisted(() => ({
   selectConnection: vi.fn().mockResolvedValue(undefined)
 }))
 
-vi.mock('@nanostores/react', () => ({ useStore: (store: any) => (typeof store.get === 'function' ? store.get() : store.value) }))
+vi.mock('@nanostores/react', () => ({
+  useStore: (store: any) => (typeof store.get === 'function' ? store.get() : store.value)
+}))
 vi.mock('@/store/connections', () => ({
   $connectionsRegistry: registry,
   $activeConnectionId: activeId,

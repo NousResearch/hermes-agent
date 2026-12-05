@@ -146,7 +146,7 @@ function ScreenHeroContent({ bot, meta }: { bot: RosterRow; meta?: BotMeta | nul
       ? t.screen.heroInstall
       : tone === 'off'
         ? t.screen.heroStart
-      : ''
+        : ''
   const dotState: PortalTone | 'idle' = running && !stale ? tone : 'idle'
   const dotToneClass = HERO_DOT_CLASS[dotState] ?? 'bg-white/40'
 

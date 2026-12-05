@@ -323,7 +323,11 @@ function AgentChannelRow({ platform, pending, onEdit }: AgentChannelRowProps) {
   )
 }
 
-export function MessagingView({ embedded = false, setStatusbarItemGroup: _setStatusbarItemGroup, ...props }: MessagingViewProps) {
+export function MessagingView({
+  embedded = false,
+  setStatusbarItemGroup: _setStatusbarItemGroup,
+  ...props
+}: MessagingViewProps) {
   const { t } = useI18n()
   const frame = usePageFrameCopy()
   const m = t.messaging
@@ -534,8 +538,7 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   }, [changeEventsAvailable, refreshAll])
 
   const selectedCatalog = useMemo(
-    () =>
-      catalogRowsWithKept(available, keptCatalog).find(row => catalogRowId(row) === selectedId) ?? null,
+    () => catalogRowsWithKept(available, keptCatalog).find(row => catalogRowId(row) === selectedId) ?? null,
     [available, keptCatalog, selectedId]
   )
 

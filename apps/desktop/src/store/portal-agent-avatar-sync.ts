@@ -453,7 +453,8 @@ export async function persistPortalAgentAppearance(
     return
   }
 
-  const shouldClearStaleAvatar = !flags.imageChanged && fields.imageKind === 'shape' && Boolean(reconciledRow.has_avatar)
+  const shouldClearStaleAvatar =
+    !flags.imageChanged && fields.imageKind === 'shape' && Boolean(reconciledRow.has_avatar)
 
   if (!flags.imageChanged && !shouldClearStaleAvatar) {
     return

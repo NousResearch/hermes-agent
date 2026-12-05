@@ -1633,9 +1633,11 @@ describe('startUpdatePoller', () => {
       value: { updates: { check: checkMock, onProgress: onProgressMock } },
       writable: true
     })
-    vi.spyOn(window, 'addEventListener').mockImplementation((event: string, handler: EventListenerOrEventListenerObject) => {
-      listeners[event] = handler as Function
-    })
+    vi.spyOn(window, 'addEventListener').mockImplementation(
+      (event: string, handler: EventListenerOrEventListenerObject) => {
+        listeners[event] = handler as Function
+      }
+    )
     vi.spyOn(window, 'removeEventListener').mockImplementation(() => undefined)
     vi.useFakeTimers()
     stopUpdatePoller()

@@ -713,8 +713,8 @@ def _resume_locate(ctx: _Resume) -> dict | None:
         return _resume_live_unpersisted(ctx, live_sid, live)
     if ctx.owns_db:
         _resume_adopt_stranded(ctx)
-    if not ctx.found and not ctx.lazy and _is_server_minted_key(ctx.target) \
-            and not _any_live_session_claims_key(ctx.target):
+    if not (ctx.found or ctx.lazy or not _is_server_minted_key(ctx.target) or _any_live_session_claims_key(ctx.target)
+            or _another_store_holds_key(ctx.target, ctx.persistence.scope)):
         _resume_materialize_minted(ctx)
     return None if ctx.found else _err(ctx.rid, 4007, "session not found")
 

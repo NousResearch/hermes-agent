@@ -439,6 +439,35 @@ def _any_live_session_claims_key(target: str) -> bool:
     return False
 
 
+def _another_store_holds_key(target: str, own_scope) -> bool:
+    """True if a profile store of this install other than ``own_scope``'s already has a row for ``target``.
+
+    Gate for minted-key materialization, beside the live-registry one above: a resume that reached the
+    wrong store (a profile's session resumed without its profile) must not mint a second row under an
+    id another profile's store holds, or the one id names two conversations in two stores. Read-only:
+    a store that does not exist yet is skipped, not created. Reached only on the not-found path.
+    Enumeration or reading that raises answers True (no row, 4007, as before #96793); a PermissionError
+    raised by profiles/ listing is propagated rather than falling back to this process's own profile
+    alone. On Python 3.14, filesystem status errors can still look like absence during profile discovery
+    or store detection.
+    """
+    from hermes_cli.sessions_repair_profiles import enumerate_stores
+    from persistence_assembly import open_persistence_reader, profile_scope, store_exists
+    try:
+        for store in enumerate_stores(strict=True):
+            scope = profile_scope(home=store.home)
+            if scope == own_scope or not store_exists(scope):
+                continue
+            with open_persistence_reader(scope.profile_dir) as reader:
+                if reader.sessions.get(target) is not None:
+                    logger.debug("resume %s: another profile store holds this id; not materializing", target)
+                    return True
+    except Exception:
+        logger.warning("resume %s: a profile store could not be read; not materializing", target, exc_info=True)
+        return True
+    return False
+
+
 def _with_checkpoints(session, fn):
     """``fn(mgr, cwd)`` under the session's profile scope: the store is ``<profile home>/checkpoints``
     (``_resolve_checkpoint_base`` reads the bound HERMES_HOME), the one the session's turns wrote to."""

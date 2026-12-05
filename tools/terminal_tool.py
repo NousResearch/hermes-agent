@@ -137,9 +137,9 @@ def _container_profile() -> str:
     return session or home_profile_name()
 
 
+from approval.context import get_current_session_key
 from approval.gate import (
     check_all_command_guards as _check_all_guards_impl,
-    get_current_session_key,
 )
 
 

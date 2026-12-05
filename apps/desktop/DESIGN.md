@@ -363,8 +363,8 @@ the search. New chat (16292:15511) is a 40px radius-3 slab with rimless mono key
 agent picker at the end. The open destination's rail button folds its panel and brings it back: Chats folds the chat sidebar
 ("Hide chats" / "Show chats", `aria-expanded`), Agents, Schedules and Settings their page panel
 ("Hide panel" / "Show panel"); it stays the open destination either way, and ⌘B does the same. Picking
-a destination with a panel from elsewhere shows it whole; a destination without one leaves a folded
-panel alone. Page panels carry no fold button of their own. While a panel is folded on a wide window,
+a destination from elsewhere never unfolds its panel: a panel the user folded stays folded through a
+trip to any other page (HADESK-400). Page panels carry no fold button of their own. While a panel is folded on a wide window,
 Simple mode brings it back from one floating 44×40 button at the stage's top-leading corner, under the
 band (1061:7816, `app/shell/panel-reveal.tsx`), and Advanced from the band's sidebar button; below wide
 the band's button is the sheet's menu in both. Dragging the sidebar's sash 72px under its 280px minimum

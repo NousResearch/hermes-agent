@@ -218,6 +218,11 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     credential_hint: str | None = None
     # A session-start notice (the project plugins this gateway does not load).
     config_warning: str | None = None
+    # ``session.info`` RPC only: the pending admissions in FIFO order, no input text. An ``unknown`` one
+    # is a turn lost across an owner restart; everything queued behind it waits for the owner's
+    # ``prompt.resolve_unknown``. A queued input being steered into the running turn reads as a second
+    # ``started`` receipt (the stream event marks it ``steering``).
+    pending: list[AdmissionStatus] | None = None
 
 
 canonical_method("session.info", params=CanonicalSessionInfoParams, result=CanonicalSessionInfo,

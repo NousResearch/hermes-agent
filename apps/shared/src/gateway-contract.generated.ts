@@ -5018,6 +5018,7 @@ export interface CanonicalSessionInfo {
   tool_count?: number | null
   credential_hint?: string | null
   config_warning?: string | null
+  pending?: AdmissionStatus[] | null
   [key: string]: unknown
 }
 /** The client a session's creator declared itself as (``session.create`` ``client``); ``kind`` only when it named one this owner knows. */

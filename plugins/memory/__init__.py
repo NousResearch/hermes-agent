@@ -17,7 +17,7 @@ import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import List, Optional, TYPE_CHECKING
 
 from hermes_cli.config import cfg_get
 from plugins import plugin_loader as _loader
@@ -76,10 +76,43 @@ def _is_memory_provider_dir(path: Path) -> bool:
         return False
 
 
+_DEFINES_MEMO: dict[tuple[str, Optional[tuple[tuple[str, str], ...]]], bool] = {}
+_DEFINES_MEMO_MAX = 256
+
+
+def _provider_dir_signature(path: Path) -> Optional[tuple[tuple[str, str], ...]]:
+    """``(name, sha1(bytes))`` per top-level module — the exact input :func:`_scan_for_memory_provider`
+    reads. Content hashes (not mtimes) so a rewritten package can never reuse an old verdict.
+    ``None`` (an unreadable dir) disables memoization for that call."""
+    try:
+        return tuple((p.name, hashlib.sha1(p.read_bytes()).hexdigest()) for p in sorted(path.glob("*.py")))
+    except OSError:
+        return None
+
+
 def _defines_memory_provider(path: Path) -> bool:
     """Parse (never import) the package's top-level modules for what ``_load_provider_from_dir`` can load:
     a ``register_memory_provider(...)`` call or a ``MemoryProvider`` subclass. Unlike the discovery
-    heuristic, a docstring or comment naming the contract does not count."""
+    heuristic, a docstring or comment naming the contract does not count.
+
+    Memoized per process on the package's ``*.py`` signature: the AST scan costs ~20-30 ms per 35 KB
+    package and discovery re-walks every candidate on each dashboard plugins-hub rebuild, so the
+    unmemoized version paid it over and over for packages that had not changed."""
+    signature = _provider_dir_signature(path)
+    key = (str(path), signature)
+    if signature is not None:
+        cached = _DEFINES_MEMO.get(key)
+        if cached is not None:
+            return cached
+    result = _scan_for_memory_provider(path)
+    if signature is not None:
+        if len(_DEFINES_MEMO) >= _DEFINES_MEMO_MAX:
+            _DEFINES_MEMO.clear()
+        _DEFINES_MEMO[key] = result
+    return result
+
+
+def _scan_for_memory_provider(path: Path) -> bool:
     for module in sorted(path.glob("*.py")):
         try:
             tree = ast.parse(module.read_text(errors="replace", encoding="utf-8-sig"))

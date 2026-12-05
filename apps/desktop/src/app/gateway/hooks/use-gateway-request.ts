@@ -25,17 +25,13 @@ import { $gatewayState, setConnection } from '@/store/session'
 
 type DesktopConnection = Awaited<ReturnType<NonNullable<typeof window.hermesDesktop>['getConnection']>>
 
-interface FallbackRecoveryResult extends PrimaryGatewayRecoveryResult {
-  connection: DesktopConnection | null | undefined
-}
+const fallbackRecoveries = new WeakMap<HermesGateway, Promise<PrimaryGatewayRecoveryResult>>()
 
-const fallbackRecoveries = new WeakMap<HermesGateway, Promise<FallbackRecoveryResult>>()
-
-async function recoverUnregisteredPrimaryGateway(existing: HermesGateway): Promise<FallbackRecoveryResult> {
+async function recoverUnregisteredPrimaryGateway(existing: HermesGateway): Promise<PrimaryGatewayRecoveryResult> {
   const desktop = window.hermesDesktop
 
   if (!desktop) {
-    return { connection: undefined, gateway: null, reauthError: null }
+    return { gateway: null, reauthError: null }
   }
 
   // Main resolves the profile-less lookup through the window's CURRENT
@@ -61,7 +57,7 @@ async function recoverUnregisteredPrimaryGateway(existing: HermesGateway): Promi
     )
 
     if (!ownsForeground()) {
-      return { connection: undefined, gateway: null, reauthError: null }
+      return { gateway: null, reauthError: null }
     }
 
     setConnection(conn)
@@ -73,22 +69,20 @@ async function recoverUnregisteredPrimaryGateway(existing: HermesGateway): Promi
     )
 
     if (!ownsForeground()) {
-      return { connection: conn, gateway: null, reauthError: null }
+      return { gateway: null, reauthError: null }
     }
 
     await existing.connect(wsUrl)
 
-    return { connection: conn, gateway: existing, reauthError: null }
+    return { gateway: existing, reauthError: null }
   } catch (error) {
     const reauthError = isGatewayReauthRequired(error) ? error : null
 
     if (ownsForeground()) {
       setConnection(null)
-
-      return { connection: null, gateway: null, reauthError }
     }
 
-    return { connection: undefined, gateway: null, reauthError }
+    return { gateway: null, reauthError }
   }
 }
 
@@ -156,13 +150,7 @@ export function useGatewayRequest() {
       fallbackRecoveries.set(existing, pending)
     }
 
-    const result = await pending
-
-    if (result.connection !== undefined) {
-      connectionRef.current = result.connection
-    }
-
-    return { gateway: result.gateway, reauthError: result.reauthError }
+    return pending
   }, [])
 
   const requestGateway = useCallback(

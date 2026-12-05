@@ -874,7 +874,9 @@ def _wrap_response_override(value: Any) -> Any:
 def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str, Any]) -> Optional[str]:
     """prompt / name / deliver / skills / model pins; returns an error string or None."""
     prompt, deliver, skill, skills = a["prompt"], a["deliver"], a["skill"], a["skills"]
-    if prompt is not None:
+    if prompt is not None and prompt.strip():
+        # Blank prompt is a no-op, not a clear: a model re-sending the whole schema with
+        # type-default empties must not wipe untouched fields (Issue #163663).
         scan_error = _scan_cron_prompt(prompt)
         if scan_error:
             return scan_error

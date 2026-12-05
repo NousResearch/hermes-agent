@@ -63,6 +63,16 @@ describe('portal composer pixel shapes', () => {
     )
   })
 
+  it('ends the scroller against this surface’s own dock, so status rows never cover the last turn', () => {
+    // styles.css declares the viewport height on :root, where the vars resolve to the ROOT
+    // fallbacks: the scroller ran to the floor and Subagents/Background rows sliced the last turn.
+    const declarations = rule('[data-chat-surface]:not([data-hud-shell] *) {')
+
+    expect(declarations).toMatch(
+      /--thread-viewport-height:\s*max\(\s*0rem,\s*calc\(\s*100%\s*-\s*var\(--composer-measured-height\)\s*\+\s*var\(--composer-surface-measured-height\)\s*\)\s*\);/
+    )
+  })
+
   it('keeps one flexed middle lane while a transcript processes, so the actions never move', () => {
     const lane = rule('.portal-dictation-lane {')
 

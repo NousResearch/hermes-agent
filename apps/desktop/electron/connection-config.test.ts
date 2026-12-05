@@ -1217,6 +1217,19 @@ test('authModeFromStatus returns oauth when auth_required is true', () => {
   assert.equal(authModeFromStatus({ auth_required: true, auth_providers: ['nous'] }), 'oauth')
 })
 
+test('authModeFromStatus returns token for a gateway gated only by the dashboard session token', () => {
+  // `hermes dashboard`/`serve` with HERMES_DASHBOARD_SESSION_TOKEN on a non-loopback host.
+  const status = { auth_required: true, auth_providers: ['session-token'], auth_flows: ['cookie'] }
+  assert.equal(authModeFromStatus(status), 'token')
+  assert.equal(authModeFromStatus({ auth_required: true, auth_providers: [{ name: 'session-token' }] }), 'token')
+})
+
+test('authModeFromStatus keeps oauth when any other provider is advertised', () => {
+  assert.equal(authModeFromStatus({ auth_required: true, auth_providers: ['session-token', 'nous'] }), 'oauth')
+  assert.equal(authModeFromStatus({ auth_required: true, auth_providers: [] }), 'oauth')
+  assert.equal(authModeFromStatus({ auth_required: true }), 'oauth')
+})
+
 test('authModeFromStatus returns token when auth_required is false/missing', () => {
   assert.equal(authModeFromStatus({ auth_required: false }), 'token')
   assert.equal(authModeFromStatus({}), 'token')

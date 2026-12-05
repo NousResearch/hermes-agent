@@ -264,8 +264,11 @@ await client.Profiler.enable();
 await client.Profiler.start();
 await new Promise(r => setTimeout(r, 5000));
 const { profile } = await client.Profiler.stop();
-require('fs').writeFileSync('~/.hermes/cache/scratch/cpu.cpuprofile', JSON.stringify(profile));
-// Open ~/.hermes/cache/scratch/cpu.cpuprofile in Chrome DevTools → Performance tab
+// Node's fs does not expand "~", so resolve the home directory explicitly
+const scratch = require('path').join(require('os').homedir(), '.hermes/cache/scratch');
+require('fs').mkdirSync(scratch, { recursive: true });
+require('fs').writeFileSync(require('path').join(scratch, 'cpu.cpuprofile'), JSON.stringify(profile));
+// Open $HOME/.hermes/cache/scratch/cpu.cpuprofile in Chrome DevTools → Performance tab
 ```
 
 ```javascript
@@ -274,7 +277,10 @@ await client.HeapProfiler.enable();
 const chunks = [];
 client.HeapProfiler.addHeapSnapshotChunk(({ chunk }) => chunks.push(chunk));
 await client.HeapProfiler.takeHeapSnapshot({ reportProgress: false });
-require('fs').writeFileSync('~/.hermes/cache/scratch/heap.heapsnapshot', chunks.join(''));
+// Node's fs does not expand "~", so resolve the home directory explicitly
+const scratch = require('path').join(require('os').homedir(), '.hermes/cache/scratch');
+require('fs').mkdirSync(scratch, { recursive: true });
+require('fs').writeFileSync(require('path').join(scratch, 'heap.heapsnapshot'), chunks.join(''));
 ```
 
 ## Common Pitfalls

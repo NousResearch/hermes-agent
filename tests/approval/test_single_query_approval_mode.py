@@ -242,6 +242,53 @@ class TestSingleQueryExecuteCode:
             result = approval_module.check_execute_code_guard("import os", "local")
             assert result["approved"]
 
+    def test_execute_code_allowlisted_runs_in_single_query_deny(self, monkeypatch):
+        """``execute_code`` in command_allowlist is honoured in -q, as permanent grants are for
+        terminal findings (_unattended_deny); the operator opted in explicitly."""
+        monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+        monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+        monkeypatch.delenv("HERMES_GATEWAY_SESSION", raising=False)
+        monkeypatch.delenv("HERMES_EXEC_ASK", raising=False)
+        monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
+        approval_module.approve_permanent("execute_code")
+
+        from unittest.mock import patch as mock_patch
+        with mock_patch("approval.context._get_single_query_approval_mode", return_value="deny"):
+            assert approval_module.check_execute_code_guard("import os", "local")["approved"]
+            # The grant covers execute_code only: flagged terminal commands stay blocked in -q.
+            result = check_all_command_guards("rm -rf /tmp/stuff", "local")
+            assert not result["approved"]
+            assert "single_query_mode" in result["message"]
+
+    def test_other_allowlist_entries_do_not_unlock_execute_code(self, monkeypatch):
+        monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+        monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+        monkeypatch.delenv("HERMES_GATEWAY_SESSION", raising=False)
+        monkeypatch.delenv("HERMES_EXEC_ASK", raising=False)
+        monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
+        approval_module.approve_permanent("script execution via -e/-c flag")
+
+        from unittest.mock import patch as mock_patch
+        with mock_patch("approval.context._get_single_query_approval_mode", return_value="deny"):
+            result = approval_module.check_execute_code_guard("import os", "local")
+            assert not result["approved"]
+            assert result["outcome"] == "blocked"
+
+    def test_session_grant_does_not_unlock_execute_code_in_single_query(self, monkeypatch):
+        """Only a permanent (config) grant counts unattended; a session answer does not."""
+        monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+        monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+        monkeypatch.delenv("HERMES_GATEWAY_SESSION", raising=False)
+        monkeypatch.delenv("HERMES_EXEC_ASK", raising=False)
+        monkeypatch.delenv("HERMES_YOLO_MODE", raising=False)
+        approval_module.approve_session("default", "execute_code")
+
+        from unittest.mock import patch as mock_patch
+        with mock_patch("approval.context._get_single_query_approval_mode", return_value="deny"):
+            result = approval_module.check_execute_code_guard("import os", "local")
+            assert not result["approved"]
+            assert result["outcome"] == "blocked"
+
     def test_headless_execute_code_still_auto_approves_outside_single_query(self, monkeypatch):
         """Without the single-query marker, headless execute_code keeps its
         documented auto-approve contract (no behavior change outside -q)."""

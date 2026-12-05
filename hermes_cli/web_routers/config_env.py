@@ -93,6 +93,19 @@ async def get_config(profile: Optional[str] = None, include_defaults: bool = Tru
     return {k: v for k, v in config.items() if not k.startswith("_")}
 
 
+@config_router.get("/api/config/issues")
+async def get_config_issues(profile: Optional[str] = None):
+    """The startup config.yaml warnings (``print_config_warnings``) for clients that never see stderr.
+
+    The gateway and classic CLI print these at launch; Desktop and the dashboard read them here so a
+    section Hermes ignores (a custom provider missing its URL, a bad timezone) is not silent there.
+    """
+    from hermes_cli.config import validate_config_structure
+
+    issues = await scoped_to_thread(profile, validate_config_structure)
+    return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}
+
+
 @config_router.get("/api/config/defaults")
 async def get_defaults():
     return DEFAULT_CONFIG

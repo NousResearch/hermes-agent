@@ -978,22 +978,95 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         return response
 
 
+def _saved_custom_endpoint_entry(cfg: dict[str, Any], endpoint_id: str) -> tuple[Any, Optional[dict[str, Any]]]:
+    """The ``(stored_key, entry)`` a Settings row id names: ``providers``, then a legacy
+    ``custom_providers`` row, then the bare ``provider: custom`` main slot (the ``custom`` row)."""
+    stored_key, entry = _resolve_custom_endpoint_entry(cfg.get("providers"), endpoint_id)
+    if entry is not None:
+        return stored_key, entry
+    slug = _custom_endpoint_id(endpoint_id)
+    for item in get_compatible_custom_providers(cfg):
+        if not item.get("provider_key") and _custom_endpoint_id(item.get("name", "")) == slug:
+            return None, item
+    model_cfg = cfg.get("model")
+    if (endpoint_id == "custom" and isinstance(model_cfg, dict)
+            and str(model_cfg.get("provider") or "").strip().lower() == "custom"
+            and any(str(model_cfg.get(f) or "").strip() for f in ENDPOINT_ADDRESS_FIELDS)):
+        return None, model_cfg
+    return None, None
+
+
+def _resolve_saved_custom_endpoint_key(endpoint_id: str, base_url: str) -> tuple[str, str]:
+    """``(key, source)`` for a Test on a saved endpoint whose key field is blank.
+
+    The key is the one the runtime would send (``key_env``, then inline ``api_key``, then the
+    endpoint's credential pool), but only to the origin it was saved for: the boundary
+    ``_drop_credentials_on_origin_move`` enforces on Save. ``source`` names why no key went out
+    (``"moved"`` / ``"none"``) so a 401 is reported as what it is.
+    """
+    from agent.secret_scope import get_secret_str
+    from hermes_cli import runtime_provider as rp
+    from hermes_cli.runtime_provider_custom import _pool_probe_key
+    from utils import same_base_url_origin
+
+    stored_key, entry = _saved_custom_endpoint_entry(load_config(), endpoint_id)
+    if not isinstance(entry, dict):
+        return "", "none"
+    saved_url = next((url for url in (str(entry.get(f) or "").strip() for f in ENDPOINT_ADDRESS_FIELDS) if url), "")
+    if not saved_url:
+        return "", "none"
+    key_env = str(entry.get("key_env") or entry.get("api_key_env") or "").strip()
+    plaintext = str(entry.get("api_key") or "").strip()
+    candidates = (
+        lambda: get_secret_str(key_env, "").strip() if key_env else "",
+        lambda: plaintext,
+        lambda: (_pool_probe_key(rp, saved_url, stored_key or entry.get("name")) or "").strip(),
+    )
+    key = next((k for k in (c() for c in candidates) if k and not _ENV_REF_RE.fullmatch(k)), "")
+    if not key:
+        return "", "none"
+    if not same_base_url_origin(saved_url, base_url):
+        return "", "moved"
+    return key, "saved"
+
+
+# What a 401/403 means depends on which key (if any) the probe sent.
+_KEY_REJECTED_MESSAGES = {
+    "typed": "The endpoint rejected the API key.",
+    "saved": "The endpoint rejected the API key saved for this endpoint.",
+    "moved": ("The endpoint needs an API key. The key saved for this endpoint is for a different "
+              "address, so it was not sent here: enter the key for this address."),
+    "none": "The endpoint needs an API key and none was sent: enter one.",
+}
+
+
 @router.post("/api/providers/custom-endpoints/validate")
-async def validate_custom_endpoint(body: CustomEndpointUpdate):
-    """Probe a custom endpoint by calling its OpenAI-compatible /models URL."""
+async def validate_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] = None):
+    """Probe a custom endpoint by calling its OpenAI-compatible /models URL.
+
+    A blank key field on a saved endpoint (``api_key`` omitted, ``id`` set) probes with the key
+    on file in *profile*; an explicit ``""`` probes keyless."""
     base_url = (body.base_url or "").strip().rstrip("/")
     if not base_url:
         return {"ok": False, "reachable": True, "message": "Enter an endpoint URL first.", "models": []}
 
+    api_key = body.api_key.strip() if body.api_key is not None else ""
+    key_source = "typed" if api_key else "none"
+    endpoint_id = (body.id or "").strip()
+    if body.api_key is None and endpoint_id:
+        api_key, key_source = await config_scoped_to_thread(
+            profile, lambda: _resolve_saved_custom_endpoint_key(endpoint_id, base_url)
+        )
+
     headers = {"Accept": "application/json"}
-    if body.api_key and body.api_key.strip():
-        headers["Authorization"] = f"Bearer {body.api_key.strip()}"
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
 
     resolved, resp = await _probe_openai_compatible_models(base_url, headers)
     if resp is None:
         return {"ok": False, "reachable": False, "message": f"Could not reach {base_url}/models.", "models": []}
     if resp.status_code in (401, 403):
-        return {"ok": False, "reachable": True, "message": "The endpoint rejected the API key.", "models": []}
+        return {"ok": False, "reachable": True, "message": _KEY_REJECTED_MESSAGES[key_source], "models": []}
     if not resp.is_success:
         return {"ok": False, "reachable": True, "message": f"Endpoint returned HTTP {resp.status_code}.", "models": []}
     # ``models`` stays the bare id list older clients read; ``model_details`` keeps the
@@ -1050,26 +1123,49 @@ def _no_models_probe_message(resp: Any, base_url: str) -> str:
             "Start a model on that endpoint and try again.")
 
 
+def _probe_response_rank(resp: Any) -> int:
+    """Rank ``/models`` probe candidates so a real catalog or auth rejection
+    beats an SPA catch-all HTML page or 404 (ties keep the first candidate)."""
+    if resp.is_success:
+        if _parse_model_entries(resp):
+            return 5
+        try:
+            payload = resp.json()
+        except (ValueError, TypeError):
+            payload = None
+        if isinstance(payload, (dict, list)):
+            return 4
+        return 1
+    if resp.status_code in (401, 403):
+        return 3
+    if resp.status_code == 404:
+        return 0
+    return 2
+
+
 async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]) -> tuple[str, Any]:
     """GET ``{base}/models``, then ``{base}/v1/models`` (or the ``/v1``-stripped variant) when the
-    first answers a non-success. Returns ``(resolved_base_url, response)`` — the base that served the
-    model list is what the caller must PERSIST: the runtime appends ``/chat/completions`` to the saved
-    URL verbatim, so a bare host root that only "detected" via ``/v1/models`` would 404 every chat
-    (#65488). ``response`` is None when no candidate could be reached at all."""
+    first does not return a usable model list. Returns ``(resolved_base_url, response)`` — the base
+    that served the model list is what the caller must PERSIST: the runtime appends
+    ``/chat/completions`` to the saved URL verbatim, so a bare host root that only "detected" via
+    ``/v1/models`` would 404 every chat (#65488). ``response`` is None when no candidate could be
+    reached at all."""
     base = base_url.rstrip("/")
     alternate = base[:-3].rstrip("/") if base.lower().endswith("/v1") else base + "/v1"
     resolved, resp = base, None
+    best_rank = -1
     async with _endpoint_probe_client(base, 8.0) as client:
         for candidate in (base, alternate):
             try:
                 candidate_resp = await client.get(candidate + "/models", headers=headers)
             except Exception:
                 continue
-            # Keep the most telling failure: a 401/403 from the /v1 alternate says "server is
-            # there, key rejected", which beats the typed root's 404 (wrong path).
-            if resp is None or candidate_resp.is_success or resp.status_code == 404:
-                resolved, resp = candidate, candidate_resp
-            if candidate_resp.is_success:
+            # Keep the most informative response: a real JSON model list or 401/403 from /v1
+            # must not be overwritten by a 200 HTML SPA catch-all on the alternate path.
+            rank = _probe_response_rank(candidate_resp)
+            if resp is None or rank > best_rank:
+                resolved, resp, best_rank = candidate, candidate_resp, rank
+            if best_rank == 5:
                 break
     return resolved, resp
 

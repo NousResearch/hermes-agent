@@ -8,7 +8,7 @@ maintainer: Ronny Tome (@RonnyTome)
 tier: community
 category: memory
 docs_url: https://github.com/RonnyTome/hermes-plugin-cube-memory#readme
-requires_hermes: ">=0.21"
+requires_hermes: ">=0.21.6"
 readme: true
 platforms: []
 capabilities:

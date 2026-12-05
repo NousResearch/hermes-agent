@@ -94,6 +94,12 @@ def _doctor_runtime(plugin_path: Path):
         stack.enter_context(patch.object(socket, "create_connection", _deny_network))
         stack.enter_context(patch.object(socket.socket, "connect", _deny_network))
         stack.enter_context(patch.object(socket.socket, "connect_ex", _deny_network))
+
+        from providers import plugin_reload
+
+        # Doctor's copies die with its temporary home, so they must not acquire
+        # the process-lifetime owner lock or replace an existing live snapshot root.
+        stack.enter_context(patch.object(plugin_reload, "_snapshot_root", home / "provider-snapshots"))
     except BaseException:
         stack.close()
         raise

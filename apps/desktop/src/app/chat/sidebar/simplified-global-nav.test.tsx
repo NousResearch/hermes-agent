@@ -154,7 +154,7 @@ it.each([
   expect(screen.getByRole('button', { current: 'page' }).getAttribute('aria-label')).toBe(label)
 })
 
-it('opens the 240px Settings popover menu with sections, Agent settings, System status, and Documentation (HADESK-265)', () => {
+it('opens the 240px Settings popover menu with sections, AI Collaborator settings, System status, and Documentation (HADESK-265)', () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={['/']}>
@@ -168,7 +168,7 @@ it('opens the 240px Settings popover menu with sections, Agent settings, System 
   const menu = screen.getByRole('menu', { name: 'Settings' })
   // Account & Plan menu entry hidden for now
   // expect(within(menu).getByRole('menuitem', { name: /Account & Plan/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /Agent settings/i })).toBeTruthy()
+  expect(within(menu).getByRole('menuitem', { name: /AI Collaborator settings/i })).toBeTruthy()
   expect(within(menu).getByRole('menuitem', { name: /System/i })).toBeTruthy()
   expect(within(menu).getByRole('menuitem', { name: /Documentation/i })).toBeTruthy()
 

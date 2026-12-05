@@ -8,6 +8,8 @@ export interface RedesignNavigationCopy {
   about: string
   agentSettings: string
   agentSettingsDescription: string
+  /** The settings menu's name for the Stripe subscription portal entry. */
+  paymentInvoices: string
 }
 
 const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
@@ -16,72 +18,81 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
     gateways: 'Machines',
     sessions: 'Chats & History',
     about: 'About & Updates',
-    agentSettings: 'Agent settings',
-    agentSettingsDescription: 'Model, safety, memory and more, per agent'
+    agentSettings: 'AI Collaborator settings',
+    agentSettingsDescription: 'Model, safety, memory and more, per agent',
+    paymentInvoices: 'Payment & Invoices'
   },
   fr: {
     accountPlan: 'Compte et forfait',
     gateways: 'Machines',
     sessions: 'Discussions et historique',
     about: 'À propos et mises à jour',
-    agentSettings: 'Réglages de l’agent',
-    agentSettingsDescription: 'Modèle, sécurité, mémoire et plus, par agent'
+    agentSettings: 'Réglages du collaborateur IA',
+    agentSettingsDescription: 'Modèle, sécurité, mémoire et plus, par agent',
+    paymentInvoices: 'Paiement et factures'
   },
   de: {
     accountPlan: 'Konto & Tarif',
     gateways: 'Rechner',
     sessions: 'Chats & Verlauf',
     about: 'Info & Updates',
-    agentSettings: 'Agent-Einstellungen',
-    agentSettingsDescription: 'Modell, Sicherheit, Gedächtnis und mehr, je Agent'
+    agentSettings: 'KI-Mitarbeiter-Einstellungen',
+    agentSettingsDescription: 'Modell, Sicherheit, Gedächtnis und mehr, je Agent',
+    paymentInvoices: 'Zahlung & Rechnungen'
   },
   es: {
     accountPlan: 'Cuenta y plan',
     gateways: 'Máquinas',
     sessions: 'Chats e historial',
     about: 'Acerca de y actualizaciones',
-    agentSettings: 'Ajustes del agente',
-    agentSettingsDescription: 'Modelo, seguridad, memoria y más, por agente'
+    agentSettings: 'Ajustes del colaborador de IA',
+    agentSettingsDescription: 'Modelo, seguridad, memoria y más, por agente',
+    paymentInvoices: 'Pago y facturas'
   },
   ja: {
     accountPlan: 'アカウントとプラン',
     gateways: 'マシン',
     sessions: 'チャットと履歴',
     about: '情報とアップデート',
-    agentSettings: 'エージェント設定',
-    agentSettingsDescription: 'モデル、安全性、メモリーなどをエージェントごとに'
+    agentSettings: 'AI Collaborator 設定',
+    agentSettingsDescription: 'モデル、安全性、メモリーなどをエージェントごとに',
+    paymentInvoices: 'お支払いと請求書'
   },
   zh: {
     accountPlan: '账户与套餐',
     gateways: '机器',
     sessions: '对话与历史',
     about: '关于与更新',
-    agentSettings: '智能体设置',
-    agentSettingsDescription: '模型、安全、记忆等，按智能体设置'
+    agentSettings: 'AI Collaborator 设置',
+    agentSettingsDescription: '模型、安全、记忆等，按智能体设置',
+    paymentInvoices: '付款与发票'
   },
   'zh-hant': {
     accountPlan: '帳戶與方案',
     gateways: '機器',
     sessions: '對話與記錄',
     about: '關於與更新',
-    agentSettings: '智慧體設定',
-    agentSettingsDescription: '模型、安全、記憶等，依智慧體設定'
+    agentSettings: 'AI Collaborator 設定',
+    agentSettingsDescription: '模型、安全、記憶等，依智慧體設定',
+    paymentInvoices: '付款與發票'
   },
   ru: {
     accountPlan: 'Аккаунт и тариф',
     gateways: 'Компьютеры',
     sessions: 'Чаты и история',
     about: 'О программе и обновления',
-    agentSettings: 'Настройки агента',
-    agentSettingsDescription: 'Модель, безопасность, память и другое для каждого агента'
+    agentSettings: 'Настройки AI Collaborator',
+    agentSettingsDescription: 'Модель, безопасность, память и другое для каждого агента',
+    paymentInvoices: 'Оплата и счета'
   },
   ar: {
     accountPlan: 'الحساب والخطة',
     gateways: 'الأجهزة',
     sessions: 'المحادثات والسجل',
     about: 'حول والتحديثات',
-    agentSettings: 'إعدادات الوكيل',
-    agentSettingsDescription: 'النموذج والأمان والذاكرة والمزيد، لكل وكيل'
+    agentSettings: 'إعدادات AI Collaborator',
+    agentSettingsDescription: 'النموذج والأمان والذاكرة والمزيد، لكل وكيل',
+    paymentInvoices: 'الدفع والفواتير'
   }
 }
 

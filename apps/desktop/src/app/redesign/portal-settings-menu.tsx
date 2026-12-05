@@ -131,7 +131,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
     copy: {
       aiUsage: t.settings.subpages.billingAiUsage,
       buyCredits: t.settings.subpages.billingBuyCredits,
-      mySubscription: t.settings.subpages.billingMySubscription,
+      mySubscription: navCopy.paymentInvoices,
       plans: t.settings.subpages.billingPlans
     },
     isBillingActive: false,
@@ -195,6 +195,19 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
               >
                 <span className="truncate">{t.settings.identity.aiCollaborator}</span>
               </button>
+              <button
+                className="portal-settings-menu-item"
+                onClick={() => {
+                  setOpen(false)
+                  void navigate(
+                    agentPageHref({ connectionId: activeConnectionId || 'local', profile: activeProfile || 'default' })
+                  )
+                }}
+                role="menuitem"
+                type="button"
+              >
+                <span className="truncate">{navCopy.agentSettings}</span>
+              </button>
               {/* Account & Plan hidden for now */}
               {REDESIGN_SETTINGS_SECTIONS.filter(section => section !== 'billing').map(section => {
                 const selected = currentTab === section
@@ -229,9 +242,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
                     role="menuitem"
                     type="button"
                   >
-                    <span className="truncate">
-                      {t.settings.nav.organization} — {t.settings.nav.organizationGeneral}
-                    </span>
+                    <span className="truncate">{t.settings.nav.organization}</span>
                   </button>
                   <button
                     className="portal-settings-menu-item"
@@ -242,9 +253,7 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
                     role="menuitem"
                     type="button"
                   >
-                    <span className="truncate">
-                      {t.settings.nav.organization} — {t.settings.nav.organizationMembers}
-                    </span>
+                    <span className="truncate">{t.settings.nav.organizationMembers}</span>
                   </button>
                 </>
               )}
@@ -263,19 +272,6 @@ export function PortalSettingsMenu({ active, renderStatus }: PortalSettingsMenuP
                 </button>
               ))}
               <div className="portal-settings-menu-divider" role="separator" />
-              <button
-                className="portal-settings-menu-item"
-                onClick={() => {
-                  setOpen(false)
-                  void navigate(
-                    agentPageHref({ connectionId: activeConnectionId || 'local', profile: activeProfile || 'default' })
-                  )
-                }}
-                role="menuitem"
-                type="button"
-              >
-                <span className="truncate">{navCopy.agentSettings}</span>
-              </button>
               {renderStatus && (
                 <button
                   className="portal-settings-menu-item"

@@ -860,6 +860,50 @@ export function startFaceClock() {
 
   // Shared painting body for both scheduling paths: 1Hz document rescans,
   // paint only visible faces (all cached faces when IO is unavailable).
+  //
+  // IntersectionObserver only answers geometry. A roster collapsed via
+  // `visibility: hidden` keeps its faces squarely inside the viewport, so IO
+  // keeps reporting them as intersecting and the clock never parks — a 120Hz
+  // rAF loop repainting invisible SVGs for as long as the panel stays shut.
+  // `isActuallyVisible` closes that gap: an ancestor with visibility hidden
+  // (or display none) means nothing to paint, regardless of IO.
+  const isActuallyVisible = (el: Element): boolean => {
+    let node: Element | null = el
+
+    while (node && node !== document.documentElement) {
+      const style = getComputedStyle(node)
+
+      if (style.visibility === 'hidden' || style.display === 'none') {
+        return false
+      }
+
+      node = node.parentElement
+    }
+
+    return true
+  }
+
+  // Opening a panel flips `visibility` on an ancestor; IO sees no geometry
+  // change and never fires, so a clock parked by `isActuallyVisible` would
+  // sleep through the reveal. Ancestor attribute churn (style/class/data-state)
+  // is what every open/close transition produces — treat it as a wake signal
+  // and let the loop's own idle check decide whether there is work.
+  // `wakeRef` is populated by whichever scheduling path wins below.
+  const wakeRef: { wake: () => void; isDormant: () => boolean } = {
+    wake: () => {},
+    isDormant: () => false
+  }
+
+  const wakeObserver =
+    typeof MutationObserver === 'function'
+      ? new MutationObserver(() => {
+          if (wakeRef.isDormant()) {
+            lastScan = -Infinity
+            wakeRef.wake()
+          }
+        })
+      : null
+
   const paint = (now: number) => {
     if (now - lastScan > 1000) {
       scanFaces()
@@ -870,7 +914,7 @@ export function startFaceClock() {
     const facesToPaint = observer ? visibleFaces : faces
 
     for (const svg of facesToPaint) {
-      if (svg.isConnected) {
+      if (svg.isConnected && isActuallyVisible(svg)) {
         // Both caches only ever hold nodes matched by `svg[data-hb-math]`.
         paintMathFace(svg as SVGSVGElement, t)
       }
@@ -878,18 +922,39 @@ export function startFaceClock() {
   }
 
   // Nothing worth animating: no faces mounted (BotFace wakes us on the next
-  // mount) or none visible (the observer wakes us when one scrolls in).
-  // TODO(bot-mode-types): with faces mounted and IntersectionObserver absent
-  // this returns the null observer rather than false — `observer &&`
-  // short-circuits to the observer itself. createBudgetedLoop declares
-  // idleWhen as `() => boolean`; null is falsy so the loop keeps running as
-  // intended today. Hence the assertion at the idleWhen call below.
-  const idle = () => faces.length === 0 || (observer && visibleFaces.size === 0)
+  // mount), none intersecting (the observer wakes us when one scrolls in), or
+  // every intersecting face hidden by an ancestor (the roster's own
+  // open/close transition re-wakes us via the wake observer above).
+  // Explicit boolean: `observer && …` would return the null observer when IO
+  // is unavailable, and a falsy non-boolean is indistinguishable from "idle".
+  const idle = (): boolean => {
+    if (faces.length === 0) {
+      return true
+    }
+
+    if (!observer) {
+      return false
+    }
+
+    if (visibleFaces.size === 0) {
+      return true
+    }
+
+    for (const face of visibleFaces) {
+      if (isActuallyVisible(face)) {
+        return false
+      }
+    }
+
+    return true
+  }
 
   const teardownCaches = () => {
     if (observer) {
       observer.disconnect()
     }
+
+    wakeObserver?.disconnect()
 
     visibleFaces.clear()
     observedFaces.clear()
@@ -903,19 +968,30 @@ export function startFaceClock() {
   if (typeof createBudgetedLoop === 'function' && createBudgetedLoop) {
     const loop = createBudgetedLoop(paint, {
       fps: 15,
-      idleWhen: idle as () => boolean
+      idleWhen: idle
     })
+
+    wakeRef.wake = () => {
+      // Faces may have mounted/unmounted while parked — rescan on wake.
+      lastScan = -Infinity
+      loop.wake()
+    }
+    wakeRef.isDormant = () => loop.isDormant()
+
+    if (wakeObserver) {
+      wakeObserver.observe(document.body, {
+        attributes: true,
+        subtree: true,
+        attributeFilter: ['style', 'class', 'data-state', 'hidden', 'aria-hidden']
+      })
+    }
 
     window.__hbFaceClock = {
       stop: () => {
         loop.dispose()
         teardownCaches()
       },
-      wake: () => {
-        // Faces may have mounted/unmounted while parked — rescan on wake.
-        lastScan = -Infinity
-        loop.wake()
-      }
+      wake: wakeRef.wake
     }
 
     return
@@ -960,6 +1036,17 @@ export function startFaceClock() {
     // Faces may have mounted/unmounted while parked — rescan on first tick.
     lastScan = -Infinity
     rafId = window.requestAnimationFrame(tick)
+  }
+
+  wakeRef.wake = wake
+  wakeRef.isDormant = () => dormant
+
+  if (wakeObserver) {
+    wakeObserver.observe(document.body, {
+      attributes: true,
+      subtree: true,
+      attributeFilter: ['style', 'class', 'data-state', 'hidden', 'aria-hidden']
+    })
   }
 
   const stop = () => {

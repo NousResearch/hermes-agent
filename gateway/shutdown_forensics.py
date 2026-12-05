@@ -27,6 +27,14 @@ _SIGNAL_NAME_BY_NUM: dict[int, str] = {
     if getattr(signal, _name, None) is not None
 }
 
+# Sentinel for a unit whose stop timeout is unbounded (``TimeoutStopSec=infinity``).
+# systemd never SIGKILLs such a unit on stop, so the drain always fits.
+_SYSTEMD_STOP_TIMEOUT_UNBOUNDED_US = -1
+
+# Where this process's cgroup membership is read from. A module-level seam so
+# tests can point it elsewhere instead of patching ``open`` globally.
+_CGROUP_PATH = "/proc/self/cgroup"
+
 
 def _signal_name(sig: Any) -> str:
     """Human-readable signal name (``str(sig)`` as fallback)."""
@@ -214,42 +222,189 @@ def check_systemd_timing_alignment(
     """
     if not os.environ.get("INVOCATION_ID"):
         return None  # Not running under systemd (or at least not directly)
-    # /proc/self/cgroup: "0::/user.slice/.../hermes-gateway.service"
-    unit_name: Optional[str] = None
-    with contextlib.suppress(OSError), open("/proc/self/cgroup", encoding="utf-8") as fh:
-        for line in fh:
-            parts = reversed(line.strip().split("/"))
-            unit_name = next((p for p in parts if p.endswith(".service")), None)
-            if unit_name:
-                break
-    if (timeout_us := _systemd_timeout_stop_us(unit_name) if unit_name else None) is None:
+    # The unit this process runs in, and the manager that owns it. Scanning the
+    # cgroup path from the end for the first ".service" would pick
+    # "user@0.service" out of a user-slice path — a different unit.
+    unit_name, is_user_manager = _systemd_unit_scope_from_cgroup()
+    if not unit_name:
         return None
-    timeout_stop_sec = timeout_us / 1_000_000.0
+    timeout_us, note = _systemd_timeout_stop_us(unit_name, user_manager=is_user_manager)
+    if timeout_us is None:
+        # The unit's stop timeout could not be read. The caller logs the
+        # reason, so a check that silently disappears leaves a trace.
+        return {"unit": unit_name, "timeout_stop_sec": None, "drain_timeout": drain_timeout,
+                "cron_drain_timeout": cron_drain_timeout,
+                "expected_min": float(resolve_systemd_timeout_stop_sec(drain_timeout, cron_drain_timeout)),
+                "mismatch": False, "undeterminable": note}
+    if timeout_us == _SYSTEMD_STOP_TIMEOUT_UNBOUNDED_US:
+        # systemd never SIGKILLs this unit on stop, so the drain always fits.
+        timeout_stop_sec = float("inf")
+    else:
+        timeout_stop_sec = timeout_us / 1_000_000.0
     expected = float(resolve_systemd_timeout_stop_sec(drain_timeout, cron_drain_timeout))
     return {"unit": unit_name, "timeout_stop_sec": timeout_stop_sec, "drain_timeout": drain_timeout,
             "cron_drain_timeout": cron_drain_timeout, "expected_min": expected,
             "mismatch": timeout_stop_sec < expected}
 
 
-def _systemd_timeout_stop_us(unit_name: str) -> Optional[int]:
-    """``TimeoutStopUSec`` of ``unit_name`` in microseconds; ``--user`` first (hermes' usual)."""
-    for flag in (["--user"], []):
-        try:
-            result = subprocess.run(
-                ["systemctl", *flag, "show", unit_name, "--property=TimeoutStopUSec"],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2.0,
-                check=False,
-            )
-        except (subprocess.TimeoutExpired, OSError):
-            continue
-        # Output: "TimeoutStopUSec=1min 30s" or "TimeoutStopUSec=90000000"
-        for line in result.stdout.splitlines() if result.returncode == 0 else ():
-            if line.startswith("TimeoutStopUSec="):
-                value = line.split("=", 1)[1].strip()
-                timeout_us = int(value) if value.isdigit() else parse_systemd_duration_to_us(value)
-                if timeout_us is not None:
-                    return timeout_us
-    return None
+def _systemd_unit_scope_from_cgroup() -> tuple[Optional[str], bool]:
+    """``(unit_name, is_user_manager)`` for the unit this process runs in.
+
+    ``/proc/self/cgroup`` reads ``0::<path>``, where the path names the
+    cgroup the process is in:
+
+    - ``/system.slice/hermes-gateway.service`` — a system manager unit
+    - ``/user.slice/user-0.slice/user@0.service/app.slice/hermes-dashboard.service``
+      — a user manager unit (the ``user@N.service`` scope belongs to the user
+      manager)
+
+    Only the **leaf** unit is returned: scanning the segments from the end for
+    the first ``.service`` would pick ``user@0.service`` out of the user-slice
+    path above, which is a different unit than the one this process is in.
+    """
+    unit_name: Optional[str] = None
+    segments: list[str] = []
+    with contextlib.suppress(OSError), open(_CGROUP_PATH, encoding="utf-8") as fh:
+        for line in fh:
+            path = line.strip()
+            # cgroup v2: "0::<path>"; cgroup v1: "N:<controllers>:<path>".
+            # Both have three colon-separated fields. A line without them is
+            # not a cgroup entry we can read.
+            parts = path.split(":", 2)
+            path = parts[2] if len(parts) == 3 else ""
+            segments = [s for s in path.split("/") if s]
+            if not segments:
+                continue
+            leaf = segments[-1]
+            if leaf.endswith(".service"):
+                unit_name = leaf
+                break
+            # A process in a sub-cgroup of its unit (for example
+            # ".../hermes-gateway.service/payload") names the unit in its
+            # parent, not in the leaf.
+            for seg in reversed(segments[:-1]):
+                if seg.endswith(".service"):
+                    unit_name = seg
+                    break
+            if unit_name:
+                break
+    if unit_name is None:
+        return None, False
+    is_user = any(seg.startswith("user@") and seg.endswith(".service") for seg in segments)
+    return unit_name, is_user
+
+
+def _systemd_timeout_stop_us(
+    unit_name: str, *, user_manager: Optional[bool] = None
+) -> tuple[Optional[int], Optional[str]]:
+    """``(timeout_us, note)`` for ``unit_name``'s stop timeout in microseconds.
+
+    ``timeout_us`` is ``None`` when the unit's stop timeout cannot be
+    determined; ``note`` then says why (for the caller's log).
+
+    ``systemctl show`` exits 0 for a unit that does not exist and then prints
+    the manager's **default** ``TimeoutStopSec`` (``DefaultTimeoutStopSec``,
+    90s on most systems). Trusting that value makes a non-existent unit look
+    like a real one, which is how this check ends up comparing a phantom
+    timeout against the drain budget and reporting a mismatch that does not
+    exist — or, the other way round, comparing a phantom 90s against a
+    60s real timeout and calling it aligned.
+
+    The unit is therefore identified, not guessed:
+
+    - ``LoadState`` must be ``loaded``; every other state
+      (``not-found``, ``masked``, ``stub``, ``error``, ``bad-setting``,
+      ``merged``) means the manager has no real unit to report, and its
+      defaults are not values.
+    - only the manager that owns the unit is probed, as derived from this
+      process's cgroup path. ``hermes gateway install`` writes a user-level
+      unit by default, so probing ``--user`` first — as this used to — reads a
+      *shadow* unit whenever the real one is a system unit, and a user-level
+      unit that does not exist at all when the real one is a system unit.
+      Falling back to the other manager would measure a same-named unit
+      there, so it is not done.
+    - the unit's ``InvocationID`` is compared with the ``INVOCATION_ID`` of
+      this process and a difference is reported in the note. It is not fatal:
+      the manager came from this process's own cgroup path, and systemd
+      updates the property as the unit starts.
+    """
+    if user_manager is None:
+        user_manager = False
+    # Only the manager that owns the unit is probed. Falling back to the other
+    # manager would measure a same-named unit there — a shadow unit, or a unit
+    # of an entirely different deployment — and compare its timeout against
+    # this process's drain budget.
+    flags = ["--user"] if user_manager else []
+    level = "user" if user_manager else "system"
+    notes: list[str] = []
+    try:
+        result = subprocess.run(
+            ["systemctl", *flags, "show", unit_name,
+             "--property=TimeoutStopUSec", "--property=LoadState",
+             "--property=InvocationID"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2.0,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return None, f"{level} level unavailable: {exc}"
+    if result.returncode != 0:
+        return None, f"{level} level returned rc={result.returncode}"
+    load_state: Optional[str] = None
+    raw_timeout: Optional[str] = None
+    invocation_id: Optional[str] = None
+    for line in result.stdout.splitlines():
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key == "LoadState":
+            load_state = value.strip()
+        elif key == "TimeoutStopUSec":
+            raw_timeout = value.strip()
+        elif key == "InvocationID":
+            invocation_id = value.strip()
+    if load_state != "loaded":
+        return None, (
+            f"{level} level has no loaded unit (LoadState={load_state or '(absent)'}) — "
+            "its defaults are not real values"
+        )
+    # The unit exists at this level. Its ``InvocationID`` should match the
+    # ``INVOCATION_ID`` of this process. A mismatch means the unit was
+    # reported for a different run; the value is still measured (the manager
+    # came from this process's own cgroup path, and systemd updates the
+    # property as the unit starts) but the difference is reported.
+    own_invocation = os.environ.get("INVOCATION_ID")
+    if own_invocation and invocation_id and invocation_id != own_invocation:
+        notes.append(
+            f"{level} level unit {unit_name} reports invocation {invocation_id} "
+            f"rather than this process's {own_invocation}"
+        )
+    if raw_timeout is None:
+        notes.append(f"{level} level unit {unit_name} reports no TimeoutStopUSec")
+        return None, "; ".join(notes)
+    if raw_timeout.strip().lower() in ("infinity", "inf"):
+        # systemd never SIGKILLs on stop when the timeout is unbounded — the
+        # drain always fits. Report it as "no limit" rather than
+        # "undeterminable": the caller treats a missing value as "cannot
+        # check", which for an unbounded unit would hide the very thing the
+        # check exists to confirm.
+        notes.append(f"{level} level unit has no stop timeout limit")
+        return _SYSTEMD_STOP_TIMEOUT_UNBOUNDED_US, "; ".join(notes)
+    timeout_us = (
+        int(raw_timeout) if raw_timeout.isascii() and raw_timeout.isdigit()
+        else parse_systemd_duration_to_us(raw_timeout)
+    )
+    if timeout_us is None:
+        notes.append(
+            f"{level} level unit {unit_name} has an unparsable TimeoutStopUSec={raw_timeout!r}"
+        )
+        return None, "; ".join(notes)
+    if timeout_us <= 0:
+        notes.append(
+            f"{level} level unit {unit_name} reports a non-positive "
+            f"TimeoutStopUSec={raw_timeout!r} — treating it as unusable"
+        )
+        return None, "; ".join(notes)
+    notes.append(f"{level} level unit {unit_name}")
+    return timeout_us, "; ".join(notes)
 
 
 def parse_systemd_duration_to_us(raw: str) -> Optional[int]:

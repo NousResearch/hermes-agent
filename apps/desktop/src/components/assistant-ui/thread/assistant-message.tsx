@@ -1093,6 +1093,7 @@ interface ErrorActionContext {
   copy: Translations['assistant']['thread']
   inRouter: boolean
   link: boolean
+  ownerConnectionId?: null | string
   ownerProfile: string | null | undefined
   surface?: ErrorSurface
   target: ComposerTarget
@@ -1175,16 +1176,19 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
     inRouter ? (
       <SettingsLinkAction className={className} label={copy.errorUpdateApiKey} to={updateApiKeyRoute(surface)} />
     ) : null,
-  sign_in_again: ({ className, copy, ownerProfile, surface }) => {
+  sign_in_again: ({ className, copy, ownerConnectionId, ownerProfile, surface }) => {
     if (!isOAuthReauthSurface(surface)) {
       return null
     }
 
     const key = normalizeProfileKey(ownerProfile)
+    const profile = key === 'default' ? undefined : key
+    const scope =
+      ownerConnectionId !== undefined ? { connectionId: ownerConnectionId, profile: profile ?? null } : profile
 
     return textButton(
       className,
-      () => startManualProviderOAuth(surface.provider, key === 'default' ? undefined : key),
+      () => startManualProviderOAuth(surface.provider, scope),
       copy.errorSignInAgain(surface.providerLabel || surface.provider)
     )
   },
@@ -1248,7 +1252,7 @@ const ErrorActionControl: FC<{
   variant: 'link' | 'primary'
 }> = ({ action, inRouter, surface, variant }) => {
   const { t } = useI18n()
-  const { target } = useComposerScope()
+  const { connectionId: ownerConnectionId, target } = useComposerScope()
   const ownerProfile = useOwnerProfile()
   const link = variant === 'link'
 
@@ -1259,6 +1263,7 @@ const ErrorActionControl: FC<{
     copy: t.assistant.thread,
     inRouter,
     link,
+    ownerConnectionId,
     ownerProfile,
     surface,
     target

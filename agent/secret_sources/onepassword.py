@@ -340,6 +340,7 @@ class OnePasswordSource(SecretSource):
 
         result.secrets = secrets
         result.warnings.extend(fetch_warnings)
+        result.unresolved = sorted(name for name in valid if name not in secrets)
         return result
 
 

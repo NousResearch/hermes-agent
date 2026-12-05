@@ -29,6 +29,7 @@ import { isRemoteGateway } from '@/lib/media'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { openPreview } from '@/store/preview'
+import { openSideChatPrompt } from '@/store/side-chat'
 
 import { type ComposerMenuRow, type ComposerMenuTarget, resolveComposerMenuSections } from './composer-menu'
 import { ShellMenuItems } from './shell-menu-items'
@@ -479,12 +480,22 @@ function domSections(
       />
     ])
   } else if (target.selectionText) {
+    // A quoted block, so the answer can point at the exact lines: markdown
+    // blockquote, one `> ` per line, blank line before it.
+    const selected = target.selectionText.trim()
+
     sections.push([
       <Item
         icon="copy"
         key="selection-copy"
         label={t.common.copy}
         onSelect={() => void writeClipboardText(target.selectionText)}
+      />,
+      <Item
+        icon="comment-discussion"
+        key="selection-side-chat"
+        label={copy.selection.askInSideChat}
+        onSelect={() => openSideChatPrompt(selected)}
       />
     ])
   }

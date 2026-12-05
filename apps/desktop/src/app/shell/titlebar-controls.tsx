@@ -46,6 +46,7 @@ import {
 import { $unreadSessionCount } from '@/store/session-dot-state'
 import { usePortalShell } from '@/store/shell-variant'
 import { $titlebarAppActionsSide, type BandToolId, TITLEBAR_FIXED_TOOLS } from '@/store/titlebar-app-actions'
+import { requestSideChat } from '@/store/side-chat'
 
 import {
   $workspaceIsPage,
@@ -465,6 +466,21 @@ function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
     tour: 'right-pane-toggle'
   }
 
+  // A second conversation beside this one, seeded with it (one-way: the side
+  // chat reads the main thread, the main thread never sees the side chat).
+  const sideChatTool: TitlebarTool = {
+    ...TITLEBAR_FIXED_TOOLS['side-chat'],
+    // Not `comment-discussion`: that is the HUD's glyph. A quote mark in the
+    // bubble reads as "a conversation about this one".
+    icon: <TitlebarIcon name="comment-discussion-quote" />,
+    id: 'side-chat',
+    label: t.sideChat.open,
+    onSelect: () => {
+      triggerHaptic('open')
+      requestSideChat(null)
+    }
+  }
+
   // Static system tools — always pinned to the screen's right edge so the
   // left titlebar stays free for tabs (#107351).
   const systemTools: TitlebarTool[] = [
@@ -589,7 +605,7 @@ function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
 
   const visibleSystemTools = appActionsSide === 'right' ? systemTools.filter(visibleTool) : []
   const visiblePaneTools = tools.filter(visibleTool)
-  const visibleRightFixedTools = [flipTool, rightSidebarTool].filter(visibleTool)
+  const visibleRightFixedTools = [flipTool, rightSidebarTool, sideChatTool].filter(visibleTool)
 
   return (
     <>

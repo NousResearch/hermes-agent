@@ -59,6 +59,7 @@ export function useBandHiddenTools(): ReadonlySet<BandToolId> {
     layout: portalCompact,
     'right-sidebar': false,
     settings: portal,
+    'side-chat': false,
     sidebar: portal && (narrow ? workspacePage && !compact : reveal !== 'band')
   }
 

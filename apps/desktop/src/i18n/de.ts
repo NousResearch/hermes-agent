@@ -5036,7 +5036,22 @@ export const deOverrides = {
     page: {
       copyPageUrl: 'Seiten-URL kopieren',
       inspectElement: 'Element untersuchen'
+    },
+    selection: {
+      askInSideChat: 'Im Seitenchat fragen'
     }
+  },
+
+  sideChat: {
+    title: 'Seitenchat',
+    description:
+      'Eine zweite Unterhaltung, die diese mitliest. Antworten bleiben hier — die Hauptunterhaltung wird nicht ergänzt.',
+    questionLabel: 'Frage',
+    questionPlaceholder: 'Zu dieser Unterhaltung fragen…',
+    shareContext: 'Diese Unterhaltung als Kontext mitschicken',
+    start: 'Seitenchat starten',
+    open: 'Seitenchat öffnen',
+    failed: 'Der Seitenchat konnte nicht gestartet werden'
   },
   assistant: {
     thread: {

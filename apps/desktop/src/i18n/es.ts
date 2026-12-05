@@ -5022,7 +5022,22 @@ export const esOverrides = {
     page: {
       copyPageUrl: 'Copiar URL de la página',
       inspectElement: 'Inspeccionar elemento'
+    },
+    selection: {
+      askInSideChat: 'Preguntar en el chat lateral'
     }
+  },
+
+  sideChat: {
+    title: 'Chat lateral',
+    description:
+      'Una segunda conversación que lee esta. Las respuestas se quedan aquí: no se añade nada a la conversación principal.',
+    questionLabel: 'Pregunta',
+    questionPlaceholder: 'Pregunta sobre esta conversación…',
+    shareContext: 'Incluir esta conversación como contexto',
+    start: 'Iniciar chat lateral',
+    open: 'Abrir chat lateral',
+    failed: 'No se pudo iniciar el chat lateral'
   },
   assistant: {
     thread: {

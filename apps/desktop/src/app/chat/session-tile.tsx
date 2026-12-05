@@ -74,6 +74,7 @@ import {
   sessionTileDelegate
 } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
+import { forgetSideChatSession, isSideChatSession } from '@/store/side-chat'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { SessionDragPayload } from './composer/inline-refs'
@@ -805,8 +806,30 @@ export function requestCloseSessionTile(storedSessionId: string): void {
   if (state?.busy || state?.awaitingResponse || (runtimeId && sessionNeedsInput(state, runtimeId))) {
     $confirmCloseTile.set(storedSessionId)
   } else {
-    closeSessionTile(storedSessionId)
+    closeTileWithSideChatCleanup(storedSessionId)
   }
+}
+
+/**
+ * Close a tile — and, for a SIDE CHAT, delete the conversation behind it.
+ *
+ * A side chat exists only as a reading companion to its main thread, so closing
+ * its tab is the end of it: leaving the session behind would pile up identical
+ * "side chat" rows in the sidebar nobody asked to keep. Ordinary session tabs
+ * keep the current behaviour (close the tab, keep the chat).
+ *
+ * The delete rides the tile delegate because only it owns the gateway; a
+ * delegate-less window (tests, early boot) just closes the pane.
+ */
+function closeTileWithSideChatCleanup(storedSessionId: string): void {
+  closeSessionTile(storedSessionId)
+
+  if (!isSideChatSession(storedSessionId)) {
+    return
+  }
+
+  forgetSideChatSession(storedSessionId)
+  void sessionTileDelegate()?.deleteSession(storedSessionId)
 }
 
 /** Mounted once at the shell root: the "Close running tab?" confirmation. */
@@ -822,7 +845,7 @@ export function SessionTileCloseConfirm() {
       onClose={() => $confirmCloseTile.set(null)}
       onConfirm={() => {
         if (storedSessionId) {
-          closeSessionTile(storedSessionId)
+          closeTileWithSideChatCleanup(storedSessionId)
         }
       }}
       open={storedSessionId !== null}

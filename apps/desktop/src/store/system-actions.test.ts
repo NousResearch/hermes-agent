@@ -239,7 +239,9 @@ describe('a confirmed restart clears only the plugin restarts its gateway covere
     }
   })
 
-  it('clears the profile an unscoped restart was sent for, even when the active one changes mid-restart', async () => {
+  // An unscoped restart's status polls follow the active profile (#71352): after a switch they ask another
+  // gateway, whose answer confirms nothing about the restarted one, so no badge is cleared on it.
+  it('clears nothing when the active profile changes while an unscoped restart is polled', async () => {
     const outcome = runGatewayRestart()
 
     await vi.advanceTimersByTimeAsync(0)
@@ -249,13 +251,13 @@ describe('a confirmed restart clears only the plugin restarts its gateway covere
     try {
       await settlePollWindow()
       await expect(outcome).resolves.toBe(true)
-      expect(stillPending()).toEqual([false, true, true, true])
+      expect(stillPending()).toEqual([true, true, true, true])
     } finally {
       setApiRequestProfile(null)
     }
   })
 
-  it('clears the profile a backend-spawned restart was watched for, even when the active one changes', async () => {
+  it('clears nothing when the active profile changes while a backend-spawned restart is watched', async () => {
     const outcome = watchGatewayRestartOutcome()
 
     setApiRequestProfile('research')
@@ -263,7 +265,7 @@ describe('a confirmed restart clears only the plugin restarts its gateway covere
     try {
       await settlePollWindow()
       await expect(outcome).resolves.toBe(true)
-      expect(stillPending()).toEqual([false, true, true, true])
+      expect(stillPending()).toEqual([true, true, true, true])
     } finally {
       setApiRequestProfile(null)
     }

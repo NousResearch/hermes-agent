@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -552,9 +553,15 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         # ``status`` hashes re-timestamped files through the repo-named clean filter; skip it when
         # the filter overrides cannot be discovered rather than run it half-hardened.
         from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-        status_env = noninteractive_repo_git_env(root)
-        status = "" if status_env is None else bounded_git_probe(
-            ["git", "-C", str(root), "status", "--porcelain=2", "--branch"], timeout=_GIT_TIMEOUT, env=status_env)
+        # The probes are independent, and a git spawn is ~80 ms on Windows: the two that need no
+        # filter discovery run beside discovery + status instead of after them.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="workspace-git") as pool:
+            # One spawn for both paths: rev-parse answers each flag on its own line.
+            git_dirs_probe = pool.submit(_git, root, "rev-parse", "--git-dir", "--git-common-dir")
+            recent_probe = pool.submit(_git, root, "log", "-3", "--pretty=%h %s")
+            status_env = noninteractive_repo_git_env(root)
+            status = "" if status_env is None else bounded_git_probe(
+                ["git", "-C", str(root), "status", "--porcelain=2", "--branch"], timeout=_GIT_TIMEOUT, env=status_env)
         branch, counts = _parse_status(status)
         head = branch.get("head", "")
         if head == "(detached)":
@@ -569,8 +576,8 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         # the primary tree path — a second absolute path makes the model run commands
         # in the wrong directory. Derived from the session's own cwd, so every surface
         # opened in a worktree (``hermes -w``, Ink, Desktop, ACP) gets the same guidance.
-        git_dir, common_dir = _git(root, "rev-parse", "--git-dir"), _git(root, "rev-parse", "--git-common-dir")
-        if git_dir and common_dir and Path(git_dir).resolve() != Path(common_dir).resolve():
+        git_dirs = git_dirs_probe.result().splitlines()
+        if len(git_dirs) == 2 and Path(git_dirs[0]).resolve() != Path(git_dirs[1]).resolve():
             on_branch = f" on branch {head}" if head and head != "(detached)" else ""
             lines.append(
                 f"- Worktree: linked, isolated{on_branch} (git state shared with primary tree). Changes here do"
@@ -580,7 +587,7 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
         dirty = [f"{n} {label}" for label, n in counts.items() if n]
         lines.append(f"- Status: {', '.join(dirty) if dirty else 'clean'}")
 
-        recent = _git(root, "log", "-3", "--pretty=%h %s")
+        recent = recent_probe.result()
         if recent:
             lines.extend(["- Recent commits:", *(f"    {c}" for c in recent.splitlines())])
 

@@ -198,14 +198,17 @@ class CLIChatTurnMixin:
         keeps the last known-good chain instead of reading as "chain removed"."""
         from cli import logger
         try:
-            from gateway.run import GatewayRunner
+            # The mixin that owns the static method, not ``gateway.run``: the chat client runs its
+            # turns at the gateway, and importing the runner here loaded ~290 modules (~0.5 s on
+            # the first turn) to reach this one function.
+            from gateway.run_config_loaders import GatewayConfigLoadersMixin
             from hermes_cli.config_effective import load_user_config_effective
             from hermes_cli.fallback_config import get_fallback_chain
             self._fallback_model = get_fallback_chain(load_user_config_effective(fail_closed=True))
         except Exception as e:
             logger.debug("fallback chain sync skipped (keeping current chain): %s", e)
             return
-        GatewayRunner._apply_fallback_chain_to_agent(agent, self._fallback_model)
+        GatewayConfigLoadersMixin._apply_fallback_chain_to_agent(agent, self._fallback_model)
 
     def chat(self, message, images: list | None = None, voice_input: bool = False) -> Optional[str]:
         """Run one user turn; returns the agent's response, or None on error.

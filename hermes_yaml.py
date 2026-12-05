@@ -8,9 +8,24 @@ from contextlib import suppress
 from io import StringIO
 from typing import Any, IO, overload
 
-from ruamel.yaml import YAML
+from ruamel.yaml import YAML as _RuamelYAML
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.resolver import VersionedResolver
+
+
+class YAML(_RuamelYAML):
+    """Ruamel's ``YAML`` without its per-instance plug-in scan.
+
+    ``YAML.__init__`` globs the installed ``ruamel/yaml`` folder for ``*/__plug_in__.py`` on every
+    construction, and every operation here builds its own instance. Hermes ships no ruamel plug-in, so
+    the scan finds nothing; but it is ~30 filesystem calls that each release the GIL, and a caller that
+    loads YAML while another thread is busy (startup: plugin discovery, the banner prefetch) waits a
+    switch interval to get it back each time. Measured on Windows: 0.4 ms per instance when idle, 145 ms
+    with one busy thread.
+    """
+
+    def official_plug_ins(self) -> list[str]:
+        return []
 
 
 class _Yaml11Resolver(VersionedResolver):

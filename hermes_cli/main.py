@@ -3232,13 +3232,13 @@ def main():
     # Checkout changed since last launch → sweep stale __pycache__ once so no
     # process resolves fresh source against old bytecode. Never raises.
     _sweep_stale_bytecode_if_checkout_changed()
-
-    _recover_update_debts_on_startup()  # owed fleet restarts, gateways a killed update paused
-
-    if _first_positional_argv() != "update":
-        from hermes_cli.boot_bootstrap import maybe_run_boot_bootstrap
-        from pm.paths import install_root
-        maybe_run_boot_bootstrap(install_root())
+    from hermes_cli.version_info import shared_head_reads
+    with shared_head_reads():  # nothing in the block moves the checkout: one git process, not three
+        _recover_update_debts_on_startup()  # owed fleet restarts, gateways a killed update paused
+        if _first_positional_argv() != "update":
+            from hermes_cli.boot_bootstrap import maybe_run_boot_bootstrap
+            from pm.paths import install_root
+            maybe_run_boot_bootstrap(install_root())
 
     # Every dispatch, including fast chat/serve, gets one passive PM verdict.
     try:

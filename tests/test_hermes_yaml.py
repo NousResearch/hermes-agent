@@ -145,3 +145,16 @@ def test_a_released_instance_can_load_again(pure):
     assert instance.load("one: 1\n") == {"one": 1}
     yaml._release_loader(instance)
     assert instance.load("two: 2\n") == {"two": 2}
+
+
+def test_building_a_yaml_instance_does_not_scan_for_ruamel_plug_ins(monkeypatch):
+    # ruamel globs its package folder for plug-ins inside every YAML(); each of those filesystem calls
+    # releases the GIL, so a load beside a busy thread waited a switch interval per call.
+    import glob
+
+    def no_scan(*args, **kwargs):
+        raise AssertionError("YAML() scanned the filesystem for ruamel plug-ins")
+
+    monkeypatch.setattr(glob, "glob", no_scan)
+    assert yaml.safe_load("a: [1, 2]") == {"a": [1, 2]}
+    assert yaml.YAML(typ="rt").load("a: 1") == {"a": 1}

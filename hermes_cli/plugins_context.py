@@ -441,6 +441,11 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         from hermes_cli.plugin_session import turn_origin
         return turn_origin()
 
+    def session_activity_counts(self, *, session_key: str) -> dict[str, int | None] | None:
+        """Read counts for an authorized messaging route in this plugin's own profile, or None."""
+        from gateway.session_ancillary import plugin_activity_counts
+        return plugin_activity_counts(self._manager.owner_home, session_key)
+
     def session_viewers(self) -> list[dict]:
         """The clients attached to the calling session (``plugin_session.session_viewers``).
         Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""

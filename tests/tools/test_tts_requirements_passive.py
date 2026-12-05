@@ -78,3 +78,30 @@ def test_second_provider_needs_its_own_credential_before_first_use_counts(monkey
     _lazy_installs(monkeypatch, True)
     assert tts_tool.check_tts_requirements() is False
     assert installs == []
+
+
+@pytest.mark.parametrize("provider,check_attr", [
+    ("piper", "_check_piper_available"),
+    ("kittentts", "_check_kittentts_available"),
+])
+def test_local_opt_in_tts_reads_ready_passively_when_installable(monkeypatch, installs, provider, check_attr):
+    import importlib
+
+    monkeypatch.setattr(tts_tool, "_load_tts_config", lambda: {"provider": provider})
+    monkeypatch.setattr(tts_tool, "_resolve_command_provider_config", lambda *a, **k: None)
+    monkeypatch.setattr(tts_tool, check_attr, lambda: False)
+    extras_mod = importlib.import_module("pm.extras")
+    monkeypatch.setattr(extras_mod, "extra_supported", lambda extra, **_kw: extra == provider)
+
+    _lazy_installs(monkeypatch, True)
+    assert tts_tool.check_tts_requirements() is True
+    assert installs == []
+
+    _lazy_installs(monkeypatch, False)
+    assert tts_tool.check_tts_requirements() is False
+    assert installs == []
+
+    monkeypatch.setattr(extras_mod, "extra_supported", lambda *_a, **_kw: False)
+    _lazy_installs(monkeypatch, True)
+    assert tts_tool.check_tts_requirements() is False
+    assert installs == []

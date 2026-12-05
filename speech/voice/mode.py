@@ -1501,13 +1501,16 @@ def check_voice_requirements() -> dict[str, Any]:
     """Check voice mode requirements: ``{available, audio_available, stt_available,
     missing_packages, details, environment}``."""
     from speech.transcription.transcriber import (
-        _get_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
+        _can_lazy_install_local_stt, _get_provider, _load_stt_config,
+        _resolve_command_stt_provider_config, is_stt_enabled)
     stt_config = _load_stt_config()
     stt_enabled = is_stt_enabled(stt_config)
     stt_provider = _get_provider(stt_config)
     stt_label = None  # "OK (...)" once a native / command / plugin provider resolves
     if stt_provider in _NATIVE_STT_LABELS:
         stt_label = f"OK ({_NATIVE_STT_LABELS[stt_provider]})"
+    elif stt_enabled and stt_provider == "none" and _can_lazy_install_local_stt(stt_config):
+        stt_label = f"OK ({_NATIVE_STT_LABELS['local']} — installs on first use)"
     elif stt_enabled and _resolve_command_stt_provider_config(stt_provider, stt_config) is not None:
         stt_label = f"OK (command: {stt_provider})"
     elif stt_enabled and _check_plugin_stt_provider(stt_provider):

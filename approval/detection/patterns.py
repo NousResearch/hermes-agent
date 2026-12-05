@@ -1791,6 +1791,8 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     """Yield the description (= pattern key) of every dangerous match, in detection order; may repeat.
     *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag and
     gateway-splice checks, which no content rule is."""
+    from approval.detection.git_config import (  # health: allow PLC0415 -- the classifier module builds on this module's shell parser
+        GIT_CONFIG_WRITE_DESCRIPTION, _contains_mutating_git_config)
     if _command_parser_limit_exceeded(command):
         if only is None:
             yield _PARSER_LIMIT_DESCRIPTION
@@ -1798,6 +1800,11 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     if _is_verification_artifact_cleanup(command):
         return
     if only is None:
+        # Raw quote state first: normalization deletes empty-string literals (``''``), which are
+        # distinct empty-VALUE operands for git config (``git config user.name ''`` writes), and
+        # would otherwise be indistinguishable from a bare read-only key lookup.
+        if _contains_mutating_git_config(command):
+            yield GIT_CONFIG_WRITE_DESCRIPTION
         # First, on the raw command: the osascript keys are manual-only, so they must lead the findings
         # (`do shell script "rm ..."` would otherwise surface as a guardian-reviewable rm rule).
         yield from sorted(classify_osascript(unicodedata.normalize("NFKC", command.replace("\x00", ""))))
@@ -1806,6 +1813,8 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     ]
     capped: list[str] = []
     for command_variant in _command_detection_variants(command, capped=capped):
+        if only is None and _contains_mutating_git_config(command_variant):
+            yield GIT_CONFIG_WRITE_DESCRIPTION
         command_lower = _lower_preserving_flags(command_variant)
         masked_lower: str | None = None
         for pattern_re, description in patterns:

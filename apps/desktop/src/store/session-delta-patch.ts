@@ -194,7 +194,8 @@ function derivePatchedUnread(
 function normalizePatchedRow(
   fetched: SessionInfo,
   existing: SessionInfo | undefined,
-  owner: { connectionId: null | string; profile: string }
+  owner: { connectionId: null | string; profile: string },
+  activeConnectionId: null | string
 ): SessionInfo {
   const raw = fetched as SessionInfo & {
     hidden?: boolean | number
@@ -215,11 +216,13 @@ function normalizePatchedRow(
       ? Boolean(fetched.is_active)
       : fetched.ended_at == null && nowSec - fallbackLastActive < 300
   const unread = derivePatchedUnread(raw, existing, fallbackLastActive)
+  const stampedConnectionId =
+    owner.connectionId ?? (activeConnectionId && activeConnectionId !== 'local' ? 'local' : null)
 
   return {
     ...(existing ?? {}),
     ...fetched,
-    ...(owner.connectionId && !fetched.connection_id ? { connection_id: owner.connectionId } : {}),
+    ...(stampedConnectionId && !fetched.connection_id ? { connection_id: stampedConnectionId } : {}),
     archived: Boolean(fetched.archived),
     is_active: isActive,
     is_default_profile: profile === 'default',
@@ -250,7 +253,9 @@ function fetchScopeFor(
   owner: { connectionId: null | string; profile: string },
   activeConnectionId: null | string
 ): ProfileScope {
-  const connectionId = owner.connectionId ?? (activeConnectionId === 'local' ? 'local' : undefined)
+  // Always forward an explicit 'local' pin when a registry connection is active
+  // so a remote primary never absorbs reads for a local secondary notice.
+  const connectionId = owner.connectionId ?? (activeConnectionId ? 'local' : undefined)
 
   return {
     ...(connectionId ? { connectionId } : {}),
@@ -343,7 +348,7 @@ async function applySingleSessionDelta(
     return { fallbackToFullRefresh: true, touchedArchived: false }
   }
 
-  const normalized = normalizePatchedRow(fetched, existing, owner)
+  const normalized = normalizePatchedRow(fetched, existing, owner, activeConnectionId)
 
   if (tombstoneLifecycleChanged(tombstoneSnapshot, [sessionId, ...tombstoneRowIds(normalized)])) {
     return { fallbackToFullRefresh: false, touchedArchived: false }

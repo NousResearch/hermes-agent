@@ -442,4 +442,29 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect($archivedSessions.get().map(r => r.id)).toEqual(['s-arch-keep'])
     expect($sessions.get().map(r => r.id)).toEqual(['s-arch-unarch'])
   })
+
+  it('pins local secondary notice reads to local and stamps connection_id when primary is remote', async () => {
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({ id: 's-new-local', last_active: 4000, profile: 'default', title: 'New local chat' })
+    )
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-new-local']),
+          treeChanged: false
+        }
+      ],
+      'homelab'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect(getSessionMock).toHaveBeenCalledWith('s-new-local', { connectionId: 'local', profile: 'default' })
+    const inserted = $sessions.get().find(r => r.id === 's-new-local')
+    expect(inserted?.connection_id).toBe('local')
+  })
 })

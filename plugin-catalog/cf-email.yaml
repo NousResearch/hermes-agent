@@ -1,0 +1,20 @@
+name: cf-email
+title: cf-email
+repo: https://github.com/drkpxl/cf-email
+sha: ab158c448aa89a1b3f94e3b4ca30f9d4445f3277
+subdir: plugin
+description: "Gives a Hermes agent its own email address on your own Cloudflare domain: a Cloudflare Worker that receives mail through Cloudflare Email Routing into a D1 queue and a platform plugin that polls it outbound-only over HTTPS with a bearer token - no IMAP, no open ports, no third-party mail host. Inbound is fail-closed at the Worker (DMARC pass on the first mx.cloudflare.net Authentication-Results header plus a From-header allowlist, auto-reply and self-loop guards), held 7 days, with attachments staged as real files for the session; replies and outbound attachments go back through the Worker with In-Reply-To/References threading and an outbound recipient allowlist; senders can be routed to different Hermes profiles per sender address via gateway.profile_routes. One email in, one reply out: the plugin registers display_tier minimal, drops plain progress sends and swallows the gateway status-rail lane, while approval and clarify prompts are delivered as their own email so users can answer /approve, /deny or a numbered choice by reply. Stdlib only; cron delivery works via standalone_sender_fn. Disclosure - talks only to a Worker you deploy into your own Cloudflare account over HTTPS (workers.dev or your own domain) with a shared bearer token, refusing redirects and plaintext URLs; email bodies, subjects, headers and attachments up to 2 MB transit your Cloudflare Email Service and D1 and the machine running the gateway, and no other third-party service sees them; senders outside the Worker allowlist are rejected and never stored."
+maintainer: drkpxl
+tier: community
+category: platform
+docs_url: https://github.com/drkpxl/cf-email/blob/main/plugin/README.md
+version: "0.1.3"
+platforms: []
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - CF_EMAIL_WORKER_URL
+  - CF_EMAIL_BRIDGE_TOKEN

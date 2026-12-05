@@ -15,6 +15,7 @@ import sys
 import textwrap
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import cast
 
@@ -832,3 +833,157 @@ class TestScriptTimeoutTreeKill:
                     psutil.Process(gpid).kill()
                 except psutil.NoSuchProcess:
                     pass
+
+
+def test_configured_memory_limit_guards_script_start(cron_env, monkeypatch):
+    from cron import scheduler, scheduler_script
+
+    monkeypatch.setattr(scheduler, "load_config", lambda: {"cron": {"script_memory_limit_mb": True}})
+    script = cron_env / "scripts" / "memory_probe.py"
+    script.write_text("print('script started')\n", encoding="utf-8")
+
+    success, output = scheduler_script._run_job_script(script.name)
+
+    assert not success
+    assert 'invalid_memory_limit' in output
+    assert "script started" not in output
+
+
+@pytest.mark.platforms("linux")
+def test_configured_memory_limit_reaches_child(cron_env, monkeypatch):
+    import shutil
+    from cron import scheduler, scheduler_script
+
+    if shutil.which("prlimit") is None:
+        pytest.skip("prlimit is unavailable")
+    monkeypatch.setattr(scheduler, "load_config", lambda: {"cron": {"script_memory_limit_mb": 64}})
+    script = cron_env / "scripts" / "memory_probe.py"
+    script.write_text(
+        "import pathlib, resource\n"
+        "group = pathlib.Path('/proc/self/cgroup').read_text().split('0::')[-1].strip()\n"
+        "cap = pathlib.Path('/sys/fs/cgroup') / group.lstrip('/') / 'memory.max'\n"
+        "bound = cap.read_text().strip() if cap.exists() else 'max'\n"
+        "print(67108864 in resource.getrlimit(resource.RLIMIT_AS) or bound == '67108864')\n",
+        encoding="utf-8",
+    )
+
+    assert scheduler_script._run_job_script(script.name) == (True, "True")
+
+
+def test_memory_fallback_stops_aggregate_tree(cron_env, monkeypatch):
+    from cron import scheduler, scheduler_script
+
+    pytest.importorskip("psutil")
+    monkeypatch.setattr(scheduler, "load_config", lambda: {"cron": {"script_memory_limit_mb": 48}})
+    script = cron_env / "scripts" / "sampled_probe.py"
+    script.write_text(
+        "import subprocess, sys\n"
+        "code = 'import time; data = bytearray(32 * 1024**2); time.sleep(1)'\n"
+        "children = [subprocess.Popen([sys.executable, '-c', code]) for _ in range(2)]\n"
+        "for child in children: child.wait()\n",
+        encoding="utf-8",
+    )
+    # Force the portable fallback while the subprocesses and RSS probes remain real.
+    try:
+        from cron import script_memory
+    except ImportError:
+        pass  # The same workload must run on the unmodified baseline.
+    else:
+        monkeypatch.setattr(script_memory, "limit_script_memory", lambda argv, env, limit: (argv, env, None))
+
+    success, output = scheduler_script._run_job_script(script.name)
+
+    assert not success
+    assert json.loads(output.split(": ", 1)[1])["reason"] == "sampled_limit_exceeded"
+
+
+@pytest.mark.platforms("linux")
+def test_memory_scope_rejected_oom_policy_uses_fallback(monkeypatch):
+    from cron import script_memory
+    from gateway import systemd_scope
+
+    probes = []
+
+    def run_scope(command, **kwargs):
+        probes.append(command)
+        if "--property=OOMPolicy=kill" in command:
+            return subprocess.CompletedProcess(command, 1, b"", b"Unknown assignment: OOMPolicy=kill")
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_AVAILABLE", None)
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_PROBED_AT", 0.0)
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_RUN_NO_EXPAND", False)
+    monkeypatch.setattr(script_memory.shutil, "which", lambda name: name)
+    monkeypatch.setattr(subprocess, "run", run_scope)
+    assert systemd_scope._systemd_run_user_scope_available()
+
+    argv, _, scope = script_memory.limit_script_memory(["script"], {}, 64 * 1024**2)
+
+    assert scope is None
+    assert argv == ["prlimit", "--as=67108864:67108864", "--", "script"]
+    assert set(arg for arg in probes[-1] if arg.startswith("--property=")) == {
+        "--property=MemoryMax=67108864",
+        "--property=MemorySwapMax=0",
+        "--property=OOMPolicy=kill",
+        "--property=TimeoutStopSec=2s",
+    }
+
+
+@pytest.mark.parametrize("cancel", [True, False], ids=["cancel", "timeout"])
+def test_cron_retries_failed_memory_scope_stop(cron_env, monkeypatch, cancel):
+    from cron import scheduler, scheduler_script, script_memory
+
+    script = cron_env / "scripts" / "scope_probe.py"
+    script.write_text("import time; time.sleep(30)\n", encoding="utf-8")
+    scope = script_memory.MemoryScope("test.scope", ["systemctl"], {})
+    active_units = {scope.unit}
+    calls = []
+
+    def systemctl(*args):
+        calls.extend(args)
+        if args == ("stop",):
+            if calls.count("stop") == 1:
+                return subprocess.CompletedProcess(args, 1, b"", b"Temporary failure")
+            active_units.remove(scope.unit)
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    monkeypatch.setattr(scope, "_systemctl", systemctl)
+    monkeypatch.setattr(script_memory, "limit_script_memory", lambda argv, env, limit: (argv, env, scope))
+    monkeypatch.setattr(scheduler, "load_config", lambda: {"cron": {"script_memory_limit_mb": 64}})
+    monkeypatch.setattr(scheduler_script, "_get_script_timeout", lambda: 0)
+    cancel_event = Event() if cancel else None
+    if cancel_event is not None:
+        cancel_event.set()
+
+    ok, output = scheduler_script._run_job_script(script.name, cancel_event=cancel_event)
+
+    assert not ok
+    assert output.startswith("Script cancelled:" if cancel else "Script timed out")
+    assert calls == ["stop", "reset-failed", "stop", "reset-failed"]
+    assert active_units == set()
+
+
+@pytest.mark.platforms("linux")
+def test_cron_reports_scoped_oom_only_when_confirmed(cron_env, monkeypatch):
+    from cron import scheduler, scheduler_script, script_memory
+
+    _, _, scope = script_memory.limit_script_memory([sys.executable], dict(os.environ), 96 * 1024**2)
+    if scope is None:
+        pytest.skip("a systemd cgroup scope is unavailable")
+    monkeypatch.setattr(scheduler, "load_config", lambda: {
+        "cron": {"script_memory_limit_mb": 96, "script_timeout_seconds": 10},
+    })
+    script = cron_env / "scripts" / "aggregate_probe.py"
+    script.write_text(
+        "import subprocess, sys\n"
+        "code = 'import time; data = bytearray(60 * 1024**2); time.sleep(2)'\n"
+        "children = [subprocess.Popen([sys.executable, '-c', code]) for _ in range(2)]\n"
+        "for child in children: child.wait()\n",
+        encoding="utf-8",
+    )
+    ok, output = scheduler_script._run_job_script(script.name)
+    assert not ok
+    assert json.loads(output.split(": ", 1)[1]) == {"reason": "memory_limit_exceeded", "exit_code": -9}
+
+    script.write_text("raise SystemExit(7)\n", encoding="utf-8")
+    assert scheduler_script._run_job_script(script.name) == (False, "Script exited with code 7")

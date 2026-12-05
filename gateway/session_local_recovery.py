@@ -317,6 +317,13 @@ def transcript_target(authority, ref):
     live = authority.sessions[ref.session_id]
     if live.source is not None and live.source.platform == Platform.LOCAL:
         restore_local_session(authority, ref.session_id)
+    return stored_transcript_target(authority, ref, live)
+
+
+def stored_transcript_target(authority, ref, live):
+    """``transcript_target`` of an already restored *live* session: storage reads only, so a worker may
+    call it."""
+    if live.source is not None and live.source.platform == Platform.LOCAL:
         return authority_persistence(authority).bindings.receipt(ref.session_id).current_target
     return authority.physical_target(ref)
 
@@ -412,7 +419,7 @@ def _merge_live_in_stored_order(display, live):
     return rows + pending
 
 
-def local_history(authority, ref, prepared=None):
+def local_history(authority, ref, prepared=None, *, target=None):
     """Display history of logical *ref*: every stored row the user saw, in display order.
 
     A row outside the current physical transcript's active set (summarized away by a compression)
@@ -426,10 +433,11 @@ def local_history(authority, ref, prepared=None):
     addresses its ``target_message_id`` by it, so a snapshot without it leaves no way to undo/retry.
     *prepared* (``prepare_history``) is kept while every row it read as live still is; a rewind or
     compaction since then re-reads the lineage here. When the byte budget left older archived rows out
-    (``display_rows``), the first row carries ``archived_truncated: true``.
+    (``display_rows``), the first row carries ``archived_truncated: true``. *target*: the physical
+    transcript the caller already resolved (a worker's ``stored_transcript_target``).
     """
     store = authority_persistence(authority)
-    target = transcript_target(authority, ref)
+    target = transcript_target(authority, ref) if target is None else target
     read_live, display, truncated = (prepared[1] if prepared is not None and prepared[0] == target
                                      else display_rows(store, target))
     live = _live_rows(store, target)

@@ -38,11 +38,14 @@ def _child(authority, live, ref, subagent_id):
         _compression_lineage, _owner_objects, _require_current_route, locked_projection, physical_target)
     from agent.subagents.sessions import stored_child_session
 
-    def roster():
-        _require_current_route(authority, ref)
-        return _owner_objects(authority, ref, include_fallback_evicted=True)[1], physical_target(authority, ref)
+    target = physical_target(authority, ref)
+    stored = _compression_lineage(getattr(authority, 'persistence', None), target)
 
-    records, target = locked_projection(authority, live, ref, roster)
+    def roster():
+        _require_current_route(authority, ref, target=target)
+        return _owner_objects(authority, ref, include_fallback_evicted=True, stored=stored)[1]
+
+    records = locked_projection(authority, live, ref, roster)
     record = next((r for r in records if r.get('subagent_id') == subagent_id), None)
     child = getattr(record.get('agent'), 'session_id', None) if record else None
     if isinstance(child, str) and child:

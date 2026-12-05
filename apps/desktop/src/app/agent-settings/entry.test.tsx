@@ -343,6 +343,19 @@ it.each([
   expect(within(breadcrumb).getByRole('button', { name: en.simplifiedAgents.agents })).toBeTruthy()
 })
 
+it('opens a subpage at its top even when the Overview was scrolled', async () => {
+  profilesBackend([profileRow('default')])
+  mount('/settings?agentProfile=default&connection=beta')
+  await screen.findByText('Who it is')
+  const scroller = window.document.querySelector<HTMLElement>('[data-slot="page-scroll"]')!
+  scroller.scrollTop = 811
+
+  fireEvent.click(await screen.findByRole('button', { name: /^Skills/ }))
+  await screen.findByRole('heading', { name: 'Skills' })
+
+  expect(scroller.scrollTop).toBe(0)
+})
+
 it('navigates back to the full-page Agents directory from the Agents breadcrumb (HADESK-265)', async () => {
   profilesBackend([profileRow('default'), profileRow('research')])
   $profiles.set([profileRow('default'), profileRow('research')])

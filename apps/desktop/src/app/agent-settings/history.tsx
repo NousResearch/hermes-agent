@@ -145,15 +145,21 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
     }
 
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setSelecting(false)
-        setSelected(new Set())
+      if (event.key !== 'Escape') {
+        return
       }
+
+      // The app closes the whole Agent page on Escape; while picking chats, Esc only leaves Select.
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation()
+      setSelecting(false)
+      setSelected(new Set())
     }
 
-    document.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
 
-    return () => document.removeEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [selecting])
 
   function changeFilters(next: HistoryFilters) {
@@ -382,6 +388,7 @@ function AgentHistoryContent({ owner, onClose }: AgentHistoryProps) {
             {c.archive}
           </Button>
           <Button
+            className="agent-chats-delete"
             disabled={!selectedRows.length || busy}
             onClick={() => setDeleting(selectedRows)}
             variant="destructiveOutline"

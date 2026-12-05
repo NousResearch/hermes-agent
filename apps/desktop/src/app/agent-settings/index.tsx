@@ -197,6 +197,21 @@ function AgentSettingsContent({
   const profile = profiles.find(item => item.name === owner.profile)
   const roster = useStore($fleetRoster)
   const route = agentSettingsPage(params)
+  const pageKey =
+    route.kind === 'collection'
+      ? `collection:${route.collection}`
+      : route.kind === 'legacy'
+        ? `legacy:${route.section}`
+        : route.kind
+  const pageScroll = useRef<HTMLDivElement | null>(null)
+
+  // A subpage is a fresh page: entering Skills/Chats/Instructions from a deep Overview position
+  // must start with the breadcrumb and H1 on screen, not at the previous page's scrollTop.
+  useLayoutEffect(() => {
+    if (pageScroll.current) {
+      pageScroll.current.scrollTop = 0
+    }
+  }, [pageKey])
 
   const instructions = useContext(AgentInstructionsDraftContext)
   const dirty = Boolean(instructions?.[0].text !== null)
@@ -318,7 +333,7 @@ function AgentSettingsContent({
 
   return (
     <Panel contentClassName="agent-management page-stage" hideClose onClose={props.onClose}>
-      <div className="agent-page-scroll" data-slot="page-scroll">
+      <div className="agent-page-scroll" data-slot="page-scroll" ref={pageScroll}>
         {route.kind === 'overview' ? (
           <>
             <AgentOverview
@@ -403,6 +418,10 @@ function subpageLabel(
       memory: { description: copy.memoryPageDescription, label: copy.memory },
       skills: { description: copy.skillsDescription, label: copy.skills }
     }[route.collection]
+  }
+
+  if (route.section === 'messaging') {
+    return { description: copy.chatAppsDescription, label: copy.chatApps }
   }
 
   const description = editorCopy.descriptions[route.section as Exclude<typeof route.section, 'tools-advanced'>]

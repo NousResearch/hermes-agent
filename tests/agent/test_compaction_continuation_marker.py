@@ -16,7 +16,10 @@ import pytest
 from agent.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
 from agent.conversation_compression import _ensure_compressed_has_user_turn, _fold_todo_snapshot
 from persistence.conversation.messages import NewMessage
-from session_rules.turns import SUMMARY_PREFIX, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT, _SUMMARY_END_MARKER
+from session_rules.turns import (
+    SUMMARY_PREFIX, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT, _SUMMARY_END_MARKER,
+    project_compaction_message_for_display,
+)
 from tests.agent.test_compaction_inflight_restatement_display import _surface_texts
 from tests.agent.test_in_place_preflight_rewind import _aux_llm
 from tests.agent.test_split_turn_compaction import _make_compressor, _oversized_active_turn, _tool_group
@@ -107,3 +110,7 @@ def test_stored_marker_row_is_a_message_on_no_transcript(db, marker, merged):
     for surface, texts in _surface_texts(db, "sid").items():
         assert not any("compressed conversation context above" in text for text in texts), surface
         assert [text for text in texts if "anything left" in text] == ["thanks, anything left to do?"], surface
+    # The merge separator goes; the message's own indentation (a code block) stays.
+    code = {"role": "user", "content": f"{marker}\n\n    print('hello')"}
+    shown = project_compaction_message_for_display(code)
+    assert shown is not None and shown["content"] == "    print('hello')"

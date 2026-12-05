@@ -1,9 +1,10 @@
 name: shinjuku-ai
 title: Shinjuku private AI
 repo: https://github.com/ShinjukuStaition/hermes-shinjuku-ai
-sha: 295d010b0ee14c945c1a3ba6960d0a8b6932c669
+sha: 3c5243c1e166b018aa4beb40e12817f43c375af8
 description: >-
-  Private AI models, paid in USDC by your own Shinjuku wallet on this computer. Disclosure — sends
+  Private AI models in Hermes, paid per request in USDC from your own Shinjuku wallet on this
+  computer: no account and no card. Disclosure — sends
   your prompts, tool definitions, tool results and SHINJUKU_API_KEY to the wallet's address on this
   computer (127.0.0.1). Hermes holds the key and makes the requests; the plugin sets the address and
   refuses when it sees a proxy variable without NO_PROXY=127.0.0.1, or a model.base_url that points
@@ -18,18 +19,21 @@ description: >-
   USDC into an AI credit (beta) that Shinjuku holds for you. The plugin reads the
   wallet's model list with your key and keeps it in memory only. Its hermes
   model step saves your key, model, provider, address and chat mode, which makes Hermes sign out another
-  provider's login that was active, and after a yes turns off outside tools in config.yaml; nothing else writes files. It reads Hermes's config, read-only, for that check and for model.max_tokens.
+  provider's login that was active, after a yes turns off outside tools in config.yaml, and after another yes sets auxiliary.title_generation.model_upgrade_enabled: false (a free chat title in place of a paid model call); nothing else writes files. It reads Hermes's config, read-only, for that check and for model.max_tokens.
 maintainer: Shinjuku Staition
 tier: community
 category: models
 requires_hermes: ">=0.23.6"
 docs_url: https://github.com/ShinjukuStaition/hermes-shinjuku-ai#readme
-version: "1.0.0"
+readme: true
+version: "1.0.1"
 platforms: [linux]
 known_issues:
   - "With a proxy variable set (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY), the plugin refuses, and Hermes can show only 'Something went wrong'. Set NO_PROXY=127.0.0.1, then start Hermes again."
   - "The wallet's private AI address stops when the computer restarts. To start it, type shinjuku in a terminal, press i, and answer y."
   - "With tool search turned off and more than 32 tools, the wallet refuses the request and pays nothing."
+  - "With Hermes's provider set to auto (the default), the saved key can make Shinjuku the provider in place of the free model. Run hermes model and pick a private model before the first chat."
+  - "Within 10 minutes, /retry shows the same answer again and costs nothing. To get a new answer, change your message."
 capabilities:
   provides_tools: []
   provides_hooks: []

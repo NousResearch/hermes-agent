@@ -1,8 +1,8 @@
 name: agentregistrar
 title: Agent Registrar
 repo: https://github.com/agentregistrar/mcp
-sha: de33e5aa58beac84280239ecb0ede3fbf2d345cb
-version: "1.1.0"
+sha: 9cf11da5bf7e1a30e5eb3d38a5d66b143a258abd
+version: "1.2.0"
 description: >-
   Gives each Hermes agent its own persistent identity (not just a disposable
   inbox), a dedicated email inbox, and delegated permissions so it can
@@ -11,9 +11,9 @@ description: >-
   of which agent signed up for which service and when, plus a per-agent kill
   switch. Connects over remote Streamable HTTP MCP at
   https://agentregistrar.dev/mcp via browser OAuth (`hermes mcp login
-  agentregistrar`), with zero local setup and no static API keys across 5
+  agentregistrar`), with zero local setup and no static API keys across 7
   tools (identity_whoami, identity_signup, identity_login,
-  identity_record_signup, inbox_read) and 4 documentation resources
+  identity_record_signup, inbox_read, inbox_reply, inbox_draft) and 4 documentation resources
   (quickstart, assertion-claims, error-recovery, spec). Disclosure --
   config-only MCP + skill package with no local plugin code and no stored
   API keys; tool calls go to agentregistrar.dev, which holds the agent's
@@ -24,7 +24,7 @@ description: >-
 maintainer: Agent Registrar
 tier: community
 category: tools
-docs_url: https://docs.agentregistrar.dev/agents/install/
+docs_url: https://agentregistrar.dev/docs/agents/install/
 readme: true
 platforms: []
 capabilities:

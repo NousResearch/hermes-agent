@@ -1351,18 +1351,12 @@ def bind_turn_workspace(policy, task_id):
         # binding an earlier turn registered would otherwise win in _plan_execution on the new backend.
         unbind_turn_workspace(task_id)
         return
-    from tools.terminal_tool import (
-        get_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides, workspace_key_for)
+    from tools.terminal_tool import register_task_env_overrides, resolve_task_overrides, workspace_key_for
     current = resolve_task_overrides(task_id)
     if current.get('cwd') == policy.cwd and current.get('cwd_source') == 'session':
         return
-    # A session id the chat has not bound yet (compression rotates it) is not a workspace move: the
-    # chat's recorded directory, which registering resets to the workspace, stays where its `cd` left it.
-    kept = None if current.get('cwd_source') == 'session' else get_session_cwd(task_id)
     register_task_env_overrides(task_id, {**current, 'cwd': policy.cwd, 'cwd_source': 'session',
                                           'workspace_key': workspace_key_for(policy.cwd)})
-    if kept:
-        record_session_cwd(task_id, kept)
 
 
 def unbind_turn_workspace(task_id):

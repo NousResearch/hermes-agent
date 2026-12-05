@@ -256,8 +256,8 @@ def _maybe_reap_docker_orphans(container_config: dict[str, Any]) -> None:
 _task_env_overrides: dict[str, dict[str, Any]] = {}
 
 # Per-session cwd records: the durable source of truth for "which directory
-# is THIS session in". Keyed by the session's own key (:func:`session_cwd_key`),
-# NOT the collapsed container id — the env is shared across sessions, so cwd state stored on
+# is THIS session in". Keyed by the raw session/task key, NOT the collapsed
+# container id — the env is shared across sessions, so cwd state stored on
 # it is a global mutable timeshared between sessions (the wrong-worktree bug
 # class). Written after every completed command and on cwd-override
 # registration; readers resolve against it before any env-side cwd.
@@ -273,20 +273,20 @@ _container_alias_lock = threading.Lock()
 
 
 def session_cwd_key(task_id: Optional[str]) -> str:
-    """The ONE key the calling session's cwd record lives under; *task_id* is the id the tool
-    call (or the caller's own session key) carries.
+    """The key the CALLING session's cwd record lives under, for a tool call carrying *task_id*.
 
     The session key bound to the turn when there is one: a gateway chat's key outlives the
     turn's ``task_id`` (the session id, which rotates), and the gateway saves and restores the
-    record under it. Else the ``task_id`` (cron, one-shot runs). A delegated child inherits its
-    parent's session key (approvals, completion routing) but its directory is its own, and
-    siblings share that key, so its record stays under its task id. So does a cron run's: one the
-    model starts from a chat carries that chat's key (its approvals), not its directory.
+    record under it. Else the ``task_id`` (one-shot runs, sessions whose key is their task id).
+    A delegated child inherits its parent's session key (approvals, completion routing) but its
+    directory is its own, and siblings share that key, so its record stays under its task id.
+    So does a cron run's: one the model starts from a chat carries that chat's key (its
+    approvals), not its directory.
 
-    Every accessor below resolves its key here, so the terminal that records a ``cd`` and the
-    tools that read it cannot disagree: keyed apart, ``execute_code`` and relative file-tool
-    paths ignored a gateway chat's ``cd``. Code that names a record from outside that session's
-    own turn (a parent seeding its child, a session move) passes ``exact=True`` to the accessor.
+    Only a tool's own lookup goes through here (:func:`tool_session_cwd`, the terminal's record):
+    the accessors below act on exactly the key they are given, so code that names another
+    session's record (a session move, a workspace unbind, a parent seeding its child) cannot
+    reach the caller's.
     """
     session_key = get_current_session_key(default="")
     if is_delegated_child_context() or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
@@ -294,38 +294,37 @@ def session_cwd_key(task_id: Optional[str]) -> str:
     return session_key or task_id or ""
 
 
-def _cwd_record_key(session_key: Optional[str], exact: bool = False) -> str:
-    """:func:`session_cwd_key` (or, with *exact*, the key as passed), routed-profile qualified;
-    None/empty keys collapse to ``"default"``."""
-    return _qualify_task_key(str((session_key if exact else session_cwd_key(session_key)) or "default"))
+def tool_session_cwd(task_id: Optional[str]) -> Optional[str]:
+    """Recorded cwd of the session making a tool call, or None: where its terminal's last ``cd``
+    left it. Every tool that resolves a directory for the calling session reads it here, so a
+    script and a relative file path follow the terminal."""
+    return get_session_cwd(session_cwd_key(task_id))
 
 
-def record_session_cwd(session_key: Optional[str], cwd: Optional[str], *, exact: bool = False) -> None:
-    """Record *cwd* as the session's working directory (after a completed command, or on
-    workspace-override registration). Non-string / empty cwds are ignored. Keys resolve through
-    :func:`session_cwd_key` and are routed-profile qualified (:func:`_qualify_task_key`); the
-    read/clear side resolves identically. *exact*: *session_key* names the record itself."""
+def record_session_cwd(session_key: Optional[str], cwd: Optional[str]) -> None:
+    """Record *cwd* as *session_key*'s working directory (after a completed
+    command, or on workspace-override registration). None/empty keys collapse
+    to ``"default"``; non-string / empty cwds are ignored. Keys are routed-profile
+    qualified (:func:`_qualify_task_key`); the read/clear side qualifies identically."""
     if not isinstance(cwd, str) or not cwd.strip():
         return
-    key = _cwd_record_key(session_key, exact)
+    key = _qualify_task_key(str(session_key or "default"))
     with _session_cwd_lock:
         if _session_cwd.get(key) != cwd:
             _session_cwd[key] = cwd
 
 
-def get_session_cwd(session_key: Optional[str], *, exact: bool = False) -> Optional[str]:
-    """Recorded cwd for the session, or None. No fallback chain on purpose:
+def get_session_cwd(session_key: Optional[str]) -> Optional[str]:
+    """Recorded cwd for *session_key*, or None. No fallback chain on purpose:
     callers decide what an absent record means. None/empty keys read ``"default"``."""
-    key = _cwd_record_key(session_key, exact)
     with _session_cwd_lock:
-        return _session_cwd.get(key)
+        return _session_cwd.get(_qualify_task_key(str(session_key or "default")))
 
 
-def clear_session_cwd(session_key: str, *, exact: bool = False) -> None:
+def clear_session_cwd(session_key: str) -> None:
     """Drop a session's cwd record (session teardown)."""
-    key = _cwd_record_key(session_key, exact)
     with _session_cwd_lock:
-        _session_cwd.pop(key, None)
+        _session_cwd.pop(_qualify_task_key(session_key), None)
 
 
 def _sanitize_cwd_for_live_env(env: Any, new_cwd: str) -> Optional[str]:

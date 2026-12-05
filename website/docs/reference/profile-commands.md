@@ -444,6 +444,10 @@ directory and re-run.
 `config.yaml` is preserved by default to keep your local overrides.
 Pass `--force-config` to reset it to the distribution's shipped config.
 
+The `default` profile (`~/.hermes`) is the built-in root profile, not a
+distribution, so `update` refuses it — install the distribution under a named
+profile with `hermes profile install <source> --name <name>`.
+
 ### `hermes profile info`
 
 ```bash

@@ -9,6 +9,7 @@ alone, so nothing here may spawn, attach, reap or create a marker.
 
 import json
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import pytest
 from fastapi.testclient import TestClient
@@ -107,3 +108,89 @@ def test_status_rejects_malformed_identifiers(client):
         == 422
     )
     assert client.get("/api/pty/status").status_code == 422
+
+
+class _IdleBridge:
+    """A spawned TUI that prints nothing; ``alive`` stands for its child process."""
+
+    def __init__(self):
+        self.alive = True
+
+    def read(self, timeout):
+        return b""
+
+    async def write(self, data):
+        return True  # the redraw a reattach sends
+
+    def resize(self, cols, rows):
+        pass
+
+    def is_alive(self):
+        return self.alive
+
+    def close(self):
+        self.alive = False
+
+
+@pytest.mark.platforms("posix")  # /api/pty's keep-alive path needs the POSIX PTY bridge
+def test_the_reported_key_reattaches_through_api_pty_and_a_dead_pty_is_never_respawned(
+    client, monkeypatch
+):
+    import hermes_cli.web_server_chat as chat
+
+    bridges = []
+
+    def spawn(argv, cwd=None, env=None):
+        bridges.append(_IdleBridge())
+        return bridges[-1]
+
+    async def argv(**kw):
+        resume = kw.get("resume")
+        return (["hermes", "--tui"], None, {"HERMES_TUI_RESUME": resume} if resume else {})
+
+    monkeypatch.setattr(web_server, "_DASHBOARD_EMBEDDED_CHAT_ENABLED", True)
+    monkeypatch.setattr(chat.PtyBridge, "spawn", staticmethod(spawn))
+    monkeypatch.setattr(chat, "_resolve_chat_argv_async", argv)
+    monkeypatch.setattr(chat, "_ws_auth_reason", lambda ws, **_kw: (None, "test"))
+    monkeypatch.setattr(chat, "_ws_host_origin_reason", lambda ws: None)
+    monkeypatch.setattr(chat, "_ws_client_reason", lambda ws: None)
+    monkeypatch.setattr(PTY_REGISTRY, "_closed", False)
+    monkeypatch.setattr(PTY_REGISTRY, "_sessions", {})
+    monkeypatch.setattr(web_server.app.state, "pty_active_session_files", {}, raising=False)
+    token = "a" * 32
+    status = {"channel": "mc-1", "attach": token}
+
+    try:
+        # An explicit resume makes the registry key `token\0profile\0resume`.
+        with client.websocket_connect(
+            "/api/pty?" + urlencode({"channel": "mc-1", "attach": token, "profile": "default", "resume": "r1"})
+        ):
+            pass
+        marker = _get_pty_active_session_files(web_server.app)["mc-1"]
+
+        # The TUI has not written the marker yet; then it writes half of it.
+        assert client.get("/api/pty/status", params=status).json() == {
+            "retained": True,
+            "session_id": None,
+            "attach": f"{token}\0default\0r1",
+        }
+        marker.write_text('{"session_id": "aft', encoding="utf-8")
+        assert client.get("/api/pty/status", params=status).json()["session_id"] is None
+        marker.write_text(json.dumps({"session_id": "after-slash-new"}), encoding="utf-8")
+        retained = client.get("/api/pty/status", params=status).json()
+        assert retained["session_id"] == "after-slash-new"
+
+        # Handing the key back unchanged reattaches the same PTY instead of spawning.
+        with client.websocket_connect(
+            "/api/pty?" + urlencode({"channel": "mc-1", "attach": retained["attach"]})
+        ):
+            pass
+        assert len(bridges) == 1
+
+        bridges[0].alive = False
+        assert client.get("/api/pty/status", params=status).json() == {"retained": False}
+        assert len(bridges) == 1
+        assert PTY_REGISTRY._sessions.keys() == {retained["attach"]}  # inspection reaps nothing
+    finally:
+        for path in _get_pty_active_session_files(web_server.app).values():
+            path.unlink(missing_ok=True)

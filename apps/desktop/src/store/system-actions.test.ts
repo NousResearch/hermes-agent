@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
+import {
+  $agentPluginsPendingRestart,
+  clearAgentPluginRestartRequired,
+  type GatewayRequest,
+  isAgentPluginRestartRequired,
+  toggleAgentPlugin
+} from '@/store/agent-plugins'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 
 // The REST layer is the only seam these flows own; the confirm dialog and
@@ -132,6 +139,33 @@ describe('runGatewayRestart during the restart window (#123111)', () => {
     } finally {
       off()
     }
+  })
+
+  it('clears pending plugin restart state on confirmed restart and keeps it on failure', async () => {
+    clearAgentPluginRestartRequired()
+    const demoRow = { key: 'demo', name: 'demo', source: 'git', status: 'enabled', version: '1.0.0', description: '' }
+    const req = Object.assign(
+      vi.fn(async (_method: string, params?: Record<string, unknown>) =>
+        params?.action === 'toggle'
+          ? { ok: true, restart_required: true, plugin: demoRow }
+          : { plugins: [demoRow] }
+      ),
+      { ownerKey: undefined }
+    )
+    await toggleAgentPlugin(req as unknown as GatewayRequest, 'demo', true, 'Failed', 'workbot')
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', undefined)).toBe(true)
+
+    getActionStatus.mockResolvedValue({ name: 'gateway-restart', running: false, exit_code: 1, pid: null, lines: [] })
+    const failed = runGatewayRestart('workbot')
+    await settlePollWindow()
+    await expect(failed).resolves.toBe(false)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', undefined)).toBe(true)
+
+    backendDownUntil(3)
+    const succeeded = runGatewayRestart('workbot')
+    await settlePollWindow()
+    await expect(succeeded).resolves.toBe(true)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', undefined)).toBe(false)
   })
 })
 

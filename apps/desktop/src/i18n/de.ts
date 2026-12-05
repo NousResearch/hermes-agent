@@ -2563,6 +2563,13 @@ export const deOverrides = {
       emptyHint: 'Durchsuchen Sie unten den Katalog und installieren Sie ein geprüftes Plugin mit einem Klick.',
       loadFailed: 'Agent-Plugins konnten nicht geladen werden',
       toggleFailed: name => `${name} konnte nicht umgeschaltet werden`,
+      restartRequired: 'Neustart erforderlich',
+      restartRequiredTip: 'Starten Sie Hermes neu, damit dieses Plugin wirksam wird.',
+      restartRequiredToast: (name: string) => `${name} ist aktiviert. Starten Sie Hermes neu, damit es wirksam wird.`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} erfordert einen Neustart von Hermes, um wirksam zu werden.`
+          : `${count} Plugins erfordern einen Neustart von Hermes, um wirksam zu werden: ${names}.`,
       toolsetOn: (name: string, profile: string) => `${name}-Agent-Tools für ${profile} aktiviert`,
       toolsetOff: (name: string, profile: string) => `${name}-Agent-Tools für ${profile} deaktiviert`,
       toolsetToggleFailed: (name: string) =>

@@ -94,6 +94,13 @@ export const ruPluginSettings = {
 export const ruPluginsTab = {
   pageBlurb:
     'Плагин может расширять приложение, агента или оба сразу — у каждой части свой переключатель.',
+  restartRequired: 'Нужен перезапуск',
+  restartRequiredTip: 'Перезапустите Hermes, чтобы этот плагин начал действовать.',
+  restartRequiredToast: (name: string) => `Плагин ${name} включён. Перезапустите Hermes, чтобы он начал действовать.`,
+  restartRequiredBanner: (count: number, names: string) =>
+    count === 1
+      ? `Чтобы плагин ${names} начал действовать, перезапустите Hermes.`
+      : `Чтобы плагины (${count}) начали действовать, перезапустите Hermes: ${names}.`,
   folderAccess: {
     title: 'Доступ к папкам',
     hint: (name: string) => `${name} может читать и изменять файлы в этих папках. Отзыв доступа действует сразу.`,

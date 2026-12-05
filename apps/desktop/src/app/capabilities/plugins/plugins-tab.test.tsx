@@ -5,7 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $pluginDecisions, $pluginRecords, dropPlugin, patchPlugin, publishPlugin } from '@/contrib/plugins-store'
-import { TRANSLATIONS } from '@/i18n'
+import { I18nProvider, TRANSLATIONS } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import {
   $agentPluginBusy,
@@ -13,9 +13,11 @@ import {
   $agentPluginsError,
   $agentPluginsOwnerKey,
   $agentPluginsProfile,
-  $agentPluginsStatus
+  $agentPluginsStatus,
+  clearAgentPluginRestartRequired
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
+import { $notifications } from '@/store/notifications'
 import { $pluginInstallRequest, closePluginInstallRequest } from '@/store/plugin-install-request'
 import { $connection, $gatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -116,6 +118,8 @@ beforeEach(() => {
   $agentPluginsOwnerKey.set(undefined)
   $agentPluginsStatus.set('ready')
   $agentPluginsError.set(null)
+  clearAgentPluginRestartRequired()
+  $notifications.set([])
   $catalogCardView.set(false)
   seedCatalog([])
   closePluginInstallRequest()
@@ -1266,5 +1270,203 @@ describe('PluginsTab on the redesigned page', () => {
     expect(stickyRow.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
     // The stored classic preference is untouched.
     expect($catalogCardView.get()).toBe(false)
+  })
+})
+
+describe('PluginsTab restart-required state (HADESK-215)', () => {
+  function renderScopedPlugins(props: ComponentProps<typeof PluginsTab>) {
+    $agentPluginsProfile.set(typeof props.profile === 'string' ? props.profile : (props.profile?.profile ?? null))
+    $agentPluginsOwnerKey.set(undefined)
+
+    return render(
+      <I18nProvider>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <PluginsHarness {...props} />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </I18nProvider>
+    )
+  }
+
+  it.each([
+    { label: 'Portal Agent Settings', redesigned: true, agentLayout: true, installedOnly: true, restartBtn: 'Restart Hermes' },
+    { label: 'Portal Capabilities cards', redesigned: true, agentLayout: false, installedOnly: false, restartBtn: 'Restart Hermes' },
+    { label: 'Classic List detail', redesigned: false, agentLayout: false, installedOnly: false, restartBtn: 'Restart gateway' }
+  ])(
+    'surfaces restart-required badge and banner in $label, clears on toggle-off, and stays scoped to its profile',
+    async ({ redesigned, agentLayout, installedOnly, restartBtn }) => {
+      $shellChoice.set(redesigned)
+      $catalogCardView.set(redesigned)
+
+      const pluginRow = {
+        description: 'Demo plugin',
+        key: 'demo-plugin',
+        name: 'demo-plugin',
+        source: 'git',
+        status: 'disabled' as const,
+        version: '1.0.0'
+      }
+
+      let currentStatus: 'disabled' | 'enabled' = 'disabled'
+
+      requestGateway.mockImplementation(async (_method, params) => {
+        if (params?.action === 'toggle') {
+          currentStatus = params.enable ? 'enabled' : 'disabled'
+
+          return {
+            ok: true,
+            unchanged: false,
+            restart_required: true,
+            gateway_reloaded: false,
+            plugin: { ...pluginRow, status: currentStatus }
+          }
+        }
+
+        return { plugins: [{ ...pluginRow, status: currentStatus }] }
+      })
+
+      $agentPlugins.set([pluginRow])
+
+      const rendered = renderScopedPlugins({
+        agentControls: redesigned ? agentLayout : true,
+        agentLayout,
+        installedOnly,
+        profile: 'workbot'
+      })
+
+      const toggle = await screen.findByRole('switch', { name: 'demo-plugin' })
+      expect(screen.queryByText('Restart required')).toBeNull()
+
+      fireEvent.click(toggle)
+
+      await screen.findByText('Restart required')
+      const banner = rendered.container.querySelector('[data-slot="plugin-restart-banner"]')
+      expect(banner).not.toBeNull()
+      expect(within(banner as HTMLElement).getByRole('button', { name: restartBtn })).toBeTruthy()
+
+      if (!redesigned) {
+        const inlineNotice = rendered.container.querySelector('[data-slot="plugin-restart-notice"]')
+        expect(inlineNotice).not.toBeNull()
+        expect(within(inlineNotice as HTMLElement).getByRole('button', { name: restartBtn })).toBeTruthy()
+      }
+
+      // A different profile must not inherit workbot's pending-restart state.
+      $agentPluginsProfile.set('default')
+      $agentPlugins.set([{ ...pluginRow, status: 'enabled' }])
+      rendered.rerender(
+        <I18nProvider>
+          <QueryClientProvider client={queryClient}>
+            <MemoryRouter>
+              <PluginsHarness
+                agentControls={redesigned ? agentLayout : true}
+                agentLayout={agentLayout}
+                installedOnly={installedOnly}
+                profile="default"
+              />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </I18nProvider>
+      )
+      await waitFor(() => expect(screen.queryByText('Restart required')).toBeNull())
+      expect(rendered.container.querySelector('[data-slot="plugin-restart-banner"]')).toBeNull()
+
+      // Switch back to workbot: pending-restart state is still shown until off or restarted.
+      $agentPluginsProfile.set('workbot')
+      $agentPlugins.set([{ ...pluginRow, status: 'enabled' }])
+      rendered.rerender(
+        <I18nProvider>
+          <QueryClientProvider client={queryClient}>
+            <MemoryRouter>
+              <PluginsHarness
+                agentControls={redesigned ? agentLayout : true}
+                agentLayout={agentLayout}
+                installedOnly={installedOnly}
+                profile="workbot"
+              />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </I18nProvider>
+      )
+      await screen.findByText('Restart required')
+      expect($notifications.get().some(n => n.kind === 'warning' && n.message.includes('demo-plugin'))).toBe(true)
+
+      // Toggling back OFF clears the pending-restart badge, banner, and warning toast even when the backend returns restart_required: true.
+      fireEvent.click(screen.getByRole('switch', { name: 'demo-plugin' }))
+
+      await waitFor(() => expect(screen.queryByText('Restart required')).toBeNull())
+      expect(rendered.container.querySelector('[data-slot="plugin-restart-banner"]')).toBeNull()
+      expect($notifications.get().some(n => n.message.includes('demo-plugin'))).toBe(false)
+    }
+  )
+
+  it('stays normal active without a restart badge when restart_required is false or omitted', async () => {
+    for (const reply of [
+      { ok: true, restart_required: false, gateway_reloaded: true },
+      { ok: true }
+    ]) {
+      cleanup()
+      $shellChoice.set(true)
+      const pluginRow = {
+        description: 'Hot plugin',
+        key: 'hot-plugin',
+        name: 'hot-plugin',
+        source: 'git',
+        status: 'disabled' as const,
+        version: '1.0.0'
+      }
+      $agentPlugins.set([pluginRow])
+      requestGateway.mockImplementation(async (_method, params) =>
+        params?.action === 'toggle'
+          ? { ...reply, plugin: { ...pluginRow, status: 'enabled' } }
+          : { plugins: [{ ...pluginRow, status: 'disabled' }] }
+      )
+
+      const rendered = renderScopedPlugins({ agentLayout: true, installedOnly: true, profile: 'workbot' })
+
+      fireEvent.click(await screen.findByRole('switch', { name: 'hot-plugin' }))
+
+      await waitFor(() =>
+        expect(screen.getByRole('switch', { name: 'hot-plugin' }).getAttribute('aria-checked')).toBe('true')
+      )
+      expect(screen.queryByText('Restart required')).toBeNull()
+      expect(rendered.container.querySelector('[data-slot="plugin-restart-banner"]')).toBeNull()
+    }
+  })
+
+  it('clears stale pending-restart state after a gateway disconnect and reconnect', async () => {
+    $shellChoice.set(true)
+    const pluginRow = {
+      description: 'Demo plugin',
+      key: 'demo-plugin',
+      name: 'demo-plugin',
+      source: 'git',
+      status: 'disabled' as const,
+      version: '1.0.0'
+    }
+    $agentPlugins.set([pluginRow])
+    let currentStatus: 'disabled' | 'enabled' = 'disabled'
+    requestGateway.mockImplementation(async (_method, params) => {
+      if (params?.action === 'toggle') {
+        currentStatus = params.enable ? 'enabled' : 'disabled'
+
+        return { ok: true, restart_required: true, gateway_reloaded: false, plugin: { ...pluginRow, status: currentStatus } }
+      }
+
+      return { plugins: [{ ...pluginRow, status: currentStatus }] }
+    })
+
+    const rendered = renderScopedPlugins({ agentLayout: true, installedOnly: true, profile: 'workbot' })
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'demo-plugin' }))
+    await screen.findByText('Restart required')
+
+    act(() => {
+      $gatewayState.set('closed')
+      $gatewayState.set('open')
+    })
+
+    await waitFor(() => expect(screen.queryByText('Restart required')).toBeNull())
+    expect(rendered.container.querySelector('[data-slot="plugin-restart-banner"]')).toBeNull()
   })
 })

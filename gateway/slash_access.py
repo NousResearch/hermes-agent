@@ -11,12 +11,17 @@ site in ``gateway/run.py`` via the live registry; never affects plain chat.
 
 from __future__ import annotations
 
+import logging
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, FrozenSet, Iterable, Optional
 
+from gateway import access_groups
 from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import whatsapp_principals
+
+logger = logging.getLogger(__name__)
 
 # Read-only floor every allowed user keeps under gating, so a non-admin can still discover what
 # they can do. ``user_allowed_commands`` only adds to this set, never restricts it.
@@ -160,22 +165,27 @@ def policy_for_source(gateway_config: Any, source: Any) -> SlashAccessPolicy:
     """
     if gateway_config is None or source is None:
         return _DISABLED_POLICY
+    policy = policy_for_chat_type(_platform_extra(gateway_config, source), getattr(source, "chat_type", None))
+    platform = getattr(source, "platform", None)
+    if policy.enabled and str(getattr(platform, "value", platform)) in _WHATSAPP_PLATFORMS:
+        return replace(policy, same_principal=_whatsapp_principal_matcher(receiving_bridge_home(source)))
+    return policy
+
+
+def _platform_extra(gateway_config: Any, source: Any) -> dict:
+    """The ``extra`` block of *source*'s platform in *gateway_config* (``{}`` when it has none)."""
     platforms = getattr(gateway_config, "platforms", None)
     platform_config = None
     if platforms is not None:
         try:
             platform_config = platforms.get(source.platform)
-        except Exception:
+        except Exception:  # health: allow BLE001 -- moved unchanged from policy_for_source: an unreadable platforms map is no platform config
             platform_config = None
     # ``extra`` from a PlatformConfig-like object, or a bare dict as some test harnesses pass.
     extra = getattr(platform_config, "extra", None)
     if not isinstance(extra, dict):
         extra = platform_config if isinstance(platform_config, dict) else {}
-    policy = policy_for_chat_type(extra, getattr(source, "chat_type", None))
-    platform = getattr(source, "platform", None)
-    if policy.enabled and str(getattr(platform, "value", platform)) in _WHATSAPP_PLATFORMS:
-        return replace(policy, same_principal=_whatsapp_principal_matcher(receiving_bridge_home(source)))
-    return policy
+    return extra
 
 
 _WHATSAPP_PLATFORMS = frozenset({"whatsapp", "whatsapp_cloud"})
@@ -223,6 +233,132 @@ def policy_for_chat_type(extra: Any, chat_type: Any) -> SlashAccessPolicy:
 __all__ = ["SlashAccessPolicy", "policy_for_chat_type", "policy_for_source", "policy_from_extra"]
 
 
+# What a server admin of a governed server (a user of an ``admin: true`` access group who is not one of
+# the bot's owners) may run: commands whose effect stays in the caller's own session, chat or server.
+# A server admin is not trusted with the host a bot shares with other servers, so everything else
+# stays with the bot's owners: restart, update, ``exec`` quick commands, approval settings and
+# permanent approvals, and whatever writes configuration, plugins, skills, memory or credentials of
+# the host, reads other sessions or the profile's memory (``/save`` exports the system prompt), lifts
+# a host limit (``/loop --forever``) or persists past the session (``/model --global``). A command
+# missing here, among them every command added later and every plugin or quick command, is the
+# owners' alone.
+SERVER_ADMIN_COMMANDS: frozenset[str] = frozenset({
+    "approve", "bg", "branch", "btw", "compress", "context", "deny", "discard", "goal", "goal-add", "moa",
+    "mute", "new", "plan", "policy", "queue", "retry", "review", "start", "status", "steer", "stop", "title",
+    "undo", "voice",
+})
+
+
+def governed_slash_policy(runner: Any, source: Any) -> Optional[SlashAccessPolicy]:
+    """Slash gating for a source from a server ``gateway.access_groups`` governs: always on there,
+    whatever the scope lists say. The bot's owners (``allow_admin_from`` of the bot's profile) are
+    its admins; a server admin who is no owner runs :data:`SERVER_ADMIN_COMMANDS`, everyone else only
+    the always-allowed floor (the policy is the sender's: built for ``source.user_id``). ``None`` for
+    an ungoverned server, and for a missing *runner* or *source* (an approval callback outside a
+    turn): the scope lists decide. An error resolving the source leaves only the floor."""
+    if runner is None or source is None:
+        return None
+    try:
+        access = access_groups.source_resolution(runner, source)
+        if not access.governed:
+            return None
+        platform = str(getattr(source.platform, "value", source.platform))
+        owners = _bot_owner_ids(runner, source)
+        server_admin = str(getattr(source, "user_id", None) or "") in _server_admin_ids(
+            runner, platform, getattr(source, "scope_id", None))
+        commands = _server_admin_commands() if server_admin else frozenset()
+    except Exception:
+        logger.warning("Slash gating for %s/%s: access group resolution failed, only %s run",
+                       getattr(source, "platform", None), getattr(source, "chat_id", None),
+                       sorted(_ALWAYS_ALLOWED_FOR_USERS), exc_info=True)
+        return _FAIL_CLOSED_POLICY
+    return SlashAccessPolicy(enabled=True, admin_user_ids=owners, user_allowed_commands=commands)
+
+
+def _server_admin_commands() -> frozenset[str]:
+    """:data:`SERVER_ADMIN_COMMANDS` that name a core command now (or a folded form of one): a plugin
+    or quick command never borrows a listed name, such as ``policy`` before the core has it."""
+    from hermes_cli.commands import FOLDED_PERMISSION_FORMS, resolve_command
+
+    return frozenset(name for name in SERVER_ADMIN_COMMANDS if name in FOLDED_PERMISSION_FORMS
+                     or getattr(resolve_command(name), "name", None) == name)
+
+
+def host_command_refusal(runner: Any, source: Any, command: Optional[str]) -> Optional[str]:
+    """The refusal of a command that acts on the host as such (a ``type: exec`` quick command) for a
+    sender of a governed server who is not one of the bot's owners; ``None`` otherwise."""
+    policy = governed_slash_policy(runner, source)
+    if policy is None or policy.is_admin(getattr(source, "user_id", None)):
+        return None
+    from agent.i18n import t
+    return t("gateway.unauthorized.admin_only", command=command, suffix="").strip()
+
+
+def _bot_owner_ids(runner: Any, source: Any) -> frozenset[str]:
+    """``allow_admin_from`` of *source*'s platform in the runner's config: only the default profile's
+    bot serves a governed server, never a profile a source was routed to."""
+    return _coerce_id_list(_platform_extra(getattr(runner, "config", None), source).get("allow_admin_from"))
+
+
+def _server_admin_ids(runner: Any, platform: str, scope_id: Any) -> frozenset[str]:
+    """The users of the governed server's admin groups (``admin: true``)."""
+    policy = access_groups.server_policy(runner, platform, scope_id)
+    return access_groups.admin_ids(policy) if policy is not None else frozenset()
+
+
+def skill_command_refusal(runner: Any, source: Any, command: str) -> Optional[str]:
+    """The reply refusing ``/<command>`` when it names a skill or a skill bundle and *source* is
+    from a governed server (``gateway.access_groups``) where no unrestricted group admits it: a
+    restricted group runs no skill or bundle command. ``None`` otherwise, decided before any skill
+    lookup for every source of an ungoverned server. An error refuses."""
+    try:
+        access = access_groups.source_resolution(runner, source)
+        if not access.governed or (access.admitted and access.group is not None and access.group.restricted is False):
+            return None
+        from agent.skill_bundles import resolve_bundle_command_key
+        from agent.skill_commands import resolve_skill_command_key
+        if resolve_bundle_command_key(command) is None and resolve_skill_command_key(command) is None:
+            return None
+    except Exception:
+        logger.warning("Refusing /%s: access group resolution failed", command, exc_info=True)
+    from agent.i18n import t
+    return t("gateway.skills.restricted_group", command=command)
+
+
+def govern_prompt_authority(authority: dict, source: Any = None) -> dict:
+    """*authority* (``approval.context.prompt_authority``) for a prompt raised in a server
+    ``gateway.access_groups`` governs: ``admins`` records the server's admins and the bot's owners,
+    who answer in place of the platform's admin lists (``gateway.approval_actor``); a wildcard in
+    ``approvers`` is dropped, so only the requester, listed approvers and those admins answer; and
+    a restricted group's requester may only deny (``approvers_only``). *source*: the chat of a
+    prompt raised outside a turn (a slash confirm), else the turn's. A governed server's prompt
+    whose source no group runs in the turn's profile any more (paused, regrouped, refused), or whose
+    sender's roles are unknown there (an internal event's turn), is approved by those admins alone.
+    Every other prompt keeps *authority* as is; an error leaves only listed approvers to approve."""
+    from gateway.session_context import access_source_scope, session_access_source
+    listed = True
+    try:
+        with access_source_scope(source) if source is not None else nullcontext():
+            access, bound = access_groups.current_access(), session_access_source()
+        if access is None and bound is None:
+            return authority
+        from gateway.run import _gateway_runner_ref
+        runner = _gateway_runner_ref()
+        if access is None and not access_groups.source_resolution(runner, bound).governed:
+            return authority
+        platform, scope_id = (access.platform, access.scope_id) if access is not None else \
+            (str(getattr(bound.platform, "value", bound.platform)), bound.scope_id)
+        owners = _bot_owner_ids(runner, bound)
+        admins = owners | _server_admin_ids(runner, platform, scope_id)
+        restricted, listed = access is None or access.restricted is not False, access is not None
+    except Exception:
+        logger.warning("Approval prompt: access group resolution failed, only listed approvers approve it",
+                       exc_info=True)
+        owners, admins, restricted = frozenset(), frozenset(), True
+    approvers = sorted(a for a in _coerce_id_list(authority.get("approvers")) if a != "*" and listed)
+    return {**authority, "approvers": approvers, "admins": sorted(admins), "owners": sorted(owners),
+            **({"approvers_only": True} if restricted else {})}
+
 
 def policy_for_runner_source(runner: Any, source: Any) -> SlashAccessPolicy:
     """Slash-gating policy from the profile whose bot received ``source``.
@@ -231,8 +367,11 @@ def policy_for_runner_source(runner: Any, source: Any) -> SlashAccessPolicy:
     configured only in a secondary profile had no PlatformConfig there and every caller came back
     unrestricted (#121705). Authorization follows the transport (bot-owning) profile, the owner
     ``RoutingIdentity.authorization_home`` already names; a served profile whose config is not cached
-    fails closed instead of inheriting the launch profile's open policy.
+    fails closed instead of inheriting the launch profile's open policy. A governed server's access
+    groups set the policy there (:func:`governed_slash_policy`).
     """
+    if (governed := governed_slash_policy(runner, source)) is not None:
+        return governed
     config = getattr(runner, "config", None)
     if not getattr(config, "multiplex_profiles", False) or source is None:
         return policy_for_source(config, source)

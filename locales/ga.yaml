@@ -740,6 +740,7 @@ gateway:
     disabled_for_platform: "Tá an scil **{name}** díchumasaithe do {platform}.\nCumasaigh í le: `hermes skills config`"
     stacked_disabled: "Tá an scil/na scileanna **{names}** sa ghlao cruachta seo díchumasaithe do {platform}.\nCumasaigh iad le: `hermes skills config`"
     stacked_load_failed: "Theip ar scileanna cruachta a lódáil do /{command}."
+    restricted_group: "⛔ Níl orduithe scile ná cuach ar nós /{command} ar fáil do do ghrúpa rochtana ar an bhfreastalaí seo."
     gate_off: "Tá cead scríofa scileanna as (skills.write_approval). Cumasaigh é le /skills approval on, ansin déan athbhreithniú ar scríobhanna stáitsithe anseo le /skills pending."
     unknown_subcommand: "Fo-ordú /skills anaithnid ar an ardán seo. Úsáid: pending, approve <id>, reject <id>, diff <id>, approval <on|off>. (Tá cuardach/suiteáil ar fáil ón CLI amháin.)"
     diff_truncated: "\n… (giorraithe — an diff iomlán i ~/.hermes/pending/skills/{pending_id}.json)"

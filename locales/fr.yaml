@@ -856,6 +856,7 @@ gateway:
       La ou les skills **{names}** de cet appel empilé sont désactivées pour {platform}.
       Activez-les avec : `hermes skills config`
     stacked_load_failed: "Échec du chargement des skills empilées pour /{command}."
+    restricted_group: "⛔ Les commandes de skills et de bundles comme /{command} ne sont pas disponibles pour votre groupe d'accès sur ce serveur."
     gate_off: "L'approbation des écritures de skills est désactivée (skills.write_approval). Activez-la avec /skills approval on, puis examinez ici les écritures en attente avec /skills pending."
     unknown_subcommand: "Sous-commande /skills inconnue sur cette plateforme. Utilisez : pending, approve <id>, reject <id>, diff <id>, approval <on|off>. (Recherche et installation : CLI uniquement.)"
     diff_truncated: |2-

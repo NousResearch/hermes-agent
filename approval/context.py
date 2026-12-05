@@ -12,6 +12,7 @@ from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
 from gateway.session_finite import finite_turn_required, hermes_launched_turn
+from gateway.slash_access import govern_prompt_authority
 from hermes_cli.config import cfg_get
 from utils import env_var_enabled, is_truthy_value
 
@@ -163,16 +164,20 @@ def _session_env(name: str) -> str:
 
 
 def prompt_authority(requester_id: str | None = None, requester_name: str | None = None,
-                     chat_type: str | None = None) -> dict:
+                     chat_type: str | None = None, *, source: object = None) -> dict:
     """Who may answer a chat prompt raised now (``gateway.approval_actor.may_answer``): its requester,
     ``approvals.approvers`` read here in the caller's profile scope (click callbacks run off-turn), and
     the chat type picking the admin scope. Omitted fields are the current turn's ACTOR (who asked):
-    empty once another sender's input joined the turn, which leaves only approvers and admins."""
+    empty once another sender's input joined the turn, which leaves only approvers and admins. In a
+    server ``gateway.access_groups`` governs, its admins and the bot's owners answer instead of the
+    platform's admin lists (``gateway.slash_access.govern_prompt_authority``); *source* names the chat
+    of a prompt raised outside a turn."""
     approvers = _get_approval_config().get("approvers")
-    return {"requester_id": str(_session_env("HERMES_SESSION_ACTOR_ID") if requester_id is None else requester_id),
-            "requester_name": str(_session_env("HERMES_SESSION_ACTOR_NAME") if requester_name is None else requester_name),
-            "chat_type": str(_session_env("HERMES_SESSION_CHAT_TYPE") if chat_type is None else chat_type),
-            "approvers": ["*"] if approvers is None else approvers}
+    return govern_prompt_authority({
+        "requester_id": str(_session_env("HERMES_SESSION_ACTOR_ID") if requester_id is None else requester_id),
+        "requester_name": str(_session_env("HERMES_SESSION_ACTOR_NAME") if requester_name is None else requester_name),
+        "chat_type": str(_session_env("HERMES_SESSION_CHAT_TYPE") if chat_type is None else chat_type),
+        "approvers": ["*"] if approvers is None else approvers}, source)
 
 
 def _get_session_platform() -> str:

@@ -740,6 +740,7 @@ gateway:
     disabled_for_platform: "**{name}** skill'i {platform} için devre dışı.\nEtkinleştirmek için: `hermes skills config`"
     stacked_disabled: "Bu yığınlı çağrıdaki **{names}** skill'leri {platform} için devre dışı.\nEtkinleştirmek için: `hermes skills config`"
     stacked_load_failed: "/{command} için yığınlı skill'ler yüklenemedi."
+    restricted_group: "⛔ /{command} gibi skill ve paket komutları bu sunucuda erişim grubunuz için kullanılamaz."
     gate_off: "Skill yazma onayı kapalı (skills.write_approval). /skills approval on ile etkinleştirin, ardından hazırlanan yazımları burada /skills pending ile inceleyin."
     unknown_subcommand: "Bu platformda bilinmeyen /skills alt komutu. Kullanım: pending, approve <id>, reject <id>, diff <id>, approval <on|off>. (Arama/kurma yalnızca CLI'dan yapılır.)"
     diff_truncated: "\n… (kısaltıldı — tam diff: ~/.hermes/pending/skills/{pending_id}.json)"

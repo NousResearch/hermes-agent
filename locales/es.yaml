@@ -740,6 +740,7 @@ gateway:
     disabled_for_platform: "La skill **{name}** está desactivada para {platform}.\nActívala con: `hermes skills config`"
     stacked_disabled: "La(s) skill(s) **{names}** de esta invocación apilada están desactivadas para {platform}.\nActívalas con: `hermes skills config`"
     stacked_load_failed: "No se pudieron cargar las skills apiladas para /{command}."
+    restricted_group: "⛔ Los comandos de skills y paquetes como /{command} no están disponibles para tu grupo de acceso en este servidor."
     gate_off: "La aprobación de escritura de skills está desactivada (skills.write_approval). Actívala con /skills approval on y luego revisa aquí las escrituras pendientes con /skills pending."
     unknown_subcommand: "Subcomando de /skills desconocido en esta plataforma. Usa: pending, approve <id>, reject <id>, diff <id>, approval <on|off>. (Buscar/instalar solo desde la CLI.)"
     diff_truncated: "\n… (truncado — diff completo en ~/.hermes/pending/skills/{pending_id}.json)"

@@ -750,6 +750,7 @@ gateway:
     disabled_for_platform: "A(z) **{name}** skill ki van kapcsolva ezen a platformon: {platform}.\nBekapcsolás: `hermes skills config`"
     stacked_disabled: "Az összefűzött hívásban szereplő **{names}** skill(ek) ki vannak kapcsolva ezen a platformon: {platform}.\nBekapcsolás: `hermes skills config`"
     stacked_load_failed: "Nem sikerült betölteni az összefűzött skilleket a /{command} parancshoz."
+    restricted_group: "⛔ A skill- és csomagparancsok, például a /{command}, ezen a szerveren nem érhetők el a hozzáférési csoportod számára."
     gate_off: "A skillírások jóváhagyása ki van kapcsolva (skills.write_approval). Kapcsold be a /skills approval on paranccsal, majd nézd át itt a várakozó írásokat a /skills pending paranccsal."
     unknown_subcommand: "Ismeretlen /skills alparancs ezen a platformon. Használható: pending, approve <id>, reject <id>, diff <id>, approval <on|off>. (A keresés/telepítés csak CLI-ből érhető el.)"
     diff_truncated: "\n… (levágva — a teljes diff itt: ~/.hermes/pending/skills/{pending_id}.json)"

@@ -740,6 +740,7 @@ gateway:
     disabled_for_platform: "Навык **{name}** выключен для {platform}.\nВключите его командой: `hermes skills config`"
     stacked_disabled: "Навык(и) **{names}** в этом составном вызове выключены для {platform}.\nВключите их командой: `hermes skills config`"
     stacked_load_failed: "Не удалось загрузить составные навыки для /{command}."
+    restricted_group: "⛔ Команды навыков и наборов, такие как /{command}, недоступны вашей группе доступа на этом сервере."
     gate_off: "Одобрение записи навыков выключено (skills.write_approval). Включите его командой /skills approval on, затем проверяйте отложенные записи здесь через /skills pending."
     unknown_subcommand: "Неизвестная подкоманда /skills на этой платформе. Используйте: pending, approve <id>, reject <id>, diff <id>, approval <on|off>. (Поиск и установка — только в CLI.)"
     diff_truncated: "\n… (обрезано — полный diff в ~/.hermes/pending/skills/{pending_id}.json)"

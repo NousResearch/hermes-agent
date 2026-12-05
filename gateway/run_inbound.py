@@ -20,7 +20,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from agent.i18n import t
-from gateway import access_groups
+from gateway import access_groups, slash_access
 from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
@@ -1148,6 +1148,8 @@ class GatewayInboundMixin(
         """Rewrite ``/<bundle>`` / ``/<skill>`` invocations into the skill prompt on ``event.text``;
         returns a reply string when the command is disabled/unknown/failed, else None.
         resolve_skill_command_key() handles the Telegram underscore/hyphen round-trip (/claude_code)."""
+        if command and (refused := slash_access.skill_command_refusal(self, source, command)):
+            return refused
         if not command or self._hm_bundle_slash_rewrite(event, source, _quick_key, command):
             return None
         try:

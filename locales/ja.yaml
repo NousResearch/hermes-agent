@@ -740,6 +740,7 @@ gateway:
     disabled_for_platform: "**{name}** スキルは {platform} では無効です。\n有効化するには: `hermes skills config`"
     stacked_disabled: "このスタック呼び出しに含まれる **{names}** スキルは {platform} では無効です。\n有効化するには: `hermes skills config`"
     stacked_load_failed: "/{command} のスタックスキルの読み込みに失敗しました。"
+    restricted_group: "⛔ /{command} などのスキル・バンドルコマンドは、このサーバーではあなたのアクセスグループでは使えません。"
     gate_off: "スキル書き込みの承認はオフです (skills.write_approval)。/skills approval on で有効化し、ステージされた書き込みを /skills pending でここからレビューしてください。"
     unknown_subcommand: "このプラットフォームでは不明な /skills サブコマンドです。使用可能: pending、approve <id>、reject <id>、diff <id>、approval <on|off>。(検索/インストールは CLI 専用です。)"
     diff_truncated: "\n… (省略 — 完全な diff は ~/.hermes/pending/skills/{pending_id}.json にあります)"

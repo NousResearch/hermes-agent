@@ -740,6 +740,7 @@ gateway:
     disabled_for_platform: "Die **{name}**-vaardigheid is vir {platform} gedeaktiveer.\nAktiveer dit met: `hermes skills config`"
     stacked_disabled: "Die **{names}**-vaardigheid(e) in hierdie gestapelde oproep is vir {platform} gedeaktiveer.\nAktiveer hulle met: `hermes skills config`"
     stacked_load_failed: "Kon nie gestapelde vaardighede vir /{command} laai nie."
+    restricted_group: "⛔ Vaardigheid- en bundelopdragte soos /{command} is nie vir jou toegangsgroep op hierdie bediener beskikbaar nie."
     gate_off: "Vaardigheid-skryfgoedkeuring is af (skills.write_approval). Aktiveer dit met /skills approval on, en hersien dan voorbereide skrywes hier met /skills pending."
     unknown_subcommand: "Onbekende /skills-subopdrag op hierdie platform. Gebruik: pending, approve <id>, reject <id>, diff <id>, approval <on|off>. (Soek/installeer is slegs via die CLI.)"
     diff_truncated: "\n… (afgekap — volledige diff in ~/.hermes/pending/skills/{pending_id}.json)"

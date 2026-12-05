@@ -740,6 +740,7 @@ gateway:
     disabled_for_platform: "مهارة **{name}** معطّلة على {platform}.\nفعّلها بـ: `hermes skills config`"
     stacked_disabled: "المهارة/المهارات **{names}** في هذا الاستدعاء المتراكب معطّلة على {platform}.\nفعّلها بـ: `hermes skills config`"
     stacked_load_failed: "فشل تحميل المهارات المتراكبة لـ /{command}."
+    restricted_group: "⛔ أوامر المهارات والحزم مثل /{command} غير متاحة لمجموعة الوصول الخاصة بك على هذا الخادم."
     gate_off: "الموافقة على كتابة المهارات معطّلة (skills.write_approval). فعّلها بـ /skills approval on، ثم راجع الكتابات المُجهَّزة هنا بـ /skills pending."
     unknown_subcommand: "أمر فرعي غير معروف لـ /skills على هذه المنصة. استخدم: pending، approve <id>، reject <id>، diff <id>، approval <on|off>. (البحث والتثبيت متاحان في سطر الأوامر فقط.)"
     diff_truncated: "\n… (مقتطع — الفرق الكامل في ~/.hermes/pending/skills/{pending_id}.json)"

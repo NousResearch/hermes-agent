@@ -740,6 +740,7 @@ gateway:
     disabled_for_platform: "**{name}** 技能在 {platform} 上已被禁用。\n启用方式：`hermes skills config`"
     stacked_disabled: "本次叠加调用中的 **{names}** 技能在 {platform} 上已被禁用。\n启用方式：`hermes skills config`"
     stacked_load_failed: "无法为 /{command} 加载叠加技能。"
+    restricted_group: "⛔ 在此服务器上，你的访问组无法使用 /{command} 等技能和技能包命令。"
     gate_off: "技能写入审批已关闭（skills.write_approval）。可用 /skills approval on 开启，然后在此处用 /skills pending 审查暂存的写入。"
     unknown_subcommand: "此平台不支持该 /skills 子命令。可用：pending、approve <id>、reject <id>、diff <id>、approval <on|off>。（搜索/安装仅限 CLI。）"
     diff_truncated: "\n…（已截断——完整 diff 见 ~/.hermes/pending/skills/{pending_id}.json）"

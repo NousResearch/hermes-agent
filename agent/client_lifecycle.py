@@ -13,6 +13,7 @@ from typing import Any, Optional
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.timeouts import get_provider_request_timeout
+from hermes_constants import OPENROUTER_BASE_URL
 from utils import base_url_host_matches, env_float
 
 logger = logging.getLogger("run_agent")  # origin module's logger name: log records / caplog filters unchanged
@@ -797,7 +798,7 @@ class ClientLifecycleMixin:
     def _resolve_env_credentials(self) -> Optional[tuple]:
         """Current ``.env``-sourced ``(api_key, base_url, default_base)`` for this provider, or ``None``.
 
-        Covers registry api-key providers and named custom providers with ``key_env``.
+        Covers registry api-key providers, OpenRouter, and named custom providers with ``key_env``.
         """
         try:
             from agent.credential_pool import get_env_prefer_dotenv
@@ -823,6 +824,13 @@ class ClientLifecycleMixin:
                 base_url = resolve_provider_base_url(
                     self.provider, api_key, pconfig.inference_base_url, env_url, bundled_only=True,
                 ).rstrip("/")
+        elif self.provider == "openrouter":
+            # Absent from PROVIDER_REGISTRY on purpose (hermes_cli/auth.py). Only the openrouter.ai default is
+            # watched: a mirror session (#10622) may hold that endpoint's own credential.
+            api_key = get_env_prefer_dotenv("OPENROUTER_API_KEY").strip()
+            if not api_key:
+                return None
+            base_url = default_base = OPENROUTER_BASE_URL.rstrip("/")
         elif self.provider == "custom":
             # Named custom provider: identity in config, credential in key_env; no key_env → nothing to watch.
             try:
@@ -868,9 +876,9 @@ class ClientLifecycleMixin:
         """Adopt ``~/.hermes/.env`` credential/base-url edits at the turn boundary (a Settings save updates ``.env``
         but a live worker keeps init-time values). Adoption rule: ``_should_adopt_env_credentials``.
 
-        Covers api-key registry providers and named custom providers with a ``key_env`` (#67935) — the
-        latter resolve to ``provider="custom"`` with no registry entry, so they are matched through the
-        runtime provider's config lookup instead.
+        Covers api-key registry providers, OpenRouter on its openrouter.ai default, and named custom
+        providers with a ``key_env`` (#67935) — the latter resolve to ``provider="custom"`` with no
+        registry entry, so they are matched through the runtime provider's config lookup instead.
         """
         if self.api_mode != "chat_completions" or getattr(self, "_fallback_activated", False):
             return False

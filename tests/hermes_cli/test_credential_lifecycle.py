@@ -228,6 +228,35 @@ def test_put_api_env_materializes_credential_pool_entry(hermes_home):
     assert matched_runtime[0].auth_type == "api_key"
 
 
+OPENROUTER_KEY_OLD = "sk-or-v1-" + "f" * 40
+OPENROUTER_KEY_NEW = "sk-or-v1-" + "g" * 40
+
+
+def test_resaving_removed_openrouter_key_returns_it_to_the_pool(hermes_home):
+    """OpenRouter is absent from PROVIDER_REGISTRY on purpose, so the save path
+    must still map OPENROUTER_API_KEY to its pool. Otherwise Settings → remove
+    suppresses ``env:OPENROUTER_API_KEY`` and a later save never lifts it: the
+    save reports success while the key stays out of the credential pool.
+    """
+    # A running Hermes has already materialized the env-seeded pool row.
+    _write_env(hermes_home, OPENROUTER_API_KEY=OPENROUTER_KEY_OLD)
+    _write_auth(hermes_home, {"openrouter": [{
+        "id": "or1", "label": "env", "auth_type": "api_key", "priority": 0,
+        "source": "env:OPENROUTER_API_KEY", "access_token": OPENROUTER_KEY_OLD,
+    }]})
+    for method, body in (
+        ("DELETE", {"key": "OPENROUTER_API_KEY"}),
+        ("PUT", {"key": "OPENROUTER_API_KEY", "value": OPENROUTER_KEY_NEW}),
+    ):
+        resp = client.request(method, "/api/env", json=body, headers=HEADERS)
+        assert resp.status_code == 200, resp.text
+
+    from agent.credential_pool import load_pool
+
+    sources = {e.source: e.access_token for e in load_pool("openrouter").entries()}
+    assert sources.get("env:OPENROUTER_API_KEY") == OPENROUTER_KEY_NEW, sources
+
+
 
 
 # ---------------------------------------------------------------------------

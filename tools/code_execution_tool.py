@@ -151,7 +151,7 @@ _TOOL_STUBS = {
 
 def _missing_hermes_tools_import_hint(m, enabled_tools) -> str:
     missing = m.group(1)
-    if missing in {"json_parse", "shell_quote", "retry"}:
+    if missing in {"json_parse", "shell_quote", "retry", "parallel"}:
         return (f"Import helpers with `from hermes_tools import {missing}`. "
                 "If that import failed, the generated module may be stale or another "
                 "hermes_tools may be first on sys.path. Check hermes_tools.__file__ "
@@ -168,7 +168,7 @@ def _missing_hermes_tools_import_hint(m, enabled_tools) -> str:
 # imports, treating tool results as strings, importing third-party packages absent from the sandbox.
 _FAILURE_HINT_RULES = (
     (r"cannot import name '(\w+)' from 'hermes_tools'", _missing_hermes_tools_import_hint),
-    (r"NameError: name '(json_parse|shell_quote|retry)' is not defined",
+    (r"NameError: name '(json_parse|shell_quote|retry|parallel)' is not defined",
      lambda m, _: f"Import {m.group(1)} before calling it: "
                   f"from hermes_tools import {m.group(1)}"),
     (r"ModuleNotFoundError: No module named '([\w.]+)'",
@@ -248,6 +248,25 @@ def retry(fn, max_attempts=3, delay=2):
             if attempt < max_attempts - 1:
                 time.sleep(delay * (2 ** attempt))
     raise last_err
+
+
+def parallel(calls):
+    """Run [(tool_name, args_dict), ...] in ONE round trip; returns results in call order.
+    Consecutive reads (web_search, web_extract, read_file, search_files) run concurrently;
+    writes and terminal() run alone, in order:
+        pages = parallel([("web_extract", {"urls": [u]}) for u in urls])
+    """
+    batch = [{"tool": c[0], "args": c[1] if len(c) > 1 else {}} for c in calls]
+    out = _call("_parallel", {"calls": batch})
+    if not isinstance(out, list):
+        return out
+    decoded = []
+    for item in out:
+        try:
+            decoded.append(json.loads(item) if isinstance(item, str) else item)
+        except (json.JSONDecodeError, TypeError):
+            decoded.append(item)
+    return decoded
 
 '''
 
@@ -607,7 +626,8 @@ def _sandbox_tools_for(enabled_tools: Optional[list[str]]) -> frozenset:
 def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
                          sandbox_tools: frozenset, *, timeout: int, max_tool_calls: int,
                          exec_start: float, session_id: Optional[str] = None,
-                         turn_id: Optional[str] = None, conversation_id: Optional[str] = None) -> str:
+                         turn_id: Optional[str] = None, conversation_id: Optional[str] = None,
+                         tool_call_id: Optional[str] = None) -> str:
     """Per-call script ship: stage hermes_tools.py + script.py in a fresh remote sandbox dir,
     serve file-RPC from a polling thread, run, clean up."""
     sandbox_dir = f"{_env_temp_dir(env)}/hermes_exec_{uuid.uuid4().hex[:12]}"
@@ -629,7 +649,8 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
         rpc_thread = threading.Thread(
             target=propagate_context_to_thread(_rpc_poll_loop), daemon=True,
             args=(env, f"{sandbox_dir}/rpc", effective_task_id, tool_call_log, tool_call_counter,
-                  max_tool_calls, sandbox_tools, stop_event, rpc_token, session_id, turn_id, conversation_id))
+                  max_tool_calls, sandbox_tools, stop_event, rpc_token, session_id, turn_id,
+                  conversation_id, tool_call_id))
         rpc_thread.start()
         # The token travels in a sourced env file, never in argv. No umask on
         # the launch command: the 700 dirs + explicit 0600 writes cover Hermes'
@@ -672,7 +693,8 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
 
 def _execute_remote(code: str, task_id: Optional[str], enabled_tools: Optional[list[str]],
                     reset: bool = False, session_id: Optional[str] = None,
-                    turn_id: Optional[str] = None, conversation_id: Optional[str] = None) -> str:
+                    turn_id: Optional[str] = None, conversation_id: Optional[str] = None,
+                    tool_call_id: Optional[str] = None) -> str:
     """Run code on the remote terminal backend: the owner's persistent remote session kernel
     (tools/code_kernel_remote.py) first, else the per-call script ship — the fail-open route when
     a kernel cannot be spawned and the only route for hosts that cannot sustain a background process."""
@@ -703,6 +725,7 @@ def _execute_remote(code: str, task_id: Optional[str], enabled_tools: Optional[l
                     max_tool_calls=max_tool_calls, reset=bool(reset),
                     idle_exit=int(_cfg.get("kernel_idle_timeout", 1800)),
                     session_id=session_id, turn_id=turn_id, conversation_id=conversation_id,
+                    tool_call_id=tool_call_id,
                 )
             except Exception:
                 logger.warning("remote session-kernel path failed; falling back to per-call", exc_info=True)
@@ -714,7 +737,8 @@ def _execute_remote(code: str, task_id: Optional[str], enabled_tools: Optional[l
             return _remote_failure(exc, exec_start, 0)
         return _run_remote_per_call(env, env_type, code, effective_task_id, sandbox_tools,
                                     timeout=timeout, max_tool_calls=max_tool_calls, exec_start=exec_start,
-                                    session_id=session_id, turn_id=turn_id, conversation_id=conversation_id)
+                                    session_id=session_id, turn_id=turn_id, conversation_id=conversation_id,
+                                    tool_call_id=tool_call_id)
 
 
 # ---- Main entry point ----
@@ -728,6 +752,7 @@ def execute_code(
     session_id: Optional[str] = None,
     turn_id: Optional[str] = None,
     conversation_id: Optional[str] = None,
+    tool_call_id: Optional[str] = None,
 ) -> str:
     """Run Python in the session's persistent kernel (local) or on the remote terminal backend,
     with RPC access to a subset of Hermes tools; returns the JSON result string. "Sandbox" means
@@ -792,7 +817,7 @@ def execute_code(
     if env_type != "local" or hosted_scope() is not None:
         return record_execution_backend("code", "remote", _execute_remote(
             code, task_id, enabled_tools, reset=bool(reset), session_id=session_id, turn_id=turn_id,
-            conversation_id=conversation_id))
+            conversation_id=conversation_id, tool_call_id=tool_call_id))
     from tools.context import is_interrupted as _is_interrupted
     # Session kernels are always on locally (one interpreter per conversation); the guards above
     # already ran for this cell, and the kernel path shares env builder, RPC server and redaction.
@@ -807,6 +832,7 @@ def execute_code(
         max_tool_calls=_cfg.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS),
         reset=bool(reset), is_interrupted=_is_interrupted,
         session_id=session_id, turn_id=turn_id, conversation_id=conversation_id,
+        tool_call_id=tool_call_id,
     ))
 
 
@@ -903,10 +929,10 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
         "Limits: 5-minute timeout, max 50 tool calls per call. Stdout over "
         "50KB shows head/tail inline; the FULL text is auto-saved to a file whose path rides in the result.\n\n"
         f"{cwd_note}\n\n"
-        "Helpers require imports: `from hermes_tools import json_parse, shell_quote, retry`. "
-        "json_parse(text) — tolerant "
-        "json.loads for terminal() output; shell_quote(s) — shlex.quote for "
-        "dynamic shell args; retry(fn, max_attempts=3, delay=2) — exponential backoff."
+        "Helpers: `from hermes_tools import json_parse, shell_quote, retry, parallel`. "
+        "json_parse(text) — tolerant json.loads; shell_quote(s) — shlex.quote; "
+        "retry(fn, max_attempts=3, delay=2) — backoff; parallel([(tool, args), ...]) — "
+        "one round trip, reads concurrent."
     )
     return {
         "name": "execute_code",
@@ -943,7 +969,8 @@ def _execute_code_handler(args: dict, **kwargs) -> str:
     return execute_code(code=code or "", task_id=kwargs.get("task_id"),
                         enabled_tools=kwargs.get("enabled_tools"), reset=bool(args.get("reset", False)),
                         session_id=kwargs.get("session_id"), turn_id=kwargs.get("turn_id"),
-                        conversation_id=kwargs.get("conversation_id"))
+                        conversation_id=kwargs.get("conversation_id"),
+                        tool_call_id=kwargs.get("tool_call_id"))
 
 
 registry.register(

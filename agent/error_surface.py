@@ -250,6 +250,22 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
         return None
 
 
+def _auth_error_in_chain(exc: BaseException) -> Optional[Any]:
+    """Return the first ``AuthError`` in ``exc``'s cause/context chain, or None."""
+    try:
+        from hermes_cli.auth_constants import AuthError
+    except ImportError:  # pragma: no cover — advisory only
+        return None
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, AuthError):
+            return cur
+        cur = cur.__cause__ or cur.__context__
+    return None
+
+
 def build_error_surface_from_exception(
     exc: BaseException, provider: str = "", model: str = "", api_key: Any = None,
 ) -> Optional[dict]:
@@ -262,6 +278,20 @@ def build_error_surface_from_exception(
         message = str(exc) or type(exc).__name__
         if _disk_full(exc):
             return _surface(LAYER_DISK, "disk_full", False, provider, model)
+        if (auth_err := _auth_error_in_chain(exc)) is not None:
+            auth_code = str(getattr(auth_err, "code", "") or "").strip()
+            if auth_code == "invalid_provider":
+                surface = _surface(LAYER_PROVIDER, "invalid_provider", False, "", model)
+                surface["message"] = message
+                return surface
+            err_provider = str(getattr(auth_err, "provider", "") or "").strip().lower()
+            fallback_provider = (provider or "").strip().lower()
+            resolved = "" if auth_code == "no_provider_configured" else (
+                err_provider if err_provider not in ("", "auto") else fallback_provider
+            )
+            if resolved == "auto":
+                resolved = ""
+            return _surface(LAYER_AUTH, "auth_permanent", False, resolved, model)
         api_like = (type(exc).__module__ or "").split(".")[0] in _API_EXC_MODULE_PREFIXES or hasattr(exc, "status_code")
         if not api_like or not isinstance(exc, Exception):
             return _surface(LAYER_GATEWAY, type(exc).__name__, True, provider, model)

@@ -837,6 +837,28 @@ describe('expired OAuth grant recovery', () => {
     screen.getByRole('button', { name: 'Sign in to Nous Portal again' }).click()
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', undefined)
   })
+
+  it('offers Nous sign-in instead of API keys when an older backend sends a bare auth surface for a signed-out Nous turn', async () => {
+    render(
+      <MemoryRouter>
+        <LocationProbe />
+        <Harness
+          assistant={failedMessage(
+            { code: 'auth_permanent', layer: 'auth', retryable: false },
+            '⚠️ Hermes is not logged into Nous Portal.'
+          )}
+        />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText(/Nous Portal sign-in expired/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Update API key' })).toBeNull()
+
+    const before = screen.getByTestId('location').textContent
+    screen.getByRole('button', { name: 'Sign in to Nous Portal again' }).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', undefined)
+    expect(screen.getByTestId('location').textContent).toBe(before)
+  })
 })
 
 describe('message timeline timestamps', () => {

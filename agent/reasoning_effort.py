@@ -281,6 +281,20 @@ def declared_reasoning_efforts(
     return ()
 
 
+def explicit_route_efforts(
+    provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
+) -> tuple[str, ...]:
+    """The levels a route's model EXPLICITLY declares: the user's per-model ``reasoning_efforts``,
+    else the managed local catalog's chat-template list; ``()`` when neither names any (the route
+    then takes the generic vocabulary). The entry clamp and the Desktop/``/reasoning`` level menus
+    read this one answer, so a menu never offers a level the wire would remap."""
+    declared = declared_reasoning_efforts(provider, model, base_url)
+    if declared:
+        return declared
+    from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
+    local = managed_reasoning_efforts(provider or "", base_url or "", model or "")
+    # llama-server turns thinking off for ``none`` itself, so a chat template never sees that level.
+    return ("none", *local) if local else ()
 
 
 def route_supported_efforts(
@@ -297,13 +311,7 @@ def route_supported_efforts(
     if (provider or "").strip().lower() == "openai-codex":
         supported = codex_supported_efforts(model)
         return (*supported, "ultra") if api_mode == "codex_app_server" and "max" in supported else supported
-    declared = declared_reasoning_efforts(provider, model, base_url)
-    if declared:
-        return declared
-    from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
-    local = managed_reasoning_efforts(provider or "", base_url or "", model or "")
-    # llama-server turns thinking off for ``none`` itself, so a chat template never sees that level.
-    return ("none", *local) if local else OPENAI_COMPAT_WIRE_EFFORTS
+    return explicit_route_efforts(provider, model, base_url) or OPENAI_COMPAT_WIRE_EFFORTS
 
 
 def chat_endpoint_efforts(model: Optional[str], base_url: Optional[str]) -> tuple[str, ...]:

@@ -66,4 +66,7 @@ def finish_worker_boot() -> None:
     """
     import hermes_bootstrap
 
+    # Bootstrap may still relaunch with the payload intact. The job that takes
+    # durable ownership next must run without on-demand dependency installs.
+    os.environ["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
     os.environ.pop(WORKER_MARKER, None)

@@ -762,12 +762,57 @@ def _newest_workspace_verify(
     ).fetchone()
 
 
+def _conversation_lineage(session_id: str) -> list[str]:
+    """Ids of the compression lineage ``session_id`` belongs to: ancestors and roll descendants.
+
+    Verification state is keyed ``(session_id, root)``, but compression ROTATES the physical
+    id mid-conversation, so the edit and the passing run can land on two different keys —
+    in either direction (the edit on the id that was rotated away, the run on its roll child,
+    or the reverse). A lookup keyed on one id then honestly reports "no evidence for this
+    key" forever, because the dead id never runs a command again.
+
+    The set is the SAME compression lineage the session store uses to define one conversation
+    (``_LINEAGE_CTE_SQL``), so a /branch, delegate or tool fork stays out of scope: those are
+    separate conversations, not continuations of this one.
+
+    Fails soft to ``[session_id]``: an unreadable chain must neither invent evidence nor hide
+    the caller's own row behind a failed walk.
+    """
+    sid = str(session_id or "")
+    if not sid:
+        return []
+    try:
+        state_db = get_hermes_home() / "state.db"
+        if not state_db.exists():
+            return [sid]
+        from persistence.sqlite.conversation._store.sessions import _LINEAGE_CTE_SQL
+
+        conn = sqlite3.connect(str(state_db))
+        try:
+            # Read-only: this lookup must never write schema or journals into the live
+            # session store (no _ensure_schema here, unlike _connect()).
+            conn.execute("PRAGMA query_only=1")
+            rows = conn.execute(_LINEAGE_CTE_SQL + "SELECT id FROM lineage", (sid, sid)).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return [sid]
+    ids = [str(row[0]) for row in rows if row and row[0]]
+    return ids or [sid]
+
+
 def verification_status(*, session_id: str | None, cwd: str | Path | None) -> dict[str, Any]:
     """Return the best known verification state for a session/workspace.
 
     Evidence recorded before the latest edit is reported as ``stale``. A
     ``hermes verify`` event for the same ``root`` that is at least as new as
     that edit satisfies the guard even if another session recorded it.
+
+    The lookup covers the session's whole compression LINEAGE (see
+    :func:`_conversation_lineage`): a rotation landing mid-edit splits one logical
+    session across two keys, and the evidence must not be lost to that split. The
+    newest evidence in the lineage wins, compared against every edit in that
+    lineage, so an ancestor's old green run cannot mask a descendant's edit.
     """
     if not _ledger_enabled():
         return {"status": "disabled", "evidence": None}
@@ -777,31 +822,56 @@ def verification_status(*, session_id: str | None, cwd: str | Path | None) -> di
 
     sid = str(session_id or "default")
     root = _root_for(facts, cwd)
+    lineage = _conversation_lineage(sid)
     with _DB_LOCK, _transaction() as conn:
-        state = conn.execute(
-            "SELECT last_event_id, last_edit_at, changed_paths_json"
-            " FROM verification_state WHERE session_id = ? AND root = ?",
-            (sid, root),
-        ).fetchone()
-        if state is None:
-            return {"status": "unverified", "evidence": None, "root": root, "session_id": sid, "changed_paths": []}
-        event = None
-        if state["last_event_id"] is not None:
-            event = conn.execute("SELECT * FROM verification_events WHERE id = ?", (state["last_event_id"],)).fetchone()
-        last_edit_at = state["last_edit_at"]
-        stale = bool(event is not None and last_edit_at and last_edit_at > event["created_at"])
+        rows: list[tuple[str, sqlite3.Row]] = []
+        for candidate in lineage:
+            state = conn.execute(
+                "SELECT last_event_id, last_edit_at, changed_paths_json"
+                " FROM verification_state WHERE session_id = ? AND root = ?",
+                (candidate, root),
+            ).fetchone()
+            if state is not None:
+                rows.append((candidate, state))
+
+        # The newest evidence in the WHOLE lineage wins, and only while no edit in
+        # that same lineage is newer than it: comparing across the chain (rather
+        # than row by row) is what stops an ancestor's old green run from masking
+        # a descendant's edit.
+        newest_edit_at: str | None = None
+        newest_edit_row: sqlite3.Row | None = None
+        event: dict[str, Any] | None = None
+        for _candidate, state in rows:
+            edit_at = state["last_edit_at"]
+            if edit_at and (newest_edit_at is None or edit_at > newest_edit_at):
+                newest_edit_at = edit_at
+                newest_edit_row = state
+            if state["last_event_id"] is None:
+                continue
+            candidate_event = conn.execute(
+                "SELECT * FROM verification_events WHERE id = ?", (state["last_event_id"],)
+            ).fetchone()
+            if candidate_event is None:
+                continue
+            if event is None or candidate_event["created_at"] > event["created_at"]:
+                event = dict(candidate_event)
+
+        stale = bool(event is not None and newest_edit_at and newest_edit_at > event["created_at"])
         if event is None or stale:
-            shared = _newest_workspace_verify(conn, root=root, since=last_edit_at)
+            shared = _newest_workspace_verify(conn, root=root, since=newest_edit_at)
             if shared is not None:
-                event = shared
+                event = dict(shared)
                 stale = False
 
-        result = {
-            "evidence": None, "root": root, "session_id": sid,
-            "changed_paths": _load_changed_paths(state["changed_paths_json"]),
-        }
-        if event is None:
-            return {"status": "unverified", **result}
+    # The session's own row still owns changed_paths when it has one; otherwise
+    # the row holding the newest edit describes what the lineage last saw change.
+    own_row = next((state for candidate, state in rows if candidate == sid), None)
+    source_row = own_row if own_row is not None else newest_edit_row
+    changed_paths = _load_changed_paths(
+        source_row["changed_paths_json"] if source_row is not None else "[]"
+    )
 
-        evidence = dict(event)
-        return {"status": "stale" if stale else evidence["status"], **result, "evidence": evidence}
+    result = {"evidence": None, "root": root, "session_id": sid, "changed_paths": changed_paths}
+    if event is None:
+        return {"status": "unverified", **result}
+    return {"status": "stale" if stale else event["status"], **result, "evidence": event}

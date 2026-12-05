@@ -3205,21 +3205,15 @@ def _run_one_job_body(
         _deferred_agents: list = []
 
         def _teardown_deferred() -> None:
-            # run_job's finally still hands back the agent when it raises; tear it down here so a failed run
-            # never leaks its async resources (#10200), then re-raise into the outer handler. BaseException
-            # (not just Exception) so a KeyboardInterrupt/SystemExit mid-run still triggers teardown before
-            # propagating.
-            # Tear down the deferred agent(s) now that save + delivery have run (or raised). Must happen on
-            # every path so cron agents never leak their subprocesses/clients (#10200).
+            # Even when run_job raises, its finally hands back the agent for teardown (#10200).
             for _deferred_agent in _deferred_agents:
                 _teardown_cron_agent(_deferred_agent, job["id"])
 
         _run_kwargs = {
             "defer_agent_teardown": _deferred_agents,
             "extra_prompt": extra_prompt,
+            "cancel_event": fence.cancel_event,
             "execution_id": execution_id}
-        if fence.cancel_event is not None:
-            _run_kwargs["cancel_event"] = fence.cancel_event
         outcome = _run_job_unless_cancelled(
             run_job, job, _run_kwargs, _teardown_deferred, fence, execution_id, fire_owner)
         if outcome is None:  # an operator cancel stopped it and is already booked
@@ -3230,6 +3224,10 @@ def _run_one_job_body(
             _teardown_deferred()
             _record_fire_ownership_lost(job, fire_owner, execution_id)
             return True
+
+        if job.get("_drain_refused_slot"):
+            from cron.scheduler_gateway_gate import defer_refused_slot
+            return defer_refused_slot(job, execution_id)
 
         success, error, agent_declared = _apply_agent_failure_marker(job, success, error, final_response)
 

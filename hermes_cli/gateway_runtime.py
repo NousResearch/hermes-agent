@@ -376,6 +376,13 @@ def _update_fenced(homes) -> bool:
     return False
 
 
+def gateway_update_fenced(home: Path) -> bool:
+    """Whether an update fences this gateway's profile, launch home or install root."""
+    from hermes_constants import get_default_hermes_root, get_process_hermes_home
+
+    return _update_fenced({home, get_process_hermes_home(), get_default_hermes_root()})
+
+
 def _fenced_verdict(home: Path, timeout: float) -> GatewayDiscovery:
     """What ensure answers while an update owns the install. The update's own drain
     (``pause-for-update``) is a restart's after-turn wait whose owner may hold a turn parked on
@@ -449,8 +456,6 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
         RuntimeStartError, discover_existing_gateway_service, remaining,
         start_existing_gateway_service,
     )
-    from hermes_constants import get_default_hermes_root, get_process_hermes_home
-
     from hermes_cli.gateway_launchd_runtime import GatewayJob
     from hermes_cli.gateway_runtime_progress import StartRunway
     runway = StartRunway(timeout, DEFAULT_ENSURE_TIMEOUT)
@@ -468,8 +473,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     delay = 0.025
     try:
         while True:
-            # The install-root marker also covers profiles.
-            if _update_fenced({home, get_process_hermes_home(), get_default_hermes_root()}):
+            if gateway_update_fenced(home):
                 return _fenced_verdict(home, remaining(deadline))
             # Sampled before every probe, for the starts this call awaits (``waiting``: one it saw
             # pending, joined or started, multiplexer root included), so a probe that spent its whole

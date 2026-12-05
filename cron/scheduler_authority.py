@@ -53,6 +53,25 @@ def _lift_pause(job_id, pause):
             pass
 
 
+def _note_drain_refusal(job, exc):
+    """Only a definite refusal can give a scheduled occurrence back to the ticker."""
+    from cron.constants import is_recurring
+    from cron.execution_identity import current_cron_execution
+    from hermes_cli.gateway_client import GatewayRPCError, GatewayUnavailableError
+    from persistence.core.errors import AuthorityRefusal
+
+    draining = (
+        isinstance(exc, GatewayUnavailableError) and exc.state == 'draining'
+        or isinstance(exc, (AuthorityRefusal, GatewayRPCError)) and str(exc) == 'runtime_draining'
+    )
+    if not draining or not is_recurring(job) or not job.get('fire_claim'):
+        return
+    fire = current_cron_execution()
+    if (fire and fire.source == 'builtin' and fire.scheduled_instant
+            and fire.execution_id == job.get('execution_id') and fire.job_id == job['id']):
+        job['_drain_refused_slot'] = fire.scheduled_instant
+
+
 def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id=None):
     from gateway.session_cron import owner_for_home, operation
     from hermes_cli.gateway_client import connect_gateway
@@ -79,6 +98,13 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         root.mkdir(parents=True, exist_ok=True)
         atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
 
+    def refusal(exc):
+        _note_drain_refusal(job, exc)
+        error = f'{error_type_name(exc)}: {exc}'
+        result = (False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error)
+        record.update(refusal=result, job=dict(job))
+        return result
+
     async def save():
         # ``observe`` runs on the owner loop when this process owns the profile: the fsynced journal
         # write (file and directory) waits in a worker, and still completes before the next step.
@@ -97,12 +123,9 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             if owner is not None or isinstance(exc, GatewayRPCError):
                 state = await call('recover', params)
                 if state['status'] == 'missing':
-                    error = f'{error_type_name(exc)}: {exc}'
-                    result = [False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error]
-                    record['refusal'] = result
-                    record['job'] = dict(job)
+                    result = refusal(exc)
                     await save()
-                    return tuple(result)
+                    return result
                 if state['status'] not in {'queued', 'started', 'terminal'}:
                     raise
                 # Admitted before the answer was lost: observe it through the recovered receipt.
@@ -150,8 +173,10 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
     except Exception as exc:
         if attempted:
             raise CronExecutionUnknown(f'Cron execution unverified; reconcile {journal}: {exc}') from exc
-        error = f'{error_type_name(exc)}: {exc}'
-        return False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error
+        result = refusal(exc)
+        if job.get('_drain_refused_slot'):
+            write_journal()  # a restart may interrupt the firer before it returns the slot
+        return result
 
 def _retire_deleted_job(state, params, journal):
     """Retire the admission of a job deleted before its receipt was recovered, publishing nothing.
@@ -207,6 +232,10 @@ def reconcile_pending(*, allow_connect=True):
                 journal.unlink(missing_ok=True)
                 continue
             if 'refusal' in record:
+                if record['job'].get('_drain_refused_slot'):
+                    from cron.scheduler_gateway_gate import defer_refused_slot
+                    defer_refused_slot(record['job'], params['request_id'], recovered=True)
+                    continue
                 state = {'status': 'terminal', 'result': record['refusal'], 'job': record['job']}
             else:
                 owner = owner_for_home(get_hermes_home())

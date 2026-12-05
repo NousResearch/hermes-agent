@@ -103,10 +103,10 @@ type RemovedComposer = MutableRefObject<(() => void) | null>
 /** The room's composer, and the ONLY owner of its text while it is live: a keystroke re-renders this leaf and
  *  the input, never the room transcript behind it. The room writes text in (restored draft, a handed-back
  *  intent, a Reply tag) as a numbered ``write``; ``onSubmit`` hands back the words of a Send. */
-function RoomComposerBar({ attachLocked, attachments, attachmentsDisabled, binding, busy, canSendWhen, compose, driver, labels, mentionMembers, onChangeAttachments, onUploadingChange, onSubmit, pending, removedComposer, reply, sendLabel, status, text, uploads, uploader, write, writeSeq }: {
-  attachLocked: boolean; attachments: Attachment[]; attachmentsDisabled: boolean; binding: CanonicalGroupBinding; busy: boolean
+function RoomComposerBar({ attachLocked, attachments, attachmentsDisabled, binding, canSendWhen, compose, driver, focusSeq, labels, mentionMembers, onChangeAttachments, onUploadingChange, onSubmit, pending, removedComposer, reply, sendLabel, status, text, uploads, uploader, write, writeSeq }: {
+  attachLocked: boolean; attachments: Attachment[]; attachmentsDisabled: boolean; binding: CanonicalGroupBinding
   canSendWhen: (text: string) => boolean; compose: (text: string, event: ClipboardEvent | DragEvent, data: DataTransfer | null) => void
-  driver: boolean; labels: CanonicalGroupLabels; mentionMembers: { name: string; handle: string; display_name: string | undefined }[]
+  driver: boolean; focusSeq: number; labels: CanonicalGroupLabels; mentionMembers: { name: string; handle: string; display_name: string | undefined }[]
   onChangeAttachments: (attachments: Attachment[]) => void; onUploadingChange: (uploading: boolean) => void
   onSubmit: (text: string) => void; pending: boolean; removedComposer: RemovedComposer; reply: RoomReply | null; sendLabel: string
   status: ReactNode; text: string; uploader: RefObject<CanonicalGroupUploader | null>; uploads: boolean
@@ -124,12 +124,13 @@ function RoomComposerBar({ attachLocked, attachments, attachmentsDisabled, bindi
   }, [write.text, writeSeq])
   // ``removedComposer`` is a stable ref from the room: clearing the reply chip re-runs on the counter alone.
   useLayoutEffect(() => { if (cancelReply) {removedComposer.current?.()} }, [cancelReply, removedComposer])
-  const canSend = canSendWhen(draft)
-
-  // Focus after its text lands (a Reply tag, a write): the caret belongs at the end of what was just written.
+  // A numbered focus request (a Reply tag) is the room's, not the mount's: a room switch must not grab focus,
+  // and a keystroke never re-runs it. It lands one effect after the write above, so the caret sits at the end of
+  // the text the room just put in.
   useLayoutEffect(() => {
-    if (composerInput.current) {focusComposerEnd(composerInput)}
-  }, [])
+    if (focusSeq) {focusComposerEnd(composerInput)}
+  }, [focusSeq])
+  const canSend = canSendWhen(draft)
 
   return <div className="px-4">
     <RoomComposer
@@ -175,9 +176,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const writeDraft = (text: string) => { draftText.current = text; setDraftSeq(seq => seq + 1) }
   // Clearing the reply chip: the composer leaf runs this through a stable ref instead of owning draft state.
   const removedComposer = useRef<(() => void) | null>(null)
-  // The room focuses the end of the composer (a DOM ref cannot be handed between components) after a Reply tag.
-  const inputRef = useRef<HTMLTextAreaElement>(null)
-  const focusedComposer = useRef<(() => void) | null>(null)
+  // A numbered focus request the composer leaf honours: only the room asks for it (a Reply tag), so mounting or
+  // switching rooms never grabs focus and a keystroke never re-runs it.
+  const [focusSeq, setFocusSeq] = useState(0)
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [uploading, setUploading] = useState(false)
   const [restored, setRestored] = useState(false)
@@ -203,7 +204,6 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const [reply, setReply] = useState<RoomReply | null>(null)
   // A handed-back journal entry keeps its thread even without a visible reply chip.
   const draftThread = useRef<string | undefined>(undefined)
-  const composerInput = useRef<HTMLTextAreaElement>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const scroller = useStickToBottom()
   // An intent handed back for editing (nothing of it admitted): the next Send replaces it.
@@ -716,7 +716,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     })
   })
 
-  // Hover Reply: continue that message's thread, addressed to the member who wrote it.
+  // Hover Reply: continue that message's thread, addressed to the member who wrote it. The write and the focus
+  // request are separately numbered so the leaf puts the caret after the tag it just received.
   const replyTo = (member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) => {
     setReply({ member, name: member ? canonicalMemberName(member) : author, quote: text.split('\n').map(line => line.trim()).find(Boolean) ?? '', thread })
 
@@ -725,7 +726,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       writeDraft(draftText.current.trimStart().startsWith(tag) ? draftText.current : `${tag} ${draftText.current}`)
     }
 
-    focusedComposer.current?.()
+    setFocusSeq(seq => seq + 1)
   }
 
   // Text pastes stay in the composer; only files go through the picker's upload.
@@ -746,12 +747,10 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const canSendWhen = (text: string) =>
     canSendNow({ restored, busy, stopping, uploading, pending: !!pending, text, attachments: attachments.length, driver: !!driver })
 
-  // Handles the leaf cannot make for itself, published once: clearing the Reply chip (the thread is the room's),
-  // and focusing the end of the composer after a Reply tag lands. Neither mirrors a reactive store.
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- room callbacks for the composer leaf, not a store mirror
+  // The one handle the leaf cannot make for itself: clearing the Reply chip (the thread is the room's).
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- room callback for the composer leaf, not a store mirror
   useEffect(() => {
     removedComposer.current = () => { draftThread.current = undefined; setReply(null) }
-    focusedComposer.current = () => focusComposerEnd(inputRef)
 
     return () => { removedComposer.current = null }
   }, [])
@@ -793,8 +792,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       {restoredPending && <p className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)] px-4 pb-1 text-[0.6875rem] text-(--ui-text-tertiary)" role="status">{labels.restoredPendingSend}</p>}
       {sendHint && <p aria-live="polite" className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)] px-4 pb-1 text-xs text-(--ui-text-secondary)">{sendHint}</p>}
       <RoomComposerBar attachLocked={composerLocked} attachments={attachments} attachmentsDisabled={offersGroupMethod(methods, 'groups.attachment.download')}
-        binding={binding} busy={busy} canSendWhen={canSendWhen} compose={(text, event, data) => attachTransfer(event, data, text)}
-        driver={!!driver} labels={labels} mentionMembers={mentionMembers} onChangeAttachments={setAttachments} onSubmit={send}
+        binding={binding} canSendWhen={canSendWhen} compose={(text, event, data) => attachTransfer(event, data, text)}
+        driver={!!driver} focusSeq={focusSeq} labels={labels} mentionMembers={mentionMembers} onChangeAttachments={setAttachments} onSubmit={send}
         onUploadingChange={setUploading} pending={!!pending} removedComposer={removedComposer} reply={reply} sendLabel={pending ? labels.retry : labels.send}
         status={<CanonicalGroupCycle cycle={cycle} driver={driver} labels={labels} members={members} statuses={statuses} />}
         text={draftText.current} uploader={uploader} uploads={attachUploads} write={{ seq: draftSeq, text: draftText.current }} writeSeq={draftSeq} />

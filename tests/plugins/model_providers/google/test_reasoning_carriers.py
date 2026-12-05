@@ -50,3 +50,36 @@ def test_gemini_native_text_turn_signature_is_captured_and_replayed_on_the_last_
         wire = shape_wire_carriers(msgs, model="gemini-3.6-flash", base_url="https://generativelanguage.googleapis.com/v1beta")
         contents, _ = _build_gemini_contents(wire, is_gemini3=True)
         assert contents[1]["parts"][-1] == {"text": "391", "thoughtSignature": "SIG_TEXT"}
+
+
+def test_anthropic_native_thinking_records_are_not_replayed_on_openai_compatible_wire():
+    """Anthropic-signed thinking records from a pre-fallback Claude turn make
+    OpenRouter answer HTTP 500; they must never reach the OpenAI-compatible wire."""
+    thinking = {"type": "thinking", "thinking": "...", "signature": "ANTROPIC_SIG"}
+    redacted = {"type": "redacted_thinking", "data": "OPAQUE"}
+    carrier = {"type": "hermes.native_assistant", "extra_content": {"google": {"thought_signature": "GEM"}}}
+    other = {"type": "reasoning.summary", "summary": "keep me"}
+    history = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a", "reasoning_details": [thinking]},
+        {"role": "assistant", "content": "b", "reasoning_details": [redacted, other]},
+        {"role": "assistant", "content": "c", "reasoning_details": [thinking, carrier]},
+    ]
+
+    wire = shape_wire_carriers(history, model="moonshotai/kimi-k3.1-pro", base_url="https://openrouter.ai/api/v1")
+
+    assert all(not any(d.get("type") in ("thinking", "redacted_thinking")
+                       for d in (m.get("reasoning_details") or []) if isinstance(d, dict)) for m in wire[1:])
+    assert wire[2]["reasoning_details"] == [other]  # unrelated carrier shapes survive
+    # Non-assistant messages and their keys are untouched; input is never mutated.
+    assert wire[0] is history[0]
+    assert history[1]["reasoning_details"] == [thinking]
+    assert history[3]["reasoning_details"] == [thinking, carrier]
+
+
+def test_native_thinking_is_dropped_even_without_a_hermes_carrier_record():
+    """An assistant row can carry only Anthropic thinking records (no native carrier)."""
+    msg = {"role": "assistant", "content": "a",
+           "reasoning_details": [{"type": "redacted_thinking", "data": "X"}]}
+    wire = shape_wire_carriers([msg], model="qwen-4-max", base_url="https://openrouter.ai/api/v1")
+    assert wire[0] == {"role": "assistant", "content": "a"}

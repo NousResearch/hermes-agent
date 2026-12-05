@@ -8,7 +8,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from cron.jobs import create_job, get_due_jobs, get_job, load_jobs, pause_job, resume_job, save_jobs
+from cron.jobs import (
+    claim_job_for_fire, create_job, get_due_jobs, get_job, load_jobs, pause_job, resume_job, save_jobs,
+    trigger_job,
+)
 
 
 def test_a_copy_paused_by_a_transfer_resumes_at_its_next_future_run(hermes_home, fake_clock):
@@ -107,3 +110,45 @@ def test_a_later_stale_error_on_the_resumed_copy_is_still_re_armed(hermes_home, 
     tick(verbose=False, headless=True)
 
     assert _fired(witness) == 1
+
+
+def test_a_fresh_error_long_after_the_resume_waits_for_its_next_run(hermes_home, tmp_path):
+    """Staleness counts from the LATER of the resume and the last run: a copy resumed long ago
+    whose own run just failed is retrying on schedule, not stuck, so it is not re-armed early."""
+    from cron.scheduler import tick
+    witness = tmp_path / "fired.txt"
+    job = _failed_long_ago(hermes_home, witness)
+    pause_job(job["id"], reason="transfer", skip_missed=True)
+    resume_job(job["id"])
+    now = datetime.now(UTC)
+    rows = load_jobs()
+    next(r for r in rows if r["id"] == job["id"]).update(
+        skip_missed_resumed_at=(now - timedelta(hours=30)).isoformat(),
+        last_run_at=(now - timedelta(minutes=10)).isoformat(), last_status="error",
+        next_run_at=(now + timedelta(minutes=50)).isoformat())
+    save_jobs(rows)
+
+    tick(verbose=False, headless=True)
+
+    assert _fired(witness) == 0
+
+
+@pytest.mark.parametrize("run_now", [
+    lambda job_id: trigger_job(job_id),
+    lambda job_id: claim_job_for_fire(job_id, force=True),
+], ids=["trigger", "forced-claim"])
+def test_running_a_transfer_paused_copy_makes_its_later_resume_ordinary(hermes_home, fake_clock, run_now):
+    """Run now (or a forced fire) makes the copy runnable and clears the transfer's marker, so a
+    later ordinary pause and resume keeps an overdue slot instead of skipping it."""
+    hermes_home.set_timezone("UTC")
+    fake_clock.freeze(datetime(2026, 9, 16, 17, 0, 0, tzinfo=UTC))
+    job = create_job(prompt="daily pipeline", schedule="30 1 * * *", deliver="local")
+    pause_job(job["id"], reason="transfer", skip_missed=True)
+    assert run_now(job["id"])
+    pause_job(job["id"])
+    slot = datetime(2026, 9, 16, 1, 30, 0, tzinfo=UTC).isoformat()
+    stored = load_jobs()
+    next(r for r in stored if r["id"] == job["id"])["next_run_at"] = slot
+    save_jobs(stored)
+
+    assert resume_job(job["id"])["next_run_at"] == slot

@@ -576,6 +576,24 @@ def test_a_job_an_older_writer_saved_without_an_id_arrives_paused(homes, monkeyp
     assert legacy["id"] == "legacy01" and legacy["state"] == "paused"
 
 
+def test_a_recurring_job_left_in_state_error_arrives_paused(homes, monkeypatch):
+    """``mark_job_run`` leaves a recurring job whose next run it could not compute enabled in
+    ``state: error``, and the due scan still fires it once it heals: it is a copy that could run."""
+    from cron import jobs as cron_jobs
+    src, dst, tmp = homes
+    (src / "cron/jobs.json").unlink()
+    with cron_jobs.use_cron_store(src):
+        job = cron_jobs.create_job("Summarize the notes.", "every 1d", name="Stuck")
+        rows = cron_jobs.load_jobs()
+        next(r for r in rows if r["id"] == job["id"]).update(state="error", next_run_at=None)
+        cron_jobs.save_jobs(rows)
+
+    _import(monkeypatch, dst, _backup(monkeypatch, src, tmp / "src.zip"), keep_host=True,
+            messaging_off=True, routines_paused=True)
+
+    assert not cron_jobs.is_job_runnable(_jobs(dst)["Stuck"])
+
+
 def test_moving_a_transferred_routine_over_runs_each_occurrence_once(homes, monkeypatch):
     """Pause there, resume here: the receiver's copy starts at its next future run, so the occurrence
     the sender already ran is not run again. A job the user had paused keeps its own resume."""

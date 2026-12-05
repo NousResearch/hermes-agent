@@ -30,9 +30,12 @@ def test_dashboard_service_resets_home(
 
     Since the dashboard requires an auth provider on non-loopback binds,
     we bind to 127.0.0.1 where the auth gate doesn't engage, and check
-    the process env.
+    the process env. A provisioned session token on a loopback bind is one
+    of the cases where the gateway's Webapp cannot take the dashboard's
+    address, so the slot still starts ``hermes dashboard`` there.
     """
-    start_container(built_image, container_name, "HERMES_DASHBOARD=1", "HERMES_DASHBOARD_HOST=127.0.0.1")
+    start_container(built_image, container_name, "HERMES_DASHBOARD=1", "HERMES_DASHBOARD_HOST=127.0.0.1",
+                    "HERMES_DASHBOARD_SESSION_TOKEN=" + "t" * 43)
 
     # Wait for the supervised dashboard process, then read its HOME from
     # /proc/<pid>/environ (the real runtime environment, not the script text).

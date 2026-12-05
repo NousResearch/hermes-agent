@@ -7,6 +7,7 @@ opening an old DB is always safe.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import secrets
@@ -393,6 +394,8 @@ def restore_project(conn: sqlite3.Connection, project_id: str) -> bool:
 
 def delete_project(conn: sqlite3.Connection, project_id: str) -> bool:
     """Hard-delete a project and its folders (cascade)."""
+    with write_txn(conn):
+        conn.execute("DELETE FROM project_meta WHERE key = ?", (_archived_sessions_key(project_id),))
     return _execute_rowcount(conn, "DELETE FROM projects WHERE id = ?", (project_id,)) > 0
 
 
@@ -507,3 +510,29 @@ def branch_name_for(project: Project, task_id: str, *, title: str = "") -> str:
     base = f"{project.slug or _slugify(project.name)}/{task_id}"
     tslug = _BRANCH_SAFE_RE.sub("-", str(title).strip().lower()).strip("-")[:40].strip("-") if title else ""
     return f"{base}-{tslug}" if tslug else base
+
+
+# --- Sessions archived together with their project (project_meta KV) ----------
+
+def _archived_sessions_key(project_id: str) -> str:
+    return f"archived_sessions:{project_id}"
+
+
+def record_archived_sessions(conn: sqlite3.Connection, project_id: str, session_ids: list[str]) -> None:
+    """Remember which chats a group archive took, so restoring the group returns exactly those and
+    not chats the user archived on their own earlier."""
+    with write_txn(conn):
+        _upsert_meta_locked(conn, _archived_sessions_key(project_id), json.dumps(session_ids))
+
+
+def take_archived_sessions(conn: sqlite3.Connection, project_id: str) -> list[str]:
+    """The chats recorded by ``record_archived_sessions`` (cleared by the read)."""
+    key = _archived_sessions_key(project_id)
+    raw = _get_meta(conn, key)
+    with write_txn(conn):
+        conn.execute("DELETE FROM project_meta WHERE key = ?", (key,))
+    try:
+        ids = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []

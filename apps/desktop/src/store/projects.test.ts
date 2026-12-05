@@ -19,6 +19,7 @@ import {
   addProjectFolder,
   addProjectFolders,
   applyRenamedSessionTitle,
+  archiveProjectGroup,
   createProject,
   deleteProject,
   enterProject,
@@ -31,6 +32,7 @@ import {
   refreshProjects,
   refreshProjectTree,
   resolveNewSessionCwd,
+  restoreProjectGroup,
   scanAndRecordRepos,
   startWorkInRepo,
   updateProject
@@ -746,6 +748,89 @@ describe('project writes while viewing all profiles', () => {
       expect($projects.get()).toEqual([])
     }
   )
+})
+
+describe('archive group', () => {
+  const info = (archived: boolean): ProjectInfo => ({
+    archived,
+    board_slug: null,
+    color: null,
+    created_at: 0,
+    description: null,
+    folders: [],
+    icon: null,
+    id: 'p_a',
+    name: 'A',
+    primary_path: '/work/a',
+    slug: 'a'
+  })
+
+  const row = (id: string) => ({ id, source: 'desktop' }) as never
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    $activeProjectId.set(null)
+    $projectsRpcAvailable.set(null)
+    $activeGatewayProfile.set('default')
+    $projects.set([info(false)])
+    $projectTree.set([{ id: 'p_a', label: 'A', repos: [], sessionCount: 1, sessionIds: ['chat-a'] } as never])
+    $sessions.set([row('chat-a'), row('chat-b')])
+  })
+
+  it('removes the group and its chats at once and asks the backend for the whole group', async () => {
+    const pending = deferred<{ active_id: null; projects: ProjectInfo[]; sessions: number; skipped_running: number }>()
+    const request = vi.fn(() => pending.promise)
+    activeGateway.mockReturnValue({ connectionState: 'open', request } as never)
+
+    const done = archiveProjectGroup('p_a')
+    await waitFor(() => expect(request).toHaveBeenCalled())
+
+    expect(request).toHaveBeenCalledWith(
+      'projects.archive',
+      expect.objectContaining({ id: 'p_a', include_sessions: true, profile: 'default' })
+    )
+    expect($projectTree.get()).toEqual([])
+    expect($sessions.get().map(s => s.id)).toEqual(['chat-b'])
+
+    pending.resolve({ active_id: null, projects: [info(true)], sessions: 1, skipped_running: 0 })
+    await done
+    expect($projects.get()).toEqual([expect.objectContaining({ archived: true })])
+  })
+
+  it('puts the group and its chats back and says so when the backend refuses', async () => {
+    const request = vi.fn().mockRejectedValue(new Error('boom'))
+    activeGateway.mockReturnValue({ connectionState: 'open', request } as never)
+
+    await expect(archiveProjectGroup('p_a')).rejects.toThrow('boom')
+
+    expect($projects.get()).toEqual([expect.objectContaining({ archived: false })])
+    expect($projectTree.get().map(node => node.id)).toEqual(['p_a'])
+    expect($sessions.get().map(s => s.id)).toEqual(['chat-a', 'chat-b'])
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'error' }))
+  })
+
+  it('warns when running chats were left unarchived', async () => {
+    const request = vi.fn().mockResolvedValue({ active_id: null, projects: [info(true)], sessions: 0, skipped_running: 2 })
+    activeGateway.mockReturnValue({ connectionState: 'open', request } as never)
+
+    await archiveProjectGroup('p_a')
+
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'warning' }))
+  })
+
+  it('restores the project together with its chats in one request', async () => {
+    $projects.set([info(true)])
+    const request = vi.fn().mockResolvedValue({ active_id: null, projects: [info(false)], sessions: 1, skipped_running: 0 })
+    activeGateway.mockReturnValue({ connectionState: 'open', request } as never)
+
+    await restoreProjectGroup('p_a')
+
+    expect(request).toHaveBeenCalledWith(
+      'projects.archive',
+      expect.objectContaining({ id: 'p_a', include_sessions: true, restore: true })
+    )
+    expect($projects.get()).toEqual([expect.objectContaining({ archived: false })])
+  })
 })
 
 describe('projects RPC capability', () => {

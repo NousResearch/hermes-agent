@@ -35,6 +35,7 @@ import { SIDEBAR_FOCUS_VISIBLE, SidebarDateDivider, SidebarSectionMeta } from '.
 import { GatewayProfileGroups } from './gateway-groups'
 import { mergeVisibleReorder, orderRowsWithinGroups, reorderableRowIds } from './order'
 import {
+  ArchivedGroups,
   EnteredProjectContent,
   ProjectOverviewRow,
   type SidebarProjectTree,
@@ -647,7 +648,7 @@ export function SidebarSessionsSection({
       />
       {sectionOpen && (
         <SidebarGroupContent className={resolvedContentClassName}>
-          {inner}
+          <ArchivedGroups enabled={groups !== undefined}>{inner}</ArchivedGroups>
           {footer}
         </SidebarGroupContent>
       )}

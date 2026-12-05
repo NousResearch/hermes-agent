@@ -126,10 +126,20 @@ method("projects.set_primary", params=ProjectFolderParams, result=ProjectResult,
 
 class ProjectsArchiveParams(ProjectIdParams):
     restore: bool = False
+    include_sessions: bool = False
 
 
-method("projects.archive", params=ProjectsArchiveParams, result=ProjectsPayload,
-       doc="Archive (or with ``restore`` un-archive) a project; answers the full listing.")
+class ProjectsArchiveResult(ProjectsPayload):
+    """``sessions``: chats archived (or restored) with the group; ``skipped_running``: chats left
+    unarchived because a turn or question was in flight."""
+
+    sessions: int = 0
+    skipped_running: int = 0
+
+
+method("projects.archive", params=ProjectsArchiveParams, result=ProjectsArchiveResult,
+       doc="Archive (or with ``restore`` un-archive) a project; with ``include_sessions`` also the chats it "
+           "owns (restore returns exactly the chats the archive took). Answers the full listing.")
 method("projects.delete", params=ProjectIdParams, result=ProjectsPayload,
        doc="Delete a project and its folders; answers the full listing.")
 

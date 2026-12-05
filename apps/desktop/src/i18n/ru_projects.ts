@@ -45,6 +45,21 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   staleBackend:
     'Обновите бэкенд Hermes, чтобы создавать проекты — ваш бэкенд старше этого desktop-приложения (Настройки → Обновления → Бэкенд).',
   deleteConfirm: 'Это удалит сохранённый проект из Hermes. Файлы, git-репозитории и worktrees не пострадают.',
+  menuArchiveGroup: 'Архивировать группу…',
+  menuRestoreGroup: 'Вернуть группу из архива',
+  archiveGroupConfirm: 'Архивировать',
+  archivedGroups: 'Архивные группы',
+  archiveGroupTitle: name => `Архивировать группу «${name}»?`,
+  archiveGroupBody: count => {
+    const mod10 = count % 10
+    const few = mod10 >= 2 && mod10 <= 4 && (count % 100 < 12 || count % 100 > 14)
+    const noun = mod10 === 1 && count % 100 !== 11 ? 'чат уйдёт' : few ? 'чата уйдут' : 'чатов уйдут'
+
+    return `${count} ${noun} в архив. Файлы и папки не затрагиваются. Вернуть группу можно в списке архивных групп.`
+  },
+  archiveGroupSkipped: count => `Запущенных чатов осталось без архивации: ${count}.`,
+  archiveGroupFailed: 'Не удалось архивировать группу',
+  restoreGroupFailed: 'Не удалось вернуть группу',
   startWork: 'Новый worktree',
   newWorktreeTitle: 'Новый worktree',
   newWorktreeDesc: 'Назовите ветку для этого worktree.',

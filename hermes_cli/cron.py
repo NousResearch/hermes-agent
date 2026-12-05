@@ -754,11 +754,29 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
     return issues
 
 
+def _delivery_queue_issue() -> Optional[str]:
+    """Report output that is queued but that no drain has ever claimed."""
+    from cron.delivery_queue import stalled_pending
+    stalled = stalled_pending()
+    if not stalled:
+        return None
+    return (f"{len(stalled)} delivery(ies) have been queued and unclaimed since "
+            f"{stalled[0]['created_at']}; nothing is draining the queue, so their output "
+            "is not being delivered. Check that the gateway is running for this profile.")
+
+
 def cron_doctor() -> int:
     """Run read-only cron health checks and return a shell-friendly status."""
     from cron.jobs import list_jobs
     jobs = list_jobs(include_disabled=False)
     findings = [(job, issues) for job in jobs if (issues := _cron_doctor_issues_for_job(job))]
+    queue_issue = _delivery_queue_issue()
+    if queue_issue:
+        print(color("Cron delivery queue:", Colors.YELLOW))
+        print(f"  - {queue_issue}")
+        print()
+    if not findings and queue_issue:
+        return 1
     if not findings:
         print(color("✓ Cron doctor found no issues", Colors.GREEN))
         note = f"  Checked {len(jobs)} active job(s)." if jobs else "  No active jobs configured."

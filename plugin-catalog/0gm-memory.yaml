@@ -1,0 +1,31 @@
+name: 0gm-memory
+title: 0gm-memory
+repo: https://github.com/0gfoundation/0gm-memory
+sha: f55a4d340000e58671c0fd9c2eed3e52c50e6d18
+subdir: integrations/hermes
+version: "0.1.0"
+description: >-
+  Long-term memory provider backed by 0GM-2.0's in-model memory (0GM-CMSA). Conversations are saved to a 0G wallet,
+  and the zgm_ask_memory tool returns dated, verbatim quotes of past messages instead of a summary. Disclosure:
+  user and assistant turn text, after on-device secret redaction, is buffered locally and sent to the 0G router
+  (router-api.0g.ai) as one call once about 70K tokens have built up; each recall query is sent there too. Saves and
+  queries are billed to the wallet of ZGM_MEMORY_KEY, read through Hermes's scoped secret API. Stores the unsent
+  buffer, a log without message text and one-way text hashes under the active Hermes home. Saving runs in a
+  background thread per turn; no daemon, telemetry or self-updater.
+maintainer: 0gfoundation
+tier: community
+category: memory
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/0gfoundation/0gm-memory/blob/f55a4d340000e58671c0fd9c2eed3e52c50e6d18/integrations/hermes/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ZGM_MEMORY_KEY
+known_issues:
+  - Run hermes memory setup after installing to select 0gm-memory and enter the key from pc.0g.ai.
+  - The first save needs about 70K tokens of conversation; until then turns stay in the local buffer and only buffer matches are returned.
+  - Use one wallet per profile; everything in a wallet can turn up in any answer.

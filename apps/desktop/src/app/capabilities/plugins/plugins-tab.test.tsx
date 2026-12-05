@@ -1522,6 +1522,36 @@ describe('PluginsTab restart-required state (HADESK-215)', () => {
     expect(runGatewayRestart).toHaveBeenCalledWith('workbot')
   })
 
+  it('raises no restart toast for a toggle reply that lands after the gateway connection was torn down', async () => {
+    $shellChoice.set(true)
+    let reply: (value: unknown) => void = () => undefined
+
+    requestGateway.mockImplementation((_method, params) =>
+      params?.action === 'toggle'
+        ? new Promise(resolve => {
+            reply = resolve
+          })
+        : Promise.resolve({ plugins: [{ ...demoRow, status: 'disabled' }] })
+    )
+    $agentPlugins.set([{ ...demoRow, status: 'disabled' }])
+    renderScopedPlugins({ agentLayout: true, installedOnly: true, profile: 'workbot' })
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'demo-plugin' }))
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'toggle' }))
+    )
+
+    clearAgentPluginRestartRequired()
+    await act(async () => {
+      reply({ ok: true, restart_required: true, plugin: demoRow })
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect($agentPluginBusy.get()).toBeNull()
+    expect($notifications.get().some(n => n.kind === 'warning')).toBe(false)
+    expect(screen.queryByText('Restart required')).toBeNull()
+  })
+
   it('restarts an embedded agent’s own gateway, on its connection', async () => {
     const owner = { connectionId: 'homelab', profile: 'workbot' }
     const ownerKey = JSON.stringify([owner.connectionId, owner.profile])

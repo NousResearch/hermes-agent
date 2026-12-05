@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DelegationRouting } from '@/api/delegation'
@@ -133,6 +133,39 @@ describe('DelegationRoutingSection plugin restart-required flow (HADESK-215)', (
       await waitFor(() => expect(runGatewayRestart).toHaveBeenCalledWith('work'))
     }
   )
+
+  it('raises no restart toast when the Turn on reply lands after the gateway connection was torn down', async () => {
+    let reply: (value: unknown) => void = () => undefined
+
+    requestGateway.mockImplementation((_method: string, params?: Record<string, unknown>) =>
+      params?.action === 'toggle'
+        ? new Promise(resolve => {
+            reply = resolve
+          })
+        : Promise.resolve({ plugins: $agentPlugins.get() })
+    )
+
+    render(
+      <I18nProvider>
+        <QueryClientProvider client={queryClient}>
+          <DelegationRoutingSection scope="work" />
+        </QueryClientProvider>
+      </I18nProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn on' }))
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith('plugins.manage', expect.objectContaining({ action: 'toggle' }))
+    )
+
+    clearAgentPluginRestartRequired()
+    await act(async () => {
+      reply({ ok: true, restart_required: true, plugin: { ...$agentPlugins.get()[0], status: 'enabled' } })
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect($notifications.get().some(n => n.kind === 'warning')).toBe(false)
+  })
 
   it('offers Restart Hermes inside the blocked banner when Advanced Delegation is enabled but not loaded', async () => {
     routing = {

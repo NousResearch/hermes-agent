@@ -1,7 +1,12 @@
 import { jsonRpcErrorReason, JsonRpcGatewayError, type PluginCheckRow, type PluginsManageParams } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { prunePendingRestartForList, setAgentPluginPendingRestart } from '@/store/agent-plugin-restart'
+import {
+  agentPluginToggleDispatch,
+  clearAgentPluginPendingRestart,
+  markAgentPluginPendingRestart,
+  prunePendingRestartForList
+} from '@/store/agent-plugin-restart'
 import { notifyError } from '@/store/notifications'
 
 /**
@@ -255,6 +260,7 @@ export async function toggleAgentPlugin(
   $agentPluginBusy.set(key)
   const generation = loadGeneration
   const scope = profile ?? null
+  const sent = agentPluginToggleDispatch(request.ownerKey, scope)
 
   try {
     const result = await request<ToggleReply>(
@@ -280,16 +286,23 @@ export async function toggleAgentPlugin(
     // Turning on with restart_required marks this (owner, profile, key) pending restart; turning back
     // off or hot-reloading without restart clears it (disable is config-only on the backend so its
     // reply sets restart_required: true, which must not leave an enable-restart badge behind).
-    setAgentPluginPendingRestart(
-      {
-        key,
-        profile: scope,
-        ownerKey: request.ownerKey,
-        ...(missingDependencies.length ? { missingDependencies } : {}),
-        ...(missingIn.length ? { missingIn } : {})
-      },
-      enable && restartRequired
-    )
+    const marked =
+      enable &&
+      restartRequired &&
+      markAgentPluginPendingRestart(
+        {
+          key,
+          profile: scope,
+          ownerKey: request.ownerKey,
+          ...(missingDependencies.length ? { missingDependencies } : {}),
+          ...(missingIn.length ? { missingIn } : {})
+        },
+        sent
+      )
+
+    if (!marked) {
+      clearAgentPluginPendingRestart(key, scope, request.ownerKey)
+    }
 
     const outcome: AgentPluginToggleResult = {
       ok: true,
@@ -831,10 +844,10 @@ export async function removeAgentPlugin(
     const scope = profile ?? null
     const removedKey = $agentPlugins.get().find(row => row.name === name)?.key ?? name
 
-    setAgentPluginPendingRestart({ key: removedKey, profile: scope, ownerKey: request.ownerKey }, false)
+    clearAgentPluginPendingRestart(removedKey, scope, request.ownerKey)
 
     if (removedKey !== name) {
-      setAgentPluginPendingRestart({ key: name, profile: scope, ownerKey: request.ownerKey }, false)
+      clearAgentPluginPendingRestart(name, scope, request.ownerKey)
     }
 
     if (

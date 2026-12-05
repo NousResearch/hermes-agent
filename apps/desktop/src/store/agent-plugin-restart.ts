@@ -66,27 +66,52 @@ export function pendingRestartKeysInScope(
   return keys
 }
 
-export function setAgentPluginPendingRestart(entry: Omit<AgentPluginPendingRestart, 'owner'>, needed: boolean): void {
+/** Bumped by every global clear: a toggle reply that lands after one belongs to a gateway this window has left. */
+let teardowns = 0
+
+/** What a toggle knew when it was sent: the gateway it reached and the teardowns before it. */
+export interface AgentPluginToggleDispatch {
+  owner: AgentPluginGatewayOwner
+  teardowns: number
+}
+
+/** Take this before sending a `plugins.manage` toggle; `markAgentPluginPendingRestart` needs it. */
+export function agentPluginToggleDispatch(
+  ownerKey: string | undefined,
+  profile: null | string
+): AgentPluginToggleDispatch {
+  return { owner: pluginRequestOwner(ownerKey, profile), teardowns }
+}
+
+/** Mark a toggled plugin pending restart for the gateway its toggle reached. Returns false, marking nothing,
+ *  when the gateway connection was torn down after the toggle was sent. */
+export function markAgentPluginPendingRestart(
+  entry: Omit<AgentPluginPendingRestart, 'owner'>,
+  sent: AgentPluginToggleDispatch
+): boolean {
+  if (sent.teardowns !== teardowns) {
+    return false
+  }
+
+  const next = new Map($agentPluginsPendingRestart.get())
+  next.set(agentPluginRestartScopeKey(entry.key, entry.profile, entry.ownerKey), { ...entry, owner: sent.owner })
+  $agentPluginsPendingRestart.set(next)
+
+  return true
+}
+
+/** Drop one plugin's pending restart and its warning toast: toggled off, hot-reloaded or uninstalled. */
+export function clearAgentPluginPendingRestart(key: string, profile: null | string, ownerKey?: string): void {
   const current = $agentPluginsPendingRestart.get()
-  const id = agentPluginRestartScopeKey(entry.key, entry.profile, entry.ownerKey)
+  const id = agentPluginRestartScopeKey(key, profile, ownerKey)
 
-  if (!needed) {
-    dismissNotification(agentPluginRestartNotificationId(entry.key, entry.profile, entry.ownerKey))
+  dismissNotification(agentPluginRestartNotificationId(key, profile, ownerKey))
 
-    if (!current.has(id)) {
-      return
-    }
-
+  if (current.has(id)) {
     const next = new Map(current)
     next.delete(id)
     $agentPluginsPendingRestart.set(next)
-
-    return
   }
-
-  const next = new Map(current)
-  next.set(id, { ...entry, owner: pluginRequestOwner(entry.ownerKey, entry.profile) })
-  $agentPluginsPendingRestart.set(next)
 }
 
 function dropPendingRestarts(matches: (entry: AgentPluginPendingRestart) => boolean): void {
@@ -158,6 +183,7 @@ export function agentPluginRestartTarget(scope?: ProfileScope): AgentPluginGatew
 
 /** Forget every pending restart: the gateway connection was torn down or replaced, so none is known any more. */
 export function clearAgentPluginRestartRequired(): void {
+  teardowns += 1
   dropPendingRestarts(() => true)
 }
 

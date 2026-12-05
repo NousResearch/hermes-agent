@@ -929,7 +929,15 @@ export const PluginsTab = memo(function PluginsTab({
 
   const notifyIfRestartRequired = useCallback(
     (key: string, name: string, result: AgentPluginToggleResult, enable: boolean) => {
-      if (!enable || !result.ok || !result.restartRequired) {
+      // The toast follows the stored entry: a reply the store dropped (it landed after a teardown) raises none.
+      const pending = isAgentPluginRestartRequired(
+        $agentPluginsPendingRestart.get(),
+        key,
+        scope,
+        requestGateway.ownerKey
+      )
+
+      if (!enable || !result.ok || !result.restartRequired || !pending) {
         return
       }
 

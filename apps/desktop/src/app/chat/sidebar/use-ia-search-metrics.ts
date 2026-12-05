@@ -8,7 +8,7 @@ export function useIaSearchMetrics(query: string, pending: boolean, failed: bool
   const previous = useRef('')
   const reported = useRef('')
   // Visit/query history, not a mirror of current reactive state.
-  // eslint-disable-next-line no-restricted-syntax
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
   useEffect(() => {
     if (!query && previous.current) {
       recordIaAction('ia.search.cleared')

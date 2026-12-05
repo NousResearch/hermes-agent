@@ -275,6 +275,146 @@ describe('deriveUpdateStatus', () => {
 
     expect(view.line).toBe(en.updates.latestBodyBackend)
   })
+
+  it('shows the backend update track when up to date and falls back cleanly for older backends', () => {
+    const deriveBackend = (status: DesktopUpdateStatus) =>
+      deriveUpdateStatus({
+        apply: IDLE_APPLY,
+        checking: false,
+        held: en.settings.about.channel.heldBody,
+        latestRelease: en.settings.about.channel.latestRelease,
+        status,
+        target: 'backend',
+        u: en.updates
+      })
+
+    expect(
+      deriveBackend({
+        supported: true,
+        behind: 0,
+        channel: 'stable',
+        sourceVersion: '0.23.6',
+        aheadOfRelease: false
+      }).line
+    ).toBe('The backend is running the latest version (Stable v0.23.6).')
+
+    expect(
+      deriveBackend({
+        supported: true,
+        behind: 0,
+        channel: 'stable',
+        sourceVersion: '0.23.6',
+        aheadOfRelease: true
+      }).line
+    ).toBe('The backend is ahead of the latest release (Stable v0.23.6).')
+
+    expect(
+      deriveBackend({
+        supported: true,
+        behind: 0,
+        channel: 'stable',
+        sourceVersion: '0.23.6'
+      }).line
+    ).toBe('The backend is running the latest version (Stable).')
+
+    expect(deriveBackend({ supported: true, behind: 0, branch: 'main' }).line).toBe(
+      'The backend is running the latest version (main).'
+    )
+
+    expect(deriveBackend({ supported: true, behind: 0, branch: 'feat/custom-track' }).line).toBe(
+      'The backend is running the latest version (feat/custom-track).'
+    )
+
+    expect(
+      deriveBackend({
+        supported: true,
+        behind: 0,
+        channel: 'canary',
+        sourceVersion: '0.24.0',
+        aheadOfRelease: false
+      }).line
+    ).toBe('The backend is running the latest version (Canary v0.24.0).')
+
+    expect(
+      deriveBackend({
+        supported: true,
+        behind: 0,
+        channel: 'canary',
+        branch: 'canary'
+      }).line
+    ).toBe('The backend is running the latest version (Canary).')
+
+    expect(
+      deriveBackend({
+        supported: true,
+        behind: 0,
+        channel: 'canary',
+        branch: 'release/0.24'
+      }).line
+    ).toBe('The backend is running the latest version (Canary, release/0.24).')
+
+    expect(
+      deriveBackend({
+        supported: true,
+        behind: 0,
+        channel: 'pm-preview',
+        sourceVersion: '0.24.0',
+        aheadOfRelease: false
+      }).line
+    ).toBe('The backend is running the latest version (pm-preview v0.24.0).')
+
+    expect(deriveBackend({ supported: true, behind: 0 }).line).toBe(en.updates.latestBodyBackend)
+    expect(deriveBackend({ supported: true, behind: 0, channel: '   ', branch: '' }).line).toBe(
+      en.updates.latestBodyBackend
+    )
+  })
+
+  it.each(Object.entries(TRANSLATIONS) as [Locale, Translations][])(
+    'localizes backend track and ahead-of-release copy in %s',
+    (_locale: Locale, copy: Translations): void => {
+      const stable = deriveUpdateStatus({
+        apply: IDLE_APPLY,
+        checking: false,
+        status: {
+          supported: true,
+          behind: 0,
+          channel: 'stable',
+          sourceVersion: '0.23.6',
+          aheadOfRelease: false
+        },
+        target: 'backend',
+        u: copy.updates
+      })
+
+      expect(stable.line).toBe(copy.updates.latestBodyBackendTrack(`${copy.updates.channels.stable} v0.23.6`))
+
+      const ahead = deriveUpdateStatus({
+        apply: IDLE_APPLY,
+        checking: false,
+        status: {
+          supported: true,
+          behind: 0,
+          channel: 'stable',
+          sourceVersion: '0.23.6',
+          aheadOfRelease: true
+        },
+        target: 'backend',
+        u: copy.updates
+      })
+
+      expect(ahead.line).toBe(copy.updates.latestBodyBackendAhead(`${copy.updates.channels.stable} v0.23.6`))
+
+      const main = deriveUpdateStatus({
+        apply: IDLE_APPLY,
+        checking: false,
+        status: { supported: true, behind: 0, branch: 'main' },
+        target: 'backend',
+        u: copy.updates
+      })
+
+      expect(main.line).toBe(copy.updates.latestBodyBackendTrack('main'))
+    }
+  )
 })
 
 describe('VersionHero bundle banners', () => {

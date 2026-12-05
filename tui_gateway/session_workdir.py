@@ -582,7 +582,7 @@ def _workdir_row_model_config(session: dict) -> tuple[str, dict]:
     if isinstance(composer_profile := session.get("composer_override_profile"), dict):
         model_config["composer_override_profile"] = composer_profile
     from approval.yolo import with_session_yolo  # a /yolo toggled before the row existed
-    return row_model, with_session_yolo(model_config, session.get("session_key") or "")
+    return row_model, with_session_yolo(model_config, session.get("session_key") or "") or model_config
 
 
 def _ensure_session_db_row(session: dict) -> bool:
@@ -598,7 +598,7 @@ def _ensure_session_db_row(session: dict) -> bool:
     See #98924.
     """
     if not (key := session.get("session_key")):
-        return
+        return True
     # Persist into the session's own profile db (global remote mode), not the launch profile's — otherwise the unified
     # list mis-tags the row and resume 404s ("session not found").
     profile_home = session.get("profile_home")

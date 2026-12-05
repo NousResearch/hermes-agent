@@ -28,6 +28,18 @@ describe('mouse back/forward buttons', () => {
     expect(forward).toHaveBeenCalledOnce()
   })
 
+  it('cancel the release, so Chromium does not walk the history a second time', () => {
+    vi.spyOn(window.history, 'back').mockImplementation(() => undefined)
+    renderHook(() => useMouseHistoryButtons(true, vi.fn()))
+    const { getByTestId } = render(<aside data-testid="preview" onMouseDown={event => event.preventDefault()} />)
+
+    fireEvent.mouseDown(window.document.body, { button: 3 })
+
+    expect(fireEvent.mouseUp(window.document.body, { button: 3 })).toBe(false)
+    expect(fireEvent.mouseUp(getByTestId('preview'), { button: 4 })).toBe(false)
+    expect(fireEvent.mouseUp(window.document.body, { button: 0 })).toBe(true)
+  })
+
   it('leave a press the preview pane already claimed for its own page', () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => undefined)
     renderHook(() => useMouseHistoryButtons(true, vi.fn()))

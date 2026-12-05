@@ -17,6 +17,14 @@
   margin-bottom: var(--portal-page-header-gap);
 }
 
+/* The breadcrumb and the title block travel together as one grid item, so the header's gap only ever
+   separates that block from the tab bar. */
+:where(:root[data-shell='portal']) .portal-page-header-block {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
 :where(:root[data-shell='portal']) .portal-page-header-title {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -29,7 +37,7 @@
 }
 
 /* With tabs the block always reserves the agent header's height (877:4166), description or not. */
-:where(:root[data-shell='portal']) .portal-page-header[data-tabs] > .portal-page-header-title {
+:where(:root[data-shell='portal']) .portal-page-header[data-tabs] .portal-page-header-block > .portal-page-header-title {
   min-height: var(--portal-page-title-block);
 }
 
@@ -68,6 +76,7 @@
   color: var(--ui-text-secondary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
   line-height: 1.5;
 }
@@ -104,9 +113,11 @@
   grid-area: description;
   min-width: 0;
   margin-top: 0.375rem;
-  color: var(--ui-text-tertiary);
+  color: var(--portal-page-description-ink);
+  font-family: var(--portal-font-body);
   font-size: var(--portal-type-ui-size);
-  line-height: 1.4;
+  font-weight: var(--portal-weight-regular);
+  line-height: var(--portal-settings-section-line);
 }
 
 :where(:root[data-shell='portal']) .portal-page-header-actions {
@@ -244,27 +255,45 @@
 }
 
 
-/* Page destination breadcrumb (HADESK-265 / Figma 2663:16689: Mona Sans 14/20 Regular @0.72). */
+/* Page destination breadcrumb (HADESK-387, Foundations 03): 12/16 in 60% ink, 8px above the H1;
+   parent steps are 90%-ink links, underlined under the pointer; `›` separates the steps and the
+   current page is plain text. */
 :root[data-shell='portal'] .portal-page-breadcrumb {
-  display: inline-flex;
+  display: flex;
+  min-width: 0;
   align-items: center;
   gap: 0.375rem;
-  margin-bottom: 0.375rem;
-  color: var(--portal-nav-ink);
+  margin-bottom: var(--portal-breadcrumb-gap);
+  color: var(--portal-breadcrumb-ink);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
+  font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-regular);
-  line-height: 1.4286;
+  line-height: var(--portal-breadcrumb-line);
+}
+
+:root[data-shell='portal'] .portal-page-breadcrumb-step {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.375rem;
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link {
-  color: var(--portal-nav-ink);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
   cursor: pointer;
-  transition: color var(--portal-motion-fast) var(--portal-ease);
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link:hover {
-  color: var(--portal-nav-ink-active);
+  color: var(--portal-breadcrumb-link-ink);
+  text-decoration: underline;
+  text-underline-offset: 0.125rem;
 }
 
 :root[data-shell='portal'] .portal-page-breadcrumb-link:focus-visible {
@@ -273,8 +302,16 @@
   outline-offset: var(--portal-focus-ring-offset);
 }
 
+:root[data-shell='portal'] .portal-page-breadcrumb-current {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--portal-breadcrumb-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 :root[data-shell='portal'] .portal-page-breadcrumb-sep {
-  color: var(--portal-text-quaternary);
+  color: var(--portal-breadcrumb-ink);
 }
 :where(:root[data-shell='portal']) .portal-page-tabs-more:focus-visible {
   border-radius: var(--portal-radius-control);
@@ -450,6 +487,47 @@
   gap: 1rem;
 }
 
+/* HADESK-336: the tab's own tools sit on a second row under the tab row. Row 1 keeps HADESK-236's
+   bottom divider; the bar's own bottom edge makes way for it so there is exactly one hairline. */
+:where(:root[data-shell='portal']) .portal-page-sticky-bar[data-secondary] {
+  border-bottom: 0;
+}
+
+:where(:root[data-shell='portal'])
+  .portal-page-sticky-bar[data-secondary]
+  > .portal-page-sticky-row:first-child {
+  border-bottom: 1px solid var(--portal-stroke-divider);
+}
+
+/* Row 2 holds the tab's tools (search, Filters, Sort, `···`, Install from Git, scope). It takes the
+   36px controls plus 6px above and below, so a focus ring or box shadow has room to draw, and it
+   wraps rather than clips whenever the tools outgrow the row (HADESK-336). */
+:where(:root[data-shell='portal']) .portal-page-sticky-row-secondary {
+  min-height: 3rem;
+  flex-wrap: wrap;
+  align-content: center;
+  row-gap: 0.375rem;
+  padding-block: 0.375rem;
+}
+
+@container page-tab-bar (max-width: 36rem) {
+  /* Row 1 is only tabs and the view toggle: keep them on one line instead of pushing the toggle
+     onto its own wrapped row. Row 2 owns the wrapping tools. */
+  :where(:root[data-shell='portal'])
+    .portal-page-sticky-bar[data-secondary]
+    > .portal-page-sticky-row:first-child {
+    flex-wrap: nowrap;
+  }
+
+  :where(:root[data-shell='portal'])
+    .portal-page-sticky-bar[data-secondary]
+    > .portal-page-sticky-row:first-child
+    > .portal-page-sticky-controls {
+    flex: 0 0 auto;
+    justify-content: flex-end;
+  }
+}
+
 @container page-tab-bar (max-width: 36rem) {
   :where(:root[data-shell='portal']) .portal-page-sticky-row {
     flex-wrap: wrap;
@@ -521,7 +599,8 @@
 }
 
 /* Search and filters at the bar's end: one row, no wrapping on a desktop; on a phone the controls
-   take their own line while the bar stays a single block. */
+   take their own line while the bar stays a single block. Never clip: `overflow: hidden` here sliced
+   `···`/trailing buttons mid-glyph and cut search focus rings at the row's edges. */
 :where(:root[data-shell='portal']) .portal-page-sticky-controls {
   display: flex;
   min-width: 0;
@@ -529,7 +608,14 @@
   align-items: center;
   justify-content: flex-end;
   gap: 0.5rem;
-  overflow: hidden;
+  overflow: visible;
+}
+
+/* The second row's tools also wrap (never clip) when the search, Filters, Sort, `···`, Install and
+   the scope selector together outgrow the row. */
+:where(:root[data-shell='portal']) .portal-page-sticky-controls-secondary {
+  flex-wrap: wrap;
+  row-gap: 0.375rem;
 }
 
 /* A zero-height marker where the title block ends (usePageStickyTitle): it must not add rhythm. */

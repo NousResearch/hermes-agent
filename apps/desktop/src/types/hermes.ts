@@ -611,6 +611,11 @@ export interface SessionCreateResponse {
   stored_session_id?: string
 }
 
+export type ProjectMembershipEdit =
+  | { state: 'assigned'; project_id: string }
+  | { state: 'detached' }
+  | { state: 'auto' }
+
 export interface SessionInfo {
   archived?: boolean
   cwd?: null | string
@@ -624,6 +629,10 @@ export interface SessionInfo {
    *  groups by this instead of probing git in the GUI. Null for non-git
    *  workspaces and not-yet-backfilled rows. */
   git_repo_root?: null | string
+  /** Explicit tri-state project membership (`sessions.project_id`):
+   *  `null` = folder-infer, `""` = explicitly detached (loose / Home),
+   *  non-empty string = explicit project id, `undefined` = older backend predating the column. */
+  project_id?: null | string
   ended_at: null | number
   id: string
   /** Original root id of a compression chain, when this entry is a projected
@@ -1595,11 +1604,14 @@ export interface BackendUpdateCheckResponse {
   rollback_to?: null | string
   /** A stable release `hermes update` refuses: the backend stays on its build. */
   held?: 'downgrade' | null
-  /** Update-available only; absent on older backends. */
-  channel?: string
+  /** Resolved update channel (absent/null on main/branch tracks or older backends). */
+  channel?: null | string
   branch?: null | string
-  /** Stable: the release version the update installs, e.g. `0.22.0`. */
+  /** Resolved release version for pinned release channels, e.g. `0.22.0`. */
   source_version?: null | string
+  /** True when the checkout is proven ahead of the channel's latest published release; null when
+   *  that relation is unknown (the backend still keeps its build) or the track pins no release. */
+  ahead_of_release?: boolean | null
   can_apply: boolean
   update_command: string | null
   message: string | null

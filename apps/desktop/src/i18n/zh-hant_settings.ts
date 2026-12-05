@@ -131,8 +131,10 @@ export const zhHantSettings = {
       keysTools: '工具',
       keysSettings: '設定',
       mcp: 'MCP',
-      archivedChats: '已封存聊天',
+      archivedChats: '已封存對話',
       sessions: '工作階段',
+      usage: '用量',
+      system: '系統',
       backup: '備份與移轉',
       backupOnly: '備份',
       about: '關於',
@@ -305,7 +307,7 @@ export const zhHantSettings = {
     modeOptions: {
       light: { label: '明亮', description: '明亮的桌面介面' },
       dark: { label: '深色', description: '降低眩光的工作區' },
-      system: { label: '跟隨系統', description: '跟隨作業系統外觀' }
+      system: { label: '自動', description: '跟隨作業系統外觀' }
     },
     appearance: {
       redesign: {
@@ -1073,7 +1075,10 @@ export const zhHantSettings = {
         noLan: '這台電腦沒有其他裝置可以連到的網路位址。',
         modePublic: '我自己的網址',
         modePublicDetail: port =>
-          `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`
+          `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`,
+        multiAccount: providers =>
+          `透過 ${providers} 登入可能允許多個帳戶進入。每個登入的人都以你的身分操作，使用相同的聊天、記憶、代理和終端機。請為每個人提供獨立的設定檔或 Hermes 執行個體。`,
+        multiAccountDocs: '每個 Hermes 只有一個擁有者'
       }
     },
     keys: {
@@ -1083,7 +1088,14 @@ export const zhHantSettings = {
     },
     search: {
       placeholder: '搜尋所有設定...',
-      pill: '搜尋'
+      pill: '搜尋',
+      menuPlaceholder: '搜尋設定...',
+      menuLabel: '搜尋設定',
+      appearancePlaceholder: '搜尋外觀...',
+      advancedPlaceholder: '搜尋進階設定...',
+      noResults: query => `沒有符合「${query}」的設定。`,
+      searchAll: '搜尋所有設定',
+      agentPrefix: '代理程式'
     },
     profileScope: {
       appliesTo: '套用至',
@@ -1369,9 +1381,9 @@ export const zhHantSettings = {
         invoices: '發票',
         plan: '方案',
         paymentAndCredits: '支付與額度',
-        usage: '用量'
+        usage: '方案限制'
       },
-      usage: { title: '用量' },
+      usage: { title: '方案限制' },
       buyCredits: {
         customAmount: '自訂儲值金額',
         title: '立即購買額度',

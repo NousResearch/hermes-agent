@@ -1417,7 +1417,34 @@
   }
 }
 
-button {
+/* A window-drag region is chrome, and the controls inside it carve themselves
+   out. Keep that carve-out SCOPED to the drag containers (`data-window-drag`):
+   Electron 44 (Chromium 152) made window-drag inherited, and every descendant
+   of a `no-drag` element is annotated as its own region. Those rects are not
+   clipped to their scroll container, so a scrolled transcript, session list or
+   settings page folds them over the titlebar above it and cancels its drag
+   region (electron#27528, electron#55476, HADESK-386). Content outside a drag
+   container needs no carve-out, and must not add one: a no-drag rect there
+   only leaks when a scroller is scrolled. */
+:is([data-window-drag], .hud-native-drag)
+  :is(
+    button,
+    label,
+    [role='button'],
+    [role='tab'],
+    [role='slider'],
+    [role='checkbox'],
+    [role='radio'],
+    [role='switch'],
+    [role='combobox'],
+    a[href],
+    input,
+    textarea,
+    select,
+    summary,
+    [contenteditable='true'],
+    [tabindex]:not([tabindex='-1'])
+  ) {
   -webkit-app-region: no-drag;
 }
 
@@ -3709,7 +3736,8 @@ button[data-slot='aui_msg-reactions'] svg {
    X11 deliberately keeps the renderer drag path: a Chromium drag region
    intercepts the pointer stream needed by Ctrl+primary-button drag. The
    composer's interactive surface opts out with `-webkit-app-region: no-drag`
-   (input element + global button rule); the rest of the bar is the handle.
+   (the scoped `.hud-native-drag` carve-out covers its input and controls); the
+   rest of the bar is the handle.
    macOS/Windows/X11 use `useHudComposerDrag` — press and hold, then move. */
 
 /* Grip affordance for the native Wayland drag band: the top padding (pt-4)
@@ -4100,6 +4128,13 @@ html[data-hermes-desktop-host='browser'] [data-contrib-shell] {
 
 html[data-hermes-desktop-host='browser'] [data-slot='sidebar-container'] {
   height: 100%;
+}
+
+/* Counter-zoom the xterm host back to effective 1× under Webapp CSS zoom so
+   WebGL's device-pixel-content-box observer and xterm's pointer-to-cell mapper
+   stay in 1:1 coordinate space (fontSize is scaled in JS to match UI scale). */
+html[data-hermes-desktop-host='browser'] [data-xterm-host] {
+  zoom: calc(1 / var(--browser-ui-scale, 1));
 }
 
 /* Keep-alive hidden panes (see pane-visibility.ts) hide with `visibility:

@@ -7,11 +7,11 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Protocol, Sequence
 from session_rules.activity import ActivityProvenance, bound_activity_description, normalize_activity_provenance
 from persistence.sqlite._state.errors import SessionActiveWriteGuardError
 from persistence.sqlite._state.common import _shape_preview
-from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
@@ -324,6 +324,18 @@ _INHERIT_PARENT_META_SQL = (
 )
 
 
+_INHERIT_PARENT_PROJECT_SQL = (
+    "UPDATE sessions\n                       SET "
+    + _inherit_col_sql("project_id")
+    + "\n                     WHERE id = ? AND parent_session_id IS NOT NULL"
+    + "".join(
+        f"\n                       AND COALESCE({_sql_json_extract('model_config', f'$.{marker}')}, '')"
+        "\n                           != parent_session_id"
+        for marker in ("_delegate_from", "_reset_from")
+    )
+)
+
+
 _FORK_EDGE_EXCLUSION_SQL = "".join(
     f"\n                       AND COALESCE({_sql_json_extract('model_config', f'$.{marker}')}, '')"
     "\n                           != parent_session_id"
@@ -347,7 +359,12 @@ _INHERIT_PARENT_ROUTING_SQL = (
 )
 
 
-def _own_profile_name(holder: StoreHolder) -> Optional[str]:
+class _HasDbPath(Protocol):
+    @property
+    def db_path(self) -> Path | str: ...
+
+
+def _own_profile_name(holder: _HasDbPath) -> Optional[str]:
     """The profile owning THIS store, from ``db_path`` alone (``<root>/state.db`` → default,
     ``<root>/profiles/<name>/state.db`` → name): a gateway serving a NON-launch profile opens that
     profile's store. None outside the profile tree — NULL beats a fabricated owner."""
@@ -365,15 +382,19 @@ def _own_profile_name(holder: StoreHolder) -> Optional[str]:
     return None
 
 
-def _inherit_parent_session_metadata(conn, session_id: str) -> None:
+def _inherit_parent_session_metadata(conn, session_id: str, *, inherit_project: bool) -> None:
     """NULL-fill a child's cwd/git/profile from its parent (profile_name only within the same
-    ``agent:<ns>:`` namespace). Gateway routing columns are inherited ONLY by compression forks
+    ``agent:<ns>:`` namespace). Project membership is NULL-filled only with ``inherit_project``,
+    by the write that adds the parent edge: afterwards NULL is the user's auto, not missing data.
+    Gateway routing columns are inherited ONLY by compression forks
     (a crash before the gateway re-records the peer would strand the child unroutable); delegate
     and branch children must NOT inherit them (peer recovery could repoint traffic into a
     subagent's session), including when their parent row itself ended on compression — a long
     batch outlives its coordinator's rotation, and two live rows holding one routing key is the
     shape reported in #92859."""
     conn.execute(_INHERIT_PARENT_META_SQL, (session_id,))
+    if inherit_project:
+        conn.execute(_INHERIT_PARENT_PROJECT_SQL, (session_id,))
     conn.execute(_INHERIT_PARENT_ROUTING_SQL, (session_id,))
 
 
@@ -600,7 +621,7 @@ def backfill_repo_roots(holder: StoreHolder, cwd_to_root: dict[str, str]) -> Non
 
 def touch_session_activity(
     holder: StoreHolder, session_id: str, ts: Optional[float] = None, *, description: Optional[str] = None,
-    provenance: Optional[ActivityProvenance] = None,
+    provenance: Optional[ActivityProvenance | str] = None,
 ) -> None:
     """Stamp durable mid-turn activity (observation-only; rate-limited by the caller) so surfaces see
     activity before any message row lands. Never moves ``last_activity_at`` backwards.
@@ -802,7 +823,7 @@ def session_yolo_enabled(session_meta: Optional[dict[str, Any]]) -> bool:
     return bool(_parse_model_config((session_meta or {}).get("model_config")).get("yolo_mode"))
 
 
-def get_session(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
+def get_session(holder: ReadHolder, session_id: str) -> Optional[dict[str, Any]]:
     """Get a session by ID (drains queued token deltas first so cost readers see exact totals)."""
     holder.flush_for_read()
     row = holder._read_one(
@@ -1438,8 +1459,10 @@ def list_sessions_rich(
                 seen_ids.add(s["id"])
                 sessions.append(s)
     if project_compression_tips and not include_children:
-        from persistence.sqlite.conversation._store.session_list import project_compression_tips
-        sessions = project_compression_tips(holder, sessions, compact_rows)
+        from persistence.sqlite.conversation._store.session_list import (
+            project_compression_tips as _project_compression_tips,
+        )
+        sessions = _project_compression_tips(holder, sessions, compact_rows)
     if heads:
         from persistence.sqlite.conversation._store.local import annotate_local_lineages
         sessions = annotate_local_lineages(sessions, heads)
@@ -1485,7 +1508,7 @@ def _is_explicit_branch_session(holder: StoreHolder, session_id: str) -> bool:
     return row is not None and bool(_parse_model_config(row[0]).get("_branched_from"))
 
 
-def _session_lineage_root_to_tip(holder: StoreHolder, session_id: str) -> list[str]:
+def _session_lineage_root_to_tip(holder: ReadHolder, session_id: str) -> list[str]:
     if not session_id:
         return [session_id]
     chain: list[str] = []
@@ -1577,7 +1600,8 @@ def session_count(
     if exclude_children:
         from persistence.sqlite.conversation._store.local import exclude_superseded_segments
         exclude_superseded_segments(holder, where_clauses, params)
-    return holder._read_one(f"SELECT COUNT(*) FROM sessions s{_where_sql(where_clauses, ' ')}", params)[0]
+    row = holder._read_one(f"SELECT COUNT(*) FROM sessions s{_where_sql(where_clauses, ' ')}", params)
+    return int(row[0]) if row is not None else 0
 
 
 def session_count_ge(holder: StoreHolder, n: int = 1) -> bool:
@@ -1608,7 +1632,7 @@ def session_count_by_source(
     return {str(row["source"]): int(row["count"] or 0) for row in rows}
 
 
-def declared_scope_identity(holder: StoreHolder, session_id: str) -> tuple[bool, str]:
+def declared_scope_identity(holder: ReadHolder, session_id: str) -> tuple[bool, str]:
     """(is_fork_child, source) in ONE read (prompt_cache_scope needs both from the same row).
     Missing row → (False, ""); DB errors propagate (fail closed).
 
@@ -1716,12 +1740,12 @@ def delete_session(
             [*scope, *_collect_delegate_child_ids(conn, scope)]
             if exclude_active_write_guards or expected_ids is not None else None
         )
-        if exclude_active_write_guards and _guarded_ids(holder, conn, target_ids):
+        if exclude_active_write_guards and target_ids is not None and _guarded_ids(holder, conn, target_ids):
             # Delegate children cascade with the root, so a guard on any of them refuses too.
             raise SessionActiveWriteGuardError(
                 f"session '{session_id}' (or a delegate child) has an active turn lease or compression lock"
             )
-        if expected_ids is not None and expected_ids != set(target_ids):
+        if expected_ids is not None and target_ids is not None and expected_ids != set(target_ids):
             return False
         if expected_display_messages is not None and any(
             _display_messages_from_conn(holder, conn, covered_id) != expected
@@ -1891,7 +1915,8 @@ _EMPTY_SESSION_WHERE = (
 
 def count_empty_sessions(holder: StoreHolder) -> int:
     """Count of empty, ended, non-archived sessions; ended_at guards a fresh session's first message."""
-    return holder._read_one(f"SELECT COUNT(*) FROM sessions WHERE {_EMPTY_SESSION_WHERE}")[0]
+    row = holder._read_one(f"SELECT COUNT(*) FROM sessions WHERE {_EMPTY_SESSION_WHERE}")
+    return int(row[0]) if row is not None else 0
 
 
 def delete_empty_sessions(holder: StoreHolder, sessions_dir: Optional[Path] = None, *, media_root: str) -> tuple[str, ...]:

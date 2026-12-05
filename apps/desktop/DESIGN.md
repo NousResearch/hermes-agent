@@ -738,7 +738,6 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-raw-badge-red` | `#b42318` | ″ |  |
 | `--portal-raw-badge-red-tint` | `#fdecec` | ″ |  |
 | `--portal-raw-badge-amber-deep` | `#5c3b00` | ″ |  |
-| `--portal-raw-badge-amber-ink` | `#ffe0a3` | ″ |  |
 | `--portal-raw-amber` | `#f2c230` | ″ |  |
 | `--portal-raw-badge-amber` | `#8a4b00` | ″ |  |
 | `--portal-raw-badge-amber-tint` | `#fff4e0` | ″ |  |
@@ -772,7 +771,11 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-raw-ink-22` | `color-mix(in srgb, var(--ui-base) 22%, transparent)` | ″ |  |
 | `--portal-raw-ink-28` | `color-mix(in srgb, var(--ui-base) 28%, transparent)` | ″ |  |
 | `--portal-raw-ink-40` | `color-mix(in srgb, var(--ui-base) 40%, transparent)` | ″ |  |
+| `--portal-raw-ink-50` | `color-mix(in srgb, var(--ui-base) 50%, transparent)` | ″ |  |
 | `--portal-raw-ink-60` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | ″ |  |
+| `--portal-raw-ink-85` | `color-mix(in srgb, var(--ui-base) 85%, transparent)` | ″ | The simplified composer's waveform and its high-contrast CTA (HADESK-378): the dictation bars rest at 60 and read 85 once hot; Talk / Stop fill with 90. |
+| `--portal-raw-ink-90` | `color-mix(in srgb, var(--ui-base) 90%, transparent)` | ″ |  |
+| `--portal-raw-voice-halo` | `rgb(214 40 110 / 0.28)` | ″ | The Talk to Hermes avatar's halo (HADESK-378): the prototype's pink, at .28, blurred under the face. The one literal the composer needed. |
 | `--portal-raw-brand-8` | `color-mix(in srgb, var(--portal-raw-accent) 8%, transparent)` | ″ | Brand tints, in the accent: row selection 8, info banner 10, light brand selection 12, dark brand selection 25, info banner stroke 60. |
 | `--portal-raw-brand-10` | `color-mix(in srgb, var(--portal-raw-accent) 10%, transparent)` | ″ |  |
 | `--portal-raw-brand-12` | `color-mix(in srgb, var(--portal-raw-accent) 12%, transparent)` | ″ |  |
@@ -794,6 +797,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-text-brand` | `var(--portal-raw-accent-ink-dark)` | `var(--portal-raw-accent-ink-light)` |  |
 | `--portal-composer-fill` | `color-mix( in srgb, var(--portal-raw-pure-white) 8%, color-mix( in srgb, var(--portal-surface-tint) 10%, color-mix(in srgb, var(--portal-raw-black) 80%, var(--ui-chat-surface-background)) ) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 98%, var(--ui-chat-surface-background))` | The composer card (msg 16292:15670): white .05 / blue .10 / black .80 at .94, flattened onto the stage so the transcript never shows through. Figma's card lets 6% of the art through, which lifts it to #171635 on Wing; the opaque card takes white .08 to land there. Light draws it white (16292:27185). Its resting prompt is the card's heading line (16292:15681), a step back from typed text. |
 | `--portal-composer-prompt-ink` | `var(--portal-text-tertiary)` | ″ |  |
+| `--portal-composer-cta-fill` | `var(--portal-raw-ink-90)` | ″ | The composer's high-contrast CTA circle: Talk, Stop and the dictation strip's insert. Ink at .9 carrying the card's own colour — black-on-white in light, white-on-navy in dark (HADESK-378). |
+| `--portal-composer-cta-ink` | `var(--portal-composer-fill)` | ″ |  |
 | `--portal-surface-brand-selected` | `var(--portal-raw-brand-25)` | `var(--portal-raw-brand-12)` | Brand selection: selected destinations, segments, scope chips, choice tiles and the DEFAULT / RUNNING chips (856:3444, 1036:7318). |
 | `--portal-spectrum-red` | `var(--portal-raw-spectrum-red)` | ″ |  |
 | `--portal-spectrum-yellow` | `var(--portal-raw-spectrum-yellow)` | ″ |  |
@@ -801,6 +806,9 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-text-secondary` | `color-mix(in srgb, var(--ui-base) 70%, transparent)` | `color-mix(in srgb, var(--ui-base) 80%, transparent)` |  |
 | `--portal-text-tertiary` | `color-mix(in srgb, var(--ui-base) 64%, transparent)` | `color-mix(in srgb, var(--ui-base) 72%, transparent)` |  |
 | `--portal-text-quaternary` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | `color-mix(in srgb, var(--ui-base) 64%, transparent)` |  |
+| `--portal-breadcrumb-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | ″ | A page's breadcrumb trail (HADESK-387): 60% ink at rest, its parent steps 90% ink and underlined under the pointer, the current page plain text at the trail's own ink. |
+| `--portal-breadcrumb-link-ink` | `color-mix(in srgb, var(--ui-base) 90%, transparent)` | ″ |  |
+| `--portal-page-description-ink` | `color-mix(in srgb, var(--ui-base) 72%, transparent)` | ″ | The one-line description under a page's H1 (HADESK-387): 72% ink, the same on every page. |
 | `--portal-text-quiet-opacity` | `0.6` | `0.64` | The floor as a layer opacity, for a live line that dims as a whole: full-ink regular text quieted by opacity, not a pale ink stacked under a fade (the working row, design review 2026-11-17). Never below 60%: a dimmer line stops being readable (LB-08). |
 | `--portal-backdrop-opacity` | `0.8` | ″ | What the rest of the first-time splash fades to while one of its rows is lit (Figma 18924:28709, 18924:28895: everything but that row dims by a fifth): one value for the card's dimmed ink and, inverted, the navigation veil laid around the place the row points at. |
 | `--portal-surface-canvas` | `var(--portal-skin-window, var(--ui-bg-chrome))` | `var(--portal-skin-window, color-mix(in srgb, var(--ui-base) 5%, var(--ui-bg-chrome)))` | Window canvas (rails, titlebar band): the skin's own canvas, else its chrome. Under the launch's artwork (portal-artwork.css) it is that artwork's ground instead. |
@@ -815,10 +823,10 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-background` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix( in srgb, var(--portal-raw-black) 85%, color-mix(in srgb, var(--portal-surface-tint) 70%, var(--portal-surface-canvas)) ) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 98%, var(--portal-surface-canvas))` | The chat sidebar's opaque fill (the shared sidebar surface, sheets): its veil flattened onto the canvas. |
 | `--portal-page-background` | `color-mix( in srgb, var(--portal-raw-pure-white) 5%, color-mix( in srgb, var(--portal-raw-black) 80%, color-mix(in srgb, var(--portal-surface-tint) 40%, var(--portal-surface-canvas)) ) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 80%, var(--portal-surface-canvas))` | Routed pages lay their nav and body on the window canvas like chat (06 · Settings/Account 16292:19723): the band shows the art, the body is the new chat's stage, flattened here for what covers it. |
 | `--portal-page-sidebar-background` | `var(--portal-sidebar-background)` | ″ |  |
-| `--portal-surface-collection` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 65%, color-mix(in srgb, var(--portal-surface-tint) 10%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 85%, transparent)` | A collection's cards and table on a page body (Library 1163:18113, 1163:18155): white .02 / black .50 / blue .10 over the stage. |
+| `--portal-surface-collection` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 65%, color-mix(in srgb, var(--portal-surface-tint) 10%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-black) 5%, transparent)` | A collection's cards and table on a page body (Library 1163:18113, 1163:18155): white .02 / black .50 / blue .10 over the stage. |
 | `--portal-surface-elevated` | `var(--portal-raw-elevated-dark)` | `var(--portal-raw-elevated-light)` | Menus, popovers, dialogs, drawers, toasts: the solid floating fill (#0D0D1E on dark, #FFFFFF on light). Solid, never see-through (LB-08). |
-| `--portal-surface-card` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-surface-tint) 10%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 82%, transparent)` | Cards of grouped rows (1036:7576, 18563:9589): white .02 / black .60 / blue .10 over artwork. |
-| `--portal-settings-card` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 65%, color-mix(in srgb, var(--portal-surface-tint) 10%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 85%, transparent)` | Global Settings' cards lift off the page with no stroke (18563:9589): white .02 / black .60 / blue .10 stacked (~65% opaque dark navy-black); their dividers light/5. Section heads at .8 ink. |
+| `--portal-surface-card` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-surface-tint) 10%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-black) 5%, transparent)` | Cards of grouped rows (1036:7576, 18563:9589): white .02 / black .60 / blue .10 over artwork. |
+| `--portal-settings-card` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 65%, color-mix(in srgb, var(--portal-surface-tint) 10%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-black) 5%, transparent)` | Global Settings' cards lift off the page with no stroke (18563:9589): white .02 / black .60 / blue .10 stacked (~65% opaque dark navy-black); their dividers light/5. Section heads at .8 ink. |
 | `--portal-settings-divider` | `var(--portal-raw-ink-10)` | ″ |  |
 | `--portal-welcome-card` | `color-mix( in srgb, var(--portal-raw-pure-white) 2%, color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-surface-tint) 20%, transparent)) )` | `color-mix(in srgb, var(--portal-raw-pure-white) 85%, transparent)` | The first-time splash's cards (Onboarding 18695:17163 "Information", the artwork cards): white .02 / black .60 / blue .20 over the stage. |
 | `--portal-surface-brand-card` | `var(--portal-raw-brand-10)` | ″ | Hermes' answer to a message held until sign up (18695:18641): the accent at 10%. |
@@ -827,7 +835,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-badge-error-fill` | `var(--portal-raw-badge-red)` | `var(--portal-raw-badge-red-tint)` |  |
 | `--portal-badge-error-ink` | `var(--portal-raw-pure-white)` | `var(--portal-raw-badge-red)` |  |
 | `--portal-badge-warn-fill` | `var(--portal-raw-badge-amber-deep)` | `var(--portal-raw-badge-amber-tint)` |  |
-| `--portal-badge-warn-ink` | `var(--portal-raw-badge-amber-ink)` | `var(--portal-raw-badge-amber)` |  |
+| `--portal-badge-warn-ink` | `var(--portal-status-attention)` | ″ |  |
 | `--portal-badge-neutral-fill` | `var(--portal-raw-badge-neutral-strong)` | `var(--portal-raw-badge-neutral-tint)` |  |
 | `--portal-badge-neutral-ink` | `var(--portal-raw-badge-neutral-ink)` | `var(--portal-raw-badge-neutral-ink-strong)` |  |
 | `--portal-badge-waiting-fill` | `var(--portal-badge-warn-fill)` | ″ |  |
@@ -904,7 +912,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-nav-brand-ink` | `color-mix(in srgb, var(--ui-base) 98%, transparent)` | ″ | Global nav sidebar (HADESK-265 / Figma 2660:22050). |
 | `--portal-nav-ink` | `color-mix(in srgb, var(--ui-base) 72%, transparent)` | ″ |  |
 | `--portal-nav-ink-active` | `color-mix(in srgb, var(--ui-base) 90%, transparent)` | ″ |  |
-| `--portal-nav-count-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | ″ |  |
+| `--portal-nav-count-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | `color-mix(in srgb, var(--ui-base) 63%, transparent)` | Counts need AA on the light canvas and on the 10% selected fill (HADESK-326): 63% clears 4.5:1 on both; dark keeps the 60% default. |
 | `--portal-nav-fill-hover` | `var(--portal-raw-ink-5)` | ″ |  |
 | `--portal-nav-fill-selected` | `var(--portal-raw-ink-10)` | ″ |  |
 | `--portal-nav-handle-hover` | `color-mix(in srgb, var(--portal-surface-brand) 60%, transparent)` | ″ |  |
@@ -926,6 +934,9 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-type-ui-size` | `0.875rem` | ″ | Nav row, sidebar row, menu item, description. Figma draws 13px (1036:7410); the designer asked for 14 after seeing it in the app (2026-11-13). |
 | `--portal-type-meta-size` | `0.75rem` | ″ | Timestamps, row meta, the composer's model row (906:19738). |
 | `--portal-type-micro-size` | `0.75rem` | ″ | Nav counts, tags, keycaps, the "You" label (1036:7434). |
+| `--portal-type-composer-size` | `0.9375rem` | ″ | The simplified composer's own two steps (HADESK-378, Yuna's prototype): the editor is 15/22, the queued line and the sub-row's pills ride the prototype's 13. |
+| `--portal-type-composer-line` | `1.375rem` | ″ |  |
+| `--portal-type-compact-size` | `0.8125rem` | ″ |  |
 | `--portal-type-caption-size` | `0.75rem` | ″ | UPPERCASE group labels, table headers, stat labels, menu labels (1036:7408). |
 | `--portal-type-chip-size` | `0.75rem` | ″ | UPPERCASE DEFAULT / RUNNING / EMPTY chips (1036:7318). |
 | `--portal-type-field-touch-min` | `16px` | ″ | The smallest text a field may use on a coarse pointer in the browser: iOS Safari zooms into any focused field under 16px (px, not rem: the zoom rule reads CSS pixels). |
@@ -935,14 +946,16 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-settings-row-label-line` | `1.4` | ″ |  |
 | `--portal-settings-section-line` | `1.25rem` | ″ | Section heads: Nous/Compact SemiBold on a 20px line, at the UI step (Figma's 13 drawn at 14). |
 | `--portal-settings-meta-font` | `var(--portal-font-body)` | ″ |  |
-| `--portal-weight-extralight` | `200` | ″ | Weights: Display ExtraLight 200 and Light 300, Body Regular 400, UI Medium 500, SemiBold 600. |
+| `--portal-weight-display` | `400` | ″ | Weights (HADESK-332): Oswald display headers stay Regular 400; Mona Sans shifts up one step (400 -> 500, 500 -> 600, 600/700 unchanged) for legibility on dark surfaces. |
 | `--portal-weight-light` | `300` | ″ |  |
-| `--portal-weight-regular` | `400` | ″ |  |
-| `--portal-weight-medium` | `500` | ″ |  |
+| `--portal-weight-regular` | `500` | ″ |  |
+| `--portal-weight-medium` | `600` | ″ |  |
 | `--portal-weight-semibold` | `600` | ″ |  |
-| `--portal-tracking-title` | `-3px` | ″ | Tracking per role: page titles take -3px, other display titles tighten a hair, small UI opens up, captions and chips open most. |
-| `--portal-tracking-overview` | `-0.03em` | ″ |  |
-| `--portal-tracking-display` | `-0.01em` | ″ |  |
+| `--font-weight-normal` | `500` | ″ |  |
+| `--font-weight-medium` | `600` | ″ |  |
+| `--portal-tracking-title` | `-1px` | ″ | Tracking per role: display headers take -1px (HADESK-332), small UI opens up, captions and chips open most. |
+| `--portal-tracking-overview` | `-1px` | ″ |  |
+| `--portal-tracking-display` | `-1px` | ″ |  |
 | `--portal-tracking-ui` | `0.01em` | ″ |  |
 | `--portal-tracking-chip` | `0.04em` | ″ |  |
 | `--portal-tracking-caption` | `0.06em` | ″ |  |
@@ -958,7 +971,6 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-rail-button` | `2.5rem` | ″ |  |
 | `--portal-rail-glyph` | `1.25rem` | ″ |  |
 | `--portal-rail-gap` | `0.5rem` | ″ |  |
-| `--portal-rail-bottom` | `2.5rem` | ″ |  |
 | `--portal-chrome-glyph` | `1.25rem` | ″ | The band's and developer rail's chrome glyphs: 20px, the size the global rail's destinations carried before their buttons grew. |
 | `--portal-rail-popover-offset` | `calc( (var(--portal-rail-width) - var(--portal-rail-button)) / 2 + var(--portal-space-tight) )` | ″ | A rail menu or popover opens one tight gap past the rail's edge, whatever the rail button's size (44px, the touch target too): the distance from the button's end to the rail's, plus that gap. |
 | `--portal-panel-reveal-width` | `2.75rem` | ″ | The way back to a folded sidebar or page panel in Simple mode (1061:7816): a 44×40 floating button at the stage's top-leading corner, clear of the band. Advanced keeps it in the band. |
@@ -971,6 +983,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-touch-target` | `2.75rem` | ″ | The smallest hit area on a coarse pointer (WCAG 2.5.5); a control's visual may stay smaller. |
 | `--portal-space-compact` | `0.75rem` | ″ | A phone's tighter rhythm (compact and short windows): the composer's padding and gaps, its dock's floor, and on touch its control rows, whose 44px targets overlap the padding. |
 | `--portal-space-tight` | `0.5rem` | ″ |  |
+| `--portal-composer-single-row` | `3.125rem` | ″ | The simplified composer's resting row (HADESK-378). |
 | `--portal-composer-row-touch` | `1.75rem` | ″ |  |
 | `--portal-safe-top` | `env(safe-area-inset-top, 0px)` | ″ | The browser's safe area (notch, home indicator) once the page is laid out under it (viewport-fit=cover, app/redesign/browser-chrome.ts); zero on every other host. The app root is inset by it as a whole (portal-shell.css), so only body-portalled surfaces (dialogs) read these. |
 | `--portal-safe-bottom` | `env(safe-area-inset-bottom, 0px)` | ″ |  |
@@ -1002,19 +1015,22 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--page-content-max-width` | `calc(var(--portal-column-page) + 2 * var(--page-content-inset))` | ″ |  |
 | `--portal-scrollbar-size` | `0.5rem` | ″ | The app's scrollbar (styles.css draws every native scroller's at this width): what a scrolling page stage reserves on both sides and gives back from its gutters. |
 | `--portal-page-end-space` | `2rem` | ″ | The space a page scroller keeps below its last row, under its bottom fade. |
-| `--portal-page-top` | `1.125rem` | ″ | The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so its H1, description and tab bar sit at the same y on all of them: the column's top (856:2827 y 18), a title block that always reserves the agent header's 68 (877:4166: 56 tile, or H1 44 + 6 + one 13px line), 24 to the tabs and from the tabs to the content (877:4166 gap 24), 32h tabs (877:4200) and the page rhythm of 32 between sections and after a heading with no tabs (1036:7405). `(max-width: 639.98px)`: `1rem`. |
+| `--portal-page-top` | `3rem` | ″ | The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so its H1 sits at the same y on all of them: 48 from the top of the content area (HADESK-387), a title block that always reserves the agent header's 68 (877:4166: 56 tile, or H1 44 + 6 + one 13px line), 24 to the tabs and from the tabs to the content (877:4166 gap 24), 32h tabs (877:4200) and the page rhythm of 24 between sections and after a heading with no tabs. A detail page's breadcrumb (12/16 + 8 above the H1) sits inside that 48 band: its container starts at --portal-page-top-breadcrumb so the H1 never moves. `(max-width: 639.98px)`: `1.5rem`. |
 | `--portal-page-title-block` | `4.25rem` | ″ |  |
 | `--portal-page-header-gap` | `1.5rem` | ″ |  |
-| `--portal-page-rhythm` | `2rem` | ″ |  |
+| `--portal-page-rhythm` | `1.5rem` | ″ |  |
 | `--portal-page-tab-height` | `2rem` | ″ | `(hover: none), (pointer: coarse)` on `html[data-hermes-desktop-host='browser'][data-shell='portal']`: `var(--portal-touch-target)`. |
+| `--portal-breadcrumb-line` | `1rem` | ″ | The breadcrumb's line and the gap under it: together the band a detail page's trail takes out of the page top, so the H1 below it stays at --portal-page-top (0 on compact, where the page top is the same 24 the trail needs). |
+| `--portal-breadcrumb-gap` | `0.5rem` | ″ |  |
+| `--portal-page-top-breadcrumb` | `calc( var(--portal-page-top) - var(--portal-breadcrumb-line) - var(--portal-breadcrumb-gap) )` | ″ |  |
 | `--portal-panel-title-top` | `1.875rem` | ″ | A page's list panel (Agents, Routines) shares the chat sidebar's and the Settings column's header (Top 16292:15498, 16292:16360): its title 30px in and 30px down on a 36px line, its first control 122px under the panel's top, where New chat and the Settings rows start. |
 | `--portal-panel-title-inset` | `1.875rem` | ″ |  |
 | `--portal-panel-title-line` | `2.25rem` | ″ |  |
 | `--portal-panel-first-row` | `7.625rem` | ″ |  |
-| `--portal-settings-column` | `40rem` | ″ | Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447): a 640px column centred in the stage, its header 104px under the stage's top; the header, section heads and card rows share a 32px text inset; cards pad 16px over and under their rows, rows 12px. `(min-width: 1440px)`: `52rem`; `(min-width: 1760px)`: `58rem`. |
-| `--portal-settings-top` | `6.5rem` | ″ | `(max-width: 1023.98px)`: `var(--portal-page-top)`. |
-| `--portal-page-eyebrow-top` | `max(var(--portal-page-top), calc(var(--portal-settings-top) - 1.25rem))` | ″ | A page whose header opens with an eyebrow line (the agent page, 18563:12658) starts that line one eyebrow (a 16px line and its 4px gap) above the Settings top, so its H1 lands where a Settings page's does; below wide it is the page top, as Settings' is. |
-| `--portal-settings-inset` | `2rem` | ″ | `(max-width: 639.98px)`: `1rem`. |
+| `--portal-settings-column` | `40rem` | ″ | Global Settings ("Prod - Desktop" 06 · Settings/Account, Panel/flexible 16292:16447) and shared page cards (HADESK-379): a 640px column centred in the stage, its header 48px under the stage's top (HADESK-387: the same top as every page), or the page top less the breadcrumb band when a subpage shows one; every card bleeds 24px (16px under 640px) past the text edge with 8px block padding, and rows pad 12px top and bottom with no side padding so every page shares one text edge. `(min-width: 1440px)`: `52rem`; `(min-width: 1760px)`: `58rem`. |
+| `--portal-settings-top` | `3rem` | ″ | `(max-width: 1023.98px)`: `var(--portal-page-top)`. |
+| `--portal-settings-inset` | `1.5rem` | ″ | `(max-width: 639.98px)`: `1rem`. |
+| `--portal-card-pad-block` | `0.5rem` | ″ |  |
 | `--portal-settings-card-pad` | `1rem` | ″ |  |
 | `--portal-settings-row-pad` | `0.75rem` | ″ |  |
 | `--portal-settings-nav-inset` | `1.875rem` | ″ | The column's panel (Panel 16292:16359): the title on a 30px inset, 30px down, 20px over 40px rows 4px apart; the Agent settings card 20px under them (16292:16428). |
@@ -1049,6 +1065,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-radius-surface` | `6px` | ″ | Chat content (bubble, tool row, code card) and chat-sidebar rows (491:40655, 147:7470). |
 | `--portal-radius-floating` | `8px` | ″ | Popovers, dialogs, choice tiles (616:1685). |
 | `--portal-radius-panel` | `9px` | ″ | The outer top corner of panels, the stage and the composer (906:19804). |
+| `--portal-radius-composer` | `0.75rem` | ″ | The redesigned composer's one rounded rectangle (HADESK-378). |
+| `--portal-radius-composer-control` | `0.625rem` | ″ | The composer's 36px icon buttons — plus, mic, ×, ■, Mute, … (HADESK-378, Yuna's 10px). |
 | `--portal-radius-frame` | `15px` | ″ | The workspace frame: the one card the chat sidebar and the stage (or a page's nav and body) sit in, inset from the window (Content 16292:14463). Global Settings' cards round the same (Card 16292:16456). |
 | `--portal-radius-settings-card` | `var(--portal-radius-frame)` | ″ |  |
 | `--portal-radius-settings-link` | `9px` | ″ | The Settings column's Agent settings card (16292:16428). |
@@ -1081,6 +1099,16 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-motion-type-in-step` | `32ms` | ″ |  |
 | `--portal-motion-type-in` | `260ms` | ″ |  |
 | `--portal-motion-title-reveal` | `650ms` | ″ |  |
+| `--portal-motion-dictation-bar` | `260ms` | ″ | The simplified composer (HADESK-378): its 50px row, the dictation strip's 120ms bar cadence and 260ms bar settle, the 3.2s placeholder hold with its 300ms exit, 45ms word stagger and 260ms first-word delay, and the Talk to Hermes avatar's breathing (5.5s listening, 2.6s talking). |
+| `--portal-motion-placeholder-exit` | `300ms` | ″ |  |
+| `--portal-motion-placeholder-in` | `300ms` | ″ |  |
+| `--portal-motion-placeholder-stagger` | `45ms` | ″ |  |
+| `--portal-motion-placeholder-delay` | `260ms` | ″ |  |
+| `--portal-motion-breath` | `5.5s` | ″ |  |
+| `--portal-motion-breath-talking` | `2.6s` | ″ |  |
+| `--portal-motion-morph` | `9s` | ″ | The avatar's organic border-radius morph (rest / while it talks) and the artwork's drift. |
+| `--portal-motion-morph-talking` | `6s` | ″ |  |
+| `--portal-motion-drift` | `14s` | ″ |  |
 | `--portal-ease` | `cubic-bezier(0.2, 0.8, 0.2, 1)` | ″ |  |
 | `--portal-ease-type-in` | `cubic-bezier(0.2, 0.7, 0.2, 1)` | ″ |  |
 | `--portal-ease-type-fade` | `cubic-bezier(0.3, 0.6, 0.4, 1)` | ″ |  |
@@ -1174,7 +1202,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-label-size` | `var(--portal-type-ui-size)` | ″ |  |
 | `--portal-sidebar-label-line` | `1rem` | ″ |  |
 | `--portal-sidebar-label-glyph` | `1rem` | ″ |  |
-| `--portal-sidebar-row-weight` | `600` | ″ | Row titles: Nous/Compact SemiBold at 20px line (16292:15538). |
+| `--portal-sidebar-row-weight` | `500` | ″ | Row titles: Nous/Compact at 20px line (16292:15538) — Medium 500 at rest, SemiBold 600 when open (HADESK-332). |
 | `--portal-sidebar-row-line` | `1.25rem` | ″ |  |
 | `--portal-sidebar-hover` | `var(--portal-raw-ink-4)` | ″ |  |
 | `--portal-sidebar-press` | `color-mix(in srgb, var(--ui-base) 7%, transparent)` | ″ |  |

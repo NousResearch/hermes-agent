@@ -70,12 +70,17 @@ BASELINE = REPO / "scripts" / "desktop_design_tokens_baseline.json"
 # The rail pages' one column and the only file outside tokens/ that may lay it out.
 PAGE_COLUMN = "--portal-column-page"
 PAGE_STAGE_CONTRACT = "app/redesign/portal-pages.css"
-# Global Settings' one 640px column and surface bleed: only portal-layout.css lays the column, and
-# only portal-layout.css + global-overviews.css may bleed surfaces over --portal-settings-inset.
+# Global Settings' one 640px column and shared card bleed (HADESK-379): only portal-layout.css lays
+# the settings column, and only the shared surface contracts (portal-layout.css, global-overviews.css,
+# and page-section.css) may bleed surfaces over --portal-settings-inset.
 SETTINGS_COLUMN = "--portal-settings-column"
 SETTINGS_INSET = "--portal-settings-inset"
 SETTINGS_LAYOUT_CONTRACT = "app/redesign/portal-layout.css"
-SETTINGS_SURFACE_CONTRACTS = (SETTINGS_LAYOUT_CONTRACT, "app/settings/global-overviews.css")
+SETTINGS_SURFACE_CONTRACTS = (
+    SETTINGS_LAYOUT_CONTRACT,
+    "app/redesign/page-section.css",
+    "app/settings/global-overviews.css",
+)
 # Stylesheets whose rules only redesign markup can match: their classes and hooks
 # (``[data-page-surface]``, ``.onboarding-v2``, …) are emitted only on the redesign's branch of the
 # TSX. Which branch emits a class is not visible from the CSS, so the set is named, not derived.
@@ -593,9 +598,95 @@ def settings_column_findings(refs: dict[str, list[tuple[str, int]]]) -> list[Fin
     return sorted(out, key=lambda f: (f.file, f.line, f.text))
 
 
-def _print_rule_findings(findings: list[Finding], note: str) -> None:
-    for f in findings:
-        print(f"{f}  ({note})")
+def _format_rule_findings(findings: list[Finding], note: str) -> list[str]:
+    return [f"{f}  ({note})" for f in findings]
+
+
+def _collect_check_output(
+    found: list[Finding],
+    counts: dict[str, int],
+    baseline: dict[str, int],
+    refs: dict[str, list[tuple[str, int]]],
+    undefined: list[Finding],
+    stale: bool,
+    unused: list[str],
+    *,
+    list_all: bool,
+    write_baseline: bool,
+) -> tuple[int, list[str]]:
+    over, under = ratchet(counts, baseline)
+    own_column = page_column_findings(refs)
+    own_settings_column = settings_column_findings(refs)
+    pulled = [f for f in found if f.kind == "page-top"]
+    hand_rolled_col = [f for f in found if f.kind == "page-column-calc"]
+    lines: list[str] = [str(f) for f in found] if list_all else []
+    for rel in over:
+        lines.append(f"{rel}: {counts[rel]} design-token findings, baseline {baseline.get(rel, 0)} (it may only go down):")
+        lines.extend(f"  {f}" for f in found if f.file == rel)
+    lines.extend(_format_rule_findings(undefined, "defined nowhere: a typo or a deleted token"))
+    lines.extend(_format_rule_findings(own_column, f"mark the page's stage `page-stage`; only {PAGE_STAGE_CONTRACT} lays the column"))
+    lines.extend(_format_rule_findings(
+        own_settings_column,
+        f"use SettingsCard/SettingsDisclosure/[data-settings-surface]; only {SETTINGS_SURFACE_CONTRACTS} lay the Settings column",
+    ))
+    lines.extend(_format_rule_findings(pulled, "a page's first row starts at its top inset; put the row in the flow under it"))
+    lines.extend(_format_rule_findings(
+        hand_rolled_col,
+        "centre page content with max-width: var(--page-content-max-width); margin-inline: auto; padding-inline: var(--page-content-inset) or .page-stage",
+    ))
+    if stale:
+        lines.append("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")
+    if under and not write_baseline:
+        lines.append("advisory: below baseline, lock it in with --write-baseline: "
+                     + ", ".join(f"{r} {counts.get(r, 0)}<{baseline[r]}" for r in under))
+    if unused:
+        lines.append(f"advisory: {len(unused)} token(s) in tokens/ that nothing reads: {', '.join(unused)}")
+    lines.append(
+        f"desktop design tokens: {len(found)} findings in {len(counts)} files (ratcheted), "
+        f"{len(undefined)} undefined, docs {'stale' if stale else 'current'}"
+    )
+    failed = bool(over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col)
+    return (1 if failed else 0), lines
+
+
+def run_check(*, list_all: bool = False, write_baseline: bool = False, write_docs: bool = False) -> tuple[int, str]:
+    if not (SRC / TOKENS).is_dir():
+        return 0, "desktop design tokens: no tokens folder in this tree, nothing to check"
+    found = collect(SRC)
+    counts: dict[str, int] = {}
+    for f in found:
+        counts[f.file] = counts.get(f.file, 0) + 1
+    prefix: list[str] = []
+    if write_baseline:
+        BASELINE.write_text(json.dumps({"files": dict(sorted(counts.items()))}, indent=2) + "\n", encoding="utf-8")
+        prefix.append(f"desktop design tokens: baseline written ({len(found)} findings in {len(counts)} files)")
+    docs = render_docs(SRC / TOKENS)
+    markdown = DESIGN_MD.read_text(encoding="utf-8-sig")
+    if write_docs:
+        current = docs_block(markdown)
+        if current is None:
+            return 1, f"desktop design tokens: {DESIGN_MD} has no {DOCS_BEGIN!r} marker"
+        DESIGN_MD.write_text(markdown.replace(current, docs), encoding="utf-8")
+        markdown = DESIGN_MD.read_text(encoding="utf-8-sig")
+        prefix.append("desktop design tokens: DESIGN.md token tables regenerated")
+    baseline = json.loads(BASELINE.read_text(encoding="utf-8-sig"))["files"] if BASELINE.exists() else {}
+    defined, refs = references(SRC)
+    undefined = sorted(
+        Finding(rel, line, "undefined-token", name) for name, sites in refs.items() if name not in defined for rel, line in sites
+    )
+    token_names = set()
+    for stem in TOKEN_FILES:
+        path = SRC / TOKENS / f"{stem}.css"
+        if path.exists():
+            token_names.update(_CSS_DEF.findall(path.read_text(encoding="utf-8-sig")))
+    unused = sorted(name for name in token_names if name not in refs)
+    stale = docs_block(markdown) != docs
+    rc, lines = _collect_check_output(
+        found, counts, baseline, refs, undefined, stale, unused,
+        list_all=list_all, write_baseline=write_baseline,
+    )
+    return rc, "\n".join([*prefix, *lines])
+
 
 def ratchet(counts: dict[str, int], baseline: dict[str, int]) -> tuple[list[str], list[str]]:
     """(files over their baseline, files under it)."""
@@ -610,80 +701,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--write-baseline", action="store_true", help="rewrite the per-file baseline")
     parser.add_argument("--write-docs", action="store_true", help="regenerate DESIGN.md token tables")
     args = parser.parse_args(argv)
-
-    # A tree without the redesign's tokens folder (a partial checkout, a hook's snapshot of an older
-    # commit) has nothing to judge.
-    if not (SRC / TOKENS).is_dir():
-        print("desktop design tokens: no tokens folder in this tree, nothing to check")
-        return 0
-
-    found = collect(SRC)
-    counts: dict[str, int] = {}
-    for f in found:
-        counts[f.file] = counts.get(f.file, 0) + 1
-
-    if args.write_baseline:
-        BASELINE.write_text(json.dumps({"files": dict(sorted(counts.items()))}, indent=2) + "\n", encoding="utf-8")
-        print(f"desktop design tokens: baseline written ({len(found)} findings in {len(counts)} files)")
-    docs = render_docs(SRC / TOKENS)
-    markdown = DESIGN_MD.read_text(encoding="utf-8-sig")
-    if args.write_docs:
-        current = docs_block(markdown)
-        if current is None:
-            print(f"desktop design tokens: {DESIGN_MD} has no {DOCS_BEGIN!r} marker", file=sys.stderr)
-            return 1
-        DESIGN_MD.write_text(markdown.replace(current, docs), encoding="utf-8")
-        markdown = DESIGN_MD.read_text(encoding="utf-8-sig")
-        print("desktop design tokens: DESIGN.md token tables regenerated")
-
-    baseline = json.loads(BASELINE.read_text(encoding="utf-8-sig"))["files"] if BASELINE.exists() else {}
-    over, under = ratchet(counts, baseline)
-    defined, refs = references(SRC)
-    undefined = sorted(
-        Finding(rel, line, "undefined-token", name) for name, sites in refs.items() if name not in defined for rel, line in sites
-    )
-    token_names = set()
-    for stem in TOKEN_FILES:
-        path = SRC / TOKENS / f"{stem}.css"
-        if path.exists():
-            token_names.update(_CSS_DEF.findall(path.read_text(encoding="utf-8-sig")))
-    unused = sorted(name for name in token_names if name not in refs)
-    stale = docs_block(markdown) != docs
-    own_column = page_column_findings(refs)
-    own_settings_column = settings_column_findings(refs)
-    pulled = [f for f in found if f.kind == "page-top"]
-    hand_rolled_col = [f for f in found if f.kind == "page-column-calc"]
-
-    if args.list:
-        for f in found:
-            print(f)
-    failed = bool(over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col)
-    for rel in over:
-        print(f"{rel}: {counts[rel]} design-token findings, baseline {baseline.get(rel, 0)} (it may only go down):")
-        for f in found:
-            if f.file == rel:
-                print(f"  {f}")
-    _print_rule_findings(undefined, "defined nowhere: a typo or a deleted token")
-    _print_rule_findings(own_column, f"mark the page's stage `page-stage`; only {PAGE_STAGE_CONTRACT} lays the column")
-    _print_rule_findings(
-        own_settings_column,
-        f"use SettingsCard/SettingsDisclosure/[data-settings-surface]; only {SETTINGS_SURFACE_CONTRACTS} lay the Settings column",
-    )
-    _print_rule_findings(pulled, "a page's first row starts at its top inset; put the row in the flow under it")
-    _print_rule_findings(
-        hand_rolled_col,
-        "centre page content with max-width: var(--page-content-max-width); margin-inline: auto; padding-inline: var(--page-content-inset) or .page-stage",
-    )
-    if stale:
-        print("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")
-    if under and not args.write_baseline:
-        print("advisory: below baseline, lock it in with --write-baseline: "
-              + ", ".join(f"{r} {counts.get(r, 0)}<{baseline[r]}" for r in under))
-    if unused:
-        print(f"advisory: {len(unused)} token(s) in tokens/ that nothing reads: {', '.join(unused)}")
-    print(f"desktop design tokens: {len(found)} findings in {len(counts)} files (ratcheted), "
-          f"{len(undefined)} undefined, docs {'stale' if stale else 'current'}")
-    return 1 if failed else 0
+    rc, output = run_check(list_all=args.list, write_baseline=args.write_baseline, write_docs=args.write_docs)
+    if output:
+        print(output)
+    return rc
 
 
 if __name__ == "__main__":

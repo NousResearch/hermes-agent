@@ -41,6 +41,11 @@ export const BOTS_RU: BotsMessages = {
   crossGateway: CROSS_GATEWAY_GROUP_LOCALES.ru,
   waiting: TEAMMATE_WAIT_LOCALES.ru,
   editor: {
+    nameReserved: name => `Имя «${name}» зарезервировано. Выберите другое.`,
+    plugins: 'Плагины',
+    pluginsHint: 'Сразу после создания бота выбранные плагины установятся на том же компьютере.',
+    noPlugins: 'В каталоге нет доступных плагинов.',
+    pluginInstallFailed: name => `Не удалось установить плагин «${name}»`,
     fullConfigHint: 'Для полной настройки нужен более новый шлюз (перезапустите его после обновления Hermes).',
     liveCapabilities: 'Возможности (применяются сразу — навыки, инструменты, MCP)',
     editSoul: 'SOUL.md (персона и протокол обмена сообщениями между агентами)',

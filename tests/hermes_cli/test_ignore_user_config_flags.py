@@ -121,10 +121,9 @@ class TestIgnoreUserConfigEnvGate:
             monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
         package = root / "hermes_cli"
         package.mkdir()
-        for where in (root, package):  # the install root, and beside the loader where the fallback looked
+        for where in (root, package):
             (where / "cli-config.yaml").write_text("model:\n  default: test-vendor/project-sentinel\n")
         monkeypatch.setattr("hermes_cli.config.get_project_root", lambda: root)
-        monkeypatch.setattr("hermes_cli.cli_config_load.__file__", str(package / "cli_config_load.py"))
 
         cfg = self._reload_cli(monkeypatch, home)()
 

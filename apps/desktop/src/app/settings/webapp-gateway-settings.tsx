@@ -5,6 +5,7 @@ import { useI18n } from '@/i18n'
 import { Check, Loader2 } from '@/lib/icons'
 import { notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
+import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
 import { ConnectionsRegistrySection } from './connections-registry'
 import { ListRow, Pill, SettingsContent } from './primitives'
@@ -70,6 +71,8 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
 
     try {
       await window.hermesDesktop.oauthLogoutConnectionConfig(url)
+      // The signed-out account's chats must not paint on the next launch.
+      clearAllSidebarSnapshots()
     } catch (err) {
       notifyError(err, g.signOutFailed)
       setSigningOut(false)

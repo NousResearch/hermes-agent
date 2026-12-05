@@ -23,6 +23,7 @@ import { AgentsFrameFallback } from '../overlays/page-frame-fallback'
 import { PageSidebarCaption, PageSidebarList, PageSidebarPanel, PageSidebarRow } from '../overlays/page-sidebar'
 import { Panel, PanelEmpty } from '../overlays/panel'
 import { PageHeader } from '../redesign/page-header'
+import { PageCard, PageSection } from '../redesign/page-section'
 import { SETTINGS_ROUTE } from '../routes'
 
 import { isDefaultAgent } from './default-agent'
@@ -62,9 +63,7 @@ function useAgentRoster() {
   const fallbackMachine = registry?.primary ?? owner
 
   const fallbackProfile =
-    agentMachine(fallbackMachine) === agentMachine(owner)
-      ? profiles.find(item => item.is_default)?.name
-      : 'default'
+    agentMachine(fallbackMachine) === agentMachine(owner) ? profiles.find(item => item.is_default)?.name : 'default'
 
   const load = useEmptyRosterLoad(agents.length === 0)
 
@@ -173,7 +172,7 @@ function AgentDirectoryGrid({ agents, isDefault }: Omit<AgentRowsProps, 'selecte
   const { search } = useLocation()
 
   return (
-    <div className="agent-directory-surface">
+    <PageCard>
       <div className="agent-directory-grid">
         {agents.map(agent => {
           const defaultAgent = isDefault(agent)
@@ -197,7 +196,7 @@ function AgentDirectoryGrid({ agents, isDefault }: Omit<AgentRowsProps, 'selecte
           )
         })}
       </div>
-    </div>
+    </PageCard>
   )
 }
 
@@ -255,22 +254,15 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
           />
         )}
         <div className="agent-directory-sections">
-          <section className="agent-directory-section">
-            <div className="agent-directory-section-head">
-              <h2>Your agents</h2>
-              <span className="agent-directory-section-count">{visible.length}</span>
-            </div>
+          <PageSection meta={visible.length} title="Your agents">
             {visible.length === 0 ? (
               <PanelEmpty title={t.commandCenter.noResults} />
             ) : (
               <AgentDirectoryGrid agents={visible} isDefault={isDefault} />
             )}
-          </section>
-          <section className="agent-directory-section">
-            <div className="agent-directory-section-head">
-              <h2>All agents</h2>
-            </div>
-            <div className="agent-directory-surface agent-directory-shared-surface">
+          </PageSection>
+          <PageSection title="All agents">
+            <PageCard>
               <div className="agent-directory-shared-row">
                 <div className="agent-directory-card-copy">
                   <span className="agent-directory-card-name">AI accounts &amp; keys</span>
@@ -284,8 +276,8 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
                   Open in Settings
                 </button>
               </div>
-            </div>
-          </section>
+            </PageCard>
+          </PageSection>
         </div>
       </div>
     </Panel>

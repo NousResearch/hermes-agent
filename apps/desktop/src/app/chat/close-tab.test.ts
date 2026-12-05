@@ -19,8 +19,12 @@ vi.mock('@/components/pane-shell/tree/store', () => ({
   $collapsedTreeSides: atom(new Set()),
   $hiddenTreePanes: atom(new Set()),
   $layoutTree: atom(null),
+  $narrowViewport: atom(false),
   closeFocusedSessionTab: () => closeFocusedSessionTab(),
-  closeFocusedToolTab: () => closeFocusedToolTab()
+  closeFocusedToolTab: () => closeFocusedToolTab(),
+  dismissTreePane: () => {},
+  isPaneVisible: () => false,
+  setTreeSideCollapsed: () => {}
 }))
 
 vi.mock('@/store/session-states', () => ({

@@ -1,5 +1,16 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 import { useLocation } from 'react-router'
 
 import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
@@ -16,7 +27,9 @@ import {
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
+import { browserUiScale } from '@/lib/browser-zoom'
 import { Search } from '@/lib/icons'
+import { lastInputModality } from '@/lib/input-modality'
 import { isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { openCommandPalette } from '@/store/command-palette'
@@ -26,20 +39,24 @@ import {
   $globalNavDragWidth,
   $globalNavEffectiveWidth,
   $globalNavWidth,
+  clampGlobalNavDragWidth,
   clampGlobalNavWidth,
   GLOBAL_NAV_COLLAPSE_SNAP_PX,
   GLOBAL_NAV_COLLAPSED_WIDTH,
   GLOBAL_NAV_EXPAND_SNAP_PX,
   GLOBAL_NAV_MAX_WIDTH,
+  GLOBAL_NAV_MIN_WIDTH,
+  globalNavProgress,
+  globalNavSnapDuration,
   setGlobalNavCollapsed,
-  setGlobalNavWidth,
-  toggleGlobalNavCollapsed
+  setGlobalNavWidth
 } from '@/store/global-nav'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
 import { $sidebarOpen, setSidebarOpen, toggleSidebarOpen } from '@/store/layout'
 import { openRouteTile } from '@/store/route-tiles'
-import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
+import { $selectedStoredSessionId } from '@/store/session'
+import { $focusedSessionIsTile } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
 import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
@@ -53,6 +70,7 @@ import {
   CAPABILITIES_ROUTE,
   CONNECTIONS_ROUTE,
   CRON_ROUTE,
+  isOverlayView,
   NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
   sessionRoute,
@@ -60,6 +78,7 @@ import {
 } from '../../routes'
 import { routineNeedsAttention } from '../../routines/routine-model'
 import { useRoutinesCopy } from '../../routines/routines-copy'
+import { selectRoutine } from '../../routines/routines-store'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
@@ -70,12 +89,13 @@ import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
 interface SimplifiedGlobalNavProps {
   onNavigate: (item: SidebarNavItem) => void
   footer?: ReactNode
-  /** System status popover body mounted inside the Settings menu (HADESK-265 §5 & §8). */
-  renderStatus?: (close: () => void) => ReactNode
 }
 
 /** Only Chats keeps a list panel beside the stage (HADESK-265 §6). */
 const PANEL_AREAS = new Set(['chat'])
+/** Picking one of these in the rail lands on its top level, even when it is already on screen:
+ *  Routines shows its list, not the routine opened last. */
+const RAIL_LANDINGS: Partial<Record<string, () => void>> = { cron: () => selectRoutine(null) }
 interface PanelToggle {
   shown: boolean
   toggle: () => void
@@ -139,8 +159,9 @@ interface RailButtonProps {
   spot?: null | string
 }
 
-/** One global nav destination: 32px labelled row when expanded (HADESK-265 §2), 40px icon button
- *  with right-side hover/focus tooltip when collapsed to 74px (§3). */
+/** One global nav destination. The same row tree paints at every width (HADESK-326): the icon pill
+ *  and its label interpolate from CSS custom properties, so crossing a threshold never remounts or
+ *  recentres the glyph. The row's tooltip stays mounted but dormant above p = 0. */
 function RailButton({
   active,
   alert,
@@ -167,33 +188,7 @@ function RailButton({
     onNavigate()
   }
 
-  if (collapsed) {
-    return (
-      <Tip
-        label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : alert ? `${label} · ${alert}` : label}
-        placement="left-rail"
-      >
-        <Button
-          aria-current={active ? 'page' : undefined}
-          aria-description={alert}
-          aria-expanded={panel ? panel.shown : undefined}
-          aria-label={label}
-          className="portal-chrome-button"
-          data-nav-spot={spot === null ? undefined : (spot ?? area)}
-          onClick={handleClick}
-          onFocus={() => preloadRailPage(area)}
-          onPointerEnter={() => preloadRailPage(area)}
-          size="icon"
-          variant="ghost"
-        >
-          {children}
-          {alert && <span aria-hidden className="portal-rail-alert" data-slot="rail-alert" />}
-        </Button>
-      </Tip>
-    )
-  }
-
-  return (
+  const row = (
     <button
       aria-current={active ? 'page' : undefined}
       aria-description={alert}
@@ -208,16 +203,25 @@ function RailButton({
     >
       <span aria-hidden className="portal-nav-row-icon">
         {children}
+        {alert && <span aria-hidden className="portal-nav-row-dot" data-slot="rail-alert" />}
       </span>
       <span className="portal-nav-row-label">{label}</span>
-      {alert ? (
-        <span aria-hidden className="portal-nav-row-dot" data-slot="rail-alert" />
-      ) : typeof count === 'number' && count > 0 ? (
+      {typeof count === 'number' && count > 0 ? (
         <span aria-hidden className="portal-nav-row-count">
           {count}
         </span>
       ) : null}
     </button>
+  )
+
+  return (
+    <Tip
+      disabled={!collapsed}
+      label={panel ? <TipKeybindLabel actionId="view.toggleSidebar" text={panel.label} /> : alert ? `${label} · ${alert}` : label}
+      placement="left-rail"
+    >
+      {row}
+    </Tip>
   )
 }
 
@@ -282,7 +286,81 @@ function useRoutinesAlert(): string | undefined {
   return count ? copy.railAttention(count) : undefined
 }
 
-/** Manages global nav sidebar width CSS var sync, `[` keyboard toggle, and edge drag-resize/collapse. */
+/** Width at which a collapsing label finishes fading; higher than the expanding start so text is
+ *  gone before the edge sweeps across it. */
+const COLLAPSING_LABEL_START = 0.45
+
+const clamp01 = (value: number) => Math.min(1, Math.max(0, value))
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined') {
+    return false
+  }
+
+  if (document.documentElement.hasAttribute('data-renderer-animations-paused')) {
+    return true
+  }
+
+  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function describeNavWidth(collapsed: boolean, width: number): string {
+  return collapsed ? 'Collapsed' : `Expanded, ${Math.round(width)} pixels wide`
+}
+
+type NavDirection = 'collapsing' | 'expanding'
+
+/** The CSS custom properties every painted dimension interpolates from: one progress value, so the
+ *  icon pill, glyph, radii and label all travel together and nothing recentres mid-drag. */
+function navProgressStyle(width: number, direction: NavDirection): CSSProperties {
+  const progress = globalNavProgress(width)
+  const start = direction === 'collapsing' ? COLLAPSING_LABEL_START : 0.3
+  const span = direction === 'collapsing' ? 0.55 : 0.6
+  const reveal = clamp01((progress - start) / span)
+  const eased = 1 - Math.pow(1 - reveal, 3)
+
+  return {
+    '--nav-count-opacity': clamp01((progress - 0.7) / 0.3),
+    '--nav-glyph-size': `${20 - 4 * progress}px`,
+    '--nav-label-opacity': progress === 0 ? 0 : reveal,
+    '--nav-label-x': `${(1 - eased) * -8}px`,
+    '--nav-p': progress,
+    '--nav-row-radius': `${8 - 2 * progress}px`,
+    '--nav-search-opacity': clamp01((progress - 0.75) / 0.25),
+    '--nav-unread-opacity': 1 - clamp01((progress - 0.6) / 0.3)
+  } as CSSProperties
+}
+
+/** Hover-open delay for the resize handle, matching `Tip`'s default: a cursor crossing the
+ *  six-pixel strip with no intent must not flash the hint. */
+const RESIZE_TIP_DELAY_MS = 200
+
+/** Minimum vertical clearance from the rail's top and bottom edges to the drag pill's centre, so
+ *  the ~26px release hint stays inside the rail and clear of top/bottom chrome at drag extremes. */
+const DRAG_PILL_EDGE_INSET_PX = 24
+
+function clampDragPillY(localY: number, railHeight: number): number {
+  const safeY = Number.isFinite(localY) ? localY : DRAG_PILL_EDGE_INSET_PX
+
+  if (railHeight <= 0) {
+    return Math.max(DRAG_PILL_EDGE_INSET_PX, Math.round(safeY))
+  }
+
+  const inset = Math.min(DRAG_PILL_EDGE_INSET_PX, railHeight / 2)
+
+  return Math.round(Math.min(railHeight - inset, Math.max(inset, safeY)))
+}
+
+/** True only when keyboard input drove the focus — the one focus state allowed to keep the
+ *  separator's tip open. Radix opens a tip on ANY trigger focus, so a pointer click or drag must
+ *  never latch it; the device behind the last interaction (not `:focus-visible`, which Chromium
+ *  reports after mouse-driven focus restores) is `suppressNonKeyboardFocusOpen`'s own gate. */
+function hasKeyboardFocus(): boolean {
+  return lastInputModality() === 'keyboard'
+}
+
+/** Manages global nav sidebar width CSS var sync, `[` keyboard toggle, edge drag-resize/collapse and
+ *  the splitter's keyboard/resize contract (HADESK-326). */
 function useGlobalNavResize() {
   const widthClass = useStore($widthClass)
   const compact = widthClass === 'compact'
@@ -291,11 +369,159 @@ function useGlobalNavResize() {
   const dragWidth = useStore($globalNavDragWidth)
   const storedEffectiveWidth = useStore($globalNavEffectiveWidth)
   const effectiveWidth = compact ? GLOBAL_NAV_COLLAPSED_WIDTH : storedEffectiveWidth
+  const progress = globalNavProgress(effectiveWidth)
   const [dragging, setDragging] = useState(false)
+  const [direction, setDirection] = useState<NavDirection>('expanding')
+  const [suppressHover, setSuppressHover] = useState(false)
+  const [announcement, setAnnouncement] = useState('')
+  const [ariaValueText, setAriaValueText] = useState(() => describeNavWidth(collapsed, effectiveWidth))
   const dragRef = useRef<{ moved: boolean; startX: number; startWidth: number } | null>(null)
+  const navRef = useRef<HTMLElement | null>(null)
   const cleanupDragRef = useRef<(() => void) | null>(null)
+  const frameRef = useRef<number | null>(null)
+  const crossedCollapseSnap = useRef(false)
+  const navId = useId()
 
-  useEffect(() => () => cleanupDragRef.current?.(), [])
+  // HADESK-326 tooltip lifecycle: a 6px strip has no room for a linger. The hint is hover-only
+  // (opened by our timer, closed the instant the pointer leaves) or keyboard-focus-only; Radix's
+  // own hover/focus transitions are gated so a click/drag can never latch it open.
+  const [tipOpen, setTipOpen] = useState(false)
+  const tipTimerRef = useRef<number | null>(null)
+  const pointerInsideRef = useRef(false)
+  const suppressHoverRef = useRef(false)
+  const keyboardFocusRef = useRef(false)
+
+  const cancelSnap = useCallback(() => {
+    if (frameRef.current !== null) {
+      cancelAnimationFrame(frameRef.current)
+      frameRef.current = null
+    }
+  }, [])
+
+  const cancelTipTimer = useCallback(() => {
+    if (tipTimerRef.current !== null) {
+      window.clearTimeout(tipTimerRef.current)
+      tipTimerRef.current = null
+    }
+  }, [])
+
+  const closeResizeTip = useCallback(() => {
+    cancelTipTimer()
+    setTipOpen(false)
+  }, [cancelTipTimer])
+
+  /** Hover may open the hint only while the pointer is on the strip, no drag owns the pointer,
+   *  and a release has not muted the edge. */
+  const canHoverOpenTip = useCallback(
+    () => pointerInsideRef.current && !dragRef.current && !suppressHoverRef.current,
+    []
+  )
+
+  const scheduleResizeTip = useCallback(() => {
+    if (tipTimerRef.current !== null) {
+      return
+    }
+
+    tipTimerRef.current = window.setTimeout(() => {
+      tipTimerRef.current = null
+
+      if (canHoverOpenTip()) {
+        setTipOpen(true)
+      }
+    }, RESIZE_TIP_DELAY_MS)
+  }, [canHoverOpenTip])
+
+  const onResizeTipOpenChange = useCallback(
+    (open: boolean) => {
+      if (open) {
+        // Radix also requests an open on its own hover/focus timers. Accept only when the
+        // pointer is deliberately on the strip or the separator holds keyboard focus.
+        if (keyboardFocusRef.current || canHoverOpenTip()) {
+          cancelTipTimer()
+          setTipOpen(true)
+        }
+
+        return
+      }
+
+      // Radix's pointerleave close must not dismiss a tip that Tab focus still owns.
+      if (!keyboardFocusRef.current) {
+        closeResizeTip()
+      }
+    },
+    [cancelTipTimer, canHoverOpenTip, closeResizeTip]
+  )
+
+  const commit = useCallback((nextCollapsed: boolean, width: number) => {
+    setGlobalNavCollapsed(nextCollapsed)
+
+    if (!nextCollapsed) {
+      setGlobalNavWidth(width)
+    }
+
+    $globalNavDragWidth.set(null)
+  }, [])
+
+  /** Settle on a width over the snap's distance-scaled budget, every frame painting width/progress. */
+  const startSnap = useCallback(
+    (nextCollapsed: boolean, width: number, from?: number) => {
+      const start = from ?? $globalNavEffectiveWidth.get()
+      const target = nextCollapsed ? GLOBAL_NAV_COLLAPSED_WIDTH : clampGlobalNavWidth(width)
+
+      cancelSnap()
+      setDirection(target < start ? 'collapsing' : 'expanding')
+      setAriaValueText(describeNavWidth(nextCollapsed, target))
+
+      if (nextCollapsed !== $globalNavCollapsed.get()) {
+        setAnnouncement(nextCollapsed ? 'Sidebar collapsed' : 'Sidebar expanded')
+      }
+
+      if (start === target || prefersReducedMotion() || typeof window.requestAnimationFrame !== 'function') {
+        commit(nextCollapsed, width)
+
+        return
+      }
+
+      const duration = globalNavSnapDuration(start, target, nextCollapsed)
+      const begin = performance.now()
+      $globalNavDragWidth.set(start)
+
+      const frame = (now: number) => {
+        const t = Math.min(1, (now - begin) / duration)
+        const eased = 1 - Math.pow(1 - t, 3)
+
+        if (t >= 1) {
+          frameRef.current = null
+          commit(nextCollapsed, width)
+
+          return
+        }
+
+        $globalNavDragWidth.set(start + (target - start) * eased)
+        frameRef.current = window.requestAnimationFrame(frame)
+      }
+
+      frameRef.current = window.requestAnimationFrame(frame)
+    },
+    [cancelSnap, commit]
+  )
+
+  const toggleNav = useCallback(() => {
+    if (globalNavProgress($globalNavEffectiveWidth.get()) === 0) {
+      startSnap(false, $globalNavWidth.get())
+    } else {
+      startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH)
+    }
+  }, [startSnap])
+
+  useEffect(() => {
+    return () => {
+      cancelSnap()
+      cancelTipTimer()
+      cleanupDragRef.current?.()
+      $globalNavDragWidth.set(null)
+    }
+  }, [cancelSnap, cancelTipTimer])
 
   // Mirror live sidebar width onto :root so workspace frames, overlays, and status bar stay aligned.
   useLayoutEffect(() => {
@@ -337,27 +563,71 @@ function useGlobalNavResize() {
 
       event.preventDefault()
       event.stopPropagation()
-      toggleGlobalNavCollapsed()
+      toggleNav()
     }
 
     window.addEventListener('keydown', onKeyDown, true)
 
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [])
+  }, [toggleNav])
 
   const onResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || compact) {
       return
     }
 
+    const handle = event.currentTarget
+    // Focus that Tab granted survives a click on the strip; focus a pointer granted does not.
+    const keyboardOwnedFocus = keyboardFocusRef.current
+
+    // A pointer never owns the hint: cancel a pending hover open, and drop pointer-granted focus
+    // so Radix's focus-open cannot outlive the cursor.
+    keyboardFocusRef.current = false
+    closeResizeTip()
+    pointerInsideRef.current = true
+    suppressHoverRef.current = false
+
+    if (document.activeElement === handle && !keyboardOwnedFocus) {
+      handle.blur()
+    }
+
+    // No mouse focus on the separator: Radix opens a tip on ANY trigger focus, so a click or drag
+    // would latch the hint to the strip after the pointer left.
     event.preventDefault()
+    cancelSnap()
     cleanupDragRef.current?.()
+
+    const pointerId = event.pointerId
+    const nav = navRef.current
+    const scale = browserUiScale(nav)
+    const navRect = nav?.getBoundingClientRect()
+    const navTop = navRect?.top ?? 0
+    const navHeight = navRect && navRect.height > 0 ? navRect.height / scale : 0
     const isRtl = getComputedStyle(document.documentElement).direction === 'rtl'
-    const startCollapsed = $globalNavCollapsed.get()
-    const startWidth = startCollapsed ? GLOBAL_NAV_COLLAPSED_WIDTH : $globalNavWidth.get()
+    const startWidth = $globalNavEffectiveWidth.get()
+    const wasCollapsed = startWidth <= GLOBAL_NAV_COLLAPSED_WIDTH
+    let lastPillY: null | number = null
+
+    const updateDragPillY = (clientY: number) => {
+      if (wasCollapsed || !nav) {
+        return
+      }
+
+      const nextY = clampDragPillY((clientY - navTop) / scale, navHeight)
+
+      if (nextY !== lastPillY) {
+        lastPillY = nextY
+        nav.style.setProperty('--nav-drag-pill-y', `${nextY}px`)
+      }
+    }
+
     dragRef.current = { moved: false, startX: event.clientX, startWidth }
+    $globalNavDragWidth.set(startWidth)
+    updateDragPillY(event.clientY)
     setDragging(true)
-    event.currentTarget.setPointerCapture?.(event.pointerId)
+    setSuppressHover(false)
+    crossedCollapseSnap.current = false
+    handle.setPointerCapture?.(pointerId)
 
     const onMove = (moveEvent: PointerEvent) => {
       const drag = dragRef.current
@@ -366,6 +636,15 @@ function useGlobalNavResize() {
         return
       }
 
+      // The pointer went up somewhere the window missed (e.g. another app stole it): end the drag.
+      if (moveEvent.buttons === 0) {
+        finish()
+
+        return
+      }
+
+      updateDragPillY(moveEvent.clientY)
+
       const rawDelta = moveEvent.clientX - drag.startX
       const delta = isRtl ? -rawDelta : rawDelta
 
@@ -373,85 +652,222 @@ function useGlobalNavResize() {
         drag.moved = true
       }
 
-      const raw = Math.min(GLOBAL_NAV_MAX_WIDTH, Math.max(GLOBAL_NAV_COLLAPSED_WIDTH, drag.startWidth + delta))
-      $globalNavDragWidth.set(raw)
+      const previous = $globalNavDragWidth.get() ?? drag.startWidth
+      const next = clampGlobalNavDragWidth(drag.startWidth + delta)
+
+      if (next !== previous) {
+        setDirection(next < previous ? 'collapsing' : 'expanding')
+      }
+
+      $globalNavDragWidth.set(next)
+
+      if (!wasCollapsed && next < GLOBAL_NAV_COLLAPSE_SNAP_PX && !crossedCollapseSnap.current) {
+        crossedCollapseSnap.current = true
+        setAnnouncement('Release to collapse')
+      }
     }
 
     const detach = () => {
       dragRef.current = null
       cleanupDragRef.current = null
+      nav?.style.removeProperty('--nav-drag-pill-y')
       setDragging(false)
-      $globalNavDragWidth.set(null)
       window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      window.removeEventListener('blur', finish)
+      handle.removeEventListener('lostpointercapture', finish)
+
+      if (handle.hasPointerCapture?.(pointerId)) {
+        handle.releasePointerCapture(pointerId)
+      }
     }
 
-    const onCancel = () => {
-      detach()
-    }
-
-    const onUp = () => {
+    const finish = () => {
       const drag = dragRef.current
-      const finalWidth = $globalNavDragWidth.get()
-      const wasCollapsed = $globalNavCollapsed.get()
-      detach()
 
-      if (!drag?.moved) {
-        toggleGlobalNavCollapsed()
-
+      if (!drag) {
         return
       }
 
-      if (finalWidth === null) {
+      // Already rubber-banded once in onMove: releasing hands the painted width straight to the snap.
+      const finalWidth = $globalNavDragWidth.get() ?? drag.startWidth
+      detach()
+      // Hide the blue line and its hint until the pointer leaves and comes back.
+      suppressHoverRef.current = true
+      setSuppressHover(true)
+      closeResizeTip()
+
+      if (!drag.moved) {
+        if (wasCollapsed) {
+          startSnap(false, $globalNavWidth.get(), drag.startWidth)
+        } else {
+          startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, drag.startWidth)
+        }
+
         return
       }
 
       if (wasCollapsed) {
         if (finalWidth > GLOBAL_NAV_EXPAND_SNAP_PX) {
-          setGlobalNavCollapsed(false)
-          setGlobalNavWidth(clampGlobalNavWidth(finalWidth))
+          startSnap(false, Math.max(GLOBAL_NAV_MIN_WIDTH, finalWidth), finalWidth)
+        } else {
+          startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, finalWidth)
         }
-      } else if (finalWidth < GLOBAL_NAV_COLLAPSE_SNAP_PX) {
-        setGlobalNavCollapsed(true)
+
+        return
+      }
+
+      if (finalWidth < GLOBAL_NAV_COLLAPSE_SNAP_PX) {
+        startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, finalWidth)
       } else {
-        setGlobalNavWidth(clampGlobalNavWidth(finalWidth))
+        startSnap(false, finalWidth, finalWidth)
       }
     }
 
     cleanupDragRef.current = detach
     window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onCancel)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+    window.addEventListener('blur', finish)
+    handle.addEventListener('lostpointercapture', finish)
   }
 
-  const collapsingPreview = !collapsed && dragWidth !== null && dragWidth < GLOBAL_NAV_COLLAPSE_SNAP_PX
-  const resizeHint = collapsingPreview
-    ? 'Release to collapse'
-    : dragging && dragWidth !== null
-      ? `${Math.round(dragWidth)}px`
-      : collapsed
-        ? 'Drag to resize · click to expand'
-        : 'Drag to resize · click to collapse'
+  const onResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const current = $globalNavEffectiveWidth.get()
+    const isCollapsed = globalNavProgress(current) === 0
 
-  return { collapsed, collapsingPreview, dragging, effectiveWidth, onResizePointerDown, resizeHint }
+    if (event.key === 'Escape') {
+      keyboardFocusRef.current = false
+      closeResizeTip()
+
+      return
+    }
+
+    if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+      event.preventDefault()
+      event.stopPropagation()
+      toggleNav()
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      event.stopPropagation()
+      startSnap(false, isCollapsed ? $globalNavWidth.get() : clampGlobalNavWidth(current + 8), current)
+    } else if (event.key === 'ArrowLeft' && !isCollapsed) {
+      event.preventDefault()
+      event.stopPropagation()
+
+      if (current <= GLOBAL_NAV_MIN_WIDTH) {
+        startSnap(true, GLOBAL_NAV_COLLAPSED_WIDTH, current)
+      } else {
+        startSnap(false, clampGlobalNavWidth(current - 8), current)
+      }
+    }
+  }
+
+  const onResizeFocus = () => {
+    const width = $globalNavEffectiveWidth.get()
+    setAriaValueText(describeNavWidth(globalNavProgress(width) === 0, width))
+
+    if (hasKeyboardFocus()) {
+      keyboardFocusRef.current = true
+      cancelTipTimer()
+      setTipOpen(true)
+    }
+  }
+
+  const onResizePointerEnter = () => {
+    pointerInsideRef.current = true
+    suppressHoverRef.current = false
+    setSuppressHover(false)
+
+    if (!dragging && !keyboardFocusRef.current) {
+      scheduleResizeTip()
+    }
+  }
+
+  const onResizePointerLeave = () => {
+    pointerInsideRef.current = false
+    suppressHoverRef.current = false
+    setSuppressHover(false)
+
+    if (!keyboardFocusRef.current) {
+      closeResizeTip()
+    }
+  }
+
+  const onResizeBlur = () => {
+    keyboardFocusRef.current = false
+    closeResizeTip()
+  }
+
+  const collapsingPreview = !collapsed && dragging && dragWidth !== null && dragWidth < GLOBAL_NAV_COLLAPSE_SNAP_PX
+  const resizeHint = collapsed ? 'Drag to resize · click to expand' : 'Drag to resize · click to collapse'
+
+  return {
+    announcement,
+    ariaValueText,
+    collapsed: progress === 0,
+    collapsingPreview,
+    direction,
+    dragging,
+    effectiveWidth,
+    navId,
+    navRef,
+    onResizeBlur,
+    onResizeFocus,
+    onResizeKeyDown,
+    onResizePointerDown,
+    onResizePointerEnter,
+    onResizePointerLeave,
+    onResizeTipOpenChange,
+    progress,
+    resizeHint,
+    suppressHover,
+    tipOpen
+  }
 }
 
-/** The redesign's global nav sidebar (HADESK-265 / Figma 2660:22050): 200px default labelled
- *  sidebar that resizes (200–320px) and collapses to a 74px icon strip. */
-export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: SimplifiedGlobalNavProps) {
+/** The redesign's global nav sidebar (HADESK-265 / Figma 2660:22050, HADESK-326): a 200px default
+ *  labelled sidebar that resizes 200–240px and collapses to an 80px icon strip, one row tree at
+ *  every width so the glyphs and their labels interpolate instead of swapping. */
+export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()
   const { pathname, search } = useLocation()
-  const sessionId = useStore($focusedStoredSessionId)
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
+  // Chats goes to the main chat's route, never a tile's: the route names the main chat, so a focused
+  // tile returns to the layout it sits in instead of being pulled into the main pane.
+  const sessionId = useStore($selectedStoredSessionId)
   const panelFor = usePanelToggle()
   const connCopy = useConnectionsCopy()
-  const { collapsed, collapsingPreview, dragging, effectiveWidth, onResizePointerDown, resizeHint } = useGlobalNavResize()
+  const {
+    announcement,
+    ariaValueText,
+    collapsed,
+    collapsingPreview,
+    direction,
+    dragging,
+    effectiveWidth,
+    navId,
+    navRef,
+    onResizeBlur,
+    onResizeFocus,
+    onResizeKeyDown,
+    onResizePointerDown,
+    onResizePointerEnter,
+    onResizePointerLeave,
+    onResizeTipOpenChange,
+    progress,
+    resizeHint,
+    suppressHover,
+    tipOpen
+  } = useGlobalNavResize()
   const routeView =
     pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
       ? 'profiles'
       : appViewForPath(pathname)
-  const view = focusedSessionIsTile ? 'chat' : routeView
+  // A focused tile makes the rail follow the chat, except under an overlay (Settings): that covers
+  // the whole tree, so Chats must navigate back instead of folding a sidebar nobody can see.
+  const view = focusedSessionIsTile && !isOverlayView(routeView) ? 'chat' : routeView
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const routinesAlert = useRoutinesAlert()
@@ -496,7 +912,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
     },
     {
       id: 'capabilities',
-      label: 'Plugins & skills',
+      label: 'Hermes Market',
       icon: 'plug',
       area: 'capabilities',
       route: CAPABILITIES_ROUTE,
@@ -581,7 +997,10 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
         key={item.id}
         label={item.label}
         metric={item.metric}
-        onNavigate={() => onNavigate(item)}
+        onNavigate={() => {
+          RAIL_LANDINGS[item.area]?.()
+          onNavigate(item)
+        }}
         panel={panelFor(item.area, item.active)}
         spot={item.spot}
       >
@@ -617,32 +1036,34 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
   return (
     <nav
       aria-label={t.updates.appName}
-      className="portal-rail portal-global-nav w-(--global-nav-width) shrink-0"
+      className="portal-rail portal-global-nav shrink-0"
       data-collapsed={collapsed ? 'true' : 'false'}
-      data-collapsing={collapsingPreview ? 'true' : undefined}
       data-dragging={dragging ? 'true' : undefined}
+      data-expanded={progress === 1 ? 'true' : undefined}
+      data-nav-direction={direction}
       data-slot="global-nav"
-      style={{ width: `${effectiveWidth}px` }}
+      data-suppress-hover={suppressHover ? 'true' : undefined}
+      id={navId}
+      ref={navRef}
+      style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
     >
       <div className="portal-nav-header" data-slot="global-nav-header">
         <GlobalNavWingBadge />
-        {!collapsed && (
-          <>
-            <span className="portal-nav-brand">Hermes Agent</span>
-            <Tip label={t.titlebar.search}>
-              <Button
-                aria-label={t.titlebar.search}
-                className="portal-nav-search-btn"
-                onClick={() => openCommandPalette()}
-                size="icon-xs"
-                type="button"
-                variant="ghost"
-              >
-                <Search className="size-4" />
-              </Button>
-            </Tip>
-          </>
-        )}
+        <span className="portal-nav-brand">Hermes Agent</span>
+        <Tip label={t.titlebar.search}>
+          <Button
+            aria-hidden={progress < 1 ? true : undefined}
+            aria-label={t.titlebar.search}
+            className="portal-nav-search-btn"
+            onClick={() => openCommandPalette()}
+            size="icon-xs"
+            tabIndex={progress < 1 ? -1 : undefined}
+            type="button"
+            variant="ghost"
+          >
+            <Search className="size-4" />
+          </Button>
+        </Tip>
       </div>
       <div
         className={cn(
@@ -663,23 +1084,40 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
       )}
       <div className="portal-rail-group portal-rail-foot">
         {footer}
-        <PortalSettingsMenu active={view === 'settings'} renderStatus={renderStatus} />
+        <PortalSettingsMenu active={view === 'settings'} />
       </div>
-      {collapsingPreview && <div aria-hidden className="portal-nav-collapse-outline" data-slot="global-nav-collapse-outline" />}
-      <Tip label={resizeHint} placement="left-rail">
+      {collapsingPreview && (
+        <>
+          <div aria-hidden className="portal-nav-collapse-outline" data-slot="global-nav-collapse-outline" />
+          <span aria-hidden className="portal-nav-drag-pill" data-slot="global-nav-drag-pill">
+            Release to collapse
+          </span>
+        </>
+      )}
+      <Tip label={resizeHint} onOpenChange={onResizeTipOpenChange} open={tipOpen} placement="left-rail">
         <div
+          aria-controls={navId}
           aria-label={collapsed ? 'Expand sidebar' : 'Resize or collapse sidebar'}
+          aria-orientation="vertical"
+          aria-valuemax={GLOBAL_NAV_MAX_WIDTH}
+          aria-valuemin={GLOBAL_NAV_COLLAPSED_WIDTH}
+          aria-valuenow={Math.min(GLOBAL_NAV_MAX_WIDTH, Math.max(GLOBAL_NAV_COLLAPSED_WIDTH, Math.round(effectiveWidth)))}
+          aria-valuetext={ariaValueText}
           className="portal-nav-resize-handle"
           data-slot="global-nav-resize-handle"
+          onBlur={onResizeBlur}
+          onFocus={onResizeFocus}
+          onKeyDown={onResizeKeyDown}
           onPointerDown={onResizePointerDown}
+          onPointerEnter={onResizePointerEnter}
+          onPointerLeave={onResizePointerLeave}
           role="separator"
+          tabIndex={0}
         />
       </Tip>
-      {dragging && (
-        <span aria-live="polite" className="portal-nav-drag-pill" data-slot="global-nav-drag-pill">
-          {collapsingPreview ? 'Release to collapse' : `${Math.round(effectiveWidth)}px`}
-        </span>
-      )}
+      <span aria-live="polite" className="sr-only" data-slot="global-nav-live">
+        {announcement}
+      </span>
     </nav>
   )
 }

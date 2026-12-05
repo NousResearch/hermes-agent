@@ -63,5 +63,5 @@ it('changes nothing when the bot’s stored settings cannot be read, and says so
   await toggleBotScreenAutoOpen(parker)
 
   expect(calls.save).not.toHaveBeenCalled()
-  expect(calls.notifyError).toHaveBeenCalledTimes(1)
+  expect(calls.notifyError).toHaveBeenCalledExactlyOnceWith(expect.any(Error), botsText().bot.metadataLoadFailed)
 })

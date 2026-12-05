@@ -628,7 +628,8 @@ export const ruRedesign: RedesignOverlay = {
     ],
     queueDroppedBody:
       'Эта фоновая запись была отброшена: её чат не удалось возобновить после нескольких попыток. Остальная очередь не затронута.',
-    browseAllSessions: 'Все чаты…'
+    browseAllSessions: 'Все чаты…',
+    sessionControls: 'Управление чатом'
   },
   statusStack: {
     coding: {

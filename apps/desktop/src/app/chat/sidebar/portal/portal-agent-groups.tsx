@@ -26,7 +26,12 @@ import {
   reorderAgentList,
   reorderMachineList
 } from '@/store/portal-agent-order'
-import { $portalAgentProjects, agentPortalProjectsFor, clearPendingPortalProjectNewChat } from '@/store/portal-projects'
+import {
+  $portalAgentProjects,
+  activePortalProjects,
+  agentPortalProjectsFor,
+  clearPendingPortalProjectNewChat
+} from '@/store/portal-projects'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessionProfilesTruncated, $sessionProfilesUsage, knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -83,7 +88,8 @@ interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onToggle' | 'onOp
   collapsedSessions: readonly SessionInfo[]
   /** Reorder state/handlers for this card within its machine (HADESK-226). */
   order: AgentCardOrder
-  children: ReactNode
+  /** Called only while the card is open: a collapsed card must not build its chats for React to drop. */
+  children?: (() => ReactNode) | ReactNode
 }
 
 interface AgentCardOrder {
@@ -110,6 +116,11 @@ const DROP_TARGET = [
   'data-[drop-hover=true]:-outline-offset-2',
   'data-[drop-hover=true]:outline-sidebar-ring'
 ].join(' ')
+
+/** A card body is either rendered already or deferred until the card is open. */
+function cardBody(children: AgentCardProps['children']): ReactNode {
+  return typeof children === 'function' ? children() : children
+}
 
 /** The dragged element's dimmed state, so the source card/group reads as lifted. */
 const DRAGGING = 'opacity-60'
@@ -248,7 +259,7 @@ function AgentCard({
           profile={agent.profile}
         />
       )}
-      {open && children}
+      {open && cardBody(children)}
     </div>
   )
 }
@@ -555,6 +566,13 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                         <AgentCard
                           agent={agent}
                           chats={chatCountOf(agent)}
+                          children={() => (
+                            <>
+                              {/* Each row reads its agent's screen once: only for the machine the list was read from. */}
+                              {botMode && agent.connectionId === owner && <AgentScreenRow agent={agent} />}
+                              {props.renderSessions(chatsOf(agent), agent)}
+                            </>
+                          )}
                           collapsedSessions={collapsedSessions}
                           forcedOpen={Boolean(query) || Boolean(props.filtering)}
                           hidden={isHidden(agent)}
@@ -562,7 +580,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                           listed={
                             collapsedSessions.length > 0 ||
                             (!props.filtering &&
-                              agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length > 0)
+                              activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length > 0)
                           }
                           onOpenAgent={props.onOpenAgent}
                           onToggle={props.onToggle}
@@ -570,14 +588,10 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                           order={agentOrderFor(agentDragState, machineKey, group, agent)}
                           pending={props.pending}
                           projectCount={
-                            props.filtering ? 0 : agentPortalProjectsFor(allProjects, agentOwner(agent)).projects.length
+                            props.filtering ? 0 : activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length
                           }
                           selected={agentKey(agent) === activeAgentKey}
-                        >
-                          {/* Each row reads its agent's screen once: only for the machine the list was read from. */}
-                          {botMode && agent.connectionId === owner && <AgentScreenRow agent={agent} />}
-                          {props.renderSessions(chatsOf(agent), agent)}
-                        </AgentCard>
+                        />
                       )
                     })}
                   </div>

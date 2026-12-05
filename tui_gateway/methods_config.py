@@ -161,8 +161,9 @@ def _(rid, params: dict) -> dict:
         # Drill-in only needs the entered project: skip the zero-session discovery tier.
         tree, _active = _stamped_project_tree(
             db, params, preview_limit=0, hydrate=True,
-            session_limit=int(params.get("session_limit") or 5000), include_discovered=False)
-        return _ok(rid, {"project": next((p for p in tree["projects"] if p["id"] == project_id), None)})
+            session_limit=int(params.get("session_limit") or 5000), include_discovered=False,
+            only_project_id=project_id)
+        return _ok(rid, {"project": next(iter(tree["projects"]), None)})
 
 
 # ── config.get — one getter per key returning the result payload.

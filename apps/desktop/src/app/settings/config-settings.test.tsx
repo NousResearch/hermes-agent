@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { createRef } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation, useSearchParams } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
@@ -97,12 +97,13 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-function renderConfigSettings(activeSectionId = 'safety', onConfigSaved?: () => void) {
+function renderConfigSettings(activeSectionId = 'safety', onConfigSaved?: () => void, route = '/') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const importInputRef = createRef<HTMLInputElement>()
 
-  render(
-    <MemoryRouter>
+  const result = render(
+    <MemoryRouter initialEntries={[route]}>
+      <FieldLinkProbe />
       <QueryClientProvider client={client}>
         <ConfigSettings
           activeSectionId={activeSectionId}
@@ -114,7 +115,14 @@ function renderConfigSettings(activeSectionId = 'safety', onConfigSaved?: () => 
     </MemoryRouter>
   )
 
-  return { importInputRef }
+  return { ...result, importInputRef }
+}
+
+/** Reads the live ?field so a test can assert the deep link was consumed. */
+function FieldLinkProbe() {
+  const [params] = useSearchParams()
+
+  return <output data-testid="field-link">{params.get('field') ?? ''}</output>
 }
 
 // The redesign's one Safety page also carries the usage-stats switch, so the checkpoints row is named.
@@ -270,6 +278,29 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     ;(await screen.findByRole('switch', { name: 'Read Responses Aloud' })).click()
     await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalled())
     expect($autoSpeakReplies.get()).toBe(false)
+  })
+})
+
+it('lands a ?field deep link inside the folded Advanced even when the config loads late', async () => {
+  $shellChoice.set(true)
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+
+  const pending = Promise.withResolvers<Record<string, unknown>>()
+  getHermesConfigRecord.mockReturnValue(pending.promise)
+
+  renderConfigSettings('safety', undefined, '/?tab=safety&page=checkpoints&field=checkpoints.enabled')
+
+  // The row cannot exist before the config record arrives; the deep link keeps
+  // polling instead of being dropped by a single read on first paint.
+  await new Promise(resolve => setTimeout(resolve, 120))
+  pending.resolve({ checkpoints: { enabled: false } })
+
+  await waitFor(() => expect(screen.getByTestId('field-link').textContent).toBe(''))
+  await waitFor(() => {
+    const target = globalThis.document.getElementById('setting-field-checkpoints.enabled')
+
+    expect(target?.closest('details')?.open).toBe(true)
+    expect(target?.classList.contains('setting-field-highlight')).toBe(true)
   })
 })
 
@@ -436,6 +467,38 @@ it.each([false, true])(
   }
 )
 
+it('exposes all five Advanced subpages as tabs in the redesigned global page', async () => {
+  $shellChoice.set(true)
+  getHermesConfigRecord.mockResolvedValue({ agent: { max_turns: 42 } })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const input = createRef<HTMLInputElement>()
+
+  function LocationProbe() {
+    return <output data-testid="location">{useLocation().search}</output>
+  }
+
+  render(
+    <MemoryRouter initialEntries={['/settings?tab=config:advanced']}>
+      <QueryClientProvider client={client}>
+        <ConfigSettings activeSectionId="advanced" importInputRef={input} />
+        <LocationProbe />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  const tabs = await screen.findAllByRole('tab')
+  expect(tabs.map(tab => tab.textContent)).toEqual([
+    'Desktop & startup',
+    'Agent limits',
+    'Tool access',
+    'Terminal backend',
+    'Output limits'
+  ])
+
+  fireEvent.click(screen.getByRole('tab', { name: 'Agent limits' }))
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('page=runtime'))
+})
+
 it('shows the whole agent Runtime & Limits page and leaves desktop and tool-key settings to their own pages', async () => {
   $shellChoice.set(true)
   getHermesConfigRecord.mockResolvedValue({
@@ -507,5 +570,23 @@ describe('Desktop & startup rows that only act in the native app', () => {
     await renderDesktopPage()
 
     expect(shownRows()).toEqual(DEVICE_ROWS)
+  })
+})
+
+describe('Advanced sub-view tabs', () => {
+  it('only offers the Advanced tabs on the global Advanced section', async () => {
+    $shellChoice.set(true)
+    getHermesConfigRecord.mockResolvedValue({})
+
+    const advanced = renderConfigSettings('advanced')
+
+    expect(await screen.findByRole('tablist', { name: 'Advanced' })).toBeTruthy()
+    expect(within(advanced.container).getAllByRole('tab').map(tab => tab.textContent)).toContain('Agent limits')
+    advanced.unmount()
+
+    getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })
+    renderConfigSettings('safety')
+    expect(await screen.findByRole('switch', CHECKPOINTS)).toBeTruthy()
+    expect(screen.queryByRole('tablist')).toBeNull()
   })
 })

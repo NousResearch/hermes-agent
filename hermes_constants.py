@@ -12,6 +12,7 @@ import stat
 import sys
 from collections.abc import Callable, Mapping, MutableMapping
 from pathlib import Path
+from typing import Any
 
 _profile_fallback_warned: bool = False
 
@@ -900,6 +901,12 @@ _scratch_pruned_once = False
 # makes the bind fail (Chrome: "Socket path too long" at startup).
 SOCKET_TMPDIR_MAX_LEN = 50
 
+# EX_CONFIG (sysexits.h): a permanent refusal. systemd parks it (RestartPreventExitStatus), the s6
+# finish script maps it to 125, and the Windows task's wscript parent maps it to 0. launchd does not
+# park a launcher that exits with it: its exit mapping runs only after the launcher has booted.
+# Here, not in gateway.restart, so a launcher whose dependencies cannot load can still use it.
+GATEWAY_FATAL_CONFIG_EXIT_CODE = 78
+
 
 def socket_safe_tmpdir() -> str:
     """Temp root short enough for AF_UNIX sockets. The scratch dir usually fits; macOS
@@ -1440,7 +1447,8 @@ def apply_ipv4_preference(force: bool = False) -> None:
                 return _original_getaddrinfo(host, port, family, type, proto, flags)
         return _original_getaddrinfo(host, port, family, type, proto, flags)
     _ipv4_getaddrinfo._hermes_ipv4_patched = True  # type: ignore[attr-defined]
-    socket.getaddrinfo = _ipv4_getaddrinfo  # type: ignore[assignment]
+    socket_mod: Any = socket
+    socket_mod.getaddrinfo = _ipv4_getaddrinfo
 
 
 PARTIAL_STREAM_STUB_ID = "partial-stream-stub"

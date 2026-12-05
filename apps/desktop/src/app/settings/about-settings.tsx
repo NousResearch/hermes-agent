@@ -231,7 +231,9 @@ function AppVersionRow({ clientOwned, separateGateway, version }: AppVersionRowP
 function GatewayVersionRow(): ReactElement {
   const pages = useSettingsPagesCopy()
   const { lastChecked, status, view } = useUpdateStatusView('backend')
-  const lead = status?.sourceVersion ? `v${status.sourceVersion}` : ''
+  const current =
+    status?.currentVersion && status.currentVersion !== 'unknown' ? shortVersion(status.currentVersion) : null
+  const lead = current ? `v${current}` : ''
 
   return (
     <ListRow

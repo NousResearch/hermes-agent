@@ -7,6 +7,7 @@ staleness state).
 """
 
 import base64
+import binascii
 import errno
 import json
 import logging
@@ -16,12 +17,13 @@ import stat
 import threading
 import time
 from contextlib import ExitStack
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
+from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
-from tools.binary_extensions import has_binary_extension
+from tools.binary_extensions import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
 from tools.file_operations import (
     ShellFileOperations, normalize_read_pagination, normalize_search_pagination)
@@ -174,7 +176,7 @@ def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_t
         else f"{m.group(1)}{_res(m.group(2), entry=True)} -> {_res(m.group(3), entry=True)}", patch)
 
 
-def _is_blocked_device(filepath: str, base_dir: str | Path | None = None) -> bool:
+def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) -> bool:
     """True if the path (literal, any symlink hop, or final realpath) is a blocked device.
 
     Literal first so /dev/stdin is caught before resolving to a terminal path;
@@ -469,7 +471,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
                 document_bytes.decode("utf-8", errors="replace"), str(_resolved), wrap_width)
         else:
             extracted_text = extract_document_bytes(document_bytes, str(_resolved))
-    except (ExtractionError, ValueError, base64.binascii.Error) as exc:
+    except (ExtractionError, ValueError, binascii.Error) as exc:
         logger.debug("document extraction failed for %s", path, exc_info=True)
         # Binary formats surface the specific failure (fallthrough would only
         # give a generic binary error); .ipynb and byte-transport errors fall through.
@@ -519,8 +521,11 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
             and not truncated_lines and not result_dict.get("truncated_lines")):
         # The whole document was shown, so a text-authorable format (.ipynb)
         # may later be overwritten by write_file; the binary-container guard
-        # keeps refusing .docx/.xlsx/.pdf regardless of this baseline.
-        _mark_full_write_baseline(str(_resolved), task_id)
+        # keeps refusing .docx/.xlsx/.pdf regardless of this baseline. A SQLite
+        # database gets none: hashing it closes a descriptor, which drops this
+        # process's own locks on a database it has open (#162877).
+        if not is_sqlite_database(str(_resolved)):
+            _mark_full_write_baseline(str(_resolved), task_id)
         _update_read_timestamp(str(_resolved), task_id)
         file_state.record_read(task_id, str(_resolved))
     return json.dumps(result_dict, ensure_ascii=False)
@@ -1030,6 +1035,8 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     _content_write_paths = list(_paths_to_check)
     _entry_paths: list[str] = []
     if shape is PatchShape.V4A:
+        if patch is None:
+            return tool_error(PATCH_SHAPE_ERROR)
         collected = _collect_v4a_header_paths(patch)
         if isinstance(collected, str):
             return collected
@@ -1043,8 +1050,8 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
         # Lock paths in sorted, deduplicated order so concurrent callers with
         # overlapping multi-file patches can't deadlock (every caller locks in
         # the same order). An unresolvable path is simply not locked.
-        _path_to_resolved: dict[str, str] = {_p: _resolve_or_none(_p, task_id) for _p in _paths_to_check}
-        _path_to_entry: dict[str, str] = {_p: _resolve_or_none(_p, task_id, entry=True) for _p in _entry_paths}
+        _path_to_resolved: dict[str, Optional[str]] = {_p: _resolve_or_none(_p, task_id) for _p in _paths_to_check}
+        _path_to_entry: dict[str, Optional[str]] = {_p: _resolve_or_none(_p, task_id, entry=True) for _p in _entry_paths}
         with ExitStack() as _locks:
             for _r in sorted({_r for _r in (*_path_to_resolved.values(), *_path_to_entry.values()) if _r}):
                 _locks.enter_context(file_state.lock_path(_r))
@@ -1064,6 +1071,8 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
                 _replace_target = _path_to_resolved.get(path) or path
                 result = file_ops.patch_replace(_replace_target, old_string, new_string, replace_all)
             else:
+                if patch is None:
+                    return tool_error(PATCH_SHAPE_ERROR)
                 result = file_ops.patch_v4a(
                     _rewrite_v4a_patch_paths_for_host(patch, _path_to_resolved, _path_to_entry, file_ops, task_id))
 
@@ -1296,7 +1305,7 @@ WRITE_FILE_SCHEMA = {
     }
 }
 
-PATCH_SCHEMA = {
+PATCH_SCHEMA: dict[str, Any] = {
     "name": "patch",
     # BASE = replace-only (what nearly every model family was trained on).
     # The V4A `patch` param is LAYERED ON dynamically for OpenAI-family

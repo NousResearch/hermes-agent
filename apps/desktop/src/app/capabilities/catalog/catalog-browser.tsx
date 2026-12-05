@@ -84,8 +84,15 @@ interface CatalogBrowserProps {
   /** True when the installed list itself failed to load (distinct from an informational `notice`). */
   installedFailed?: boolean
   notice?: ReactNode
-  renderInstalledDetail?: (entry: CatalogEntry) => ReactNode
-  renderInstalledAction?: (entry: CatalogEntry) => ReactNode
+  /** Classic two-pane list layout bottom pane (docked on MasterDetail outside DetailColumn scroll). */
+  detailPane?: ReactNode
+  /** Return true when an inline detail sub-mode (e.g. SKILL.md editor) consumes Escape so the dialog stays open. */
+  onDetailEscape?: () => boolean
+  /** Called when the detail dialog closes or the selected catalog entry changes. */
+  onDetailExit?: () => void
+  renderInstalledDetail?: (entry: CatalogEntry, inDialog?: boolean) => ReactNode
+  /** Returning `false` suppresses both the action slot and the uninstalled Install fallback. */
+  renderInstalledAction?: (entry: CatalogEntry, surface?: 'detail' | 'item') => ReactNode | false
   selectedEntryId?: string | null
   /** List what is installed and nothing else: no library section, and no library fetch. Installing
    *  happens on the page the banner links to. */
@@ -652,6 +659,7 @@ interface AgentCatalogProps extends Pick<
   renderAction: (entry: CatalogEntry) => ReactNode
   selected: CatalogEntry | undefined
   detailOpen: boolean
+  onDetailEscape?: () => boolean
   onDetailOpenChange: (open: boolean) => void
   onSelect: (id: string) => void
   details: ReactNode
@@ -746,6 +754,7 @@ function AgentCatalog({
   renderAction,
   selected,
   detailOpen,
+  onDetailEscape,
   onDetailOpenChange,
   onSelect,
   details,
@@ -871,6 +880,11 @@ function AgentCatalog({
       <InstalledListLibraryLink label={banner.browse} shown={Boolean(installedOnly)} to={browse} />
       {selected && (
         <CatalogDetailDialog
+          onEscapeKeyDown={event => {
+            if (onDetailEscape?.()) {
+              event.preventDefault()
+            }
+          }}
           onOpenChange={onDetailOpenChange}
           onSelect={onSelect}
           open={detailOpen}
@@ -906,6 +920,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   installedFailed,
   installedPending,
   notice,
+  detailPane,
+  onDetailEscape,
+  onDetailExit,
   renderInstalledDetail,
   renderInstalledAction,
   installedOnly,
@@ -941,6 +958,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     setLimit(PAGE_SIZE)
     setSelectedId(null)
     setDetailOpen(false)
+    onDetailExit?.()
   }
 
   const filters = useCatalogFilters(kind, resetSelection)
@@ -984,6 +1002,29 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const selected = (selectedId ? visibleById.get(selectedId) : undefined) ?? filtered[0]
   const related = detailRelated(filtered, selected, !cardView || detailOpen)
+  const inDialog = Boolean(agentLayout || cardView)
+
+  const handleSelect = useCallback(
+    (nextId: string) => {
+      if (nextId !== selected?.id) {
+        onDetailExit?.()
+      }
+
+      setSelectedId(nextId)
+    },
+    [onDetailExit, selected?.id]
+  )
+
+  const handleDetailOpenChange = useCallback(
+    (open: boolean) => {
+      setDetailOpen(open)
+
+      if (!open) {
+        onDetailExit?.()
+      }
+    },
+    [onDetailExit]
+  )
 
   const searchFor = useCallback(
     (value: string) => {
@@ -991,8 +1032,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
       setLimit(PAGE_SIZE)
       setSelectedId(null)
       setDetailOpen(false)
+      onDetailExit?.()
     },
-    [onQueryChange]
+    [onDetailExit, onQueryChange]
   )
 
   const clearFilters = () => {
@@ -1000,33 +1042,49 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     filters.clear()
   }
 
-  const openEntry = useCallback((entry: CatalogEntry) => {
-    setSelectedId(entry.id)
-    setDetailOpen(true)
-  }, [])
+  const openEntry = useCallback(
+    (entry: CatalogEntry) => {
+      if (entry.id !== selected?.id) {
+        onDetailExit?.()
+      }
+
+      setSelectedId(entry.id)
+      setDetailOpen(true)
+    },
+    [onDetailExit, selected?.id]
+  )
 
   const loadMore = useCallback(() => setLimit(value => value + PAGE_SIZE), [])
   // Installed entries get the owner's switch + ⋯ menu; the rest get a one-way +.
   // Hero cards and the detail have room to spell it out: "+ Install".
   const entryAction = useCallback(
-    (entry: CatalogEntry, labeled?: boolean) =>
-      renderInstalledAction?.(entry) || (
-        <CatalogEntryInstall
-          entry={entry}
-          installed={isInstalled(entry)}
-          installedPending={Boolean(installedPending)}
-          installing={isInstalling?.(entry) ?? false}
-          kind={kind}
-          labeled={labeled}
-          onInstall={() => {
-            if (kind === 'plugins') {
-              setDetailOpen(false)
-            }
+    (entry: CatalogEntry, labeled?: boolean, surface: 'detail' | 'item' = 'item') => {
+      const installedAction = renderInstalledAction?.(entry, surface)
 
-            onInstall(entry)
-          }}
-        />
-      ),
+      if (installedAction === false) {
+        return null
+      }
+
+      return (
+        installedAction || (
+          <CatalogEntryInstall
+            entry={entry}
+            installed={isInstalled(entry)}
+            installedPending={Boolean(installedPending)}
+            installing={isInstalling?.(entry) ?? false}
+            kind={kind}
+            labeled={labeled}
+            onInstall={() => {
+              if (kind === 'plugins') {
+                setDetailOpen(false)
+              }
+
+              onInstall(entry)
+            }}
+          />
+        )
+      )
+    },
     [installedPending, isInstalled, isInstalling, kind, onInstall, renderInstalledAction]
   )
 
@@ -1054,13 +1112,13 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   )
   const details = selected ? (
     <CatalogDetail
-      action={entryAction(selected, true)}
-      dialog={agentLayout || cardView}
+      action={entryAction(selected, true, 'detail')}
+      dialog={inDialog}
       entry={selected}
       kind={kind}
-      management={renderInstalledDetail?.(selected)}
+      management={renderInstalledDetail?.(selected, inDialog)}
       onCategory={filters.chooseCategory}
-      onRelated={entry => setSelectedId(entry.id)}
+      onRelated={entry => handleSelect(entry.id)}
       onSearch={searchFor}
       onTag={filters.toggleTag}
       related={related}
@@ -1095,11 +1153,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         limit={limit}
         notice={notice}
         onClear={clearFilters}
-        onDetailOpenChange={setDetailOpen}
+        onDetailEscape={onDetailEscape}
+        onDetailOpenChange={handleDetailOpenChange}
         onMore={() => setLimit(value => value + PAGE_SIZE)}
         onQueryChange={onQueryChange}
         onRetry={() => void refetch()}
-        onSelect={setSelectedId}
+        onSelect={handleSelect}
         pending={isPending}
         query={query}
         renderAction={entryAction}
@@ -1162,8 +1221,13 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                   scrollKey={`${filterKey}:${sort}:${deferredQuery}:${facets.installedOnly}:${facets.updatesOnly}`}
                 />
                 <CatalogDetailDialog
-                  onOpenChange={setDetailOpen}
-                  onSelect={setSelectedId}
+                  onEscapeKeyDown={event => {
+                    if (onDetailEscape?.()) {
+                      event.preventDefault()
+                    }
+                  }}
+                  onOpenChange={handleDetailOpenChange}
+                  onSelect={handleSelect}
                   open={detailOpen}
                   order={pageOrder}
                   selectedId={selected.id}
@@ -1176,7 +1240,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                 className={cn('h-full min-h-0', detailOpen ? '[&_aside]:max-sm:hidden' : '[&_main]:max-sm:hidden')}
                 data-catalog-list={kind}
               >
-                <MasterDetail resizeId="capabilities-split" split="wide">
+                <MasterDetail pane={detailPane} resizeId="capabilities-split" split="wide">
                   <ListColumn key={`${filterKey}:${deferredQuery}`}>
                     {filtered.slice(0, limit).map(entry => (
                       <CatalogListRow

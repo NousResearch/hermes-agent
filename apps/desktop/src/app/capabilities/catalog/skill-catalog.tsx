@@ -26,8 +26,11 @@ interface SkillCatalogProps {
   actions?: ReactNode
   installedPending?: boolean
   notice?: ReactNode
-  renderInstalledDetail: (skill: SkillInfo) => ReactNode
-  renderInstalledAction?: (skill: SkillInfo) => ReactNode
+  detailPane?: ReactNode
+  onDetailEscape?: () => boolean
+  onDetailExit?: () => void
+  renderInstalledDetail: (skill: SkillInfo, inDialog?: boolean) => ReactNode
+  renderInstalledAction?: (skill: SkillInfo, surface?: 'detail' | 'item') => ReactNode | false
 }
 
 /** The profile's installed skills as catalog rows, with the lookups the browser matches the public
@@ -199,6 +202,9 @@ function ScopedSkillCatalog({
   actions,
   installedPending,
   notice,
+  detailPane,
+  onDetailEscape,
+  onDetailExit,
   renderInstalledDetail,
   renderInstalledAction
 }: SkillCatalogProps) {
@@ -311,6 +317,7 @@ function ScopedSkillCatalog({
     <CatalogBrowser
       actions={actions}
       agentLayout={agentLayout}
+      detailPane={detailPane}
       installedEntries={catalog.entries}
       installedPending={installedPending || identityPending}
       isInstalled={catalog.isInstalled}
@@ -347,18 +354,20 @@ function ScopedSkillCatalog({
           )}
         </>
       }
+      onDetailEscape={onDetailEscape}
+      onDetailExit={onDetailExit}
       onInstall={install}
       onQueryChange={onQueryChange}
       query={query}
-      renderInstalledAction={entry => {
+      renderInstalledAction={(entry, surface) => {
         const skill = catalog.skillsById.get(entry.id)
 
-        return skill && renderInstalledAction ? renderInstalledAction(skill) : null
+        return skill && renderInstalledAction ? renderInstalledAction(skill, surface) : null
       }}
-      renderInstalledDetail={entry => {
+      renderInstalledDetail={(entry, inDialog) => {
         const skill = catalog.skillsById.get(entry.id)
 
-        return skill ? renderInstalledDetail(skill) : null
+        return skill ? renderInstalledDetail(skill, inDialog) : null
       }}
       searchHints={searchHints}
     />

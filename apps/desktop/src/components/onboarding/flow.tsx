@@ -27,6 +27,7 @@ import {
 } from '@/store/onboarding'
 import type { OAuthProvider } from '@/types/hermes'
 
+import { GatewayAutostartCheckbox, useGatewayAutostartOffer } from './gateway-autostart-offer'
 import { DecodedLabel, GlyphText, HackeryButton, useScramble } from './glyph'
 import { providerTitle } from './providers'
 
@@ -263,6 +264,7 @@ function ConfirmingModelPanel({
   // a familiar UI for users who'll see this picker again later.
   const [pickerOpen, setPickerOpen] = useState(false)
   const changeButton = useRef<HTMLButtonElement>(null)
+  const autostart = useGatewayAutostartOffer(ctx.scope?.connectionId)
 
   // Pull pricing + tier for the just-picked default so the confirm card
   // shows the same $/Mtok + Free/Pro info the picker and CLI do.
@@ -331,11 +333,23 @@ function ConfirmingModelPanel({
           leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
         )}
       >
+        {autostart.offered && (
+          <GatewayAutostartCheckbox
+            checked={autostart.keepRunning}
+            className="mb-5 max-w-sm"
+            disabled={flow.saving}
+            onChange={autostart.setKeepRunning}
+          />
+        )}
         <HackeryButton
           disabled={flow.saving}
           label={<GlyphText text={scrambledBegin} />}
           loading={flow.saving}
-          onClick={onBegin}
+          onClick={() => {
+            // Best-effort and not awaited: the login service never holds anyone out of chat.
+            void autostart.apply()
+            onBegin()
+          }}
         />
       </div>
 

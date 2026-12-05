@@ -33,6 +33,7 @@ import { useTheme } from '@/themes/context'
 import type { FreeTierStatus } from '@/types/hermes'
 
 import { setupFailureCopy } from './free-tier-setup-notice'
+import { GatewayAutostartCheckbox, useGatewayAutostartOffer } from './gateway-autostart-offer'
 
 /** A standing offer, not a modal: settings must stay usable during recovery or handoff. */
 export function SetupGuideOffer() {
@@ -121,6 +122,7 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
   const [busy, setBusy] = useState(false)
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const autostart = useGatewayAutostartOffer(scope.connectionId)
 
   const check = useCallback(async () => {
     setChecking(true)
@@ -239,6 +241,9 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
         completeDesktopOnboarding()
       }
 
+      // Best-effort and not awaited: the login service never holds anyone out of chat.
+      void autostart.apply()
+
       // Setup configures its captured owner; it never replaces the foreground
       // draft or navigation, including after a settings handoff or an agent swap.
       await finishOnboarding('done')
@@ -319,6 +324,13 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
                 {copy.check}
               </Button>
             </div>
+            {autostart.offered && (
+              <GatewayAutostartCheckbox
+                checked={autostart.keepRunning}
+                disabled={busy}
+                onChange={autostart.setKeepRunning}
+              />
+            )}
           </div>
         )}
         {error && (

@@ -7,7 +7,7 @@ description: >-
   local executable, telemetry, or credentials in the package. Sign-in needs
   mcp_servers.greentick with auth: oauth, then hermes mcp login greentick.
 repo: https://github.com/AkshayAgrawal1997/greentick-plugins
-sha: "1dfd392b391c31ad214816e7a0674ac5bca9b7cd"
+sha: "b05dd10f126c3d9319b2801c238df19bf31aad55"
 subdir: hermes
 version: "1.0.0"
 category: tools

@@ -194,6 +194,23 @@ def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
         return config
 
 
+def managed_section(name: str) -> object:
+    """``apply_managed_overlay({}).get(name)`` for one top-level section the model normalization
+    never touches (not ``model``, nor the root keys it folds into ``model``), without expanding and
+    merging the rest of the managed config: the terminal policy reads its ``terminal:`` pins at every
+    profile bind. ``${VAR}`` refs expand exactly as the overlay expands them; None when no scope is
+    present, the section is absent, or on any error (fail-open)."""
+    try:
+        section = load_managed_config().get(name)
+        if section is None:
+            return None
+        from hermes_cli.config import _expand_env_vars
+        return _expand_env_vars(section)
+    except Exception:
+        logger.warning("managed scope: failed to read the %s section", name, exc_info=True)
+        return None
+
+
 def _flatten_keys(d: dict, prefix: str = "") -> set:
     keys: set = set()
     for k, v in d.items():
@@ -223,6 +240,6 @@ def is_env_managed(name: str) -> bool:
 def pinned_terminal_backend() -> Optional[str]:
     """The non-empty ``terminal.backend`` the managed config pins, or None. An empty or null value
     names no backend to run, so it pins nothing."""
-    terminal = apply_managed_overlay({}).get("terminal")
+    terminal = managed_section("terminal")
     backend = terminal.get("backend") if isinstance(terminal, dict) else None
     return (backend.strip() or None) if isinstance(backend, str) else None

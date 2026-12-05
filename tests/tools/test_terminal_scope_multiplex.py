@@ -18,6 +18,7 @@ import pytest
 from terminal_backends.terminal_scope import (
     TerminalPolicyRefusal,
     TerminalPolicyUnavailable,
+    build_profile_terminal_scope,
     get_terminal_scope,
     install_profile_terminal_scope,
     reset_terminal_scope,
@@ -304,3 +305,25 @@ def test_launch_turn_binds_terminal_scope_once_multiplexing_is_active(
     finally:
         reset_terminal_scope(token)
     assert get_terminal_scope() is None
+
+
+def test_profile_file_edits_reach_the_next_scope_build(tmp_path):
+    """A running gateway rebuilds a profile's policy from its files at each bind: editing,
+    creating or deleting the profile's .env / config.yaml is seen by the next build, and another
+    profile's files never are."""
+    home = _profile(tmp_path, "ed")
+    other = _profile(tmp_path, "other", "terminal:\n  backend: ssh\n", "TERMINAL_SSH_HOST=other-host\n")
+    assert build_profile_terminal_scope(home).get("TERMINAL_SSH_HOST", "") == ""
+
+    (home / ".env").write_text("TERMINAL_SSH_HOST=first-host\n", encoding="utf-8")
+    assert build_profile_terminal_scope(home)["TERMINAL_SSH_HOST"] == "first-host"
+    (home / ".env").write_text("TERMINAL_SSH_HOST=second-host-name\n", encoding="utf-8")
+    (home / "config.yaml").write_text("terminal:\n  backend: docker\n", encoding="utf-8")
+    scope = build_profile_terminal_scope(home)
+    assert (scope["TERMINAL_SSH_HOST"], scope["TERMINAL_ENV"]) == ("second-host-name", "docker")
+
+    (home / ".env").unlink()
+    (home / "config.yaml").unlink()
+    scope = build_profile_terminal_scope(home)
+    assert scope.get("TERMINAL_SSH_HOST", "") == "" and scope["TERMINAL_ENV"] != "docker"
+    assert build_profile_terminal_scope(other)["TERMINAL_SSH_HOST"] == "other-host"

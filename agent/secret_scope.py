@@ -439,7 +439,21 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
         with _ENV_FILE_CACHE_LOCK:
             _ENV_FILE_CACHE.pop(key, None)
         return {}
+    return _env_file_values(key, raw)
 
+
+def load_env_bytes(env_path: Path, raw: bytes) -> dict[str, str]:
+    """:func:`load_env_file` for a caller that already read *env_path* itself, as *raw*, because it
+    must tell an unreadable file from an absent one (the terminal policy fails closed on the
+    former): the same tokenizer, cache and run-elsewhere rule, without opening the file again."""
+    from hermes_cli.profiles_run_elsewhere import home_runs_elsewhere
+    if home_runs_elsewhere(Path(env_path).parent):
+        return {}
+    return _env_file_values(str(env_path), raw)
+
+
+def _env_file_values(key: str, raw: bytes) -> dict[str, str]:
+    """A fresh dict of the values *raw* (the bytes of the file at *key*) defines, memoised."""
     with _ENV_FILE_CACHE_LOCK:
         cached = _ENV_FILE_CACHE.get(key)
         if cached is not None and cached[0] == raw:

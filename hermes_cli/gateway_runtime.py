@@ -406,10 +406,17 @@ def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path]) -
     ``hermes gateway stop``) and reported as retiring; a refusal keeps ``incompatible`` + its remedy.
     A profile a plugin runs elsewhere is refused before discovery, so ``ensure`` neither starts it
     nor attaches to a host gateway that has not dropped it yet."""
+    import time
     from hermes_cli.gateway_runtime_service import remaining
     if (refused := run_elsewhere_verdict(home)) is not None:
         return refused
     observed = discover_gateway_endpoint(home, timeout=remaining(deadline))
+    retry_delay = 0.025
+    if observed.reason_code == "incomplete_control_response" and deadline - time.monotonic() > retry_delay:
+        # A control peer can close before completing its identify reply. Give
+        # the read-only probe one fresh connection within the existing deadline.
+        time.sleep(retry_delay)
+        observed = discover_gateway_endpoint(home, timeout=remaining(deadline))
     if observed.state != "incompatible" or observed.reason_code != "runtime_protocol":
         return observed
     if home in replaced:

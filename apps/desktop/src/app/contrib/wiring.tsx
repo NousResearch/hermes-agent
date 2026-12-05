@@ -207,7 +207,15 @@ export { WiredPane } from './context'
 
 // Generic in-app route intents raised by toast recovery buttons (Open Keys,
 // Open Gateways, Maintenance …) fired from stores with no router context.
-function useRouteRequestNavigation(navigate: ReturnType<typeof useNavigate>): void {
+function useWorkspaceNavigation(navigate: ReturnType<typeof useNavigate>, pathname: string): void {
+  // Point the workspace at the route: the pane contribution re-registers
+  // headerVeto from $workspaceIsPage (so the main zone's tab bar stands down
+  // on pages), and a page route fronts the pane so it can't stay stuck behind
+  // a focused session tile.
+  useEffect(() => {
+    syncWorkspaceRoute(pathname)
+  }, [pathname])
+
   const routeRequest = useStore($routeRequest)
   const routeRequestSeenRef = useRef(0)
 
@@ -395,7 +403,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const activeSessionId = useStore($activeSessionId)
   const currentCwd = useStore($currentCwd)
 
-  useRouteRequestNavigation(navigate)
+  useWorkspaceNavigation(navigate, location.pathname)
   useRecoveryRequestToasts()
   useEffect(() => preloadRailPagesInRedesign(), [])
 
@@ -427,17 +435,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     routedSessionIdRef.current = null
   }, [])
 
-  // Point the workspace at the route: the pane contribution re-registers
-  // headerVeto from $workspaceIsPage (so the main zone's tab bar stands down
-  // on pages), and a page route fronts the pane so it can't stay stuck behind
-  // a focused session tile.
-  useEffect(() => {
-    syncWorkspaceRoute(location.pathname)
-  }, [location.pathname])
-
   const {
     agentsOpen,
     chatOpen,
+    closeContributedRoute,
     closeOverlayToPreviousRoute,
     commandCenterInitialSection,
     commandCenterOpen,
@@ -1113,6 +1114,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // identity for the app's life (memoized surfaces don't re-render on churn)
   // while every handler still closes over the latest values.
   const nextActions: WiringActions = {
+    closeContributedRoute,
     onAddContextRef: composer.addContextRefAttachment,
     onAddUrl: url => composer.addContextRefAttachment(`@url:${formatRefValue(url)}`, url),
     // The row menu reuses this verb on archived rows, so it restores there

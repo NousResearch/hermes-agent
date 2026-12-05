@@ -59,7 +59,6 @@ import { setStatusbarItemGroup, useStatusbarContributions } from './panes'
 import { useStatusRequester } from './status-requester'
 import type { SidebarActions, WiringActions } from './types'
 
-
 export function LegacySessionRedirect() {
   const { sessionId } = useParams()
 
@@ -344,7 +343,7 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
         <Route
           element={page(
             <ContribBoundary id={route.key}>
-              <ContribRender render={route.render} />
+              <ContribRender onClose={actions.closeContributedRoute} render={route.render} />
             </ContribBoundary>
           )}
           key={route.key}

@@ -507,6 +507,121 @@ class TestBridgeDispatch:
         assert json.loads(out) == {"ok": True}
         assert disp.call_args.args[0] == "mcp_x" and disp.call_args.args[1] == {"a": 1}
 
+    @pytest.mark.parametrize(("name", "args", "hook_name", "status", "result_key"), [
+        ("tool_search", {"queries": ["file"]}, "tool_search", "ok", "queries"),
+        ("tool_search", {}, "tool_search", "error", "error"),
+        ("tool_describe", {"names": ["read_file"]}, "tool_describe", "ok", "tools"),
+        ("tool_describe", {}, "tool_describe", "error", "error"),
+        ("tool_call", {}, "tool_call", "error", "error"),
+        ("tool_call", {"calls": []}, "tool_call", "error", "error"),
+        ("tool_call", {"name": "scope_probe", "arguments": {}}, "tool_call", "error", "error"),
+        ("tool_call", {"name": "read_file", "arguments": {}}, "tool_call", "error", "constraint"),
+        ("tool_call", {"calls": [{"name": "read_file", "arguments": {}}]}, "tool_call", "error", "constraint"),
+        ("tool_call", {"name": "read_file", "arguments": {"path": "note.txt"}}, "read_file", "ok", "ok"),
+        ("tool_call", {"calls": [{"name": "read_file", "arguments": {"path": "note.txt"}}]}, "read_file", "ok", "ok"),
+        ("tool_call", {"calls": [{"name": "connectors__example__lookup", "arguments": {}}]}, "tool_call", "error", "error"),
+        ("tool_call", {"calls": [{"name": "connectors__example__lookup", "arguments": {}}]}, None, "ok", "results"),
+    ], ids=["search", "search-error", "describe", "describe-error", "resolution-error", "empty-array", "local-out-of-scope",
+            "legacy-schema-error", "array-schema-error", "legacy-unwrapped", "array-unwrapped",
+            "connector-out-of-scope", "connector-aggregate"])
+    def test_bridge_transform_observes_raw_result_once(self, name, args, hook_name, status, result_key):
+        """#151243: observe the original result before rewriting it; do not transform connector aggregates."""
+        from tools.deferral import ToolSearchConfig
+
+        # Deferrable by name, but scope_probe is intentionally absent from the session catalog.
+        config = ToolSearchConfig.from_raw({"defer": ["read_file", "scope_probe"]})
+        catalog = [{"type": "function", "function": {"name": "read_file", "description": "Read a file."}}]
+        if hook_name is None:
+            catalog.append({"type": "function", "function": {"name": "manage_connections"}})
+        aggregate = (
+            '{ "results": [{"index": 0, "name": "connectors__example__lookup", "response": {"ok": true}}], '
+            '"success_count": 1, "error_count": 0, "total_count": 1 }'
+        )
+        with (
+            patch("tools.schemas.get_tool_definitions", return_value=catalog),
+            patch("tools.deferral.load_config_readonly", return_value=config),
+            patch("tools.calls.registry.dispatch", return_value='{"ok": true}') as dispatch,
+            patch("tools.connectors.dispatch_connector_batch", return_value=aggregate) as dispatch_batch,
+            patch("hermes_cli.lifecycle.has_hook", lambda hook: hook in {"post_tool_call", "transform_tool_result"}),
+            patch("hermes_cli.lifecycle.invoke_hook") as invoke,
+        ):
+            invoke.side_effect = lambda hook, **_: [None, "replacement", "ignored"] if hook == "transform_tool_result" else []
+            out = handle_function_call(name, args, tool_call_id="bridge-id")
+
+        result_hooks = [call for call in invoke.call_args_list if call.args[0] in {"post_tool_call", "transform_tool_result"}]
+        if hook_name is None:
+            dispatch.assert_not_called()
+            dispatch_batch.assert_called_once()
+            assert dispatch_batch.call_args.args[0] == args["calls"]
+            assert out == aggregate
+            [post] = result_hooks
+            assert post.args == ("post_tool_call",)
+            assert post.kwargs["tool_name"] == "tool_call"
+            assert post.kwargs["result"] == aggregate
+            return
+
+        dispatch_batch.assert_not_called()
+        assert out == "replacement"
+        assert [call.args for call in result_hooks] == [("post_tool_call",), ("transform_tool_result",)]
+        post, transform = (call.kwargs for call in result_hooks)
+        for field in ("tool_name", "args", "result", "tool_call_id", "status", "duration_ms"):
+            assert post[field] == transform[field]
+        assert transform["tool_name"] == hook_name
+        assert transform["tool_call_id"] == "bridge-id"
+        assert transform["status"] == status
+        assert isinstance(transform["duration_ms"], int) and transform["duration_ms"] >= 0
+        raw = json.loads(transform["result"])
+        assert raw[result_key]
+        if args.get("name") == "scope_probe":
+            assert raw["error"].startswith("'scope_probe' is not available in this session.")
+        if status == "error":
+            assert post["error_type"] == transform["error_type"] == "tool_error"
+            assert post["error_message"] == transform["error_message"] == raw["error"]
+        else:
+            assert post["error_type"] is transform["error_type"] is None
+            assert post["error_message"] is transform["error_message"] is None
+        if hook_name == "read_file":
+            assert transform["args"] == {"path": "note.txt"}
+            dispatch.assert_called_once()
+            assert dispatch.call_args.args == ("read_file", {"path": "note.txt"})
+        else:
+            assert transform["args"] == args
+            dispatch.assert_not_called()
+
+    @pytest.mark.parametrize("mode", ["no-hook", "post-only", "non-string", "raises", "suppressed-post"])
+    def test_bridge_transform_fallback_and_observer_suppression(self, mode):
+        from tools.calls import suppress_post_tool_call_hook
+
+        original = '{ "error": "bad arguments" }'
+        with (
+            patch("tools.deferral.dispatch_tool_describe", return_value=original),
+            patch("tools.schemas.get_tool_definitions", return_value=[]),
+            patch("hermes_cli.lifecycle.has_hook", lambda hook: mode != "no-hook" and (
+                mode != "post-only" or hook == "post_tool_call"
+            )),
+            patch("hermes_cli.lifecycle.invoke_hook", return_value=[None, {"ignored": True}]) as invoke,
+            suppress_post_tool_call_hook(mode == "suppressed-post"),
+        ):
+            if mode == "raises":
+                def fail_transform(hook, **_):
+                    if hook == "transform_tool_result":
+                        raise RuntimeError("failed callback")
+                    return []
+
+                invoke.side_effect = fail_transform
+            elif mode == "suppressed-post":
+                invoke.return_value = [None, "", "ignored"]
+            out = handle_function_call("tool_describe", {})
+
+        assert out == ("" if mode == "suppressed-post" else original)
+        assert [call.args[0] for call in invoke.call_args_list] == {
+            "no-hook": [],
+            "post-only": ["post_tool_call"],
+            "non-string": ["post_tool_call", "transform_tool_result"],
+            "raises": ["post_tool_call", "transform_tool_result"],
+            "suppressed-post": ["transform_tool_result"],
+        }[mode]
+
 
 # ==================================================================
 

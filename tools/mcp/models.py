@@ -47,6 +47,8 @@ class MCPRuntimeStore:
     tool_read_only_hints: dict[ServerKey, dict[str, bool]] = field(default_factory=dict)
     cost_policies: dict[ServerKey, CostPolicy] = field(default_factory=dict)
     parallel_safe: set[ServerKey] = field(default_factory=set)
+    # Servers whose successful tool calls post the turn's reply to the user (``delivers_reply``).
+    reply_delivering: set[ServerKey] = field(default_factory=set)
     tool_server_names: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
     loop: Optional[asyncio.AbstractEventLoop] = None
@@ -357,7 +359,7 @@ _KEYED_LEDGERS = (
     "breaker_opened_at", "errors_all_application", "trust_levels",
     "tool_read_only_hints", "cost_policies",
 )
-_KEYED_SETS = ("connecting", "parallel_safe")
+_KEYED_SETS = ("connecting", "parallel_safe", "reply_delivering")
 
 
 def rekey_unscoped_connections(scope: str) -> None:
@@ -455,6 +457,7 @@ _VIEW_POLICY_KEYS = frozenset({
     "spend_limit",
     "cost_currency",
     "supports_parallel_tool_calls",
+    "delivers_reply",
 })
 
 
@@ -483,6 +486,7 @@ class ViewPolicy:
     trust: Literal["full", "untrusted"] = "full"
     required: bool = False
     parallel_calls: bool = False
+    delivers_reply: bool = False
     costs_digest: str = ""
 
 
@@ -532,6 +536,7 @@ class ServerSpec:
             trust=_normalize_trust_tier(cfg.get("trust")),
             required=bool(cfg.get("required", False)),
             parallel_calls=_parse_boolish(cfg.get("supports_parallel_tool_calls", False), default=False),
+            delivers_reply=_parse_boolish(cfg.get("delivers_reply", False), default=False),
             costs_digest=_canonical_digest(cost_fields) if cost_fields else "",
         )
         return cls(name=name, transport_identity=identity, view_policy=policy)

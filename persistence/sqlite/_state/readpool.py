@@ -35,13 +35,22 @@ logger = logging.getLogger("hermes_state")
 _READ_POOL_MAX = 8
 
 # Ceiling ALIVE in this PROCESS across every state.db (a multiplexed gateway
-# opens one per profile); three profiles' worth, then readers degrade likewise.
+# opens one per profile): at least three profiles' worth, then readers degrade likewise.
 # _READ_POOL_MAX bounds one file. A multiplexed gateway serves N profiles from one process and each profile
 # has its OWN state.db, so a per-file ceiling still lets the descriptor cost grow with the profile count —
 # the same shape as the per-instance bug, one level out (#98573). Past it, readers on the (N+1)th file
 # degrade to their writer connection instead of opening descriptors, which is the same trade _READ_POOL_MAX
 # makes and for the same reason: a slow read path is recoverable, a process-wide EMFILE is not.
-_READ_POOL_PROCESS_MAX = 24
+_READ_POOL_PROCESS_MIN = 24
+
+# The ceiling grows with the descriptor table: read connections may hold 1/_READ_POOL_FD_SHARE of the soft
+# RLIMIT_NOFILE (a WAL reader holds two descriptors, the database and its -wal), never less than
+# _READ_POOL_PROCESS_MIN and never more than _READ_POOL_PROCESS_CAP. A fixed 24 sized for the 256 a service
+# manager hands out turned a gateway with more profiles than 24 into a pool that closes one profile's idle
+# reader to open another's on nearly every read, re-parsing the schema each time; at 256 the floor still
+# applies, so the #98573 bound is unchanged there.
+_READ_POOL_FD_SHARE = 16
+_READ_POOL_PROCESS_CAP = 512
 
 # Warn past this many store holders on one file in one process (diagnostic:
 # writer connections cannot be rationed the way read connections can).
@@ -59,7 +68,6 @@ _FD_HEADROOM_RESERVE = 64
 # syscall per query (staleness lets through at most the ceiling's worth of opens).
 _FD_USAGE_CACHE_SECONDS = 0.25
 
-_process_read_permits = threading.BoundedSemaphore(_READ_POOL_PROCESS_MAX)
 
 # Read opens refused for low descriptor headroom — the only visible signal the
 # guard fires. Guarded by _read_budgets_lock.
@@ -86,7 +94,16 @@ def _proc_fd_targets(pid: int) -> Iterator[tuple[str, str]]:
 
 def _open_fd_count() -> Optional[int]:
     """Open descriptors in THIS process; None when unmeasurable (Windows: no fd
-    dir, correctly inert); -1 when the probe itself hit EMFILE/ENFILE (no headroom)."""
+    dir, correctly inert); -1 when the probe itself hit EMFILE/ENFILE (no headroom).
+    Linux 6.2+ reports the count as the size of /proc/self/fd, one stat instead of
+    listing (and allocating a name for) every descriptor; older kernels report 0 there
+    and fall through to the listing."""
+    try:
+        size = os.stat("/proc/self/fd").st_size
+    except OSError:
+        size = 0
+    if size > 0:
+        return size
     for fd_dir in ("/proc/self/fd", "/dev/fd"):
         try:
             return len(os.listdir(fd_dir))
@@ -137,6 +154,42 @@ def _fd_headroom_ok() -> bool:
     if cached is None:
         return True
     return cached >= 0 and (soft - cached) > _FD_HEADROOM_RESERVE
+
+
+def process_read_ceiling() -> int:
+    """Read connections this process may hold open at once over every database file."""
+    soft = _fd_soft_limit()
+    if soft is None:
+        return _READ_POOL_PROCESS_MIN
+    return max(_READ_POOL_PROCESS_MIN, min(_READ_POOL_PROCESS_CAP, soft // _READ_POOL_FD_SHARE))
+
+
+class _ProcessReadPermits:
+    """Process-wide read-connection permits against ``process_read_ceiling()``, read at each acquire
+    because the soft limit is raised after import (``runtime.nofile_soft_limit``). A lowered limit
+    takes effect as connections close: nothing already open is revoked."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._held = 0
+
+    def acquire(self) -> bool:
+        """Take a permit without waiting (a permitless reader degrades to the writer connection)."""
+        ceiling = process_read_ceiling()
+        with self._lock:
+            if self._held >= ceiling:
+                return False
+            self._held += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            if self._held <= 0:
+                raise ValueError("process read permit released too many times")
+            self._held -= 1
+
+
+_process_read_permits = _ProcessReadPermits()
 
 
 def _reclaim_idle_read_conn_anywhere() -> bool:
@@ -227,8 +280,8 @@ class _PathReadBudget:
 
     def _acquire_process_permit(self) -> bool:
         # Another thread may take a freed permit first: legitimate loss, no looping.
-        return _process_read_permits.acquire(blocking=False) or (
-            _reclaim_idle_read_conn_anywhere() and _process_read_permits.acquire(blocking=False)
+        return _process_read_permits.acquire() or (
+            _reclaim_idle_read_conn_anywhere() and _process_read_permits.acquire()
         )
 
     def _acquire_path_permit(self, requester: "StoreHolder") -> bool:

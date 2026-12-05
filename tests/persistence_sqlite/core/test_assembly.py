@@ -122,6 +122,22 @@ def test_health_and_location_doors_answer_without_opening_a_store():
         assert health.probe() == handle.health.probe() == StorageProbe(status="ok", detail=None)
 
 
+def test_store_exists_answers_without_a_connection(monkeypatch):
+    """Tickers ask store_exists for every served profile; it must not open the store to answer."""
+    import hermes_cli.sqlite_safe_read as tracked
+
+    home = profile_home("zeta")
+    scope = persistence_assembly.profile_scope(home=home)
+    assert persistence_assembly.store_exists(scope) is False
+    with persistence_assembly.open_persistence(scope) as handle:
+        handle.state_meta.set("k", "v")
+    opened = []
+    real_connect = tracked.connect_tracked
+    monkeypatch.setattr(tracked, "connect_tracked", lambda *a, **k: opened.append(a) or real_connect(*a, **k))
+    assert persistence_assembly.store_exists(scope) is True
+    assert opened == []
+
+
 def test_close_stores_under_sweeps_and_the_handle_reacquires():
     home = profile_home("epsilon")
     with persistence_assembly.open_persistence(persistence_assembly.profile_scope(home=home)) as handle:

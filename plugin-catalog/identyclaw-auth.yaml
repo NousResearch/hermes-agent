@@ -1,0 +1,59 @@
+name: identyclaw-auth
+title: IdentyClaw Auth
+repo: https://github.com/discernible-io/hermes-identyclaw
+sha: c670f74b7a2d0213b9f72bf777f803483e9af627
+subdir: packages/auth
+version: "0.4.6"
+description: >-
+  Passport identity for Hermes: enroll a NEAR account, host-login JWT sessions,
+  HOLA peer handshake, thin QR/MFSK encode-decode channel tools (@rodit/hola-*),
+  optional presence-control stub, and detached file hash/sign/verify
+  (identyclaw.filesign.v1) including API quorum timestamps (holanonce16ts /
+  filesign sign-hash) and WITNESS packages. Bundles the identyclaw skill, hermes
+  identyclaw CLI, and a localhost Node RODiT sidecar used by the optional
+  identyclaw-webhooks and identyclaw-a2a peer packages in the same monorepo
+  (Passport A2A Path A sits beside core a2a). Disclosure — after install run
+  `hermes identyclaw install-deps` (npm ci in the plugin directory; needs
+  Node ≥22.19); may create one NEAR implicit account under
+  $HERMES_HOME/secrets/near-credentials/ and cache API JWTs under
+  $HERMES_HOME/secrets/identyclaw/; HTTPS calls to https://api.identyclaw.com
+  (login, holanonce, sign-hash, HOLA verify, filesign api-pubkey/check-hmac,
+  identity) and NEAR RPC via vendored clients; optional session-start hook can
+  spawn a Node sidecar on 127.0.0.1:9910 when NEAR credentials exist and
+  IDENTYCLAW_SIDECAR_AUTOSTART=true (default off); sidecar non-health routes
+  require a per-install bearer token under secrets/identyclaw/sidecar-token;
+  private keys stay on the host and are never sent to the API; Passport mint is a
+  human checkout at purchase.identyclaw.com; no telemetry.
+maintainer: discernible-io
+tier: community
+category: tools
+docs_url: https://github.com/discernible-io/hermes-identyclaw/tree/main/packages/auth
+readme: true
+platforms: []
+known_issues:
+  - Peer packages (webhooks, a2a) require this plugin enabled and `hermes identyclaw sidecar start`.
+capabilities:
+  provides_tools:
+    - identyclaw_enroll
+    - identyclaw_ensure_session
+    - identyclaw_logout
+    - identyclaw_me
+    - identyclaw_list_sessions
+    - identyclaw_request
+    - identyclaw_create_hola
+    - identyclaw_verify_hola
+    - identyclaw_encode_qr
+    - identyclaw_decode_qr
+    - identyclaw_encode_mfsk
+    - identyclaw_decode_mfsk
+    - identyclaw_presence_status
+    - identyclaw_hash_file
+    - identyclaw_fetch_timestamp
+    - identyclaw_sign_file
+    - identyclaw_witness_hash
+    - identyclaw_verify_file
+    - identyclaw_sidecar_status
+  provides_hooks:
+    - on_session_start
+  provides_middleware: []
+  requires_env: []

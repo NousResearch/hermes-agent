@@ -1,10 +1,9 @@
-"""Cursor-aware transcript page reads for SQLite (HADESK-354).
+"""Canonical transcript page reader for SQLite (HADESK-354).
 
-Single-segment ``DISPLAY`` reads seek ``idx_messages_display_page`` directly via
-``display_order < ?`` (reusing ``_transcript_cursor_slot`` / ``_transcript_durable_firsts``
-from ``stored_reads`` so in-place compaction never shifts page boundaries). Multi-segment
-rotated compression lineages match by durable first-row id with a monotonic sort-position
-fallback when the boundary row was removed.
+Both ``get_messages`` (rows only) and ``SQLiteMessageRepository.read_transcript_page``
+(rows + ``has_more`` + ``next_cursor``) flow through ``get_messages_page`` so
+lineage merging, display dedup, legacy fallback, and C1 tool previews have one
+source of truth.
 """
 
 from __future__ import annotations
@@ -36,11 +35,26 @@ from persistence.sqlite.conversation._store.tool_preview import (
 )
 
 
-def _validate_cursor_lineage(
+def _validate_page_args(
+    *,
+    after_id: Optional[int],
+    latest: bool,
+    offset: int,
+    include_compacted: bool,
+    include_ancestors: bool,
+    tool_preview_chars: Optional[int],
     before_cursor: Optional[TranscriptCursor],
     session_ids: list[str],
     view: TranscriptView,
 ) -> None:
+    if after_id is not None and (latest or offset):
+        raise ValueError("after_id is incompatible with latest/offset paging")
+    if after_id is not None and include_compacted:
+        raise ValueError("after_id is incompatible with include_compacted (deduped display reads use offset paging)")
+    if after_id is not None and include_ancestors:
+        raise ValueError("after_id is incompatible with include_ancestors (merged-lineage reads use offset paging)")
+    if tool_preview_chars is not None and (type(tool_preview_chars) is not int or tool_preview_chars <= 0):
+        raise ValueError("tool_preview_chars must be a positive int or None")
     if before_cursor is None:
         return
     if before_cursor.view is not view:
@@ -74,6 +88,8 @@ def _slice_lineage_rows(
             )
         start = 0 if limit is None else max(0, end - limit)
         return rows[start:end], start > 0
+    if (limit is not None and limit < 0) or offset < 0:
+        return (rows[::-1][offset:][:limit][::-1] if latest else rows[offset:][:limit]), False
     if latest:
         end = max(0, len(rows) - offset)
         start = 0 if limit is None else max(0, end - limit)
@@ -88,15 +104,16 @@ def _read_lineage_page(
     session_ids: list[str],
     *,
     view: TranscriptView,
+    display: bool,
     active_clause: str,
     limit: Optional[int],
     offset: int,
     latest: bool,
     before_cursor: Optional[TranscriptCursor],
+    with_pagination: bool,
     tool_preview_chars: Optional[int],
     extra_whole_tool_names: frozenset[str],
 ) -> tuple[list[Any], bool, Optional[TranscriptCursor]]:
-    display = view is TranscriptView.DISPLAY
     sql = _lineage_rows_sql("*", session_ids, active_clause)
     fetched = _display_set(holder, sql, session_ids) if display else holder._read_all(sql, session_ids)
     first_ids: dict[int, int] = {}
@@ -109,7 +126,7 @@ def _read_lineage_page(
         limit=limit, offset=offset, latest=latest, before_cursor=before_cursor,
     )
     next_cursor: Optional[TranscriptCursor] = None
-    if latest and has_more and selected:
+    if with_pagination and latest and has_more and selected:
         oldest_id = int(selected[0]["id"])
         next_cursor = TranscriptCursor(
             position=int(sort_positions.get(oldest_id, oldest_id)),
@@ -123,7 +140,7 @@ def _read_lineage_page(
             conn, selected_ids, tool_preview_chars=tool_preview_chars,
             extra_whole_tool_names=extra_whole_tool_names,
         ))
-    return selected, has_more, next_cursor
+    return selected, has_more if with_pagination else False, next_cursor
 
 
 def _read_indexed_display_page(
@@ -134,10 +151,12 @@ def _read_indexed_display_page(
     offset: int,
     latest: bool,
     before_cursor: Optional[TranscriptCursor],
+    with_pagination: bool,
     tool_preview_chars: Optional[int],
     extra_whole_tool_names: frozenset[str],
 ) -> tuple[list[Any], bool, Optional[TranscriptCursor]]:
-    probe_limit = None if limit is None else limit + 1
+    want_more = with_pagination and limit is not None and limit >= 0 and offset >= 0
+    probe_limit = (limit + 1) if (want_more and limit is not None) else limit
 
     def _read(conn):
         after_slot: Optional[int] = None
@@ -148,10 +167,10 @@ def _read_indexed_display_page(
             conn, session_id, limit=probe_limit, offset=offset, latest=latest, after=after_slot,
             tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
         )
-        has_more = limit is not None and len(raw) > limit
-        selected = (raw[-limit:] if latest else raw[:limit]) if has_more and limit is not None else raw
+        has_more = want_more and limit is not None and len(raw) > limit
+        selected = (raw[-limit:] if latest else raw[:limit]) if (has_more and limit is not None) else raw
         next_cursor: Optional[TranscriptCursor] = None
-        if latest and has_more and selected:
+        if with_pagination and latest and has_more and selected:
             oldest = selected[0]
             durable = _transcript_durable_firsts(conn, session_id, [oldest])[oldest["id"]]
             next_cursor = TranscriptCursor(
@@ -176,11 +195,13 @@ def _read_plain_page(
     latest: bool,
     after_id: Optional[int],
     before_cursor: Optional[TranscriptCursor],
+    with_pagination: bool,
     tool_preview_chars: Optional[int],
     extra_whole_tool_names: frozenset[str],
 ) -> tuple[list[Any], bool, Optional[TranscriptCursor]]:
     before_id = None if before_cursor is None else int(before_cursor.durable_id)
-    probe_limit = None if limit is None else limit + 1
+    want_more = with_pagination and limit is not None and limit >= 0 and offset >= 0
+    probe_limit = (limit + 1) if (want_more and limit is not None) else limit
     if tool_preview_chars is not None:
         raw = holder._read_retrying_ioerr(lambda conn: read_plain_rows_with_preview(
             conn, session_id, active_clause=active_clause, limit=probe_limit, offset=offset,
@@ -201,10 +222,10 @@ def _read_plain_page(
         raw = holder._read_all(sql, params)
     if latest:
         raw.reverse()
-    has_more = limit is not None and len(raw) > limit
-    selected = (raw[-limit:] if latest else raw[:limit]) if has_more and limit is not None else raw
+    has_more = want_more and limit is not None and len(raw) > limit
+    selected = (raw[-limit:] if latest else raw[:limit]) if (has_more and limit is not None) else raw
     next_cursor: Optional[TranscriptCursor] = None
-    if latest and has_more and selected:
+    if with_pagination and latest and has_more and selected:
         oldest_id = int(selected[0]["id"])
         next_cursor = TranscriptCursor(
             position=oldest_id,
@@ -219,7 +240,9 @@ def get_messages_page(
     holder: StoreHolder,
     session_id: str,
     *,
-    view: TranscriptView = TranscriptView.ACTIVE,
+    view: Optional[TranscriptView] = None,
+    include_inactive: bool = False,
+    include_compacted: bool = False,
     limit: Optional[int] = None,
     offset: int = 0,
     latest: bool = False,
@@ -228,27 +251,41 @@ def get_messages_page(
     include_ancestors: bool = False,
     tool_preview_chars: Optional[int] = None,
     extra_whole_tool_names: frozenset[str] = frozenset(),
+    with_pagination: bool = True,
 ) -> tuple[list[dict[str, Any]], bool, Optional[TranscriptCursor]]:
-    """Read one page of messages with exact ``has_more`` and backward ``next_cursor``."""
-    include_inactive = view is TranscriptView.ALL
-    include_compacted = view is TranscriptView.DISPLAY
+    """Read one page of messages with optional ``has_more`` and backward ``next_cursor``."""
+    if view is not None:
+        include_inactive = view is TranscriptView.ALL
+        include_compacted = view is TranscriptView.DISPLAY
+        effective_view = view
+    else:
+        effective_view = (
+            TranscriptView.ALL if include_inactive
+            else (TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE)
+        )
     active_clause = _active_clause(include_inactive, include_compacted)
     session_ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
-    _validate_cursor_lineage(before_cursor, session_ids, view)
+    _validate_page_args(
+        after_id=after_id, latest=latest, offset=offset,
+        include_compacted=include_compacted, include_ancestors=include_ancestors,
+        tool_preview_chars=tool_preview_chars, before_cursor=before_cursor,
+        session_ids=session_ids, view=effective_view,
+    )
     if limit == 0:
         return [], False, None
 
     if len(session_ids) > 1:
         rows, has_more, next_cursor = _read_lineage_page(
-            holder, session_ids, view=view, active_clause=active_clause,
-            limit=limit, offset=offset, latest=latest, before_cursor=before_cursor,
+            holder, session_ids, view=effective_view, display=include_compacted and not include_inactive,
+            active_clause=active_clause, limit=limit, offset=offset, latest=latest,
+            before_cursor=before_cursor, with_pagination=with_pagination,
             tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
         )
-    elif include_compacted and _ensure_display_order(holder, session_id):
+    elif include_compacted and not include_inactive and _ensure_display_order(holder, session_id):
         rows, has_more, next_cursor = _read_indexed_display_page(
             holder, session_id, limit=limit, offset=offset, latest=latest,
-            before_cursor=before_cursor, tool_preview_chars=tool_preview_chars,
-            extra_whole_tool_names=extra_whole_tool_names,
+            before_cursor=before_cursor, with_pagination=with_pagination,
+            tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
         )
     elif include_compacted:
         legacy_key = None if before_cursor is None else (before_cursor.position, int(before_cursor.durable_id))
@@ -257,21 +294,24 @@ def get_messages_page(
             latest=latest, before_cursor=legacy_key, tool_preview_chars=tool_preview_chars,
             extra_whole_tool_names=extra_whole_tool_names,
         )
-        next_cursor = (
-            None if cursor_key is None else TranscriptCursor(
-                position=cursor_key[0], durable_id=MessageId(cursor_key[1]),
-                view=TranscriptView.DISPLAY, lineage_root=SessionId(session_id),
+        if not with_pagination:
+            has_more, next_cursor = False, None
+        else:
+            next_cursor = (
+                None if cursor_key is None else TranscriptCursor(
+                    position=cursor_key[0], durable_id=MessageId(cursor_key[1]),
+                    view=effective_view, lineage_root=SessionId(session_id),
+                )
             )
-        )
     else:
         rows, has_more, next_cursor = _read_plain_page(
-            holder, session_id, view=view, active_clause=active_clause,
+            holder, session_id, view=effective_view, active_clause=active_clause,
             limit=limit, offset=offset, latest=latest, after_id=after_id,
-            before_cursor=before_cursor, tool_preview_chars=tool_preview_chars,
-            extra_whole_tool_names=extra_whole_tool_names,
+            before_cursor=before_cursor, with_pagination=with_pagination,
+            tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
         )
     return (
-        [_row_to_message_dict(holder, row, warn_context="get_messages_page", summary_flag=True) for row in rows],
+        [_row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True) for row in rows],
         has_more,
         next_cursor,
     )

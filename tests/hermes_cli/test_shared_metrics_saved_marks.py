@@ -10,8 +10,11 @@ Desktop's 30s backend timeout fired.
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import threading
+import time
+from pathlib import Path
 from typing import Any, Callable
 
 import pytest
@@ -180,3 +183,53 @@ def test_oauth_start_returns_while_another_session_runs_a_long_tool(real_relay, 
     assert response.json()["session_id"] == started[0]
     [(dimensions, value)] = _stored("hermes.provider_setup.count")
     assert (dimensions["event"], dimensions["surface"], value) == ("started", "desktop", 1)
+
+
+def test_late_mark_after_timeout_is_dropped_so_receipt_retry_counts_once(real_relay, tmp_path, monkeypatch):
+    """A mark delivered after its waiter timed out must not persist: retrying the receipt counts once."""
+    from hermes_cli.observability import shared_metrics_install_run as install_run
+
+    home = Path(tmp_path / "hermes-home")
+    now = int(time.time())
+    receipt_dir = install_run.pending_installs_dir(home)
+    receipt_dir.mkdir(parents=True, exist_ok=True)
+    receipt = receipt_dir / "install.json"
+    receipt.write_text(json.dumps({
+        "id": "a" * 32,
+        "installer": "install_sh",
+        "outcome": "success",
+        "failed_stage": "none",
+        "failure_class": "none",
+        "started_at": now - 10,
+        "finished_at": now,
+    }), encoding="utf-8")
+
+    # Ensure the runtime is live before delaying the first emit past the wait bound.
+    assert relay_shared_metrics._get_runtime(retry_failed=True) is not None
+    orig_event = real_relay.scope.event
+    delayed: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def hold_first(*args: Any, **kwargs: Any) -> Any:
+        if not delayed:
+            delayed.append((args, kwargs))
+            return None
+        return orig_event(*args, **kwargs)
+
+    monkeypatch.setattr(real_relay.scope, "event", hold_first)
+    monkeypatch.setattr(relay_shared_metrics, "_SAVED_WAIT_TIMEOUT", 0.05, raising=False)
+    install_run.report_pending_installs(home)
+    assert len(delayed) == 1
+    assert receipt.exists(), "timed-out receipt must remain on disk for retry"
+
+    # Now deliver the expired original mark on Relay, then send a fresh mark so we know Relay processed it.
+    monkeypatch.setattr(real_relay.scope, "event", orig_event)
+    monkeypatch.setattr(relay_shared_metrics, "_SAVED_WAIT_TIMEOUT", 60.0, raising=False)
+    orig_event(*delayed[0][0], **delayed[0][1])
+    assert _returns_promptly(lambda: relay_shared_metrics.record_process_marks_saved([_ROW])) == 1
+    assert _stored("hermes.install.run") == [], "expired mark must not persist after timeout"
+
+    # Retrying the receipt counts the install once, not twice.
+    install_run.report_pending_installs(home)
+    assert not receipt.exists()
+    [(dimensions, value)] = _stored("hermes.install.run")
+    assert (dimensions["installer"], dimensions["outcome"], value) == ("install_sh", "success", 1)

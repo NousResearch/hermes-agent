@@ -339,6 +339,7 @@ export const arChat = {
       branchOffFrom: base => `فرع جديد من ${base}`,
       switchTo: branch => `التبديل إلى ${branch}`,
       switchFailed: branch => `تعذّر التبديل إلى ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}، مسحوب في ${folder}`,
       worktrees: 'أشجار العمل'
     }
   },

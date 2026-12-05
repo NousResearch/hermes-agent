@@ -4266,6 +4266,7 @@ export const deOverrides = {
       branchOffFrom: base => `Neuer Branch von ${base}`,
       switchTo: branch => `Zu ${branch} wechseln`,
       switchFailed: branch => `Zu ${branch} konnte nicht gewechselt werden`,
+      branchInFolder: (branch, folder) => `${branch}, ausgecheckt in ${folder}`,
       worktrees: 'Worktrees'
     }
   },

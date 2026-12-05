@@ -1066,7 +1066,7 @@ describe('API-key onboarding', () => {
     vi.restoreAllMocks()
   })
 
-  it('maps OPENAI_API_KEY to the canonical openai-api provider instead of the first provider row', async () => {
+  it('uses the option provider slug for OPENAI_API_KEY (openai-api) instead of the first provider row', async () => {
     const calls: { body?: unknown; path: string }[] = []
 
     installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
@@ -1120,13 +1120,87 @@ describe('API-key onboarding', () => {
       throw new Error(`unexpected gateway method: ${method}`)
     }
 
-    const result = await saveOnboardingApiKey('OPENAI_API_KEY', 'sk-test', 'OpenAI', onboardingContext(requestGateway))
+    const result = await saveOnboardingApiKey(
+      'OPENAI_API_KEY',
+      'sk-test',
+      'OpenAI',
+      onboardingContext(requestGateway),
+      undefined,
+      undefined,
+      'openai-api'
+    )
 
     expect(result.ok).toBe(true)
     expect(calls).toContainEqual({
       path: '/api/model/set',
       body: { scope: 'main', provider: 'openai-api', model: 'gpt-5.5' }
     })
+  })
+
+  it('persists a provider whose env key does not match its slug (GLM_API_KEY -> zai)', async () => {
+    const calls: { body?: unknown; path: string }[] = []
+
+    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
+      calls.push({ body, path })
+
+      if (path === '/api/env') {
+        return { ok: true }
+      }
+
+      if (path.startsWith('/api/model/options')) {
+        return {
+          providers: [
+            { name: 'Nous Portal', slug: 'nous', models: ['anthropic/claude-opus-4.8'] },
+            { name: 'Z.AI / GLM', slug: 'zai', models: ['glm-5'] }
+          ]
+        }
+      }
+
+      if (path.startsWith('/api/model/recommended-default?')) {
+        return { provider: 'zai', model: 'glm-5', free_tier: null }
+      }
+
+      if (path === '/api/model/set') {
+        return { ok: true, provider: 'zai', model: 'glm-5', gateway_tools: [] }
+      }
+
+      throw new Error(`unexpected api path: ${path}`)
+    })
+
+    const requestGateway: OnboardingContext['requestGateway'] = async method => {
+      if (method === 'reload.env') {
+        return {} as never
+      }
+
+      if (method === 'setup.status') {
+        return { provider_configured: true } as never
+      }
+
+      if (method === 'setup.runtime_check') {
+        return { ok: true } as never
+      }
+
+      throw new Error(`unexpected gateway method: ${method}`)
+    }
+
+    const result = await saveOnboardingApiKey(
+      'GLM_API_KEY',
+      'glm-test',
+      'Z.AI / GLM',
+      onboardingContext(requestGateway),
+      undefined,
+      undefined,
+      'zai'
+    )
+
+    expect(result.ok).toBe(true)
+    expect(calls).toContainEqual({
+      path: '/api/model/set',
+      body: { scope: 'main', provider: 'zai', model: 'glm-5' }
+    })
+    expect(calls.some(c => c.path === '/api/model/set' && (c.body as { provider?: string }).provider === 'nous')).toBe(
+      false
+    )
   })
 })
 

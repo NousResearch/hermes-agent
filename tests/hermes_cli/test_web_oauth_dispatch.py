@@ -33,6 +33,7 @@ from fastapi.testclient import TestClient
 from hermes_cli.web_server import _SESSION_TOKEN, app
 import hermes_cli.web_routers.oauth as _rt_oauth
 import hermes_cli.web_server_oauth as _web_server_oauth
+from hermes_cli.config_backend import ConfigBackendUnavailable
 
 client = TestClient(app)
 HEADERS = {"X-Hermes-Session-Token": _SESSION_TOKEN}
@@ -452,6 +453,41 @@ def test_codex_dashboard_worker_persists_runtime_provider(tmp_path, monkeypatch,
                 assert (profile_home / "config.yaml").read_text() == "{}\n"
         finally:
             ws._oauth_sessions.pop(sid, None)
+
+
+@pytest.mark.parametrize("failure", [
+    ValueError("config.yaml cannot be parsed"),
+    ConfigBackendUnavailable("plane down"),
+], ids=["unreadable-config", "backend-unavailable"])
+def test_codex_worker_login_survives_model_config_failure(tmp_path, monkeypatch, failure):
+    """Tokens are saved before the model is initialized, so a config failure
+    (including the SystemExit-based ConfigBackendUnavailable) must not turn a
+    completed login into an error or leave the session pending."""
+    import hermes_cli.auth as auth_mod
+    import hermes_cli.web_routers.oauth as ws
+
+    _make_profile_home(tmp_path, monkeypatch, profile="coder")
+    monkeypatch.setattr(ws, "_codex_request_user_code", lambda _httpx: {
+        "device_auth_id": "device-auth-id", "interval": 3, "user_code": "CODEX-1234"})
+    monkeypatch.setattr(ws, "_codex_poll_authorization", lambda _httpx, _sess, _sid: {"code": "c"})
+    monkeypatch.setattr(ws, "_codex_exchange_tokens", lambda _httpx, _resp: {
+        "access_token": "h.eyJleHAiOjk5OTk5OTk5OTl9.s", "refresh_token": "codex-refresh"})
+    saved = []
+    monkeypatch.setattr(auth_mod, "_save_codex_tokens", lambda tokens, *a, **k: saved.append(tokens))
+
+    def _boom(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(auth_mod, "_update_config_for_provider", _boom)
+
+    sid, _ = _rt_oauth._new_oauth_session("openai-codex", "device_code", profile="coder")
+    try:
+        ws._codex_full_login_worker(sid)
+        assert saved, "tokens must be saved before model initialization"
+        assert ws._oauth_sessions[sid]["status"] == "approved"
+        assert not ws._oauth_sessions[sid].get("error_message")
+    finally:
+        ws._oauth_sessions.pop(sid, None)
 
 
 def test_codex_dashboard_worker_stops_polling_after_cancel(tmp_path, monkeypatch):

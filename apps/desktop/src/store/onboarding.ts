@@ -1331,7 +1331,9 @@ export async function saveOnboardingApiKey(
   // Cohere's OpenAI-compatible endpoint, which serves no OpenAI-shaped model
   // catalog). Mirrors the runtime's `discover_models: false` + explicit
   // `models:` config path. Ignored for plain API-key providers.
-  modelName?: string
+  modelName?: string,
+  // Backend provider slug of the picked option (ApiKeyOption.providerSlug).
+  providerSlug?: string
 ) {
   ctx = captureContext(ctx)
   const generation = flowGeneration
@@ -1362,12 +1364,14 @@ export async function saveOnboardingApiKey(
       return { ok: false }
     }
 
-    // OpenAI's API provider slug differs from its environment-key prefix.
+    // Prefer the slug the picked option carries: env-key prefixes often differ
+    // from backend slugs (OPENAI_API_KEY -> openai-api, GLM_API_KEY -> zai).
     const slugCandidates = [
-      ...(envKey === 'OPENAI_API_KEY' ? ['openai-api'] : []),
+      ...(providerSlug ? [providerSlug] : []),
       envKey.replace(/_API_KEY$/, '').toLowerCase(),
       label.toLowerCase()
     ]
+
     // ignoreRuntimeGate=true: never block onboarding on the runtime check.
     await completeWithModelConfirm(ctx, label, slugCandidates, () => undefined, true)
 

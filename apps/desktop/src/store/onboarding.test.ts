@@ -960,7 +960,8 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
     const ctx: OnboardingContext = {
       profile: 'work',
       // SAFETY: onboarding reads only `provider_configured` from setup.status and `ok` from the rest.
-      requestGateway: async method => (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+      requestGateway: async method =>
+        (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
     }
 
     $desktopOnboarding.set(

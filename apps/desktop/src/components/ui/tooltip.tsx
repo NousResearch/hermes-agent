@@ -310,10 +310,7 @@ function Tip({
       open={disabled ? false : open}
     >
       <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent
-        {...props}
-        className={cn(props.className, hoverable && 'pointer-events-auto')}
-      >
+      <TooltipContent {...props} className={cn(props.className, hoverable && 'pointer-events-auto')}>
         {label}
       </TooltipContent>
     </Tooltip>

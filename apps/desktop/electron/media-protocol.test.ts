@@ -370,7 +370,9 @@ describe('createMediaProtocolHandler', () => {
 
     expect(response.status).toBe(200)
     expect(fetchRemote).toHaveBeenCalledOnce()
-    expect((fetchRemote.mock.calls[0]?.[1] as Headers | undefined)?.get('authorization')).toBe('Bearer native-access-token')
+    expect((fetchRemote.mock.calls[0]?.[1] as Headers | undefined)?.get('authorization')).toBe(
+      'Bearer native-access-token'
+    )
     expect(fetchRemote.mock.calls[0]?.[2]).toBe('HEAD')
     expect(deps.fetchRemoteWithCookies).not.toHaveBeenCalled()
   })

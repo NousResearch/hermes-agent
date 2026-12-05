@@ -93,6 +93,8 @@
    in an ellipsis (the shared header holds everything beside an H1 at its full width). */
 .portal-page-header-name > .agent-management-machine,
 .agent-management-gated-title > .agent-management-machine {
+  /* A flex container never draws text-overflow: the chip is a block here so its ellipsis paints. */
+  display: block;
   min-width: 0;
   max-width: 14rem;
   flex-shrink: 1;

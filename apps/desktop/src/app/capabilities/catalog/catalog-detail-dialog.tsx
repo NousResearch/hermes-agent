@@ -64,6 +64,7 @@ export function CatalogDetailDialog({
       <Button
         aria-label={t.common.close}
         className="absolute right-3 top-3 z-20 rounded-full bg-black/70 text-white ring-1 ring-white/35 backdrop-blur-sm hover:bg-black/80 hover:text-white"
+        data-catalog-detail-close
         size="icon-sm"
         variant="ghost"
       >
@@ -92,10 +93,20 @@ export function CatalogDetailDialog({
         className="max-w-2xl"
         // Focus returns to the card of the entry the user paged to, when it's rendered.
         onCloseAutoFocus={event => {
+          // The drilled page keeps the discovery mounted (hidden) behind the category rows, so the
+          // same entry id exists twice: focus the visible trigger, never the hidden shelf's copy.
+          const trigger = [
+            ...document.querySelectorAll<HTMLElement>(
+              `[data-entry-id="${CSS.escape(selectedId)}"] [aria-haspopup="dialog"]`
+            )
+          ].find(node => !node.closest('[hidden]'))
+
+          if (!trigger) {
+            return
+          }
+
           event.preventDefault()
-          document
-            .querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(selectedId)}"] [aria-haspopup="dialog"]`)
-            ?.focus({ preventScroll: true })
+          trigger.focus({ preventScroll: true })
         }}
         onKeyDown={event => {
           if (

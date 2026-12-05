@@ -23,6 +23,8 @@ interface SkillCatalogProps {
   profile: ProfileScope
   query?: string
   onQueryChange?: (value: string) => void
+  drilldownActive?: boolean
+  onDrilldownChange?: (active: boolean) => void
   actions?: ReactNode
   installedPending?: boolean
   notice?: ReactNode
@@ -196,6 +198,8 @@ function ScopedSkillCatalog({
   profile,
   query,
   onQueryChange,
+  drilldownActive,
+  onDrilldownChange,
   actions,
   installedPending,
   notice,
@@ -311,6 +315,7 @@ function ScopedSkillCatalog({
     <CatalogBrowser
       actions={actions}
       agentLayout={agentLayout}
+      drilldownActive={drilldownActive}
       installedEntries={catalog.entries}
       installedPending={installedPending || identityPending}
       isInstalled={catalog.isInstalled}
@@ -347,6 +352,7 @@ function ScopedSkillCatalog({
           )}
         </>
       }
+      onDrilldownChange={onDrilldownChange}
       onInstall={install}
       onQueryChange={onQueryChange}
       query={query}

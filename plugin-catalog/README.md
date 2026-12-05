@@ -57,9 +57,10 @@ meaningful:
    each is still printed with its reason ("reviewed by catalog maintainers"),
    every other finding keeps its severity, and the same code installed from
    a URL, a local path or another commit is judged on every finding. The
-   field is maintainer-only: authors do not add it, and a PR that adds or
-   changes it, or moves the pin of an entry that carries it, needs the same
-   named approval as a trusted tier. A listed finding that no longer occurs
+   field is maintainer-only: authors do not add it, and a PR that leaves an
+   entry carrying it with any change beyond display-only keys (the list
+   itself, `repo`, `sha`, `subdir`, ...) needs the same named approval as a
+   trusted tier. A listed finding that no longer occurs
    at the pin is a CI warning; drop it from the entry.
 8. **Desktop plugins stay inside the SDK surface.** A `desktop/plugin.js` runs
    in the Desktop renderer with the app's full authority (the loader isolates
@@ -252,8 +253,9 @@ the plugin integrates into Hermes, and that company is well known or reputable.
 review. The required `Plugin catalog trusted-tier approval` check
 (`.github/workflows/plugin-catalog-trusted-tier.yml`) blocks any PR that adds an
 entry at `official` or `verified`, moves an entry onto one of them, newly sets
-`default: true`, or adds or changes `reviewed_scan_findings` (or moves the pin of
-an entry that carries it), until @teknium1 or @unsupportedpastels approves it; pin bumps of
+`default: true`, or leaves an entry carrying `reviewed_scan_findings` with any
+change beyond its display-only keys (`description`, `title`, `category`,
+`docs_url`, `image`, `screenshots`, `readme`, `known_issues`), until @teknium1 or @unsupportedpastels approves it; pin bumps of
 an entry already at its tier are not gated.
 
 `default: true` ships an entry to every Hermes home at its pinned commit and

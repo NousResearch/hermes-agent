@@ -72,6 +72,16 @@ class TestLatch:
         assert note_storage_error(path, sqlite3.DatabaseError("database disk image is malformed")) is True
         assert storage_state(path) == "corrupt"
 
+    def test_latch_is_per_file_whatever_the_spelling(self, tmp_path):
+        """Latching one file leaves every other file ok, and any spelling of the latched file reads corrupt."""
+        damaged, healthy = tmp_path / "a" / "state.db", tmp_path / "b" / "state.db"
+        damaged.parent.mkdir()
+        healthy.parent.mkdir()
+        assert storage_state(damaged) == storage_state(healthy) == "ok"
+        note_storage_error(damaged, sqlite3.DatabaseError("database disk image is malformed"))
+        assert storage_state(tmp_path / "b" / ".." / "a" / "state.db") == "corrupt"
+        assert storage_state(healthy) == "ok"
+
     def test_not_a_database_is_structural(self):
         assert is_structural_corruption_error(sqlite3.DatabaseError("file is not a database"))
 

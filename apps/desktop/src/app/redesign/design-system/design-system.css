@@ -378,7 +378,7 @@
 .ds-example figcaption {
   overflow: hidden;
   color: var(--portal-text-quaternary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
   text-overflow: ellipsis;

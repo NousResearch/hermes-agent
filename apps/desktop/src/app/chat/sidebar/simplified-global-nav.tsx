@@ -27,6 +27,7 @@ import {
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
+import { browserUiScale } from '@/lib/browser-zoom'
 import { Search } from '@/lib/icons'
 import { lastInputModality } from '@/lib/input-modality'
 import { isEditableTarget } from '@/lib/keybinds/combo'
@@ -52,7 +53,7 @@ import {
 } from '@/store/global-nav'
 import { recordIaAction } from '@/store/ia-metrics'
 import type { IaAction } from '@/store/ia-metrics-contract'
-import { $sidebarOpen, setSidebarOpen, toggleSidebarOpen } from '@/store/layout'
+import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
 import { openRouteTile } from '@/store/route-tiles'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
@@ -77,6 +78,7 @@ import {
 } from '../../routes'
 import { routineNeedsAttention } from '../../routines/routine-model'
 import { useRoutinesCopy } from '../../routines/routines-copy'
+import { selectRoutine } from '../../routines/routines-store'
 import { $openSheet } from '../../shell/shell-sheet'
 import type { SidebarNavItem } from '../../types'
 
@@ -87,12 +89,13 @@ import { useSimplifiedPluginPages } from './use-simplified-plugin-pages'
 interface SimplifiedGlobalNavProps {
   onNavigate: (item: SidebarNavItem) => void
   footer?: ReactNode
-  /** System status popover body mounted inside the Settings menu (HADESK-265 §5 & §8). */
-  renderStatus?: (close: () => void) => ReactNode
 }
 
 /** Only Chats keeps a list panel beside the stage (HADESK-265 §6). */
 const PANEL_AREAS = new Set(['chat'])
+/** Picking one of these in the rail lands on its top level, even when it is already on screen:
+ *  Routines shows its list, not the routine opened last. */
+const RAIL_LANDINGS: Partial<Record<string, () => void>> = { cron: () => selectRoutine(null) }
 interface PanelToggle {
   shown: boolean
   toggle: () => void
@@ -129,14 +132,6 @@ function usePanelToggle(): (area: string, active: boolean) => null | PanelToggle
     const shown = wide ? sidebarOpen : sheet === 'page'
 
     return { shown, toggle: togglePageSidebar, label: shown ? copy.hidePanel : copy.showPanel }
-  }
-}
-
-/** Picking a destination that has a panel shows it whole: a panel folded away elsewhere comes back
- *  with it. Below wide the panel is a sheet the band opens, so navigation leaves it closed. */
-function revealPanelFor(area: string) {
-  if (PANEL_AREAS.has(area) && $widthClass.get() === 'wide' && !$sidebarOpen.get()) {
-    setSidebarOpen(true)
   }
 }
 
@@ -181,7 +176,8 @@ function RailButton({
       return
     }
 
-    revealPanelFor(area)
+    // Arriving never reopens a panel the user folded away: hiding the chat list is this window's
+    // choice and survives a trip through any other page; only the open destination's button folds it.
     onNavigate()
   }
 
@@ -332,6 +328,22 @@ function navProgressStyle(width: number, direction: NavDirection): CSSProperties
  *  six-pixel strip with no intent must not flash the hint. */
 const RESIZE_TIP_DELAY_MS = 200
 
+/** Minimum vertical clearance from the rail's top and bottom edges to the drag pill's centre, so
+ *  the ~26px release hint stays inside the rail and clear of top/bottom chrome at drag extremes. */
+const DRAG_PILL_EDGE_INSET_PX = 24
+
+function clampDragPillY(localY: number, railHeight: number): number {
+  const safeY = Number.isFinite(localY) ? localY : DRAG_PILL_EDGE_INSET_PX
+
+  if (railHeight <= 0) {
+    return Math.max(DRAG_PILL_EDGE_INSET_PX, Math.round(safeY))
+  }
+
+  const inset = Math.min(DRAG_PILL_EDGE_INSET_PX, railHeight / 2)
+
+  return Math.round(Math.min(railHeight - inset, Math.max(inset, safeY)))
+}
+
 /** True only when keyboard input drove the focus — the one focus state allowed to keep the
  *  separator's tip open. Radix opens a tip on ANY trigger focus, so a pointer click or drag must
  *  never latch it; the device behind the last interaction (not `:focus-visible`, which Chromium
@@ -357,6 +369,7 @@ function useGlobalNavResize() {
   const [announcement, setAnnouncement] = useState('')
   const [ariaValueText, setAriaValueText] = useState(() => describeNavWidth(collapsed, effectiveWidth))
   const dragRef = useRef<{ moved: boolean; startX: number; startWidth: number } | null>(null)
+  const navRef = useRef<HTMLElement | null>(null)
   const cleanupDragRef = useRef<(() => void) | null>(null)
   const frameRef = useRef<number | null>(null)
   const crossedCollapseSnap = useRef(false)
@@ -578,12 +591,32 @@ function useGlobalNavResize() {
     cleanupDragRef.current?.()
 
     const pointerId = event.pointerId
+    const nav = navRef.current
+    const navRect = nav?.getBoundingClientRect()
+    const scale = browserUiScale(nav, navRect)
+    const navTop = navRect?.top ?? 0
+    const navHeight = navRect && navRect.height > 0 ? navRect.height / scale : 0
     const isRtl = getComputedStyle(document.documentElement).direction === 'rtl'
     const startWidth = $globalNavEffectiveWidth.get()
     const wasCollapsed = startWidth <= GLOBAL_NAV_COLLAPSED_WIDTH
+    let lastPillY: null | number = null
+
+    const updateDragPillY = (clientY: number) => {
+      if (wasCollapsed || !nav) {
+        return
+      }
+
+      const nextY = clampDragPillY((clientY - navTop) / scale, navHeight)
+
+      if (nextY !== lastPillY) {
+        lastPillY = nextY
+        nav.style.setProperty('--nav-drag-pill-y', `${nextY}px`)
+      }
+    }
 
     dragRef.current = { moved: false, startX: event.clientX, startWidth }
     $globalNavDragWidth.set(startWidth)
+    updateDragPillY(event.clientY)
     setDragging(true)
     setSuppressHover(false)
     crossedCollapseSnap.current = false
@@ -602,6 +635,8 @@ function useGlobalNavResize() {
 
         return
       }
+
+      updateDragPillY(moveEvent.clientY)
 
       const rawDelta = moveEvent.clientX - drag.startX
       const delta = isRtl ? -rawDelta : rawDelta
@@ -628,6 +663,7 @@ function useGlobalNavResize() {
     const detach = () => {
       dragRef.current = null
       cleanupDragRef.current = null
+      nav?.style.removeProperty('--nav-drag-pill-y')
       setDragging(false)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', finish)
@@ -769,6 +805,7 @@ function useGlobalNavResize() {
     dragging,
     effectiveWidth,
     navId,
+    navRef,
     onResizeBlur,
     onResizeFocus,
     onResizeKeyDown,
@@ -786,7 +823,7 @@ function useGlobalNavResize() {
 /** The redesign's global nav sidebar (HADESK-265 / Figma 2660:22050, HADESK-326): a 200px default
  *  labelled sidebar that resizes 200–240px and collapses to an 80px icon strip, one row tree at
  *  every width so the glyphs and their labels interpolate instead of swapping. */
-export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: SimplifiedGlobalNavProps) {
+export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavProps) {
   const { t } = useI18n()
   const { pathname, search } = useLocation()
   const focusedSessionIsTile = useStore($focusedSessionIsTile)
@@ -804,6 +841,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
     dragging,
     effectiveWidth,
     navId,
+    navRef,
     onResizeBlur,
     onResizeFocus,
     onResizeKeyDown,
@@ -952,7 +990,10 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
         key={item.id}
         label={item.label}
         metric={item.metric}
-        onNavigate={() => onNavigate(item)}
+        onNavigate={() => {
+          RAIL_LANDINGS[item.area]?.()
+          onNavigate(item)
+        }}
         panel={panelFor(item.area, item.active)}
         spot={item.spot}
       >
@@ -996,6 +1037,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
       data-slot="global-nav"
       data-suppress-hover={suppressHover ? 'true' : undefined}
       id={navId}
+      ref={navRef}
       style={{ ...navProgressStyle(effectiveWidth, direction), width: `${effectiveWidth}px` }}
     >
       <div className="portal-nav-header" data-slot="global-nav-header">
@@ -1035,7 +1077,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer, renderStatus }: Simpli
       )}
       <div className="portal-rail-group portal-rail-foot">
         {footer}
-        <PortalSettingsMenu active={view === 'settings'} renderStatus={renderStatus} />
+        <PortalSettingsMenu active={view === 'settings'} />
       </div>
       {collapsingPreview && (
         <>

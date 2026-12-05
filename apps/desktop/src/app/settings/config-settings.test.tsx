@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { createRef } from 'react'
-import { MemoryRouter, useLocation } from 'react-router'
+import { MemoryRouter, useLocation, useSearchParams } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
@@ -26,6 +26,7 @@ const getHermesConfigRecord = vi.fn()
 const getHermesConfigSchema = vi.fn()
 const saveHermesConfig = vi.fn()
 const getElevenLabsVoices = vi.fn()
+const getTerminalBackends = vi.fn()
 
 // Keep the real read-origin helpers (WeakMap peek/bind) live: the shared
 // config hook reaches them through the barrel, and a bare mock would throw.
@@ -39,6 +40,7 @@ vi.mock('@/hermes', async () => ({
   getHermesConfigSchema: () => getHermesConfigSchema(),
   saveHermesConfig: (config: unknown, profile?: string) => saveHermesConfig(config, profile),
   getElevenLabsVoices: () => getElevenLabsVoices(),
+  getTerminalBackends: (scope?: unknown) => getTerminalBackends(scope),
   setApiRequestProfile: () => {}
 }))
 
@@ -97,12 +99,13 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-function renderConfigSettings(activeSectionId = 'safety', onConfigSaved?: () => void) {
+function renderConfigSettings(activeSectionId = 'safety', onConfigSaved?: () => void, route = '/') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const importInputRef = createRef<HTMLInputElement>()
 
   const result = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[route]}>
+      <FieldLinkProbe />
       <QueryClientProvider client={client}>
         <ConfigSettings
           activeSectionId={activeSectionId}
@@ -115,6 +118,13 @@ function renderConfigSettings(activeSectionId = 'safety', onConfigSaved?: () => 
   )
 
   return { ...result, importInputRef }
+}
+
+/** Reads the live ?field so a test can assert the deep link was consumed. */
+function FieldLinkProbe() {
+  const [params] = useSearchParams()
+
+  return <output data-testid="field-link">{params.get('field') ?? ''}</output>
 }
 
 // The redesign's one Safety page also carries the usage-stats switch, so the checkpoints row is named.
@@ -273,6 +283,29 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
   })
 })
 
+it('lands a ?field deep link inside the folded Advanced even when the config loads late', async () => {
+  $shellChoice.set(true)
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+
+  const pending = Promise.withResolvers<Record<string, unknown>>()
+  getHermesConfigRecord.mockReturnValue(pending.promise)
+
+  renderConfigSettings('safety', undefined, '/?tab=safety&page=checkpoints&field=checkpoints.enabled')
+
+  // The row cannot exist before the config record arrives; the deep link keeps
+  // polling instead of being dropped by a single read on first paint.
+  await new Promise(resolve => setTimeout(resolve, 120))
+  pending.resolve({ checkpoints: { enabled: false } })
+
+  await waitFor(() => expect(screen.getByTestId('field-link').textContent).toBe(''))
+  await waitFor(() => {
+    const target = globalThis.document.getElementById('setting-field-checkpoints.enabled')
+
+    expect(target?.closest('details')?.open).toBe(true)
+    expect(target?.classList.contains('setting-field-highlight')).toBe(true)
+  })
+})
+
 it('keeps a pending agent edit pinned when the global settings scope changes', async () => {
   const owner = { connectionId: 'agent-gateway', profile: 'research' }
   getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })
@@ -333,6 +366,31 @@ it.each([
   } finally {
     vi.useRealTimers()
   }
+})
+
+it("asks the owning agent's gateway what the terminal.backend row can run, before a read says where its record came from", async () => {
+  // An embedded agent editor pins its gateway; the host-gated row must ask that gateway, not the
+  // window's, even while no record has answered to say where it came from.
+  const owner = { connectionId: 'agent-gateway', profile: 'research' }
+  getHermesConfigRecord.mockResolvedValue({ terminal: { backend: 'local' } })
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'terminal.backend': { options: ['local', 'docker'], type: 'select' } }
+  })
+  getTerminalBackends.mockResolvedValue({ active: 'local', backends: [] })
+
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <SettingsOwnerContext.Provider value={owner}>
+          <ConfigSettings activeSectionId="advanced" agentLayout importInputRef={createRef<HTMLInputElement>()} />
+        </SettingsOwnerContext.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  await waitFor(() => expect(getTerminalBackends).toHaveBeenCalled())
+  const scopes = getTerminalBackends.mock.calls.map(([scope]) => scope)
+  expect(scopes).toEqual(scopes.map(() => owner))
 })
 
 it('does not publish a completed save after its owner editor unmounts', async () => {

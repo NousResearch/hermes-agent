@@ -420,6 +420,7 @@ export const zhHantChat = {
     emptySlashCommand: '空的斜線指令',
     slashCommandIgnoredTitle: '指令未傳送',
     slashCommandIgnoredBody: '斜線指令不能與附件同時使用。請移除附件或單獨傳送指令。',
+    steerAttachmentsIgnoredBody: '引導訊息無法攜帶附件；請使用 /queue，或在本輪結束後傳送。',
     desktopCommands: '桌面端指令',
     skillCommandsAvailable: count => `${count} 個技能指令可用。`,
     warningLine: message => `警告：${message}`,

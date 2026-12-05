@@ -21,6 +21,11 @@ import { RedesignedInterfaceToggle } from './interface-mode-settings'
 import { ListRow, RowFootnoteAction, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsPageDescription } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
+import {
+  SettingsPageSearchField,
+  SettingsPageSearchResults,
+  type SettingsPageSearchState
+} from './settings-page-search'
 import { forHost, useSettingsPagesCopy } from './settings-pages-copy'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
@@ -28,9 +33,10 @@ const ids = SETTING_IDS.appearance
 
 interface AppearanceOverviewProps {
   advanced: ReactNode
+  search: SettingsPageSearchState
 }
 
-export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
+export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps) {
   const { t, locale, isSavingLocale } = useI18n()
   const copy = appearanceOverviewCopy(locale)
   const pages = useSettingsPagesCopy()
@@ -43,19 +49,17 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
   const artworkChoice = useStore($artworkChoice)
   const advancedRef = useRef<HTMLDetailsElement>(null)
   const pendingSetting = useSettingDeepLink('config:appearance')
-  // Saved general-setting links must reveal their target before highlighting it.
+  // A deep link to a row this page folds into Advanced must reveal the card
+  // before the shared highlight scrolls to it. Ask the DOM where the row
+  // actually landed instead of keeping a list of every overview row here.
   useEffect(() => {
-    if (
-      pendingSetting &&
-      pendingSetting !== ids.theme &&
-      pendingSetting !== ids.simplifiedAgents &&
-      pendingSetting !== ids.language &&
-      pendingSetting !== ids.tips &&
-      pendingSetting !== ids.tours &&
-      pendingSetting !== ids.artwork &&
-      pendingSetting !== ids.chatTextScale &&
-      advancedRef.current
-    ) {
+    if (!pendingSetting || !advancedRef.current) {
+      return
+    }
+
+    const target = document.getElementById(settingElementId(pendingSetting))
+
+    if (target && advancedRef.current.contains(target)) {
       advancedRef.current.open = true
     }
   }, [pendingSetting])
@@ -63,6 +67,18 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
   return (
     <SettingsContent>
       <SettingsPageDescription className="appearance-overview-intro">{copy.intro}</SettingsPageDescription>
+      <SettingsPageSearchField
+        onChange={search.setQuery}
+        placeholder={t.settings.search.appearancePlaceholder}
+        value={search.query}
+      />
+      {search.isSearching ? (
+        <SettingsPageSearchResults
+          entries={search.results}
+          onSelect={() => search.setQuery('')}
+          query={search.query}
+        />
+      ) : (
       <div className="appearance-overview" data-slot="appearance-overview">
         <section
           aria-label={t.settings.appearance.themeTitle}
@@ -147,6 +163,7 @@ export function AppearanceOverview({ advanced }: AppearanceOverviewProps) {
           {advanced}
         </SettingsDisclosure>
       </div>
+      )}
     </SettingsContent>
   )
 }

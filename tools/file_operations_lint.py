@@ -331,6 +331,14 @@ class LintMixin:
         False so the shell linter still runs."""
         return bool(self._lsp_call("enabled_for", path, False))
 
+    def _record_tool_write(self, path: str, content: str) -> None:
+        """Note every successful host-side file-tool write, lint verdict or not: a queued late LSP
+        verdict about the file is dropped only once it changes outside the file tools
+        (``agent.lsp.deferred.pop_notes``)."""
+        if self._lsp_local_only():
+            from agent.lsp import deferred  # health: allow PLC0415 -- agent.lsp's facade loads the LSP service; keep it off tool-registration import
+            deferred.record_write(os.path.abspath(path), content)
+
     def _maybe_lsp_diagnostics(self, path: str, *, pre_content: Optional[str] = None,
                                post_content: Optional[str] = None, started: Optional[float] = None) -> str:
         """Formatted LSP diagnostics this edit introduced, or "" when LSP is unavailable/disabled/clean

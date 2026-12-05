@@ -232,6 +232,33 @@
 
 /* ── Page-specific ─────────────────────────────────────────────────────────── */
 
+/* Usage (HADESK-388): the period/agent filter is the card's own first row — the card's row divider
+   separates it from the panel — and the stats, daily chart, Top models and Top skills sit on the
+   card surface inside the page's text edge (LB-08) instead of floating over the stage artwork. */
+.usage-settings-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0 var(--portal-settings-inset) 0.75rem;
+}
+
+.usage-settings-panel {
+  padding-block: 1rem 0;
+}
+
+/* System (HADESK-388): a #logs link lands the section one page rhythm below the top of the scroller
+   instead of flush under the Global Settings header bar, and the disclosure's log toolbar starts on
+   the same row padding as every other card's first row. */
+.system-logs-section {
+  scroll-margin-top: var(--portal-page-rhythm);
+}
+
+.system-logs-disclosure .global-settings-disclosure-body {
+  padding-top: var(--portal-settings-row-pad);
+}
+
 /* Model settings' blocks: 24px in global Settings, the page rhythm inside Agent Settings (895:22651). */
 .model-settings-stack {
   display: grid;
@@ -757,13 +784,8 @@
   line-height: var(--portal-settings-h1-line);
 }
 
-:root[data-shell='portal']
-  [data-page-surface]
-  [data-slot='overlay-main']
-  :is(.portal-page-header-description, [data-slot='page-description']) {
-  color: var(--ui-text-quaternary);
-  font-family: var(--portal-settings-meta-font);
-}
+/* Page descriptions (header or in-content) take the one HADESK-387 type: portal-pages.css sets it
+   for every page, Settings included, so Settings pages need no override here. */
 
 :root[data-shell='portal']
   [data-page-surface]

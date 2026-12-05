@@ -134,7 +134,7 @@ def _rename(ref: ast.Name | ast.Attribute, value: str) -> None:
         ref.attr = value
 
 
-def _first_line(node: ast.AST) -> int:
+def _first_line(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> int:
     """A def/class starts at its first decorator: decorator code belongs to it (and moves
     with it), not to the module."""
     return min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])

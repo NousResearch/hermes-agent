@@ -23,6 +23,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
 from gateway.session import SessionSource, build_session_key, is_shared_multi_user_session
 from gateway.session_transcript import TranscriptReadError
+from gateway.session_usage import publish_compacted_context
 from gateway.slash_commands_branch_thread import (
     BRANCH_THREAD_PLATFORMS, branch_dest_source, branch_thread_parent, format_thread_ref, parse_branch_args,
 )
@@ -854,7 +855,7 @@ class GatewaySessionCommandsMixin:
             return t("gateway.compress.failed", error=e)
 
     async def _run_manual_compression(self, source, session_entry, history: list, request, *,
-                                      trigger: Optional[str] = None) -> str:
+                                      trigger: Optional[str] = None, session_agent=None) -> str:
         """Build a temporary agent, run the shared compress core, persist, and describe the outcome."""
         from agent.conversation_compression import finalize_context_engine_compression_notification
         from agent.conversation_compression_manual import compress_now, render_compress_result
@@ -884,6 +885,7 @@ class GatewaySessionCommandsMixin:
         runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)
 
         tmp_agent = await self._build_manual_compression_agent(session_entry.session_id, model, runtime_kwargs)
+        started_id, tell_viewers = session_entry.session_id, None
         try:
             # Not a bare run_in_executor: the profile secret scope is a contextvar the default
             # executor hop would drop, failing aux-client credential resolution closed.
@@ -894,13 +896,24 @@ class GatewaySessionCommandsMixin:
                 return t("gateway.compress.nothing_to_do")
             if result.status != "compressed":
                 return "\n".join(render_compress_result(result))
+            compacted_id = session_entry.session_id  # the persist below moves it to a rotation's child
             await self._persist_manual_compression(tmp_agent, session_entry, source, result.after_messages)
             finalize_context_engine_compression_notification(tmp_agent, committed=True)
             compressor = tmp_agent.context_compressor
+            # Off the viewer's turn (cache edge, idle, a messaging /compress): its bar still shows the
+            # pre-compaction context until told, since no turn of its own publishes usage.
+            if result.committed:
+                tell_viewers = await asyncio.to_thread(publish_compacted_context, self, session_key, compacted_id,
+                                                       tmp_agent, result.after_messages, session_agent)
             summary = result.summary
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)
-            self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files
+            cached = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if cached is None or getattr(cached, "session_id", None) in {started_id, tmp_agent.session_id}:
+                self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files
+            # else a /resume or /new took the key mid-summary: the cached agent is the new session's
+            if tell_viewers is not None:  # after the evict: a snapshot then answers the size the frame shows
+                tell_viewers()
             # Off-loop + bounded: teardown can block on subprocess/network/SQLite.
             await self._cleanup_agent_resources_off_loop(tmp_agent, context="manual compression",
                                                          session_key=session_key)
@@ -953,21 +966,29 @@ class GatewaySessionCommandsMixin:
         persist BEFORE repointing so a failed write is fatal and old history stays reachable.
         In-place compaction already archived + inserted rows, and a rewrite would DELETE the
         archive; an unchanged id without in-place means rotation FAILED."""
-        new_session_id = tmp_agent.session_id
+        new_session_id, sessions = tmp_agent.session_id, self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if new_session_id != session_entry.session_id:
             # Published child is already durable; a rewrite would drop rows cloned at publish.
-            if not await self.async_session_store.persist_rotated_compression_child(
+            if not await sessions.persist_rotated_compression_child(
                     session_entry.session_id, new_session_id, compressed):
                 raise RuntimeError(f"failed to persist compressed transcript for session {new_session_id}")
+            if not await sessions.adopt_compression_child(
+                    session_entry.session_key, session_entry.session_id, new_session_id):
+                # A /resume or /new moved the route while the summary ran: the child stays a durable
+                # continuation of the old session, but repointing the route or the topic binding to
+                # it would undo that switch (the next message's binding heal follows the binding).
+                logger.info("Manual /compress: route %s moved off %s during compaction; child %s not adopted",
+                            session_entry.session_key, session_entry.session_id, new_session_id)
+                return
             session_entry.session_id = new_session_id
-            await self.async_session_store._save()
             await asyncio.to_thread(self._sync_telegram_topic_binding, source, session_entry,
                                     reason="compress-command")
         elif not getattr(tmp_agent, "_last_compaction_in_place", False):
             logger.warning(
                 "Manual /compress: session rotation did not occur (session_id unchanged) and in-place "
                 "mode is off — preserving original transcript instead of overwriting it (#44794).")
-        await self.async_session_store.update_session(session_entry.session_key, last_prompt_tokens=0)
+        await sessions.update_session(session_entry.session_key, last_prompt_tokens=0,
+                                      expected_session_id=session_entry.session_id)
 
     # ------------------------------------------------------------------------ /topic
 

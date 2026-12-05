@@ -228,6 +228,29 @@ describe('AboutSettings', (): void => {
     expect(checkUpdates).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the backend update track in Classic About when up to date and falls back on older backends', (): void => {
+    $connection.set(connection('remote'))
+    $backendUpdateStatus.set({
+      supported: true,
+      behind: 0,
+      currentVersion: '0.23.6+5',
+      channel: 'stable',
+      sourceVersion: '0.23.6',
+      aheadOfRelease: true
+    })
+    const { rerender } = render(<AboutSettings />)
+
+    expect(screen.getByText('The backend is ahead of the latest release (Stable v0.23.6).')).toBeTruthy()
+
+    $backendUpdateStatus.set({ supported: true, behind: 0, currentVersion: '0.23.6+5', branch: 'main' })
+    rerender(<AboutSettings />)
+    expect(screen.getByText('The backend is running the latest version (main).')).toBeTruthy()
+
+    $backendUpdateStatus.set({ supported: true, behind: 0 })
+    rerender(<AboutSettings />)
+    expect(screen.getByText(en.updates.latestBodyBackend)).toBeTruthy()
+  })
+
   describe('in the redesign', (): void => {
     const pages = settingsPagesCopy('en')
 
@@ -255,6 +278,44 @@ describe('AboutSettings', (): void => {
         expect(checkBackendUpdates).toHaveBeenCalledWith({ force: true })
       })
       expect(checkUpdates).not.toHaveBeenCalled()
+    })
+
+    it('surfaces backend version and track in the redesign Machine row without misreporting target release as installed version', (): void => {
+      $connection.set(connection('remote'))
+      $backendUpdateStatus.set({
+        supported: true,
+        behind: 0,
+        currentVersion: '0.23.6+5.gabcdef12',
+        channel: 'stable',
+        sourceVersion: '0.23.6',
+        aheadOfRelease: true
+      })
+      const { rerender } = render(<AboutSettings />)
+
+      expect(
+        screen.getByText(
+          'v0.23.6+5 · The backend is ahead of the latest release (Stable v0.23.6) · Last checked never'
+        )
+      ).toBeTruthy()
+
+      $backendUpdateStatus.set({
+        supported: true,
+        behind: 0,
+        currentVersion: '0.24.0',
+        channel: 'canary',
+        sourceVersion: '0.24.0',
+        aheadOfRelease: false
+      })
+      rerender(<AboutSettings />)
+      expect(
+        screen.getByText(
+          'v0.24.0 · The backend is running the latest version (Canary v0.24.0) · Last checked never'
+        )
+      ).toBeTruthy()
+
+      $backendUpdateStatus.set({ supported: true, behind: 0 })
+      rerender(<AboutSettings />)
+      expect(screen.getByText('The backend is running the latest version · Last checked never')).toBeTruthy()
     })
 
     it('offers Update now on the row whose target has one waiting', (): void => {

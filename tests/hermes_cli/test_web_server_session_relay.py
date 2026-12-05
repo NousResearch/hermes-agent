@@ -388,6 +388,7 @@ def test_ticket_subject_follows_the_session_mutation_forward_rule(monkeypatch):
 
 
 class TestSwitch:
+    @pytest.mark.real_sessions_mode
     def test_config_then_legacy(self, monkeypatch):
         from hermes_cli import config
         monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": " GATEWAY "}})
@@ -395,8 +396,9 @@ class TestSwitch:
         monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": "sideways"}})
         assert relay_mod.sessions_mode() == "legacy"
         monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {}})
-        assert relay_mod.sessions_mode() == "legacy"
+        assert relay_mod.sessions_mode() == "gateway"
 
+    @pytest.mark.real_sessions_mode
     def test_the_switch_is_config_only(self, monkeypatch):
         """A non-secret behaviour setting lives in config.yaml alone: no env var overrides it."""
         from hermes_cli import config
@@ -404,6 +406,47 @@ class TestSwitch:
         monkeypatch.setenv("HERMES_SERVE_SESSIONS", "gateway")
         assert relay_mod.sessions_mode() == "legacy"
 
+    @pytest.mark.real_sessions_mode
+    @pytest.mark.parametrize("text, mode", [
+        ("", "gateway"), ("dashboard: {}\n", "gateway"), ("dashboard:\n  sessions:\n", "gateway"),
+        ("dashboard:\n  sessions: gateway\n", "gateway"), ("dashboard:\n  sessions: legacy\n", "legacy"),
+        # The way a person turns it off: YAML reads off/no as false.
+        ("dashboard:\n  sessions: false\n", "legacy"), ("dashboard:\n  sessions: off\n", "legacy"),
+        ("dashboard:\n  sessions: no\n", "legacy"), ("dashboard:\n  sessions: 0\n", "legacy"),
+        ("dashboard:\n  sessions: sideways\n", "legacy"), ("dashboard:\n  sessions: ''\n", "legacy"),
+    ])
+    def test_the_real_config_loader(self, text, mode):
+        from hermes_constants import get_hermes_home
+        (get_hermes_home() / "config.yaml").write_text(text, encoding="utf-8")
+        assert relay_mod.sessions_mode() == mode
+
+    @pytest.mark.real_sessions_mode
+    @pytest.mark.parametrize("stamp, text, mode", [
+        # An agent Hermes Cloud runs: its Portal talks to the dashboard, so the DEFAULT stays what it was.
+        ("nous_cloud", "", "legacy"), (" NOUS_CLOUD ", "dashboard: {}\n", "legacy"),
+        ("nous_cloud", "dashboard:\n  sessions:\n", "legacy"),
+        # An explicit setting in the agent's own config still wins, both ways.
+        ("nous_cloud", "dashboard:\n  sessions: gateway\n", "gateway"),
+        ("nous_cloud", "dashboard:\n  sessions: legacy\n", "legacy"),
+        # Any other install keeps the new default.
+        ("self_hosted", "", "gateway"), ("", "", "gateway"), (None, "", "gateway"), ("nous_cloud_staging", "", "gateway"),
+    ])
+    def test_a_hermes_cloud_agent_keeps_its_own_sessions_by_default(self, monkeypatch, stamp, text, mode):
+        from hermes_constants import get_hermes_home
+        if stamp is None:
+            monkeypatch.delenv("HERMES_HOSTING", raising=False)
+        else:
+            monkeypatch.setenv("HERMES_HOSTING", stamp)
+        (get_hermes_home() / "config.yaml").write_text(text, encoding="utf-8")
+        assert relay_mod.sessions_mode() == mode
+        monkeypatch.setattr(relay_mod.SessionRelay, "start", lambda self: None, raising=False)
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda: None)
+        app = SimpleNamespace(state=SimpleNamespace())
+        relays = mode == "gateway"
+        assert relay_mod._relay_wanted(app) is relays and relay_mod.hosted_rooms_on_gateway(app) is relays
+        assert (relay_mod.start_session_relay(app) is not None) is relays
+
+    @pytest.mark.real_sessions_mode
     @pytest.mark.parametrize("error", [ValueError("bad yaml"), "backend"])
     def test_an_unreadable_config_is_legacy(self, monkeypatch, error):
         from hermes_cli import config

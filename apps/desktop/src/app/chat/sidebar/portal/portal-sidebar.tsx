@@ -2,7 +2,16 @@ import './portal-sidebar.css'
 import './portal-sidebar-indicators.css'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type KeyboardEvent, type ReactNode, useEffect, useMemo, useState } from 'react'
+import {
+  type ComponentProps,
+  type Dispatch,
+  type KeyboardEvent,
+  type ReactNode,
+  type SetStateAction,
+  useEffect,
+  useMemo,
+  useState
+} from 'react'
 
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
@@ -47,7 +56,6 @@ import { $archivedSessions } from '@/store/sidebar-archive'
 import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
 
 import type { ChatSidebar } from '../index'
-import { SidebarLoadMoreRow } from '../load-more-row'
 import { ProjectDialog } from '../project-dialog'
 import { WorktreeDialog } from '../projects/worktree-dialog'
 import { $sessionListPinDragging } from '../reorderable-list'
@@ -57,11 +65,11 @@ import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedNewSession } from '../simplified-new-session'
 import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
-import { SimplifiedSessionList } from '../simplified-session-list'
+import { type SessionListCap, SimplifiedSessionList } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
 import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-agents'
 
-import { AGENT_CHAT_CAP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
+import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
 import { arrangeAgentChats } from './agent-chat-order'
 import { CreateAccountCard } from './create-account-card'
 import { PortalAgentProjects } from './portal-agent-projects'
@@ -122,16 +130,13 @@ interface PortalSidebarListStatesProps {
   empty: boolean
   error: boolean
   filtering?: boolean
-  hasMore: boolean
-  loadMore: () => void
-  loading: boolean
-  loadingMore: boolean
   onRetry: () => void
   pendingSearch: boolean
   showSkeletons: boolean
 }
 
-/** What sits under the sections: skeletons while loading, the no-sessions note, paging and errors. */
+/** What sits under the sections: skeletons while loading, the no-sessions note and errors. Paging
+ *  is not here: it sits inside the expanded agent whose chats it loads (HADESK-268). */
 function PortalSidebarListStates(props: PortalSidebarListStatesProps) {
   const { t } = useI18n()
 
@@ -146,12 +151,37 @@ function PortalSidebarListStates(props: PortalSidebarListStatesProps) {
       {props.empty && (
         <p className="portal-sidebar-empty">{props.filtering ? t.sidebar.noFilterMatches : t.sidebar.noSessions}</p>
       )}
-      {props.hasMore && (
-        <SidebarLoadMoreRow labelled loading={props.loading || props.loadingMore} onClick={props.loadMore} step={0} />
-      )}
       {props.error && <SidebarLoadErrorState onRetry={props.onRetry} />}
     </>
   )
+}
+
+/** An expanded agent's own paging (HADESK-268), offered only while its profile has older chats on
+ *  the backend. Paging in also reveals a step of them, so they land in view instead of folding
+ *  behind Show more again. */
+function agentLoadMore(params: {
+  baseLimit: number
+  hasMore: boolean
+  key: string
+  loaded: number
+  loading: boolean
+  loadMore: () => Promise<void>
+  setExtraChats: Dispatch<SetStateAction<Record<string, number>>>
+}): SessionListCap['loadMore'] {
+  if (!params.hasMore) {
+    return undefined
+  }
+
+  return {
+    loading: params.loading,
+    onLoad: () => {
+      params.setExtraChats(current => ({
+        ...current,
+        [params.key]: Math.max(current[params.key] ?? 0, params.loaded - params.baseLimit) + AGENT_CHAT_STEP
+      }))
+      void params.loadMore()
+    }
+  }
 }
 
 /** Group chats are Bot Mode's: their search runs only inside this, mounted while the plugin is loaded. */
@@ -497,7 +527,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     dotStates,
     filtering,
     pinned,
-    hasMore
+    agentHasMore
   } = useAgentSidebar(props)
 
   const searchBox = usePortalSidebarSearch(setQuery)
@@ -735,6 +765,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             allSessions={all}
             expanded={expanded}
             filtering={filtering}
+            hasMore={agentHasMore}
             headerAction={noGroupChats ? <PortalNewGroupChatAction variant="chat-plus" /> : undefined}
             onResumeSession={shared.onResumeSession}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
@@ -851,6 +882,15 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     cap={{
                       extra: extraChats,
                       limit: baseLimit,
+                      loadMore: agentLoadMore({
+                        baseLimit,
+                        hasMore: agentHasMore(agent),
+                        key,
+                        loaded: looseSessions.length,
+                        loading: loading || loadingMore,
+                        loadMore,
+                        setExtraChats: setExtraChatsByAgent
+                      }),
                       showAll: false,
                       onShowLess: () =>
                         setExtraChatsByAgent(current => {
@@ -932,10 +972,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           empty={!searching && settled}
           error={Boolean(error)}
           filtering={filtering}
-          hasMore={hasMore}
-          loading={loading}
-          loadingMore={loadingMore}
-          loadMore={() => void loadMore()}
           onRetry={() => void props.onRetrySessions()}
           pendingSearch={searching && search.pending}
           showSkeletons={loading && rows.length === 0}

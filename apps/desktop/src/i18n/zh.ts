@@ -3742,6 +3742,9 @@ export const zhOverrides = {
       switchTo: branch => `切换到 ${branch}`,
       switchFailed: branch => `无法切换到 ${branch}`,
       branchInFolder: (branch, folder) => `${folder} 中检出的 ${branch}`,
+      sessionBranches: count => `${count} 个分支`,
+      sessionBranchesTitle: '此对话正在处理的分支',
+      mainLane: '此对话',
       worktrees: '工作树'
     }
   },

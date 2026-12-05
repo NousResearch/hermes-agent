@@ -11,6 +11,7 @@ import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import type { SubagentPopoverTask } from '@/store/session-subagent-summary'
+import { $sessionWorktreesBySession } from '@/store/session-worktrees'
 import { $subagentsBySession, type SubagentProgress } from '@/store/subagents'
 
 import { SubagentControls } from './subagent-controls'
@@ -87,6 +88,8 @@ export function SeededSubagentSection({
 export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: SubagentSectionProps) {
   const { t } = useI18n()
   const items = useSessionSlice($subagentsBySession, sessionId)
+  // The branch each child works on, from the conversation's checkout record (`session.worktrees`).
+  const worktrees = useSessionSlice($sessionWorktreesBySession, sessionId)
   const live = items.filter(item => item.status === 'running' || item.status === 'queued')
   const seeds = live.length === 0 && seedCount > 0 ? seedRowModels(sessionId, seedCount, seedTasks) : []
   const [nowMs, setNowMs] = useState(Date.now)
@@ -103,7 +106,10 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
     return null
   }
 
+  const branchOf = (id: string) => worktrees.findLast(row => row.subagent_id === id && row.branch)?.branch
+
   const presentRow = (model: {
+    branch?: string
     expanded?: boolean
     goal: string
     id: string
@@ -124,8 +130,20 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
       }
       onActivate={model.onActivate}
       trailing={
-        model.seconds === undefined ? undefined : (
-          <ActivityTimerText className="shrink-0 text-[0.65rem]" seconds={model.seconds} />
+        model.branch === undefined && model.seconds === undefined ? undefined : (
+          <>
+            {model.branch && (
+              <span
+                className="max-w-32 shrink truncate text-[0.65rem] text-(--ui-text-tertiary)"
+                data-slot="composer-subagent-branch"
+              >
+                {model.branch}
+              </span>
+            )}
+            {model.seconds !== undefined && (
+              <ActivityTimerText className="shrink-0 text-[0.65rem]" seconds={model.seconds} />
+            )}
+          </>
         )
       }
       trailingVisible
@@ -141,6 +159,7 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
 
   const row = (item: SubagentProgress) =>
     presentRow({
+      branch: branchOf(item.id),
       expanded: selected === item.id,
       goal: item.goal,
       id: item.id,

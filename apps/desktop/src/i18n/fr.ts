@@ -4292,6 +4292,9 @@ export const frOverrides = {
       switchTo: branch => `Basculer vers ${branch}`,
       switchFailed: branch => `Impossible de basculer vers ${branch}`,
       branchInFolder: (branch, folder) => `${branch}, extraite dans ${folder}`,
+      sessionBranches: count => (count === 1 ? '1 branche' : `${count} branches`),
+      sessionBranchesTitle: 'Branches sur lesquelles travaille ce chat',
+      mainLane: 'Ce chat',
       worktrees: 'Worktrees'
     }
   },

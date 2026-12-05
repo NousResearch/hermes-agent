@@ -131,11 +131,17 @@ export function pullRequestBucket(pr: HermesBranchPullRequest | undefined): Pull
   return pr.draft ? 'draft' : 'open'
 }
 
+/** The store key a lookup answers: `#<number>` → {@link numberPrKey}, a branch → {@link branchPrKey}. */
+const lookupPrKey = (root: string, lookup: string): string =>
+  lookup.startsWith('#') ? numberPrKey(root, Number(lookup.slice(1))) : branchPrKey(root, lookup)
+
 /** Pull PRs for the given lookups, grouped by the repo they live in. Each entry
  *  is a branch name, or `#<number>` for a PR recovered from a transcript. Skips
- *  repos fetched recently or still in flight. Goes through the remote-aware git
- *  facade, so a desktop pointed at a remote gateway asks the BACKEND's `gh`
- *  about the backend's checkout. */
+ *  lookups fetched recently or still in flight — per lookup, not per repo, so
+ *  the sidebar asking about one branch never hides another caller's branches
+ *  of the same repo (the composer's branch list asks about every lane's).
+ *  Goes through the remote-aware git facade, so a desktop pointed at a remote
+ *  gateway asks the BACKEND's `gh` about the backend's checkout. */
 export async function refreshPullRequests(lookupsByRepo: Record<string, string[]>, force = false): Promise<void> {
   const review = desktopGit()?.review
 
@@ -145,15 +151,23 @@ export async function refreshPullRequests(lookupsByRepo: Record<string, string[]
 
   const now = Date.now()
 
-  const stale = Object.keys(lookupsByRepo).filter(
-    root => !inFlight.has(root) && (force || now - (fetchedAt.get(root) ?? 0) > PR_STALE_MS)
-  )
+  const stale = Object.entries(lookupsByRepo)
+    .map(([root, lookups]) => {
+      const due = [...new Set(lookups)].filter(lookup => {
+        const key = lookupPrKey(root, lookup)
+
+        return !inFlight.has(key) && (force || now - (fetchedAt.get(key) ?? 0) > PR_STALE_MS)
+      })
+
+      return [root, due] as const
+    })
+    .filter(([, due]) => due.length > 0)
 
   await Promise.all(
-    stale.map(async root => {
-      inFlight.add(root)
+    stale.map(async ([root, lookups]) => {
+      const keys = lookups.map(lookup => lookupPrKey(root, lookup))
+      keys.forEach(key => inFlight.add(key))
 
-      const lookups = lookupsByRepo[root]
       const numbers = lookups.filter(l => l.startsWith('#')).map(l => Number(l.slice(1)))
 
       try {
@@ -163,13 +177,12 @@ export async function refreshPullRequests(lookupsByRepo: Record<string, string[]
           numbers
         )
 
-        fetchedAt.set(root, Date.now())
+        keys.forEach(key => fetchedAt.set(key, Date.now()))
 
-        // Replace this repo's slice wholesale: a PR that closed since the last
+        // Replace what these lookups answered: a PR that closed since the last
         // pull has to disappear, not linger as a stale merge of old and new.
-        const next = Object.fromEntries(
-          Object.entries($pullRequestsByBranch.get()).filter(([key]) => !key.startsWith(`${root}\n`))
-        )
+        const asked = new Set(keys)
+        const next = Object.fromEntries(Object.entries($pullRequestsByBranch.get()).filter(([key]) => !asked.has(key)))
 
         for (const pr of prs) {
           next[branchPrKey(root, pr.branch)] = pr
@@ -184,9 +197,9 @@ export async function refreshPullRequests(lookupsByRepo: Record<string, string[]
         $pullRequestsByBranch.set(next)
       } catch {
         // gh missing, unauthenticated, or off-repo — leave what we had.
-        fetchedAt.set(root, Date.now())
+        keys.forEach(key => fetchedAt.set(key, Date.now()))
       } finally {
-        inFlight.delete(root)
+        keys.forEach(key => inFlight.delete(key))
       }
     })
   )

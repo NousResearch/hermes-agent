@@ -5633,6 +5633,21 @@ export interface CanonicalReplaceQueuedParams {
   display_kind?: 'hidden' | null
   title_preview?: string | null
 }
+export interface CanonicalSessionParams {
+  profile?: string | null
+  session_id: string
+}
+export interface SessionWorktreesResult {
+  worktrees?: SessionWorktree[]
+}
+/** One checkout a lane of the conversation worked in (``agent/session_worktrees.py``). */
+export interface SessionWorktree {
+  path: string
+  branch?: string | null
+  repo: string
+  subagent_id?: string | null
+  goal?: string | null
+}
 export interface CanonicalConfigGetResult {
   value?: string | boolean | null
   display?: string | null
@@ -7439,6 +7454,8 @@ export interface CanonicalRpcMethods {
   'session.steer': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
   /** One page of a stored conversation's display rows across its compression lineage (live rows and rows a compaction archived, each logical message once, and each compaction handoff as a `row_kind: 'compaction'` row at its position), from the oldest or the newest. Never attaches the caller. A page holds at most `limit` (1-500) rows, compaction rows included, plus up to 64 tool results of the call at its edge, and at most 2 MiB of JSON, cut between tool groups (a single larger row keeps only its role, kind, time, ids and the head of its text, and carries `truncated`). Oldest order: read on until a page is empty, then poll with the same `next_cursor` for the rows written since; `reset: true` means the rows the cursor covered changed shape, so the reply starts again from the first page. Latest order: read on until `next_cursor` is null; its cursor stays valid across later compactions and turns. A rotated lineage past `sessions.max_resume_messages` pages only its current segment (a cursor from before it crossed, or a latest-order cursor from before a compaction rotated that segment, answers `reset: true`). With `subagent_id`: a delegated child of the session (running: through the parent's roster; finished: through its stored row, when its ancestry reaches this conversation); a foreign or unknown child is `available: false`. Refusals: invalid_params (a cursor issued for another session, child or order, or not by this read), not_found, permission_denied, profile_mismatch. */
   'session.transcript': { params: StoredTranscriptParams; result: StoredTranscriptResult }
+  /** The git checkouts this conversation and its subagents ran commands or edited files in, one row per (folder, lane); folders that no longer exist are omitted. */
+  'session.worktrees': { params: CanonicalSessionParams; result: SessionWorktreesResult }
   /** Ink ``!cmd`` / ``{!cmd}`` on the shared owner: one safe command for a local session, in its frozen launch cwd (``gateway/session_shell.py``). */
   'shell.exec': { params: CanonicalShellExecParams; result: ShellExecResult }
   /** Adopt a registered execution after verifying the live producer claim. */
@@ -7502,6 +7519,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.stats',
   'session.steer',
   'session.transcript',
+  'session.worktrees',
   'shell.exec',
   'worker.adopt',
   'worker.persist',

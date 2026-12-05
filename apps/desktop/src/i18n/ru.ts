@@ -3069,6 +3069,9 @@ export const ruOverrides = {
       switchTo: branch => `Переключиться на ${branch}`,
       switchFailed: branch => `Не удалось переключиться на ${branch}`,
       branchInFolder: (branch, folder) => `${branch}, извлечена в ${folder}`,
+      sessionBranches: count => `Ветки: ${count}`,
+      sessionBranchesTitle: 'Ветки, с которыми работает этот чат',
+      mainLane: 'Этот чат',
       worktrees: 'Worktrees'
     }
   },

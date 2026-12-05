@@ -4,7 +4,7 @@ Reuse upstream authority-only value shapes; these overrides do not widen METHODS
 """
 from typing import Literal
 
-from pydantic import RootModel
+from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
 from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
@@ -392,3 +392,25 @@ canonical_method('prompt.replace_queued', params=CanonicalReplaceQueuedParams, r
                      "at the back of the FIFO, in one write bound to the replaced admission. "
                      "Refusals: admission_started, admission_conflict (the submission_id replaced "
                      "another admission), queue_full, unsupported_control, not_found.")
+
+
+class SessionWorktree(Result):
+    """One checkout a lane of the conversation worked in (``agent/session_worktrees.py``)."""
+
+    path: str
+    #: The branch checked out there now; None when HEAD is detached.
+    branch: str | None = None
+    #: The main checkout ``path`` is a linked worktree of (``path`` itself for a main checkout).
+    repo: str
+    #: The delegated child that worked there; None for the conversation itself.
+    subagent_id: str | None = None
+    goal: str | None = None
+
+
+class SessionWorktreesResult(Result):
+    worktrees: list[SessionWorktree] = Field(default_factory=list)
+
+
+canonical_method("session.worktrees", params=CanonicalSessionParams, result=SessionWorktreesResult,
+                 doc="The git checkouts this conversation and its subagents ran commands or edited files in, one row per "
+                     "(folder, lane); folders that no longer exist are omitted.")

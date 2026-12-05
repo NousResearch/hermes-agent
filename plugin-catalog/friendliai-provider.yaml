@@ -1,0 +1,26 @@
+name: friendliai-provider
+title: FriendliAI
+repo: https://github.com/friendliai/hermes-friendliai-provider
+sha: abfcd16a852607078a1a00b3e300af1eb916ceed
+description: >-
+  FriendliAI as a Hermes model provider (FriendliAI in `hermes model`): serverless access to
+  open-weight models such as GLM, DeepSeek and Qwen. Reasoning effort is validated per model from
+  FriendliAI's live catalog, and `/reasoning none` and the desktop toggle work (through a custom
+  endpoint, turning reasoning off returns HTTP 422). Maintained by FriendliAI.
+  Disclosure — registers one model provider and nothing else (no tools, hooks or commands); chat
+  requests and model-list requests go to https://api.friendli.ai/serverless/v1 with
+  FRIENDLIAI_API_KEY, billed to your FriendliAI account; a background thread refreshes the model
+  catalog and caches it at <HERMES_HOME>/cache/friendli_catalog.json.
+maintainer: friendliai
+tier: community
+category: models
+docs_url: https://github.com/friendliai/hermes-friendliai-provider#readme
+version: "1.1.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - FRIENDLIAI_API_KEY

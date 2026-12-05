@@ -392,17 +392,17 @@ function collectOwnerSessionKeys(
 /** Build owner-qualified exclusion keys for exact survivor rows preserved from
  *  `previous` during reconciliation (e.g. open-tile rows kept by `mergeSessionPage`
  *  or Load-more messaging rows kept by `reconcileMessagingRefresh`). */
-function sessionKeysForCarriedRows(
-  carriedRows: readonly SessionInfo[] | undefined,
+function sessionKeysForRows(
+  rows: readonly SessionInfo[] | undefined,
   fallbackConnectionId: null | string
 ): string[] | undefined {
-  if (!carriedRows?.length) {
+  if (!rows?.length) {
     return undefined
   }
 
   const keys = new Set<string>()
 
-  for (const row of carriedRows) {
+  for (const row of rows) {
     collectOwnerSessionKeys(row, fallbackConnectionId, keys)
   }
 
@@ -415,17 +415,26 @@ function recordListSliceRefreshCommit(
     carriedRows?: readonly SessionInfo[]
     connectionId: null | string
     errors?: unknown
+    fetchedRows?: readonly SessionInfo[]
     sessionProfile: string
     startedAt: number
     uncoveredConnections?: readonly string[]
   }
 ): void {
   const isAll = params.sessionProfile === 'all' || params.sessionProfile === ALL_PROFILES
+  const excludedProfiles = failedProfileNames(params.errors)
+  // On a primary `profile: 'all'` scan error, per-profile remote overrides can still
+  // return fresh untagged rows in the same unified response; pass their exact keys
+  // so those returned rows stay fenced while carried primary rows stay eligible.
+  const coveredSessionKeys = excludedProfiles?.includes('all')
+    ? sessionKeysForRows(params.fetchedRows, params.connectionId)
+    : undefined
   recordDeltaRefreshCommit({
     connectionId: params.connectionId,
+    coveredSessionKeys,
     excludedConnections: params.uncoveredConnections,
-    excludedProfiles: failedProfileNames(params.errors),
-    excludedSessionKeys: sessionKeysForCarriedRows(params.carriedRows, params.connectionId),
+    excludedProfiles,
+    excludedSessionKeys: sessionKeysForRows(params.carriedRows, params.connectionId),
     kind: isAll ? 'all' : 'owner',
     profile: params.sessionProfile,
     startedAt: params.startedAt,
@@ -520,6 +529,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         carriedRows: carriedMessaging,
         connectionId: fetchConn,
         errors: result.errors,
+        fetchedRows: page,
         sessionProfile,
         startedAt: fetchStartedAt,
         uncoveredConnections: result.uncovered_connections
@@ -826,6 +836,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             carriedRows: carriedRecents,
             connectionId: fetchConn,
             errors: recentsErrors,
+            fetchedRows: recents.sessions,
             sessionProfile,
             startedAt: fetchStartedAt,
             uncoveredConnections: recents.uncovered_connections
@@ -891,6 +902,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             carriedRows: carriedCron,
             connectionId: fetchConn,
             errors: result.cron.errors ?? result.errors,
+            fetchedRows: result.cron.sessions,
             sessionProfile,
             startedAt: fetchStartedAt,
             uncoveredConnections: result.cron.uncovered_connections
@@ -934,6 +946,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             carriedRows: [...failedCarriedMessaging, ...carriedMessaging],
             connectionId: fetchConn,
             errors: messagingErrors,
+            fetchedRows: messagingPage,
             sessionProfile,
             startedAt: fetchStartedAt,
             uncoveredConnections: result.messaging.uncovered_connections

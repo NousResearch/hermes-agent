@@ -975,4 +975,79 @@ describe('session-list refresh delta watermarks (HADESK-357)', () => {
     expect($sessions.get().find(s => s.id === 's-pri-carried')?.title).toBe('Primary renamed')
     expect($sessions.get().find(s => s.id === 's-sec-fresh')?.title).toBe('Secondary fresh from unified refresh')
   })
+
+  it('fences fresh untagged per-profile remote-override rows while keeping carried primary rows eligible on a primary profile:all scan error', async () => {
+    setApiRequestConnection('local')
+    setConnection({ id: 'local', mode: 'local', name: 'This device' } as unknown as HermesConnection)
+    setSessions([
+      row('s-pri-carried', { last_active: 1000, profile: 'default', title: 'Primary old' }),
+      row('s-remote-override', { last_active: 1000, profile: 'remote-box', title: 'Remote override old' })
+    ])
+
+    const priDelta = deferred<SessionInfo>()
+    const overrideDelta = deferred<SessionInfo>()
+    getSession.mockReturnValueOnce(priDelta.promise).mockReturnValueOnce(overrideDelta.promise)
+
+    const pPri = applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-pri-carried']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+    const pOverride = applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'remote-box',
+          sessionIds: new Set(['s-remote-override']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    // Primary local scan fails with profile:'all', while a per-profile remote override returns
+    // an untagged row (profile set, no connection_id) in the same unified response.
+    listSidebarSessions.mockResolvedValueOnce(
+      sidebar({
+        errors: [{ error: 'primary scan failed', profile: 'all' }],
+        sessions: [
+          row('s-remote-override', {
+            last_active: 3000,
+            profile: 'remote-box',
+            title: 'Remote override fresh from unified refresh'
+          })
+        ]
+      })
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    priDelta.resolve(row('s-pri-carried', { last_active: 2500, profile: 'default', title: 'Primary renamed' }))
+    overrideDelta.resolve(
+      row('s-remote-override', {
+        last_active: 1500,
+        profile: 'remote-box',
+        title: 'Remote override stale delta'
+      })
+    )
+    await Promise.all([pPri, pOverride])
+
+    // Carried primary row receives its rename; fresh untagged remote-override row stays fenced.
+    expect($sessions.get().find(s => s.id === 's-pri-carried')?.title).toBe('Primary renamed')
+    expect($sessions.get().find(s => s.id === 's-remote-override')?.title).toBe(
+      'Remote override fresh from unified refresh'
+    )
+  })
 })

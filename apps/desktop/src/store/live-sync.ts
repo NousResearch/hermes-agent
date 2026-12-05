@@ -621,6 +621,7 @@ export type DeltaWriteTarget = 'archived' | 'cron' | 'messaging' | 'portalProjec
 
 export interface DeltaRefreshCommit {
   connectionId?: null | string
+  coveredSessionKeys?: readonly string[]
   excludedConnections?: readonly string[]
   excludedProfiles?: readonly string[]
   excludedSessionKeys?: readonly string[]
@@ -633,6 +634,7 @@ export interface DeltaRefreshCommit {
 
 interface StoredDeltaRefreshCommit {
   connKey: null | string
+  coveredSessionKeys: Set<string>
   excludedConnections: Set<null | string>
   excludedProfiles: Set<string>
   excludedSessionKeys: Set<string>
@@ -892,6 +894,7 @@ export function recordDeltaRefreshCommit(commit: DeltaRefreshCommit): void {
   const excludedConnections = new Set((commit.excludedConnections ?? []).map(c => normalizeChangeConnectionId(c)))
   const excludedProfiles = new Set((commit.excludedProfiles ?? []).map(p => normalizeChangeProfile(p)))
   const excludedSessionKeys = new Set((commit.excludedSessionKeys ?? []).filter(Boolean))
+  const coveredSessionKeys = new Set((commit.coveredSessionKeys ?? []).filter(Boolean))
 
   if (commit.kind === 'owner') {
     if (excludedConnections.has(connKey) || excludedProfiles.has('all') || excludedProfiles.has(profile)) {
@@ -921,6 +924,7 @@ export function recordDeltaRefreshCommit(commit: DeltaRefreshCommit): void {
 
   bucket.exclusionCommits.push({
     connKey,
+    coveredSessionKeys,
     excludedConnections,
     excludedProfiles,
     excludedSessionKeys,
@@ -939,6 +943,10 @@ function exclusionCommitCoversOwner(
 ): boolean {
   if (sessionKey && commit.excludedSessionKeys.has(sessionKey)) {
     return false
+  }
+
+  if (sessionKey && commit.coveredSessionKeys.has(sessionKey)) {
+    return true
   }
 
   if (commit.excludedConnections.has(ownerConn)) {

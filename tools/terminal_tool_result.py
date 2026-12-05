@@ -89,13 +89,14 @@ _ENV_RECREATED_NOTE = (
 )
 
 
-def _cwd_fallback_note(fallback: Any) -> str | None:
-    """Model-facing notice that the working directory was gone and the command ran elsewhere."""
+def _cwd_fallback_note(fallback: Any, ran: str = "command") -> str | None:
+    """Model-facing notice that the working directory was gone and the command (or whatever *ran*
+    names: ``execute_code`` passes ``script``) ran elsewhere."""
     if not isinstance(fallback, dict) or not fallback.get("used"):
         return None
     return (
         f"Working directory {fallback.get('requested')} no longer exists or is not accessible; "
-        f"this command ran in {fallback['used']} instead, so relative paths resolved there. "
+        f"this {ran} ran in {fallback['used']} instead, so relative paths resolved there. "
         "Check where you are before anything destructive and `cd` to the intended directory explicitly."
     )
 

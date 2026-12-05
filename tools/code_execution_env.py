@@ -288,15 +288,26 @@ def _resolve_child_python(mode: str) -> str:
     return sys.executable
 
 
-def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:
-    """Child cwd. Strict: the staging dir. Project mirrors the terminal/file-tool ladder so every
-    file-writing path agrees: session cwd record (`cd` state) → registered ``session.cwd.set``
-    override → TERMINAL_CWD → os.getcwd() → staging dir (never Popen on a missing cwd).
+# What the fallback notice calls the launch directory when nothing names it (getcwd() cannot).
+_LAUNCH_DIR_LABEL = "of the Hermes process (the directory it was started in)"
+
+
+def _child_cwd_ladder(mode: str, staging_dir: str, task_id: str = "") -> tuple[str, str]:
+    """``(child cwd, wanted-but-gone directory)``. Strict: the staging dir. Project mirrors the
+    terminal/file-tool ladder so every file-writing path agrees: session cwd record (`cd` state) →
+    registered ``session.cwd.set`` override → TERMINAL_CWD → process cwd → staging dir (never
+    Popen on a missing cwd).
+
+    The second item is ``""`` when the script runs where the session expects. It names the
+    session's recorded directory (or override) when that is no longer a directory and a later
+    rung was used, and what the ladder would have used when the process directory itself is
+    gone, so the result can tell the model its relative paths resolved somewhere else.
 
     (#56047)
     """
     if mode != "project":
-        return staging_dir
+        return staging_dir, ""
+    missing = ""
     if task_id:
         try:
             from tools.terminal_tool import get_session_cwd
@@ -304,18 +315,26 @@ def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:
         except Exception:
             recorded = None
         if recorded and os.path.isdir(recorded):
-            return recorded
+            return recorded, ""
+        missing = str(recorded or "")
         try:
             from terminal_backends.workspace_paths import _registered_task_cwd_override
             session_cwd = _registered_task_cwd_override(task_id)
         except Exception:
             session_cwd = None
         if session_cwd and os.path.isdir(session_cwd):
-            return session_cwd
+            return session_cwd, missing
+        missing = missing or str(session_cwd or "")
     from agent.runtime_cwd import process_cwd, scope_terminal_cwd
     raw = scope_terminal_cwd().strip()
+    configured = os.path.expanduser(raw) if raw else ""
     # process_cwd(): a deleted process cwd (removed worktree) is skipped, not raised.
-    for candidate in (os.path.expanduser(raw) if raw else "", process_cwd()):
+    for candidate in (configured, process_cwd()):
         if candidate and os.path.isdir(candidate):
-            return candidate
-    return staging_dir
+            return candidate, missing
+    return staging_dir, missing or configured or _LAUNCH_DIR_LABEL
+
+
+def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:
+    """The directory half of :func:`_child_cwd_ladder`."""
+    return _child_cwd_ladder(mode, staging_dir, task_id)[0]

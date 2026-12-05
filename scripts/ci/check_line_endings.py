@@ -33,7 +33,7 @@ def _changed_paths(root: Path, base: str) -> set[str] | None:
     if base.startswith("-"):  # a leading dash would be parsed as a git option, not a revision
         return None
     proc = subprocess.run(
-        ["git", "diff", "--name-status", "-z", base, "HEAD"],
+        ["git", "diff", "--name-status", "-z", "--end-of-options", base, "HEAD"],  # NOSONAR  # base is validated above (no leading dash) and passed after --end-of-options
         cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False,
     )
     if proc.returncode != 0:

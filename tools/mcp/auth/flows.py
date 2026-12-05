@@ -585,13 +585,10 @@ async def _close_callback_server(server: HTTPServer) -> None:
     while not closed.done():
         try:
             await asyncio.shield(closed)
-        except asyncio.CancelledError as exc:
+        except asyncio.CancelledError:
             while not closed.done():  # finish listener cleanup, then re-raise the cancellation
-                try:
-                    await asyncio.shield(closed)
-                except asyncio.CancelledError:
-                    continue
-            raise exc
+                await asyncio.shield(closed)
+            raise
 
 
 def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float = 300.0):

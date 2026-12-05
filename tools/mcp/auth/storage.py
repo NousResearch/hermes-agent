@@ -368,13 +368,11 @@ class HermesTokenStorage:
         return False
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
-        coerced: list[bool] = []
-        info = self._load_model(
-            self._client_info_path(), "OAuthClientInformationFull", "client info",
-            lambda data: coerced.append(self._coerce_secret_auth_method(data)))
-        if info is not None and coerced and coerced[0]:
-            _write_json(self._client_info_path(), _model_json(info))
-        return info
+        path = self._client_info_path()
+        data = _read_json(path)
+        if isinstance(data, dict) and self._coerce_secret_auth_method(data):
+            _write_json(path, data)
+        return self._load_model(path, "OAuthClientInformationFull", "client info")
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
         data = _model_json(client_info)

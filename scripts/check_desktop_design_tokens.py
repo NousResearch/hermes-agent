@@ -158,11 +158,12 @@ def parse_css(text: str) -> Block:
     n = len(text)
     pending_exempt = False
     pending_note = ""
-    last_decl: tuple[Decl, int] | None = None  # (decl, line its ';' was on)
+    last_decl: Decl | None = None  # last flushed declaration
+    last_decl_line = 0  # line its ';' was on
     depth = 0
 
     def flush_decl(end_line: int) -> None:
-        nonlocal pending_exempt, pending_note, last_decl
+        nonlocal pending_exempt, pending_note, last_decl, last_decl_line
         stmt = "".join(buf).strip()
         buf.clear()
         if not stmt or ":" not in stmt or stmt.startswith("@"):
@@ -172,7 +173,8 @@ def parse_css(text: str) -> Block:
         prop, _, value = stmt.partition(":")
         decl = Decl(prop.strip(), " ".join(value.split()), buf_line or end_line, pending_exempt, pending_note)
         stack[-1].decls.append(decl)
-        last_decl = (decl, end_line)
+        last_decl = decl
+        last_decl_line = end_line
         pending_exempt = False
         pending_note = ""
 
@@ -184,8 +186,8 @@ def parse_css(text: str) -> Block:
             body = text[i + 2:end].strip()
             if "token-exempt" in body:
                 prev_decl = last_decl
-                if not "".join(buf).strip() and prev_decl is not None and prev_decl[1] == line:
-                    prev_decl[0].exempt = True
+                if not "".join(buf).strip() and prev_decl is not None and last_decl_line == line:
+                    prev_decl.exempt = True
                 else:
                     pending_exempt = True
             elif not "".join(buf).strip():
@@ -218,6 +220,7 @@ def parse_css(text: str) -> Block:
             pending_exempt = False
             pending_note = ""
             last_decl = None
+            last_decl_line = 0
         elif depth == 0 and ch == ";":
             flush_decl(line)
         elif depth == 0 and ch == "}":
@@ -225,6 +228,7 @@ def parse_css(text: str) -> Block:
             if len(stack) > 1:
                 stack.pop()
             last_decl = None
+            last_decl_line = 0
         else:
             if not ch.isspace() and not "".join(buf).strip():
                 buf_line = line

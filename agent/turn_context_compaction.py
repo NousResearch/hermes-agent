@@ -192,8 +192,16 @@ def idle_compaction_admission(
     # Route-aware pressure: on compacted native-Codex sessions the durable figure
     # overstates the wire, so reuse the preflight estimator.
     tokens = _tc._preflight_request_tokens(agent, messages, system_prompt)
-    # Don't summarise a thread already below the post-compression target size.
-    floor = int(_compressor.threshold_tokens * _compressor.summary_target_ratio)
+    # Don't summarise a thread already below the post-compression target size. The ratio is a
+    # native-ContextCompressor concept; a plugin context engine (e.g. hermes-lcm) owns its own
+    # targets and does not expose it, so a missing/non-numeric ratio means "no theoretical floor"
+    # rather than an AttributeError that kills the turn before it starts — the same guard as
+    # prompt_cache_lifecycle/edge.py::_grew_enough.
+    _ratio = getattr(_compressor, "summary_target_ratio", None)
+    if isinstance(_ratio, (int, float)) and not isinstance(_ratio, bool):
+        floor = int(_compressor.threshold_tokens * _ratio)
+    else:
+        floor = 0
     cooldown = getattr(_compressor, "get_active_compression_failure_cooldown", lambda: None)()
     # What the previous pass actually produced — the honest floor versus the theoretical
     # ``floor``. Type pin: compressor doubles expose truthy non-ints here; only a real

@@ -179,8 +179,8 @@ def test_text_response_surfaces_fields_additively():
 
 def test_verify_state_action_is_exposed_and_forwarded():
     from tools.computer_use import tool as cu
-    with patch.object(cu, "_new_backend", lambda mode: cu._NoopBackend()):
-        cu.reset_backend_for_tests()
+    with patch.object(cu, "_new_backend", lambda mode: NoopBackend()):
+        reset_backend()
         noop_backend = cu._get_backend()
         payload = {"action": "verify_state", "expect": [{"element": {"selector": {"role": "CheckBox"}, "exists": True}}], "pid": 7, "window_id": 9}
         result = json.loads(cu.handle_computer_use(payload))

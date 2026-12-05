@@ -1,5 +1,6 @@
 """Verification must use capture ownership and nonempty predicates."""
 import json
+from typing import Any
 
 import pytest
 
@@ -9,9 +10,16 @@ from tools.computer_use.tool import _dispatch
 EXPECT = [{"element": {"selector": {"role": "CheckBox", "label_contains": "Advanced"}, "exists": True}}]
 
 
+class _CaptureSession(_FakeSession):
+    """A real ``capture`` also probes input-value support, which the shared stub predates."""
+
+    def supports_input_value(self, tool: str, property_name: str, value: Any) -> bool:
+        return False
+
+
 @pytest.mark.parametrize("selector", [{}, {"pid": 4242}, {"window_id": 7}, {"pid": 4242, "window_id": 7}])
 def test_capture_then_verify_uses_same_window(selector):
-    session = _FakeSession({"isError": False, "data": {}, "structuredContent": {"status": "satisfied", "stable": True}})
+    session = _CaptureSession({"isError": False, "data": {}, "structuredContent": {"status": "satisfied", "stable": True}})
     backend = _make_backend(session)
     # Keep real capture selection and dispatch; replace only the driver transport.
     session._out = {"isError": False, "data": 'AXWindow "target"', "structuredContent": {"windows": [

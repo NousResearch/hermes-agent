@@ -484,11 +484,19 @@ def publish_local_session_info(authority, ref, payload=None, *, live=None):
     target = authority.sessions[ref.session_id] if live is None else live
     info = dict(local_session_info(authority, ref) if payload is None else payload)
     handle_fn = getattr(authority, '_handle', None)
+    stream = target.event_stream
+    read_then_lock = getattr(stream, 'read_then_lock', None)
+    if callable(handle_fn) and callable(read_then_lock):
+        def publish(handle):
+            frame = dict(info)
+            frame.setdefault('execution_generation', handle.execution_generation)
+            frame.setdefault('revision', handle.revision)
+            return stream.publish(ref.session_id, frame, event_type='session.info')
+        return read_then_lock(lambda: handle_fn(ref), publish)
     if callable(handle_fn):
         handle = handle_fn(ref)  # reads storage: before stream.lock (persistence.core.io_guard)
         info.setdefault('execution_generation', handle.execution_generation)
         info.setdefault('revision', handle.revision)
-    stream = target.event_stream
     lock = getattr(stream, 'lock', None)
     with lock if lock is not None else nullcontext():
         return stream.publish(ref.session_id, info, event_type='session.info')

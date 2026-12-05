@@ -82,3 +82,55 @@ def test_a_sqlite_read_under_the_session_stream_lock_is_caught(tmp_path, monkeyp
     with events.lock, pytest.raises(StorageIOUnderMemoryLock):
         persistence.sessions.get("missing")
     assert persistence.sessions.get("missing") is None  # no lock held: a plain read
+
+
+def test_allowlist_contains_no_session_events_entries():
+    """The stream-lock ratchet: every SessionEvents.lock site is fixed and none may be re-allowlisted."""
+    offenders = [entry for entry in io_guard.allowlist() if entry.startswith("session_events ")]
+    assert offenders == []
+
+
+def test_out_of_order_release_tracks_by_lock_identity_and_preserves_tracking_on_failed_release():
+    outer = MemoryLock("session_events", threading.RLock())
+    inner = MemoryLock("session_events", threading.RLock())
+
+    def acquire_outer():
+        outer.acquire()
+
+    def acquire_inner():
+        inner.acquire()
+
+    acquire_outer()
+    try:
+        acquire_inner()
+        try:
+            outer.release()  # out-of-order release of distinct same-name lock
+            assert held_sections() == (
+                "session_events tests/persistence_sqlite/test_io_guard.py:"
+                "test_out_of_order_release_tracks_by_lock_identity_and_preserves_tracking_on_failed_release"
+                ".<locals>.acquire_inner",)
+            with pytest.raises(RuntimeError):
+                outer.release()  # double-release fails without corrupting inner's tracking
+            assert len(held_sections()) == 1
+        finally:
+            inner.release()
+    finally:
+        assert held_sections() == ()
+
+
+def test_nested_unlisted_sections_each_warn_once(monkeypatch, caplog):
+    monkeypatch.setattr(io_guard, "_mode", "warn")
+    monkeypatch.setattr(io_guard, "_warned", set())
+    outer = MemoryLock("session_events", threading.RLock())
+    inner = MemoryLock("session_store", threading.RLock())
+
+    def inner_read():
+        with inner:
+            check_storage_io("read")
+
+    with caplog.at_level(logging.WARNING, logger="persistence.core.io_guard"):
+        with outer:
+            check_storage_io("read")  # warns for outer
+            inner_read()  # inner is unseen, so it must still warn
+            inner_read()  # both seen now: no third warning
+    assert sum("storage read while holding" in r.getMessage() for r in caplog.records) == 2

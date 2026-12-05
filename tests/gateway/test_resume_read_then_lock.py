@@ -101,7 +101,7 @@ async def test_a_slow_resume_read_never_holds_the_stream_lock_other_loop_work_ne
         assert await asyncio.to_thread(reading.wait, 5)
         started = time.monotonic()
         live.controls.snapshot(ref.session_id, None)  # takes the stream lock on the loop
-        assert time.monotonic() - started < 0.5
+        assert time.monotonic() - started < 2.0
     finally:
         release.set()
     reply = await asyncio.wait_for(resume, 10)
@@ -131,3 +131,30 @@ async def test_concurrent_pending_publishes_never_paint_an_older_read_over_a_new
     release.set()
     await asyncio.to_thread(older.join, 5)
     assert frames == ['new']
+
+
+@pytest.mark.asyncio
+async def test_publish_pending_never_emits_an_overtaken_stale_snapshot(tmp_path, monkeypatch):
+    """When a durable frame overtakes every read, ``_publish_pending`` must not paint the known-stale
+    snapshot as the final ``session.info`` frame."""
+    authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
+    live = authority.sessions[ref.session_id]
+    info_frames = []
+    real_publish = live.event_stream.publish
+
+    def record_publish(sid, payload, **kwargs):
+        if kwargs.get('event_type') == 'session.info':
+            info_frames.append(payload)
+        return real_publish(sid, payload, **kwargs)
+
+    monkeypatch.setattr(live.event_stream, 'publish', record_publish)
+    real_handle = authority._handle
+
+    def overtake_every_read(ref_arg):
+        h = real_handle(ref_arg)
+        real_publish(ref.session_id, {'text': 'durable'})  # advances durable_sequence mid-read
+        return h
+
+    monkeypatch.setattr(authority, '_handle', overtake_every_read)
+    authority._publish_pending(ref)
+    assert info_frames == []

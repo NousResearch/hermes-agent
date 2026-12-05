@@ -43,12 +43,13 @@ export const hu: Translations = {
     expand: "Kibontás",
     general: "Általános",
     messaging: "Üzenetküldés",
-    pluginLoadFailed:
-      "Nem sikerült betölteni a bővítmény szkriptjét. Ellenőrizze a Network fület (dashboard-plugins/…) és a kiszolgáló bővítmény-elérési útját.",
-    pluginNotRegistered:
-      "A bővítmény szkriptje nem hívta meg a register() függvényt, vagy hibára futott. A részletekért nyissa meg a böngésző konzolját.",
+    pluginLoadFailed: "Nem sikerült betölteni a bővítmény szkriptjét. Ellenőrizze a Network fület (dashboard-plugins/…) és a kiszolgáló bővítmény-elérési útját.",
+    pluginNotRegistered: "A bővítmény szkriptje nem hívta meg a register() függvényt, vagy hibára futott. A részletekért nyissa meg a böngésző konzolját.",
+    loadFailed: "Nem sikerült betölteni ezt: {what}. Ellenőrizd, hogy fut-e az irányítópult-kiszolgáló, majd kattints az Újra gombra.",
+    loadFailedDetails: "Részletek: {detail}",
+    gateway: "Átjáró",
+    gatewayHint: "Az üzenetküldő platformok, az API-kiszolgáló és a webhookok a Csatornák oldalon állíthatók be. Ezek átjárószintű beállítások (proxy/relay mód és a globális engedélylista).",
   },
-
   app: {
     brand: "Hermes Agent",
     brandShort: "HA",
@@ -65,6 +66,8 @@ export const hu: Translations = {
       running: "Fut",
       starting: "Indul",
       stopped: "Leállítva",
+      degraded: "Csökkent működés",
+      heartbeatStale: "A szívverés elavult",
     },
     nav: {
       analytics: "Analitika",
@@ -90,16 +93,45 @@ export const hu: Translations = {
     statusOverview: "Állapot áttekintése",
     system: "Rendszer",
     webUi: "Web UI",
+    managingProfile: "Kezelt profil",
+    currentProfileOption: "ez az irányítópult ({name})",
+    managingProfileBanner: "Kezelt profil: „{name}” — a konfiguráció, kulcsok, készségek, MCP-k, modell és az új beszélgetések erre a profilra érvényesek.",
+    memoryOomRestartBanner: "Az ügynököd váratlanul újraindult, valószínűleg elfogyott a memóriája. A hosszú munkamenetek és a sok párhuzamos feladat növeli a memóriahasználatot.",
+    memoryCriticalBanner: "Az ügynököd memóriája szinte elfogyott, és újraindulhat. Érdemes lezárni a tétlen munkameneteket, vagy növelni a memóriáját.",
+    memoryElevatedBanner: "Az ügynököd memóriája fogytán van.",
+    diskCriticalBanner: "Az ügynököd lemeze szinte megtelt. Előfordulhat, hogy az új üzenetek, memóriák és beállítások nem mentődnek el.",
+    diskElevatedBanner: "Az ügynököd lemeze telítődik. Érdemes törölni a régi munkameneteket, vagy bővíteni a tárhelyét.",
+    multiplexStandaloneBanner: "Az átjáród csak egy profilt szolgál ki. Nincs kiszolgálva: {profiles}. Ok: {reason}. Javítás: hermes gateway migrate --multiplex",
+    dismiss: "Bezárás",
+    sharedMetricsTitle: "Segítesz jobbá tenni a Hermest?",
+    sharedMetricsBody: "A megosztott metrikák korlátozott számlálók — soha nem tartalmaznak prompotokat, fájlokat, útvonalakat vagy hibaüzeneteket. Megosztás esetén naponta egyszer elküldjük őket a Nousnak.",
+    sharedMetricsReaskBody: "Még egyszer megkérdezzük: egy korábbi verzió még a kérdés megjelenése előtt elmenthette a „Nem, köszönöm” választ.",
+    sharedMetricsShare: "Megosztás a Nousszal",
+    sharedMetricsOff: "Nem, köszönöm",
+    sharedMetricsDetails: "Részletek",
+    sharedMetricsSaveFailed: "Nem sikerült elmenteni a választásodat",
+    dashboardMovingMeta: "Régi irányítópult / Kivezetés",
+    dashboardMovingNotice: "Ez az irányítópult {date} dátummal átköltözik a Hermes webalkalmazásba.",
+    dashboardMovingTitle: "Az irányítópultod költözik",
+    dashboardMovingBody: "Az ügynökök, beszélgetések, készségek és rutinok veled jönnek. Ugyanazzal a bejelentkezéssel használhatod.",
+    dashboardMovingMachineTitle: "A felhős géped",
+    dashboardMovingMachineDetail: "Folytasd az új alkalmazásban",
+    dashboardMovingMachineReady: "Kész",
+    dashboardMovingMachineStarting: "Indul",
+    dashboardMovingMachineDown: "Offline",
+    dashboardMovingMachineNotAvailable: "Még nem érhető el",
+    dashboardMovingMachineNotAvailableDetail: "A webalkalmazás még nincs ezen a gépen",
+    dashboardMovingSettingsTitle: "Haladó beállítások",
+    dashboardMovingSettingsDetail: "Az Ügynökbeállításokban érhető el",
+    dashboardMovingOpen: "Megnyitás a webalkalmazásban",
+    dashboardMovingLater: "Később",
   },
-
-  // ── System page: Memory section ──
   systemMemory: {
     activeProvider: "Aktív memóriaszolgáltató",
     noProvider: "nincs — csak beépített",
     builtinLayer: "Beépített réteg",
     builtinNote: "A MEMORY.md és a USER.md a Hermes saját memóriája, független minden külső szolgáltatótól. Alapértelmezés szerint mindkettő betöltődik a munkamenetekbe; a (memory.memory_enabled / memory.user_profile_enabled) beállítások külön-külön kikapcsolják őket. A szolgáltató kiegészíti őket, de sosem helyettesíti.",
   },
-
   status: {
     actionFailed: "Művelet sikertelen",
     actionFinished: "Befejezve",
@@ -132,8 +164,13 @@ export const hu: Translations = {
     updateHermes: "Hermes frissítése",
     updatingHermes: "Hermes frissítése…",
     waitingForOutput: "Várakozás a kimenetre…",
+    disabled: "Kikapcsolva",
+    restartGatewayConfirmMessage: "Ez újraindítja a Hermes átjáró folyamatát. A csatlakoztatott csatornák és az aktív munkamenetek utána újracsatlakoznak.",
+    restartGatewayConfirmTitle: "Újraindítod az átjárót?",
+    updateHermesConfirmMessage: "Ez lefuttatja a hermes update parancsot, és a végén újraindítja az átjárót. Az aktív munkamenetek addig megtartják a prompt-gyorsítótárunkat.",
+    updateHermesConfirmNow: "Frissítés most",
+    updateHermesConfirmTitle: "Frissíted a Hermest?",
   },
-
   sessions: {
     title: "Munkamenetek",
     history: "Előzmények",
@@ -152,14 +189,12 @@ export const hu: Translations = {
     untitledSession: "Névtelen munkamenet",
     deleteSession: "Munkamenet törlése",
     confirmDeleteTitle: "Törli a munkamenetet?",
-    confirmDeleteMessage:
-      "Ez véglegesen eltávolítja a beszélgetést és minden üzenetét. A művelet nem vonható vissza.",
+    confirmDeleteMessage: "Ez véglegesen eltávolítja a beszélgetést és minden üzenetét. A művelet nem vonható vissza.",
     sessionDeleted: "Munkamenet törölve",
     failedToDelete: "Nem sikerült törölni a munkamenetet",
     deleteEmpty: "Üresek törlése",
     deleteEmptyConfirmTitle: "Üres munkamenetek törlése?",
-    deleteEmptyConfirmMessage:
-      "Ez véglegesen eltávolít {count} olyan munkamenetet, amely nem tartalmaz üzenetet. Az aktív és archivált munkameneteket kihagyja. Ez nem vonható vissza.",
+    deleteEmptyConfirmMessage: "Ez véglegesen eltávolít {count} olyan munkamenetet, amely nem tartalmaz üzenetet. Az aktív és archivált munkameneteket kihagyja. Ez nem vonható vissza.",
     emptySessionsDeleted: "{count} üres munkamenet törölve",
     failedToDeleteEmpty: "Nem sikerült törölni az üres munkameneteket",
     selectSession: "Munkamenet kijelölése",
@@ -168,8 +203,7 @@ export const hu: Translations = {
     selectedCount: "{count} kijelölve",
     deleteSelected: "{count} törlése",
     deleteSelectedConfirmTitle: "{count} munkamenet törlése?",
-    deleteSelectedConfirmMessage:
-      "Ez véglegesen eltávolítja a kijelölt {count} munkamenetet és minden üzenetüket. A művelet nem vonható vissza.",
+    deleteSelectedConfirmMessage: "Ez véglegesen eltávolítja a kijelölt {count} munkamenetet és minden üzenetüket. A művelet nem vonható vissza.",
     selectedSessionsDeleted: "{count} munkamenet törölve",
     selectedSessionsSkippedActive: "{deleted} törölve; {count} megtartva, mert egy kör még fut",
     failedToDeleteSelected: "Nem sikerült törölni a kijelölt munkameneteket",
@@ -188,7 +222,6 @@ export const hu: Translations = {
       tool: "Eszköz",
     },
   },
-
   analytics: {
     period: "Időszak:",
     totalTokens: "Összes token",
@@ -214,7 +247,6 @@ export const hu: Translations = {
     acrossModels: "{count} modellen át",
     inOut: "{input} be / {output} ki",
   },
-
   models: {
     modelsUsed: "Használt modellek",
     estimatedCost: "Becsült költség",
@@ -226,7 +258,6 @@ export const hu: Translations = {
     noModelsData: "Nincs modellhasználati adat erre az időszakra",
     startSession: "Indítson munkamenetet a modelladatok megtekintéséhez",
   },
-
   logs: {
     title: "Naplók",
     autoRefresh: "Automatikus frissítés",
@@ -236,10 +267,8 @@ export const hu: Translations = {
     lines: "Sorok",
     noLogLines: "Nem található naplóbejegyzés",
   },
-
   cron: {
-    confirmDeleteMessage:
-      "Ez eltávolítja a feladatot az ütemezésből. A művelet nem vonható vissza.",
+    confirmDeleteMessage: "Ez eltávolítja a feladatot az ütemezésből. A művelet nem vonható vissza.",
     confirmDeleteTitle: "Törli az ütemezett feladatot?",
     newJob: "Új Cron-feladat",
     nameOptional: "Név (opcionális)",
@@ -263,13 +292,12 @@ export const hu: Translations = {
       unitDays: "nap",
       timeOfDay: "Napszak",
       weekdays: "Hét napjai",
-      weekdaysShort: ["V", "H", "K", "Sze", "Cs", "P", "Szo"],
+      weekdaysShort: "V,H,K,Sze,Cs,P,Szo",
       dayOfMonth: "Hónap napja",
       onceAt: "Futtatás ekkor",
       customLabel: "Cron kifejezés",
       customPlaceholder: "0 9 * * *",
-      customHint:
-        "Öt mezős cron kifejezés (perc, óra, nap, hónap, hét napja).",
+      customHint: "Öt mezős cron kifejezés (perc, óra, nap, hónap, hét napja).",
       preview: "Elküldve mint",
       previewEmpty: "(hiányos)",
     },
@@ -297,17 +325,22 @@ export const hu: Translations = {
       discord: "Discord",
       slack: "Slack",
       email: "Email",
+      needsHomeChannel: "előbb állíts be otthonos csatornát",
+      noneConfigured: "Nincs beállított üzenetküldő platform. Állíts be egyet a Csatornák alatt a jelentések kézbesítéséhez.",
     },
+    loadWhat: "ütemezett feladatokat",
+    scriptRequired: "A csak szkripttel futó feladatokhoz útvonal kell. Töltsd ki a Szkript mezőt, vagy állítsd vissza a feladatot prompt módra.",
+    overdueSince: "Lejárt ekkor:",
+    schedulerLastTicked: "Az ütemező utoljára ekkor futott: {when} — az azóta esedékessé vált feladatok nem indultak el",
   },
-
   profiles: {
     newProfile: "Új profil",
     name: "Név",
     namePlaceholder: "pl. coder, writer stb.",
     nameRequired: "A név kötelező",
-    nameRule:
-      "Csak kisbetűk, számjegyek, _ és - karakterek; betűvel vagy számjeggyel kell kezdődnie; legfeljebb 64 karakter.",
-    invalidName: "Érvénytelen profilnév",    cloneFrom: "Konfiguráció klónozása ebből a profilból",
+    nameRule: "Csak kisbetűk, számjegyek, _ és - karakterek; betűvel vagy számjeggyel kell kezdődnie; legfeljebb 64 karakter.",
+    invalidName: "Érvénytelen profilnév",
+    cloneFrom: "Konfiguráció klónozása ebből a profilból",
     cloneFromNone: "Nincs (üres)",
     allProfiles: "Profilok",
     noProfiles: "Nem található profil.",
@@ -325,24 +358,50 @@ export const hu: Translations = {
     commandCopied: "Vágólapra másolva",
     copyFailed: "Nem sikerült másolni",
     confirmDeleteTitle: "Törli a profilt?",
-    confirmDeleteMessage:
-      "Ez véglegesen törli a(z) '{name}' profilt — konfigurációt, kulcsokat, emlékeket, munkameneteket, készségeket, cron-feladatokat. A művelet nem vonható vissza.",
+    confirmDeleteMessage: "Ez véglegesen törli a(z) '{name}' profilt — konfigurációt, kulcsokat, emlékeket, munkameneteket, készségeket, cron-feladatokat. A művelet nem vonható vissza.",
     created: "Létrehozva",
     deleted: "Törölve",
     renamed: "Átnevezve",
+    activeProfile: "Aktív profil",
+    activeBadge: "aktív",
+    setActive: "Beállítás aktívként",
+    activeSet: "Aktív profil beállítva",
+    gatewayRunning: "Az átjáró fut",
+    gatewayStopped: "Az átjáró leállt",
+    gatewayRunningWarning: "Ennek a profilnak az átjárója fut — le fog állni.",
+    aliasBadge: "álnév",
+    description: "Leírás",
+    descriptionPlaceholder: "Mihez ért ez a profil? A kanban-feladatok szerep szerinti irányításához használjuk.",
+    noDescription: "Nincs leírás",
+    editDescription: "Leírás szerkesztése",
+    descriptionSaved: "Leírás elmentve",
+    reviewBadge: "ellenőrzés",
+    autoGenerate: "Automatikus generálás",
+    generating: "Generálás…",
+    describeFailed: "Nem sikerült leírást generálni",
+    distribution: "Elosztás",
+    advancedOptions: "Haladó beállítások",
+    cloneAll: "Mindent klónoz (memóriák, munkamenetek, készségek, állapot)",
+    noSkillsOption: "Ne másolja a beépített készségeket",
+    descriptionOptional: "Leírás (nem kötelező)",
+    modelOptional: "Modell (nem kötelező)",
+    modelInherit: "Öröklés a klónból / alapértelmezettből",
+    modelLoading: "Modellek betöltése…",
+    modelNone: "Még nincs beállított modellszolgáltató. Adj meg API-kulcsot a Kulcsok alatt, vagy jelentkezz be egy szolgáltatóhoz a Modellek alatt.",
+    editModel: "Modell módosítása",
+    modelSaved: "Modell frissítve",
+    modelSelect: "Modell választása",
+    actions: "Műveletek",
   },
-
   pluginsPage: {
     contextEngineLabel: "Kontextusmotor",
     dashboardSlots: "Vezérlőpult-slotok",
     disableRuntime: "Letiltás",
     enableAfterInstall: "Engedélyezés a telepítés után",
     enableRuntime: "Engedélyezés",
-    toggleTakesEffectAfterRestart:
-      "Mentve — indítsa újra az átjárót a módosítás alkalmazásához.",
+    toggleTakesEffectAfterRestart: "Mentve — indítsa újra az átjárót a módosítás alkalmazásához.",
     forceReinstall: "Kényszerített újratelepítés (a meglévő mappa előbb törlődik)",
-    headline:
-      "Hermes-bővítmények felfedezése, telepítése, engedélyezése és frissítése (a `hermes plugins` paritás).",
+    headline: "Hermes-bővítmények felfedezése, telepítése, engedélyezése és frissítése (a `hermes plugins` paritás).",
     identifierLabel: "Git URL vagy owner/repo",
     inactive: "inaktív",
     installBtn: "Telepítés",
@@ -356,8 +415,7 @@ export const hu: Translations = {
     pluginListHeading: "Telepített bővítmények",
     providerDefaults: "beépített / alapértelmezett",
     providersHeading: "Futási idejű szolgáltató-bővítmények",
-    providersHint:
-      "A memory.provider (üres = beépített) és a context.engine értékét írja a config.yaml fájlba. A következő munkamenetben lép életbe.",
+    providersHint: "A memory.provider (üres = beépített) és a context.engine értékét írja a config.yaml fájlba. A következő munkamenetben lép életbe.",
     refreshDashboard: "Vezérlőpult-bővítmények újraolvasása",
     removeConfirm: "Eltávolítja ezt a bővítményt a ~/.hermes/plugins/ mappából?",
     removeHint: "Csak a felhasználó által a ~/.hermes/plugins alá telepített bővítmények távolíthatók el.",
@@ -372,16 +430,29 @@ export const hu: Translations = {
     updateGit: "Git pull",
     updateAll: "Összes frissítése",
     updatingAll: "Bővítmények frissítése…",
-    updateAllDone: (updated: number, needsReview: number, failed: number) =>
-      `Frissítve ${updated}, ellenőrzést igényel ${needsReview}, sikertelen ${failed}`,
+    updateAllDone: (updated, needsReview, failed) => `Frissítve ${updated}, ellenőrzést igényel ${needsReview}, sikertelen ${failed}`,
+    updateConsentBody: (name, sha) => `A(z) ${name} új katalógus-rögzítése (${sha}) olyan felületeket ad hozzá, amelyekkel a telepített verzió nem rendelkezik. Csak akkor alkalmazd, ha megbízol bennük:`,
+    updateScanBody: (name, count) => `A biztonsági vizsgálat ${count} találatot jelzett a(z) ${name} új kódjában. Csak akkor frissíts, ha megbízol a forrásban:`,
+    updateScanBlocked: (name) => `A biztonsági vizsgálat a(z) ${name} új kódját veszélyesnek minősítette. A frissítés nem lett alkalmazva.`,
     autoUpdate: "Automatikus frissítés",
-    autoUpdateDesc: (hours: number) =>
-      `A bővítményfrissítések automatikus alkalmazása, amikor az átjáró ellenőriz (${hours} óránként). A frissített kód új munkamenetekben töltődik be.`,
+    autoUpdateDesc: (hours) => `A bővítményfrissítések automatikus alkalmazása, amikor az átjáró ellenőriz (${hours} óránként). A frissített kód új munkamenetekben töltődik be.`,
     versionBadge: "Verzió",
     showInSidebar: "Megjelenítés az oldalsávon",
     hideFromSidebar: "Elrejtés az oldalsávról",
+    catalogHeading: "Bővítmény-katalógus",
+    catalogHint: "Válogatott, Nous által ellenőrzött bővítmények pontos commitokhoz rögzítve. Innen telepíts az ellátási lánc szempontjából biztonságos verziókért.",
+    catalogSearchPlaceholder: "Keresés a katalógusban…",
+    catalogEmpty: "Egyetlen katalógusbejegyzés sem illeszkedik.",
+    catalogEmptyDocsLink: "Tudj meg többet a Hermes bővítményeiről",
+    catalogInstallBtn: "Telepítés",
+    catalogInstalledBadge: "Telepítve ✓",
+    catalogUpdateBtn: "Frissítés érhető el",
+    catalogRemovedBadge: "Eltávolítva",
+    catalogConfirmTitle: "Telepíted ezt a bővítményt?",
+    catalogConfirmInstallNote: "A bővítmény a telepítés után azonnal bekapcsol.",
+    catalogRequiresEnv: "Környezeti változót igényel",
+    removedFromCatalog: "Eltávolítva a katalógusból",
   },
-
   skills: {
     title: "Készségek",
     searchPlaceholder: "Készségek és eszközkészletek keresése...",
@@ -400,8 +471,13 @@ export const hu: Translations = {
     setupNeeded: "Beállítás szükséges",
     disabledForCli: "CLI-hez letiltva",
     more: "+{count} további",
+    loadWhat: "készségeket",
+    browseHub: "Készségtár böngészése",
+    createSkill: "Készség létrehozása",
+    profileSelector: "Profil",
+    currentProfile: "jelenlegi ({name})",
+    managingProfile: "Kezelt profil: „{name}” — a kapcsolók arra a profilra érvényesek, nem erre az irányítópultra.",
   },
-
   config: {
     configPath: "~/.hermes/config.yaml",
     filters: "Szűrők",
@@ -415,7 +491,7 @@ export const hu: Translations = {
     rawYaml: "Nyers YAML-konfiguráció",
     searchResults: "Keresési eredmények",
     fields: "mező{s}",
-    noFieldsMatch: 'Nincs a(z) "{query}" keresésnek megfelelő mező',
+    noFieldsMatch: "Nincs a(z) \"{query}\" keresésnek megfelelő mező",
     configSaved: "Konfiguráció mentve",
     yamlConfigSaved: "YAML-konfiguráció mentve",
     failedToSave: "Mentés sikertelen",
@@ -441,11 +517,9 @@ export const hu: Translations = {
       auxiliary: "Kiegészítő",
     },
   },
-
   env: {
     changesNote: "A változások azonnal mentésre kerülnek a lemezre. Az aktív munkamenetek automatikusan átveszik az új kulcsokat.",
-    confirmClearMessage:
-      "A változó tárolt értéke törlődik a .env fájlból. Ez a felületről nem vonható vissza.",
+    confirmClearMessage: "A változó tárolt értéke törlődik a .env fájlból. Ez a felületről nem vonható vissza.",
     confirmClearTitle: "Törli ezt a kulcsot?",
     description: "API-kulcsok és titkok kezelése a következő helyen:",
     hideAdvanced: "Speciális elrejtése",
@@ -471,12 +545,10 @@ export const hu: Translations = {
     add: "Hozzáadás",
     invalidKeyName: "Csak betűket, számokat és aláhúzásokat használj (betűvel vagy aláhúzással kell kezdődnie).",
   },
-
   oauth: {
     title: "Szolgáltatói bejelentkezések (OAuth)",
     providerLogins: "Szolgáltatói bejelentkezések (OAuth)",
-    description:
-      "{connected} / {total} OAuth-szolgáltató csatlakoztatva. Használja a Bejelentkezés gombot az irányítópult által támogatott folyamatokhoz; a CLI-parancsok továbbra is elérhetők külső vagy tartalék beállításhoz.",
+    description: "{connected} / {total} OAuth-szolgáltató csatlakoztatva. Használja a Bejelentkezés gombot az irányítópult által támogatott folyamatokhoz; a CLI-parancsok továbbra is elérhetők külső vagy tartalék beállításhoz.",
     connected: "Csatlakoztatva",
     expired: "Lejárt",
     notConnected: "Nincs csatlakoztatva. Használja a Bejelentkezés gombot, ha elérhető, vagy futtassa a {command} parancsot egy terminálban.",
@@ -492,8 +564,7 @@ export const hu: Translations = {
     copyCliCommand: "CLI-parancs másolása (külső / tartalék)",
     connect: "Csatlakozás",
     sessionExpires: "A munkamenet {time} múlva lejár",
-    sessionExpiredNoError:
-      "A bejelentkezés lejárt anélkül, hogy elérte volna a szolgáltatót. Ez általában azt jelenti, hogy a bejelentkezési oldal elakadt a megnyitott lapon (szerveroldali probléma) — fejezze be ott a bejelentkezést, majd kattintson az Újra gombra. Ha továbbra sem sikerül, használjon inkább API-kulcsot vagy a CLI-t.",
+    sessionExpiredNoError: "A bejelentkezés lejárt anélkül, hogy elérte volna a szolgáltatót. Ez általában azt jelenti, hogy a bejelentkezési oldal elakadt a megnyitott lapon (szerveroldali probléma) — fejezze be ott a bejelentkezést, majd kattintson az Újra gombra. Ha továbbra sem sikerül, használjon inkább API-kulcsot vagy a CLI-t.",
     initiatingLogin: "Bejelentkezési folyamat indítása…",
     exchangingCode: "Kód cseréje tokenekre…",
     connectedClosing: "Csatlakoztatva! Bezárás…",
@@ -515,24 +586,25 @@ export const hu: Translations = {
     },
     expiresIn: "lejár {time} múlva",
   },
-
   language: {
     switchTo: "Nyelv váltása",
   },
-
   theme: {
     title: "Téma",
     switchTheme: "Téma váltása",
+    fontTitle: "Betűtípus",
+    fontDefault: "Téma alapértelmezettje",
+    fontDefaultHint: "Az aktív téma betűtípusának használata",
+    fontSans: "Talpas nélküli",
+    fontSerif: "Talpas",
+    fontMono: "Fix szélességű",
   },
-
   achievements: {
     hero: {
       kicker: "Agentic Gamerscore",
       title: "Hermes Achievements",
-      subtitle:
-        "Gyűjthető Hermes-jelvények, valós munkamenet-előzmények alapján szerezve. Az ismert, de még nem szerzett teljesítmények Felfedezettként jelennek meg; a Titkos teljesítmények rejtve maradnak az első egyező viselkedésig.",
-      scan_subtitle:
-        "Hermes munkamenet-előzmények vizsgálata. Az első vizsgálat 5–10 másodpercig is eltarthat nagy előzmények esetén.",
+      subtitle: "Gyűjthető Hermes-jelvények, valós munkamenet-előzmények alapján szerezve. Az ismert, de még nem szerzett teljesítmények Felfedezettként jelennek meg; a Titkos teljesítmények rejtve maradnak az első egyező viselkedésig.",
+      scan_subtitle: "Hermes munkamenet-előzmények vizsgálata. Az első vizsgálat 5–10 másodpercig is eltarthat nagy előzmények esetén.",
     },
     actions: {
       rescan: "Újravizsgálat",
@@ -566,25 +638,19 @@ export const hu: Translations = {
     },
     scan: {
       building_headline: "Teljesítményprofil építése…",
-      building_detail:
-        "Munkamenetek, eszközhívások, modell-metaadatok és feloldási állapot olvasása.",
+      building_detail: "Munkamenetek, eszközhívások, modell-metaadatok és feloldási állapot olvasása.",
       starting_headline: "Teljesítmény-vizsgálat indítása…",
-      progress_detail:
-        "{scanned} / {total} munkamenet vizsgálva · {pct}%. A jelvények a további előzmények beolvasásával oldódnak fel.",
-      idle_detail:
-        "Munkamenetek, eszközhívások, modell-metaadatok és feloldási állapot olvasása. A jelvények itt jelennek meg, ahogy feloldódnak.",
+      progress_detail: "{scanned} / {total} munkamenet vizsgálva · {pct}%. A jelvények a további előzmények beolvasásával oldódnak fel.",
+      idle_detail: "Munkamenetek, eszközhívások, modell-metaadatok és feloldási állapot olvasása. A jelvények itt jelennek meg, ahogy feloldódnak.",
     },
     guide: {
       tiers_header: "Szintek",
       secret_header: "Titkos teljesítmények",
-      secret_body:
-        "A titkos teljesítmények elrejtik a pontos kiváltó eseményt. Amint a Hermes kapcsolódó jelet észlel, a kártya Felfedezettre vált, és megjeleníti a követelményt.",
+      secret_body: "A titkos teljesítmények elrejtik a pontos kiváltó eseményt. Amint a Hermes kapcsolódó jelet észlel, a kártya Felfedezettre vált, és megjeleníti a követelményt.",
       scan_status_header: "Vizsgálat állapota",
-      scan_status_body:
-        "A Hermes egyszer átvizsgálja a helyi előzményeket, majd a kártyák automatikusan megjelennek. Semmi sem akadt el, ha ez néhány másodpercig tart.",
+      scan_status_body: "A Hermes egyszer átvizsgálja a helyi előzményeket, majd a kártyák automatikusan megjelennek. Semmi sem akadt el, ha ez néhány másodpercig tart.",
       what_scanned_header: "Mit vizsgálunk",
-      what_scanned_body:
-        "Munkamenetek, eszközhívások, modell-metaadatok, hibák, teljesítmények és helyi feloldási állapot.",
+      what_scanned_body: "Munkamenetek, eszközhívások, modell-metaadatok, hibák, teljesítmények és helyi feloldási állapot.",
     },
     card: {
       share_title: "Teljesítmény megosztása",
@@ -601,8 +667,7 @@ export const hu: Translations = {
     },
     empty: {
       no_secrets_header: "Ebben a vizsgálatban nem maradt rejtett titok.",
-      no_secrets_body:
-        "Tipp: a titkok általában szokatlan hibákból vagy haladó felhasználói mintákból indulnak — portütközések, jogosultsági falak, hiányzó környezeti változók, YAML-hibák, Docker-ütközések, rollback/checkpoint használata, gyorsítótár-találatok vagy apró javítások sok piros szöveg után.",
+      no_secrets_body: "Tipp: a titkok általában szokatlan hibákból vagy haladó felhasználói mintákból indulnak — portütközések, jogosultsági falak, hiányzó környezeti változók, YAML-hibák, Docker-ütközések, rollback/checkpoint használata, gyorsítótár-találatok vagy apró javítások sok piros szöveg után.",
     },
     filters: {
       all_categories: "Összes",
@@ -624,31 +689,24 @@ export const hu: Translations = {
       copy_button: "Kép másolása",
       copied: "Másolva ✓",
       download_button: "PNG letöltése",
-      hint:
-        "A „Megosztás az X-en” új lapon nyit meg egy előre kitöltött bejegyzést. Először kattints a „Kép másolása” gombra, ha az 1200×630-as jelvényt is csatolnád — az X engedi, hogy közvetlenül beillesszd a bejegyzésszerkesztőbe. A „PNG letöltése” bárhol felhasználható fájlként menti.",
-      clipboard_unsupported:
-        "A kép vágólapra másolása nem támogatott ebben a böngészőben — használd inkább a Letöltést.",
+      hint: "A „Megosztás az X-en” új lapon nyit meg egy előre kitöltött bejegyzést. Először kattints a „Kép másolása” gombra, ha az 1200×630-as jelvényt is csatolnád — az X engedi, hogy közvetlenül beillesszd a bejegyzésszerkesztőbe. A „PNG letöltése” bárhol felhasználható fájlként menti.",
+      clipboard_unsupported: "A kép vágólapra másolása nem támogatott ebben a böngészőben — használd inkább a Letöltést.",
       tweet_text: "Just unlocked {tier_part}\"{name}\" in Hermes Agent ☤",
     },
   },
   kanban: {
     loading: "Kanban tábla betöltése…",
     loadFailed: "Nem sikerült betölteni a Kanban táblát: ",
-    loadFailedHint:
-      "A backend első olvasáskor automatikusan létrehozza a kanban.db fájlt. Ha továbbra is fennáll, ellenőrizd a dashboard naplóit.",
+    loadFailedHint: "A backend első olvasáskor automatikusan létrehozza a kanban.db fájlt. Ha továbbra is fennáll, ellenőrizd a dashboard naplóit.",
     board: "Tábla",
     newBoard: "+ Új tábla",
     newBoardTitle: "Új tábla",
-    newBoardDescription:
-      "A táblákkal külön tudod választani az egymással nem összefüggő munkafolyamokat — egyet projektenként, repónként vagy területenként. Az egyik tábla workerei sosem látják a másik tábla feladatait.",
+    newBoardDescription: "A táblákkal külön tudod választani az egymással nem összefüggő munkafolyamokat — egyet projektenként, repónként vagy területenként. Az egyik tábla workerei sosem látják a másik tábla feladatait.",
     slug: "Slug",
     slugHint: "— kisbetűk, kötőjelek, pl. atm10-server",
-    confirmDoneMany:
-      "Mark {n} tasks as done? The workers' claims are released and dependent children become ready.",
-    confirmArchiveMany:
-      "Archive {n} tasks? They disappear from the default board view.",
-    confirmBlockedMany:
-      "Mark {n} tasks as blocked? The workers' claims are released.",
+    confirmDoneMany: "Mark {n} tasks as done? The workers' claims are released and dependent children become ready.",
+    confirmArchiveMany: "Archive {n} tasks? They disappear from the default board view.",
+    confirmBlockedMany: "Mark {n} tasks as blocked? The workers' claims are released.",
     displayName: "Megjelenítendő név",
     displayNameHint: "(opcionális)",
     description: "Leírás",
@@ -691,8 +749,7 @@ export const hu: Translations = {
     runHistory: "Futási előzmények",
     workerLog: "Worker napló",
     loadingLog: "Napló betöltése…",
-    noWorkerLog:
-      "— még nincs worker napló (a feladat nem indult el, vagy a napló rotálódott) —",
+    noWorkerLog: "— még nincs worker napló (a feladat nem indult el, vagy a napló rotálódott) —",
     noDescription: "— nincs leírás —",
     noComments: "— nincsenek hozzászólások —",
     edit: "szerkesztés",
@@ -723,8 +780,7 @@ export const hu: Translations = {
     reassign: "Újrakiosztás",
     renderingError: "A Kanban fülön renderelési hiba lépett fel",
     reloadView: "Nézet újratöltése",
-    wsAuthFailed:
-      "WebSocket-hitelesítés sikertelen — töltsd újra az oldalt a munkamenet-token frissítéséhez.",
+    wsAuthFailed: "WebSocket-hitelesítés sikertelen — töltsd újra az oldalt a munkamenet-token frissítéséhez.",
     markDone: "Megjelölöd {n} feladatot késznek?",
     markArchived: "Archiválsz {n} feladatot?",
     warning: "Figyelmeztetés",
@@ -735,8 +791,7 @@ export const hu: Translations = {
     showAllAttempts: "Összes próbálkozás megjelenítése",
     sendingUpdates: "Frissítések küldése ide:",
     sendNotifications: "completed / blocked / gave_up értesítések küldése ide:",
-    archiveBoardConfirm:
-      "Archiválod a(z) '{name}' táblát? Áthelyezzük a boards/_archived/ mappába, hogy később visszaállíthasd. A táblán lévő feladatok többé nem jelennek meg sehol az UI-ban.",
+    archiveBoardConfirm: "Archiválod a(z) '{name}' táblát? Áthelyezzük a boards/_archived/ mappába, hogy később visszaállíthasd. A táblán lévő feladatok többé nem jelennek meg sehol az UI-ban.",
     archiveBoardTitle: "Tábla archiválása",
     boardSwitcherHint: "A táblákkal külön tudod választani az egymással nem összefüggő munkafolyamokat",
     taskCreatedWarning: "Feladat létrehozva, de: ",
@@ -775,29 +830,45 @@ export const hu: Translations = {
       done: "Befejezve",
       archived: "Archiválva",
     },
-    confirmDone:
-      "Megjelölöd ezt a feladatot késznek? A worker foglalása felszabadul, és a függő gyermekek ready állapotba kerülnek.",
-    confirmArchive:
-      "Archiválod ezt a feladatot? Eltűnik az alapértelmezett tábla nézetből.",
-    confirmBlocked:
-      "Megjelölöd ezt a feladatot blokkoltként? A worker foglalása felszabadul.",
-    completionSummary:
-      "Befejezési összefoglaló a következőhöz: {label}. Ez a feladat eredményeként kerül tárolásra.",
-    completionSummaryRequired:
-      "A feladat késznek jelölése előtt kötelező megadni a befejezési összefoglalót.",
+    confirmDone: "Megjelölöd ezt a feladatot késznek? A worker foglalása felszabadul, és a függő gyermekek ready állapotba kerülnek.",
+    confirmArchive: "Archiválod ezt a feladatot? Eltűnik az alapértelmezett tábla nézetből.",
+    confirmBlocked: "Megjelölöd ezt a feladatot blokkoltként? A worker foglalása felszabadul.",
+    completionSummary: "Befejezési összefoglaló a következőhöz: {label}. Ez a feladat eredményeként kerül tárolásra.",
+    completionSummaryRequired: "A feladat késznek jelölése előtt kötelező megadni a befejezési összefoglalót.",
     triagePlaceholder: "Nyers ötlet — az AI specifikálja…",
     taskTitlePlaceholder: "Új feladat címe…",
     specifier: "specifier",
     assigneePlaceholder: "felelős",
     priority: "Prioritás",
-    skillsPlaceholder:
-      "készségek (opcionális, vesszővel elválasztva): translation, github-code-review",
+    skillsPlaceholder: "készségek (opcionális, vesszővel elválasztva): translation, github-code-review",
     noParent: "— nincs szülő —",
     workspacePathDir: "munkaterület útvonala (kötelező, pl. ~/projects/my-app)",
-    workspacePathOptional:
-      "munkaterület útvonala (opcionális, üresen a felelősből származtatva)",
+    workspacePathOptional: "munkaterület útvonala (opcionális, üresen a felelősből származtatva)",
     logTruncated: "(az utolsó 100 KB látható — teljes napló: ",
     logAt: ")",
+    needsAssignee: "Felelős kell",
+    needsAssigneeHint: "A függőségek teljesülnek, de az ütemező kihagyja ezt a feladatot, amíg nem rendelsz hozzá profilt.",
+    confirmScheduled: "Átkerül ez a feladat az Ütemezett oszlopba? Ezt ismert időbeli késésekhez használd, ne emberi blokkolókhoz.",
+    newTaskTitle: "Új feladat — {column}",
+    taskTitleLabel: "Cím",
+    assigneeLabel: "Felelős",
+    assigneeLabelHint: "(üresen hagyva az ütemező választ)",
+    skillsLabel: "Készségek",
+    skillsLabelHint: "(nem kötelező, vesszővel elválasztva)",
+    parentLabel: "Szülő feladat",
+    parentLabelHint: "(a gyermek blokkolva marad, amíg a szülő el nem készül)",
+    create: "Létrehozás",
+    boardSettings: "Beállítások",
+    boardSettingsTitle: "Tábla beállításai — név, leírás és az alapértelmezett projektmappa, amit az új feladatok örökölnek",
+    boardSettingsTitleFor: "Tábla beállításai — {name}",
+    projectDirectoryOverrideHint: "Az új feladatok ezt öröklik munkaterület-alapértelmezésként; az egyes feladatok a létrehozó ablakban felülírhatják.",
+    saving: "Mentés…",
+    commentHint: "A hozzászólások a következő futáskor vagy a kanban_show() híváskor érik el a végrehajtót — nem kell blokkolni a feladatot.",
+    commentHintTitle: "A hozzászólások a feladat végrehajtójával való beszélgetés csatornája. Azonnal a szálra kerülnek — nem kell előbb blokkolni a feladatot. Egy futó végrehajtó a következő kanban_show() vagy újraindítás alkalmával veszi fel a szálat; blokkolni csak akkor kell, ha azt akarod, hogy a végrehajtó ÁLLJON le és várja a bemenetedet.",
+    trash: {
+      confirmTitle: "Törlöd a feladatot?",
+      confirmManyTitle: "Törlöd ezt a {n} feladatot?",
+    },
   },
   channelsCatalog: {
     title: "Telepíthető",
@@ -809,7 +880,7 @@ export const hu: Translations = {
     run: "Futtasd:",
     install: "Telepítés",
     installing: "Telepítés…",
-    installed: (title: string) => `${title} telepítve. Add meg a hitelesítő adatait a csatlakoztatáshoz.`,
-    installFailed: (title: string) => `Nem sikerült telepíteni: ${title}`,
+    installed: (title) => `${title} telepítve. Add meg a hitelesítő adatait a csatlakoztatáshoz.`,
+    installFailed: (title) => `Nem sikerült telepíteni: ${title}`,
   },
 };

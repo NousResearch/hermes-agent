@@ -63,6 +63,7 @@ from tools.results import (
     extract_persisted_path,
 )
 from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
+from tools.tool_summary import summarize
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
 
 
@@ -1092,6 +1093,38 @@ def _emit_tool_complete_and_risk(agent, ref: _ToolCallRef, result, risk_metadata
         )
 
 
+def _persist_tool_result_with_summary(
+    content: str,
+    tool_name: str,
+    tool_use_id: str,
+    args: dict,
+    env,
+    config: BudgetConfig,
+) -> str:
+    """Persist ``content`` and prepend a recognized summary to the retained preview."""
+    persisted = maybe_persist_tool_result(
+        content=content,
+        tool_name=tool_name,
+        tool_use_id=tool_use_id,
+        env=env,
+        config=config,
+    )
+    if persisted == content:
+        return persisted
+    summary = summarize(tool_name, content, args)
+    if summary is None:
+        return persisted
+
+    preview_label = "Preview (first "
+    label_start = persisted.find(preview_label)
+    if label_start >= 0:
+        preview_start = persisted.find("\n", label_start)
+        if preview_start >= 0:
+            preview_start += 1
+            return f"{persisted[:preview_start]}{summary}\n\n{persisted[preview_start:]}"
+    return f"{summary}\n\n{persisted}"
+
+
 def _commit_tool_result(
     agent,
     messages: list,
@@ -1154,10 +1187,11 @@ def _commit_tool_result(
             persisted_result, function_name, tool_call_id, get_active_env(effective_task_id), budget,
         )
     else:
-        persisted_result = maybe_persist_tool_result(
+        persisted_result = _persist_tool_result_with_summary(
             content=persisted_result,
             tool_name=function_name,
             tool_use_id=tool_call_id,
+            args=function_args,
             env=get_active_env(effective_task_id),
             config=budget,
         )

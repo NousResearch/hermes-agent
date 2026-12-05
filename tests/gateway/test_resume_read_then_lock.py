@@ -186,7 +186,6 @@ async def test_pending_retry_wakes_bot_receipts_on_event_loop(tmp_path, monkeypa
         refreshed.set()
 
     monkeypatch.setattr(session_bot, 'refresh_receipt', fake_refresh)
-    authority._bot_receipt_index = {'k1': ('home1', ref.session_id)}
 
     real_handle = authority._handle
     overtaking = True
@@ -199,6 +198,8 @@ async def test_pending_retry_wakes_bot_receipts_on_event_loop(tmp_path, monkeypa
 
     monkeypatch.setattr(authority, '_handle', overtake_then_clear)
     authority._publish_pending(ref)
+    # Register the bot receipt AFTER the initial loop-side publish so only the worker-thread retry can wake it.
+    authority._bot_receipt_index = {'k1': ('home1', ref.session_id)}
     overtaking = False
     await asyncio.wait_for(refreshed.wait(), 2.0)
     assert calls == [('home1', 'k1')]

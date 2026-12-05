@@ -1059,6 +1059,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # "edge" (free) | "elevenlabs" (premium) | "openai" | "xai" | "minimax" | "mistral" |
         # "gemini" | "deepinfra" | "neutts" (local) | "kittentts" (local) | "piper" (local)
         "provider": "edge",
+        # A cloud engine that fails at runtime (quota, outage) retries the sentence once on this
+        # named built-in, e.g. "edge" (free, no key). Configuration errors (ValueError) are not
+        # retried. Empty string = disabled.
+        "fallback_provider": "",
         # Seconds a local engine (Piper, KittenTTS) stays loaded after the last speech toggle
         # turns off, so a quick re-activation (wake word, voice-chat restart) skips the reload.
         # 0 unloads immediately.

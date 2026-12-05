@@ -6,6 +6,7 @@ import { mediaKind, mediaMarkdownHref } from '@/lib/media'
 import { previewMarkdownHref } from '@/lib/preview-targets'
 import { stripPreviewTargets } from '@/lib/preview-targets'
 import { linkifySessionRefs } from '@/lib/session-refs'
+import { stripSpokenBlock } from '@/lib/spoken-block'
 import { DIRECTIVE_WITH_BODY_RE } from '@/lib/transcript-directives'
 
 // Same tag set as agent/think_scrubber.py THINK_TAG_NAMES, plus desktop-only
@@ -1134,8 +1135,11 @@ function normalizeFenceBlocks(text: string): string {
   return out.join('\n')
 }
 
-export function preprocessMarkdown(text: string): string {
-  const cleaned = stripReasoningBlocks(text).replace(PREVIEW_MARKER_RE, '')
+export function preprocessMarkdown(text: string, final = false): string {
+  // The leading spoken block is for the voice only (lib/spoken-block.ts). It
+  // is stripped after the reasoning blocks: a `<think>` before `<spoken>`
+  // would otherwise hide the block's start from the leading-tag check.
+  const cleaned = stripSpokenBlock(stripReasoningBlocks(text), final).replace(PREVIEW_MARKER_RE, '')
   const scrubbed = scrubBacktickNoise(cleaned)
   const normalizedFences = normalizeFenceBlocks(scrubbed)
   const strippedEmptyFences = stripEmptyFenceBlocks(normalizedFences)

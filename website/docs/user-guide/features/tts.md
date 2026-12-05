@@ -124,6 +124,18 @@ MiniMax TTS selects its region, endpoint, and credential together:
 
 **Speed control**: The global `tts.speed` value applies to all providers by default. Each provider can override it with its own `speed` setting (e.g., `tts.openai.speed: 1.5`). Provider-specific speed takes precedence over the global value. Default is `1.0` (normal speed).
 
+### Fallback provider
+
+A cloud engine can fail at runtime (quota, outage, unknown model). Set `tts.fallback_provider` to another built-in engine and Hermes retries that sentence once with it, so the voice keeps talking:
+
+```yaml
+tts:
+  provider: gemini
+  fallback_provider: edge   # free, no key
+```
+
+Configuration errors (a missing API key, a prompt over the provider limit) are not retried: they need fixing, not masking. Only built-in providers can be a fallback.
+
 ### Gemini Persona Prompts
 
 Gemini TTS can follow natural-language performance direction. Set `tts.gemini.persona_prompt_file` to a local Markdown or text file that describes the voice persona. The file can include Gemini-style sections such as `AUDIO PROFILE`, `SCENE`, `DIRECTOR'S NOTES`, `SAMPLE CONTEXT`, and `TRANSCRIPT`.

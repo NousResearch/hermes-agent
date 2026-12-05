@@ -632,6 +632,108 @@ describe('secondary-connection push retention', () => {
     expect(release).toHaveBeenCalledTimes(1)
   })
 
+  it('retries a failed retention lease on its own while the screen stays live and catches up on status', async () => {
+    vi.useFakeTimers()
+    const release = vi.fn()
+    vi.mocked(host.retainProfile).mockRejectedValueOnce(new Error('route unreachable')).mockResolvedValueOnce(release)
+    vi.mocked(host.requestProfile)
+      .mockResolvedValueOnce(running)
+      .mockResolvedValueOnce({
+        ...running,
+        lease: { holder: 'human', viewer_id: null, viewer_hash: 'other-viewer', since: 2, reason: '', epoch: 1 }
+      })
+
+    const view = renderHook(() => useScreenPortalState(remoteBot))
+    await flush()
+    expect(host.retainProfile).toHaveBeenCalledTimes(1)
+    expect(view.result.current.tone).toBe('live')
+
+    await advance(1_000)
+    expect(host.retainProfile).toHaveBeenCalledTimes(2)
+    expect(host.requestProfile).toHaveBeenCalledTimes(2)
+    expect(view.result.current.tone).toBe('other')
+
+    await advance(120_000)
+    expect(host.retainProfile).toHaveBeenCalledTimes(2)
+    view.unmount()
+    expect(release).toHaveBeenCalledTimes(1)
+  })
+
+  it('caps retention retries for a refused lease and stops them once the screen stops or unmounts', async () => {
+    vi.useFakeTimers()
+    vi.mocked(host.retainProfile).mockRejectedValue(new Error('route unreachable'))
+    vi.mocked(host.requestProfile).mockResolvedValue(running)
+
+    const view = renderHook(() => useScreenPortalState(remoteBot))
+    await flush()
+    await advance(120_000)
+    const callsAtCap = vi.mocked(host.retainProfile).mock.calls.length
+    expect(callsAtCap).toBeGreaterThan(1)
+    expect(callsAtCap).toBeLessThanOrEqual(7)
+    expect(host.requestProfile).toHaveBeenCalledTimes(1)
+
+    await advance(600_000)
+    expect(host.retainProfile).toHaveBeenCalledTimes(callsAtCap)
+
+    // A stop and restart gives the new run its own retry budget.
+    act(() => emitGatewayEvent({ type: 'display.status', connectionId: 'host-b', profile: 'ops', payload: stopped }))
+    act(() =>
+      emitGatewayEvent({ type: 'display.status', connectionId: 'host-b', profile: 'ops', payload: { ...running } })
+    )
+    await flush()
+    expect(host.retainProfile).toHaveBeenCalledTimes(callsAtCap + 1)
+    await advance(1_000)
+    expect(host.retainProfile).toHaveBeenCalledTimes(callsAtCap + 2)
+    view.unmount()
+
+    $screenState.set({})
+    vi.mocked(host.retainProfile).mockClear()
+    const stoppedView = renderHook(() => useScreenPortalState(remoteBot))
+    await flush()
+    expect(host.retainProfile).toHaveBeenCalledTimes(1)
+    act(() => emitGatewayEvent({ type: 'display.status', connectionId: 'host-b', profile: 'ops', payload: stopped }))
+    await advance(120_000)
+    expect(host.retainProfile).toHaveBeenCalledTimes(1)
+    stoppedView.unmount()
+
+    $screenState.set({})
+    vi.mocked(host.retainProfile).mockClear()
+    const unmounted = renderHook(() => useScreenPortalState(remoteBot))
+    await flush()
+    unmounted.unmount()
+    await advance(120_000)
+    expect(host.retainProfile).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps one retention retry pending when a store write re-attempts the lease meanwhile', async () => {
+    vi.useFakeTimers()
+    vi.mocked(host.retainProfile).mockRejectedValue(new Error('route unreachable'))
+    vi.mocked(host.requestProfile).mockResolvedValue(running)
+
+    const view = renderHook(() => useScreenPortalState(remoteBot))
+    await flush()
+    expect(host.retainProfile).toHaveBeenCalledTimes(1)
+
+    await advance(500)
+    act(() =>
+      emitGatewayEvent({
+        type: 'display.lease',
+        connectionId: 'host-b',
+        profile: 'ops',
+        payload: {
+          profile_key: running.profile_key,
+          lease: { holder: 'human', viewer_id: null, viewer_hash: 'other-viewer', since: 2, reason: '', epoch: 1 }
+        }
+      })
+    )
+    await flush()
+    expect(host.retainProfile).toHaveBeenCalledTimes(2)
+
+    await advance(2_000)
+    expect(host.retainProfile).toHaveBeenCalledTimes(3)
+    view.unmount()
+  })
+
   it('rate-limits rapid gateway.ready wakes so failing bots cannot ping-pong redials', async () => {
     vi.useFakeTimers()
     vi.mocked(host.requestProfile).mockRejectedValue(new Error('offline'))

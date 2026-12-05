@@ -33,6 +33,9 @@ export function createBrowserCloudBridge({
     // The install signs in to Nous Portal from Settings ▸ Providers; a browser tab cannot run it here.
     login: async () => ({ ...(await status()), ok: false }),
     logout: async () => ({ ...(await status()), ok: false }),
+    // No browser sign-in runs from a tab, so there is none to cancel or link to.
+    cancelLogin: async () => ({ cancelled: false }),
+    loginUrl: async () => ({ url: null }),
     discover: (org?: string) =>
       api<DesktopCloudDiscoverResult>({
         path: `/api/cloud/agents${org ? `?org=${encodeURIComponent(org)}` : ''}`,

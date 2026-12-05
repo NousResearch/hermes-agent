@@ -5,7 +5,9 @@ import base64
 import contextlib
 import importlib
 import json
+import posixpath
 import sys
+import types
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -1019,6 +1021,75 @@ def test_git_branch_decodes_utf8_under_a_gbk_default_codec(tmp_path, monkeypatch
     assert _rt_files._fs_git_branch(str(tmp_path)) == branch
 
 
+def test_ordinary_writes_still_work(forced_files_client):
+    """The guard must not cost the feature: a non-credential file is still writable,
+    creatable and deletable through the same endpoints."""
+    client, root = forced_files_client
+
+    # write-text never builds trees by design, so the parent is created first.
+    assert client.post("/api/files/mkdir", json={"path": str(root / "sub")}).status_code == 200
+
+    written = client.post(
+        "/api/fs/write-text",
+        json={"path": str(root / "sub" / "notes.md"), "content": "hello"},
+    )
+    assert written.status_code == 200, written.text
+    assert (root / "sub" / "notes.md").read_text(encoding="utf-8") == "hello"
+
+    deleted = client.request("DELETE", "/api/files", json={"path": str(root / "sub" / "notes.md")})
+    assert deleted.status_code == 200, deleted.text
+    assert not (root / "sub" / "notes.md").exists()
+
+
+def test_write_text_refuses_to_clobber_a_live_database(forced_files_client):
+    """The spot editor replaces a file wholesale. On a SQLite database that destroys it —
+    and the dashboard process itself is holding state.db open, so `_serve_offline`
+    refuses that on the read side while the write side had no equivalent guard.
+
+    Open a real tracked SQLite connection so the route consults the live-connection registry.
+    """
+    from hermes_cli.sqlite_safe_read import connect_tracked
+
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+    db_path = root / "notes.db"
+    session_db = connect_tracked(db_path)
+    try:
+        session_db.execute("CREATE TABLE probe (id INTEGER)")
+        resp = client.post(
+            "/api/fs/write-text",
+            json={"path": str(db_path), "content": "not a database"},
+        )
+        assert resp.status_code == 409, resp.text
+        # Untouched: still a readable store, not the text we tried to write.
+        assert session_db.execute("SELECT COUNT(*) FROM probe").fetchone() == (0,)
+    finally:
+        session_db.close()
+
+
+def test_upload_refuses_to_clobber_a_live_database(forced_files_client):
+    """Same guard on the upload path, which can also target any writable path."""
+    from hermes_cli.sqlite_safe_read import connect_tracked
+
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+    db_path = root / "notes.db"
+    session_db = connect_tracked(db_path)
+    try:
+        session_db.execute("CREATE TABLE probe (id INTEGER)")
+        resp = client.post(
+            "/api/files/upload",
+            json={
+                "path": str(db_path),
+                "data_url": "data:application/octet-stream;base64,bm90IGEgZGF0YWJhc2U=",
+            },
+        )
+        assert resp.status_code == 409, resp.text
+        assert session_db.execute("SELECT COUNT(*) FROM probe").fetchone() == (0,)
+    finally:
+        session_db.close()
+
+
 @pytest.mark.require_symlinks
 def test_dangling_symlink_does_not_break_directory_listing(forced_files_client):
     """Regression: a dangling symlink in a directory must not 500 the listing.
@@ -1058,6 +1129,234 @@ def test_dangling_symlink_does_not_break_directory_listing(forced_files_client):
     # Reading or downloading the broken symlink directly is still an error.
     assert client.get("/api/files/read", params={"path": str(root / "dangling")}).status_code == 404
     assert client.get("/api/files/download", params={"path": str(root / "dangling")}).status_code == 404
+
+
+# ── Review repairs (#134670): F1 footprint, F2 lifecycle, F3 effective target ──
+
+def test_recursive_delete_refuses_a_protected_descendant(forced_files_client):
+    """F1: rmtree acts on the whole tree, so the parent-only sensitive check left
+    protected CHILDREN deletable through their ordinary parent."""
+    client, root = forced_files_client
+    parent = root / "project"
+    (parent / "sub").mkdir(parents=True)
+    (parent / "notes.txt").write_text("keep", encoding="utf-8")
+    env_child = parent / "sub" / ".env"
+    env_child.write_text("OPENAI_API_KEY=sk-real\n", encoding="utf-8")
+
+    resp = client.request("DELETE", "/api/files", json={"path": str(parent), "recursive": True})
+
+    assert resp.status_code == 403, resp.text
+    assert env_child.read_text(encoding="utf-8") == "OPENAI_API_KEY=sk-real\n"
+    assert (parent / "notes.txt").exists(), "an unprotected sibling was removed by the refused delete"
+
+
+def test_recursive_delete_still_removes_ordinary_trees(forced_files_client):
+    client, root = forced_files_client
+    parent = root / "project"
+    (parent / "sub").mkdir(parents=True)
+    (parent / "notes.txt").write_text("gone", encoding="utf-8")
+
+    resp = client.request("DELETE", "/api/files", json={"path": str(parent), "recursive": True})
+
+    assert resp.status_code == 200, resp.text
+    assert not parent.exists()
+
+
+def test_recursive_delete_fails_closed_on_an_unverifiable_footprint(forced_files_client, monkeypatch):
+    """F1: an unreadable subtree is a refusal, never 'an empty safe tree'."""
+    client, root = forced_files_client
+    parent = root / "project"
+    parent.mkdir(parents=True)
+    (parent / "notes.txt").write_text("keep", encoding="utf-8")
+
+    def _unwalkable(_target, *, onerror=None):
+        # os.walk skips unreadable subtrees unless its onerror callback raises.
+        if onerror is not None:
+            onerror(PermissionError("EACCES: subtree unreadable"))
+        return iter(())
+
+    monkeypatch.setattr(_rt_files.os, "walk", _unwalkable)
+
+    resp = client.request("DELETE", "/api/files", json={"path": str(parent), "recursive": True})
+
+    assert resp.status_code == 409, resp.text
+    assert parent.exists() and (parent / "notes.txt").exists()
+
+
+@pytest.mark.parametrize("directory", ["browser-profile", "webapp"])
+def test_recursive_delete_refuses_an_empty_protected_directory(forced_files_client, directory):
+    client, root = forced_files_client
+    parent = root / "project"
+    protected = parent / "nested" / directory
+    protected.mkdir(parents=True)
+    ordinary = parent / "notes.txt"
+    ordinary.write_text("keep", encoding="utf-8")
+
+    response = client.request("DELETE", "/api/files", json={"path": str(parent), "recursive": True})
+
+    assert response.status_code == 403, response.text
+    assert protected.is_dir()
+    assert ordinary.read_text(encoding="utf-8") == "keep"
+
+
+def test_recursive_delete_refuses_a_live_database_descendant(forced_files_client):
+    """F1/F2: the registry is keyed per file — a live tracked DB inside the tree must
+    block the recursive delete of its parent, with the tree left intact."""
+    from hermes_cli.sqlite_safe_read import connect_tracked
+
+    client, root = forced_files_client
+    parent = root / "project"
+    (parent / "data").mkdir(parents=True)
+    session_db = connect_tracked(parent / "data" / "state.db")
+    try:
+        resp = client.request("DELETE", "/api/files", json={"path": str(parent), "recursive": True})
+        assert resp.status_code == 409, resp.text
+        assert (parent / "data" / "state.db").exists()
+        assert (parent / "data").exists()
+    finally:
+        session_db.close()
+
+
+def _lock_probing_os(monkeypatch, record, key):
+    """Replace the route module's ``os`` with a proxy that records whether the
+    connection-lifecycle registry lock is held by the calling thread."""
+    import hermes_cli.sqlite_safe_read as _ssr
+    real_os = _rt_files.os
+    probe = types.SimpleNamespace(**vars(real_os))
+
+    def _probe_replace(tmp, dst):
+        record[key] = _ssr._live_lock._is_owned()
+        return real_os.replace(tmp, dst)
+
+    probe.replace = _probe_replace
+    monkeypatch.setattr(_rt_files, "os", probe)
+    return probe
+
+
+def test_write_text_replaces_under_the_connection_lifecycle_lock(forced_files_client, monkeypatch):
+    """F2 structural: admission and the destructive os.replace are one serialized
+    operation — the write runs while the registry lock is owned by this thread."""
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / "notes.txt"
+    target.write_text("old", encoding="utf-8")
+
+    record = {}
+    from hermes_cli.sqlite_safe_read import _live_lock
+
+    real_write = _rt_files.atomic_write_text
+
+    def probe_write(*args, **kwargs):
+        record["write-text"] = _live_lock._is_owned()
+        return real_write(*args, **kwargs)
+
+    monkeypatch.setattr(_rt_files, "atomic_write_text", probe_write)
+
+    resp = client.post(
+        "/api/fs/write-text", json={"path": str(target), "content": "new"}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert record.get("write-text") is True, "the atomic write ran outside the lifecycle guard"
+    assert target.read_text(encoding="utf-8") == "new"
+
+
+def test_stream_upload_commits_under_the_connection_lifecycle_lock(forced_files_client, monkeypatch):
+    """F2 structural: multipart staging is unguarded, but the final placement runs
+    inside the guard."""
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / "upload.bin"
+
+    record = {}
+    _lock_probing_os(monkeypatch, record, "upload-commit")
+
+    resp = client.post(
+        "/api/files/upload-stream",
+        data={"path": str(target), "overwrite": "true"},
+        files={"file": ("upload.bin", b"payload")},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert record.get("upload-commit") is True, "the streamed commit ran outside the lifecycle guard"
+    assert target.read_bytes() == b"payload"
+
+
+def test_delete_runs_under_the_connection_lifecycle_lock(forced_files_client, monkeypatch):
+    """F2 structural: the unlink itself executes while the registry lock is held."""
+    import hermes_cli.sqlite_safe_read as _ssr
+    client, root = forced_files_client
+    target = root / "notes.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("gone", encoding="utf-8")
+
+    record = {}
+
+    real_shutil = _rt_files.shutil
+    real_rmtree = real_shutil.rmtree
+
+    def _probe_rmtree(path, *args, **kwargs):
+        record["delete"] = _ssr._live_lock._is_owned()
+        return real_rmtree(path, *args, **kwargs)
+
+    probe_shutil = types.SimpleNamespace(**vars(real_shutil))
+    probe_shutil.rmtree = _probe_rmtree
+    monkeypatch.setattr(_rt_files, "shutil", probe_shutil)
+
+    project = root / "project"
+    project.mkdir(parents=True)
+    (project / "notes.txt").write_text("gone", encoding="utf-8")
+
+    resp = client.request("DELETE", "/api/files", json={"path": str(project), "recursive": True})
+
+    assert resp.status_code == 200, resp.text
+    assert record.get("delete") is True, "rmtree ran outside the lifecycle guard"
+    assert not project.exists()
+
+
+class _WorkspaceBackend:
+    """SshWorkspaceFs-shaped fake: ``normalize`` is the same cwd/home expansion
+    ``write_text`` performs (review F3)."""
+
+    def __init__(self, cwd):
+        self._cwd = cwd
+        self.writes = []
+
+    def normalize(self, path):
+        raw = str(path or "").strip()
+        if raw.startswith("~"):
+            raw = "/home/remote" + raw[1:]
+        elif not raw.startswith("/"):
+            raw = posixpath.join(self._cwd, raw)
+        return posixpath.normpath(raw)
+
+    def write_text(self, path, text, *, max_bytes=None):
+        effective = self.normalize(path)
+        self.writes.append(effective)
+        return (effective, len(text))
+
+
+def test_remote_write_policy_evaluates_the_effective_target(monkeypatch, forced_files_client):
+    """F3: a relative basename is expanded against the selected workspace's cwd, so the
+    policy must judge the adapter's effective target — refusal/success/refusal for the
+    SAME request across protected/ordinary/protected workspaces."""
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+    holder = {"backend": _WorkspaceBackend("/home/remote/work")}
+    monkeypatch.setattr(_rt_files, "_fs_backend", lambda profile=None: holder["backend"])
+
+    ok = client.post("/api/fs/write-text", json={"path": "notes.txt", "content": "hi"})
+    assert ok.status_code == 200, ok.text
+    assert holder["backend"].writes == ["/home/remote/work/notes.txt"]
+
+    holder["backend"] = _WorkspaceBackend("/home/remote/.hermes/mcp-tokens")
+    refused = client.post("/api/fs/write-text", json={"path": "notes.txt", "content": "hi"})
+    assert refused.status_code == 403, refused.text
+    assert holder["backend"].writes == [], "the adapter was invoked for a protected effective target"
+
+    home_alias = client.post("/api/fs/write-text", json={"path": "~/.hermes/.env", "content": "x"})
+    assert home_alias.status_code == 403, home_alias.text
+    assert holder["backend"].writes == [], "a ~-alias to a credential file reached the adapter"
 
 
 def _on_event_loop() -> bool:

@@ -54,6 +54,28 @@ def _quiet(fn) -> None:
     with suppress(Exception):
         fn()
 
+def _native_arg_path(path: Path) -> str:
+    """Path text that a native child's argv can actually read.
+
+    llama.cpp parses its arguments with the process ANSI code page, so a home directory holding
+    non-ASCII characters reaches it as mojibake and the preset/models paths never resolve there.
+    When an ASCII junction mirrors this home, hand the child the alias spelling instead. Falls back
+    to the real path whenever the alias or its mirror is missing, so the default stays untouched.
+    """
+    if sys.platform != "win32":
+        return str(path)
+    alias = os.environ.get("HERMES_ASCII_ALIAS", r"D:\Hermes-Agent\hermes-home").strip()
+    if not alias:
+        return str(path)
+    root = runtimes_root().parent.parent
+    try:
+        rel = Path(path).relative_to(root)
+    except ValueError:
+        return str(path)
+    candidate = Path(alias) / rel
+    return str(candidate) if candidate.exists() else str(path)
+
+
 
 def _free_port() -> int:
     with socket.socket() as s:
@@ -243,9 +265,9 @@ class LlamaServerSupervisor:
             *_direct_io_args(exe),
         ]
         if self.preset_path and self.preset_path.exists():
-            cmd += ["--models-preset", str(self.preset_path)]
+            cmd += ["--models-preset", _native_arg_path(self.preset_path)]
         else:
-            cmd += ["--models-dir", str(self.models_dir)]
+            cmd += ["--models-dir", _native_arg_path(self.models_dir)]
         cmd += self.extra_args
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         if self._log_handle is not None:

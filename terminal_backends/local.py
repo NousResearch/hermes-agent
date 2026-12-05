@@ -806,11 +806,20 @@ def _resolve_hermes_bin_dir() -> str | None:
 def _prepend_hermes_bin_dir(existing_path: str) -> str:
     """Prepend the hermes install dir to ``existing_path`` if missing. A sealed payload's
     launcher dir moves to the front even when already listed: a login PATH can list
-    another install's ``hermes`` ahead of it."""
+    another install's ``hermes`` ahead of it. For a local client's forwarded PATH,
+    add the non-payload launcher as a fallback so its other binaries do not shadow
+    the client's tools."""
     bin_dir = _resolve_hermes_bin_dir()
     if bin_dir and _HERMES_BIN_DIR_IS_PAYLOAD:
         rest = [entry for entry in existing_path.split(os.pathsep) if entry and entry != bin_dir]
         return os.pathsep.join([bin_dir, *rest])
+    from agent.session_client_env import tool_env
+
+    if bin_dir and "PATH" in tool_env():
+        entries = [entry for entry in existing_path.split(os.pathsep) if entry]
+        if bin_dir not in entries:
+            entries.append(bin_dir)
+        return os.pathsep.join(entries)
     return _prepend_missing_path_entries(existing_path, [bin_dir] if bin_dir else [])
 
 

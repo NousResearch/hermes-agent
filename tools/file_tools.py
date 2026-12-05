@@ -20,7 +20,8 @@ from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
-from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
+from agent.file_safety import (
+    ReadDenyIndex, get_nt_namespace_error, get_read_block_error, is_blocked_device_path, read_deny_index)
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.binary_extensions import has_binary_extension, is_sqlite_database
@@ -229,7 +230,7 @@ def _resolved_match_path(path: str, task_id: str) -> str:
         return path
 
 
-def _filter_read_blocked_search_results(result, task_id: str = "default") -> int:
+def _filter_read_blocked_search_results(result, task_id: str, index: ReadDenyIndex) -> int:
     """Remove credential/cache/env paths from a SearchResult in-place; return the omitted count.
 
     Each path is resolved against the task cwd first (search backends may
@@ -239,7 +240,7 @@ def _filter_read_blocked_search_results(result, task_id: str = "default") -> int
 
     def _allowed(path: str) -> bool:
         nonlocal omitted
-        if get_read_block_error(_resolved_match_path(path, task_id)):
+        if get_read_block_error(_resolved_match_path(path, task_id), index=index):
             omitted += 1
             return False
         return True
@@ -1156,7 +1157,9 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
             # path is itself denylisted (that error wins).
             if isinstance(exc, RuntimeError) and not get_read_block_error(path):
                 raise
-        block_error = get_read_block_error(resolved_search_path)
+        # One denylist for the whole search: every result path below is checked against it.
+        deny_index = read_deny_index()
+        block_error = get_read_block_error(resolved_search_path, index=deny_index)
         if block_error:
             return tool_error(block_error)
 
@@ -1169,7 +1172,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         result = _get_file_ops(task_id).search(
             pattern=pattern, path=path, target=target, file_glob=file_glob,
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
-        omitted = _filter_read_blocked_search_results(result, task_id)
+        omitted = _filter_read_blocked_search_results(result, task_id, deny_index)
         for m in getattr(result, "matches", None) or ():
             if getattr(m, "content", None):
                 m.content = redact_sensitive_text(
@@ -1211,14 +1214,15 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         elif target == "content" and offset == 0 and not is_programmatic_read():
             _note_search_complete(_get_file_ops(task_id), result, result_dict,
                                   pattern=pattern, path=path, file_glob=file_glob, output_mode=output_mode,
-                                  task_id=task_id)
+                                  task_id=task_id, deny_index=deny_index)
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
         return tool_error(str(e))
 
 
 def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, path: str,
-                          file_glob: str | None, output_mode: str, task_id: str) -> None:
+                          file_glob: str | None, output_mode: str, task_id: str,
+                          deny_index: ReadDenyIndex) -> None:
     """State that a first-page, untruncated content search is the whole answer, and whether the
     hidden/gitignored files it skips hold more: in the live routing eval Opus re-ran every
     correct search with grep for exactly that reason. A warning means paths were skipped or
@@ -1243,7 +1247,7 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
     if everywhere is None:
         note += ". Hidden and gitignored files were not verified."
     else:
-        if any(get_read_block_error(_resolved_match_path(p, task_id)) for p in everywhere):
+        if any(get_read_block_error(_resolved_match_path(p, task_id), index=deny_index) for p in everywhere):
             return  # same policy as the primary rows: an omitted match means no completeness claim
         skipped = sorted(p for p in everywhere if p not in visible)
         note += (" (hidden and gitignored files checked too, except dependency/build trees such as "

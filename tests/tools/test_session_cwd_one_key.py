@@ -15,7 +15,9 @@ import pytest
 
 from approval.context import reset_current_session_key, set_current_session_key
 from model_tools import handle_function_call
+from terminal_backends.lifecycle import cleanup_vm
 from terminal_backends.workspace_paths import _ssh_remote_anchor
+from tools.terminal_tool import _resolve_container_task_id
 from tests.tools._child_env_fixtures import child_env  # the fixture, taken by name below
 
 _PRINT_CWD = {"code": "import os; print(os.getcwd())"}
@@ -64,8 +66,11 @@ def test_a_gateway_chats_cd_moves_its_scripts_and_relative_file_paths(tmp_path):
     written = chat.call("write_file", {"path": "notes.txt", "content": "x"})
     assert (tmp_path / "project" / "notes.txt").read_text() == "x", written
     assert not (tmp_path / "notes.txt").exists()
-    found = json.dumps(chat.call("search_files", {"pattern": "*.txt", "target": "files"}))
-    assert "notes.txt" in found and "project/notes.txt" not in found, found  # searched from where the chat is
+    for expire in (False, True):  # also after the idle cleanup dropped the terminal environment
+        if expire:
+            cleanup_vm(_resolve_container_task_id(chat.session_id))
+        found = json.dumps(chat.call("search_files", {"pattern": "*.txt", "target": "files"}))
+        assert "notes.txt" in found and "project/notes.txt" not in found, (expire, found)  # from where the chat is
     assert os.path.samefile(chat.bound(_ssh_remote_anchor, chat.session_id), tmp_path / "project")
     # Compression gives the chat a new session id: the directory is the chat's, not that id's.
     assert os.path.samefile(_GatewayChat("101", "20261205_111111_bbbbbb").script_directory(), tmp_path / "project")

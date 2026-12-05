@@ -62,6 +62,7 @@ def _fresh_log_state(monkeypatch):
     from collections import OrderedDict
     monkeypatch.setattr(access_groups, "_STATES", OrderedDict(), raising=False)
     monkeypatch.setattr(access_groups, "_SENDERS", OrderedDict(), raising=False)
+    monkeypatch.setattr(access_groups, "_CHECKED_ROLES", OrderedDict(), raising=False)  # no earlier role lookup
     monkeypatch.setattr(access_groups, "SIGNATURE_INTERVAL_S", 0.0, raising=False)  # each step sees the file it just wrote
 
 

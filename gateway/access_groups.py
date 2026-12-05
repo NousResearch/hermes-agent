@@ -855,18 +855,50 @@ def authorize(runner: Any, source: Any, *, allow_adapter_delegation: bool = True
     and runs it in ``source.profile`` (empty = the bot's profile); classic allowlists, pairing,
     ``allow_bots`` and relay grant nothing there. ``allow_adapter_delegation=False`` ignores the
     roles the adapter reported on the source (only ``users`` groups match); explicit *role_ids* are
-    roles a connector reported just now (a queued admission's fresh member lookup)."""
+    roles a connector reported just now (a queued admission's fresh member lookup), kept for the
+    sender when a group admits it with them. A source flagged ``role_authorized`` without roles (a
+    queued row restored for execution) is decided with those kept roles, never by its flag: a sender
+    whose roles were not checked against the groups (its server was not governed during that check)
+    has unknown roles."""
+    fresh = role_ids is not None
     if role_ids is None and allow_adapter_delegation:
         role_ids = getattr(source, "sender_role_ids", None)
+        if role_ids is None and _role_checked(source):
+            role_ids = _checked_roles(source)
     outcome = _resolve(runner, source, None, role_ids)
     if not outcome.access.governed:
         return None
-    profile = _profile_key(runner, getattr(source, "profile", None))
-    if outcome.access.admitted:
-        return _profile_key(runner, outcome.access.profile) == profile
-    # A queued row executing after its preflight: its stored profile, if a group it may match runs there.
-    return role_ids is None and allow_adapter_delegation and _role_checked(source) \
-        and _group_in(runner, outcome, profile) is not None
+    admitted = outcome.access.admitted and _profile_key(runner, outcome.access.profile) == \
+        _profile_key(runner, getattr(source, "profile", None))
+    if admitted and fresh:
+        _keep_checked_roles(source, role_ids)
+    return admitted
+
+
+# (platform, server, user) -> (when, roles) a group admitted the sender with after a fresh member
+# lookup; the execution of a queued row follows its preflight's lookup within moments.
+_CHECKED_ROLES: OrderedDict[tuple, tuple[float, frozenset[str]]] = OrderedDict()
+CHECKED_ROLES_TTL_S = 60.0
+_CHECKED_ROLES_MAX = 4096
+
+
+def _sender(source: Any) -> tuple:
+    return (getattr(getattr(source, "platform", None), "value", None), str(getattr(source, "scope_id", None)),
+            str(getattr(source, "user_id", None)))
+
+
+def _keep_checked_roles(source: Any, roles: Any) -> None:
+    with _STATES_LOCK:
+        _CHECKED_ROLES.pop(key := _sender(source), None)
+        _CHECKED_ROLES[key] = (_monotonic(), frozenset(str(role) for role in roles))
+        if len(_CHECKED_ROLES) > _CHECKED_ROLES_MAX:
+            _CHECKED_ROLES.popitem(last=False)
+
+
+def _checked_roles(source: Any) -> Optional[frozenset[str]]:
+    """The roles a fresh member lookup admitted *source*'s sender with, if that was recent."""
+    kept = _CHECKED_ROLES.get(_sender(source))
+    return kept[1] if kept is not None and _monotonic() - kept[0] < CHECKED_ROLES_TTL_S else None
 
 
 def admits_internal(runner: Any, source: Any) -> bool:

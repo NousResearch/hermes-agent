@@ -1095,7 +1095,9 @@ Rules for a governed server:
   became invalid, or the profile fails its check. For a message whose group
   depends on roles (matched through a role, or by a group listed after a role
   group the sender's roles did not match), Discord is asked for the sender's
-  roles again before it runs; an internal event
+  roles again before it runs, and those roles must pass the groups: the classic
+  role allowlist's answer admits nothing, so a message whose server gets its
+  entry while its roles are fetched is refused; an internal event
   carries no new input of the sender, so its roles are not looked up again. A follow-up already waiting
   inside a running turn still runs as it was admitted.
 - **Live.** A change to the file applies without a restart, to messages that

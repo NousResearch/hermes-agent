@@ -66,6 +66,13 @@ def _table_authorize(runner, source, *, allow_adapter_delegation=True, role_ids=
     return access.admitted and (access.profile or None) == (source.profile or None)
 
 
+@pytest.fixture(autouse=True)
+def _no_earlier_role_lookup(monkeypatch):
+    """Roles a fresh member lookup admitted are kept per sender for a minute: each test starts without."""
+    from collections import OrderedDict
+    monkeypatch.setattr(access_groups, "_CHECKED_ROLES", OrderedDict(), raising=False)
+
+
 @pytest.fixture
 def table(monkeypatch):
     intakes = []
@@ -659,3 +666,75 @@ async def test_the_session_authority_runs_a_users_group_sender_by_the_roles_disc
         assert (admissions, turns, guild.fetched) == (["admitted"], [(str(OPERATOR), None, True)], [OPERATOR] * 2)
     else:
         assert (admissions, turns, guild.fetched) == (["permission_denied"], [], [OPERATOR])
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("authority_cwd_in_tmp", "http_exception")
+async def test_a_queued_row_whose_server_becomes_governed_during_its_role_check_does_not_run(
+        world, monkeypatch, tmp_path):
+    """A message admitted by the classic role allowlist while its server had no entry: the server gets
+    one, with a role group in the row's stored profile that does not list the sender's role, while the
+    session authority fetches the sender's roles before the queued turn (the check began as an ungoverned
+    server's). The turn does not run: the classic allowlist's answer admits nobody into a governed server."""
+    import hermes_yaml as yaml
+    from gateway import access_check
+    from gateway.access_check import CheckResult
+    from gateway.platforms.base import SendResult
+    from gateway.session_authority import initialize_session_authority
+    from hermes_cli.plugins import discover_plugins
+    from persistence.core.errors import AuthorityRefusal
+    from tests.waiting import async_wait_until
+    discover_plugins()  # Discord's registry entry declares the access-group seam
+    monkeypatch.setattr(access_groups, "SIGNATURE_INTERVAL_S", 0.0, raising=False)
+    monkeypatch.setattr(access_check, "check_restricted_profile",  # its own tests judge the baseline check
+                        lambda home, *, platform, groups, **_kw: CheckResult(ok=True))
+    pairing = MagicMock()
+    pairing.is_approved.return_value = False  # only the role allowlist admits the sender here
+    monkeypatch.setattr("gateway.pairing.PairingStore", lambda *_a, **_kw: pairing)
+    classic = {"platforms": {"discord": {"enabled": True, "allowed_roles": [str(CLASSIC_ROLE)]}}}
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(classic), encoding="utf-8")
+    adapter, guild = world.adapter, world.guilds[GOVERNED]
+    del adapter.handle_message  # the adapter's own intake hands the message to the runner
+    runner = GatewayRunner(GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=True)}))
+    adapter.gateway_runner, runner.adapters = runner, {Platform.DISCORD: adapter}
+    monkeypatch.setattr(adapter, "send", AsyncMock(return_value=SendResult(success=True, message_id="s1")))
+    monkeypatch.setattr(runner, "_read_user_config", dict)
+    await initialize_session_authority(runner, profile_id="default", instance_id="owner")
+    runner._wire_adapter_handlers(adapter)
+    turns, refusals = [], []
+
+    async def turn(event, source, quick_key, run_generation):
+        turns.append((source.user_id, source.profile))
+        return "done"
+
+    monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
+    member = guild.members[MEMBER] = _member(MEMBER, guild, roles=[CLASSIC_ROLE])
+    fetch = guild.fetch_member
+
+    async def fetch_and_govern(uid):  # the operator adds the entry during the queued row's role fetch
+        found = await fetch(uid)
+        if len(guild.fetched) == 2:
+            groups = [{"name": "operators", "users": [str(OPERATOR)], "profile": "default", "restricted": False,
+                       "admin": True},
+                      {"name": "members", "roles": [str(MEMBER_ROLE)], "profile": "default"}]
+            (tmp_path / "config.yaml").write_text(yaml.safe_dump({**classic, "gateway": {"access_groups": {
+                "discord": {str(GOVERNED): {"groups": groups}}}}}), encoding="utf-8")
+        return found
+
+    guild.fetch_member = fetch_and_govern
+    from gateway import session_envelope
+    check = session_envelope.check_native_route
+
+    async def recorded(*args, **kwargs):  # the authority's preflight, its answer passed on unchanged
+        try:
+            return await check(*args, **kwargs)
+        except AuthorityRefusal as refusal:
+            refusals.append(refusal.reason)
+            raise
+
+    monkeypatch.setattr(session_envelope, "check_native_route", recorded)
+    await adapter._dispatch_discord_message(_message(member, guild))
+    await async_wait_until(lambda: turns or refusals, timeout=15, what="the queued turn or its refusal")
+
+    assert guild.fetched == [MEMBER, MEMBER]  # at admission, ungoverned, and before the queued turn
+    assert (turns, refusals) == ([], ["permission_denied"])  # base: the turn ran in the bot's profile

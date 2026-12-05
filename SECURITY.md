@@ -263,9 +263,11 @@ authorization model, but the rules below apply uniformly.
      Desktop sessions carry no message of a governed server.
    - Queued messages and internal events are checked against the
      current groups before they run (a sender whose group depends on
-     roles has its roles fetched again from Discord; an internal event
-     does not). A change to the groups or to a restricted profile reaches
-     messages that arrive at least a second later; a turn already
+     roles has its roles fetched again from Discord and checked against
+     the groups, never admitted on the classic role allowlist's answer;
+     an internal event does not). A change to the groups or to a
+     restricted profile reaches messages that arrive at least a second
+     later; a turn already
      running finishes, and a follow-up already waiting inside it runs
      as it was admitted.
    - The decision is made in core code, not by a plugin hook. A

@@ -11,6 +11,7 @@ check, the voice path) with config.yaml in a temporary ``HERMES_HOME``.
 """
 
 import logging
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -168,24 +169,34 @@ async def test_roles_the_adapter_reported_count_only_with_its_delegation(home):
 
 
 @pytest.mark.asyncio
-async def test_a_queued_row_runs_in_its_groups_profile_after_its_role_check(home):
-    """Execution restores the row without roles; its ``reauthorize: roles`` flag says the preflight
-    re-checked them with the connector, so the stored profile must be one a role group runs in."""
+async def test_a_queued_row_runs_in_its_groups_profile_after_its_role_check(home, monkeypatch):
+    """Execution restores the row without roles. Its ``reauthorize: roles`` flag asks for a fresh role
+    check and grants nothing: the row runs with the roles the preflight's member lookup was admitted
+    with against the groups, kept briefly for the execution that follows. A flag whose check never met
+    the groups (the server was not governed then, so the classic role allowlist answered) admits no
+    role group."""
     from gateway.session_context import access_source_scope
     from gateway.session_envelope import restore_native_source
     _write(home, [OPERATORS, MEMBERS])
     runner = _runner()
     member = _inbound(runner, MEMBER, roles={EVERYONE})
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(access_groups, "_monotonic", lambda: clock["now"])
 
     def queued(source, reauthorize="roles"):
         return restore_native_source({"native_text_v1": {"source": {**source.to_dict(), "is_bot": False},
                                                          "reauthorize": reauthorize}}, runner)
 
     row = queued(member)
-    assert row.sender_role_ids is None and await _admitted(runner, row)
+    assert row.sender_role_ids is None and not await _admitted(runner, row)  # base: admitted by its flag
+    assert runner._access_group_recheck(queued(member), [EVERYONE]) is True  # the preflight's lookup
+    assert await _admitted(runner, queued(member))
     with patch("gateway.run._gateway_runner_ref", lambda: runner), access_source_scope(queued(member)):
         assert access_groups.current_access().group == "members"
     assert not await _admitted(runner, queued(member, reauthorize=None))  # no role check: no role group
+    clock["now"] += access_groups.CHECKED_ROLES_TTL_S
+    assert not await _admitted(runner, queued(member))  # only the execution right after its lookup
+    assert runner._access_group_recheck(queued(member), [EVERYONE]) is True
     _write(home, [OPERATORS, {**MEMBERS, "profile": "mods"}])
     assert not await _admitted(runner, queued(member))
 

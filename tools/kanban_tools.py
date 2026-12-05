@@ -361,6 +361,58 @@ def _ok_landed(kb, conn, tid: str, default_status: str, **extra: Any) -> str:
                status=landed.status if landed else default_status, **extra)
 
 
+# Statuses complete_task accepts (``running|ready|blocked|review -> done``).
+_COMPLETE_FROM = ("running", "ready", "blocked", "review")
+# kanban_block moves running/ready cards; a blocked card is only re-classified, and the
+# board's own refusal reason explains that case better than the status does.
+_BLOCK_FROM = ("running", "ready", "blocked")
+# Where a refused lifecycle call left the card, as the worker should read it.
+_REFUSED_CARD_STATE = {
+    "blocked": "The card is blocked; only a human or an orchestrator can unblock it.",
+    "todo": "The card was put back in todo; the dispatcher starts a new run once it is ready.",
+    "ready": "The card was released to ready; the dispatcher starts a new run for it.",
+    "triage": "The card was moved to triage for a human decision.",
+    "scheduled": "The card is parked until an orchestrator re-gates it.",
+    "review": "The card is in review.",
+    "running": "Another run now owns the card.",
+    "done": "The card is already finished.",
+    "archived": "The card is archived.",
+}
+
+
+def _refusal_from_state(kb, conn, tid: str, tool: str, allowed: tuple[str, ...],
+                        reason: Optional[str] = None) -> Optional[str]:
+    """Explain a refused run-lifecycle call from the card's state now: its status and
+    block kind, the caller's run against the current one, and what to do next, after
+    the board's own ``reason`` when it gave one. Says "unknown task id" only when no
+    such card exists; None when the state does not explain the refusal (the handler
+    keeps its own reason)."""
+    verb = tool.removeprefix("kanban_")
+    task = kb.get_task(conn, tid)
+    if task is None:
+        return f"could not {verb} {tid}: unknown task id (no such card on this board)."
+    run_id = _worker_run_id(tid)
+    run_over = run_id is not None and task.current_run_id != run_id
+    if not run_over and task.status in allowed:
+        return None
+    kind = (f" (block_kind={task.block_kind})"
+            if task.block_kind and task.status in ("blocked", "todo", "triage") else "")
+    state = (f"could not {verb} {tid}: " + (f"{reason}. The card" if reason else "the card")
+             + f" is '{task.status}'{kind} and its current run is {task.current_run_id or 'none'}")
+    if not run_over:
+        return (f"{state}. {tool} needs a card in {'/'.join(allowed)}. Check "
+                f"kanban_show(task_id='{tid}', compact=true) before trying again.")
+    run = kb.get_run(conn, run_id)
+    if run is not None and run.ended_at:
+        ended = (f"ended {_ctx_module()._relative_age(run.ended_at)} "
+                 f"(outcome: {run.outcome or run.status})")
+    else:
+        ended = "no longer holds the card"
+    return (f"{state}; your run {run_id} {ended}. {_REFUSED_CARD_STATE.get(task.status, '')} "
+            f"Your run is over: write any handoff notes (kanban_comment or your handoff "
+            f"file) and stop. Do not retry {tool} or other lifecycle calls on this card.")
+
+
 def _redact(value: Any) -> str:
     return redact_sensitive_text(str(value), force=True)
 
@@ -436,12 +488,14 @@ def _opt_int(value: Any, default: Optional[int] = None) -> Optional[int]:
 _TASK_FIELDS = tuple(
     "id title body assignee status tenant priority workspace_kind workspace_path created_by "
     "created_at started_at completed_at result current_run_id model_override "
-    "provider_override completion_contract last_failure_error".split())
+    "provider_override completion_contract last_failure_error block_kind".split())
 _TASK_SUMMARY_FIELDS = tuple(
     "id title assignee status priority tenant workspace_kind workspace_path project_id created_by "
     "created_at started_at completed_at current_run_id model_override provider_override".split())
 _RUN_FIELDS = tuple("id profile status outcome summary error metadata started_at ended_at".split())
 _COMMENT_FIELDS = ("author", "body", "created_at")
+# kanban_show's default comment rows: worker_context already renders the bodies.
+_COMMENT_REF_FIELDS = ("id", "author", "created_at")
 _EVENT_FIELDS = ("kind", "payload", "created_at", "run_id")
 _ATTACHMENT_FIELDS = tuple(
     "id filename content_type size uploaded_by stored_path created_at".split())
@@ -681,9 +735,41 @@ def inject_new_comments_from_env(agent: Any) -> bool:
 
 # --- Handlers ---
 
+# kanban_show: newest items per list in the compact view, the ``limit`` ceiling, and the
+# event tail of the default view.
+_SHOW_COMPACT_LIMIT = 5
+_SHOW_MAX_LIMIT = 50
+_SHOW_EVENTS_CAP = 50
+# Comment rows that carry their text (compact view, comments_after pages).
+_COMMENT_BODY_FIELDS = ("id", "author", "body", "created_at")
+
+
+def _ctx_module():
+    """``hermes_cli.kanban_db_context`` (the bounded comment/run reads and their caps), imported
+    on first use: it loads ``kanban_db``, which this module keeps out of sessions that never call a
+    kanban tool (see ``_board``)."""
+    from hermes_cli import kanban_db_context  # health: allow PLC0415 -- loads kanban_db (~150 ms, 27 modules); kept out of non-kanban sessions like _board's import
+    return kanban_db_context
+
+
 @_kanban_handler("kanban_show")
 def _handle_show(args: dict, **kw) -> str:
-    """Full task state: row, parents, children, comments, runs, last 50 events."""
+    """Task state: row, parents, children, comments, newest runs, last 50 events.
+    Comments: worker_context's bounded set, listed without bodies (worker_context
+    renders them); every comment with its full body only on request.
+
+    ``compact`` is the status view: no ``worker_context`` and no body, only the
+    newest ``limit`` comments (bodies capped like worker_context's), runs and
+    events, each list with a count of what it left out. ``comments_after`` pages
+    full comment bodies forward from a comment id in either view."""
+    include_all_comments = _parse_bool_arg(args, "include_all_comments")
+    compact = _parse_bool_arg(args, "compact")
+    limit = _show_int_arg(args, "limit", minimum=1, maximum=_SHOW_MAX_LIMIT)
+    if limit is None and compact:
+        limit = _SHOW_COMPACT_LIMIT
+    comments_after = _show_int_arg(args, "comments_after", minimum=0)
+    _check(not (include_all_comments and comments_after is not None),
+           "pass either include_all_comments or comments_after, not both")
     tid = _default_task_id(args.get("task_id"))
     if not tid:
         # No dispatcher task in scope and no explicit id: the caller asked "what
@@ -698,20 +784,92 @@ def _handle_show(args: dict, **kw) -> str:
         })
     with _board(args.get("board")) as (kb, conn):
         task = _existing_task(kb, conn, tid)
-        return json.dumps({
-            "task": _fields(task, _TASK_FIELDS),
+        runs, runs_omitted = _ctx_module().recent_runs(conn, tid, limit=limit)
+        all_events = kb.list_events(conn, tid)
+        events = all_events[-(limit or _SHOW_EVENTS_CAP):]
+        task_row = _fields(task, _TASK_FIELDS)
+        if compact:
+            task_row.pop("body", None)
+        out = {
+            "task": task_row,
             "parents": kb.parent_ids(conn, tid),
             # Non-terminal parents; on a running card this means the dependency
             # gate is not holding it and kanban_complete will refuse.
             "unsatisfied_parents": [
                 {"id": pid, "status": status} for pid, status in kb.unsatisfied_parents(conn, tid)],
             "children": kb.child_ids(conn, tid),
-            "comments": [_fields(c, _COMMENT_FIELDS) for c in kb.list_comments(conn, tid)],
+            **_show_comments(kb, conn, tid, compact=compact, limit=limit, after=comments_after,
+                             include_all=include_all_comments),
             # Capped; full log via CLI.
-            "events": [_fields(e, _EVENT_FIELDS) for e in kb.list_events(conn, tid)[-50:]],
-            "runs": [_fields(r, _RUN_FIELDS) for r in kb.list_runs(conn, tid)],
+            "events": [_fields(e, _EVENT_FIELDS) for e in events],
+            "events_omitted": len(all_events) - len(events),
+            # Newest runs, long fields capped; full history via `hermes kanban runs`.
+            "runs": [{n: r[n] for n in _RUN_FIELDS} for r in runs],
+            "runs_omitted": runs_omitted,
+        }
+        if compact:
+            out["note"] = _compact_show_note(tid, out, comments_after)
+        else:
             # Same string build_worker_context hands the dispatcher at spawn time.
-            "worker_context": kb.build_worker_context(conn, tid)})
+            out["worker_context"] = kb.build_worker_context(conn, tid)
+        return json.dumps(out)
+
+
+def _show_int_arg(args: dict, name: str, *, minimum: int,
+                  maximum: Optional[int] = None) -> Optional[int]:
+    """Optional integer argument within bounds; None when absent."""
+    value = args.get(name)
+    if value is None:
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise _Reject(f"{name} must be an integer") from None
+    _check(number >= minimum, f"{name} must be >= {minimum}")
+    _check(maximum is None or number <= maximum, f"{name} must be <= {maximum}")
+    return number
+
+
+def _show_comments(kb, conn, tid: str, *, compact: bool, limit: Optional[int],
+                   after: Optional[int], include_all: bool) -> dict[str, Any]:
+    """``comments`` + ``comments_omitted`` (comments on the card not in the list).
+
+    ``after``: full bodies of the comments with a greater id, oldest first, at most
+    ``limit`` (default: worker_context's comment count), plus the id to continue
+    from. ``include_all``: every comment, full body. Compact: the newest ``limit``
+    with bodies capped. Default: worker_context's set as id/author/time rows."""
+    ctx = _ctx_module()
+    if after is not None:
+        newer = kb.list_comments_after(conn, tid, after_id=after)
+        page = newer[:limit or ctx._CTX_MAX_COMMENTS]
+        total = len(kb.list_comments(conn, tid))
+        return {"comments": [_fields(c, _COMMENT_BODY_FIELDS) for c in page],
+                "comments_omitted": total - len(page),
+                "next_comments_after": page[-1].id if len(newer) > len(page) else None}
+    if include_all:
+        return {"comments": [_fields(c, _COMMENT_FIELDS) for c in kb.list_comments(conn, tid)],
+                "comments_omitted": 0}
+    comments, omitted = ctx.recent_comments(conn, tid, limit=limit)
+    fields = _COMMENT_BODY_FIELDS if compact else _COMMENT_REF_FIELDS
+    return {"comments": [_fields(c, fields) for c in comments], "comments_omitted": omitted}
+
+
+def _compact_show_note(tid: str, out: dict[str, Any], after: Optional[int]) -> str:
+    """Tell the reader of a compact view what it left out and how to get it."""
+    counts = {key: f"{len(out[key])} of {len(out[key]) + out[f'{key}_omitted']}"
+              for key in ("comments", "runs", "events")}
+    if after is None:
+        comments = (f"the newest {counts['comments']} comments (bodies cut at "
+                    f"{_ctx_module()._CTX_MAX_COMMENT_BYTES // 1024} KB)")
+    else:
+        comments = f"{counts['comments']} comments after id {after} (full bodies)"
+    return (
+        f"Compact status view of {tid}: worker_context and the task body are left out. "
+        f"Showing {comments}, the newest {counts['runs']} runs and the newest "
+        f"{counts['events']} events. For more: kanban_show(task_id='{tid}', compact=true, "
+        f"limit=<up to {_SHOW_MAX_LIMIT}>); comments_after=<comment id> for the full text of "
+        f"the comments after that id; include_all_comments=true for every comment; or "
+        f"kanban_show without compact for the full worker_context.")
 
 
 @_kanban_handler("kanban_list")
@@ -816,8 +974,13 @@ def _handle_complete(args: dict, **kw) -> str:
                 raise _Reject(
                     f"could not complete {tid}: unsatisfied parent dependencies: "
                     f"{detail}; complete the parents first (done or archived)")
-            _check(False, (task.last_failure_error if task else None) or
-                   f"could not complete {tid} (unknown id, stale run, or already terminal)")
+            # A stale run or a finished card is explained from the board; otherwise a
+            # completion gate (e.g. PR acceptance) recorded why on the card.
+            raise _Reject(
+                _refusal_from_state(kb, conn, tid, "kanban_complete", _COMPLETE_FROM)
+                or (task.last_failure_error if task else None)
+                or f"could not complete {tid}: the card changed during the call; check "
+                   f"kanban_show(task_id='{tid}', compact=true)")
         run = kb.latest_run(conn, tid)
         # Artifact staging is atomic with the completion write, so a worker that
         # read `kanban_attachments` before completing saw an empty list and has
@@ -855,8 +1018,12 @@ def _handle_block(args: dict, **kw) -> str:
                f"{sorted(_GOAL_MODE_BLOCK_ALLOWED_KINDS)} (got {kind!r}). If the task is actually "
                f"finished or cannot proceed for another reason, call kanban_complete instead — "
                f"the completion judge will evaluate it.")
-        ok = kb.block_task(conn, tid, reason=reason, kind=kind, expected_run_id=_worker_run_id(tid))
-        _check(ok, f"could not block {tid} (unknown id or not in running/ready)")
+        ok, fail_reason = kb.block_task(
+            conn, tid, reason=reason, kind=kind,
+            expected_run_id=_worker_run_id(tid), with_reason=True,
+        )
+        _check(ok, _refusal_from_state(kb, conn, tid, "kanban_block", _BLOCK_FROM, fail_reason)
+               or f"could not block {tid}: {fail_reason}")
         landed_kind = kb.get_task(conn, tid).block_kind
         extra: dict = {"block_kind": landed_kind}
         if kind == "dependency" and landed_kind != kind:
@@ -887,7 +1054,9 @@ def _handle_schedule(args: dict, **kw) -> str:
                "blocker, or kanban_complete so the completion judge can evaluate it.")
         ok = kb.schedule_task(
             conn, tid, reason=reason, expected_run_id=_worker_run_id(tid))
-        _check(ok, f"could not schedule {tid} (unknown id or not in todo/ready/running/blocked)")
+        _check(ok, _refusal_from_state(
+            kb, conn, tid, "kanban_schedule", ("todo", "ready", "running", "blocked"))
+            or f"could not schedule {tid}: the card changed during the call")
         return _ok_landed(kb, conn, tid, "scheduled", reason=reason)
 
 
@@ -962,7 +1131,8 @@ def _handle_heartbeat(args: dict, **kw) -> str:
         kb.heartbeat_claim(conn, tid, claimer=os.environ.get("HERMES_KANBAN_CLAIM_LOCK"))
         ok = kbd.heartbeat_worker(
             conn, tid, note=args.get("note"), expected_run_id=_worker_run_id(tid))
-        _check(ok, f"could not heartbeat {tid} (unknown id or not running)")
+        _check(ok, _refusal_from_state(kb, conn, tid, "kanban_heartbeat", ("running",))
+               or f"could not heartbeat {tid}: the card changed during the call; retry once")
         return _ok(task_id=tid)
 
 

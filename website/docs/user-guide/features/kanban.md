@@ -460,7 +460,7 @@ Dispatcher-owned workers receive their task lifecycle tools automatically.
 
 | Tool | Purpose | Required params |
 |---|---|---|
-| `kanban_show` | Read the current task (title, body, prior attempts, parent handoffs, comments, full pre-formatted `worker_context`). Defaults to the env's task id. | — |
+| `kanban_show` | Read the current task (title, body, prior attempts, parent handoffs, comments, full pre-formatted `worker_context`). Defaults to the env's task id. `runs` holds the newest 10 attempts with long fields capped (`runs_omitted` counts the rest; full history via `hermes kanban runs`). `comments` lists the newest comments without bodies, since `worker_context` already renders their text; pass `include_all_comments=true` to get every full comment. `compact=true` is the status view: no `worker_context` or body, only the newest `limit` (default 5) comments with text, runs and events, each with an `*_omitted` count; `comments_after=<id>` returns the full text of the comments after that id. | — |
 | `kanban_list` | List task summaries with filters for `assignee`, `status`, `tenant`, archived visibility, and limit. Intended for orchestrators discovering board work. | — |
 | `kanban_complete` | Finish with `summary` + `metadata` structured handoff. | at least one of `summary` / `result` |
 | `kanban_request_review` | Start same-card review with a durable `summary`, optional `metadata`, and optional reviewer profile. The task moves to `review`; this is not a block. | `summary` |

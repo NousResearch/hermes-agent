@@ -202,7 +202,8 @@ def test_cache_breaks_count_known_causes_once_and_unannounced_cold_reads_as_miss
         (_dims(**ROUTE, cause="toolset_change", prefix_diverged_at="not_measured"), 1)])
 
 
-def test_a_provider_miss_says_whether_hermes_changed_the_prompt_it_resent(direct_runtime, tmp_path):
+@pytest.mark.usefixtures("direct_runtime")
+def test_a_provider_miss_says_whether_hermes_changed_the_prompt_it_resent(tmp_path):
     """Each miss names the first piece of the previous answered request that differs: none when the
     prompt only grew (the provider dropped it), else the piece's kind. No content leaves."""
     agent = _agent()

@@ -185,17 +185,9 @@ class SharedMetricsSubscriber:
         with self._settled:
             entry = self._tickets[ticket]
             self._settled.wait_for(lambda: entry.seen >= entry.expected or not self._active, timeout)
+            # Expire under the same lock as __call__ so a late mark cannot persist after wait returns.
+            self._tickets.pop(ticket, None)
             return entry.saved
-
-    def _settle_ticket(self, ticket: str, saved: bool) -> None:
-        with self._settled:
-            entry = self._tickets.get(ticket)
-            if entry is None:  # untracked, or its caller stopped waiting
-                return
-            entry.seen += 1
-            entry.saved += saved and self._active
-            if entry.seen >= entry.expected:
-                self._settled.notify_all()
 
     def __call__(self, event: Any) -> None:
         metadata = getattr(event, "metadata", None)
@@ -206,13 +198,22 @@ class SharedMetricsSubscriber:
             ):
                 return
         ticket = metadata.get(COMMIT_TICKET_KEY) if isinstance(metadata, dict) else None
-        saved = False
-        try:
-            saved = self._record(event)
-        finally:
-            # Counted however it ended, so a store error wakes its waiter now, not at the timeout.
-            if ticket:
-                self._settle_ticket(ticket, saved)
+        if not ticket:
+            self._record(event)
+            return
+        with self._settled:
+            entry = self._tickets.get(ticket)
+            if entry is None:  # waiter timed out or aborted; drop so a caller retry never double-counts
+                return
+            saved = False
+            try:
+                saved = self._record(event)
+            finally:
+                # Counted however it ended, so a store error wakes its waiter now, not at the timeout.
+                entry.seen += 1
+                entry.saved += saved and self._active
+                if entry.seen >= entry.expected:
+                    self._settled.notify_all()
 
     def _record(self, event: Any) -> bool:
         """Persist every counter ``event`` satisfies; False on a store error or after deactivation."""

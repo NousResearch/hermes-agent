@@ -467,4 +467,45 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     const inserted = $sessions.get().find(r => r.id === 's-new-local')
     expect(inserted?.connection_id).toBe('local')
   })
+
+  it('updates a row when only unread changes (mark-read notice with identical message_count and last_active)', async () => {
+    setSessions([
+      makeSession({
+        id: 's-mark-read',
+        last_active: 1000,
+        message_count: 4,
+        preview: 'Hello',
+        title: 'Unread Chat',
+        unread: true
+      })
+    ])
+
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({
+        id: 's-mark-read',
+        last_active: 1000,
+        message_count: 4,
+        preview: 'Hello',
+        title: 'Unread Chat',
+        unread: false
+      })
+    )
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-mark-read']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(result).toEqual({ fallbackToFullRefresh: false, touchedArchived: false })
+    expect($sessions.get().find(r => r.id === 's-mark-read')?.unread).toBe(false)
+  })
 })

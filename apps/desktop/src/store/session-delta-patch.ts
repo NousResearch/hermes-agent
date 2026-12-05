@@ -156,6 +156,29 @@ function recencyOf(row: SessionInfo): number {
   return Number(row.last_active || row.started_at || 0)
 }
 
+function samePatchedSlice(prev: SessionInfo[], next: SessionInfo[]): boolean {
+  if (!sameCronSignature(prev, next)) {
+    return false
+  }
+
+  for (let idx = 0; idx < prev.length; idx += 1) {
+    const a = prev[idx]
+    const b = next[idx]
+
+    if (
+      Boolean(a.unread) !== Boolean(b.unread) ||
+      Boolean(a.pinned) !== Boolean(b.pinned) ||
+      Boolean(a.archived) !== Boolean(b.archived) ||
+      Boolean(a.is_active) !== Boolean(b.is_active) ||
+      (a.project_id ?? null) !== (b.project_id ?? null)
+    ) {
+      return false
+    }
+  }
+
+  return true
+}
+
 function upsertInSlice(
   setter: (updater: (prev: SessionInfo[]) => SessionInfo[]) => void,
   owner: { connectionId: null | string; profile: string },
@@ -170,7 +193,7 @@ function upsertInSlice(
 
     next.sort((a, b) => recencyOf(b) - recencyOf(a))
 
-    return sameCronSignature(prev, next) ? prev : next
+    return samePatchedSlice(prev, next) ? prev : next
   })
 }
 

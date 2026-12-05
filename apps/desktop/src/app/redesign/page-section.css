@@ -1,0 +1,218 @@
+/* Shared Portal section header and bleeding card primitive (HADESK-379).
+   Every redesigned page hangs its text (page title, section headers, row labels, trailing values
+   and controls) on one left and right text edge. Cards bleed outward by --portal-settings-inset
+   (24px, 16px under 640px) and pad inward by the same inset with 8px block padding and no border.
+   Gated under :root[data-shell='portal'] so Classic stays untouched. */
+
+:root[data-shell='portal'] .portal-section {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 0.75rem;
+}
+
+:root[data-shell='portal'] .portal-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  min-width: 0;
+  padding-inline: 0;
+}
+
+:root[data-shell='portal'] .portal-section-head > :is(h2, h3) {
+  margin: 0;
+  min-width: 0;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-section-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: var(--portal-settings-section-line);
+}
+
+:root[data-shell='portal'] .portal-section-trailing {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.75rem;
+  margin-inline-start: auto;
+}
+
+:root[data-shell='portal'] .portal-section-meta {
+  flex-shrink: 0;
+  color: var(--portal-nav-count-ink);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+:root[data-shell='portal'] .portal-section-description {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--ui-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.4;
+}
+
+/* The one card surface: 24px bleed (16px under 640px), 8px block padding, fill only, no border. */
+:root[data-shell='portal'] .portal-card {
+  min-width: 0;
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+  padding: var(--portal-card-pad-block) var(--portal-settings-inset);
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--ui-bg-card);
+}
+
+/* Content clips to the rounded fill at zero specificity, so a card that scrolls its own content
+   (the Library and run-history tables' overflow-x: auto) still scrolls instead of cutting it off. */
+:where(:root[data-shell='portal'] .portal-card) {
+  overflow: clip;
+}
+
+/* Constrained containers (Messaging detail pane, dialogs) keep the borderless fill without bleed. */
+:root[data-shell='portal'] .portal-card[data-bleed='false'] {
+  margin-inline: 0;
+  padding: 0.75rem 1rem;
+}
+
+/* A card nested inside another card or disclosure body yields its bleed and fill to the outer card. */
+:root[data-shell='portal'] :is(.portal-card, .global-settings-disclosure-body) .portal-card {
+  margin-inline: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+/* The one hover for a full-width row in a bleeding card (Settings link and add rows, agent overview
+   rows, the instructions preview, routine rows): the row keeps padding-inline: 0 so its text and
+   controls stay on the exact text edge, and the highlight bleeds to the card's edges. The bleed is
+   part of the row's click target too (a pointer on a pseudo-element targets its element), so the
+   whole band it paints activates the row. The gate and the hover state add no specificity, so a
+   row's own stylesheet can narrow the bleed. */
+:where(:root[data-shell='portal'] .portal-card) .portal-row-bleed-hover {
+  position: relative;
+  isolation: isolate;
+}
+
+:where(:root[data-shell='portal'] .portal-card) .portal-row-bleed-hover::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  inset-inline: calc(-1 * var(--portal-settings-inset));
+  background: transparent;
+}
+
+:where(:root[data-shell='portal'] .portal-card) .portal-row-bleed-hover:where(:hover:not(:disabled))::before {
+  background: var(--portal-surface-row-hover);
+}
+
+/* Standalone empty states on rail pages bleed with the shared card geometry. */
+:root[data-shell='portal']
+  [data-page-surface]
+  :is(.page-stage, .page-search-body)
+  [data-slot='empty-state']:not(:is(.portal-card, .global-settings-card, .agent-settings-card) *) {
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+  padding-inline: var(--portal-settings-inset);
+}
+
+/* ── Shared Market card bleed (HADESK-379) ──
+   Catalog cards stay gated on Portal so Classic's layout and radial aura stay untouched. Every
+   Market card surface bleeds by --portal-settings-inset and pads its text back to the text edge. */
+:root[data-shell='portal'] .catalog-featured-track,
+:root[data-shell='portal'] [data-catalog-section='featured'] > [data-catalog-card][data-catalog-variant='hero'],
+:root[data-shell='portal'] .catalog-bento,
+:root[data-shell='portal'] .catalog-feature-row,
+:root[data-shell='portal'] .catalog-banner-list,
+:root[data-shell='portal'] .catalog-developer,
+:root[data-shell='portal'] .catalog-filtered-results > :is(.masonry, .catalog-grid),
+:root[data-shell='portal'] [data-catalog-skeleton] .catalog-skeleton-hero,
+:root[data-shell='portal'] [data-catalog-skeleton] .catalog-skeleton-grid {
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+}
+
+:root[data-shell='portal'] .catalog-featured-track {
+  border-radius: var(--portal-radius-settings-card);
+}
+
+:root[data-shell='portal'] [data-catalog-card] {
+  border-radius: var(--portal-radius-settings-card);
+}
+
+:root[data-shell='portal'] [data-catalog-card][data-catalog-variant='hero'] {
+  padding-inline: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal'] [data-catalog-card][data-catalog-variant='horizontal'] {
+  padding-inline: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal']
+  [data-catalog-card]:is([data-catalog-variant='showcase'], [data-catalog-variant='compact'])
+  > :is(.catalog-card-topline, .catalog-card-copy, .catalog-card-metadata, .catalog-card-dates, .catalog-card-footer) {
+  padding-inline: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal']
+  .catalog-filtered-results
+  [data-catalog-card]
+  > :is(.catalog-card-copy, .catalog-card-metadata, .catalog-card-dates, .catalog-card-footer) {
+  padding-inline: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal'] .catalog-developer {
+  width: calc(100% + 2 * var(--portal-settings-inset));
+  padding-inline: var(--portal-settings-inset);
+  border-radius: var(--portal-radius-settings-card);
+}
+
+/* Agent settings fallback grids (main model / config grids without a SettingsCard wrapper) share
+   the exact card bleed, padding and borderless surface. */
+:root[data-shell='portal'] .agent-settings-main-model > .grid,
+:root[data-shell='portal'] .agent-settings-body [data-slot='settings-content'] > div > .grid,
+:root[data-shell='portal'] .agent-settings-instructions {
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+  padding: var(--portal-card-pad-block) var(--portal-settings-inset);
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--ui-bg-card);
+}
+
+:root[data-shell='portal'] .agent-settings-instructions {
+  padding: 0;
+  overflow: clip;
+}
+
+:root[data-shell='portal'] .agent-settings-instructions .agent-settings-instructions-footer {
+  padding-inline: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal'] .agent-settings-instructions .cm-content {
+  padding-inline: var(--portal-settings-inset);
+}
+
+/* Agent capability expanded rows and "Show all" buttons keep text on the text edge while bleeding
+   the expanded tint or hover highlight to the card edge. */
+:root[data-shell='portal'] .portal-card.agent-capability-rows > .agent-capability-row[data-expanded],
+:root[data-shell='portal'] .portal-card.agent-capability-rows > [data-slot='connector-row-card'],
+:root[data-shell='portal'] .portal-card.agent-capability-rows > .agent-capability-show-all {
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+  padding-inline: var(--portal-settings-inset);
+}
+
+:root[data-shell='portal'] .portal-card.agent-capability-rows > .agent-capability-show-all {
+  width: calc(100% + 2 * var(--portal-settings-inset));
+}
+
+/* Safety mode radio rows inside the bleeding card keep icon/title/radio on the text edge while
+   hover and selected tints span the full card width. */
+:root[data-shell='portal'] .portal-card.portal-safety-options > .portal-safety-mode {
+  margin-inline: calc(-1 * var(--portal-settings-inset));
+  padding-inline: var(--portal-settings-inset);
+}
+

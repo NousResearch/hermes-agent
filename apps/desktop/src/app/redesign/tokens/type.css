@@ -47,6 +47,11 @@
   --portal-type-meta-size: 0.75rem;
   /* Nav counts, tags, keycaps, the "You" label (1036:7434). */
   --portal-type-micro-size: 0.75rem;
+  /* The simplified composer's own two steps (HADESK-378, Yuna's prototype): the editor is 15/22, the
+     queued line and the sub-row's pills ride the prototype's 13. */
+  --portal-type-composer-size: 0.9375rem;
+  --portal-type-composer-line: 1.375rem;
+  --portal-type-compact-size: 0.8125rem;
   /* UPPERCASE group labels, table headers, stat labels, menu labels (1036:7408). */
   --portal-type-caption-size: 0.75rem;
   /* UPPERCASE DEFAULT / RUNNING / EMPTY chips (1036:7318). */
@@ -65,18 +70,21 @@
   --portal-settings-section-line: 1.25rem;
   --portal-settings-meta-font: var(--portal-font-body);
 
-  /* Weights: Display ExtraLight 200 and Light 300, Body Regular 400, UI Medium 500, SemiBold 600. */
-  --portal-weight-extralight: 200;
+  /* Weights (HADESK-332): Oswald display headers stay Regular 400; Mona Sans shifts up one step
+     (400 -> 500, 500 -> 600, 600/700 unchanged) for legibility on dark surfaces. */
+  --portal-weight-display: 400;
   --portal-weight-light: 300;
-  --portal-weight-regular: 400;
-  --portal-weight-medium: 500;
+  --portal-weight-regular: 500;
+  --portal-weight-medium: 600;
   --portal-weight-semibold: 600;
+  --font-weight-normal: 500;
+  --font-weight-medium: 600;
 
-  /* Tracking per role: page titles take -3px, other display titles tighten a hair, small UI opens up,
+  /* Tracking per role: display headers take -1px (HADESK-332), small UI opens up,
      captions and chips open most. */
-  --portal-tracking-title: -3px;
-  --portal-tracking-overview: -0.03em;
-  --portal-tracking-display: -0.01em;
+  --portal-tracking-title: -1px;
+  --portal-tracking-overview: -1px;
+  --portal-tracking-display: -1px;
   --portal-tracking-ui: 0.01em;
   --portal-tracking-chip: 0.04em;
   --portal-tracking-caption: 0.06em;

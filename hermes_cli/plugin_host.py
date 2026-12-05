@@ -176,8 +176,8 @@ class PluginHost:
 
     def ensure_started(self) -> Channel:
         with self._lock:
-            if self.alive:
-                return self._channel  # type: ignore[return-value]
+            if self.alive and self._channel is not None:
+                return self._channel
             self._stopping = False
             home = Path(self._manager.owner_home)  # at each start: a renamed link's old name leads nowhere
             if home != self._home or self._context_stale:

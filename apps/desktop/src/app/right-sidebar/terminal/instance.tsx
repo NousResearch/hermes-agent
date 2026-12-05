@@ -18,7 +18,7 @@ const INSTANCE_CLASS = 'absolute inset-0 flex flex-col bg-(--ui-terminal-surface
 // WebGL fast-path paints the canvas from ITheme.background instead) — both
 // resolve to the same token, so the two renderers can't disagree.
 const HOST_CLASS =
-  'h-full min-h-0 overflow-hidden text-(--ui-text-secondary) [&_.xterm]:h-full [&_.xterm-screen]:bg-(--ui-terminal-surface-background)! [&_.xterm-viewport]:bg-(--ui-terminal-surface-background)!'
+  'min-h-0 flex-1 overflow-hidden text-(--ui-text-secondary) [&_.xterm]:h-full [&_.xterm-screen]:bg-(--ui-terminal-surface-background)! [&_.xterm-viewport]:bg-(--ui-terminal-surface-background)!'
 
 interface TerminalInstanceProps {
   id: string
@@ -92,7 +92,7 @@ export function TerminalInstance({
       )}
       {/* Outer div paints the terminal inset; inner div is the xterm host so the
           canvas sizes to the content area and p-2 stays as terminal padding. */}
-      <div className={HOST_CLASS} ref={hostRef} />
+      <div className={HOST_CLASS} data-xterm-host="" ref={hostRef} />
     </div>
   )
 }
@@ -128,7 +128,7 @@ export function AgentTerminalInstance({ active, id, procId }: AgentTerminalInsta
           {t.rightSidebar.terminalOpenInteractive}
         </Button>
       </div>
-      <div className={HOST_CLASS} ref={hostRef} />
+      <div className={HOST_CLASS} data-xterm-host="" ref={hostRef} />
     </div>
   )
 }

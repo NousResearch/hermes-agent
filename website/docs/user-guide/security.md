@@ -262,9 +262,18 @@ session, or a turn a Kanban wake, a background process or a delegation result st
 `cron_mode`/`unattended_mode` is `deny`, refuses these instead:
 
 - `gh pr merge`
-- `gh release create` / `gh release delete`
+- `gh release create` / `gh release delete`, and `gh release edit` (its own rule key)
 - `gh api` writes: `-X`/`--method` POST, PUT, PATCH or DELETE, field flags (`-f`/`-F`/`--input`) on a REST endpoint, and GraphQL mutations
-- `git push` to `main` or `master` (including `HEAD:main`, `+main`, `:main` and `--delete main`), `git push --all` and `--mirror`
+- `git push` to `main` or `master` (including `HEAD:main`, `+main`, `:main` and `--delete main`), `git push --all` and `--mirror`, past any git global options (`git --git-dir=<repo>/.git push origin main`)
+
+A `-q` run counts as yours unless a Hermes turn launched it. A `hermes chat -q` that a Hermes turn
+ran (from its terminal tool, a background process, `execute_code` or a delegate) and every
+[Kanban](./features/kanban.md) worker is that turn's request, not yours: under
+`single_query_mode: deny` it refuses the writes above too, so a woken turn cannot get a merge through
+by running `hermes chat -q "merge PR 5"`. The terminal tool stamps each command it runs, and the `-q`
+reads only its own environment, never the processes above it, so a `-q` you type in your own shell
+is always yours. Under a pseudo-terminal such a Hermes-launched `-q` still runs single-query instead
+of opening an interactive session. A command that deliberately strips the stamp is not caught.
 
 A push to any other branch still runs, so cron jobs and woken turns keep pushing their work branches.
 To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.

@@ -448,33 +448,28 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             with _profile_runtime_scope(Path(profile_home)):
                 return await self._execute_mcp_reload(event)
         try:
-            from tools.mcp.lifecycle import shutdown_mcp_servers
-            from tools.mcp.discovery import discover_mcp_tools, retry_mcp_connections_now
-            from tools.mcp.client import _servers, _lock, _server_visible_in_scope
+            from tools.mcp.runtime import (
+                filter_mcp_tools_for_servers,
+                shutdown_mcp_servers,
+                visible_mcp_server_names,
+            )
+            from tools.mcp.manager import discover_mcp_tools, retry_mcp_connections_now
             from agent.tool_snapshot import reprobe_tool_availability
-            from tools.mcp.scope import _key_name
             from tools.registry import registry
 
             reload_scope = registry.current_scope_key() if multiplex else None
 
-            def _scoped_server_names() -> set:
-                with _lock:
-                    return {_key_name(key) for key in _servers if _server_visible_in_scope(key, reload_scope)}
-
-            old_servers = _scoped_server_names()
+            old_servers = visible_mcp_server_names(reload_scope)
             await self._run_in_executor_with_context(lambda: shutdown_mcp_servers(scope=reload_scope))
-            # Explicit reload re-probes availability and retries cooled-down connections once.
             reprobe_tool_availability()
-            from tools.mcp.oauth import suppress_interactive_oauth
+            from tools.mcp.auth import suppress_interactive_oauth
             with suppress_interactive_oauth():
                 await self._run_in_executor_with_context(retry_mcp_connections_now)
                 new_tools = await self._run_in_executor_with_context(discover_mcp_tools)
 
-            connected_servers = _scoped_server_names()
+            connected_servers = visible_mcp_server_names(reload_scope)
             if reload_scope is not None:
-                from tools.mcp.client import _mcp_tool_server_names
-                with _lock:
-                    new_tools = [n for n in new_tools if _mcp_tool_server_names.get(n) in connected_servers]
+                new_tools = filter_mcp_tools_for_servers(new_tools, connected_servers)
             # (label, i18n key, names); i18n lines list reconnected first, the injected note added first.
             changes = (
                 ("Reconnected", "gateway.reload_mcp.reconnected", connected_servers & old_servers),
@@ -484,7 +479,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             lines = [t("gateway.reload_mcp.header")] + [
                 t(key, names=", ".join(sorted(names))) for _label, key, names in changes if names
             ]
-            from tools.mcp.discovery import mcp_servers_not_connected
+            from tools.mcp.manager import mcp_servers_not_connected
             failed = await self._run_in_executor_with_context(mcp_servers_not_connected)
             lines.append(t("gateway.reload_mcp.none_connected") if not connected_servers else t(
                 "gateway.reload_mcp.tools_available", tools=len(new_tools), servers=len(connected_servers)))
@@ -645,7 +640,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         # OpenAI chat format. The remote keeps continuity via X-Hermes-Session-Id; send the current
         # message plus a compact text-only history for a remote that has none yet.
-        api_messages: list[dict[str, str]] = [{"role": "system", "content": context_prompt}] if context_prompt else []
+        api_messages: list[dict[str, Any]] = [{"role": "system", "content": context_prompt}] if context_prompt else []
         api_messages += [
             {"role": msg.get("role"), "content": msg.get("content")}
             for msg in history if msg.get("role") in {"user", "assistant"} and msg.get("content")
@@ -1623,7 +1618,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _interrupt_depth, history, _status_thread_metadata = (
             turn_ctx._interrupt_depth, turn_ctx.history, turn_ctx._status_thread_metadata,
         )
-        logger.debug("Processing pending message: '%s...'", pending[:40])
+        logger.debug("Processing pending message: '%s...'", (pending or "")[:40])
 
         # Clear the interrupt event so the recursive _run_agent isn't re-interrupted (infinite loop).
         _active = getattr(adapter, "_active_sessions", None) if adapter else None

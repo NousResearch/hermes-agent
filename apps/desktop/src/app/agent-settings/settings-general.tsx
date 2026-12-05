@@ -35,6 +35,7 @@ import {
 import { $profileColors, setProfileColor } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { PageCard, PageSection } from '../redesign/page-section'
 import { ListRow, ToggleRow } from '../settings/primitives'
 import { settingsScopeLabel } from '../settings/profile-scope'
 
@@ -268,13 +269,12 @@ export function AgentInstructionsSettings({ owner }: { owner: AgentSettingsOwner
   return (
     <>
       {soul.data.exists === false && <p>{t.profiles.soulMissing}</p>}
-      <section className="agent-settings-instructions-section">
-        {redesign && (
-          <header>
-            <h3>SOUL.md</h3>
-            <p>{c.soulDescription}</p>
-          </header>
-        )}
+      <PageSection
+        className="agent-settings-instructions-section"
+        description={redesign ? c.soulDescription : undefined}
+        heading="h3"
+        title={redesign ? 'SOUL.md' : undefined}
+      >
         <div className="agent-settings-instructions">
           <CodeEditor
             className="rounded-none border-0"
@@ -302,7 +302,7 @@ export function AgentInstructionsSettings({ owner }: { owner: AgentSettingsOwner
             </Button>
           </div>
         </div>
-      </section>
+      </PageSection>
       {draft.error && <p role="alert">{draft.error}</p>}
     </>
   )
@@ -313,13 +313,12 @@ interface AgentSettingsGroupProps {
   children: ReactNode
 }
 
-/** A titled card of settings rows (895:9666): 15 Medium heading, 12px to an r4 card. */
+/** A titled card of settings rows on the shared borderless bleeding card (HADESK-379). */
 function AgentSettingsGroup({ title, children }: AgentSettingsGroupProps) {
   return (
-    <section className="agent-settings-group">
-      <h3>{title}</h3>
-      <div className="agent-settings-card">{children}</div>
-    </section>
+    <PageSection className="agent-settings-group" heading="h3" title={title}>
+      <PageCard className="agent-settings-card">{children}</PageCard>
+    </PageSection>
   )
 }
 
@@ -372,9 +371,7 @@ function normalizeAvatarPhoto(file: File, edge = 256): Promise<string> {
         canvas.width = edge
         canvas.height = edge
         const side = Math.min(width, height)
-        canvas
-          .getContext('2d')!
-          .drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, edge, edge)
+        canvas.getContext('2d')!.drawImage(image, (width - side) / 2, (height - side) / 2, side, side, 0, 0, edge, edge)
         resolve(canvas.toDataURL('image/png'))
       } catch (error) {
         reject(error)

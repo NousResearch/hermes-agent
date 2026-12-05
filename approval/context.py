@@ -9,7 +9,9 @@ import contextvars
 import logging
 import os
 from agent.i18n import t
+from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
+from gateway.session_finite import finite_turn_required, hermes_launched_turn
 from hermes_cli.config import cfg_get
 from utils import env_var_enabled, is_truthy_value
 
@@ -246,6 +248,16 @@ def _is_single_query_approval_context() -> bool:
         if finite_turn_required() is True:
             return True
     return is_truthy_value(_session_env("HERMES_SINGLE_QUERY_SESSION"))
+
+
+def _is_hermes_launched_single_query() -> bool:
+    """True when a Hermes turn, not a person, started this single-query run: its ``hermes chat -q`` ran
+    under the terminal tool (a Kanban wake's command, a background process, a delegate) or it is a
+    Kanban worker. A gateway-admitted turn reads the admission (``hermes_launched``, which the CLI sends
+    from :mod:`agent.turn_lineage`); an in-process ``-q`` reads that lineage directly."""
+    if finite_turn_required() is not None:
+        return hermes_launched_turn()
+    return launched_by_hermes_turn()
 
 
 def _no_user_can_answer() -> bool:

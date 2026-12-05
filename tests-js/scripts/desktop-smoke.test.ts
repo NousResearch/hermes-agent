@@ -438,7 +438,6 @@ test('source launch restores only an explicitly captured exact editable root', (
     'expect-commit': 'a'.repeat(40), 'launch-spec': specPath }
 
   const writeSpec = (sourceRoot: string): void => {
-    // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- This is the existing launch-capture wire field.
     fs.writeFileSync(specPath, JSON.stringify({ argv: [process.execPath], cwd: home, matchedShape: 'packaged',
       env: { HERMES_DESKTOP_PYTHON: process.execPath, HERMES_PYTHON_SRC_ROOT: sourceRoot } }))
   }

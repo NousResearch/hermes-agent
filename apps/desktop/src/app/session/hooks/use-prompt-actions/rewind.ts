@@ -27,6 +27,7 @@ import type { ConfirmRequest } from '@/store/confirm'
 
 import {
   appendText,
+  isAdmittedFailedTurn,
   isFailedUserTurn,
   isSessionBusyError,
   isVisibleUserMessage,
@@ -610,12 +611,16 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
   // Failed turn: the user msg never reached the gateway, so any truncation
   // address would mis-aim (#86573/#86623) — resubmit plainly instead.
   const isFailedTurn = isFailedUserTurn(messages, userIndex)
+  // A stored prompt whose turn failed (free-plan refusal, rejected key, ...): the
+  // retry is a new admission that replaces it, not another candidate answer.
+  const replacesFailure =
+    targetAssistant?.errorSurface?.code === 'free_plan_limit' || isAdmittedFailedTurn(messages, userIndex)
 
   return {
     branchGroupId: targetAssistant?.branchGroupId ?? branchGroupForUser(userMessage),
     confirmDeepTruncate: false,
     sourceText: text,
-    ...(targetAssistant?.errorSurface?.code === 'free_plan_limit' ? { submissionId: randomUuid() } : {}),
+    ...(replacesFailure ? { submissionId: randomUuid() } : {}),
     text,
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, userIndex),
     truncateMessageId: isFailedTurn ? undefined : userMessage.id,

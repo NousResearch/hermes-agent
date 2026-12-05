@@ -72,6 +72,7 @@ export const zhHantSettings = {
     plugins: {
       openFolder: '開啟桌面外掛資料夾',
       installModal: {
+        runInBackground: '在背景執行',
         installUncertain:
           'Hermes 已停止等待安裝結果，但外掛可能仍在安裝中。請關閉此視窗，重新掃描外掛清單後再嘗試安裝。',
         installFromGit: '從 Git 安裝',
@@ -131,8 +132,10 @@ export const zhHantSettings = {
       keysTools: '工具',
       keysSettings: '設定',
       mcp: 'MCP',
-      archivedChats: '已封存聊天',
+      archivedChats: '已封存對話',
       sessions: '工作階段',
+      usage: '用量',
+      system: '系統',
       backup: '備份與移轉',
       backupOnly: '備份',
       about: '關於',
@@ -305,7 +308,7 @@ export const zhHantSettings = {
     modeOptions: {
       light: { label: '明亮', description: '明亮的桌面介面' },
       dark: { label: '深色', description: '降低眩光的工作區' },
-      system: { label: '跟隨系統', description: '跟隨作業系統外觀' }
+      system: { label: '自動', description: '跟隨作業系統外觀' }
     },
     appearance: {
       redesign: {
@@ -1086,7 +1089,14 @@ export const zhHantSettings = {
     },
     search: {
       placeholder: '搜尋所有設定...',
-      pill: '搜尋'
+      pill: '搜尋',
+      menuPlaceholder: '搜尋設定...',
+      menuLabel: '搜尋設定',
+      appearancePlaceholder: '搜尋外觀...',
+      advancedPlaceholder: '搜尋進階設定...',
+      noResults: query => `沒有符合「${query}」的設定。`,
+      searchAll: '搜尋所有設定',
+      agentPrefix: '代理程式'
     },
     profileScope: {
       appliesTo: '套用至',
@@ -1175,6 +1185,8 @@ export const zhHantSettings = {
       moaAggregator: '聚合模型',
       moaAggregatorBilled: '執行模型 · 整個運行在此計費',
       moaReferenceHint: '默認每輪僅建議一次',
+      moaNotConnected: '未連接',
+      moaOpenProviders: '開啟提供方',
       tasks: {
         vision: { label: '視覺', hint: '圖片分析' },
         compression: { label: '壓縮', hint: '上下文壓縮' },
@@ -1372,9 +1384,9 @@ export const zhHantSettings = {
         invoices: '發票',
         plan: '方案',
         paymentAndCredits: '支付與額度',
-        usage: '用量'
+        usage: '方案限制'
       },
-      usage: { title: '用量' },
+      usage: { title: '方案限制' },
       buyCredits: {
         customAmount: '自訂儲值金額',
         title: '立即購買額度',

@@ -874,6 +874,7 @@ export interface ModelCapabilities {
   fast: boolean
   ultrafast?: boolean
   daybreak?: boolean
+  context_window?: number | null
   reasoning: boolean
   can_disable_reasoning?: boolean | null
 }
@@ -2806,6 +2807,7 @@ export interface ProjectTreeSession {
   cwd?: string | null
   git_branch?: string | null
   git_repo_root?: string | null
+  project_id?: string | null
   parent_session_id?: string | null
   pinned?: boolean | null
   unread?: boolean | null
@@ -4496,7 +4498,7 @@ export interface McpServersStatusResult {
   servers: McpServerRuntimeRow[]
   checked_at: number
 }
-/** Safe projection of ``tools.mcp.discovery.get_mcp_status`` rows. */
+/** Safe projection of ``tools.mcp.manager.get_mcp_status`` rows. */
 export interface McpServerRuntimeRow {
   name: string
   transport: string
@@ -4953,15 +4955,18 @@ export interface SessionMutateResult {
   revision?: number | null
   [key: string]: unknown
 }
-/** Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as ``hermes sessions prune`` builds them) or ``never_active_days`` (``--never-active``). */
+/** Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the dashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's delete-empty sweep). */
 export interface SessionPruneParams {
   filters?: Record<string, unknown> | null
   never_active_days?: number | null
+  ids?: string[] | null
+  empty?: boolean | null
 }
 export interface SessionPruneResult {
   deleted: number
   routing_deleted?: number | null
   skipped?: number | null
+  skipped_ids?: string[] | null
 }
 export interface CommandObserveParams {
   session_id: string
@@ -5329,6 +5334,7 @@ export interface CanonicalCreateParams {
   source?: 'cli' | 'tui' | 'gui' | 'acp' | 'tool' | 'oneshot'
   cwd?: string | null
   row_cwd?: string | null
+  project_id?: string | null
   model?: string | null
   provider?: string | null
   base_url?: string | null
@@ -5565,6 +5571,7 @@ export interface CanonicalSubmitParams {
   attachments?: CanonicalAttachment[] | null
   finite?: boolean
   unattended?: boolean
+  hermes_launched?: boolean
   surface?: string | null
   voice_context?: string | null
   interrupted?: boolean
@@ -7386,7 +7393,7 @@ export interface CanonicalRpcMethods {
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
-  /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners. */
+  /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones. */
   'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
   'session.redirect': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
   'session.resume': { params: CanonicalResumeParams; result: CanonicalSnapshot }

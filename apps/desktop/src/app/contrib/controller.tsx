@@ -5,12 +5,12 @@ import '../redesign/portal-shell.css'
 import '../redesign/portal-controls.css'
 import '../redesign/portal-floating.css'
 import '../redesign/portal-pages.css'
+import '../redesign/page-section.css'
 
 import { useStore } from '@nanostores/react'
 import { atom, computed } from 'nanostores'
 import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } from 'react'
 
-import { chatItemsCopy } from '@/app/chat/items/chat-items-copy'
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
 import { PALETTE_AREA, type PaletteContribution, paletteToggle } from '@/app/command-palette/contrib'
@@ -56,7 +56,6 @@ import { Slot } from '@/contrib/react/slot'
 import { registry } from '@/contrib/registry'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import { LocalizedTabTitle, translateNow } from '@/i18n'
-import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { NEW_SESSION_TITLE, sessionTitle as storedSessionTitle } from '@/lib/chat-runtime'
 import {
   Download,
@@ -72,7 +71,6 @@ import {
 import { type KeybindContribution, KEYBINDS_AREA } from '@/lib/keybinds/actions'
 import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from '@/lib/transcript-directives'
 import { setYoloEnabled } from '@/lib/yolo-session'
-import { $chatItemsOpen, CHAT_ITEMS_PANE_ID, closeChatItems, openChatItems } from '@/store/chat-items'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { watchDeadSessionPrune } from '@/store/dead-session-prune'
 import { watchInbox } from '@/store/inbox'
@@ -147,7 +145,7 @@ import { bindBotsPaneToShell } from './bots-pane-shell'
 import { DeveloperRail } from './developer-rail'
 import { BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-presets'
 import { bindLayoutSides } from './layout-sides'
-import { ChatItemsPane, ChatItemsTabTitle, FilesPane, LogsPane, ReviewPaneContent } from './panes'
+import { FilesPane, LogsPane, ReviewPaneContent } from './panes'
 import { PluginPreviewConsentDialog } from './plugin-preview-consent-dialog'
 import { LayoutTreeCover } from './route-cover'
 import { ContribWiring, WiredPane } from './wiring'
@@ -276,7 +274,6 @@ const renderOverviewPane = () => idle(<OverviewPane />)
 const renderTerminalPane = () => <WiredPane part="terminal" />
 const renderFilesPane = () => idle(<FilesPane />)
 const renderReviewPane = () => idle(<ReviewPaneContent />)
-const renderChatItemsPane = () => idle(<ChatItemsPane />)
 
 const toolPanes = (portal: boolean) => [
   {
@@ -355,25 +352,6 @@ const toolPanes = (portal: boolean) => [
       tabTitleText: () => translateNow('sidebar.review')
     },
     render: renderReviewPane
-  },
-  {
-    id: CHAT_ITEMS_PANE_ID,
-    area: 'panes',
-    title: chatItemsCopy(getRuntimeI18nLocale()).pane,
-    // The chat's artifacts, files and links (redesign only: bound hidden in classic below). It
-    // docks beside the chat and joins the tools' one panel and width when revealed.
-    data: {
-      placement: 'right',
-      collapsible: true,
-      dock: { pane: 'workspace', pos: 'right' },
-      ...(portal
-        ? developerToolSizing(FILE_BROWSER_MIN_WIDTH)
-        : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
-      tabLead: portal ? () => <Codicon name="library" size="0.8125rem" /> : undefined,
-      tabTitle: () => <ChatItemsTabTitle />,
-      tabTitleText: () => chatItemsCopy(getRuntimeI18nLocale()).pane
-    },
-    render: renderChatItemsPane
   }
 ]
 registry.registerMany(toolPanes($portalShell.get()))
@@ -706,13 +684,6 @@ bindPaneVisibility(
   computed([$overviewOpen, $portalShell], (open, portal) => open && portal),
   closeOverviewPane,
   openOverviewPane
-)
-// The chat's items: the redesign's, shown when asked for (side panel, Overview "Items [n] ›").
-bindPaneVisibility(
-  CHAT_ITEMS_PANE_ID,
-  computed([$chatItemsOpen, $portalShell], (open, portal) => open && portal),
-  closeChatItems,
-  openChatItems
 )
 // hide it completely. PersistentTerminal keeps the shells alive in either case.
 bindToolPaneCollapse(

@@ -21,8 +21,10 @@
 :where(:root[data-shell='portal']) [data-page-surface] :is(.page-stage, .management-panel.page-stage) {
   --page-stage-nav: 0px;
   --page-stage-scrollbar: 0px;
+  /* Reserve the scrollbar width on top of the floor inset so a scrolling stage's padding box never
+     shrinks below --page-content-inset (which cards bleed across via --portal-settings-inset). */
   --page-stage-gutter: max(
-    var(--page-content-inset),
+    calc(var(--page-content-inset) + var(--page-stage-scrollbar)),
     (100% - var(--page-stage-nav) - var(--portal-column-page)) / 2
   );
   /* The column's two paddings. They ride the box that scrolls — the stage itself, or the scroller
@@ -74,19 +76,29 @@
   padding-block: var(--portal-page-top) 0;
 }
 
-/* The agent page's frame starts at its eyebrow top, as the loaded page does (agent-settings.css). */
-:where(:root[data-shell='portal']) [data-page-surface] .management-panel.page-frame-fallback.page-frame-eyebrow {
-  padding-block: var(--portal-page-eyebrow-top) 0;
+/* The agent page's frame starts where the loaded page's breadcrumb does, so the H1 lands at the
+   same y (agent-settings.css). */
+:where(:root[data-shell='portal'])
+  [data-page-surface]
+  .management-panel.page-frame-fallback.page-frame-breadcrumb {
+  padding-block: var(--portal-page-top-breadcrumb) 0;
 }
 
 /* Loading placeholders, on every redesigned surface: the token block, never the classic accent. */
 :root[data-shell='portal'] [data-slot='skeleton'],
 :where(:root[data-shell='portal']) .page-frame-skeleton-title,
 :where(:root[data-shell='portal']) .page-frame-skeleton-line,
+:where(:root[data-shell='portal']) .page-frame-skeleton-breadcrumb,
 :where(:root[data-shell='portal']) .page-frame-skeleton-eyebrow,
 :where(:root[data-shell='portal']) .page-frame-skeleton-tile {
   border-radius: var(--portal-radius-chip);
   background-color: var(--portal-surface-skeleton);
+}
+
+:where(:root[data-shell='portal']) .page-frame-skeleton-breadcrumb {
+  width: 7rem;
+  height: var(--portal-breadcrumb-line);
+  margin-bottom: var(--portal-breadcrumb-gap);
 }
 
 :where(:root[data-shell='portal']) .page-frame-skeleton-title {
@@ -135,10 +147,9 @@
    The H1 is the route frame's PageHeader; a settings page renders its own description line under it,
    so the header gives up its rhythm to the description's 6px and the line carries the rhythm on. */
 
-/* Every page title is the display face at its ExtraLight weight and display tracking (LB-08): 40px
-   Oswald 200, -3px. */
+/* Every page title uses Oswald Regular (400) with -1px tracking for legibility (HADESK-332). */
 :root[data-shell='portal'] [data-page-surface] :is(.portal-page-header-title, .portal-page-header-name) > h1 {
-  font-weight: var(--portal-weight-extralight);
+  font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-title);
 }
 
@@ -151,18 +162,21 @@
 :root[data-shell='portal'] [data-page-surface] [data-slot='page-description'] {
   margin-top: 0;
   margin-bottom: var(--portal-page-rhythm);
-  color: var(--ui-text-tertiary);
+  color: var(--portal-page-description-ink);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-meta-size);
-  line-height: 1.4;
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: var(--portal-settings-section-line);
 }
 
-/* The header's own description is the same 12px secondary line (LB-08); the header owns its margins. */
+/* Page header description: 14 / 20px Mona Sans Medium (500), 72% ink on every page header
+   (HADESK-387). */
 :root[data-shell='portal'] [data-page-surface] .portal-page-header-description {
-  color: var(--ui-text-tertiary);
+  color: var(--portal-page-description-ink);
   font-family: var(--portal-font-body);
-  font-size: var(--portal-type-meta-size);
-  line-height: 1.4;
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: var(--portal-settings-section-line);
 }
 
 /* ── Page sidebar panel (856:2740 Settings, 895:8991 Agents) ──
@@ -259,6 +273,16 @@
   }
 }
 
+:where(:root[data-shell='portal'][data-viewport-short]) .page-sidebar-panel {
+  --portal-panel-title-top: var(--portal-space-compact);
+  --portal-panel-first-row: calc(
+    var(--portal-panel-title-top) + var(--portal-panel-title-line) + var(--portal-space-tight) +
+      var(--portal-space-compact) * 2
+  );
+
+  padding-block-end: var(--portal-space-compact);
+}
+
 /* The start row (New agent, New routine): New chat's slab (16292:15511), 40px, radius 3, no rim,
    12px sides, 10px gap, a 16px glyph, Medium label. A secondary button reads its fill and rim from
    the control tokens (portal-controls.css), so the row restyles it through them. */
@@ -305,7 +329,7 @@
   color: var(--ui-text-tertiary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-micro-size);
-  font-weight: var(--portal-weight-regular);
+  font-weight: var(--portal-weight-display);
   text-transform: uppercase;
 }
 
@@ -568,14 +592,14 @@
 :root[data-shell='portal'] :is([data-page-surface], [data-slot='dialog-content']) [data-slot='empty-state'] {
   min-height: 0;
   padding: 1.5rem 1rem;
-  border: 1px solid var(--ui-stroke-tertiary);
-  border-radius: var(--portal-radius-card);
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
   background: var(--ui-bg-card);
 }
 
 :root[data-shell='portal']
   :is([data-page-surface], [data-slot='dialog-content'])
-  :is(.global-settings-card, .agent-settings-card)
+  :is(.portal-card, .global-settings-card, .agent-settings-card)
   [data-slot='empty-state'] {
   padding-block: 1.25rem;
   border: 0;

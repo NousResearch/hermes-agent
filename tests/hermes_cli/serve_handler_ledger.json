@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 356
+   "undecided": 357
   },
   "rpc": {
    "authority": 117,
@@ -171,6 +171,7 @@
   {"current_path": "hermes_cli.web_routers.sessions:get_session_latest_descendant", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/latest-descendant", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_session_messages", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/messages", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_session_messages_around", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/messages/around", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.sessions:get_session_message", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/messages/{message_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_session_mutation_snapshot", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/mutation-snapshot", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.sessions:get_session_timeline", "decision": "undecided", "handler": "GET /api/sessions/{session_id}/timeline", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.shared_metrics:get_shared_metrics_consent", "decision": "undecided", "handler": "GET /api/shared-metrics/consent", "kind": "http", "ref": ""},
@@ -282,7 +283,7 @@
   {"current_path": "hermes_cli.web_routers.local_models:local_models_sideload", "decision": "undecided", "handler": "POST /api/local-models/sideload", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:install_removed_catalog_entry", "decision": "undecided", "handler": "POST /api/mcp/catalog/install", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:add_mcp_server", "decision": "undecided", "handler": "POST /api/mcp/servers", "kind": "http", "ref": ""},
-  {"current_path": "hermes_cli.web_routers.mcp:auth_mcp_server", "decision": "undecided", "handler": "POST /api/mcp/servers/{name}/auth", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.mcp:auth_mcp_server", "decision": "undecided", "handler": "POST /api/mcp/servers/{name:path}/auth", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.mcp:test_mcp_server", "decision": "undecided", "handler": "POST /api/mcp/servers/{name}/test", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.memory_providers:setup_memory_provider", "decision": "undecided", "handler": "POST /api/memory/providers/{name}/setup", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.memory_oauth:start_memory_oauth", "decision": "undecided", "handler": "POST /api/memory/providers/{provider}/oauth/start", "kind": "http", "ref": ""},

@@ -36,7 +36,6 @@ def _job(name: str, dur_s: float, start_s: float = 0.0, conclusion: str = "succe
         "conclusion": conclusion,
         "started_at": _ts(start_s),
         "completed_at": _ts(start_s + dur_s),
-        "wait_s": 0.0,
     }
 
 

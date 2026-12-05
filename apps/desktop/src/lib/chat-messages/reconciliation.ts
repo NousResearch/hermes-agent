@@ -52,6 +52,61 @@ const userTurnMatch = (stored: ChatMessage, local: ChatMessage) =>
     // matching a plain repeated prompt.
     sameAttachmentTurn(stored, local))
 
+const visibleUserBefore = (messages: ChatMessage[], index: number) => {
+  for (let i = index - 1; i >= 0; i -= 1) {
+    if (messages[i].role === 'user' && !messages[i].hidden) {
+      return messages[i]
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Whether a paired stored and local assistant are the same stored occurrence.
+ * The timeline pairing also matches on a reused provider tool-call id, so a
+ * newer stored turn can pair with an older local one; content may only cross
+ * when both rows answer the same visible user turn.
+ */
+const sameAssistantOccurrence = (
+  storedMessages: ChatMessage[],
+  storedIndex: number,
+  localMessages: ChatMessage[],
+  local: ChatMessage
+) => {
+  const stored = storedMessages[storedIndex]
+
+  if (stored.rowId !== undefined && local.rowId !== undefined) {
+    return stored.rowId === local.rowId
+  }
+
+  const storedUser = visibleUserBefore(storedMessages, storedIndex)
+  const localUser = visibleUserBefore(localMessages, localMessages.indexOf(local))
+
+  if (!storedUser || !localUser) {
+    return !storedUser && !localUser
+  }
+
+  if (storedUser.rowId !== undefined && localUser.rowId !== undefined) {
+    return storedUser.rowId === localUser.rowId
+  }
+
+  // An optimistic prompt is matched by text, which a repeated prompt shares, so
+  // the stored prompt must be the only one that matches and that no hydrated
+  // local row already holds.
+  const heldRowIds = new Set(localMessages.flatMap(m => (m.role === 'user' && m.rowId !== undefined ? [m.rowId] : [])))
+
+  const candidates = storedMessages.filter(
+    m =>
+      m.role === 'user' &&
+      !m.hidden &&
+      !(m.rowId !== undefined && heldRowIds.has(m.rowId)) &&
+      userTurnMatch(m, localUser)
+  )
+
+  return candidates.length === 1 && candidates[0] === storedUser
+}
+
 /**
  * Find the hydrated assistant representing a local failed tail turn.
  *
@@ -262,6 +317,7 @@ export function reconcileLocalAssistantTimeline(
 
     const unusedLocalParts = new Set(local.parts.map((_, index) => index))
     let parts: ChatMessagePart[] | null = null
+    let sameOccurrence: boolean | undefined
 
     for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
       const part = message.parts[partIndex]
@@ -278,18 +334,39 @@ export function reconcileLocalAssistantTimeline(
       const localPart = local.parts[localIndex]
       const completedAt = latestBoundary(part.completedAt, localPart.completedAt)
       const timestamp = earliestBoundary(part.timestamp, localPart.timestamp)
+      // A background REST refresh sends 2 KB previews for long tool outputs;
+      // never downgrade a tool call whose full output is already held locally
+      // (e.g. from the live turn that just finished).
+      const keepLocalFullResult =
+        part.type === 'tool-call' &&
+        localPart.type === 'tool-call' &&
+        part.resultTruncated === true &&
+        !localPart.resultTruncated &&
+        localPart.result !== undefined &&
+        (sameOccurrence ??= sameAssistantOccurrence(nextMessages, messageIndex, currentMessages, local))
 
       // Keep the incoming object when the merge changes nothing: every live
       // delta republishes the whole transcript through this reconciler, and the
       // runtime repository keys its normalized-message cache by object
       // identity. Reallocating settled parts here forces a full
       // `fromThreadMessageLike` re-normalization of every prior turn per flush.
-      if (completedAt === part.completedAt && timestamp === part.timestamp) {
+      if (!keepLocalFullResult && completedAt === part.completedAt && timestamp === part.timestamp) {
         continue
       }
 
       parts ??= message.parts.slice()
-      parts[partIndex] = { ...part, completedAt, timestamp } as ChatMessagePart
+      parts[partIndex] = keepLocalFullResult
+        ? ({
+            ...part,
+            completedAt,
+            result: localPart.result,
+            resultBytes: undefined,
+            resultChars: undefined,
+            resultRowId: undefined,
+            resultTruncated: undefined,
+            timestamp
+          } as ChatMessagePart)
+        : ({ ...part, completedAt, timestamp } as ChatMessagePart)
     }
 
     const mergedParts = parts ?? message.parts

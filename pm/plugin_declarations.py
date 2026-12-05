@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import re
 import tomllib
@@ -209,7 +209,7 @@ class CoreBaseClosure:
 
     versions: Mapping[str, frozenset[str]]
     extras: frozenset[tuple[str, str]]
-    extra_targets: Mapping[tuple[str, str], frozenset[str]] = ()  # type: ignore[assignment]
+    extra_targets: Mapping[tuple[str, str], frozenset[str]] = field(default_factory=dict)
 
 
 _CORE_LOCK_CLOSURE_CACHE: dict[tuple, CoreBaseClosure | None] = {}

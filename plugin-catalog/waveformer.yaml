@@ -11,7 +11,7 @@ description: >-
   $0.10 cached input) and `waveformer/deepseek-v4.1-flash` (524,288-token context window,
   131,072 max output, $0.02/$0.18 per 1M; set as default auxiliary model). The /model picker reads
   the live public GET /v1/models catalog (cached 10 minutes) and reports each model's exact context
-  window and max output tokens. Disclosure: registers one model provider profile at import and
+  window and max output tokens. Disclosure — registers one model provider profile at import and
   nothing else (no tools, hooks, middleware, commands, background work, shell commands, or local
   file access). Prompts, history, tool definitions, and completions are sent by Hermes directly to
   https://api.waveformer.ai/v1 (or WAVEFORMER_BASE_URL) using WAVEFORMER_API_KEY read by Hermes.

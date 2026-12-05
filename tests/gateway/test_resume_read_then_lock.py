@@ -236,7 +236,7 @@ async def test_join_authority_work_waits_for_running_retry_thread_after_task_can
 
     def blocked_publish(ref_arg):
         worker_entered.set()
-        release_worker.wait(5.0)
+        release_worker.wait(10.0)
 
     monkeypatch.setattr(authority, '_publish_pending', blocked_publish)
     authority._schedule_pending_retry(live, ref)
@@ -250,7 +250,7 @@ async def test_join_authority_work_waits_for_running_retry_thread_after_task_can
 
     try:
         with pytest.raises(TimeoutError):
-            await join_authority_work(authority, 0.15)
+            await join_authority_work(authority, 2.0)
     finally:
         release_worker.set()
 

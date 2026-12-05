@@ -72,8 +72,6 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
         bounds = {key: filters[key] for key in ('older_than_days', 'source') if key in filters}
         criteria = PruneCriteria(**{key: value for key, value in filters.items() if key not in bounds})
         def _run_cleanup(ids):
-            if not ids:
-                return
             try:
                 after_sessions_removed(store, store.scope.profile_dir, ids, reason='prune',
                                        sessions_dir=sessions_dir)
@@ -85,7 +83,8 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
             outcome = store.maintenance.prune_sessions(
                 **bounds, criteria=criteria, exclude_active_write_guards=True, media_root=media_root)
         except Exception as exc:
-            _run_cleanup(getattr(exc, 'committed_ids', None))
+            if committed := getattr(exc, 'committed_ids', None):
+                _run_cleanup(committed)
             raise
         _run_cleanup(outcome.deleted_ids)
         return outcome

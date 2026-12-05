@@ -34,7 +34,22 @@ const UUID_RE = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-
 const HASH_PREFIX_HEX_RE = /\b(?:sha(?:-?256|-?512|-?1|3)?|blake2[ab]?|md5|crc32?)[:\s]+[0-9a-fA-F]{7,64}/gi
 const HEX_RUN_RE = /[0-9a-fA-F]{7,64}/
 const IDENTIFIER_TOKEN_RE = /[A-Za-z0-9_./~@-]+/g
-const DATE_TOKEN_RE = /^\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?$/
+// ISO-ish dates ("2026-09-28", "2026/06/02") and short numeric dates ("5/12", "05/12/2026").
+const DATE_TOKEN_RE = /^(?:\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|\d{1,2}\/\d{1,2}(?:\/(?:\d{2}|\d{4}))?)$/
+const FILE_EXT_SUFFIX_RE = /\.[A-Za-z0-9]{1,8}$/
+// A path's last segment is spoken when it is plain words ("plan", "voice-sidecar");
+// anything carrying digits or more than four parts stays silence.
+const SPEAKABLE_NAME_RE = /^[A-Za-z]{2,}(?:[-_ ][A-Za-z]+){0,3}$/
+// Filesystem roots say nothing about where a file is; a path falls back past them.
+const PATH_ROOT_SEGMENTS = new Set(
+  'opt var lib usr etc tmp bin sbin srv mnt proc sys dev home root users Users Library'.split(' ')
+)
+
+function isWholeFilename(token: string): boolean {
+  const match = token.match(FILENAME_EXT_RE)
+
+  return Boolean(match && match.index === 0 && match[0].length === token.length)
+}
 
 function isDenseIdentifier(token: string): boolean {
   if (token.includes('@') || DATE_TOKEN_RE.test(token)) {
@@ -73,10 +88,55 @@ function isDenseIdentifier(token: string): boolean {
   return token.includes('/') || (hyphens >= 1 && seps >= 1)
 }
 
+// "~/notes/plan.md" -> "plan"; "/opt/voice-sidecar" -> "voice sidecar"; else null.
+// Mirrors `_speakable_path_name` in speech/synthesis/text_normalize.py.
+function speakablePathName(token: string): null | string {
+  const isPath = /^(?:~\/|\.\.?\/|\/)/.test(token) || (token.includes('/') && FILENAME_EXT_RE.test(token))
+
+  if (!isPath && !isWholeFilename(token)) {
+    return null
+  }
+
+  const segments = token.replace(/\/+$/, '').split('/')
+  let name = (segments.at(-1) ?? '').replace(/^\.+/, '')
+
+  if (isWholeFilename(name)) {
+    name = name.replace(FILE_EXT_SUFFIX_RE, '')
+  }
+
+  if (SPEAKABLE_NAME_RE.test(name)) {
+    return name.replace(/[-_]+/g, ' ')
+  }
+
+  // "/opt/build-tools/scripts/x.py" speaks "scripts" instead of leaving "in." hanging.
+  // Only real paths walk back; a model ID stays silence.
+  if (/^(?:~\/|\.\.?\/|\/)/.test(token)) {
+    for (const segment of segments.slice(1, -1).reverse()) {
+      if (!PATH_ROOT_SEGMENTS.has(segment) && SPEAKABLE_NAME_RE.test(segment)) {
+        return segment.replace(/[-_]+/g, ' ')
+      }
+    }
+  }
+
+  return null
+}
+
+function spokenIdentifier(token: string): string {
+  // Sentence punctuation glued to a token ("in /opt/x." / "on 5/12.") is not part of it.
+  const bare = token.replace(/\.+$/, '')
+  const tail = token.slice(bare.length)
+
+  if (!bare || !isDenseIdentifier(bare)) {
+    return token
+  }
+
+  const name = speakablePathName(bare)
+
+  return name ? `${name}${tail}` : ` ${tail}`
+}
+
 function pruneIdentifierTokens(text: string): string {
-  return text
-    .replace(HASH_PREFIX_HEX_RE, ' ')
-    .replace(IDENTIFIER_TOKEN_RE, token => (isDenseIdentifier(token) ? ' ' : token))
+  return text.replace(HASH_PREFIX_HEX_RE, ' ').replace(IDENTIFIER_TOKEN_RE, spokenIdentifier)
 }
 
 const MARKDOWN_TABLE_DELIMITER_CELL_RE = /^:?-{3,}:?$/

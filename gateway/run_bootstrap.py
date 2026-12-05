@@ -331,6 +331,7 @@ async def _start_gateway_start_control_socket(runner):
         from gateway.relay.link import relay_link_verb
         from gateway.cron_fire import FIRE_VERB, RUN_NOW_VERB, cron_fire_verb, cron_run_now_verb
         from gateway.drain_control import RESTART_WAIT_REASON
+        from gateway.run_send_relay import send_message_verb, matrix_send_verb
         descriptor = runner.session_runtime_descriptor
 
         def _identify_runtime():
@@ -401,6 +402,9 @@ async def _start_gateway_start_control_socket(runner):
 
         _control_server = GatewayControlServer(
             verb_handlers={"pause-for-update": _pause_for_update_handler, "identify": _identify_runtime,
+                           "send-capabilities": lambda: {"supported_verbs": ["send-message", "matrix-send"]},
+                           "send-message": send_message_verb(runner),
+                           "matrix-send": matrix_send_verb(runner),
                            "rescan-profiles": _rescan_profiles_handler,
                            "migrate-profile-identity": migrate_profile_identity_verb(runner),
                            "unserve-profile": unserve_profile_verb(runner),

@@ -430,6 +430,16 @@ export const zhHantCommandCenter = {
     setAsDefault: '設為預設',
     defaultProfile: '預設設定檔',
     defaultSet: name => `${name} 已設為預設`,
+    agentModel: {
+      choose: '選擇模型',
+      pill: (model, agent) => `${model}，${agent} 的預設模型`,
+      openSettings: '開啟智慧體設定',
+      saveFailed: '無法變更智慧體的模型',
+      needsSetup: provider => `${provider} 尚未為此智慧體登入。請在智慧體設定中查看。`,
+      unavailable: provider => `${provider} 對此智慧體無法使用。請在智慧體設定中查看。`,
+      noProviders: '此智慧體沒有已登入的供應商。請查看智慧體設定。',
+      staleAux: '部分輔助任務仍在使用其他供應商。請在此智慧體的模型設定中檢查。'
+    },
     defaultDescription: '用於 Hermes 啟動和新建聊天。現有工作階段仍保留在各自的設定檔中。',
     failedSetDefault: '無法設定預設設定檔',
     setColor: color => `設定顏色 ${color}`,

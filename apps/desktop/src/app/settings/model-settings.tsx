@@ -1,5 +1,5 @@
 import type { ModelOptionProvider } from '@hermes/shared'
-import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
+import { REASONING_EFFORT_VALUES } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -19,7 +19,6 @@ import {
   getMoaModels,
   getRecommendedDefaultModel,
   profileScopeKey,
-  saveHermesConfig,
   saveMoaModels,
   setEnvVar,
   setModelAssignment
@@ -38,18 +37,15 @@ import { isCodeSkewRestartRequired } from '@/lib/code-skew-error'
 import { AlertTriangle, ChevronDown, Cpu, Loader2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { catalogProviderMatches, connectableInProviders, findCatalogProvider } from '@/lib/model-options'
-import { composerServiceTier } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
-import { setMainModelAssignment } from '@/store/model-assignment'
-import { notify, notifyError, readableError } from '@/store/notifications'
+import { readableError } from '@/store/notifications'
 import { startManualLocalEndpoint, startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { usePortalShell } from '@/store/shell-variant'
-import type { HermesConfigRecord } from '@/types/hermes'
 
 import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
 import { agentSettingsSearch } from '../agent-settings/settings-routes'
-import { hermesConfigCacheWriter, invalidateHermesConfig, useHermesConfigRecord } from '../hooks/use-config-record'
+import { invalidateHermesConfig } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { PanelEmpty } from '../overlays/panel'
 import { PageSectionHeader } from '../redesign/page-section'
@@ -63,13 +59,14 @@ import {
   useAuxTaskRows
 } from './aux-task-rows'
 import { CONTROL_TEXT } from './constants'
-import { getNested, setNested } from './helpers'
+import { MainModelDefaults } from './main-model-defaults'
 import { ModelSelect, withActive } from './model-select'
 import { ListRow, ListRowSkeleton, Pill, RowFootnoteAction, SectionHeading, SectionHeadingSkeleton } from './primitives'
 import { useSettingsRequestScope } from './profile-scope'
 import { SettingsCard, SettingsDisclosure } from './settings-card'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
 import { dismissStaleAux, readStaleAuxDismissal, staleAuxFingerprint } from './stale-aux-dismissal'
+import { useMainModelApply, useSettingsMainModelApply } from './use-main-model-apply'
 
 // Skeleton mirror of the Model settings DOM so the page keeps its shape while
 // the provider/model catalog loads, instead of collapsing to a centered
@@ -109,13 +106,11 @@ export function ModelSettingsSkeleton({ subpage }: Pick<ModelSettingsProps, 'sub
   )
 }
 
-type SpeedTier = 'fast' | 'normal' | 'ultrafast'
-
 // A provider row is "ready" to pick a model from when it reports models. The
 // backend now surfaces the full `hermes model` universe (every canonical
 // provider), so unconfigured providers come back with `authenticated:false`
 // and an empty `models` list — those need a setup step before a model exists.
-function isProviderReady(p?: ModelOptionProvider): boolean {
+export function isProviderReady(p?: ModelOptionProvider): boolean {
   return !!p && (p.authenticated !== false || (p.models?.length ?? 0) > 0)
 }
 
@@ -230,7 +225,7 @@ const NO_PROVIDERS: readonly ModelOptionProvider[] = [{ name: '—', slug: '', m
 // missing from it stays visible (Radix renders a blank trigger when the
 // controlled value has no matching item) while remaining out of the real
 // inventory used for readiness/setup metadata.
-function mainProviderOptionsFor(providers: readonly ModelOptionProvider[], selectedProvider: string) {
+export function mainProviderOptionsFor(providers: readonly ModelOptionProvider[], selectedProvider: string) {
   const options = providers.length ? providers : NO_PROVIDERS
 
   return selectedProvider && !findCatalogProvider(providers, selectedProvider)
@@ -283,7 +278,7 @@ function refreshEmptyProviderModels(
 // (#59063). Programmatic switches (initial load, profile switch,
 // activate-key auto-select) set state directly and keep their own model
 // restore semantics.
-function switchProviderFor(
+export function switchProviderFor(
   providers: readonly ModelOptionProvider[],
   scopeProfile: ProfileScope | undefined,
   profileEpoch: { current: number },
@@ -430,105 +425,6 @@ interface ModelSettingsProps {
   scopeProfile?: string
 }
 
-interface MainModelDefaultsProps {
-  config: HermesConfigRecord
-  mainModel: { model: string; provider: string }
-  onChange: (key: string, value: boolean | string) => Promise<void>
-  providers: readonly ModelOptionProvider[]
-}
-
-function MainModelDefaults({ config, mainModel, onChange, providers }: MainModelDefaultsProps) {
-  const { t } = useI18n()
-  const m = t.settings.model
-
-  // Capabilities of the APPLIED main model — gates the profile-default
-  // reasoning/speed controls the same way the composer picker gates per-model
-  // edits (reasoning defaults on, fast defaults off when unreported).
-  const mainCaps = useMemo(() => {
-    const row = findCatalogProvider(providers, mainModel.provider)
-
-    return row?.capabilities?.[mainModel.model]
-  }, [providers, mainModel])
-
-  const reasoningSupported = mainCaps?.reasoning ?? true
-  const fastSupported = mainCaps?.fast ?? false
-  const ultrafastSupported = mainCaps?.ultrafast ?? false
-
-  // Hand-written `reasoning_effort: false`/`off` reaches us as boolean false
-  // ("false" once stringified) — show it as Off, not an empty select.
-  const rawEffort = String(getNested(config, 'agent.reasoning_effort') ?? '')
-    .trim()
-    .toLowerCase()
-
-  const effortValue = rawEffort === 'false' || rawEffort === 'disabled' ? 'none' : rawEffort || DEFAULT_REASONING_EFFORT
-
-  // One profile-default speed: Standard, Fast (Priority) or Ultrafast. Ultrafast
-  // only shows as a choice on models that offer it.
-  const tier = composerServiceTier(getNested(config, 'agent.service_tier'))
-  const fastOn = tier === 'priority'
-  const speedValue: SpeedTier = fastOn ? 'fast' : tier === 'ultrafast' ? 'ultrafast' : 'normal'
-
-  if (!reasoningSupported && !fastSupported && !ultrafastSupported) {
-    return null
-  }
-
-  return (
-    <div className="mt-6 grid gap-1">
-      <p className="mb-1 text-xs text-muted-foreground">{m.defaultsLabel}</p>
-      {reasoningSupported && (
-        <ListRow
-          action={
-            <Select onValueChange={value => void onChange('agent.reasoning_effort', value)} value={effortValue}>
-              <SelectTrigger aria-label={m.reasoning} className={cn('min-w-28', CONTROL_TEXT)}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {REASONING_EFFORT_VALUES.map(value => (
-                  <SelectItem key={value} value={value}>
-                    {value === 'none' ? m.reasoningOff : t.shell.modelOptions[value]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          }
-          title={m.reasoning}
-        />
-      )}
-      {ultrafastSupported ? (
-        <ListRow
-          action={
-            <Select onValueChange={value => void onChange('agent.service_tier', value)} value={speedValue}>
-              <SelectTrigger aria-label={m.speed} className={cn('min-w-28', CONTROL_TEXT)}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="normal">{m.speedStandard}</SelectItem>
-                {fastSupported && <SelectItem value="fast">{t.shell.modelOptions.fast}</SelectItem>}
-                <SelectItem value="ultrafast">{t.shell.modelOptions.ultrafast}</SelectItem>
-              </SelectContent>
-            </Select>
-          }
-          title={m.speed}
-        />
-      ) : (
-        fastSupported && (
-          <ListRow
-            action={
-              <Switch
-                aria-label={t.shell.modelOptions.fast}
-                checked={fastOn}
-                onCheckedChange={checked => void onChange('agent.service_tier', checked ? 'fast' : 'normal')}
-                size="xs"
-              />
-            }
-            title={t.shell.modelOptions.fast}
-          />
-        )
-      )}
-    </div>
-  )
-}
-
 export function ModelSettings({
   onMainModelChanged,
   scopeProfile: requestedProfile,
@@ -564,11 +460,8 @@ export function ModelSettings({
   const [moa, setMoa] = useState<MoaConfigResponse | null>(null)
   const [selectedMoaPreset, setSelectedMoaPreset] = useState('')
   const [newMoaPresetName, setNewMoaPresetName] = useState('')
-  // agent.* defaults round-trip through the shared config cache (read → write
-  // back the whole record), so a save here shows in the MCP/model surfaces.
-  const { data: config, writeScope } = useHermesConfigRecord(scopeProfile)
-  const setConfig = useMemo(() => hermesConfigCacheWriter(scopeProfile), [scopeProfile])
   const [applying, setApplying] = useState(false)
+  const mainPanelLocked = !agentLayout && applying
   const [editingAuxTask, setEditingAuxTask] = useState<null | string>(null)
 
   const [auxDraft, setAuxDraft] = useState<{ model: string; provider: string; reasoningEffort: string }>({
@@ -696,22 +589,7 @@ export function ModelSettings({
     void refresh()
   }, [refresh])
 
-  // A profile switch swaps the backend under the mounted panel — reload for the
-  // new profile (bumping the epoch first so any in-flight A request is discarded).
-  useOnProfileSwitch(() => {
-    profileEpoch.current += 1
-    // The panel stays mounted across profile switches, so clear the previous
-    // profile's draft selection before loading the new profile's source of
-    // truth. Ordinary same-profile refreshes still preserve in-progress edits.
-    setSelectedProvider('')
-    setSelectedModel('')
-    setApiKeyDraft('')
-    void refresh({ replaceSelection: true })
-    reloadMoaStatus()
-  })
-
   const providerOptions = providers.length ? providers : NO_PROVIDERS
-  const mainProviderOptions = mainProviderOptionsFor(providers, selectedProvider)
 
   // User-driven switch: never carries the old provider's model over (#59063).
   const switchProvider = useMemo(
@@ -737,13 +615,49 @@ export function ModelSettings({
     [providers, selectedProvider]
   )
 
-  const selectedProviderModels = selectedProviderRow?.models ?? []
-
   // An unconfigured provider was picked: no credentials yet, so there are no
   // models to choose. `api_key` providers can be activated inline (paste key);
   // OAuth / external flows hand off to the onboarding sign-in.
   const needsSetup = !!selectedProvider && !isProviderReady(selectedProviderRow)
   const setupIsApiKey = needsSetup && selectedProviderRow?.auth_type === 'api_key' && !!selectedProviderRow?.key_env
+
+  const mainDraft = useMainModelApply({
+    applied: mainModel,
+    immediate: agentLayout,
+    needsSetup,
+    scopeProfile,
+    selectedModel,
+    selectedProvider,
+    selectedProviderRow
+  })
+  const applyMainModel = useSettingsMainModelApply({
+    apply: mainDraft.apply,
+    applying,
+    editsActiveAgent,
+    onMainModelChanged,
+    profileEpoch,
+    refresh,
+    setApplying,
+    setCaughtError,
+    setError,
+    setMainModel,
+    setSwitchStaleAux
+  })
+
+  // A profile switch swaps the backend under the mounted panel — reload for the
+  // new profile (bumping the epoch first so any in-flight A request is discarded).
+  useOnProfileSwitch(() => {
+    profileEpoch.current += 1
+    // The panel stays mounted across profile switches, so clear the previous
+    // profile's draft selection before loading the new profile's source of
+    // truth. Ordinary same-profile refreshes still preserve in-progress edits.
+    setSelectedProvider('')
+    setSelectedModel('')
+    setApiKeyDraft('')
+    mainDraft.reset()
+    void refresh({ replaceSelection: true })
+    reloadMoaStatus()
+  })
 
   // Clear any half-typed key when switching provider so it can't leak across.
   useEffect(() => {
@@ -933,31 +847,6 @@ export function ModelSettings({
     persistentStaleAux.length > 0 &&
     dismissedStaleAux === staleAuxFingerprint(mainModel?.provider ?? '', persistentStaleAux)
 
-  // Persist a single agent.* default as a sparse patch (PUT /api/config
-  // deep-merges onto disk). Never send the whole cached record: it is a
-  // default-expanded snapshot, and echoing it back rewrites every key another
-  // surface changed meanwhile — a CLI-pinned auxiliary slot came back as
-  // provider "auto" / model "" (#95460). Optimistic, with rollback on failure.
-  const writeAgentDefault = useCallback(
-    async (key: string, value: boolean | string) => {
-      if (!config) {
-        return
-      }
-
-      const prev = config
-      const next = setNested(config, key, value)
-      setConfig(next)
-
-      try {
-        await saveHermesConfig(setNested({}, key, value), writeScope ?? scopeProfile)
-      } catch (err) {
-        setConfig(prev)
-        notifyError(err, m.defaultsFailed)
-      }
-    },
-    [config, m.defaultsFailed, scopeProfile, setConfig, writeScope]
-  )
-
   // Paste an API key for the selected `api_key` provider, persist it, then
   // refresh so the now-authenticated provider's models populate. Auto-selects
   // the recommended default model so the user can Apply in one more click.
@@ -1032,59 +921,6 @@ export function ModelSettings({
       startManualOnboarding(undefined, scopeProfile)
     }
   }
-
-  const applyMainModel = useCallback(async () => {
-    if (!selectedProvider || !selectedModel) {
-      return
-    }
-
-    const epoch = profileEpoch.current
-    setApplying(true)
-    setError('')
-
-    try {
-      const result = await setMainModelAssignment(
-        {
-          model: selectedModel,
-          provider: selectedProvider,
-          ...(selectedProviderRow?.api_url ? { base_url: selectedProviderRow.api_url } : {})
-        },
-        scopeProfile
-      )
-
-      if (profileEpoch.current !== epoch) {
-        return
-      }
-
-      const provider = result.provider || selectedProvider
-      const model = result.model || selectedModel
-      setMainModel({ provider, model })
-      setSwitchStaleAux(result.stale_aux ?? [])
-      notify({ kind: 'success', title: m.mainAppliedTitle, message: m.mainAppliedMessage(model) })
-
-      // Live UI stores mirror the ACTIVE agent's model; an apply to any other
-      // profile or machine must not repaint them.
-      if (editsActiveAgent) {
-        onMainModelChanged?.(provider, model)
-      }
-
-      await refresh()
-    } catch (err) {
-      setCaughtError(err, m.loadFailed)
-    } finally {
-      setApplying(false)
-    }
-  }, [
-    editsActiveAgent,
-    m,
-    onMainModelChanged,
-    refresh,
-    scopeProfile,
-    selectedModel,
-    selectedProvider,
-    selectedProviderRow,
-    setCaughtError
-  ])
 
   // Sibling of the applyMainModel endpoint passthrough (#65254): auxiliary
   // assignments targeting a user-defined provider must carry that provider's
@@ -1222,7 +1058,7 @@ export function ModelSettings({
     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-destructive">
       <span>{error}</span>
       {skewRestart && (
-        <Button disabled={restartingBackend} onClick={() => void recycleStaleBackend()} size="sm" variant="textStrong">
+        <Button disabled={restartingBackend || mainPanelLocked} onClick={() => void recycleStaleBackend()} size="sm" variant="textStrong">
           {restartingBackend && <Loader2 className="size-3.5 animate-spin" />}
           {restartingBackend ? m.restartingBackend : m.restartBackend}
         </Button>
@@ -1239,8 +1075,15 @@ export function ModelSettings({
     </>
   )
 
-  const mainDefaults = config && mainModel && (
-    <MainModelDefaults config={config} mainModel={mainModel} onChange={writeAgentDefault} providers={providers} />
+  const mainDefaults = mainDraft.config && mainDraft.defaultsModel && (
+    <MainModelDefaults
+      config={mainDraft.config}
+      disabled={mainPanelLocked}
+      mainModel={mainDraft.defaultsModel}
+      onChange={mainDraft.onChange}
+      providers={providers}
+      staged={mainDraft.staged}
+    />
   )
 
   return (
@@ -1256,98 +1099,32 @@ export function ModelSettings({
             title={m.model}
           >
             <p className="mb-3 text-xs text-muted-foreground">{m.appliesDesc}</p>
-            <div className="grid gap-1">
-              <ListRow
-                action={
-                  <Select onValueChange={switchProvider} value={selectedProviderRow?.slug ?? selectedProvider}>
-                    <SelectTrigger
-                      aria-label={m.provider}
-                      className={cn(
-                        'w-full min-w-0 max-w-full @2xl:w-72 [&_[data-slot=select-value]]:truncate',
-                        CONTROL_TEXT
-                      )}
-                    >
-                      <SelectValue placeholder={m.provider} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {mainProviderOptions.map(provider => (
-                        <SelectItem key={provider.slug || 'none'} value={provider.slug || 'none'}>
-                          {provider.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                }
-                title={m.provider}
-              />
-              <ListRow
-                action={
-                  needsSetup ? (
-                    setupIsApiKey ? (
-                      <div className="grid w-full min-w-0 max-w-full @2xl:w-72 justify-items-end gap-2">
-                        <Input
-                          autoComplete="off"
-                          className={cn('min-w-0', CONTROL_TEXT)}
-                          onChange={event => setApiKeyDraft(event.target.value)}
-                          onKeyDown={event => {
-                            if (isSubmitEnter(event)) {
-                              void activateApiKeyProvider()
-                            }
-                          }}
-                          placeholder={`Paste ${selectedProviderRow?.key_env ?? 'API key'}`}
-                          type="password"
-                          value={apiKeyDraft}
-                        />
-                        <Button
-                          disabled={!apiKeyDraft.trim() || activating}
-                          onClick={() => void activateApiKeyProvider()}
-                          size="sm"
-                        >
-                          {activating && <Loader2 className="size-3.5 animate-spin" />}
-                          {activating ? 'Activating...' : 'Activate'}
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button onClick={startProviderSetup} size="sm" variant="textStrong">
-                        {m.setUpProvider(selectedProviderRow?.name ?? m.setupProviderFallback)}
-                      </Button>
-                    )
-                  ) : (
-                    <ModelSelect
-                      aria-label={m.model}
-                      className="w-full min-w-0 max-w-full @2xl:w-72 [&_[data-slot=select-value]]:truncate"
-                      models={selectedProviderModels}
-                      onValueChange={setSelectedModel}
-                      provider={selectedProviderRow}
-                      providerSlug={selectedProvider}
-                      value={selectedModel}
-                    />
-                  )
-                }
-                title={m.model}
-              />
-            </div>
-            {!needsSetup && (
-              <div className="flex justify-end pt-1">
-                <Button
-                  disabled={!selectedProvider || !selectedModel || applying}
-                  onClick={() => void applyMainModel()}
-                  size="sm"
-                >
-                  {applying && <Loader2 className="size-3.5 animate-spin" />}
-                  {applying ? m.applying : t.common.apply}
-                </Button>
-              </div>
-            )}
-            {needsSetup && !setupIsApiKey && selectedProviderRow && (
-              <p className="mt-2 text-xs text-muted-foreground">
-                {selectedProviderRow?.auth_type === 'api_key'
-                  ? `${selectedProviderRow?.name} needs an API key — set it up to choose a model.`
-                  : `${selectedProviderRow?.name} signs in through your browser — Hermes runs the flow for you.`}
-              </p>
-            )}
+            <SettingsMainModelRows
+              disabled={mainPanelLocked}
+              onModelChange={setSelectedModel}
+              onProviderChange={switchProvider}
+              providers={providers}
+              selectedModel={selectedModel}
+              selectedProvider={selectedProvider}
+              selectedProviderRow={selectedProviderRow}
+              setup={{
+                activating,
+                apiKey: apiKeyDraft,
+                enabled: needsSetup,
+                inline: setupIsApiKey,
+                onActivate: activateApiKeyProvider,
+                onKeyChange: setApiKeyDraft,
+                onStart: startProviderSetup
+              }}
+            />
             {!agentLayout && mainDefaults}
             {!agentLayout && mainNotices}
+            <MainModelApplyButton
+              applying={applying}
+              disabled={!mainDraft.canApply || applying}
+              onApply={applyMainModel}
+              visible={mainDraft.showApply}
+            />
           </MainModelControls>
           {/* A closed picker popover must not hide a load or apply failure. */}
           {agentLayout && mainNotices}
@@ -1805,6 +1582,155 @@ function ModelAdvanced({
   ) : (
     <>{children}</>
   )
+}
+
+interface ProviderSetup {
+  activating: boolean
+  apiKey: string
+  enabled: boolean
+  inline: boolean
+  onActivate: () => Promise<void>
+  onKeyChange: (value: string) => void
+  onStart: () => void
+}
+
+interface SettingsMainModelRowsProps {
+  disabled: boolean
+  onModelChange: (model: string) => void
+  onProviderChange: (provider: string) => void
+  providers: readonly ModelOptionProvider[]
+  selectedModel: string
+  selectedProvider: string
+  selectedProviderRow?: ModelOptionProvider
+  setup: ProviderSetup
+}
+
+const MAIN_FIELD = 'w-full min-w-0 max-w-full @2xl:w-72 [&_[data-slot=select-value]]:truncate'
+
+function SettingsMainModelRows({
+  disabled,
+  onModelChange,
+  onProviderChange,
+  providers,
+  selectedModel,
+  selectedProvider,
+  selectedProviderRow,
+  setup
+}: SettingsMainModelRowsProps) {
+  const { t } = useI18n()
+  const m = t.settings.model
+
+  return (
+    <>
+      <div className="grid gap-1">
+        <ListRow
+          action={
+            <Select disabled={disabled} onValueChange={onProviderChange} value={selectedProviderRow?.slug ?? selectedProvider}>
+              <SelectTrigger aria-label={m.provider} className={cn(MAIN_FIELD, CONTROL_TEXT)}>
+                <SelectValue placeholder={m.provider} />
+              </SelectTrigger>
+              <SelectContent>
+                {mainProviderOptionsFor(providers, selectedProvider).map(provider => (
+                  <SelectItem key={provider.slug || 'none'} value={provider.slug || 'none'}>
+                    {provider.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          }
+          title={m.provider}
+        />
+        <ListRow
+          action={
+            setup.enabled ? (
+              <MainModelProviderSetup disabled={disabled} provider={selectedProviderRow} setup={setup} />
+            ) : (
+              <ModelSelect
+                aria-label={m.model}
+                className={MAIN_FIELD}
+                disabled={disabled}
+                models={selectedProviderRow?.models ?? []}
+                onValueChange={onModelChange}
+                provider={selectedProviderRow}
+                providerSlug={selectedProvider}
+                value={selectedModel}
+              />
+            )
+          }
+          title={m.model}
+        />
+      </div>
+      {setup.enabled && !setup.inline && selectedProviderRow && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {selectedProviderRow.auth_type === 'api_key'
+            ? `${selectedProviderRow.name} needs an API key — set it up to choose a model.`
+            : `${selectedProviderRow.name} signs in through your browser — Hermes runs the flow for you.`}
+        </p>
+      )}
+    </>
+  )
+}
+
+interface MainModelProviderSetupProps {
+  disabled: boolean
+  provider?: ModelOptionProvider
+  setup: ProviderSetup
+}
+
+function MainModelProviderSetup({ disabled, provider, setup }: MainModelProviderSetupProps) {
+  const { t } = useI18n()
+  const m = t.settings.model
+
+  if (!setup.inline) {
+    return (
+      <Button disabled={disabled} onClick={setup.onStart} size="sm" variant="textStrong">
+        {m.setUpProvider(provider?.name ?? m.setupProviderFallback)}
+      </Button>
+    )
+  }
+
+  return (
+    <div className="grid w-full min-w-0 max-w-full @2xl:w-72 justify-items-end gap-2">
+      <Input
+        autoComplete="off"
+        className={cn('min-w-0', CONTROL_TEXT)}
+        disabled={disabled}
+        onChange={event => setup.onKeyChange(event.target.value)}
+        onKeyDown={event => {
+          if (isSubmitEnter(event)) {
+            void setup.onActivate()
+          }
+        }}
+        placeholder={`Paste ${provider?.key_env ?? 'API key'}`}
+        type="password"
+        value={setup.apiKey}
+      />
+      <Button disabled={disabled || !setup.apiKey.trim() || setup.activating} onClick={() => void setup.onActivate()} size="sm">
+        {setup.activating && <Loader2 className="size-3.5 animate-spin" />}
+        {setup.activating ? 'Activating...' : 'Activate'}
+      </Button>
+    </div>
+  )
+}
+
+interface MainModelApplyButtonProps {
+  applying: boolean
+  disabled: boolean
+  onApply: () => Promise<void>
+  visible: boolean
+}
+
+export function MainModelApplyButton({ applying, disabled, onApply, visible }: MainModelApplyButtonProps) {
+  const { t } = useI18n()
+
+  return visible ? (
+    <div className="flex justify-end pt-1">
+      <Button disabled={disabled} onClick={() => void onApply()} size="sm">
+        {applying && <Loader2 className="size-3.5 animate-spin" />}
+        {applying ? t.settings.model.applying : t.common.apply}
+      </Button>
+    </div>
+  ) : null
 }
 
 function MainModelControls({

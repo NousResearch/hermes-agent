@@ -2992,6 +2992,16 @@ export const en: Translations = {
     setAsDefault: 'Set as default',
     defaultProfile: 'Default profile',
     defaultSet: name => `${name} is now the default`,
+    agentModel: {
+      choose: 'Choose model',
+      pill: (model, agent) => `${model}, ${agent}'s default model`,
+      openSettings: 'Open agent settings',
+      saveFailed: "Couldn't change the agent's model",
+      needsSetup: provider => `${provider} isn't signed in for this agent. Check it in the agent's settings.`,
+      unavailable: provider => `${provider} isn't available for this agent. Check it in the agent's settings.`,
+      noProviders: "No provider is signed in for this agent. Check the agent's settings.",
+      staleAux: "Some auxiliary tasks still use another provider. Review them in this agent's Model settings."
+    },
     defaultDescription: 'Used when Hermes opens and for new chats. Existing sessions stay in their profiles.',
     failedSetDefault: 'Could not set the default profile',
     setColor: color => `Set color ${color}`,

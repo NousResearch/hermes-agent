@@ -3441,6 +3441,19 @@ export const frOverrides = {
     setAsDefault: 'Définir par défaut',
     defaultProfile: 'Profil par défaut',
     defaultSet: name => `${name} est maintenant le profil par défaut`,
+    agentModel: {
+      choose: 'Choisir un modèle',
+      pill: (model, agent) => `${model}, modèle par défaut de ${agent}`,
+      openSettings: 'Ouvrir les réglages de l’agent',
+      saveFailed: 'Impossible de changer le modèle de l’agent',
+      needsSetup: provider =>
+        `${provider} n’est pas connecté pour cet agent. Vérifiez-le dans les réglages de l’agent.`,
+      unavailable: provider =>
+        `${provider} n’est pas disponible pour cet agent. Vérifiez-le dans les réglages de l’agent.`,
+      noProviders: 'Aucun fournisseur n’est connecté pour cet agent. Vérifiez les réglages de l’agent.',
+      staleAux:
+        'Certaines tâches auxiliaires utilisent encore un autre fournisseur. Vérifiez-les dans les réglages de modèle de cet agent.'
+    },
     defaultDescription:
       "Utilisé à l'ouverture de Hermes et pour les nouvelles conversations. Les sessions existantes restent dans leur profil.",
     failedSetDefault: 'Impossible de définir le profil par défaut',

@@ -3425,6 +3425,19 @@ export const esOverrides = {
     setAsDefault: 'Establecer como predeterminado',
     defaultProfile: 'Perfil predeterminado',
     defaultSet: (name: string) => `${name} es ahora el predeterminado`,
+    agentModel: {
+      choose: 'Elegir modelo',
+      pill: (model: string, agent: string) => `${model}, modelo predeterminado de ${agent}`,
+      openSettings: 'Abrir ajustes del agente',
+      saveFailed: 'No se pudo cambiar el modelo del agente',
+      needsSetup: (provider: string) =>
+        `${provider} no tiene sesión iniciada para este agente. Revísalo en los ajustes del agente.`,
+      unavailable: (provider: string) =>
+        `${provider} no está disponible para este agente. Revísalo en los ajustes del agente.`,
+      noProviders: 'Este agente no tiene ningún proveedor con sesión iniciada. Revisa los ajustes del agente.',
+      staleAux:
+        'Algunas tareas auxiliares siguen usando otro proveedor. Revísalas en los ajustes de modelo de este agente.'
+    },
     defaultDescription:
       'Se usa al abrir Hermes y para los chats nuevos. Las sesiones existentes se quedan en sus perfiles.',
     failedSetDefault: 'No se pudo establecer el perfil predeterminado',

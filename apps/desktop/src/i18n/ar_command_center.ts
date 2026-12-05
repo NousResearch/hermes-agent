@@ -508,6 +508,16 @@ export const arCommandCenter = {
     setAsDefault: 'تعيين كافتراضي',
     defaultProfile: 'الملف الشخصي الافتراضي',
     defaultSet: name => `أصبح ${name} الملف الافتراضي`,
+    agentModel: {
+      choose: 'اختر نموذجًا',
+      pill: (model, agent) => `${model}، النموذج الافتراضي لـ ${agent}`,
+      openSettings: 'فتح إعدادات الوكيل',
+      saveFailed: 'تعذّر تغيير نموذج الوكيل',
+      needsSetup: provider => `لم يُسجَّل الدخول إلى ${provider} لهذا الوكيل. راجِع ذلك في إعدادات الوكيل.`,
+      unavailable: provider => `${provider} غير متاح لهذا الوكيل. راجِع ذلك في إعدادات الوكيل.`,
+      noProviders: 'لا يوجد مزوّد مسجَّل الدخول لهذا الوكيل. راجِع إعدادات الوكيل.',
+      staleAux: 'ما زالت بعض المهام المساعدة تستخدم مزوّدًا آخر. راجعها في إعدادات النموذج لهذا الوكيل.'
+    },
     defaultDescription: 'يُستخدم عند فتح Hermes وللمحادثات الجديدة. تبقى الجلسات الحالية في ملفاتها الشخصية.',
     failedSetDefault: 'تعذّر تعيين الملف الشخصي الافتراضي',
     setColor: color => `ضبط اللون ${color}`,

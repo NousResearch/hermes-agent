@@ -31,7 +31,8 @@ from hermes_constants import mkdir_under_hermes_home
 from persistence.sqlite._state.common import escape_like as _escape_like, stat_db_file_identity as _stat_db_file_identity
 from persistence.sqlite._state.holders import read_only_db_uri
 from persistence.sqlite._state.health import (
-    STORAGE_CORRUPT, mark_storage_corrupt, note_storage_error, storage_corrupt_reason, storage_state,
+    STORAGE_CORRUPT, is_structural_corruption_error, mark_storage_corrupt, note_storage_error, storage_corrupt_reason,
+    storage_state,
 )
 from persistence.sqlite._state.errors import (
     _DELETED_WAL_GENERATION_MSG, _DISK_IO_ERROR_MARKER, _STATE_DB_CORRUPT_MSG, _STATE_DB_GENERATION_KEY,
@@ -986,8 +987,40 @@ class StoreHolder:
         """``fetchall()`` of one read-only statement via ``_read_ctx``."""
         return self._read_retrying_ioerr(lambda conn: conn.execute(sql, params).fetchall())
 
-    def _read_retrying_ioerr(self, fn: Callable[[sqlite3.Connection], T]) -> T:
-        """Run an idempotent SELECT through ``_read_ctx``, retrying a transient SQLITE_IOERR.
+    def _can_finish_empty_claim(self) -> bool:
+        """Check the ordinary write refusal/generation gates without starting a write transaction.
+
+        The generation check is protected from close() by the writer mutex. If that mutex is
+        busy or the handle needs reopening, let the existing bounded claim make the decision.
+        """
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            self._raise_if_db_corrupt(storage=True)
+            self._raise_if_db_replaced()
+            return self._conn is not None
+        finally:
+            self._lock.release()
+
+    def _note_read_failure(self, exc: sqlite3.DatabaseError, *, borrowed: bool) -> None:
+        """Do not attach a retired reader's damage to the healthy store now at this path."""
+        if borrowed and is_structural_corruption_error(exc):
+            # Only an error that would quarantine the path waits for the generation fence.
+            # A busy deadline is contention, not positive proof that this generation is corrupt.
+            deadline = time.monotonic() + self._WRITE_PATIENCE_S
+            with writer_mutex_until(self._lock, deadline, db=self, site=write_site(self._note_read_failure)):
+                self._raise_if_db_replaced()
+                note_storage_error(self.db_path, exc)
+        else:
+            note_storage_error(self.db_path, exc)
+
+    def _read_retrying_ioerr(
+        self, fn: Callable[[sqlite3.Connection], T], *, borrowed_reader: Optional[sqlite3.Connection] = None,
+    ) -> T:
+        """Run an idempotent SELECT, retrying a transient SQLITE_IOERR.
+
+        With ``borrowed_reader``, keep the caller's pool checkout across attempts. This lets an
+        optional preflight use the read error policy without ever falling back to the writer here.
 
         A warm ``mode=ro`` pooled reader can hit the same millisecond-wide WAL transition window as a
         read-only OPEN (#100436) when its statement executes or steps: a sibling process's checkpoint /
@@ -998,17 +1031,19 @@ class StoreHolder:
         never quarantined (busy is not broken). A persistent IOERR exhausts the budget and propagates."""
         for attempt in range(_READ_ONLY_IOERR_RETRY_ATTEMPTS + 1):
             try:
+                if borrowed_reader is not None:
+                    return fn(borrowed_reader)
                 with self._read_ctx() as conn:
                     return fn(conn)
             except sqlite3.OperationalError as exc:
                 if attempt >= _READ_ONLY_IOERR_RETRY_ATTEMPTS or _DISK_IO_ERROR_MARKER not in str(exc).lower():
-                    note_storage_error(self.db_path, exc)
+                    self._note_read_failure(exc, borrowed=borrowed_reader is not None)
                     raise
                 time.sleep(_READ_ONLY_IOERR_RETRY_BACKOFF_S)
             except sqlite3.DatabaseError as exc:
                 # A reader is often the only observer (the sidebar poll on a store nobody is
                 # writing to): publish structural damage so the list is not read as empty.
-                note_storage_error(self.db_path, exc)
+                self._note_read_failure(exc, borrowed=borrowed_reader is not None)
                 raise
         raise AssertionError("_read_retrying_ioerr exhausted retries without returning or raising")
 

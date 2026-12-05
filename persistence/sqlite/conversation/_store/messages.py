@@ -2,6 +2,7 @@
 
 
 from __future__ import annotations
+from contextlib import closing
 import hashlib
 import json
 import sqlite3
@@ -493,36 +494,44 @@ def _reaction_row_query(holder: StoreHolder, session_id: str, message_row_id: in
 
 
 def take_unseen_reactions(holder: StoreHolder, session_id: str, *, author: str = "user") -> list[dict[str, Any]]:
-    """Return *author*'s not-yet-surfaced reactions and mark them seen. Reactions are announced on the
-    NEXT user turn (never by rewriting the reacted message: cache-safe); ``seen`` makes it exactly once.
-    Include compaction-archived history that remains visible, but exclude rewound/superseded rows."""
+    """Claim *author*'s unseen reactions on visible history for the next turn without editing message text."""
     if not session_id:
         return []
-    lineage = _resume_lineage_ids(holder, session_id)
+    lineage = tuple(_resume_lineage_ids(holder, session_id))
+    reaction_sql = (f"FROM messages WHERE session_id IN ({_placeholders(lineage)}){_DISPLAY_ACTIVE_CLAUSE} "
+                    f"AND {_sql_json_extract('display_metadata', '$.' + REACTIONS_METADATA_KEY)} IS NOT NULL ORDER BY id")
+
+    def unseen(meta):
+        return [r for r in _reaction_list(holder, meta) if r.get("author") == author and not r.get("seen")]
+
+    def may_have_pending(reader):
+        try:
+            with closing(reader.execute(f"SELECT id, display_metadata {reaction_sql}", lineage)) as rows:
+                return any(unseen(_decode_display_metadata(row["display_metadata"])) for row in rows)
+        except sqlite3.DatabaseError:
+            holder._can_finish_empty_claim()  # Prefer a known replacement to misleading SQLite errors.
+            raise
+
+    # A fresh negative is conclusive at the read. A hit, pinned snapshot or missing reader needs the atomic scan.
+    if holder._pinned_read_conn() is None and holder._can_finish_empty_claim():
+        with holder._read_ctx(pooled_only=True) as reader:
+            if reader is not None and not holder._read_retrying_ioerr(may_have_pending, borrowed_reader=reader):
+                if holder._can_finish_empty_claim():
+                    return []
+
     def _do(conn):
         pending = []
-        # Only reaction-bearing rows cross into Python: display_metadata also carries delivery /
-        # attachment markers on most rows, and the lineage scan grows with the session's age.
-        for row in conn.execute("SELECT id, role, content, display_metadata FROM messages "
-                f"WHERE session_id IN ({_placeholders(lineage)}){_DISPLAY_ACTIVE_CLAUSE} "
-                f"AND {_sql_json_extract('display_metadata', '$.' + REACTIONS_METADATA_KEY)} IS NOT NULL "
-                "ORDER BY id", tuple(lineage)).fetchall():
+        # The writer decides the whole batch, not just ids seen before admission.
+        for row in conn.execute(f"SELECT id, role, content, display_metadata {reaction_sql}", lineage).fetchall():
             meta = _decode_display_metadata(row["display_metadata"])
-            reactions = meta.get(REACTIONS_METADATA_KEY) if meta else None
-            if not isinstance(reactions, list):
+            if not (reactions := unseen(meta)):
                 continue
-            changed = False
+            content = _decode_content(row["content"])
             for reaction in reactions:
-                if not isinstance(reaction, dict) or reaction.get("author") != author or reaction.get("seen"):
-                    continue
                 reaction["seen"] = True
-                changed = True
-                content = _decode_content(row["content"])
-                pending.append({
-                    "row_id": row["id"], "role": row["role"], "emoji": reaction.get("emoji") or "",
-                    "text": content if isinstance(content, str) else ""})
-            if changed:
-                conn.execute(_SET_DISPLAY_META_SQL, (_encode_display_metadata(meta), row["id"]))
+                pending.append({"row_id": row["id"], "role": row["role"], "emoji": reaction.get("emoji") or "",
+                                "text": content if isinstance(content, str) else ""})
+            conn.execute(_SET_DISPLAY_META_SQL, (_encode_display_metadata(meta), row["id"]))
         return pending
     return holder._execute_write(_do)
 

@@ -29,8 +29,9 @@ docs_url: https://github.com/ActimateAI/actimate-plugin/blob/a3217309ec3709f5976
 version: "0.1.0"
 platforms: []
 known_issues:
-  - "Sign in once after installing: hermes mcp add actimate --url https://app.actimateai.io/mcp --auth oauth --connect-timeout 300"
-  - "MCP access needs an active Actimate Pro subscription; without one every call returns HTTP 403."
+  - 'Sign in once after installing: hermes mcp add actimate --url https://app.actimateai.io/mcp --auth oauth --connect-timeout 300'
+  - MCP access needs an active Actimate Pro subscription; without one every call returns HTTP 403.
+  - "On Hermes v0.23.6, `hermes mcp add actimate` writes an `mcp_servers.actimate` entry that replaces the package's ask-before-writing setting. After running it, add `trust: untrusted` under `mcp_servers.actimate` in config.yaml so write tools still ask first; the next Hermes release keeps it automatically."
 capabilities:
   provides_tools: []
   provides_hooks: []

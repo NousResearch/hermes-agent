@@ -53,13 +53,20 @@ async def handle_create_job(adapter, request: web.Request) -> web.Response:
             return prompt_err
         if repeat is not None and (not isinstance(repeat, int) or repeat < 1):
             return web.json_response({"error": "Repeat must be a positive integer"}, status=400)
+        script_err = _invalid_script_fields(body)
+        if script_err is not None:
+            return script_err
         kwargs = {
             "prompt": prompt, "schedule": schedule, "name": name,
             "deliver": body.get("deliver", "local"),
             "origin": adapter._cron_origin_from_request(request)}
-        for key in ("paused", "paused_reason", "timezone"):
+        # Script jobs as `hermes cron create --script [--no-agent]` makes them; create_job
+        # validates the combination (a no_agent job needs its script).
+        for key in ("paused", "paused_reason", "timezone", "script", "workdir"):
             if key in body:
                 kwargs[key] = body[key]
+        if body.get("no_agent"):
+            kwargs["no_agent"] = True
         if skills:
             kwargs["skills"] = skills
         if repeat is not None:
@@ -77,6 +84,17 @@ async def handle_create_job(adapter, request: web.Request) -> web.Response:
         return adapter._cron_error_response(e)
 
 
+def _invalid_script_fields(fields: dict):
+    """The 400 for a script-job field of the wrong type on create/update, else None; cron.jobs
+    validates the combination."""
+    if not isinstance(fields.get("no_agent", False), bool):
+        return web.json_response({"error": "no_agent must be a boolean"}, status=400)
+    for key in ("script", "workdir"):
+        if not isinstance(fields.get(key), (str, type(None))):
+            return web.json_response({"error": f"{key} must be a string"}, status=400)
+    return None
+
+
 def _invalid_update(adapter, sanitized: dict):
     """The 400 for a PATCH value the handler can judge itself, else None."""
     if not sanitized:
@@ -86,6 +104,9 @@ def _invalid_update(adapter, sanitized: dict):
             return web.json_response({"error": f"{key.capitalize()} must be a string"}, status=400)
     if "name" in sanitized and len(sanitized["name"]) > adapter._MAX_NAME_LENGTH:
         return web.json_response({"error": f"Name must be ≤ {adapter._MAX_NAME_LENGTH} characters"}, status=400)
+    script_err = _invalid_script_fields(sanitized)
+    if script_err is not None:
+        return script_err
     return adapter._validate_cron_prompt(sanitized["prompt"]) if "prompt" in sanitized else None
 
 

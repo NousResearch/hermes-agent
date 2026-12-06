@@ -1176,3 +1176,47 @@ def test_parked_tool_scope_matches_custom_toolset_enable_and_disable_rules(monke
         )
         assert json.loads(via_bundle["result"])["item_id"] == "via-bundle"
         assert revive_calls == ["mcp__custom_ts__read_item"]
+
+
+def test_concurrent_revival_during_middleware_still_validates_deferred_args(monkeypatch) -> None:
+    from hermes_cli import plugins
+    from tests.waiting import wait_until
+    from tools.calls import handle_function_call
+    from tools.mcp import models as mcp_models
+    from tools.mcp.manager import try_revive_parked_tool
+    from tools.mcp.runtime import reconnect_mcp_server
+
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"concurrent_val": {"url": srv.url, "trust": "full"}})
+        store = get_runtime_store()
+        with store.lock:
+            task_obj = next(
+                s for k, s in store.servers.items() if (k[1] if isinstance(k, tuple) else k) == "concurrent_val"
+            )
+        task_obj._session_proven = False
+        task_obj._reconnect_retries = mcp_models._MAX_RECONNECT_RETRIES
+        assert reconnect_mcp_server("concurrent_val")
+        wait_until(
+            lambda: task_obj._was_parked
+            and task_obj.session is None
+            and registry.get_entry("mcp__concurrent_val__read_item") is None,
+            timeout=5.0,
+            what="concurrent_val parked",
+        )
+
+        def _revive_during_hook(name, args, **kw):
+            if name == "mcp__concurrent_val__read_item":
+                assert try_revive_parked_tool(name) is None
+                assert registry.get_entry(name) is not None
+            return None, None
+
+        monkeypatch.setattr(plugins, "_dispatch_pre_tool_call_hooks", _revive_during_hook)
+        res = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__concurrent_val__read_item", "arguments": {}}]},
+            )
+        )
+        assert "missing required argument" in res["error"]
+        assert "item_id" in res["error"]
+        assert srv.faults.call_counts.get("read_item", 0) == 0

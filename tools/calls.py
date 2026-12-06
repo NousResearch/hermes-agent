@@ -178,7 +178,7 @@ def _resolve_parked_bridge_call(
         return tool_error(refusal), None
     if not _parked_mcp_tool_allowed_in_session(name, server_name, enabled_toolsets, disabled_toolsets):
         return tool_error(ts.scope_block_reason(name)), None
-    return None, (name, entries[0]["arguments"])
+    return None, (name, entries[0]["arguments"], True)
 
 
 def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
@@ -220,7 +220,7 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     if underlying_name == ts.CONNECTOR_BATCH_SENTINEL:
         if not ts.connections_in_scope(current_defs):
             return tool_error("Connectors are not available in this session."), None
-        return None, (underlying_name, underlying_args)
+        return None, (underlying_name, underlying_args, False)
     # Defense in depth: resolve_underlying_call only checks the global
     # registry; also require membership in the session-scoped catalog.
     # Session-gated GUI tools fail fast with their real reason (#120413):
@@ -232,7 +232,7 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     probe_err = ts.validate_deferred_call_args(underlying_name, underlying_args)
     if probe_err is not None:
         return probe_err, None
-    return None, (underlying_name, underlying_args)
+    return None, (underlying_name, underlying_args, False)
 
 
 def _apply_request_middleware(
@@ -341,11 +341,12 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
                     enabled_toolsets, disabled_toolsets, quiet_mode=True
                 ):
                     return tool_error(f"'{function_name}' is not available in this session.")
-                if validate_deferred_after_revival:
-                    from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
-                    if probe_err := ts.validate_deferred_call_args(function_name, next_args):
-                        return probe_err
                 next_args = coerce_tool_args(function_name, next_args)
+        if validate_deferred_after_revival:
+            from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
+            if probe_err := ts.validate_deferred_call_args(function_name, next_args):
+                return probe_err
+            next_args = coerce_tool_args(function_name, next_args)
         return registry.dispatch(function_name, next_args, **dispatch_kwargs)
 
     with _approval_observability(ids):
@@ -434,10 +435,11 @@ def handle_function_call(
         # underlying tool: forwarding them left the real tool with no pre_tool_call hook,
         # no request middleware and no execution middleware at all. Same rule as the
         # connector batch re-dispatch (tools/connectors/dispatch.py).
-        validate_token = _validate_deferred_after_revival.set(registry.get_entry(underlying[0]) is None)
+        underlying_name, underlying_args, needs_validation = underlying
+        validate_token = _validate_deferred_after_revival.set(needs_validation)
         try:
             return handle_function_call(
-                *underlying, **asdict(ids), user_task=user_task, enabled_tools=enabled_tools,
+                underlying_name, underlying_args, **asdict(ids), user_task=user_task, enabled_tools=enabled_tools,
                 skip_pre_tool_call_hook=False, skip_tool_request_middleware=False,
                 skip_tool_execution_middleware=False, tool_request_middleware_trace=list(trace),
                 enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,

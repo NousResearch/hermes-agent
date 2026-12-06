@@ -460,6 +460,8 @@ def test_invalid_plugin_id_and_other_surfaces_refuse_mint(plugin_webapp, monkeyp
         {"socket": "plugin", "plugin": "../ws"},
         {"socket": "plugin", "plugin": "a/b"},
         {"socket": "plugin", "plugin": ".."},
+        {"socket": "gateway", "plugin": "probe"},
+        {"socket": "relay", "connection_id": "remote-1"},
     ):
         assert client.post("/api/webapp/socket-ticket", params=bad_params, headers=_SESSION).status_code == 400, bad_params
 
@@ -718,6 +720,19 @@ def test_relayed_plugin_ws_enforces_scope_and_forwards_frames(plugin_webapp, mon
         ):
             assert client.post("/api/webapp/socket-ticket", params=bad_params, headers=_SESSION).status_code == 400
 
+        # Smuggling a URL credential alongside a relayed plugin subprotocol ticket is refused.
+        t_smug = client.post(
+            "/api/webapp/socket-ticket",
+            params={"socket": "relay", "plugin": "kanban", "connection_id": cid},
+            headers=_SESSION,
+        ).json()["ticket"]
+        _expect_refused(
+            client,
+            f"ws://localhost/api/relay/{cid}/api/plugins/kanban/events?token={_TOKEN}",
+            headers=_origin(),
+            subprotocols=_plugin_protocols(t_smug),
+        )
+
         # Cross-plugin relay misuse: ticket for 'kanban' cannot open 'other'.
         t_other = client.post(
             "/api/webapp/socket-ticket",
@@ -919,7 +934,16 @@ def test_relayed_oauth_plugin_ws_refreshes_rejected_token_and_checks_address(plu
             return JSONResponse({"detail": "Profile 'missing-profile' not found"}, status_code=404)
         return JSONResponse({"ticket": "refreshed-plugin-ticket", "ttl_seconds": 30})
 
-    remote_app = Starlette(routes=[Route("/api/webapp/socket-ticket", socket_ticket, methods=["POST"])])
+    legacy_mints: list[str] = []
+
+    async def legacy_ws_ticket(request):
+        legacy_mints.append(request.headers.get("authorization", ""))
+        return JSONResponse({"ticket": "legacy-ws-ticket"})
+
+    remote_app = Starlette(routes=[
+        Route("/api/webapp/socket-ticket", socket_ticket, methods=["POST"]),
+        Route("/api/auth/ws-ticket", legacy_ws_ticket, methods=["POST"]),
+    ])
     port = _free_port()
     srv = uvicorn.Server(uvicorn.Config(remote_app, host="127.0.0.1", port=port, lifespan="off",
                                         log_level="warning", ws="websockets-sansio"))
@@ -960,6 +984,7 @@ def test_relayed_oauth_plugin_ws_refreshes_rejected_token_and_checks_address(plu
         current_url[0] = base_url
         with pytest.raises(reach.Unreachable, match="404"):
             asyncio.run(reach.plugin_socket_credential(target, "kanban", profile="missing-profile"))
+        assert legacy_mints == []
     finally:
         srv.should_exit = True
         thread.join(10)

@@ -985,13 +985,13 @@ class HostedRoomService:
             # when their profile is offline. An exact replay can also name a since-retired Bot.
             eligible = set(self.local_profiles() if eligible_profiles is None else eligible_profiles)
             normalized = discussion.validate_roster(members, local_profiles=eligible | known_local_profiles)
-            roster = [{"member_id": m.member_id, "profile": m.profile, "handle": m.handle, "target": dict(m.target),
+            roster = [{"member_id": m.member_id, "profile": m.profile, "handle": m.handle, "target": dict(m.target or {}),
                        **({"display_name": m.display_name} if m.display_name else {})} for m in normalized]
             ready = False
             if previous_edit is None:
                 old_ids = {member["member_id"] for member in room["members"]}
-                additions = [member for member in roster
-                             if member["target"]["kind"] == "local" and member["member_id"] not in old_ids]
+                additions = [seat for m, seat in zip(normalized, roster)
+                             if (m.target or {}).get("kind") == "local" and m.member_id not in old_ids]
                 refuse_unseatable(additions, refused_profiles or {})
                 if any(member["profile"] not in eligible for member in additions):
                     raise discussion.DiscussionValidationError("A new Bot must be eligible on this gateway.")

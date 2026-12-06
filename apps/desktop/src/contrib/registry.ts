@@ -1,6 +1,6 @@
 import { atom } from 'nanostores'
 
-import type { Contribution } from './types'
+import type { Contribution, ContributionSource } from './types'
 
 /** Bumped on every registry mutation — the reactive hook for non-React
  *  consumers (nanostores `computed`s, memo deps) that read `registry.getArea`
@@ -69,6 +69,25 @@ class ContributionRegistry {
     this.snapshot.set(area, resolved)
 
     return resolved
+  }
+
+  /** Everything one source owns OUTSIDE `area`. A pane's Close asks this before
+   *  it unloads a whole plugin: a plugin that also contributes a theme, a route
+   *  or the transcript painters is not "a pane with a plugin attached", and
+   *  taking its registration down takes those with it. Reads the raw map, not
+   *  `getArea`, so a `when()` that is false right now still counts as owned. */
+  contributesBeyond = (source: ContributionSource | undefined, area: string): boolean => {
+    if (!source) {
+      return false
+    }
+
+    for (const [key, list] of this.byArea) {
+      if (key !== area && list.some(c => c.source === source)) {
+        return true
+      }
+    }
+
+    return false
   }
 
   /** Subscribe to ANY registry mutation (engines that react to every change,

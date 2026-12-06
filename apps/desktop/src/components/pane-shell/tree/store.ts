@@ -1019,6 +1019,19 @@ export function closeTreePane(paneId: string) {
       return
     }
 
+    // ...and a plugin whose ONLY pane this is may still be more than a pane.
+    // The single-pane branch below disables the plugin, which disposes every
+    // contribution it made: closing the ALIEN console's crew log took the
+    // theme, the welcome hero and the setup route with it, and the player's
+    // only clue was a toast naming a plugin id. A plugin that owns anything
+    // outside `panes` has no such thing as "just its pane" to close, so its
+    // Close dismisses the pane exactly like a multi-pane plugin's.
+    if (registry.contributesBeyond(source, 'panes')) {
+      dismissTreePane(paneId)
+
+      return
+    }
+
     // A single-pane plugin keeps the existing symmetric behavior: Close uses
     // the same switch as Capabilities → Plugins. Its contribution unregisters but
     // the pane id stays in the tree, so re-enabling restores its exact place.

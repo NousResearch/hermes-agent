@@ -58,12 +58,15 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections import OrderedDict
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
+from threading import Lock
+from typing import Optional
+
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
-from typing import Optional
-
 from utils import env_int
 
 logger = logging.getLogger(__name__)
@@ -164,6 +167,12 @@ _GIT_TIMEOUT: int = max(10, min(60, env_int("HERMES_CHECKPOINT_TIMEOUT", 30)))
 
 # Max files to snapshot — skip huge directories to avoid slowdowns.
 _MAX_FILES = 50_000
+_DIR_COUNT_TIMEOUT_S = 2.0
+_LARGE_DIR_TTL_S = 300.0
+_LARGE_DIR_CACHE_MAX = 256
+_LargeDirKey = tuple[str, int, int, int]
+_LARGE_DIR_CACHE: OrderedDict[_LargeDirKey, float] = OrderedDict()
+_LARGE_DIR_CACHE_LOCK = Lock()
 
 # Valid git commit hash pattern: 4–40 hex chars (short or full SHA-1/SHA-256).
 _COMMIT_HASH_RE = re.compile(r'^[0-9a-fA-F]{4,64}$')
@@ -364,6 +373,20 @@ def _save_ledger(store: Path, dir_hash: str, ledger: dict[str, dict]) -> None:
 
 def _ref_name(dir_hash: str) -> str:
     return f"{_REFS_PREFIX}/{dir_hash}"
+
+
+def _project_has_ref(store: Path, dir_hash: str) -> bool:
+    """Check for a snapshot ref, including refs Git has packed."""
+    ref = _ref_name(dir_hash)
+    if (store / ref).is_file():
+        return True
+    if not ((store / "packed-refs").is_file() or (store / "reftable").is_dir()):
+        return False
+    ok, _, _ = _run_git(
+        ["show-ref", "--verify", "--quiet", ref], store, str(store),
+        allowed_returncodes={1, 128},
+    )
+    return ok
 
 
 def _gitlink_paths(ls_tree_z: str) -> list[str]:
@@ -814,46 +837,80 @@ def _pre_v2_shadow_repos(base: Path) -> list[dict]:
 
 def _dir_file_count(path: str) -> int:
     """Count checkpoint candidates, pruning the default excludes."""
+    deadline = time.monotonic() + _DIR_COUNT_TIMEOUT_S
+    file_patterns = tuple(p for p in DEFAULT_EXCLUDES if not p.endswith("/"))
+    directory_patterns = tuple(p[:-1] for p in DEFAULT_EXCLUDES if p.endswith("/"))
+    pending = [str(_normalize_path(path))]
     count = 0
-    try:
-        root = _normalize_path(path)
-        if not root.is_dir():
-            return 0
-
-        directory_patterns = tuple(
-            pattern[:-1] for pattern in DEFAULT_EXCLUDES if pattern.endswith("/")
-        )
-        file_patterns = tuple(
-            pattern for pattern in DEFAULT_EXCLUDES if not pattern.endswith("/")
-        )
-
-        for current_dir, directory_names, file_names in os.walk(
-            root, followlinks=False
-        ):
-            retained_directories = []
-            for name in directory_names:
-                candidate = Path(current_dir) / name
-                if candidate.is_symlink():
-                    if not any(fnmatch.fnmatchcase(name, p) for p in file_patterns):
-                        count += 1
-                elif not any(
-                    # git applies slash-less patterns (``*.log``) to directories too
-                    fnmatch.fnmatchcase(name, p) for p in directory_patterns + file_patterns
-                ):
-                    retained_directories.append(name)
-                if count > _MAX_FILES:
-                    return count
-            directory_names[:] = retained_directories
-
-            for name in file_names:
-                if any(fnmatch.fnmatchcase(name, p) for p in file_patterns):
+    while pending:
+        if time.monotonic() >= deadline:
+            return _MAX_FILES + 1
+        with suppress(OSError), os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if time.monotonic() >= deadline:
+                    return _MAX_FILES + 1
+                # Git applies slash-less patterns to both files and directories.
+                if any(fnmatch.fnmatchcase(entry.name, p) for p in file_patterns):
+                    continue
+                try:
+                    is_directory = not entry.is_symlink() and entry.is_dir(follow_symlinks=False)
+                except OSError:
+                    continue
+                if is_directory:
+                    if not any(fnmatch.fnmatchcase(entry.name, p) for p in directory_patterns):
+                        pending.append(entry.path)
                     continue
                 count += 1
                 if count > _MAX_FILES:
                     return count
+    return _MAX_FILES + 1 if time.monotonic() >= deadline else count
+
+
+def _large_dir_key(abs_dir: str) -> _LargeDirKey | None:
+    try:
+        st = os.stat(abs_dir)
     except OSError:
-        pass
-    return count
+        return None
+    return abs_dir, st.st_dev, st.st_ino, _MAX_FILES
+
+
+def _is_too_large_cached(abs_dir: str) -> bool:
+    key = _large_dir_key(abs_dir)
+    if key is None:
+        return False
+    with _LARGE_DIR_CACHE_LOCK:
+        expires_at = _LARGE_DIR_CACHE.get(key)
+        if expires_at is None:
+            return False
+        if time.monotonic() < expires_at:
+            return True
+        del _LARGE_DIR_CACHE[key]
+    return False
+
+
+def _cache_too_large(abs_dir: str, *, key: _LargeDirKey | None = None) -> None:
+    # Use the pre-scan identity when available in case the path was replaced mid-scan.
+    if key is None:
+        key = _large_dir_key(abs_dir)
+    if key is None:
+        return
+    with _LARGE_DIR_CACHE_LOCK:
+        _LARGE_DIR_CACHE[key] = time.monotonic() + _LARGE_DIR_TTL_S
+        _LARGE_DIR_CACHE.move_to_end(key)
+        if len(_LARGE_DIR_CACHE) > _LARGE_DIR_CACHE_MAX:
+            _LARGE_DIR_CACHE.popitem(last=False)
+
+
+def _dir_is_too_large(abs_dir: str) -> bool:
+    if _is_too_large_cached(abs_dir):
+        return True
+    key = _large_dir_key(abs_dir)
+    if _dir_file_count(abs_dir) <= _MAX_FILES:
+        return False
+    if key is not None:
+        _cache_too_large(abs_dir, key=key)
+    logger.debug("Checkpoint skipped: >%d files or scan timed out in %s", _MAX_FILES, abs_dir)
+    return True
 
 
 def _too_broad(abs_dir: str) -> bool:
@@ -1058,6 +1115,8 @@ class CheckpointManager:
             return False
 
         self._checkpointed_dirs.add(abs_dir)
+        if _is_too_large_cached(abs_dir):
+            return False
 
         try:
             from agent.checkpoints.pruning import store_lock
@@ -1065,7 +1124,7 @@ class CheckpointManager:
             with store_lock(_resolve_checkpoint_base()):
                 return self._take(abs_dir, reason)
         except Exception as e:
-            logger.debug("Checkpoint failed (non-fatal): %s", e)
+            logger.debug("Checkpoint failed (non-fatal): %s", e, exc_info=True)
             return False
 
     def list_checkpoints(self, working_dir: str) -> list[dict]:
@@ -1402,8 +1461,11 @@ class CheckpointManager:
                         "skipped_oversize": [],
                     }
 
-        # Take a pre-rollback snapshot so you can undo the undo.
-        self._take(abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})", prune=False)
+        # Preserve the working tree before overwriting it, even if the size guard would refuse it.
+        self._take(
+            abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})",
+            prune=False, check_size=False,
+        )
 
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
@@ -1527,10 +1589,18 @@ class CheckpointManager:
         else:
             candidate = path.parent
 
-        # An explicitly checkpointed root owns its ledger even when an
-        # ancestor carries a project marker. Prefer the nearest owner.
-        roots = [Path(meta["workdir"]) for meta in _list_projects(_store_path()) if meta.get("workdir")]
-        owners = [root for root in roots if candidate.is_relative_to(root)]
+        # A root with a snapshot owns its ledger even when an ancestor has a marker.
+        store = _store_path()
+        owners = []
+        for meta in _list_projects(store):
+            workdir = meta.get("workdir")
+            if not isinstance(workdir, str) or not workdir:
+                continue
+            root = Path(workdir)
+            if candidate.is_relative_to(root) and _project_has_ref(
+                store, meta.get("_hash") or _project_hash(workdir),
+            ):
+                owners.append(root)
         if owners:
             return str(max(owners, key=lambda root: len(root.parts)))
         markers = {".git", "pyproject.toml", "package.json", "Cargo.toml",
@@ -1549,20 +1619,17 @@ class CheckpointManager:
     # Internal
     # ------------------------------------------------------------------
 
-    def _take(self, working_dir: str, reason: str, *, prune: bool = True) -> bool:
+    def _take(
+        self, working_dir: str, reason: str, *, prune: bool = True, check_size: bool = True,
+    ) -> bool:
         """Take a snapshot.  Returns True on success."""
-        store = _store_path()
+        if check_size and _dir_is_too_large(working_dir):
+            return False
 
+        store = _store_path()
         err = _init_store(store, working_dir)
         if err:
             logger.debug("Checkpoint store init failed: %s", err)
-            return False
-
-        _touch_project(store, working_dir)
-
-        # Quick size guard — don't try to snapshot enormous directories
-        if _dir_file_count(working_dir) > _MAX_FILES:
-            logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
             return False
 
         dir_hash = _project_hash(working_dir)
@@ -1629,6 +1696,7 @@ class CheckpointManager:
                 index_file=index_file,
             )
             if ok_diff:
+                _touch_project(store, working_dir)
                 logger.debug("Checkpoint skipped: no changes in %s", working_dir)
                 return False
         else:
@@ -1690,6 +1758,7 @@ class CheckpointManager:
             logger.debug("Checkpoint update-ref failed: %s", err)
             return False
 
+        _touch_project(store, working_dir)
         logger.debug("Checkpoint taken in %s: %s (%s)", working_dir, reason, new_sha[:8])
 
         # Count and size budgets share one failure boundary.

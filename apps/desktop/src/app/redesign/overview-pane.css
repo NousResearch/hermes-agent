@@ -8,7 +8,8 @@
   --overview-shimmer-duration: 1.6s;
   --overview-section-size: 0.8125rem;
   --overview-row-height: 2.25rem;
-  --overview-inset: 1rem;
+  --overview-outer: 0.75rem;
+  --overview-inset: 0.75rem;
 
   display: flex;
   height: 100%;
@@ -17,8 +18,7 @@
   flex-direction: column;
   overflow-x: clip;
   overflow-y: auto;
-  padding: 1.75rem var(--overview-inset) 1rem;
-  scrollbar-color: var(--portal-stroke-hairline) transparent;
+  padding: 1.75rem calc(var(--overview-outer) + var(--overview-inset)) 1rem;
   scrollbar-width: thin;
 }
 

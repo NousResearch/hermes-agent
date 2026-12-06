@@ -5093,8 +5093,12 @@ export const deOverrides = {
     page: {
       copyPageUrl: 'Seiten-URL kopieren',
       inspectElement: 'Element untersuchen'
+    },
+    selection: {
+      addToChat: 'Zum Chat hinzufügen'
     }
   },
+
   assistant: {
     thread: {
       loadingSession: 'Session wird geladen',

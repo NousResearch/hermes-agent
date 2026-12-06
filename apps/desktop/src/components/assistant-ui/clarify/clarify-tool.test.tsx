@@ -13,6 +13,7 @@ import {
   $clarifyOtherTargets,
   $settledClarifyResults,
   clearClarifyRequest,
+  leaveClarifyOther,
   sessionClarifyOther,
   setClarifyRequest
 } from '@/store/clarify'
@@ -1138,6 +1139,28 @@ describe('ClarifyTool batch card', () => {
     })
     await waitFor(() => expect(request).toHaveBeenCalledTimes(2))
     expect(request).toHaveBeenLastCalledWith(...petLock('q1', 'a ferret'))
+  })
+
+  it('does not bring back a failed Other answer target once the user picked another Other and left it', async () => {
+    let fail: (error: Error) => void = () => {}
+    const request = vi.fn().mockReturnValueOnce(new Promise((_, reject) => (fail = reject)))
+    const restored = vi.fn()
+
+    renderPetsBatch(request)
+    act(() => {
+      answerParkedCard('session-1', 'a ferret', restored)
+    })
+
+    // While that send is pending: Other on q0, then Esc out of it.
+    fireEvent.click(screen.getAllByRole('button', { name: /Other/ })[0]!)
+    expect(sessionClarifyOther('session-1').get()?.qid).toBe('q0')
+    act(() => {
+      leaveClarifyOther('session-1')
+    })
+
+    fail(new Error('socket down'))
+    await waitFor(() => expect(restored).toHaveBeenCalled())
+    expect(sessionClarifyOther('session-1').get()).toBeNull()
   })
 
   it('gives the keyboard back on Esc from the floating composer, which lives outside the surface', async () => {

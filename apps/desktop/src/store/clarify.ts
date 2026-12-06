@@ -306,9 +306,14 @@ export function onClarifyOtherReturn(listener: (target: ClarifyOtherTarget) => v
 export const hasClarifyOther = (sessionId: string | null | undefined): boolean =>
   liveOtherTarget($clarifyRequests.get(), $clarifyOtherTargets.get(), sessionId) !== null
 
+// Bumped on every Other pick or exit per session, so a late failed send can tell whether the user moved on.
+const otherTargetVersions = new Map<string, number>()
+
 /** Point the composer's typing at one question's Other answer, or (null) at nothing. */
 export function setClarifyOther(sessionId: string | null | undefined, target: ClarifyOtherTarget | null): void {
   const { [keyFor(sessionId)]: _previous, ...rest } = $clarifyOtherTargets.get()
+
+  otherTargetVersions.set(keyFor(sessionId), (otherTargetVersions.get(keyFor(sessionId)) ?? 0) + 1)
 
   $clarifyOtherTargets.set(target ? { ...rest, [keyFor(sessionId)]: target } : rest)
 }
@@ -349,6 +354,7 @@ function answerClarifyText(sessionId: string, text: string): null | Promise<bool
   }
 
   setClarifyOther(sessionId, null)
+  const version = otherTargetVersions.get(keyFor(sessionId))
 
   // Questions are still open on the card: give it the keyboard back for them.
   if ($clarifyRequests.get()[keyFor(sessionId)]?.requestId === request.requestId) {
@@ -356,12 +362,11 @@ function answerClarifyText(sessionId: string, text: string): null | Promise<bool
   }
 
   // The composer gives a failed answer's words back: a retry of them must answer the same question, so
-  // the target returns with them, unless another Other was picked meanwhile.
+  // the target returns with them, unless the user picked or left an Other since.
   void sent.then(delivered => {
-    const requests = $clarifyRequests.get()
-    const open = requests[keyFor(sessionId)]?.requestId === other.requestId
+    const open = $clarifyRequests.get()[keyFor(sessionId)]?.requestId === other.requestId
 
-    if (!delivered && open && !liveOtherTarget(requests, $clarifyOtherTargets.get(), sessionId)) {
+    if (!delivered && open && otherTargetVersions.get(keyFor(sessionId)) === version) {
       setClarifyOther(sessionId, other)
     }
   })

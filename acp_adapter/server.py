@@ -1066,6 +1066,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             with state.runtime_lock:
                 state.is_running = False
                 state.current_prompt_text = ""
+            # Apply a deferred model pick before draining so queued prompts use the new agent.
+            await self._apply_pending_model_switch(state, session_id)
             await self._drain_queued_prompts(state, session_id, conn)
 
         usage = None
@@ -1078,9 +1080,67 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         await self._send_usage_update(state)
         return PromptResponse(stop_reason="cancelled" if cancelled else "end_turn", usage=usage)
 
+    async def _apply_pending_model_switch(self, state: SessionState, session_id: str) -> None:
+        """Apply a modelId stashed while the session was busy (TUI/gateway deferred-pick parity).
+
+        Swapping ``state.agent`` mid-turn strands the running agent; instead ``set_session_model``
+        and ``/model`` stash ``pending_model_switch`` and we rebuild here once idle. Failures are
+        logged and notified; they must not block drain of queued prompts.
+        """
+        with state.runtime_lock:
+            model_id = getattr(state, "pending_model_switch", None)
+            if not model_id:
+                return
+            if state.is_running or state.command_op:
+                return
+            state.pending_model_switch = None
+            state.command_op = True
+        try:
+            try:
+                _old, requested_provider, resolved_model = await asyncio.to_thread(
+                    self._switch_model, state, model_id, keep_endpoint=True)
+            except ModelRejected as exc:
+                logger.warning(
+                    "Session %s: deferred model switch to %s rejected: %s", session_id, model_id, exc)
+                conn = getattr(self, "_conn", None)
+                if conn is not None:
+                    try:
+                        await conn.session_update(
+                            session_id,
+                            acp.update_agent_message_text(
+                                f"⏳ Troca de modelo adiada rejeitada: {exc}"),
+                        )
+                    except Exception:
+                        logger.debug("Could not notify deferred model rejection", exc_info=True)
+                return
+            except Exception as exc:
+                logger.warning(
+                    "Session %s: deferred model switch to %s failed: %s", session_id, model_id, exc,
+                    exc_info=True)
+                return
+            logger.info(
+                "Session %s: deferred model switch applied → %s via %s",
+                session_id, resolved_model, requested_provider,
+            )
+            conn = getattr(self, "_conn", None)
+            if conn is not None:
+                try:
+                    await conn.session_update(
+                        session_id,
+                        acp.update_agent_message_text(
+                            f"✓ Modelo trocado para {resolved_model} ({requested_provider})"),
+                    )
+                except Exception:
+                    logger.debug("Could not notify deferred model switch", exc_info=True)
+        finally:
+            with state.runtime_lock:
+                state.command_op = False
+
     async def _drain_queued_prompts(self, state: SessionState, session_id: str, conn: Any) -> None:
         """Run queued prompts while the session is idle. Reached from ``_finish_turn`` and
         from the slash path after a state-mutating command releases ``command_op``."""
+        # Honor a deferred pick before the next user prompt so the rebuilt agent is used.
+        await self._apply_pending_model_switch(state, session_id)
         while True:
             with state.runtime_lock:
                 if state.is_running or state.command_op or not state.queued_prompts:
@@ -1100,10 +1160,16 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             return None
         # The picker swaps state.agent wholesale; mid-turn that strands the running agent and
         # makes _finish_turn emit a spurious compression-rotation update. Same exclusion as
-        # the /model slash command.
+        # the /model slash command — but instead of rejecting, stash and apply at idle
+        # (TUI/gateway deferred-pick parity) so work does not stop on a model change.
         with state.runtime_lock:
             if state.is_running or state.command_op:
-                raise acp.RequestError(-32603, "Session is busy; switch models while the session is idle")
+                state.pending_model_switch = model_id
+                logger.info(
+                    "Session %s: model switch to %s deferred until idle (session busy)",
+                    session_id, model_id,
+                )
+                return SetSessionModelResponse()
             state.command_op = True
         try:
             # switch_model() does synchronous network I/O (models.dev, custom-endpoint probes,

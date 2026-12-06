@@ -102,10 +102,32 @@ class SlashCommandsMixin:
         mutating = cmd in _MID_TURN_BLOCKED_COMMANDS
         if mutating:
             with state.runtime_lock:
-                if state.is_running or state.command_op:
+                busy = state.is_running or state.command_op
+                # /model <id> mid-turn: stash and apply at idle (same deferred-pick as
+                # session/set_model). /reset and /compress still require a true idle session.
+                if busy and cmd == "model" and args:
+                    state.pending_model_switch = args
+                    logger.info(
+                        "Session %s: /model %s deferred until idle (session busy)",
+                        state.session_id, args,
+                    )
+                    return (f"⏳ Model switch to `{args}` queued; it will apply when the "
+                            "current response finishes (work continues on the current model).")
+                if busy and cmd == "model" and not args:
+                    # Status-only: safe while busy — does not rebuild the agent.
+                    pass
+                elif busy:
                     return (f"⏳ Session is busy; /{cmd} only works while the session is "
                             "idle. Wait for the current response or cancel first.")
-                state.command_op = True
+                elif cmd == "model" and not args:
+                    # Status-only while idle: no command_op needed.
+                    pass
+                else:
+                    state.command_op = True
+                    mutating = True  # ensure finally releases
+            # Status-only /model must not hold command_op.
+            if cmd == "model" and not args:
+                mutating = False
         handler = getattr(self, f"_cmd_{cmd}")
 
         # Handlers run outside the per-turn cwd-pinning context. ``/compress``

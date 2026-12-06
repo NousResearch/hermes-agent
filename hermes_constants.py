@@ -392,7 +392,8 @@ def kanban_probe_root() -> Path | None:
     parts = [os.path.normcase(part) for part in resolved.relative_to(native).parts]
     if not _in_kanban_disposable_tree(parts):
         return None
-    return env_path.parent.parent if env_path.parent.name == "profiles" else env_path
+    root = env_path.parent.parent if env_path.parent.name == "profiles" else env_path
+    return Path(os.path.abspath(root))
 
 
 # Tombstone lives beside the profile dir (not inside) so a stale mkdir or rmtree cannot erase it.

@@ -59,3 +59,16 @@ it('reads a synced Cloud row the roster defers as asleep, refuses only its backg
   expect(() => assertCloudMachineAwake('night-owl', true)).not.toThrow()
   expect(() => assertCloudMachineAwake('studio', false)).not.toThrow()
 })
+
+it('treats a hand-saved remote row the sync adopted (machine link, kind kept) as the Cloud machine it is', () => {
+  $connectionsRegistry.set({
+    connections: [row('mine', 'remote', 'm-sleep')],
+    primary: 'local',
+    secureTokenStorage: true,
+    version: 2
+  })
+  $fleetRoster.set({ agents: [], sources: [source('mine', 'connect-on-demand')] })
+
+  expect(cloudMachineAsleep('mine')).toBe(true)
+  expect(() => assertCloudMachineAwake('mine', false)).toThrow(/asleep/)
+})

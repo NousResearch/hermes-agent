@@ -30,6 +30,7 @@
 // Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
 import { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from '../../shared/src/hermes-cloud'
 
+import { cloudMachineLink } from './cloud-machines-types'
 import {
   hostLabelFromBaseUrl,
   modeIsRemoteLike,
@@ -770,6 +771,14 @@ export function profileMetadataFromApiProfiles(profiles: unknown[]): Record<stri
  * device is clickable; never-seen remote sources stay empty (no seed) since
  * an unreachable URL is not evidence a backend exists there.
  */
+/** The kind the roster treats a source as: a row with the machine link is a Hermes Cloud machine
+ *  (deferred while asleep, seeded as connect-on-demand), whatever kind it was saved with. */
+export function rosterSourceKind(
+  connection: Pick<RegistryConnection, 'cloudAccountId' | 'cloudMachineId' | 'kind'>
+): ConnectionKind {
+  return cloudMachineLink(connection) ? 'cloud' : connection.kind
+}
+
 export function rememberSshEnumeration(
   enumeration: Pick<ConnectionAgents, 'error' | 'profiles'>,
   cached: null | string[] | undefined,
@@ -973,7 +982,7 @@ export interface UpdateEligibility {
  * are all eligible (reachability and busy checks happen at dispatch time).
  */
 export function updateEligibility(connection: RegistryConnection): UpdateEligibility {
-  if (connection.kind === 'cloud' || isHermesCloudUrl(connection.url)) {
+  if (connection.kind === 'cloud' || cloudMachineLink(connection) !== null || isHermesCloudUrl(connection.url)) {
     return { eligible: false, reason: HERMES_CLOUD_MANAGED }
   }
 
@@ -1321,16 +1330,15 @@ function localEntry(label = 'This device'): RegistryConnection {
 export function cloudMachineFields(
   entry: Record<string, unknown>
 ): Pick<RegistryConnection, 'autoDiscovered' | 'cloudAccountId' | 'cloudMachineId'> {
-  const accountId = typeof entry.cloudAccountId === 'string' ? entry.cloudAccountId.trim() : ''
-  const machineId = typeof entry.cloudMachineId === 'string' ? entry.cloudMachineId.trim() : ''
+  const link = cloudMachineLink(entry)
 
-  if (!accountId || !machineId) {
+  if (!link) {
     return {}
   }
 
   return {
-    cloudAccountId: accountId,
-    cloudMachineId: machineId,
+    cloudAccountId: link.accountId,
+    cloudMachineId: link.machineId,
     ...(entry.autoDiscovered === true ? { autoDiscovered: true } : {})
   }
 }

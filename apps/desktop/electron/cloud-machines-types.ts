@@ -8,6 +8,26 @@
  * (src/lib/cloud-machines-client.ts) for both shells.
  */
 
+/** The server-owned machine link a saved row carries once the gateway's sync names it. */
+export interface CloudMachineLink {
+  accountId: string
+  machineId: string
+}
+
+/**
+ * THE identity for "is this saved row a Hermes Cloud machine": its `cloudAccountId` +
+ * `cloudMachineId`, whatever its `kind`. A hand-saved `remote` row the sync adopted keeps its kind,
+ * label and sign-in, and is still dialled with the machine pass and never woken by background polls.
+ */
+export function cloudMachineLink(
+  row: null | undefined | { cloudAccountId?: unknown; cloudMachineId?: unknown }
+): CloudMachineLink | null {
+  const accountId = typeof row?.cloudAccountId === 'string' ? row.cloudAccountId.trim() : ''
+  const machineId = typeof row?.cloudMachineId === 'string' ? row.cloudMachineId.trim() : ''
+
+  return accountId && machineId ? { accountId, machineId } : null
+}
+
 export interface CloudOrg {
   id: string
   slug: null | string

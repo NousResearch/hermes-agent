@@ -194,6 +194,7 @@ import {
   resolveRegistryLocalRoute,
   reuseMatchingPrimaryRemoteBackend,
   reuseMatchingPrimarySshBackend,
+  rosterSourceKind,
   setConnectionLaunchMode,
   setLastUsedConnection,
   setPrimaryConnection,
@@ -14176,7 +14177,7 @@ const rosterSourceDeferred = async connection =>
   ({
     local: () => shouldDeferLocalEnumeration(localRouteForRoster(), backendPool.keys(), connection.id),
     cloud: () => hermesCloud.machines.shouldDeferRoster(connection)
-  })[connection.kind]?.() ?? false
+  })[rosterSourceKind(connection)]?.() ?? false
 
 async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRegistry()) {
   // One dead source must not wedge the whole roster: ensureRegistryBackend on
@@ -14246,7 +14247,7 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
             if (await rosterSourceDeferred(connection)) {
               const deferred = { profiles: null, error: 'connect-on-demand' }
 
-              return { connection, ...rememberSshEnumeration(deferred, sshRosterCache.get(connection.id), connection.kind) }
+              return { connection, ...rememberSshEnumeration(deferred, sshRosterCache.get(connection.id), rosterSourceKind(connection)) }
             }
 
             // Claim-guarded (#90812): this ~5s roster poll can race a renderer's
@@ -14317,7 +14318,7 @@ async function enumerateRegistryAgentSources(registry = readDesktopConnectionsRe
           sshRosterCache.set(connection.id, raw.profiles)
         }
 
-        const remembered = rememberSshEnumeration(raw, sshRosterCache.get(connection.id), connection.kind)
+        const remembered = rememberSshEnumeration(raw, sshRosterCache.get(connection.id), rosterSourceKind(connection))
 
         return {
           connection,

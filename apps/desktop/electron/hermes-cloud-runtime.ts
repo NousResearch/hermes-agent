@@ -28,7 +28,7 @@ import {
   createGatewayCloudMachines,
   type LocalGatewayCall
 } from './cloud-gateway-machines'
-import { cloudMachineFields } from './connection-registry'
+import { cloudMachineLink } from './cloud-machines-types'
 import type { NativeTokenSet } from './native-oauth'
 import { createPortalSession } from './portal-session'
 
@@ -118,13 +118,11 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
       const row = deps
         .readRegistry()
         .connections?.find(
-          entry => entry.kind === 'cloud' && typeof entry.url === 'string' && deps.normalizeUrl(entry.url) === url
+          entry =>
+            cloudMachineLink(entry) !== null && typeof entry.url === 'string' && deps.normalizeUrl(entry.url) === url
         )
-      const ids = row ? cloudMachineFields(row) : {}
 
-      return ids.cloudAccountId && ids.cloudMachineId
-        ? { accountId: ids.cloudAccountId, machineId: ids.cloudMachineId }
-        : null
+      return cloudMachineLink(row)
     },
     normalizeBaseUrl: deps.normalizeUrl,
     log: deps.log

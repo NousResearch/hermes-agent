@@ -3,10 +3,11 @@ import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
+import type { ChatMessage } from '@/lib/chat-messages'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
-import { useSessionSlice } from '@/lib/use-session-slice'
+import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
 import { type ComposerAttachment, freezeComposerTransportPayload, isFreshDraftScope } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import {
@@ -24,6 +25,7 @@ import {
   removeQueuedPrompt,
   removeSentQueuedPrompt,
   resolveQueuedPromptTransport,
+  retireEchoedQueuedPrompts,
   serverOwnsComposerQueue,
   shouldAutoDrain,
   unparkQueuedPrompts,
@@ -33,7 +35,7 @@ import {
 import { activeGateway } from '@/store/gateway'
 import { notify } from '@/store/notifications'
 import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
-import { $sessionsLoading } from '@/store/session'
+import { $messages, $sessionsLoading } from '@/store/session'
 
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
 import { replaceQueuedPrompt } from '../discard-lost-prompt'
@@ -81,6 +83,13 @@ export function freezeQueuedDraftText(
 // creates the session; a stored chat's queue drains into that chat.
 const queueDrainTarget = (queueKey: string, runtimeSessionId: null | string) =>
   isFreshDraftScope(queueKey) ? {} : { sessionId: runtimeSessionId, storedSessionId: queueKey }
+
+/** Identity of the transcript's last user row (id + stored-row binding), for echo-edge effects. */
+const lastUserEchoStamp = (messages: ChatMessage[]): string => {
+  const message = messages.findLast(entry => entry.role === 'user')
+
+  return message ? `${message.id}\u0000${message.rowId ?? ''}` : ''
+}
 
 interface UseComposerQueueArgs {
   activeQueueSessionKey: string | null
@@ -680,6 +689,33 @@ export function useComposerQueue({
   // completed. Whatever sends or steers one row gets these two: the queue panel's row buttons (the hook returns
   // them as sendQueuedNow / steerQueuedNow) and a second Enter. They ask the store as they run: a pause can
   // begin after the render that handed them out, or while a steer is still being answered.
+
+  // An uncertain legacy drain (accepted by `hermes serve`, ack undecidable on a flapping socket):
+  // retire the stranded card once the transcript echoes its user message — the only ground truth
+  // that send can ever get. The stamp keeps this off the streaming hot path: the effect runs when
+  // the last user row's identity or stored binding changes.
+  const lastUserEcho = useStoreSelector($messages, lastUserEchoStamp)
+
+  useEffect(() => {
+    if (!activeQueueSessionKey || !lastUserEcho) {
+      return
+    }
+
+    const message = $messages.get().findLast(entry => entry.role === 'user')
+
+    if (!message) {
+      return
+    }
+
+    retireEchoedQueuedPrompts(activeQueueSessionKey, {
+      role: message.role,
+      text: message.parts
+        .filter(part => part.type === 'text')
+        .map(part => (part as { text?: string }).text ?? '')
+        .join('\n')
+    })
+  }, [activeQueueSessionKey, lastUserEcho])
+
   const sendQueuedUnlessPaused = useCallback(
     (id: string) => !isReplyPaused(activeQueueSessionKey, sessionId) && sendQueuedNow(id),
     [activeQueueSessionKey, sendQueuedNow, sessionId]

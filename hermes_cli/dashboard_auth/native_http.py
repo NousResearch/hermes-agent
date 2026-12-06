@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import HTTPException
+from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse
 
 HEADER = 'x-hermes-gateway-ticket'
@@ -68,12 +69,18 @@ async def _check_profile_scope(request, profile_id):
     for value in request.query_params.getlist('profile'):
         _own_profile(value, profile_id, current=current)
     content_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
-    if not content_type or content_type == 'application/json' or (
-            content_type.startswith('application/') and content_type.endswith('+json')):
+    content_length = request.headers.get('content-length')
+    has_body = bool(request.headers.get('transfer-encoding') or (
+        content_length is not None and content_length.strip() not in {'', '0'}))
+    # Desktop polling is dominated by body-less GETs. Under BaseHTTPMiddleware, asking those
+    # requests for JSON can wait for disconnect and pin one task per poll. Only inspect a body the
+    # client says exists; an abandoned upload is an ordinary disconnect, not an ASGI traceback.
+    if has_body and (not content_type or content_type == 'application/json' or (
+            content_type.startswith('application/') and content_type.endswith('+json'))):
         try:
             body = await request.json()
-        except (ValueError, UnicodeError):
-            body = None  # Route validation still owns malformed JSON.
+        except (ClientDisconnect, ValueError, UnicodeError):
+            body = None  # Route validation still owns missing/malformed JSON.
         if isinstance(body, dict) and 'profile' in body:
             _own_profile(body['profile'], profile_id, current=current)
     if path.startswith('/api/cron/jobs') and not request.query_params.get('profile'):

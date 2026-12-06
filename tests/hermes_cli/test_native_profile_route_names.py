@@ -64,6 +64,34 @@ def test_native_http_grant_cannot_rename_or_delete_the_profile_named_sessions(ro
                                                  str(root / 'profiles' / 'sessions')))
 
 
+def test_bodyless_native_get_never_waits_for_json_receive(root):
+    called = False
+
+    async def json():
+        nonlocal called
+        called = True
+        raise AssertionError('body-less GET must not enter request receive')
+
+    request = SimpleNamespace(
+        method='GET', url=SimpleNamespace(path='/api/status'), query_params=QueryParams(''),
+        headers=Headers({}), json=json,
+    )
+    asyncio.run(native_http._check_profile_scope(request, str(root)))
+    assert called is False
+
+
+def test_declared_json_body_still_enforces_profile_scope(root):
+    async def json():
+        return {'profile': 'beta'}
+
+    request = SimpleNamespace(
+        method='POST', url=SimpleNamespace(path='/api/config'), query_params=QueryParams(''),
+        headers=Headers({'content-type': 'application/json', 'content-length': '18'}), json=json,
+    )
+    with pytest.raises(PermissionError, match='profile_scope_mismatch'):
+        asyncio.run(native_http._check_profile_scope(request, str(root / 'profiles' / 'sessions')))
+
+
 def test_registry_scope_fails_closed_when_the_launch_home_is_unknown(root):
     # @kshitijk4poor: _launch_home() returning None skipped the launch-home guard.
     with pytest.raises(PermissionError):

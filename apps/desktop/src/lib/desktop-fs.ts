@@ -1,4 +1,4 @@
-import { hermesApi, sessionFileOwnerScope } from '@/api/client'
+import { getApiRequestConnection, hermesApi, sessionFileOwnerScope } from '@/api/client'
 import type {
   HermesConnection,
   HermesReadDirResult,
@@ -83,6 +83,40 @@ function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
   const owner = explicitOwner ?? (sessionId ? sessionFileOwnerScope(sessionId) : null)
 
   return owner ? { owner, sessionId } : { owner: { profile: desktopFsProfile() } }
+}
+
+/** Canonical key for the exact filesystem backend + profile that a read, write,
+ *  or rename request actually targets. Used to coordinate concurrent spot-editor
+ *  saves and renames on the same host/profile while keeping genuinely distinct
+ *  request routes independent. */
+export function desktopFsRequestRouteKey(options?: {
+  operationScope?: DesktopFsOperationScope
+  sessionScope?: DesktopFsSessionScope
+}): string {
+  const connection = $connection.get()
+  const mode = options?.operationScope?.mode ?? (isDesktopFsRemoteMode() ? 'remote' : 'local')
+
+  if (mode === 'local') {
+    return 'local'
+  }
+
+  const routeOwner = options?.operationScope
+    ? { connectionId: options.operationScope.connectionId, profile: options.operationScope.profile }
+    : fsRoute(options?.sessionScope).owner
+  const effectiveProfile = (routeOwner.profile ?? '').trim() || 'default'
+  const effectiveConnectionId =
+    routeOwner.connectionId?.trim() || getApiRequestConnection()?.trim() || connection?.connectionId?.trim() || ''
+
+  if (effectiveConnectionId) {
+    return `connection:${effectiveConnectionId}:${effectiveProfile}`
+  }
+
+  const target =
+    connection?.remoteKind === 'ssh'
+      ? connection.remoteIdentity || connection.remoteHost || ''
+      : connection?.baseUrl || ''
+
+  return `remote:${connection?.remoteKind || ''}:${effectiveProfile}:${target}`
 }
 
 function fsPath(endpoint: string, filePath: string, sessionId?: string) {

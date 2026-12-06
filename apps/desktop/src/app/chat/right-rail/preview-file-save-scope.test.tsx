@@ -669,8 +669,7 @@ it('coordinates concurrent save and rename so neither recreates the old file nor
   }
 })
 
-it('isolates same-path saves across gateways/profiles during background renames and preserves live draft edits', async () => {
-  const origin = { connectionId: 'gateway-a', mode: 'remote', profile: 'default' } as HermesConnection
+it('isolates same-path saves across gateways and distinct request profiles while serializing identical routes', async () => {
   const rangeDescriptors = Object.getOwnPropertyDescriptors(Range.prototype)
 
   Object.defineProperties(Range.prototype, {
@@ -789,41 +788,54 @@ it('isolates same-path saves across gateways/profiles during background renames 
       cleanup()
     }
 
-    // Scenario 4b (A3): Primary connection without an explicit `profile` on `$connection` switches
-    // preview profiles (`work` -> `personal`) while `work`'s rename is in flight — `personal`'s save
-    // of the same path must neither queue behind `work`'s rename nor abort when `work` completes.
+    // Scenario 4b (A7): Lock key follows the actual filesystem request route, NOT preview-scope buckets:
+    // (a) Same request route across a preview-profile switch (`work` -> `personal` with no explicit profile
+    //     on `$connection` or `sessionId`) MUST serialize so the save cannot recreate the renamed file.
+    // (b) Genuinely different request profiles (`profile: 'work'` vs `profile: 'personal'`) MUST stay
+    //     independent so `personal`'s save does not block on or abort because of `work`'s rename.
     {
       const { setPreviewScope } = await import('@/store/preview')
-      const writesPersonal: Array<{ content: string; path: string }> = []
-      let releaseWorkRename!: () => void
-      let readCountPersonal = 0
-      let releaseReadPersonal!: () => void
+      const writes: Array<{ content: string; path: string; profile?: null | string }> = []
+      let releaseSameRouteRename!: () => void
+      let releaseDistinctRename!: () => void
+      let readCountDistinct = 0
+      let releaseDistinctRead!: () => void
 
       vi.stubGlobal('hermesDesktop', {
         api: async (request: HermesApiRequest) => {
           if (request.path === '/api/fs/rename') {
+            if (!request.profile) {
+              await new Promise<void>(resolve => {
+                releaseSameRouteRename = resolve
+              })
+
+              return { ok: true, path: '/workspace/shared-moved.txt' }
+            }
+
             await new Promise<void>(resolve => {
-              releaseWorkRename = resolve
+              releaseDistinctRename = resolve
             })
 
             return { ok: true, path: '/workspace/shared-work-v2.txt' }
           }
 
           if (request.path.startsWith('/api/fs/read-text?')) {
-            readCountPersonal += 1
+            if (request.profile === 'personal') {
+              readCountDistinct += 1
 
-            if (readCountPersonal === 2) {
-              await new Promise<void>(resolve => {
-                releaseReadPersonal = resolve
-              })
+              if (readCountDistinct === 2) {
+                await new Promise<void>(resolve => {
+                  releaseDistinctRead = resolve
+                })
+              }
             }
 
-            return { binary: false, path: '/workspace/shared.txt', text: 'initial-personal', truncated: false }
+            return { binary: false, path: '/workspace/shared.txt', text: 'initial', truncated: false }
           }
 
           if (request.path === '/api/fs/write-text') {
             const body = request.body as { content: string; path: string }
-            writesPersonal.push(body)
+            writes.push({ ...body, profile: request.profile })
 
             return { path: body.path }
           }
@@ -837,6 +849,7 @@ it('isolates same-path saves across gateways/profiles during background renames 
       })
 
       try {
+        // (a) Same request route across preview-only switch: must serialize & abort stale save.
         setPreviewScope('work')
         $previewTabs.set([])
         $connection.set({ connectionId: 'gateway-a', mode: 'remote' } as HermesConnection)
@@ -851,8 +864,8 @@ it('isolates same-path saves across gateways/profiles during background renames 
           source: '/workspace/shared.txt',
           url: 'file:///workspace/shared.txt'
         })
-        const workRename = executeFileRename('/workspace/shared.txt', 'shared-work-v2.txt')
-        await vi.waitFor(() => expect(releaseWorkRename).toBeTypeOf('function'))
+        const sameRouteRename = executeFileRename('/workspace/shared.txt', 'shared-moved.txt')
+        await vi.waitFor(() => expect(releaseSameRouteRename).toBeTypeOf('function'))
 
         setPreviewScope('personal')
         $previewTabs.set([])
@@ -865,26 +878,73 @@ it('isolates same-path saves across gateways/profiles during background renames 
           source: '/workspace/shared.txt',
           url: 'file:///workspace/shared.txt'
         })
-        const tabPersonal = $previewTabs.get()[0]!
-        const renderedPersonal = render(<LocalFilePreview reloadKey={0} target={tabPersonal.target} />)
+        const sameRouteRendered = render(<LocalFilePreview reloadKey={0} target={$previewTabs.get()[0]!.target} />)
         fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-        const editorPersonal = EditorView.findFromDOM(renderedPersonal.container.querySelector('.cm-content')!)!
+        const sameRouteEditor = EditorView.findFromDOM(sameRouteRendered.container.querySelector('.cm-content')!)!
         act(() =>
-          editorPersonal.dispatch({ changes: { from: 0, to: editorPersonal.state.doc.length, insert: 'saved-personal' } })
+          sameRouteEditor.dispatch({
+            changes: { from: 0, to: sameRouteEditor.state.doc.length, insert: 'stale-same-route' }
+          })
+        )
+        fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+        releaseSameRouteRename()
+        await expect(sameRouteRename).resolves.toBe('/workspace/shared-moved.txt')
+        await screen.findByText(/renamed while saving/i)
+        expect(writes).toEqual([])
+        cleanup()
+
+        // (b) Genuinely different request profiles (`work` vs `personal`): must remain independent.
+        setPreviewScope('work')
+        $previewTabs.set([])
+        $connection.set({ connectionId: 'gateway-a', mode: 'remote', profile: 'work' } as HermesConnection)
+        setApiRequestConnection('gateway-a')
+        setApiRequestProfile('work')
+        openPreview({
+          kind: 'file',
+          label: 'shared.txt',
+          language: 'text',
+          path: '/workspace/shared.txt',
+          previewKind: 'text',
+          source: '/workspace/shared.txt',
+          url: 'file:///workspace/shared.txt'
+        })
+        const distinctRename = executeFileRename('/workspace/shared.txt', 'shared-work-v2.txt')
+        await vi.waitFor(() => expect(releaseDistinctRename).toBeTypeOf('function'))
+
+        setPreviewScope('personal')
+        $previewTabs.set([])
+        $connection.set({ connectionId: 'gateway-a', mode: 'remote', profile: 'personal' } as HermesConnection)
+        setApiRequestProfile('personal')
+        openPreview({
+          kind: 'file',
+          label: 'shared.txt',
+          language: 'text',
+          path: '/workspace/shared.txt',
+          previewKind: 'text',
+          source: '/workspace/shared.txt',
+          url: 'file:///workspace/shared.txt'
+        })
+        const personalRendered = render(<LocalFilePreview reloadKey={0} target={$previewTabs.get()[0]!.target} />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+        const personalEditor = EditorView.findFromDOM(personalRendered.container.querySelector('.cm-content')!)!
+        act(() =>
+          personalEditor.dispatch({
+            changes: { from: 0, to: personalEditor.state.doc.length, insert: 'saved-personal' }
+          })
         )
 
         // Personal's save must enter read-text immediately without blocking on work's rename.
         fireEvent.click(screen.getByRole('button', { name: /Save/ }))
-        await vi.waitFor(() => expect(releaseReadPersonal).toBeTypeOf('function'))
+        await vi.waitFor(() => expect(releaseDistinctRead).toBeTypeOf('function'))
 
         // Work's rename completes while personal's save is awaiting read-text.
-        releaseWorkRename()
-        await expect(workRename).resolves.toBe('/workspace/shared-work-v2.txt')
+        releaseDistinctRename()
+        await expect(distinctRename).resolves.toBe('/workspace/shared-work-v2.txt')
 
         // Personal's save must still write cleanly.
-        releaseReadPersonal()
+        releaseDistinctRead()
         await screen.findByRole('button', { name: 'Edit' })
-        expect(writesPersonal).toEqual([{ content: 'saved-personal', path: '/workspace/shared.txt' }])
+        expect(writes).toEqual([{ content: 'saved-personal', path: '/workspace/shared.txt', profile: 'personal' }])
       } finally {
         setPreviewScope('work')
         $previewTabs.set([])
@@ -892,10 +952,36 @@ it('isolates same-path saves across gateways/profiles during background renames 
         $previewTabs.set([])
         setPreviewScope('default')
         $previewTabs.set([])
-        cleanup()
       }
     }
+  } finally {
+    cleanup()
+    $previewTabs.set([])
+    vi.unstubAllGlobals()
+    $connection.set(null)
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
 
+    for (const key of ['getClientRects', 'getBoundingClientRect']) {
+      if (rangeDescriptors[key]) {
+        Object.defineProperty(Range.prototype, key, rangeDescriptors[key])
+      } else {
+        Reflect.deleteProperty(Range.prototype, key)
+      }
+    }
+  }
+})
+
+it('includes keystrokes typed during conflict read and keeps editor dirty if typed during write', async () => {
+  const origin = { connectionId: 'gateway-a', mode: 'remote', profile: 'default' } as HermesConnection
+  const rangeDescriptors = Object.getOwnPropertyDescriptors(Range.prototype)
+
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
+  })
+
+  try {
     // Scenario 5 (A4): Keystrokes typed during a slow conflict read are included in the write,
     // and keystrokes typed while the write itself is in flight keep the editor open and dirty.
     {

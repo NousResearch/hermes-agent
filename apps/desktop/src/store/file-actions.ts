@@ -7,6 +7,7 @@ import {
   copyTextToClipboard,
   desktopFsCacheKey,
   type DesktopFsOperationScope,
+  desktopFsRequestRouteKey,
   isDesktopFsRemoteMode,
   renameDesktopPath,
   revealDesktopPath,
@@ -18,7 +19,7 @@ import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import { notify, notifyError } from '@/store/notifications'
 import {
   applyPreparedPreviewTarget,
-  findPreviewTargetsForRename,
+  findPreviewTabTokensForRename,
   getPreviewScope,
   retargetPreviewTabsForRename
 } from '@/store/preview'
@@ -284,17 +285,11 @@ async function withFileMutationLock<T>(
   }
 }
 
-export function fileMutationScopeKey(cacheKey: string, profileKey?: string): string {
-  const effectiveProfile = profileKey ? normalizeProfileKey(profileKey) || 'default' : getPreviewScope()
-
-  return `${cacheKey}\0${effectiveProfile}`
-}
-
 /** Serialize spot-editor saves with in-flight file/folder renames for the same
- *  connection/profile scope so a pending save cannot write to a renamed-away
+ *  filesystem request route so a pending save cannot write to a renamed-away
  *  path and recreate the old file. */
-export function withFileSaveLock<T>(scopeKey: string, filePath: string, fn: () => Promise<T>): Promise<T> {
-  return withFileMutationLock(scopeKey, [filePath], fn)
+export function withFileSaveLock<T>(routeKey: string, filePath: string, fn: () => Promise<T>): Promise<T> {
+  return withFileMutationLock(routeKey, [filePath], fn)
 }
 
 // ── Dialog-confirmed mutations (called by FileActionDialogs) ──────────────────
@@ -306,31 +301,32 @@ export async function executeFileRename(
 ): Promise<string> {
   const resolvedScope = scope ?? captureDesktopFsOperationScope()
   // Capture the preview profile bucket before queuing so a primary connection
-  // without an explicit `profile` still retargets its original bucket and uses
-  // a profile-qualified mutation key if the user switches profiles mid-flight.
+  // without an explicit `profile` still retargets its original bucket if the
+  // user switches preview profiles mid-flight, while locking on the actual
+  // filesystem request route used by `renameDesktopPath`.
   const originProfileKey = resolvedScope.profile
     ? normalizeProfileKey(resolvedScope.profile) || 'default'
     : getPreviewScope()
-  const mutationScopeKey = fileMutationScopeKey(resolvedScope.cacheKey, originProfileKey)
+  const requestRouteKey = desktopFsRequestRouteKey({ operationScope: resolvedScope })
   const targetHint = siblingRenameTarget(path, newName)
   const lockPaths = targetHint ? [path, targetHint] : [path]
 
   const { activeKey, isActiveScope, pendingHtmlTabs, remote, renamedPath } = await withFileMutationLock(
-    mutationScopeKey,
+    requestRouteKey,
     lockPaths,
     async () => {
-      // Snapshot exact target instances for ambiguous legacy connections (no
-      // connectionId) right before issuing the request, and pass `resolvedScope`
-      // so a queued rename rejects cleanly if the connection switched while
-      // waiting behind a save.
-      const originTargets = resolvedScope.connectionId
+      // Snapshot non-reusable open-tab tokens for ambiguous legacy connections
+      // (no connectionId) right before issuing the request, and pass
+      // `resolvedScope` so a queued rename rejects cleanly if the connection
+      // switched while waiting behind a save.
+      const originTabTokens = resolvedScope.connectionId
         ? undefined
-        : findPreviewTargetsForRename(path, {
+        : findPreviewTabTokensForRename(path, {
             connectionId: resolvedScope.connectionId,
             profile: originProfileKey
           })
       const nextPath = await renameDesktopPath(path, newName, resolvedScope)
-      recordCommittedFileRename(mutationScopeKey, path)
+      recordCommittedFileRename(requestRouteKey, path)
 
       const activeConnection = $connection.get()
       const currentActiveKey = desktopFsCacheKey(activeConnection)
@@ -343,7 +339,7 @@ export async function executeFileRename(
       // pre-rename paths. Only foreground refresh and HTML preparation depend on
       // the currently active connection/profile.
       const pending = retargetPreviewTabsForRename(path, nextPath, {
-        allowedTargets: originTargets,
+        allowedTabTokens: originTabTokens,
         connectionId: resolvedScope.connectionId,
         isActiveScope: activeScope,
         profile: originProfileKey,

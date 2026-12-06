@@ -590,9 +590,40 @@ describe('executeFileRename and inline rename lifecycle', () => {
       setPreviewScope('work')
       expect($previewTabs.get()[0]?.target.path).toBe('/srv/notes-v2.txt')
 
-      // Case 4 (A2): Legacy connection with NO `connectionId` switches to another connection on the
-      // same profile mid-flight — even if the legacy tab is closed and the new connection opens the
-      // exact same path (reusing the same `file:${url}` tab id), the new tab must NOT be retargeted.
+      // Case 4 (A2 + A8): Legacy connection with NO `connectionId`:
+      // (a) Flipping render mode (which replaces `tab.target`) while rename is pending still preserves
+      //     the open tab's identity across a subsequent connection switch.
+      // (b) Closing the legacy tab and opening the same path on another legacy connection (reusing the
+      //     `file:${url}` tab id) mints a fresh identity so the new tab is NOT retargeted.
+      const { setPreviewRenderMode } = await import('./preview')
+      let resolveLegacyModeRename!: (value: { ok: boolean; path: string }) => void
+      api.mockImplementationOnce(
+        () =>
+          new Promise<{ ok: boolean; path: string }>(resolve => {
+            resolveLegacyModeRename = resolve
+          })
+      )
+      setPreviewScope('default')
+      $previewTabs.set([])
+      $connection.set({ baseUrl: 'http://legacy-gw-1', mode: 'remote', profile: 'default' } as never)
+      openPreview({
+        kind: 'file',
+        label: 'page.html',
+        language: 'html',
+        path: '/srv/page.html',
+        previewKind: 'html',
+        renderMode: 'preview',
+        source: '/srv/page.html',
+        url: 'file:///srv/page.html'
+      })
+      const legacyHtmlTabId = $previewTabs.get()[0]!.id
+      const legacyModeRename = executeFileRename('/srv/page.html', 'page-v2.html')
+      setPreviewRenderMode(legacyHtmlTabId, 'source')
+      $connection.set({ baseUrl: 'http://legacy-gw-2', mode: 'remote', profile: 'default' } as never)
+      resolveLegacyModeRename({ ok: true, path: '/srv/page-v2.html' })
+      await expect(legacyModeRename).resolves.toBe('/srv/page-v2.html')
+      expect($previewTabs.get()[0]?.target.path).toBe('/srv/page-v2.html')
+
       let resolveLegacyRename!: (value: { ok: boolean; path: string }) => void
       api.mockImplementationOnce(
         () =>
@@ -600,7 +631,6 @@ describe('executeFileRename and inline rename lifecycle', () => {
             resolveLegacyRename = resolve
           })
       )
-      setPreviewScope('default')
       $previewTabs.set([])
       $connection.set({ baseUrl: 'http://legacy-gw-1', mode: 'remote', profile: 'default' } as never)
       openPreview({
@@ -661,10 +691,11 @@ describe('executeFileRename and inline rename lifecycle', () => {
 
       // Case 6 (A5): Caller omitting `scope` queues behind a save lock and switches connections before
       // acquiring the lock — rename must reject instead of renaming on the newly active connection.
-      const { fileMutationScopeKey, withFileSaveLock } = await import('./file-actions')
+      const { desktopFsRequestRouteKey } = await import('@/lib/desktop-fs')
+      const { withFileSaveLock } = await import('./file-actions')
       let releaseBlockingSave!: () => void
       $connection.set({ connectionId: 'gw-a', mode: 'remote', profile: 'default' } as never)
-      const saveHold = withFileSaveLock(fileMutationScopeKey('connection:gw-a:default', 'default'), '/srv/queued.txt', () => {
+      const saveHold = withFileSaveLock(desktopFsRequestRouteKey(), '/srv/queued.txt', () => {
         return new Promise<void>(resolve => {
           releaseBlockingSave = resolve
         })

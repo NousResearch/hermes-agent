@@ -960,12 +960,28 @@ export function setPreviewRenderMode(tabId: string, renderMode: PreviewRenderMod
   $previewTabs.set(current.map((item, i) => (i === index ? { ...item, target: { ...item.target, renderMode } } : item)))
 }
 
+const TAB_INSTANCE_KEY = Symbol('previewTabInstance')
+
+type TrackedPreviewTab = PreviewTab & { [TAB_INSTANCE_KEY]?: symbol }
+
+function tabInstanceToken(tab: PreviewTab): symbol {
+  const tracked = tab as TrackedPreviewTab
+  let token = tracked[TAB_INSTANCE_KEY]
+
+  if (!token) {
+    token = Symbol('previewTab')
+    tracked[TAB_INSTANCE_KEY] = token
+  }
+
+  return token
+}
+
 export interface PreviewRenameOwnerScope {
-  /** Exact `PreviewTarget` object instances captured for an ambiguous legacy
-   *  origin scope (no `connectionId`) before the rename request was sent. Used
-   *  only when a legacy connection switched away mid-flight so a closed tab's
-   *  reused `file:${url}` id on another connection is never retargeted. */
-  allowedTargets?: WeakSet<PreviewTarget>
+  /** Non-reusable per-open-tab identity tokens captured for an ambiguous legacy
+   *  origin scope (no `connectionId`) before the rename request was sent.
+   *  Survives in-place tab updates (e.g. `setPreviewRenderMode`) but is never
+   *  reused after closing and reopening the same path on another connection. */
+  allowedTabTokens?: ReadonlySet<symbol>
   connectionId?: string
   /** True only when the renamed connection/profile is still the window's active
    *  foreground scope. When false (the user switched away while the rename was
@@ -1048,7 +1064,7 @@ function tabMatchesRenameConnection(
   tab: PreviewTab,
   targetConnectionId: string | undefined,
   allowUnownedForeground: boolean,
-  allowedTargets?: WeakSet<PreviewTarget>
+  allowedTabTokens?: ReadonlySet<symbol>
 ): boolean {
   const ownerConnection = sessionConnectionId(tab.sessionId)
   const stamped = tab.connectionId?.trim()
@@ -1089,24 +1105,25 @@ function tabMatchesRenameConnection(
     return true
   }
 
-  // Switched-away legacy connection (no connectionId): match only the exact
-  // captured PreviewTarget instances so a closed tab's reused `file:${url}` id
-  // on a different connection is never retargeted.
-  return Boolean(allowedTargets?.has(tab.target)) && !ownerConnection && !stamped
+  // Switched-away legacy connection (no connectionId): match only the captured
+  // open-tab instance tokens (survives render-mode flips, never reused after close+reopen).
+  const token = (tab as TrackedPreviewTab)[TAB_INSTANCE_KEY]
+
+  return Boolean(token && allowedTabTokens?.has(token)) && !ownerConnection && !stamped
 }
 
-/** Snapshot the exact `PreviewTarget` instances currently matching `oldPath`
+/** Snapshot non-reusable open-tab instance tokens currently matching `oldPath`
  *  (or its descendants) for an un-identified legacy origin scope before issuing
  *  an async rename request. */
-export function findPreviewTargetsForRename(
+export function findPreviewTabTokensForRename(
   oldPath: string,
   ownerScope?: Pick<PreviewRenameOwnerScope, 'connectionId' | 'profile'>
-): WeakSet<PreviewTarget> {
-  const targets = new WeakSet<PreviewTarget>()
+): ReadonlySet<symbol> {
+  const tokens = new Set<symbol>()
   const oldNorm = stripTrailingRenameSeparator(oldPath)
 
   if (!oldNorm) {
-    return targets
+    return tokens
   }
 
   const targetProfileKey = ownerScope?.profile ? normalizeProfileKey(ownerScope.profile) || 'default' : viewKey
@@ -1130,11 +1147,11 @@ export function findPreviewTargetsForRename(
     const key = canonicalFileKey(tab.target)
 
     if (key === oldNorm || isRenamedDescendantPath(key, oldNorm)) {
-      targets.add(tab.target)
+      tokens.add(tabInstanceToken(tab))
     }
   }
 
-  return targets
+  return tokens
 }
 
 /** Apply asynchronously prepared metadata (such as a remote HTML `dataUrl` fetched
@@ -1294,7 +1311,7 @@ export function retargetPreviewTabsForRename(
   const next = current.map(tab => {
     if (
       tab.target.kind !== 'file' ||
-      !tabMatchesRenameConnection(tab, targetConnectionId, allowUnownedForeground, ownerScope?.allowedTargets)
+      !tabMatchesRenameConnection(tab, targetConnectionId, allowUnownedForeground, ownerScope?.allowedTabTokens)
     ) {
       return tab
     }
@@ -1391,8 +1408,9 @@ export function openPreview(
     existing?.connectionId,
     ownerConnectionId
   )
-  const tab: PreviewTab = {
+  const tab: TrackedPreviewTab = {
     ...(tabConnectionId ? { connectionId: tabConnectionId } : {}),
+    [TAB_INSTANCE_KEY]: existing ? tabInstanceToken(existing) : Symbol('previewTab'),
     id,
     pinned: Boolean(existing?.pinned),
     // An artifact is one tab per artifact; opening it from another session

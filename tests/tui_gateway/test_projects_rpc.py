@@ -306,6 +306,46 @@ def test_remote_scan_missing_root_does_not_wipe_cache(tmp_path):
     assert seed in joined
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory mode bits")
+def test_remote_scan_unreadable_root_does_not_wipe_cache(tmp_path):
+    """A configured root that exists but can't be listed must merge, never wipe.
+
+    ``os.walk`` swallows the listing error and yields nothing, so without an error hook
+    the scan looks like an authoritative empty result and DELETE-replaces the cache. An
+    unreadable directory the policy excludes stays out of the verdict.
+    """
+    from hermes_cli import projects_db as pdb
+
+    seed = tmp_path / "elsewhere" / "seed-repo"
+    seed.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=seed, check=True)
+    locked = tmp_path / "locked-root"
+    scanned = tmp_path / "scanned"
+    excluded = scanned / "excluded"
+    for path in (locked, excluded):
+        path.mkdir(parents=True)
+    with pdb.connect_closing() as conn:
+        pdb.record_discovered_repos(conn, [(str(seed), "seed-repo")])
+
+    locked.chmod(0)
+    excluded.chmod(0)
+    try:
+        with pdb.connect_closing() as conn:
+            unreadable = server._scan_discovered_repos_remote(
+                conn, {"enabled": True, "roots": [str(locked)], "exclude_paths": []})
+            kept = [r["root"] for r in pdb.list_discovered_repos(conn)]
+            excluded_only = server._scan_discovered_repos_remote(
+                conn, {"enabled": True, "roots": [str(scanned)], "exclude_paths": [str(excluded)]})
+    finally:
+        locked.chmod(0o755)
+        excluded.chmod(0o755)
+
+    assert not unreadable
+    assert str(seed) in kept
+    assert excluded_only
+
+
 def test_remote_scan_full_authoritative_replaces_cache(tmp_path):
     """Only a fully-walked scan may replace the stale cache."""
     from hermes_cli import projects_db as pdb

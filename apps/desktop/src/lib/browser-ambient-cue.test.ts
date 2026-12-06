@@ -368,55 +368,38 @@ describe('browser ambient cue deduplication', () => {
       expect(await arbiter.claim('__proto__')).toBe(false)
     })
 
-    it('keeps an autoplay-blocked suspended tab from stealing a cue claim from a playable peer', async () => {
-      installMockIndexedDb()
-      const close = vi.fn(async () => undefined)
-      let audioState: AudioContextState = 'suspended'
-
+    it('keeps ownership separate from browser AudioContext state (fail-open for single suspended tab and non-blocking for speak:* claims)', async () => {
+      removeWebLocks()
+      removeIndexedDb()
+      vi.stubGlobal('BroadcastChannel', undefined)
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('Storage disabled', 'SecurityError')
+        }
+      })
+      Object.defineProperty(navigator, 'userActivation', {
+        configurable: true,
+        value: { hasBeenActive: false, isActive: false }
+      })
+      Object.defineProperty(navigator, 'getAutoplayPolicy', {
+        configurable: true,
+        value: (type: string) => (type === 'mediaelement' ? 'allowed' : 'disallowed')
+      })
       Object.defineProperty(window, 'AudioContext', {
         configurable: true,
-        value: class FakeAudioContext {
-          close = close
-          get state() {
-            return audioState
-          }
+        value: class SuspendedAudioContext {
+          state: AudioContextState = 'suspended'
+          close = vi.fn(async () => undefined)
         }
       })
 
-      const suspendedTab = createArbiter({ basePath: '/autoplay', now: () => 5_000, tabId: 'suspended' })
-      const playableTab = createArbiter({ basePath: '/autoplay', now: () => 5_000, tabId: 'playable' })
+      const solo = createArbiter({ basePath: '/suspended-solo', now: () => 5_000 })
 
-      // Never-interacted tab with a suspended AudioContext yields without claiming IndexedDB.
-      Object.defineProperty(navigator, 'userActivation', {
-        configurable: true,
-        value: { hasBeenActive: false, isActive: false }
-      })
-      expect(await suspendedTab.claim('sound:session-autoplay')).toBe(false)
-      expect(await suspendedTab.claim('speak:turn:t-autoplay')).toBe(false)
-      expect(close).toHaveBeenCalledTimes(2)
-
-      // Interacted peer tab still wins both claims cleanly.
-      Object.defineProperty(navigator, 'userActivation', {
-        configurable: true,
-        value: { hasBeenActive: true, isActive: false }
-      })
-      expect(await playableTab.claim('sound:session-autoplay')).toBe(true)
-      expect(await playableTab.claim('speak:turn:t-autoplay')).toBe(true)
-
-      // A never-interacted tab whose browser permits autoplay (AudioContext starts running or policy is allowed) still claims.
-      Object.defineProperty(navigator, 'userActivation', {
-        configurable: true,
-        value: { hasBeenActive: false, isActive: false }
-      })
-      audioState = 'running'
-      expect(await suspendedTab.claim('sound:autoplay-allowed')).toBe(true)
-
-      audioState = 'suspended'
-      Object.defineProperty(navigator, 'getAutoplayPolicy', {
-        configurable: true,
-        value: () => 'allowed'
-      })
-      expect(await suspendedTab.claim('sound:policy-allowed')).toBe(true)
+      // Single never-interacted tab with suspended AudioContext and no storage/channel still fails open to true.
+      expect(await solo.claim('sound:solo-suspended')).toBe(true)
+      // Speech claims are never rejected solely because Web Audio is disallowed/suspended.
+      expect(await solo.claim('speak:turn:media-allowed')).toBe(true)
     })
 
     it('keeps claims visible across transient IndexedDB failures in both fallback-to-IndexedDB and IndexedDB-to-fallback transitions', async () => {

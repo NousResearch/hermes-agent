@@ -401,15 +401,18 @@ def _latest_run_worker_alive(conn: sqlite3.Connection, task_id: str) -> bool:
     return isinstance(payload, dict) and _worker_alive(payload.get("pid"), payload.get("started_at"))
 
 
-def _discard_scratch_dir(
-    conn: sqlite3.Connection, task_id: str, path: str, *, worker_alive: bool,
-) -> None:
-    """Remove a managed scratch directory, or leave it while its worker is alive."""
+def _discard_scratch_dir(conn: sqlite3.Connection, task_id: str, path: str) -> bool:
+    """Remove a managed scratch directory, or leave it while its worker is alive.
+
+    Every scratch removal goes through here so none skips the worker check.
+    Returns whether the task's worker is still alive.
+    """
+    worker_alive = _latest_run_worker_alive(conn, task_id)
     wp = Path(path)
     if not wp.is_dir():
         if _has_pending_deferred_cleanup(conn, task_id):
             _record_workspace_event(conn, task_id, _FINISHED_WORKER_CLEANUP)
-        return
+        return worker_alive
     # Containment guard: a board's ``default_workdir`` can pair
     # ``workspace_kind='scratch'`` with a user path pointing at a real
     # source tree; without this, completion would rmtree the user's data.
@@ -422,9 +425,9 @@ def _discard_scratch_dir(
             "kanban-managed workspaces root)",
             task_id, wp,
         )
-        return
+        return worker_alive
     if _defer_shared_workspace_cleanup(conn, task_id, path):
-        return
+        return worker_alive
     if worker_alive:
         _record_workspace_event(
             conn, task_id, _DEFERRED_WORKER_CLEANUP, {"path": str(path)},
@@ -433,14 +436,15 @@ def _discard_scratch_dir(
             "Deferring scratch cleanup for task %s: worker still alive at %s",
             task_id, path,
         )
-        return
+        return True
     release_lsp_clients(str(wp))
     shutil.rmtree(wp, ignore_errors=True)
     if wp.exists():
-        return
+        return False
     if _has_pending_deferred_cleanup(conn, task_id):
         _record_workspace_event(conn, task_id, _FINISHED_WORKER_CLEANUP)
     _kb._log.debug("Removed scratch workspace: %s", wp)
+    return False
 
 
 def reap_deferred_scratch_workspaces(conn: sqlite3.Connection) -> None:
@@ -525,9 +529,7 @@ def _cleanup_workspace(conn: sqlite3.Connection, task_id: str) -> None:
         # A worker that just completed is still inside this directory. Removing
         # it here makes every later step of that same process fail. The
         # dispatcher tick removes the dir once the run's worker is gone.
-        worker_alive = _latest_run_worker_alive(conn, task_id)
-        _discard_scratch_dir(conn, task_id, path, worker_alive=worker_alive)
-        if worker_alive:
+        if _discard_scratch_dir(conn, task_id, path):
             _try_cleanup_parent_workspaces(conn, task_id)
             return
         # Kill the owning worker's tmux session if it is now dead, then let any
@@ -641,15 +643,7 @@ def _try_cleanup_parent_workspaces(conn: sqlite3.Connection, task_id: str) -> No
                     continue
                 _cleanup_worktree_workspace(parent_id, ws_path, row["branch_name"])
                 continue
-            wp = Path(ws_path)
-            if not wp.is_dir():
-                continue
-            if _is_managed_scratch_path(wp):
-                if _defer_shared_workspace_cleanup(conn, parent_id, ws_path):
-                    continue
-                release_lsp_clients(str(wp))
-                shutil.rmtree(wp, ignore_errors=True)
-                _kb._log.debug("Deferred cleanup: removed parent %s scratch workspace: %s", parent_id, wp)
+            _discard_scratch_dir(conn, parent_id, ws_path)
     except Exception:
         pass  # best-effort
 

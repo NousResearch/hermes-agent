@@ -8,6 +8,7 @@ no longer the one named on the run (#161501).
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -20,6 +21,7 @@ from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
+from hermes_cli import kanban_ops
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -213,3 +215,73 @@ def test_scratch_waits_for_the_bound_interpreter_after_the_submitter_exits(conn)
     kbd.reap_terminal_workers(conn)
     assert not ws.exists()
     assert "workspace_cleanup_finished" in _kinds(conn, tid)
+
+
+_BOUND_PARENT = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "from gateway.session_kanban import bind_worker_context\n"
+    "from hermes_cli import kanban_db as kb, kanban_db_connect as kbc\n"
+    "frame = json.loads(sys.argv[1])\n"
+    "bind_worker_context({'policy': {'source': 'kanban', 'kanban_json': sys.argv[1]}})\n"
+    "with kbc.connect_closing(Path(frame['db'])) as conn:\n"
+    "    assert kb.complete_task(conn, frame['task_id'], result='handoff', expected_run_id=frame['run_id'])\n"
+    "print(os.getcwd(), flush=True)\n"
+    "input()\n"
+    "try:\n"
+    "    print(os.getcwd(), flush=True)\n"
+    "except FileNotFoundError:\n"
+    "    print('cwd was removed', flush=True)\n"
+)
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_last_child_completion_keeps_a_live_parent_scratch(conn, tmp_path):
+    """The parent card is done but its bound interpreter is still in the scratch dir
+    when the last child completes."""
+    parent = kb.create_task(conn, title="parent", assignee="coder")
+    child = kb.create_task(conn, title="child", assignee="coder", parents=[parent],
+                           workspace_kind="dir", workspace_path=str(tmp_path))
+    claim = kb.claim_task(conn, parent, claimer=kb._claimer_id())
+    run_id = kb._current_run_id(conn, parent)
+    ws = _scratch(conn, parent)
+    context = dict(
+        db=str(kb.kanban_db_path(board="default")), board="default", task_id=parent, run_id=run_id,
+        claim_lock=claim.claim_lock, workspace=str(ws), workspaces_root=str(ws.parent),
+        profile="coder", tenant=None, branch=None, goal_mode=False, max_runtime_seconds=None,
+    )
+    bound = subprocess.Popen(
+        [sys.executable, "-c", _BOUND_PARENT, json.dumps(context)], cwd=REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT) + os.pathsep + os.environ.get("PYTHONPATH", "")},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert bound.stdout.readline().strip() == str(ws)
+        assert kb.claim_task(conn, child, claimer=kb._claimer_id()) is not None
+        assert kb.complete_task(conn, child, result="done", expected_run_id=kb._current_run_id(conn, child))
+    finally:
+        after, _ = bound.communicate(input="\n", timeout=30)
+    assert bound.returncode == 0
+    assert after.strip() == str(ws)
+
+    kbd.reap_terminal_workers(conn)
+    assert not ws.exists()
+    assert _kinds(conn, parent).count("workspace_cleanup_finished") == 1
+
+
+def test_gc_keeps_an_archived_scratch_while_its_worker_is_alive(conn):
+    tid = kb.create_task(conn, title="archived early", assignee="coder")
+    assert kb.claim_task(conn, tid, claimer=kb._claimer_id()) is not None
+    run_id = kb._current_run_id(conn, tid)
+    kbd._set_worker_pid(conn, tid, os.getpid())
+    ws = _scratch(conn, tid)
+    assert kb.complete_task(conn, tid, result="done", expected_run_id=run_id) is True
+    assert kb.archive_task(conn, tid) is True
+
+    gc_args = argparse.Namespace(event_retention_days=0, log_retention_days=0)
+    assert kanban_ops._cmd_gc(gc_args) == 0
+    assert (ws / "note.txt").read_text(encoding="utf-8") == "in progress"
+
+    conn.execute("UPDATE task_runs SET worker_pid=? WHERE id=?", (2**22 + 15, run_id))
+    kbd.reap_terminal_workers(conn)
+    assert not ws.exists()

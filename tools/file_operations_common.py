@@ -110,6 +110,19 @@ class SearchMatch:
     mtime: float = 0.0  # Modification time for sorting
 
 
+@dataclass(frozen=True)
+class ZeroMatchHint:
+    """One zero-match probe sentence and the per-file match counts it is formatted from."""
+    template: str
+    hits: tuple[tuple[str, int], ...]
+
+    def text(self) -> str:
+        paths = [path for path, _count in self.hits]
+        extra = len(paths) - 5
+        shown = ", ".join(paths[:5]) + (f" (+{extra} more)" if extra > 0 else "")
+        return self.template.format(total=sum(count for _path, count in self.hits), n=len(paths), paths=shown)
+
+
 @dataclass
 class SearchResult:
     """Result from searching."""
@@ -126,6 +139,8 @@ class SearchResult:
     # one sentence from this data instead of parsing the text. Never serialized.
     skipped_paths: list[str] = field(default_factory=list)
     skipped_omitted: int = 0
+    # Probe hits behind each zero-match hint sentence in ``warning``. Never serialized.
+    zero_match_hints: list[ZeroMatchHint] = field(default_factory=list)
 
     # Below this many matches the verbose array is already compact enough that
     # a path-grouping header would cost more tokens than it saves.

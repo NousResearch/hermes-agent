@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from tools.file_operations_common import ZeroMatchHint
 from tools.file_tools import search_tool
 
 
@@ -89,7 +90,6 @@ class TestZeroMatchProbe:
         assert r["total_count"] == 0
         assert "warning" not in r
 
-
     def test_matching_search_unaffected(self, proj):
         r = json.loads(search_tool("TOKEN_ALPHA", path=str(proj / "proj"), task_id="t-zm"))
         assert r["total_count"] >= 2
@@ -171,7 +171,7 @@ class TestZeroMatchProbeEngineParity:
             return _real(cmd)
 
         monkeypatch.setattr(ops, "_has_command", only)
-        monkeypatch.setattr(ops, "_zero_match_probe", lambda *a, **k: "SENTINEL_HINT")
+        monkeypatch.setattr(ops, "_zero_match_probe", lambda *a, **k: ZeroMatchHint("SENTINEL_HINT", ()))
         r = ops.search("token_alpha", path=str(proj / "proj"), target="content")
         assert r.total_count == 0
         assert "SENTINEL_HINT" in (r.warning or ""), (
@@ -182,7 +182,7 @@ class TestZeroMatchProbeEngineParity:
         from tools.file_tools import _get_file_ops
 
         ops = _get_file_ops(task_id="t-parity-hit")
-        monkeypatch.setattr(ops, "_zero_match_probe", lambda *a, **k: "SENTINEL_HINT")
+        monkeypatch.setattr(ops, "_zero_match_probe", lambda *a, **k: ZeroMatchHint("SENTINEL_HINT", ()))
         r = ops.search("TOKEN_ALPHA", path=str(proj / "proj"), target="content")
         assert r.total_count > 0
         assert "SENTINEL_HINT" not in (r.warning or "")

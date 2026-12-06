@@ -375,6 +375,16 @@ function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>
     return value.href
   }
 
+  if (ArrayBuffer.isView(value)) {
+    const label = Object.prototype.toString.call(value).slice(8, -1) || 'TypedArray'
+
+    return `[${label}(${value.byteLength})]`
+  }
+
+  if (value instanceof ArrayBuffer) {
+    return `[ArrayBuffer(${value.byteLength})]`
+  }
+
   if (seen.has(value)) {
     return '[Circular]'
   }
@@ -392,7 +402,6 @@ function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>
 
     const names = Object.getOwnPropertyNames(value)
     const parts: string[] = []
-    let skipped = 0
 
     for (const key of names) {
       const read = readOwnDescriptor(value, key)
@@ -406,15 +415,11 @@ function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>
       }
 
       if (parts.length >= MAX_OBJECT_KEYS) {
-        skipped += 1
-        continue
+        parts.push('…')
+        break
       }
 
       parts.push(`${key}: ${formatDescriptorValue(read, key, depth, seen)}`)
-    }
-
-    if (skipped > 0) {
-      parts.push(`…+${skipped}`)
     }
 
     return `{${parts.join(', ')}}`

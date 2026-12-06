@@ -554,6 +554,34 @@ describe('createBrowserClientLogs', () => {
     expect(joined).toContain('broken: [unreadable]')
     expect(joined).toContain('safe: yes')
 
+    // Large objects stop inspecting descriptors at MAX_OBJECT_KEYS, and typed arrays short-circuit
+    // instead of enumerating every byte index.
+    let descriptorReads = 0
+    const wideTarget: Record<string, number> = {}
+
+    for (let i = 0; i < 60; i += 1) {
+      wideTarget[`k${i}`] = i
+    }
+
+    const countedProxy = new Proxy(wideTarget, {
+      getOwnPropertyDescriptor(target, prop) {
+        descriptorReads += 1
+
+        return Reflect.getOwnPropertyDescriptor(target, prop)
+      }
+    })
+    const bigTypedArray = new Uint8Array(200_000)
+
+    const started = performance.now()
+    fakeConsole.console.warn('wide', countedProxy, bigTypedArray)
+    const elapsedMs = performance.now() - started
+
+    expect(descriptorReads).toBeLessThanOrEqual(21)
+    expect(elapsedMs).toBeLessThan(200)
+    const wideLine = logs.getLines()[logs.getLines().length - 1]
+    expect(wideLine).toContain('…}')
+    expect(wideLine).toContain('[Uint8Array(200000)]')
+
     logs.dispose()
   })
 

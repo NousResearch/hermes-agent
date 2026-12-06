@@ -63,6 +63,21 @@ def test_import_guard_passes_on_consistent_tree(monkeypatch, probe_root):
 
     assert update_cmd._validate_critical_modules_import(probe_root) == (True, None, None)
 
+@pytest.mark.parametrize(
+    ("exception", "expected"),
+    [("", {}), ("raise ImportError('broken dependency')\n", {
+        "consumer": ("ImportError", "broken dependency"),
+    })],
+)
+def test_import_guard_reports_results_when_import_redirects_stdout(monkeypatch, probe_root, exception, expected):
+    (probe_root / "consumer.py").write_text(
+        "import sys\nsys.stdout = sys.stderr\n" + exception, encoding="utf-8"
+    )
+    monkeypatch.setattr(update_cmd, "_UPDATE_CRITICAL_MODULES", ("consumer",))
+
+    assert update_cmd._critical_module_import_failures(probe_root, report_runtime_errors=True) == expected
+
+
 def test_import_guard_ignores_non_import_errors(monkeypatch, probe_root):
     """A module that raises at import time for config/env reasons is not
     update breakage -- the guard must not roll back a good update."""
@@ -137,9 +152,10 @@ def test_import_guard_reports_probe_termination_when_comparing_states(
     assert module == "critical-module probe"
     assert error and "7" in error
 
-def test_import_guard_reports_probe_termination_by_default(monkeypatch, probe_root):
+@pytest.mark.parametrize("exit_code", [0, 9])
+def test_import_guard_reports_probe_termination_by_default(monkeypatch, probe_root, exit_code):
     """A missing health marker must not classify a terminated probe as healthy."""
-    (probe_root / "consumer.py").write_text("import os\nos._exit(9)\n")
+    (probe_root / "consumer.py").write_text(f"import os\nos._exit({exit_code})\n", encoding="utf-8")
     monkeypatch.setattr(update_cmd, "_UPDATE_CRITICAL_MODULES", ("consumer",))
     monkeypatch.setattr(update_cmd_validation, "_UPDATE_CRITICAL_MODULES", ("consumer",))
 
@@ -147,7 +163,7 @@ def test_import_guard_reports_probe_termination_by_default(monkeypatch, probe_ro
 
     assert ok is False
     assert module == "critical-module probe"
-    assert error and "9" in error
+    assert error and f"exit code {exit_code}" in error
 
 def test_import_guard_reports_system_exit_by_default(monkeypatch, probe_root):
     """Catchable terminating imports must not complete with a healthy marker."""

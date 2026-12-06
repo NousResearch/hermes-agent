@@ -10,7 +10,7 @@ from hermes_cli import kanban_db
 
 
 def _virtual_native_home(tmp_path: Path, monkeypatch) -> Path:
-    # Virtual paths only: the virtual home is never created and no board is opened.
+    # Virtual paths: only the symlink row creates the home (and one link); no board is opened.
     native = tmp_path / "virtual" / ".hermes"
     monkeypatch.setattr(hermes_constants, "_get_platform_default_hermes_home", lambda: native)
     monkeypatch.delenv("HERMES_KANBAN_HOME", raising=False)
@@ -18,23 +18,30 @@ def _virtual_native_home(tmp_path: Path, monkeypatch) -> Path:
 
 
 @pytest.mark.parametrize(
-    ("relative", "env_is_relative"),
+    ("relative", "form"),
     [
-        ("profiles/p/cache/scratch/probe", False),
-        ("kanban/workspaces/task/probe", False),
-        ("cache/scratch/probe", False),
-        ("kanban/boards/b/workspaces/task/probe", False),
-        ("cache/scratch/probe", True),
+        ("profiles/p/cache/scratch/probe", "absolute"),
+        ("kanban/workspaces/task/probe", "absolute"),
+        ("cache/scratch/probe", "absolute"),
+        ("kanban/boards/b/workspaces/task/probe", "absolute"),
+        ("cache/scratch/probe", "relative"),
+        pytest.param("cache/s/x", "link-parent", marks=pytest.mark.platforms("posix")),
     ],
 )
-def test_probe_home_keeps_its_own_board_root(tmp_path, monkeypatch, relative, env_is_relative):
+def test_probe_home_keeps_its_own_board_root(tmp_path, monkeypatch, relative, form):
     native = _virtual_native_home(tmp_path, monkeypatch)
     probe = native / relative
     env_home = probe
-    if env_is_relative:
+    if form == "relative":
         # A relative HERMES_HOME must still give an absolute root.
         monkeypatch.chdir(tmp_path)
         env_home = probe.relative_to(tmp_path)
+    elif form == "link-parent":
+        # <native>/L/.. resolves into the cache tree (L points at cache/s/x), so ".." must
+        # not be collapsed as text back to <native>.
+        native.mkdir(parents=True)
+        (native / "L").symlink_to(probe, target_is_directory=True)
+        probe = env_home = native / "L" / ".."
     monkeypatch.setenv("HERMES_HOME", str(env_home))
     assert kanban_db.kanban_home() == probe
     assert kanban_db.boards_root() == probe / "kanban" / "boards"

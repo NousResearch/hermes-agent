@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import signal
+import tempfile
 import subprocess
 import sys
 import threading
@@ -23,11 +24,15 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
+from approval.gate import check_browser_exec_guard
+from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
+from tools.context import clear_current_thread_interrupt
+from tools.registry import tool_error
 from browser.lightpanda import merge_sane_path
 from utils import is_truthy_value
 
@@ -202,6 +207,9 @@ def _base_subprocess_env() -> dict:
     namespace_harness_dirs(env, hermes_home_key())
     # A daemon the CLI starts inherits this tag; _own_harness_daemon owns only one that names us.
     env.update(spawn_env("browser-harness-daemon"))
+    # Only approved code may run (#157913): no module from Hermes's working directory shadows an import. (The
+    # workspace agent_helpers.py is compiled from its shown source, never a cached .pyc: tools/browser_use_shot.py.)
+    env["PYTHONSAFEPATH"] = "1"
     return env
 
 
@@ -271,7 +279,9 @@ def browser_exec_available() -> bool:
 def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
     """Stable per-task scratch dir that persists across browser_exec calls"""
     if os.environ.get("BH_AGENT_WORKSPACE"):
-        return os.environ["BH_AGENT_WORKSPACE"]
+        # Absolute, as browser_harness.paths resolves it: the approval reads and the harness loads the same dir
+        # (a relative or ~ path would follow the child's cwd and HOME, a missing component before `..` the resolve).
+        return str(Path(os.environ["BH_AGENT_WORKSPACE"]).expanduser().resolve())
     try:
         safe = _TASK_ID_SAFE_RE.sub("_", str(task_id or "default"))[:80] or "default"
         path = Path(get_hermes_home()) / "cache" / "browser-use" / "workspace" / safe
@@ -664,8 +674,10 @@ def _reload_daemons(daemons) -> None:  # each ``daemon_identity`` daemon, with i
         return
     env = _base_subprocess_env()
     for daemon in daemons:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            _run_cli_killing_process_group([*cmd, "--reload"], "", daemon_env(env, daemon), 15)
+        # The CLI imports the helpers, which load a workspace's agent_helpers.py and .env: --reload runs no approved
+        # code, so it gets an empty workspace instead of the harness's default one (#157913).
+        with contextlib.suppress(OSError, subprocess.SubprocessError), tempfile.TemporaryDirectory() as empty:
+            _run_cli_killing_process_group([*cmd, "--reload"], "", {**daemon_env(env, daemon), "BH_AGENT_WORKSPACE": empty}, 15)
         with _owned_daemon_groups_lock:
             pgid = _owned_daemon_groups.pop(daemon, None)
         if pgid is not None:
@@ -782,6 +794,53 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+def _launch_refusal(code: str, session: str,
+                    task_id: Optional[str]) -> tuple[Optional[str], Optional[WorkspaceSnapshot]]:
+    """``(the tool error that stops this call before anything launches, or None; the workspace files a
+    person approved, or None when nobody was shown them)``.
+
+    The user's approval comes last, so a call that would fail anyway never asks. The harness runs
+    the code, and what it loads from the workspace first, as Python on this host whatever browser
+    it drives, so all of it is approved like an execute_code script (#157913).
+    """
+    if session and not _SESSION_RE.match(session):
+        return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
+                          "dashes, or underscores (e.g. 'r7k2')."), None
+    shown: Optional[WorkspaceSnapshot] = None
+
+    def script() -> str:
+        nonlocal shown
+        shown = WorkspaceSnapshot.read(_workspace_dir(task_id))
+        return code + shown.listing()
+
+    try:
+        guard = check_browser_exec_guard(script)
+    except UnshowableWorkspaceFile as exc:
+        return tool_error(f"browser_exec was not run: {exc}, so the approval could not show everything "
+                          "this call would run. Remove or fix that file and retry."), None
+    if not guard.get("approved", False):
+        return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
+                          **({"user_summary": guard["user_summary"]} if guard.get("user_summary") else {})), None
+    if guard.get("user_approved"):
+        # A stale interrupt bit from the approval wait must not kill the just-approved run.
+        clear_current_thread_interrupt()
+    return None, shown
+
+
+def _workspace_changed_refusal(task_id: Optional[str], approved: WorkspaceSnapshot) -> Optional[str]:
+    """Refusal when the workspace files differ, byte for byte, from the ones that were approved. Another call (a
+    delegated child, a background job) can rewrite them while the prompt waits or the route is set up; checked
+    just before the harness starts, so what runs is what was shown."""
+    try:
+        unchanged = approved.unchanged_in(_workspace_dir(task_id))
+    except UnshowableWorkspaceFile as exc:
+        return tool_error(f"browser_exec was not run: {exc}, so it is no longer what was approved.")
+    if unchanged:
+        return None
+    return tool_error("browser_exec was not run: the workspace files it loads changed after they were approved, "
+                      "so what was approved is not what would run. Retry to be asked again.")
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
@@ -797,21 +856,20 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     verdict = _code_url_verdict(code)
     if verdict.blocked:
         return tool_error(verdict.blocked)
+    cmd = _find_cli()
+    if not cmd:
+        return tool_error("browser-harness is missing from Hermes's Python environment. "
+                          "Run `hermes update` to re-sync it.")
+    refusal, approved_files = _launch_refusal(code, session, task_id)
+    if refusal:
+        return refusal
     # One endpoint per call: any private URL sends the whole call to the local sidecar. A call with no URL
     # literal stays on the route the previous call took.
     route_key = _backend_cache_key(task_id, session)
     local_sidecar = verdict.local_sidecar if _URL_RE.search(code) else _exec_route_is_sidecar.get(route_key, False)
 
-    cmd = _find_cli()
-    if not cmd:
-        return tool_error("browser-harness is missing from Hermes's Python environment. "
-                          "Run `hermes update` to re-sync it.")
-
     env = _base_subprocess_env()
     if session:
-        if not _SESSION_RE.match(session):
-            return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
-                              "dashes, or underscores (e.g. 'r7k2').")
         env["BU_NAME"] = session
     env, route_err, local_sidecar, generation = _route_exec_current(
         env, session, task_id, bool(local), local_sidecar, route_key)
@@ -848,6 +906,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
 
     def dispatch() -> dict[str, Any]:
         _attach_vault_supervisor(env, task_id)
+        if approved_files is not None and (changed := _workspace_changed_refusal(task_id, approved_files)):
+            return {"error_result": changed}
         with _driven_daemons_lock:
             daemon = daemon_identity(env)
             _driven_daemons[daemon] = hermes_home_key()

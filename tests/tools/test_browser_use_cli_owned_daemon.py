@@ -180,7 +180,8 @@ def _start_owner(tmp_path: Path, daemon_body: str, ready_s: float) -> tuple[subp
         "from tools import browser_use_cli\n"
         f"d = subprocess.Popen([sys.executable, '-m', 'browser_harness.daemon', {str(runtime / 'bu.pid')!r}],"
         f" cwd={str(tmp_path / 'pkgroot')!r}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,"
-        " start_new_session=True, env=browser_use_cli._base_subprocess_env())\n"
+        # The real daemon imports from the harness's site dir on PYTHONPATH: PYTHONSAFEPATH keeps cwd off sys.path.
+        f" start_new_session=True, env={{**browser_use_cli._base_subprocess_env(), 'PYTHONPATH': {str(tmp_path / 'pkgroot')!r}}})\n"
         "print(d.pid, flush=True)\n"
         "try:\n"
         f"    deadline = time.monotonic() + {ready_s!r}\n"

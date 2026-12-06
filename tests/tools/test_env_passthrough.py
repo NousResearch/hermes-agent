@@ -20,10 +20,12 @@ def _clean_passthrough():
     """Ensure a clean passthrough state for every test."""
     clear_env_passthrough()
     _ep_mod._config_passthrough.clear()
+    _ep_mod.clear_all_source_passthrough()
     ss.set_multiplex_active(False)
     yield
     clear_env_passthrough()
     _ep_mod._config_passthrough.clear()
+    _ep_mod.clear_all_source_passthrough()
     ss.set_multiplex_active(False)
 
 
@@ -110,6 +112,58 @@ class TestConfigPassthrough:
         all_pt = get_all_passthrough()
         assert "CONFIG_KEY" in all_pt
         assert "SKILL_KEY" in all_pt
+
+
+class TestSourcePassthrough:
+    def test_names_are_per_home(self, tmp_path):
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        home_a = str((tmp_path / "a").resolve())
+        home_b = str((tmp_path / "b").resolve())
+        _ep_mod.set_source_passthrough(home_a, ["AUTO_A"])
+        _ep_mod.set_source_passthrough(home_b, ["AUTO_B"])
+
+        token = set_hermes_home_override(home_a)
+        try:
+            assert is_env_passthrough("AUTO_A")
+            assert not is_env_passthrough("AUTO_B")
+            assert "AUTO_A" in get_all_passthrough()
+            assert "AUTO_B" not in get_all_passthrough()
+        finally:
+            reset_hermes_home_override(token)
+
+        token = set_hermes_home_override(home_b)
+        try:
+            assert is_env_passthrough("AUTO_B")
+            assert not is_env_passthrough("AUTO_A")
+        finally:
+            reset_hermes_home_override(token)
+
+    def test_clear_removes_one_home(self, tmp_path):
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        home_a = str((tmp_path / "a").resolve())
+        _ep_mod.set_source_passthrough(home_a, ["AUTO_A"])
+        _ep_mod.clear_source_passthrough(home_a)
+        token = set_hermes_home_override(home_a)
+        try:
+            assert not is_env_passthrough("AUTO_A")
+            assert "AUTO_A" not in get_all_passthrough()
+        finally:
+            reset_hermes_home_override(token)
+
+    def test_provider_credentials_are_refused_at_read_time(self, tmp_path):
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        home = str((tmp_path / "home").resolve())
+        _ep_mod.set_source_passthrough(home, ["OPENROUTER_API_KEY", "AUTO_OK"])
+        token = set_hermes_home_override(home)
+        try:
+            assert not is_env_passthrough("OPENROUTER_API_KEY")
+            assert "OPENROUTER_API_KEY" not in get_all_passthrough()
+            assert is_env_passthrough("AUTO_OK")
+        finally:
+            reset_hermes_home_override(token)
 
 
 class TestProfileScopedResolution:

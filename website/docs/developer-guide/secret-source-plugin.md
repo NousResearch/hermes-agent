@@ -162,6 +162,14 @@ secrets:
 
 Multi-source precedence, conflict warnings, and `(from My Vault)` provenance labels all work automatically — see the [user-facing secrets docs](../user-guide/secrets/index.md) for the precedence ladder.
 
+### Automatic passthrough
+
+If a user sets `auto_passthrough: true` on your source config, Hermes publishes the credentials your source supplied to that profile's sandboxed children. The source does not need a new API or fetch result field: the registry derives candidates from the names your `FetchResult.secrets` contained, then `env_loader` applies the target-profile and config-plane filters.
+
+The source must supply the value: `skipped_existing` counts only when its value is identical to the value already present. Names another source already claimed, protected/bootstrap credentials, provider/adapter credentials, config-plane names, process-control names (loader, shell, TLS overrides), multi-line values (kubeconfigs, certificates, private keys) and PEM-armored blocks are never published.
+
+The passthrough set is cleared and republished on the next reset or first hydration of that profile; return no secrets from a disabled/failed source rather than relying on previous state.
+
 ## Validate with the conformance kit
 
 Subclass the kit from the Hermes repo (`tests/secret_sources/conformance.py`) in your plugin's tests:

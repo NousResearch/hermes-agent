@@ -406,3 +406,116 @@ class TestOnePasswordConformance(SecretSourceConformance):
         monkeypatch.setattr(op, "find_op", lambda *_a, **_kw: None)
         monkeypatch.delenv("OP_SERVICE_ACCOUNT_TOKEN", raising=False)
         return op.OnePasswordSource()
+
+
+class TestSourcePassthroughPolicy:
+    def test_auto_passthrough_reports_applied_names_and_rejects_multiline_values(self, tmp_path):
+        reg.register_source(
+            _make_source(
+                name="vaulty",
+                secrets={
+                    "AUTO_OK": "value",
+                    "SAFE_NOTE": "a note",
+                    "LARGE": "x" * 9000,
+                    "ARMOR": "-----BEGIN PRIVATE KEY-----\nsecret\n",
+                    "KUBECONFIG": "apiVersion: v1\nclusters: []\n",
+                    "PGP": "-----BEGIN PGP PRIVATE KEY BLOCK-----\nsecret\n",
+                    "CERT": "-----BEGIN CERTIFICATE-----\nsecret\n",
+                    "MULTILINE": "first\nsecond",
+                },
+            )
+        )
+        report = reg.apply_all(
+            {"vaulty": {"enabled": True, "auto_passthrough": True}},
+            tmp_path,
+            environ={},
+        )
+
+        assert report.passthrough_candidates == frozenset(
+            {"AUTO_OK", "SAFE_NOTE", "LARGE"}
+        )
+
+    def test_auto_passthrough_is_off_by_default(self, tmp_path):
+        reg.register_source(_make_source(name="vaulty", secrets={"AUTO_OK": "value"}))
+        report = reg.apply_all(
+            {"vaulty": {"enabled": True}},
+            tmp_path,
+            environ={},
+        )
+
+        assert report.passthrough_candidates == frozenset()
+
+    def test_skipped_existing_names_survive_re_pull(self, tmp_path):
+        reg.register_source(_make_source(name="vaulty", secrets={"EXISTING": "from-dotenv"}))
+        env = {"EXISTING": "from-dotenv"}
+        report = reg.apply_all(
+            {"vaulty": {"enabled": True, "auto_passthrough": True}},
+            tmp_path,
+            environ=env,
+        )
+
+        assert env["EXISTING"] == "from-dotenv"
+        assert report.passthrough_candidates == frozenset({"EXISTING"})
+
+    def test_skipped_existing_with_a_different_value_is_not_forwarded(self, tmp_path):
+        reg.register_source(_make_source(name="vaulty", secrets={"EXISTING": "new"}))
+        env = {"EXISTING": "from-dotenv"}
+        report = reg.apply_all(
+            {"vaulty": {"enabled": True, "auto_passthrough": True}},
+            tmp_path,
+            environ=env,
+        )
+
+        assert report.passthrough_candidates == frozenset()
+
+    def test_claimed_name_belongs_only_to_the_winning_source(self, tmp_path):
+        reg.register_source(_make_source(name="first", secrets={"SHARED": "one"}))
+        reg.register_source(
+            _make_source(name="second", secrets={"SHARED": "two"}),
+        )
+        report = reg.apply_all(
+            {
+                "sources": ["first", "second"],
+                "first": {"enabled": True},
+                "second": {"enabled": True, "auto_passthrough": True},
+            },
+            tmp_path,
+            environ={},
+        )
+
+        assert report.sources[1].skipped_claimed == ["SHARED"]
+        assert report.passthrough_candidates == frozenset()
+
+    def test_protected_bootstrap_name_is_never_reported(self, tmp_path):
+        source = _make_source(
+            name="vaulty",
+            secrets={"BOOTSTRAP": "token", "AUTO_OK": "value"},
+            protected=("BOOTSTRAP",),
+        )
+        reg.register_source(source)
+        report = reg.apply_all(
+            {"vaulty": {"enabled": True, "auto_passthrough": True}},
+            tmp_path,
+            environ={},
+        )
+
+        assert report.protected_env_vars == frozenset({"BOOTSTRAP"})
+        assert report.passthrough_candidates == frozenset({"AUTO_OK"})
+
+
+def test_late_registered_bootstrap_token_is_consumed(tmp_path):
+    class _LateVault(SecretSource):
+        name = "latevault"
+        label = "Late vault"
+        shape = "bulk"
+        default_token_env = "PLUGIN_VAULT_TOKEN"
+
+        def fetch(self, cfg, home_path):
+            return FetchResult()
+
+    from terminal_backends.local_env_policy import hermes_consumed_credentials
+
+    reg.register_source(_LateVault())
+    assert "PLUGIN_VAULT_TOKEN" in hermes_consumed_credentials(
+        {"PLUGIN_VAULT_TOKEN"}, include_plugin_adapters=False
+    )

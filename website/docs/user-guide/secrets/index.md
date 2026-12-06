@@ -47,7 +47,29 @@ One more shared-vault caveat: when several profiles share a single Bitwarden **m
 
 ## Secrets in child processes
 
-Terminal commands, `execute_code` sandboxes and [`no_agent` cron scripts](../features/cron.md#giving-a-script-a-credential) run with a sanitized environment: Hermes-managed credentials are stripped, and only variables you declare in `terminal.env_passthrough` (or a loaded skill's `required_environment_variables`) are forwarded. A declared variable is forwarded with the **owning profile's** value — from that profile's `.env` or its secret sources — even when the profile is served by a multi-profile gateway or the Desktop/dashboard backend and its secrets never entered the process environment. A profile's declared value never reaches another profile's children, and the launch profile's `.env` credentials are dropped from children that run for a served profile. Provider credentials cannot be declared; see [Security → Credential scoping](../security.md).
+Terminal commands, `execute_code` sandboxes and [`no_agent` cron scripts](../features/cron.md#giving-a-script-a-credential) run with a sanitized environment: Hermes-managed credentials are stripped, and by default only variables you declare in `terminal.env_passthrough` (or a loaded skill's `required_environment_variables`) are forwarded. A secret source can additionally opt in to publishing its own supplied values (see below). A declared variable is forwarded with the **owning profile's** value — from that profile's `.env` or its secret sources — even when the profile is served by a multi-profile gateway or the Desktop/dashboard backend and its secrets never entered the process environment. A profile's declared value never reaches another profile's children, and the launch profile's `.env` credentials are dropped from children that run for a served profile. Provider credentials cannot be declared; see [Security → Credential scoping](../security.md).
+
+## Automatic passthrough from a secret source
+
+A secret source can opt in to forwarding the credentials it resolves to the profile's `terminal` and `execute_code` children, without listing every name in `terminal.env_passthrough`:
+
+```yaml
+secrets:
+  bitwarden:
+    enabled: true
+    auto_passthrough: true   # default: false
+```
+
+The option is source-generic; the example uses the bundled Bitwarden source. It is per source and per profile. A source's names are bound to the profile whose child is running, so a multi-profile gateway never forwards one profile's vault values into another profile's shell. Values already owned by `.env` or another source are still not overwritten by default; the source publishes names it applied, or names where its value is identical to the already-present value. If the source has `override_existing: true` and wins, its applied value is published; otherwise a differing `.env` value stays `.env`-owned and is not published.
+
+Guardrails are intentionally conservative:
+
+- Provider credentials, adapter tokens, bootstrap tokens, config-plane names, process-control names (loader, shell, TLS overrides) and credentials Hermes consumes for itself are refused, even if the vault contains them.
+- Multi-line values (kubeconfigs, certificates, private keys) and PEM-armored blocks are not forwarded.
+- Names are refreshed on the next reset or first hydration of that profile. If the source is disabled, fails, or is removed, its names are cleared when that profile is re-evaluated.
+- This is still an explicit opt-in: a compromised or misconfigured vault can expose the names it returns, so scope the source's project/folder accordingly.
+
+For a single name or stricter control, keep using `terminal.env_passthrough`; see [Security → Environment Variable Passthrough](../security.md#environment-variable-passthrough).
 
 ## Adding your own backend
 

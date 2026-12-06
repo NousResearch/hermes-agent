@@ -596,7 +596,6 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
     isBindingCurrent,
     adoptSessionOrg,
     signIn,
-    logout,
-    forgetAgents
+    logout
   }
 }

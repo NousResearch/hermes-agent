@@ -26,6 +26,18 @@ export function isMissingProfileError(error: unknown): boolean {
   return message.includes('no longer exists') || message.includes('is being deleted')
 }
 
+// Consecutive STALLED automatic dials (a pool-slot wait or the 20s dial
+// timeout, never a fast transport error) before a secondary parks. A
+// tile-pinned scope stays wantOpen for the tile's lifetime, so an owner
+// backend that keeps losing its slot wait otherwise re-queues a background
+// spawn on every backoff tick forever — the queue/timeout treadmill in
+// #103375. Fast failures (a gateway restarting, ECONNREFUSED) keep the
+// ordinary unbounded backoff: they cost nothing and the socket must come back
+// on its own. Parking keeps the entry; any explicit open of the scope
+// (requestGatewayForAgent, openGatewayForAgent, ensureGatewayForAgent,
+// ensureActiveGatewayOpen) re-arms it with a fresh budget.
+export const SECONDARY_STALLED_DIAL_BUDGET = 3
+
 // A dial that waited out its budget (or a backend slot) rather than failing fast. The secondary
 // ladder parks a scope after SECONDARY_STALLED_DIAL_BUDGET of these in a row (#103375).
 export function isStalledDialError(error: unknown): boolean {
@@ -64,7 +76,27 @@ export function recordDialFailure(
  *  health (a served RPC, or a socket that lived) and on a fresh start (foreground re-arm, connection
  *  removal, full teardown) — never on a bare open, so an accept-then-close backend keeps escalating. */
 export function backgroundDialCoolingDown(scope: string, now = Date.now()): boolean {
-  const failure = gatewayState().dialFailures.get(scope)
+  return coolingDown(gatewayState().dialFailures.get(scope), now)
+}
 
+function coolingDown(failure: undefined | { at: number; streak: number }, now: number): boolean {
   return failure !== undefined && now - failure.at < reconnectBackoffDelayMs(failure.streak - 1, { jitter: false })
+}
+
+/** True while ANOTHER scope of the same saved connection is cooling down. Every profile scope of a
+ *  connection dials the same gateway, and each dial mints that gateway's one-use ws-ticket (an
+ *  oauth row: a pass exchange too), so a gateway that keeps refusing or dropping sockets must back
+ *  off per connection, not once per profile ladder running side by side. */
+export function connectionDialCoolingDown(entry: Pick<Secondary, 'connectionId' | 'scope'>, now = Date.now()): boolean {
+  if (!entry.connectionId) {
+    return false
+  }
+
+  for (const [scope, failure] of gatewayState().dialFailures) {
+    if (scope !== entry.scope && failure.connectionId === entry.connectionId && coolingDown(failure, now)) {
+      return true
+    }
+  }
+
+  return false
 }

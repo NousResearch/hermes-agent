@@ -9,6 +9,8 @@ of auto-saved Cloud rows.
   the RFC 8693 machine-pass exchange) and :class:`CloudAgentsError`.
 - ``accounts``: the install account (this install's Nous login) and the added device-code accounts
   kept at the root home (``cloud_accounts.json``), with single-flight refresh.
+- ``owner``: which dashboard principal an added account belongs to (behind dashboard auth it is
+  served to that principal only).
 - ``signin``: the device-code sign-in that adds an account, driven over REST.
 - ``machines``: cached listings per account, the Machines snapshot, the background re-list.
 - ``sync``: folds a successful listing into the shared gateway-connections store.

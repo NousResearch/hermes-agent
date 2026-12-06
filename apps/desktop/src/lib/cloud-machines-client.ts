@@ -243,8 +243,9 @@ function trimSignInStatus(raw: unknown): CloudSignInStatus {
   }
 }
 
-const isRetryableCreate = (error: CloudRestError) =>
-  error.code === 'create_in_progress' || !Number.isFinite(error.status)
+/** A create whose outcome is unknown: the portal may have provisioned it before the answer was lost. */
+const isUncertainCreate = (error: CloudRestError) =>
+  error.code === 'create_in_progress' || error.code === 'portal_unreachable' || !Number.isFinite(error.status)
 
 /**
  * The one CloudMachinesBridge, over the attached gateway's `/api/cloud/*` routes. Native Desktop
@@ -301,11 +302,19 @@ export function createCloudMachinesClient(options: CloudMachinesClientOptions): 
     }
   }
 
+  // The key of a create whose outcome is still unknown, by what it asked for: submitting the same
+  // create again (the dialog's Create after a timeout) reuses it, so the portal answers with the
+  // machine it may already have made instead of provisioning a second one.
+  const uncertainKeys = new Map<string, string>()
+
   const createMachine = async ({ accountId, ...input }: CloudCreateMachineInput): Promise<CloudMachine> => {
     // One key per create, reused by its own retries: the portal provisions before it answers, so
     // a dropped answer may still have created the machine. The renderer transport carries no
     // headers, so the key rides in the body beside the route's Idempotency-Key header contract.
-    const idempotencyKey = newKey()
+    const asked = JSON.stringify([accountId, input.name, input.size ?? null, input.model ?? null])
+    const idempotencyKey = uncertainKeys.get(asked) ?? newKey()
+
+    uncertainKeys.set(asked, idempotencyKey)
 
     for (let attempt = 1; ; attempt += 1) {
       try {
@@ -316,13 +325,20 @@ export function createCloudMachinesClient(options: CloudMachinesClientOptions): 
           timeoutMs: CREATE_TIMEOUT_MS
         })
 
+        uncertainKeys.delete(asked)
         void refresh(accountId).catch(() => undefined)
 
         return trimMachine(body, accountId)
       } catch (error) {
         const refused = cloudRestError(error)
 
-        if (attempt >= CREATE_ATTEMPTS || !isRetryableCreate(refused)) {
+        if (!isUncertainCreate(refused)) {
+          uncertainKeys.delete(asked)
+
+          throw refused
+        }
+
+        if (attempt >= CREATE_ATTEMPTS) {
           throw refused
         }
 

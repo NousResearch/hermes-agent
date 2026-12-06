@@ -318,7 +318,7 @@ export function ConnectionsRegistrySection({
   remoteAuthModeRef.current = remote.credentials.authMode
 
   const bridge = window.hermesDesktop?.connections
-  const cloud = useCloudRegistryWiring(editor, s.removeConfirmDesc)
+  const cloud = useCloudRegistryWiring(editor, s.removeConfirmDesc, registry?.connections)
   const hasLocal = Boolean(registry?.connections.some(c => c.kind === 'local'))
 
   const publishRegistry = useCallback((next: DesktopConnectionsRegistry) => {

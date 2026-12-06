@@ -109,6 +109,36 @@ describe('createCloudMachinesClient', () => {
     expect(machine).toMatchObject({ accountId: 'u1:org-a', id: 'new', status: 'STARTING' })
   })
 
+  it('submitting a create again after an unreachable portal reuses its key, never a second machine', async () => {
+    let creates = 0
+    const api = fakeApi(request => {
+      if (request.path.startsWith('/api/cloud/machines')) {
+        return wireSnapshot
+      }
+
+      creates += 1
+
+      if (creates <= 3) {
+        throw new Error('502: {"detail":{"code":"portal_unreachable","message":"Could not reach Nous Portal"}}')
+      }
+
+      return { agent: { id: 'new', name: 'Hermes 2', status: 'STARTING' } }
+    })
+    const keys = ['first', 'second', 'third']
+    const client = createCloudMachinesClient({ api, newKey: () => keys.shift()!, sleep: async () => undefined })
+    const input = { accountId: 'u1:org-a', model: 'm', name: 'Hermes 2', size: 's' }
+
+    await expect(client.createMachine(input)).rejects.toMatchObject({ code: 'portal_unreachable' })
+    await client.createMachine(input)
+    await client.createMachine({ ...input, name: 'Hermes 3' })
+
+    const sent = api.mock.calls
+      .map(([request]) => request)
+      .filter(request => request.path.startsWith('/api/cloud/agents'))
+      .map(request => (request.body as { idempotencyKey: string }).idempotencyKey)
+    expect(sent).toEqual(['first', 'first', 'first', 'first', 'second'])
+  })
+
   it('tells subscribers only when a read differs from the last one', async () => {
     const api = fakeApi(() => wireSnapshot)
     const client = createCloudMachinesClient({ api, pollMs: 60_000 })

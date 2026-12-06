@@ -525,7 +525,8 @@ function hostOf(url: string): string {
  */
 export function useCloudRegistryWiring(
   editor: { id?: null | string; kind: string } | null,
-  removeConfirmDesc: (label: string) => string
+  removeConfirmDesc: (label: string) => string,
+  saved: readonly DesktopRegistryConnection[] = []
 ) {
   const copy = useCloudMachinesCopy()
   const bridge = cloudMachinesBridge()
@@ -535,7 +536,11 @@ export function useCloudRegistryWiring(
 
   const editorCloud = bridge
     ? {
-        autoSaved: Boolean(editor?.id && origins.has(editor.id)),
+        // Only a row the gateway saved itself hides the address and sign-in fields: a hand-saved row
+        // the sync adopted (same URL) carries the machine's ids but stays the user's connection.
+        autoSaved: Boolean(
+          editor?.id && origins.has(editor.id) && saved.some(row => row.id === editor.id && row.autoDiscovered === true)
+        ),
         bridge,
         load: machines.load,
         publish: machines.publish

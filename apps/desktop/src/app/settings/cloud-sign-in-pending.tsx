@@ -40,11 +40,7 @@ export function CloudSignInPendingRow({ copy }: { copy: GatewayCopy }) {
   return (
     <div aria-live="polite" role="status">
       <ListRow
-        action={
-          <div className="flex items-center gap-2">
-            <CloudSignInActions copy={copy} focusCancel />
-          </div>
-        }
+        action={<CloudSignInActions copy={copy} focusCancel />}
         description={copy.cloudBrowserPendingDesc}
         title={copy.cloudBrowserPendingTitle}
       />

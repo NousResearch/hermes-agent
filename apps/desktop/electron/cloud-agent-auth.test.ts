@@ -538,12 +538,13 @@ test('m3: logout clears the portal session and every stored cloud agent bearer, 
   expect(registry.agentIdFor(AGENT_URL)).toBe('agt_1')
 })
 
-test('m1: forgetting the old org drops every cloud agent bearer and the registry, not the portal session', async () => {
+test('m1: a sign-in pinned to another org drops every cloud agent bearer and the registry, not the portal session', async () => {
   const { auth, stored, registry, portalCleared } = makeAuth({ stored: { 'https://gw.example.test': gatewayTokens() } })
 
+  auth.adoptSessionOrg('org_a')
   auth.reconcileDiscovered([{ id: 'agt_1', dashboardUrl: AGENT_URL }])
   await auth.signIn(AGENT_URL, 'agt_1')
-  auth.forgetAgents()
+  auth.adoptSessionOrg('org_b')
 
   expect(registry.urls()).toEqual([])
   expect([...stored.keys()]).toEqual(['https://gw.example.test'])

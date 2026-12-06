@@ -23,6 +23,9 @@ const copy = cloudMachinesCopy('en')
 
 const alphaRow: DesktopRegistryConnection = {
   authMode: 'oauth',
+  autoDiscovered: true,
+  cloudAccountId: 'u1:org-a',
+  cloudMachineId: 'm1',
   id: 'conn-alpha',
   kind: 'cloud',
   label: 'Alpha',
@@ -31,7 +34,7 @@ const alphaRow: DesktopRegistryConnection = {
   url: 'https://alpha.example'
 }
 
-const registry: DesktopConnectionsRegistry = {
+let registry: DesktopConnectionsRegistry = {
   connections: [{ id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false }, alphaRow],
   primary: 'local',
   secureTokenStorage: true,
@@ -509,5 +512,30 @@ describe('Hermes Cloud in Saved connections', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
 
     expect(await screen.findByText(copy.removeAutoDesc('Alpha', 'Alpha'))).toBeTruthy()
+  })
+
+  it('keeps the address and sign-in fields of a hand-saved connection the sync adopted', async () => {
+    const { autoDiscovered: _auto, ...adopted } = alphaRow
+    const saved = registry
+
+    registry = { ...saved, connections: [saved.connections[0], adopted] }
+
+    try {
+      install(
+        snap([
+          account('u1:org-a', 'Alpha', 'added', [
+            machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' })
+          ])
+        ])
+      )
+      renderRegistry()
+
+      fireEvent.pointerDown(await screen.findByRole('button', { name: 'Manage: Alpha' }), { button: 0, ctrlKey: false })
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+
+      expect(await screen.findByDisplayValue('https://alpha.example')).toBeTruthy()
+    } finally {
+      registry = saved
+    }
   })
 })

@@ -70,6 +70,12 @@ vi.mock('@/store/session', () => ({
   setGatewayState: vi.fn()
 }))
 vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() }))
+// A redial lazily imports this; a stub keeps it from waiting on module loading under fake timers.
+vi.mock('@/store/session-states', () => ({
+  reconcileBusyStatesOnReconnect: vi.fn(),
+  resetRouteOwnedTileRuntimeBindings: vi.fn(),
+  resetTileRuntimeBindings: vi.fn()
+}))
 
 const {
   activeGateway,
@@ -493,5 +499,42 @@ describe('secondary reconnect backoff (#83134)', () => {
     // Deterministic ladder 150/300/…/4800 ms ⇒ 6–7 redials in 12 s: alive, but climbing.
     expect(gatewayMocks.connect.mock.calls.length).toBeGreaterThanOrEqual(5)
     expect(gatewayMocks.connect.mock.calls.length).toBeLessThanOrEqual(10)
+  })
+})
+
+describe('one saved connection, several profile scopes (ws-ticket mint rate)', () => {
+  it('backs off per connection: sibling profile ladders do not each redial a gateway whose sockets keep dying', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5) // deterministic ladder: 150/300/600/…/7500 ms
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    // Every dial reaches the machine (its ws-ticket is minted with the connection) and the socket dies.
+    const getConnectionFor = vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
+      authMode: 'oauth',
+      connectionId,
+      profile,
+      wsUrl: `wss://${connectionId}.invalid/api/ws?ticket=t`
+    }))
+
+    // The renderer re-mints right before each connect: one fresh ticket per dial.
+    const getGatewayWsUrlFor = vi.fn(
+      async ({ connectionId }: { connectionId: string }) => `wss://${connectionId}.invalid/api/ws?ticket=fresh`
+    )
+
+    installDesktop({ getConnectionFor, getGatewayWsUrlFor })
+    gatewayMocks.connect.mockRejectedValue(new Error('socket closed before open'))
+
+    for (const profile of ['default', 'researcher', 'ops-bot']) {
+      await expect(openGatewayForAgent('studio', profile)).rejects.toThrow('socket closed before open')
+    }
+
+    getGatewayWsUrlFor.mockClear()
+    getConnectionFor.mockClear()
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    // One ladder alone climbs to ~13 dials a minute; three independent ladders made ~39 (every dial
+    // one ticket mint on the machine). Per connection the rate stays one ladder's.
+    expect(getGatewayWsUrlFor.mock.calls.length).toBeGreaterThanOrEqual(4)
+    expect(getGatewayWsUrlFor.mock.calls.length).toBeLessThanOrEqual(16)
   })
 })

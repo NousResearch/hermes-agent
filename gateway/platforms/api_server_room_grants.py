@@ -210,6 +210,12 @@ async def _handle_room_member_capabilities(
 async def _handle_room_member_grant_refresh(
     self, request: web.Request, *, _openai_error, _api_request_profile) -> web.Response:
     """Refresh dispatch access without a Desktop or broad gateway key."""
+    try:
+        # A status-only bearer must never mint dispatch authority: renewal needs live "dispatch".
+        # The grant is verified before the body is read, as on every sibling route.
+        claims = self._room_grant_claims(request, permission="dispatch")
+    except Exception as exc:  # health: allow BLE001 -- any grant failure is answered as the grant's error, as the capabilities route does
+        return _room_grant_error_response(exc, _openai_error=_openai_error)
     body, error = await self._read_json_body(request)
     if error:
         return error
@@ -220,8 +226,6 @@ async def _handle_room_member_grant_refresh(
     try:
         from gateway.hosted_room_peer import MAX_DISPATCH_GRANT_TTL_SECONDS, issue_room_grant
         from gateway.hosted_room_execution_policy import execution_policy_mapping
-        # A status-only bearer must never mint dispatch authority: renewal needs live "dispatch".
-        claims = self._room_grant_claims(request, permission="dispatch")
         profile, installation_id = _local_target(claims, _api_request_profile)
         now = time.time()
         hard_expiry = _hard_expiry(claims)
@@ -249,6 +253,19 @@ async def _handle_room_member_grant_refresh(
 async def _handle_room_member_grant_revoke(
     self, request: web.Request, *, _openai_error, _api_request_profile) -> web.Response:
     """Revoke exactly the scoped grant authenticating this request."""
+    from gateway import hosted_rooms
+    try:
+        # Idempotent: a response-lost retry authenticates with the grant just denylisted, so
+        # verify signature/scope/horizon directly (not _room_grant_claims) and upsert the id.
+        # The grant is verified before the body is read, as on every sibling route.
+        claims = _decode_request_grant(self, request, permission="status")
+        _local_target(claims, _api_request_profile)
+    except (sqlite3.Error, OSError, *STORE_FAILURES):
+        return _json_error(
+            _openai_error, "Room grant store is unavailable.", err_type="server_error",
+            code="room_grant_store_unavailable", status=503)
+    except (ValueError, KeyError, TypeError):  # this grant cannot pass here: unsigned, expired, not ours
+        return _room_grant_error_response(_openai_error=_openai_error)
     body, error = await self._read_json_body(request)
     if error:
         return error
@@ -256,12 +273,7 @@ async def _handle_room_member_grant_revoke(
         return _json_error(
             _openai_error, "Grant revoke accepts no fields.",
             code="invalid_room_grant_revoke", status=400)
-    from gateway import hosted_rooms
     try:
-        # Idempotent: a response-lost retry authenticates with the grant just denylisted, so
-        # verify signature/scope/horizon directly (not _room_grant_claims) and upsert the id.
-        claims = _decode_request_grant(self, request, permission="status")
-        _local_target(claims, _api_request_profile)
         with _room_store() as store:
             hosted_rooms.revoke_room_grant_scope(
                 store, placement="shared", claims=claims, expires_at=_hard_expiry(claims))

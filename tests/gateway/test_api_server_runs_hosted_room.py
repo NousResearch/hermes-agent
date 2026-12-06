@@ -753,3 +753,93 @@ class TestHostedRoomRuns:
                 )
             assert rejected.status == 403
             create.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "path",
+        ["/v1/room-members/grants/refresh", "/v1/room-members/grants/revoke"],
+    )
+    async def test_grant_routes_authenticate_before_reading_the_body(
+        self, auth_adapter, path, monkeypatch
+    ):
+        """A missing grant answers 401 even when the body is malformed or carries
+        unexpected fields — like every sibling route, the grant is verified
+        before the request body is parsed."""
+
+        async def _must_not_read(*_args, **_kwargs):
+            raise AssertionError("request body read before the grant was verified")
+
+        monkeypatch.setattr(auth_adapter, "_read_json_body", _must_not_read)
+        app = _create_runs_app(auth_adapter)
+        async with TestClient(TestServer(app)) as cli:
+            malformed = await cli.post(
+                path,
+                data="{never parsed",
+                headers={"Content-Type": "application/json"},
+            )
+            unexpected = await cli.post(path, json={"surprise": True})
+            for response in (malformed, unexpected):
+                assert response.status == 401
+                assert (await response.json())["error"]["code"] == "invalid_room_grant"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("path", "expected_code"),
+        [
+            ("/v1/room-members/grants/refresh", "invalid_room_grant_refresh"),
+            ("/v1/room-members/grants/revoke", "invalid_room_grant_revoke"),
+        ],
+    )
+    async def test_grant_routes_still_validate_the_body_for_a_valid_grant(
+        self, auth_adapter, path, expected_code
+    ):
+        """Authenticating first must not skip body validation: a live grant with
+        a malformed or unexpected body still gets the route's 400."""
+        from gateway import hosted_rooms
+        from gateway.hosted_room_peer import (
+            decode_room_grant,
+            issue_room_grant,
+        )
+        from gateway.hosted_rooms import local_authority_gateway_id
+
+        grant = issue_room_grant(
+            auth_adapter._room_grant_secret(),
+            grant_id="grant-body-check",
+            room_id="room-1",
+            home_install_id="install-home",
+            authority_gateway_id="install-home",
+            authority_epoch=1,
+            member_id="member-peer",
+            target_install_id=local_authority_gateway_id(),
+            target_profile="default",
+            issued_at=time.time(),
+            ttl_seconds=300,
+            status_expires_at=time.time() + 3600,
+        )
+        claims = decode_room_grant(
+            auth_adapter._room_grant_secret(), grant, permission="status"
+        )
+        hosted_rooms.reserve_peer_room(
+            storage_handle(get_hermes_home()),
+            placement="shared",
+            claims=claims,
+            expires_at=float(claims["status_expires_at"]),
+        )
+        app = _create_runs_app(auth_adapter)
+        async with TestClient(TestServer(app)) as cli:
+            malformed = await cli.post(
+                path,
+                data="{never parsed",
+                headers={
+                    "Authorization": f"HermesRoom {grant}",
+                    "Content-Type": "application/json",
+                },
+            )
+            unexpected = await cli.post(
+                path,
+                json={"surprise": True},
+                headers={"Authorization": f"HermesRoom {grant}"},
+            )
+            assert malformed.status == 400
+            assert unexpected.status == 400
+            assert (await unexpected.json())["error"]["code"] == expected_code

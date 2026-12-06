@@ -8,12 +8,7 @@ import { AgentScreenThumbnail, useAgentScreen } from '@/app/chat/sidebar/portal/
 import { useBotModeLoaded } from '@/app/chat/sidebar/simplified-bot-chat-row'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip } from '@/components/ui/tooltip'
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
@@ -133,9 +128,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
     return [...unique.values()]
       .filter(session => !session.hidden && !session.archived)
       .sort(
-        (a, b) =>
-          Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
-          (b.last_active || 0) - (a.last_active || 0)
+        (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.last_active || 0) - (a.last_active || 0)
       )
   }, [recent.data])
 
@@ -153,10 +146,9 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const agentName = settingsScopeLabel(profile ?? { name: owner.profile })
   const isDefault = useIsDefaultAgent(owner, profile)
 
-  const row = (
-    title: string,
-    options: Omit<OverviewRowProps, 'onClick' | 'title'> & { onClick: () => void }
-  ) => <OverviewRow {...options} onClick={options.onClick} title={title} />
+  const row = (title: string, options: Omit<OverviewRowProps, 'onClick' | 'title'> & { onClick: () => void }) => (
+    <OverviewRow {...options} onClick={options.onClick} title={title} />
+  )
 
   const value = (content: ReactNode) => (config.isError ? c.unavailable : content)
 
@@ -166,11 +158,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
       <PageHeader
         actions={
           <>
-            <button
-              className="agent-open-chat"
-              onClick={onOpenChat}
-              type="button"
-            >
+            <button className="agent-open-chat" onClick={onOpenChat} type="button">
               {c.openChat}
             </button>
             <AgentOverviewActions owner={owner} profile={profile} />
@@ -340,8 +328,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
           {row(copy.addons, {
             description: copy.addonsDescription,
             onClick: () => navigate(agentPageHref(owner, { kind: 'collection', collection: 'addons' })),
-            value:
-              plugins.value === undefined ? undefined : plugins.value ? String(plugins.value) : copy.addonsNone
+            value: plugins.value === undefined ? undefined : plugins.value ? String(plugins.value) : copy.addonsNone
           })}
           {row(copy.websiteLogins, {
             description: copy.websiteLoginsDescription,
@@ -449,13 +436,7 @@ function AgentScreenRow({ onOpened, owner }: { onOpened: () => void; owner: Agen
     )
   }
 
-  const row = (
-    <OverviewRow
-      onClick={() => void open().then(opened)}
-      title={b.screen.portalTitle}
-      value={says}
-    />
-  )
+  const row = <OverviewRow onClick={() => void open().then(opened)} title={b.screen.portalTitle} value={says} />
 
   // A screen that is installed and off starts from here; one that is not installed is the pane's
   // business, behind the row.
@@ -516,7 +497,12 @@ function OverviewRow({ description, onClick, status, title, trailing, trailingLi
 
 function SkeletonRows({ count, twoLine }: { count: number; twoLine?: boolean }) {
   return Array.from({ length: count }, (_, index) => (
-    <div aria-hidden className="agent-overview-row agent-overview-setting-row" data-two-line={twoLine ? '' : undefined} key={index}>
+    <div
+      aria-hidden
+      className="agent-overview-row agent-overview-setting-row"
+      data-two-line={twoLine ? '' : undefined}
+      key={index}
+    >
       <span className="agent-overview-row-text">
         <span className="agent-overview-skeleton" style={{ width: '9rem' }} />
         {twoLine && <span className="agent-overview-skeleton mt-2" style={{ width: '6rem' }} />}
@@ -630,8 +616,7 @@ function useAgentMachineLabel(owner: AgentRouteOwner) {
     gatewayLabel(owner.connectionId, registry, t.settings.gateway.webappHostTitle)
 
   return (
-    agents.find(
-      agent => agent.profile === owner.profile && agentMachine(agent.connectionId) === owner.connectionId
-    )?.gateway ?? gateway
+    agents.find(agent => agent.profile === owner.profile && agentMachine(agent.connectionId) === owner.connectionId)
+      ?.gateway ?? gateway
   )
 }

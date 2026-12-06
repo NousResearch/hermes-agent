@@ -451,6 +451,10 @@ class PythonEnvironment:
         # Explicit index credentials survive, but cannot redirect the project,
         # interpreter or cache selected by the operation.
         env = _base_environment(self.env)
+        from pm.build_compilers import termux_build_defaults
+
+        for key, value in termux_build_defaults().items():
+            env.setdefault(key, value)
         if self.no_config:
             # --no-config only removes config files; the pip-mirror bridge
             # (pm.index_config) reaches uv as env vars. The pinned runtime

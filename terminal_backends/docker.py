@@ -1238,6 +1238,8 @@ class DockerEnvironment(BaseEnvironment):
             timeout=10, fail="Docker ownership probe failed: %s")
         if owner is None or owner.returncode != 0 or owner.stdout.strip() not in ("", "<no value>"):
             return  # Managed or unprovable state requires the ownership-aware reaper.
+        # No -f: the daemon refuses a running container, so a sibling's live work is never killed.
+        # -v: a removable container still drops its anonymous volumes instead of orphaning them.
         run_capture([self._docker_exe, "rm", "-v", container_id], timeout=30)
 
     def _adopt_reuse_image(self, image: str) -> None:

@@ -18,7 +18,11 @@ export async function uploadServerOwnedImage(
   sessionId: string
 ): Promise<ComposerAttachment> {
   const owner = destination.owner
-  const connectionId = typeof owner === 'object' && owner ? owner.connectionId : $connection.get()?.connectionId
+  const ownerObj = typeof owner === 'object' && owner ? owner : null
+  const connection = $connection.get()
+  const rawConnectionId = ownerObj ? ownerObj.connectionId : connection?.connectionId
+  const mode = ownerObj?.mode ?? connection?.mode
+  const connectionId = rawConnectionId || (mode === 'remote' ? undefined : 'local')
 
   const profile =
     typeof owner === 'object' && owner ? owner.targetProfile || owner.profile : owner || $activeGatewayProfile.get()
@@ -34,7 +38,7 @@ export async function uploadServerOwnedImage(
   const result = await hermesApi<{ path: string; mime_type: string }>({
     method: 'POST',
     path: '/api/chat/image-upload',
-    connectionId: connectionId ?? 'local',
+    connectionId,
     profile,
     body: { data_url: dataUrl, filename: label }
   })

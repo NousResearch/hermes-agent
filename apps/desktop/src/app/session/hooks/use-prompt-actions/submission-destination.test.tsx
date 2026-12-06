@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $connectionWires, recordConnectionWire } from '@/store/connection-wire'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $sessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
@@ -67,6 +68,7 @@ beforeEach(() => {
   $sessions.set([])
   $sessionStates.set({})
   $connection.set(null)
+  $connectionWires.set({})
   $activeGatewayProfile.set('default')
   wire.request.mockReset()
   wire.request.mockImplementation(async (_connection, _profile, _method, params) => ({
@@ -119,6 +121,35 @@ describe('submission intent destinations', () => {
       const staged = await pending
       expect(staged).toMatchObject({ path: '/owner/cache/images/exact.png', mime: 'image/png', attachedSessionId: 'runtime-a' })
       expect(api).toHaveBeenCalledWith(expect.objectContaining({ method: 'POST', path: '/api/chat/image-upload', connectionId: 'local', profile: 'alice', body: { data_url: 'data:image/png;base64,aGVsbG8=', filename: 'exact.png' } }))
+      expect(request).not.toHaveBeenCalled()
+    } finally { window.hermesDesktop = original }
+  })
+
+  it('does not pin an unnamed remote primary canonical image upload to the local registry route', async () => {
+    const { uploadComposerAttachment } = await import('.')
+    const original = window.hermesDesktop
+    const api = vi.fn(async () => ({ path: '/remote/cache/images/exact.png', mime_type: 'image/png' }))
+    window.hermesDesktop = { ...original, readFileDataUrl: async () => 'data:image/png;base64,aGVsbG8=', api } as never
+    $connection.set({ baseUrl: 'http://127.0.0.1:9999', mode: 'remote', wsUrl: 'ws://127.0.0.1:9999/api/ws' } as never)
+    recordConnectionWire({ mode: 'remote' }, 'canonical')
+    $activeGatewayProfile.set('default')
+    const request = vi.fn() as GatewayRequest
+
+    try {
+      const staged = await uploadComposerAttachment(
+        { id: 'img', kind: 'image', label: 'exact.png', path: '/client/exact.png' },
+        { remote: true, sessionId: 'runtime-remote', requestGateway: request }
+      )
+
+      expect(staged).toMatchObject({ path: '/remote/cache/images/exact.png', mime: 'image/png' })
+      expect(api).toHaveBeenCalledWith(expect.objectContaining({
+        method: 'POST',
+        path: '/api/chat/image-upload',
+        profile: 'default',
+        body: { data_url: 'data:image/png;base64,aGVsbG8=', filename: 'exact.png' }
+      }))
+      const call = (api.mock.calls[0] as unknown as [{ connectionId?: string }])[0]
+      expect(call.connectionId).toBeUndefined()
       expect(request).not.toHaveBeenCalled()
     } finally { window.hermesDesktop = original }
   })

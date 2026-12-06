@@ -23,6 +23,10 @@ class HermesOverlay:
     extra_env_vars: tuple[str, ...] = ()  # env vars models.dev doesn't list
     base_url_override: str = ""           # override if models.dev URL is wrong/missing
     base_url_env_var: str = ""            # env var for user-custom base URL
+    # Why a profile MUST state ``base_url_env_var`` (empty = it is an optional override). Set only where
+    # the override is a PUBLIC endpoint that cannot serve the credential the profile is configured with,
+    # so reaching it by omission is a silent misroute rather than a default. See ``endpoint_trap``.
+    base_url_env_mandatory: str = ""
 
 
 HERMES_OVERLAYS: dict[str, HermesOverlay] = {
@@ -81,7 +85,13 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
     "nebius-token-factory": HermesOverlay(extra_env_vars=("NEBIUS_API_KEY", "NEBIUS_TOKEN_FACTORY_API_KEY"),
                                           base_url_override="https://api.tokenfactory.nebius.com/v1",
                                           base_url_env_var="NEBIUS_BASE_URL"),
-    "ollama-cloud": HermesOverlay(base_url_override="https://ollama.com/v1", base_url_env_var="OLLAMA_BASE_URL"),
+    # A profile that talks to its own Ollama daemon (the fleet norm: `:cloud`-tagged model ids are
+    # proxied by the daemon) sets OLLAMA_BASE_URL to the loopback server, and its OLLAMA_API_KEY is
+    # that daemon's credential. With the variable absent the runtime points at ollama.com instead,
+    # which rejects that key with a 401 that blames the KEY. Nothing else about a profile reveals the
+    # difference, so the endpoint has to be stated for the destination to be chosen deliberately.
+    "ollama-cloud": HermesOverlay(base_url_override="https://ollama.com/v1", base_url_env_var="OLLAMA_BASE_URL",
+                                  base_url_env_mandatory="ollama.com rejects a local daemon's key"),
     # Azure Foundry serves OpenAI- and Anthropic-style endpoints; transport comes from model.api_mode.
     "azure-foundry": HermesOverlay(base_url_env_var="AZURE_FOUNDRY_BASE_URL"),
     "bedrock": HermesOverlay(transport="bedrock_converse", auth_type="aws_sdk"),
@@ -105,6 +115,7 @@ class ProviderDef:
     api_key_env_vars: tuple[str, ...]     # all env vars to check for API key
     base_url: str = ""
     base_url_env_var: str = ""
+    base_url_env_mandatory: str = ""      # why a profile must state ``base_url_env_var`` ("" = optional)
     is_aggregator: bool = False
     auth_type: str = "api_key"
     doc: str = ""
@@ -244,6 +255,30 @@ def _get_overlay(canonical: str) -> tuple[Optional[HermesOverlay], str]:
     return HermesOverlay(**prof.provider_overlay), _LABEL_OVERRIDES.get(canonical, prof.display_name or canonical)
 
 
+# -- Endpoints reached by OMISSION -------------------------------------------
+
+@dataclass(frozen=True)
+class EndpointTrap:
+    """A provider whose PUBLIC endpoint is reached by omission: the profile sets neither its
+    ``base_url_env_var`` nor a ``model.base_url``, so the overlay's public override silently becomes
+    the destination. ``reason`` says why that destination cannot serve the profile's credential."""
+
+    env_var: str
+    fallback_url: str
+    reason: str
+
+
+def endpoint_trap(name: str) -> Optional[EndpointTrap]:
+    """The omission trap for *name*, else ``None``. Empty for every provider whose default endpoint is
+    the one its credential belongs to — ``openai-api``'s OPENAI_BASE_URL is a genuine override, not a
+    requirement, so refusing its absence would stop profiles that work."""
+    canonical = normalize_provider(name)
+    overlay, _ = _get_overlay(canonical)
+    if overlay is None or not overlay.base_url_env_mandatory or not overlay.base_url_env_var:
+        return None
+    return EndpointTrap(overlay.base_url_env_var, overlay.base_url_override, overlay.base_url_env_mandatory)
+
+
 def is_actual_route(provider: str = "", base_url: str = "") -> bool:
     """Identify Actual by provider/alias or its hosted endpoint, including custom routes."""
     return (
@@ -264,8 +299,8 @@ def _models_dev_info(canonical: str, allow_network: bool = True):
 
 def _overlay_pdef(canonical, ov: HermesOverlay, name, env_vars, base_url, doc, source) -> ProviderDef:
     return ProviderDef(id=canonical, name=name, transport=ov.transport, api_key_env_vars=env_vars, base_url=base_url,
-                       base_url_env_var=ov.base_url_env_var, is_aggregator=ov.is_aggregator, auth_type=ov.auth_type, doc=doc,
-                       source=source)
+                       base_url_env_var=ov.base_url_env_var, base_url_env_mandatory=ov.base_url_env_mandatory,
+                       is_aggregator=ov.is_aggregator, auth_type=ov.auth_type, doc=doc, source=source)
 
 
 def _plugin_alias_owner(canonical: str) -> str:

@@ -26,7 +26,11 @@ def dispatch_profile(tmp_path, monkeypatch):
     monkeypatch.setattr(dispatch, "_memory_pressure_level", lambda: "normal")
     monkeypatch.setattr(dispatch, "_restart_safe_worker_argv", lambda task, command: command)
     spawned = []
-    monkeypatch.setattr("subprocess.Popen", lambda command, **kw: spawned.append(command) or SimpleNamespace(pid=424242))
+    # ``poll`` matters on Windows: the reaper asks every parked proc for its return code, and a fake
+    # without one turns the NEXT tick in this file into an AttributeError (a red cascade that hid real
+    # regressions here). None = "still running", which is what a just-spawned worker is.
+    monkeypatch.setattr("subprocess.Popen", lambda command, **kw: spawned.append(command) or SimpleNamespace(
+        pid=424242, poll=lambda: None))
     kb.create_board("work")
     return profile, spawned
 

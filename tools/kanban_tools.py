@@ -1155,6 +1155,13 @@ def _handle_create(args: dict, **kw) -> str:
             if (workspace_kind is None and workspace_path is None) or same_dir_workspace(
                     workspace_kind, workspace_path, self_task.workspace_kind, self_task.workspace_path):
                 project_id, project_source_task_id = self_task.project_id, self_task.id
+            else:
+                # Only a real default_workdir upgrades the omitted kind. scratch / a
+                # project-scoped board stays omitted so create_task can inherit the
+                # project worktree (#106342) instead of pinning the repo root.
+                rec_kind, rec_path = kb.inherit_workspace_for_create(args.get("board"))
+                if rec_kind is not None:
+                    workspace_kind, workspace_path = rec_kind, rec_path
         new_tid = kb.create_task(
             conn, title=_redact(str(title).strip()), body=_redact_opt(args.get("body")),
             assignee=str(assignee),

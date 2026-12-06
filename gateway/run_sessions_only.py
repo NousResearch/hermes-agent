@@ -15,6 +15,7 @@ both False: Desktop, ``hermes webapp``) replaces a sessions-only owner instead o
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -60,18 +61,20 @@ def identity_fields() -> dict[str, Any]:
     return {"sessions_only": True} if _active else {}
 
 
-def running_gateway_is_sessions_only() -> bool:
-    """This profile's live gateway is a ``gateway run --sessions-only`` (its PID record's argv): a full
-    ``gateway run`` the user starts replaces it instead of refusing as a duplicate."""
+def running_gateway_is_sessions_only(home: Path | None = None, pid: int | None = None) -> bool:
+    """This profile's live gateway (or *home*'s gateway *pid*) is a ``gateway run --sessions-only`` (its
+    PID record's argv): a full gateway the user starts replaces it instead of refusing as a duplicate."""
     from gateway.status import _read_pid_record, get_running_pid
+    pid_path = Path(home) / "gateway.pid" if home is not None else None
     try:
-        pid = get_running_pid()
-        record = _read_pid_record() if pid is not None else None
+        pid = pid if pid is not None else get_running_pid(pid_path)
+        record = _read_pid_record(pid_path) if pid is not None else None
     except (OSError, ValueError, TypeError):
         return False
     argv = record.get("argv") if isinstance(record, dict) and record.get("pid") == pid else None
     return isinstance(argv, list) and SESSIONS_ONLY_FLAG in argv
 
 
-SESSIONS_ONLY_RECONCILE_ERROR = ("this gateway serves sessions only (started for the dashboard); "
-                                 "start the full gateway to run messaging platforms: hermes gateway start")
+SESSIONS_ONLY_RECONCILE_ERROR = (
+    "this gateway serves sessions only (the dashboard started it); to run messaging platforms and scheduled "
+    "jobs, start the full gateway: `hermes gateway run`, or `hermes gateway install` to run it as a service")

@@ -5179,7 +5179,7 @@ def _print_unfolded_gateway_note(owner) -> None:
 
 
 def _cmd_start(args):
-    from hermes_cli.gateway_profile_lifecycle import host_scope_for_all_verb, profile_lifecycle
+    from hermes_cli.gateway_profile_lifecycle import host_needs_start, host_scope_for_all_verb, profile_lifecycle
     if profile_lifecycle("start", args):
         return
     system = getattr(args, "system", False)
@@ -5187,7 +5187,7 @@ def _cmd_start(args):
     force = getattr(args, "force", False)
     if start_all:
         owner = None if force else _host_multiplexer_for_all_verb()
-        if owner is not None:
+        if owner is not None and not host_needs_start(owner):
             # Already up: `--all` has nothing to start, and the old sweep here SIGTERMed this very
             # process before starting a single-profile replacement.
             print(f"✓ The host gateway is already running — {owner.describe()}")

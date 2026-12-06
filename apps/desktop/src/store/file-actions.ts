@@ -140,10 +140,15 @@ export async function executeFileRename(
   newName: string,
   scope?: DesktopFsOperationScope
 ): Promise<string> {
+  const resolvedScope = scope ?? captureDesktopFsOperationScope()
   const renamedPath = await renameDesktopPath(path, newName, scope)
+  const activeConnection = $connection.get()
 
-  if (!scope || scope.cacheKey === desktopFsCacheKey()) {
-    retargetPreviewTabsForRename(path, renamedPath)
+  if (!scope || scope.cacheKey === desktopFsCacheKey(activeConnection)) {
+    retargetPreviewTabsForRename(path, renamedPath, {
+      connectionId: resolvedScope.connectionId ?? activeConnection?.connectionId,
+      profile: resolvedScope.profile ?? activeConnection?.profile
+    })
     notifyWorkspaceChanged()
   }
 

@@ -2,16 +2,25 @@ import { randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { $narrowViewport, dismissTreePane, isPaneVisible, setTreeSideCollapsed } from '@/components/pane-shell/tree/store'
+import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   capturePreviewAnnotateDestination,
   clearPreviewAnnotateDestination,
   rememberPreviewAnnotateDestination
 } from '@/lib/preview-annotate/handoff'
+import {
+  classifyLocalPreviewFile,
+  fileBasename,
+  fileExtension,
+  isRenamedDescendantPath,
+  pathToFileUrl
+} from '@/lib/preview-file-target'
 import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
+import { $dirtyPreviewUrls } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -25,7 +34,7 @@ import {
   setPendingRuntime
 } from './preview-ownership'
 import { normalizeProfileKey } from './profile'
-import { $activeSessionId } from './session'
+import { $activeSessionId, $connection, $sessions, getSessionOwnerHint, sessionMatchesStoredId } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
 import { $portalShell } from './shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow, openBrowserInNewWindow, windowBrowserTabId } from './windows'
@@ -87,6 +96,9 @@ export interface PreviewServerRestart {
 }
 
 export interface PreviewTab {
+  /** Gateway connection id that owned this tab when it was opened, so a same-profile
+   *  rename on gateway A never retargets a tab pointing at the same path on gateway B. */
+  connectionId?: string
   id: RightRailTabId
   target: PreviewTarget
   /** Stored id of the session that owns the tab. Absent on a tab opened in a
@@ -945,30 +957,9 @@ export function setPreviewRenderMode(tabId: string, renderMode: PreviewRenderMod
   $previewTabs.set(current.map((item, i) => (i === index ? { ...item, target: { ...item.target, renderMode } } : item)))
 }
 
-function renamedFileUrl(path: string): string {
-  const isWindowsUnc = path.startsWith('\\\\')
-  const normalized = isWindowsUnc || /^[a-z]:[\\/]/i.test(path) ? path.replace(/\\/g, '/') : path
-  const encoded = normalized
-    .split('/')
-    .map(part => encodeURIComponent(part))
-    .join('/')
-
-  if (isWindowsUnc) {
-    return `file://${encoded.slice(2)}`
-  }
-
-  return `file://${encoded.startsWith('/') ? encoded : `/${encoded}`}`
-}
-
-function fileBasename(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() || path
-}
-
-function fileExtension(path: string): string {
-  const base = fileBasename(path)
-  const dot = base.lastIndexOf('.')
-
-  return dot > 0 ? base.slice(dot).toLowerCase() : ''
+export interface PreviewRenameOwnerScope {
+  connectionId?: string
+  profile?: string
 }
 
 let silentPreviewTabUpdate = false
@@ -980,28 +971,77 @@ export function isSilentPreviewTabUpdate(): boolean {
   return silentPreviewTabUpdate
 }
 
+function stripTrailingRenameSeparator(path: string): string {
+  const cleaned = path.replace(/^file:\/\//, '')
+
+  return isWindowsAbsolutePath(cleaned) ? cleaned.replace(/[\\/]+$/, '') : cleaned.replace(/\/+$/, '')
+}
+
+function tabMatchesRenameConnection(tab: PreviewTab, targetConnectionId: string | undefined): boolean {
+  if (!targetConnectionId) {
+    return true
+  }
+
+  const stamped = tab.connectionId?.trim()
+
+  if (stamped) {
+    return stamped === targetConnectionId
+  }
+
+  if (tab.sessionId) {
+    const sid = currentSessionId(tab.sessionId)
+
+    if (sid) {
+      const row = $sessions.get().find(session => sessionMatchesStoredId(session, sid))
+      const rowConnection = row?.connection_id?.trim()
+
+      if (rowConnection) {
+        return rowConnection === targetConnectionId
+      }
+
+      const hintConnection = getSessionOwnerHint(sid)?.connectionId?.trim()
+
+      if (hintConnection) {
+        return hintConnection === targetConnectionId
+      }
+    }
+  }
+
+  return true
+}
+
 /** Retarget open file preview tabs after an in-place file or folder rename so
  *  tab titles, reloads, and subsequent spot-editor saves follow the new path
  *  without duplicating or tombstoning the tab. */
-export function retargetPreviewTabsForRename(oldPath: string, newPath: string): void {
-  const oldNorm = oldPath.replace(/^file:\/\//, '').replace(/[\\/]+$/, '')
-  const newNorm = newPath.replace(/^file:\/\//, '').replace(/[\\/]+$/, '')
+export function retargetPreviewTabsForRename(
+  oldPath: string,
+  newPath: string,
+  ownerScope?: PreviewRenameOwnerScope
+): void {
+  if (ownerScope?.profile && (normalizeProfileKey(ownerScope.profile) || 'default') !== viewKey) {
+    return
+  }
+
+  const oldNorm = stripTrailingRenameSeparator(oldPath)
+  const newNorm = stripTrailingRenameSeparator(newPath)
 
   if (!oldNorm || !newNorm || oldNorm === newNorm) {
     return
   }
 
+  const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
+  const dirtyUrls = $dirtyPreviewUrls.get()
   const current = $previewTabs.get()
   let changed = false
 
   const next = current.map(tab => {
-    if (tab.target.kind !== 'file') {
+    if (tab.target.kind !== 'file' || !tabMatchesRenameConnection(tab, targetConnectionId)) {
       return tab
     }
 
     const key = canonicalFileKey(tab.target)
     const exact = key === oldNorm
-    const descendant = !exact && (key.startsWith(`${oldNorm}/`) || key.startsWith(`${oldNorm}\\`))
+    const descendant = !exact && isRenamedDescendantPath(key, oldNorm)
 
     if (!exact && !descendant) {
       return tab
@@ -1009,23 +1049,31 @@ export function retargetPreviewTabsForRename(oldPath: string, newPath: string): 
 
     changed = true
     const nextPath = exact ? newNorm : `${newNorm}${key.slice(oldNorm.length)}`
-    const nextUrl = /^file:\/\//i.test(tab.target.url) ? renamedFileUrl(nextPath) : nextPath
+    const nextUrl = /^file:\/\//i.test(tab.target.url) ? pathToFileUrl(nextPath) : nextPath
     const nextSource =
       tab.target.source === tab.target.url
         ? nextUrl
-        : tab.target.source === oldNorm ||
-            tab.target.source.startsWith(`${oldNorm}/`) ||
-            tab.target.source.startsWith(`${oldNorm}\\`)
+        : tab.target.source === oldNorm || isRenamedDescendantPath(tab.target.source, oldNorm)
           ? nextPath
           : tab.target.source
     const extChanged = exact && fileExtension(key) !== fileExtension(nextPath)
+    const reclassified = extChanged ? classifyLocalPreviewFile(nextPath) : null
+    const keepSourceWhileEditing = Boolean(dirtyUrls[tab.target.url])
 
     return {
       ...tab,
       target: {
         ...tab.target,
+        ...(reclassified
+          ? {
+              dataUrl: undefined,
+              language: reclassified.language,
+              mimeType: undefined,
+              previewKind: reclassified.previewKind,
+              renderMode: keepSourceWhileEditing ? ('source' as const) : undefined
+            }
+          : {}),
         label: exact ? fileBasename(nextPath) : tab.target.label,
-        language: extChanged ? undefined : tab.target.language,
         missing: undefined,
         path: nextPath,
         source: nextSource,
@@ -1092,7 +1140,10 @@ export function openPreview(
   const id =
     existing?.id ?? (target.kind === 'url' ? mintBrowserTabId() : unusedTabId(previewTabId(target, owner), current))
 
+  const activeConnectionId = $connection.get()?.connectionId?.trim() || undefined
+  const tabConnectionId = existing?.connectionId ?? activeConnectionId
   const tab: PreviewTab = {
+    ...(tabConnectionId ? { connectionId: tabConnectionId } : {}),
     id,
     pinned: Boolean(existing?.pinned),
     // An artifact is one tab per artifact; opening it from another session

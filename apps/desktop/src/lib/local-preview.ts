@@ -8,60 +8,14 @@ import {
   readDesktopFileText
 } from '@/lib/desktop-fs'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
+import { classifyLocalPreviewFile, fileBasename, pathToFileUrl } from '@/lib/preview-file-target'
 import type { PreviewTarget } from '@/store/preview'
 
-const HTML_EXTENSIONS = new Set(['.htm', '.html'])
-const IMAGE_EXTENSIONS = new Set(['.bmp', '.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp'])
-const PDF_EXTENSIONS = new Set(['.pdf'])
+export { pathToFileUrl } from '@/lib/preview-file-target'
+
 // Mirrors `_FS_DATA_URL_MAX_BYTES` in the backend filesystem endpoint.
 const REMOTE_HTML_PREVIEW_MAX_BYTES = 16 * 1024 * 1024
 const REMOTE_HTML_PREVIEW_MAX_BASE64_BYTES = Math.ceil(REMOTE_HTML_PREVIEW_MAX_BYTES / 3) * 4
-
-const LANGUAGE_BY_EXT: Record<string, string> = {
-  '.c': 'c',
-  '.conf': 'ini',
-  '.cpp': 'cpp',
-  '.css': 'css',
-  '.csv': 'csv',
-  '.go': 'go',
-  '.graphql': 'graphql',
-  '.h': 'c',
-  '.hpp': 'cpp',
-  '.html': 'html',
-  '.java': 'java',
-  '.js': 'javascript',
-  '.json': 'json',
-  '.jsx': 'jsx',
-  '.log': 'text',
-  '.lua': 'lua',
-  '.md': 'markdown',
-  '.mjs': 'javascript',
-  '.py': 'python',
-  '.rb': 'ruby',
-  '.rs': 'rust',
-  '.sh': 'shell',
-  '.sql': 'sql',
-  '.svg': 'xml',
-  '.toml': 'toml',
-  '.ts': 'typescript',
-  '.tsx': 'tsx',
-  '.txt': 'text',
-  '.xml': 'xml',
-  '.yaml': 'yaml',
-  '.yml': 'yaml',
-  '.zsh': 'shell'
-}
-
-function basename(value: string) {
-  return value.split(/[\\/]/).filter(Boolean).pop() || value
-}
-
-function extension(value: string) {
-  const clean = value.split(/[?#]/, 1)[0] || value
-  const idx = clean.lastIndexOf('.')
-
-  return idx >= 0 ? clean.slice(idx).toLowerCase() : ''
-}
 
 // Collapses `.`/`..` so a note's `../other.md` lands on the sibling, not on a
 // path the fs bridge rejects. Never climbs above the root of `base`.
@@ -89,26 +43,6 @@ function joinPath(base: string, rel: string) {
   }
 
   return `${root}${parts.join('/')}`
-}
-
-export function pathToFileUrl(path: string) {
-  if (/^(?:blob:|data:|https?:)/i.test(path)) {
-    return path
-  }
-
-  const isWindowsUnc = path.startsWith('\\\\')
-  const normalized = isWindowsUnc || /^[a-z]:[\\/]/i.test(path) ? path.replace(/\\/g, '/') : path
-
-  const encoded = normalized
-    .split('/')
-    .map(part => encodeURIComponent(part))
-    .join('/')
-
-  if (isWindowsUnc) {
-    return `file://${encoded.slice(2)}`
-  }
-
-  return `file://${encoded.startsWith('/') ? encoded : `/${encoded}`}`
 }
 
 /** Loopback hosts — "this machine". The one address family an agent's dev
@@ -242,7 +176,7 @@ export function localPreviewTarget(rawTarget: string, cwd?: string | null): Prev
   }
 
   if (/^https?:\/\//i.test(raw)) {
-    return { kind: 'url', label: basename(raw), source: raw, url: raw }
+    return { kind: 'url', label: fileBasename(raw), source: raw, url: raw }
   }
 
   let path = raw
@@ -254,20 +188,17 @@ export function localPreviewTarget(rawTarget: string, cwd?: string | null): Prev
     path = joinPath(cwd, raw)
   }
 
-  const ext = extension(path)
-  const isHtml = HTML_EXTENSIONS.has(ext)
-  const isImage = IMAGE_EXTENSIONS.has(ext)
-  const isPdf = PDF_EXTENSIONS.has(ext)
+  const classified = classifyLocalPreviewFile(path)
 
   return {
     kind: 'file',
-    label: basename(path),
-    language: LANGUAGE_BY_EXT[ext] || 'text',
+    label: classified.label,
+    language: classified.language,
     path,
     // Renderer fallback can't stat/sniff without reading; assume text unless
     // image/html/pdf extension says otherwise. LocalFilePreview still guards
     // binary/large files when readFileText/readFileDataUrl returns metadata.
-    previewKind: isHtml ? 'html' : isImage ? 'image' : isPdf ? 'pdf' : 'text',
+    previewKind: classified.previewKind,
     source: raw,
     url: pathToFileUrl(path)
   }

@@ -129,8 +129,9 @@ describe('executeFileRename and inline rename lifecycle', () => {
     const renamedFileTab = $previewTabs.get().find(tab => tab.target.path === '/work/notes.md')
     expect(renamedFileTab?.target).toMatchObject({
       label: 'notes.md',
-      language: undefined,
+      language: 'markdown',
       path: '/work/notes.md',
+      previewKind: 'text',
       source: '/work/notes.md',
       url: 'file:///work/notes.md'
     })
@@ -144,6 +145,119 @@ describe('executeFileRename and inline rename lifecycle', () => {
       source: '/work/docs-v2/guide.md',
       url: 'file:///work/docs-v2/guide.md'
     })
+  })
+
+  it('reclassifies previewKind and renderMode on extension change without disturbing unrelated gateways or POSIX backslash siblings', async () => {
+    const { setPreviewDirty } = await import('./preview-edit')
+    const { $sessions } = await import('./session')
+    const { retargetPreviewTabsForRename } = await import('./preview')
+
+    const api = vi.fn(async ({ body }: { body?: { name?: string; path?: string } }) => ({
+      ok: true,
+      path: body?.path === '/work/page.txt' ? '/work/page.html' : '/work/docs-v2'
+    }))
+    vi.stubGlobal('hermesDesktop', { api })
+
+    $sessions.set([
+      { connection_id: 'gw-a', id: 'sess-a', profile: 'default' } as never,
+      { connection_id: 'gw-b', id: 'sess-b', profile: 'default' } as never
+    ])
+    $connection.set({ connectionId: 'gw-a', mode: 'remote', profile: 'default' } as never)
+
+    // Gateway A open text tab, Gateway B same-path tab, and POSIX sibling containing a literal backslash.
+    $previewTabs.set([
+      {
+        connectionId: 'gw-a',
+        id: 'file:/work/page.txt',
+        sessionId: 'sess-a',
+        target: {
+          kind: 'file',
+          label: 'page.txt',
+          language: 'text',
+          path: '/work/page.txt',
+          previewKind: 'text',
+          renderMode: 'source',
+          source: '/work/page.txt',
+          url: 'file:///work/page.txt'
+        }
+      },
+      {
+        id: 'file:/work/page.txt#2',
+        sessionId: 'sess-b',
+        target: {
+          kind: 'file',
+          label: 'page.txt',
+          language: 'text',
+          path: '/work/page.txt',
+          previewKind: 'text',
+          source: '/work/page.txt',
+          url: 'file:///work/page.txt'
+        }
+      },
+      {
+        connectionId: 'gw-a',
+        id: 'file:/work/docs\\notes.txt',
+        sessionId: 'sess-a',
+        target: {
+          kind: 'file',
+          label: 'docs\\notes.txt',
+          language: 'text',
+          path: '/work/docs\\notes.txt',
+          previewKind: 'text',
+          source: '/work/docs\\notes.txt',
+          url: 'file:///work/docs%5Cnotes.txt'
+        }
+      }
+    ])
+
+    await executeFileRename('/work/page.txt', 'page.html')
+    const tabA = $previewTabs.get().find(tab => tab.id === 'file:/work/page.txt')
+    const tabB = $previewTabs.get().find(tab => tab.id === 'file:/work/page.txt#2')
+    expect(tabA?.target).toMatchObject({
+      label: 'page.html',
+      language: 'html',
+      path: '/work/page.html',
+      previewKind: 'html',
+      renderMode: undefined,
+      url: 'file:///work/page.html'
+    })
+    // Gateway B's same-path tab must remain untouched.
+    expect(tabB?.target.path).toBe('/work/page.txt')
+
+    // POSIX folder rename must not treat backslash as a path separator.
+    await executeFileRename('/work/docs', 'docs-v2')
+    const backslashSibling = $previewTabs.get().find(tab => tab.id === 'file:/work/docs\\notes.txt')
+    expect(backslashSibling?.target.path).toBe('/work/docs\\notes.txt')
+
+    // Dirty tab keeps renderMode: 'source' on extension change so the active editor stays mounted.
+    $previewTabs.set([
+      {
+        connectionId: 'gw-a',
+        id: 'file:/work/draft.txt',
+        sessionId: 'sess-a',
+        target: {
+          kind: 'file',
+          label: 'draft.txt',
+          language: 'text',
+          path: '/work/draft.txt',
+          previewKind: 'text',
+          source: '/work/draft.txt',
+          url: 'file:///work/draft.txt'
+        }
+      }
+    ])
+    setPreviewDirty('file:///work/draft.txt', true)
+    try {
+      retargetPreviewTabsForRename('/work/draft.txt', '/work/draft.html', { connectionId: 'gw-a', profile: 'default' })
+      expect($previewTabs.get()[0]?.target).toMatchObject({
+        path: '/work/draft.html',
+        previewKind: 'html',
+        renderMode: 'source'
+      })
+    } finally {
+      setPreviewDirty('file:///work/draft.txt', false)
+      $sessions.set([])
+    }
   })
 
   it('cancels active inline rename when switching connections or profiles', () => {

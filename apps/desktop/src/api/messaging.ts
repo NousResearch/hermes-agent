@@ -88,6 +88,23 @@ export function testMessagingPlatform(
   })
 }
 
+export interface TeamsPlaygroundTestResponse {
+  callback_url?: null | string
+  command?: null | string
+  message: string
+  ok: boolean
+  test_url?: null | string
+  ui_url?: null | string
+}
+
+export function testTeamsPlayground(profile?: null | string): Promise<TeamsPlaygroundTestResponse> {
+  return hermesApi<TeamsPlaygroundTestResponse>({
+    ...profileScoped(profile),
+    path: '/api/messaging/platforms/teams/playground/test',
+    method: 'POST'
+  })
+}
+
 // -- Team Gateway account links -----------------------------------------------
 // A relay-fronted instance reaches Telegram/Discord/Slack only through the shared bot; these mint
 // the one-time `/link <code>` that binds a chat account to this agent. The profile tag picks the

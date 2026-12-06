@@ -44,8 +44,12 @@ Supporting assets: `scripts/gh-env.sh` + `scripts/git-credential-token.py`
   porcelain lacks (the cheatsheet lists them).
 - Never report CI green without checking `gh pr checks` yourself; never
   claim merged without verifying `state,mergedAt`.
-- Read full context before writing: `gh issue view --comments` /
-  `gh pr view --comments` — decisions live in threads, not titles.
+- Read full context before writing:
+  `gh issue view <N> --json title,body,state,labels,comments` /
+  `gh pr view <N> --json title,body,state,comments` — decisions live in
+  threads, not titles. Avoid bare `--comments` in non-TTY shells (like agent
+  `terminal` tools): `gh` switches to script mode and prints *only* the
+  comments, returning 0 bytes with exit 0 when there are none yet.
 - Sweep for duplicates before creating anything:
   `gh pr list --search` / `gh issue list --search`.
 

@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,15 @@ def platform_name(platform) -> str:
     """Normalize a Platform enum / raw string into a lowercase name."""
     value = getattr(platform, "value", platform)
     return str(value or "").lower()
+
+
+def tts_caption_for(adapter, text_content: str, first: bool) -> Optional[str]:
+    """The reply text when it rides along as the audio file's caption (first file, Telegram,
+    ≤1024 chars) so it is not sent twice; ``None`` otherwise. Asked by the delivery loop
+    BEFORE synthesis: with a caption the audio IS the text, without one the text goes first."""
+    if first and adapter.platform == Platform.TELEGRAM and text_content and text_content[:1024] == text_content:
+        return text_content
+    return None
 
 
 def build_auto_tts_output_path(platform) -> str:

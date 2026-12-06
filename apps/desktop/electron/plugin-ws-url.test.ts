@@ -1,7 +1,9 @@
 import { expect, test, vi } from 'vitest'
 
+import { pluginWsPath } from '../../shared/src/plugin-ws-path'
+
 import { createLocalGatewayDials, type GatewayEndpoint } from './local-gateway'
-import { createPluginWsUrlHandler, pluginWsPath } from './plugin-ws-url'
+import { createPluginWsUrlHandler } from './plugin-ws-url'
 
 // PLG-1: a local gateway's plugin socket rides the native-http grant its REST twin uses. The grant
 // is attached as a header to the one dial main prepared, never placed in the renderer's URL.

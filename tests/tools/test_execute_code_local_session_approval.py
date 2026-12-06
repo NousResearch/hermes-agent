@@ -15,9 +15,9 @@ import pytest
 
 from gateway.session_context import clear_session_vars, set_session_vars
 from gateway.session_policy import _ACTIVE_POLICY, SURFACES, LocalSessionPolicy
-from tools import approval as A
-from tools import approval_context, approval_smart
-from tools.approval_detection import detect_dangerous_command
+from approval import gate as A
+from approval import context as approval_context, smart as approval_smart
+from approval.detection.patterns import detect_dangerous_command
 from tests.tools import _child_env_fixtures
 from tests.tools._child_env_fixtures import run_code
 
@@ -137,7 +137,7 @@ def test_local_session_skips_whole_script_prompt(child_env, turn, source):
     assert victim.is_dir()
 
 
-# The approval-specific refusals the gate returns (tools/approval.py _EXECUTE_CODE_GATE / _pending_result).
+# The approval-specific refusals the gate returns (approval/gate.py _EXECUTE_CODE_GATE / _pending_result).
 _DENIED_SCRIPT = ("BLOCKED: execute_code script denied by user. The user has NOT consented to running this code. "
                   "Do NOT retry, do NOT rephrase the script, and do NOT attempt the same outcome via a different tool.")
 

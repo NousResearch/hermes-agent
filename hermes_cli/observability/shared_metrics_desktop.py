@@ -96,10 +96,10 @@ def _store_and_resource() -> tuple[Any, dict[str, str]]:
     from hermes_cli.version_info import get_version_info
 
     from .shared_metrics import SharedMetricsStore
-    from .shared_metrics_install import detect_client_install_method
+    from .shared_metrics_install import client_os_name, detect_client_install_method
 
     return SharedMetricsStore(), contract.client_resource(
-        get_version_info().base_version, os_name=platform.system(), architecture=platform.machine(),
+        get_version_info().base_version, os_name=client_os_name(), architecture=platform.machine(),
         install_method=detect_client_install_method(),
     )
 

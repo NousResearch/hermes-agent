@@ -23,6 +23,7 @@ from pm.filesystem import long_root, native
 from pm.index_config import TIMEOUT_HINT, bridged_index_settings, is_forwarded, is_index_redirect
 from pm.package import InstallError
 from pm.progress import LiveTail, TextSink, verbose_output
+from pm.store import current_target
 
 # Slow steps get a status line; unlisted quick ones (venv, export, pip check)
 # stay silent unless they fail.
@@ -73,7 +74,9 @@ _BYTECODE_COMPILE_MARKER = "failed to bytecode-compile"
 # to ride the same path or repair/bootstrap never sees the retry signal, and so
 # does the build marker: a failed native build's traceback runs far past 2000
 # characters, and without it the failure reads as a fetch error, not a verdict.
-_STREAM_TAIL_MARKERS = _RESOLVER_MARKERS + (_BYTECODE_COMPILE_MARKER, *_BUILD_MARKERS)
+# The download markers ride it too: an online Windows sync promotes its seed
+# only on a download failure, and only when no resolver or build marker shows.
+_STREAM_TAIL_MARKERS = _RESOLVER_MARKERS + (_BYTECODE_COMPILE_MARKER, *_BUILD_MARKERS, *_HTTP_FAILURE_MARKERS)
 
 # Retries after purging corrupt cached packages. Each round must name a package
 # not purged before, so this bounds a cache with several damaged entries, never
@@ -91,6 +94,20 @@ class BuildFailure(InstallError):
     """A package's build backend ran and failed."""
 
 
+def _should_compile_bytecode(target: str) -> bool:
+    """Whether ``uv sync`` should eagerly byte-compile all installed packages.
+
+    On POSIX, ``--compile-bytecode`` prevents a foreground cold-compile stall
+    on first import (#100461). On Windows, eager compilation writes ~24k
+    ``.pyc`` files (~225 MiB) under real-time AV scanning, adding ~30-100 s
+    to every sync and risking AV lock failures (#124268, #142380); letting
+    Python compile only imported modules lazily cuts cold sync by ~16x while
+    adding <1 s once on first import. Sealed bundles still ship pre-baked
+    bytecode via ``scripts/bundles/bytecode.py``.
+    """
+    return not target.startswith("win32")
+
+
 def _is_bytecode_compile_failure(result: subprocess.CompletedProcess) -> bool:
     """True when uv failed in the optional bytecode-compile step, not the install.
 
@@ -103,6 +120,27 @@ def _is_bytecode_compile_failure(result: subprocess.CompletedProcess) -> bool:
         return False
     text = f"{result.stderr or ''}\n{result.stdout or ''}".lower()
     return _BYTECODE_COMPILE_MARKER in text
+
+
+def _is_transport_failure(result: subprocess.CompletedProcess) -> bool:
+    """True when uv failed on an HTTP download/fetch and not a resolver or build error."""
+    if not result.returncode:
+        return False
+    lowered = f"{result.stderr or ''}\n{result.stdout or ''}".lower()
+    if any(marker in lowered for marker in (*_RESOLVER_MARKERS, *_BUILD_MARKERS)):
+        return False
+    return any(marker in lowered for marker in _HTTP_FAILURE_MARKERS)
+
+
+def _use_selective_uv_cache_seed(*, target: str, offline: bool, explicit_cache: bool) -> bool:
+    """True when ``managed_environment`` should seed only bundled sdist builds up front.
+
+    Keyed on PM's payload target (``win32-*``) rather than host OS facts: Windows MSIX
+    payloads unpack ~35k files into read-only WindowsApps where eager copying triggers
+    real-time AV on every file, whereas online ``uv`` downloads and unpacks pure wheels
+    in parallel Rust. Offline calls and caller-supplied caches keep full seeding.
+    """
+    return not explicit_cache and not offline and target.startswith("win32")
 
 
 def classify_uv_failure(stage: str, returncode: int, output: str) -> InstallError:
@@ -202,7 +240,7 @@ def _run_streaming(command: list[str], *, cwd: Path, env: dict[str, str],
     pipe = proc.stdout
     assert isinstance(pipe, io.TextIOWrapper)  # Popen was given stdout=PIPE and text=True.
     tail = ""
-    conflict = ""
+    observed: dict[str, None] = {}  # every tail marker the stream showed, in order
     try:
         # A descendant can keep stdout open after proc exits. Nonblocking reads
         # bound that drain without leaving a thread stuck in readline()/close().
@@ -222,11 +260,10 @@ def _run_streaming(command: list[str], *, cwd: Path, env: dict[str, str],
                 continue
             text = decoder.decode(data, final=not data)
             if text:
-                # Preserve an observed resolver marker even after verbose output
-                # evicts it. Scan across read boundaries, never retain the full log.
-                if not conflict:
-                    lowered = (tail + text).lower()
-                    conflict = next((marker for marker in _STREAM_TAIL_MARKERS if marker in lowered), "")
+                # Remember each marker even after verbose output evicts it past 2000 chars.
+                # Scan across read boundaries, never retain the full log.
+                lowered = (tail + text).lower()
+                observed.update(dict.fromkeys(marker for marker in _STREAM_TAIL_MARKERS if marker in lowered))
                 tail = (tail + text)[-2000:]
                 output.write(text)
                 output.flush()
@@ -243,8 +280,11 @@ def _run_streaming(command: list[str], *, cwd: Path, env: dict[str, str],
         raise
     finally:
         pipe.close()
-    if conflict and conflict not in tail.lower():
-        tail = conflict + "\n" + tail[-(2000 - len(conflict) - 1):]
+    if any(marker not in tail.lower() for marker in observed):
+        # Restore every observed marker, not only the missing ones: the room the prefix takes
+        # comes off the head of the tail, where another marker may be sitting.
+        prefix = "\n".join(observed) + "\n"
+        tail = prefix + tail[-(2000 - len(prefix)):]
     return subprocess.CompletedProcess(command, code, "", tail)
 
 
@@ -332,6 +372,7 @@ def managed_environment(destination: Path, *, python: Path | None = None,
                         output: TextIO | None = None, realize: bool = True) -> PythonEnvironment:
     from pm._uv import _toolchain  # noqa: TID251
     from pm.packages import uv_cache_dir
+    from pm.store import current_target
 
     tools = _toolchain(explicit=explicit, realize=realize)
     if tools is None:
@@ -346,10 +387,18 @@ def managed_environment(destination: Path, *, python: Path | None = None,
 
         for key, value in pinned_build_defaults(python, build_env).items():
             build_env.setdefault(key, value)
+    selective_seed = _use_selective_uv_cache_seed(
+        target=current_target(), offline=offline, explicit_cache=cache is not None,
+    )
+    resolved_cache = (
+        uv_cache_dir(scope="sdists" if selective_seed else "full")
+        if cache is None else cache.absolute()
+    )
     return PythonEnvironment(
         uv=uv, python=python,
-        destination=destination.absolute(), cache=uv_cache_dir() if cache is None else cache.absolute(),
+        destination=destination.absolute(), cache=resolved_cache,
         env=build_env, offline=offline, output=output,
+        _selective_seed=selective_seed,
     )
 
 
@@ -380,6 +429,17 @@ class PythonEnvironment:
     offline: bool = False
     output: TextIO | None = None
     no_config: bool = False
+    _selective_seed: bool = False
+
+    def _can_promote_seed(self, args: Sequence[str], result: subprocess.CompletedProcess) -> bool:
+        """True when a failed online sync can retry after promoting a selective sdist-only seed."""
+        if not self._selective_seed or self.offline or not args or args[0] != "sync":
+            return False
+        if not _is_transport_failure(result):
+            return False
+        from pm.packages import uv_cache_full_seed_pending
+
+        return uv_cache_full_seed_pending()
 
     @property
     def executable(self) -> Path:
@@ -437,9 +497,10 @@ class PythonEnvironment:
                     except BaseException:
                         tail.close(False)
                         raise
-                    if "--compile-bytecode" in args and _is_bytecode_compile_failure(result):
-                        # Caller retries without the flag. A failure banner here
-                        # would report a recovered install as failed.
+                    if (("--compile-bytecode" in args and _is_bytecode_compile_failure(result))
+                            or self._can_promote_seed(args, result)):
+                        # Caller retries without the flag or after promoting the payload cache.
+                        # A failure banner here would report a recovered install as failed.
                         tail.discard()
                     else:
                         tail.close(result.returncode == 0)
@@ -493,7 +554,8 @@ class PythonEnvironment:
     def sync(self, source: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
              timeout: int = 1800, frozen: bool = True, all_extras: bool = False,
              no_install_project: bool = False, locked: bool = False,
-             no_default_groups: bool = False, upgrade: Sequence[str] = ()) -> None:
+             no_default_groups: bool = False, upgrade: Sequence[str] = (),
+             compile_bytecode: bool | None = None) -> None:
         """Install the root and every member; resolve only in a writable workspace.
 
         ``frozen=False`` is reserved for the caller-owned generated workspace,
@@ -503,10 +565,14 @@ class PythonEnvironment:
         if not frozen:
             self.lock(source, upgrade_packages=upgrade, timeout=timeout)
         # Locking members alone is insufficient: plain sync only installs root deps.
-        # uv writes no __pycache__ (pip does): without --compile-bytecode the first import
-        # of every module in the foreground of a user request compiles it (#100461).
+        # On POSIX, uv writes no __pycache__ (pip does), so --compile-bytecode avoids a
+        # foreground cold-compile stall on first import (#100461). On Windows, Defender
+        # scans every written .pyc (~24k files), so Python compiles imported modules lazily.
+        use_bytecode = _should_compile_bytecode(current_target()) if compile_bytecode is None else compile_bytecode
         command = ["sync", "--locked" if locked else "--frozen", "--all-packages",
-                   "--python", str(self.python), "--compile-bytecode"]
+                   "--python", str(self.python)]
+        if use_bytecode:
+            command.append("--compile-bytecode")
         if no_default_groups:
             command.append("--no-default-groups")
         if all_extras:
@@ -524,14 +590,40 @@ class PythonEnvironment:
             command += ["--extra", extra]
         for group in sorted(set(groups)):
             command += ["--group", group]
-        result = self._with_cache_recovery(
-            "sync", lambda: self._sync_attempt(command, cwd=source, timeout=timeout))
+        active = self
+
+        def attempt() -> subprocess.CompletedProcess:
+            nonlocal active
+            result = active._run(command, cwd=source, timeout=timeout)
+            if active._can_promote_seed(command, result):
+                active = replace(active, _selective_seed=False)
+                promoted_env = replace(active, offline=True)
+                result = promoted_env._retry_with_full_seed(command, result, cwd=source, timeout=timeout)
+                return promoted_env._retry_without_bytecode(command, result, cwd=source, timeout=timeout)
+            return active._retry_without_bytecode(command, result, cwd=source, timeout=timeout)
+
+        result = self._with_cache_recovery("sync", attempt)
         if result.returncode:
             raise classify_uv_failure("sync", result.returncode, result.stderr or result.stdout)
 
-    def _sync_attempt(self, command: list[str], *, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
-        result = self._run(command, cwd=cwd, timeout=timeout)
-        if _is_bytecode_compile_failure(result):
+    def _retry_with_full_seed(self, command: list[str], original: subprocess.CompletedProcess,
+                              *, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
+        """Promote a selective sdist-only seed to the full payload cache and retry offline once."""
+        from pm.packages import uv_cache_dir
+
+        if self.output is not None:
+            self.output.write(
+                "Package download failed; seeding the bundled cache and retrying the install.\n"
+            )
+        uv_cache_dir(scope="full")
+        retried = self._run(command, cwd=cwd, timeout=timeout)
+        if not retried.returncode or ("--compile-bytecode" in command and _is_bytecode_compile_failure(retried)):
+            return retried
+        return original
+
+    def _retry_without_bytecode(self, command: list[str], result: subprocess.CompletedProcess,
+                                *, cwd: Path, timeout: int) -> subprocess.CompletedProcess:
+        if "--compile-bytecode" in command and _is_bytecode_compile_failure(result):
             # Compile is an optimization. Retry once without the flag so a
             # locked temp script cannot fail pm repair/bootstrap. Imports
             # compile lazily on first use.

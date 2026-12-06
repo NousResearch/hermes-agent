@@ -22,6 +22,7 @@ by name) and import nothing from the product.
 
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import tempfile
@@ -32,6 +33,9 @@ def run(*, argv: list[str], cwd: str, env: dict[str, str], sys_path: list[str], 
     # First, before anything can spawn: a session of our own, so the runner's
     # killpg(pid) takes out every process this file starts and nothing else.
     os.setsid()  # windows-footgun: ok — the fork server is Linux-only
+    # The preloaded modules are nearly the whole inherited heap and live as long as
+    # this process: freeze them so every collection here stops re-walking them.
+    gc.freeze()
     fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.dup2(fd, 1)
     os.dup2(fd, 2)

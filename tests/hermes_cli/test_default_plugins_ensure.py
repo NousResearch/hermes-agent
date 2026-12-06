@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -692,3 +693,70 @@ def test_install_and_record_reports_every_pass_of_a_rescanned_run(tmp_path, monk
 
     monkeypatch.setattr(default_plugins, "_install_defaults_for_homes", one_pass)
     assert default_plugins.install_and_record(wait=1.0)["installed"] == ["hermes-security"]
+
+
+class _ThreadChild:
+    """The ensure child's own work on a thread: the parent waits on it as on the detached process."""
+
+    pid = 0
+
+    def __init__(self, run_id: str, home) -> None:
+        self.returncode = None
+        self.thread = threading.Thread(target=self._run, args=(run_id, home), daemon=True)
+        self.thread.start()
+
+    def _run(self, run_id: str, home) -> None:
+        self.returncode = default_plugins._ensure_child_work(run_id, home, say=lambda _m: None)
+
+    def poll(self):
+        return self.returncode
+
+
+def test_start_waits_for_a_provider_default_but_not_for_a_platform_default(tmp_path, monkeypatch):
+    """A gateway platform default installs after the start went on (the running gateway serves it once it
+    lands); a provider default (memory, models, tools...) is installed before the ensure returns."""
+    platform = entry_from_mapping({**_entry_dict("chatplat"), "category": "platform"}, "chatplat")
+    memory = entry_from_mapping({**_entry_dict("memprov"), "category": "memory"}, "memprov")
+    live = [{"entries": [_entry_dict("chatplat"), _entry_dict("memprov")]}]
+    home = _setup_env(tmp_path, monkeypatch, [platform, memory], live)
+    release = threading.Event()
+    installed_at: dict[str, float] = {}
+
+    def install_into(h: Path, consent=None):
+        def install(name: str, discard=None, on_step=None):
+            if name == "chatplat":
+                assert release.wait(timeout=30), "the platform install was never released"
+            (h / "plugins" / name).mkdir(parents=True, exist_ok=True)
+            installed_at[name] = time.monotonic()
+            return {"ok": True}
+        return install
+
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
+    children: list[_ThreadChild] = []
+    monkeypatch.setattr(default_plugins, "_launch_ensure_child",
+                        lambda run_id, target: children.append(_ThreadChild(run_id, target)) or children[-1])
+    try:
+        code, payload = default_plugins.ensure_defaults(timeout=10, say=lambda _m: None)
+        returned_at = time.monotonic()
+        assert (code, payload["state"]) == (default_plugins.ENSURE_EXIT_OK, "installed")
+        assert payload["installed"] == ["memprov"] and payload["background"] == ["chatplat"]
+        assert installed_at["memprov"] <= returned_at, "returned before the provider default was installed"
+        assert "chatplat" not in installed_at, "the ensure waited for the platform default"
+    finally:
+        release.set()
+    children[0].thread.join(timeout=30)
+    assert (home / "plugins" / "chatplat").is_dir()
+    assert default_plugins._recorded(home) == {"chatplat", "memprov"}
+    assert not list((home / "cache").glob("default-plugins.result-*.json")), "a result nobody reads was left"
+
+
+def test_the_ensure_child_answers_once_when_platform_defaults_go_on_installing(tmp_path, monkeypatch):
+    """Its early answer is the run's only result: a final write after it would land beside an ensure that
+    may already have read and removed the answer, a file nobody reads."""
+    platform = entry_from_mapping({**_entry_dict("chatplat"), "category": "platform"}, "chatplat")
+    home = _setup_env(tmp_path, monkeypatch, [platform], [{"entries": [_entry_dict("chatplat")]}])
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into([]))
+    assert default_plugins._ensure_child_work("run-once", None, say=lambda _m: None) == 0
+    result = json.loads(default_plugins._result_path(home, "run-once").read_text(encoding="utf-8"))
+    assert result == {"run_id": "run-once", "installed": [], "owed": [], "background": ["chatplat"]}
+    assert default_plugins._recorded(home) == {"chatplat"}

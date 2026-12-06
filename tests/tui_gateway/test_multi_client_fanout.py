@@ -15,6 +15,12 @@ from tui_gateway.transport import FanoutTransport, StdioTransport
 from tui_gateway.ws import WSTransport
 
 
+@pytest.fixture(autouse=True)
+def _small_backlog(monkeypatch):
+    """Overflow after 256 frames, not 16384: every overflow test paces one frame per receipt."""
+    monkeypatch.setattr(FanoutTransport, "_MAX_PENDING_FRAMES", 256)
+
+
 class RecordingTransport:
     """In-process Transport: optional write gate lets one peer overflow without a kernel pipe."""
 

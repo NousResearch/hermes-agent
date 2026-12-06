@@ -1,5 +1,7 @@
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introZhHant } from './intro-zh-hant'
+import { portalComposerCopy } from './portal-composer-copy'
+import { simplifiedAgentsCopy } from './simplified-agents'
 import { zhHantArtifacts } from './zh-hant_artifacts'
 import { zhHantAssistant } from './zh-hant_assistant'
 import { zhHantBoot } from './zh-hant_boot'
@@ -11,13 +13,21 @@ import { zhHantCommon } from './zh-hant_common'
 import { zhHantConnectors } from './zh-hant_connectors'
 import { zhHantDiagnostics } from './zh-hant_diagnostics'
 import { zhHantFirstRun } from './zh-hant_first_run'
+import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
+  keybinds: { actions: { 'agents.new': '新增設定檔（設定檔頁面）', 'nav.back': '上一頁', 'nav.forward': '下一頁' } },
   gatewayGroupOpen: {
-    opening: "正在開啟群組聊天…",
+    opening: '正在開啟群組聊天…',
     lookupFailed: "無法在閘道上查找此群組，請重試。",
-    missing: "此群組聊天已不存在。"
+    missing: '此群組聊天已不存在。'
+  },
+
+  chatAgentChip: {
+    hideAgentName: '隱藏代理名稱',
+    showAgentName: '顯示代理名稱'
   },
 
   catalog: {
@@ -139,6 +149,7 @@ export const zhHantOverrides = {
     stripDetails: '詳細資訊'
   },
   firstRun: zhHantFirstRun,
+  inbox: zhHantInbox,
   intro: introZhHant,
   sessionImport: zhHantConnectors.sessionImport,
   common: zhHantCommon.common,
@@ -150,6 +161,7 @@ export const zhHantOverrides = {
   promptNotices: zhHantBoot.promptNotices,
   keepAwakeOffer: zhHantBoot.keepAwakeOffer,
   billingBlock: zhHantCommon.billingBlock,
+  freePlanLimit: zhHantCommon.freePlanLimit,
   sendDiagnostics: zhHantDiagnostics.sendDiagnostics,
   titlebar: zhHantChrome.titlebar,
   language: zhHantSettings.language,
@@ -173,6 +185,7 @@ export const zhHantOverrides = {
   artifactPreview: zhHantArtifacts.artifactPreview,
   sidebar: zhHantChrome.sidebar,
   composer: {
+    ...portalComposerCopy.zhhant,
     ...zhHantChat.composer,
     redirect: '重新導向目前的執行',
     queueLostNote: '重新啟動期間該回合已遺失',
@@ -211,6 +224,15 @@ export const zhHantOverrides = {
   errors: zhHantDiagnostics.errors,
   tips: zhHantChat.tips,
   ui: zhHantCommon.ui,
+  pageDescriptions: {
+    library: '你的智能體產生或儲存的圖片、檔案與連結，全都集中在這裡。',
+    agent: '這個智能體可以做什麼、知道什麼，以及何時自主工作。',
+    providers: '你的智能體所依賴的 AI 服務。使用帳號登入或新增金鑰。',
+    toolsKeys: '讓你的智能體使用外部工具（例如網頁搜尋或語音）的金鑰。',
+    mainModel: '新對話開始使用的模型，以及它的思考強度。',
+    behavior: '你的智能體如何與你交流，以及在對話中顯示什麼。',
+    projectsDiscovery: '你的智能體在這台電腦上的工作位置，以及 Hermes 檢查哪些資料夾來尋找專案。'
+  },
   freeTier: {
     offer: {
       heading: '繼續使用 Hermes',

@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { pathToFileUrl } from '@hermes/shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { readDesktopFileDataUrl } = vi.hoisted(() => ({ readDesktopFileDataUrl: vi.fn() }))
@@ -13,7 +15,6 @@ import {
   localPreviewTarget,
   normalizeOrLocalPreviewTarget,
   openPreviewTargetInBrowser,
-  pathToFileUrl,
   remoteHtmlPreviewDocument,
   validatedRemoteHtmlDataUrl
 } from './local-preview'

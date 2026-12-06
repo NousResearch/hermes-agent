@@ -67,7 +67,7 @@ def test_multi_word_env_value_is_masked_whole(line):
 def test_remote_cap_cannot_split_key_from_value():
     # Tail of the 50 KB cap starts right after ``DB_PASSWORD=``: redaction must run before the cut.
     from tools.code_execution_tool import MAX_STDOUT_BYTES
-    from tools.tool_output_truncate import head_tail_split
+    from tools.results import head_tail_split
     _, tail_bytes = head_tail_split(MAX_STDOUT_BYTES)
     tail = _OPAQUE + "\n" + "y" * (tail_bytes - len(_OPAQUE) - 2) + "\n"
     head = ("x" * 99 + "\n") * (MAX_STDOUT_BYTES // 100)

@@ -14,6 +14,7 @@ from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
+from storage_errors import is_lock_contention
 
 logger = logging.getLogger(__name__)
 
@@ -432,8 +433,16 @@ class AuthorityConnection:
         except (sqlite3.Error, *STORE_FAILURES) as exc:
             _log_storage_failure(getattr(self.actor, 'profile_id', None), method,
                                  params.get('session_id'), exc)
+            # A busy writer keeps its scope on the wire: the same retryable 5001 and message, a
+            # distinct ``data.reason``. ``storage_unavailable`` alone reads as "storage is down"
+            # and a worker store latches it as a final failure; contention means "re-probe the
+            # same entry after a wait" (run 1031: one 126 s compression commit flattened here
+            # hard-interrupted six live sessions). Clients that key only on 5001 are unaffected.
+            # The token is this dispatch's, never the exception's own reason: a StoreContention
+            # carries ``reason='busy'``, which reads as ``session_busy`` on the wire.
+            reason = 'storage_contention' if is_lock_contention(exc) else 'storage_unavailable'
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
-                'code': 5001, 'message': 'storage_unavailable', 'data': {'reason': 'storage_unavailable'}}}
+                'code': 5001, 'message': 'storage_unavailable', 'data': {'reason': reason}}}
 
     async def a2a_forward(self, ref, params):
         from gateway.session_a2a import forward

@@ -1,0 +1,388 @@
+import { useState } from 'react'
+
+import type { ResolvedOwner } from '@/api/client'
+import { openSession } from '@/app/open-session'
+import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
+import { DialogDescription, DialogTitle } from '@/components/ui/dialog'
+import { Progress } from '@/components/ui/progress'
+import { useI18n } from '@/i18n'
+import type { UpdateWaitCopy } from '@/i18n/types_update_wait'
+import { AlertCircle } from '@/lib/icons'
+import {
+  type BackendUpdateOwnerMode,
+  type BackendUpdateWaitState,
+  formatWaitDuration
+} from '@/store/backend-update-wait'
+import { $connection } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
+import { setUpdateOverlayOpen } from '@/store/updates'
+import type { UpdateActiveWorkUnit } from '@/types/hermes'
+
+function kindFallbackLabel(kind: string, copy: UpdateWaitCopy): string {
+  switch (kind) {
+    case 'chat':
+    case 'managed':
+    case 'session':
+      return copy.kindChat
+    case 'cron':
+      return copy.kindRoutine
+    case 'delegation':
+      return copy.kindSubagent
+    case 'process':
+      return copy.kindProcess
+    default:
+      return copy.kindWork
+  }
+}
+
+function workRowTitle(unit: UpdateActiveWorkUnit, copy: UpdateWaitCopy): string {
+  const title = unit.title?.trim()
+
+  if (title) {
+    return title
+  }
+
+  return kindFallbackLabel(unit.kind, copy)
+}
+
+function workRowSubtitle(unit: UpdateActiveWorkUnit): string {
+  const parts: string[] = []
+
+  if (unit.profile && unit.profile !== 'default') {
+    parts.push(unit.profile)
+  }
+
+  const elapsed = formatWaitDuration(unit.elapsed_s)
+
+  if (elapsed) {
+    parts.push(elapsed)
+  }
+
+  if (unit.current_tool) {
+    parts.push(unit.current_tool)
+  } else if (unit.model) {
+    parts.push(unit.model)
+  }
+
+  return parts.join(' · ')
+}
+
+function openWorkUnitSession(
+  unit: UpdateActiveWorkUnit,
+  owner?: ResolvedOwner | null,
+  ownerMode?: BackendUpdateOwnerMode
+): void {
+  if (!unit.session_id) {
+    return
+  }
+
+  setUpdateOverlayOpen(false)
+  const conn = $connection.get()
+  const connectionId = owner?.connectionId ?? conn?.connectionId ?? null
+  const mode = ownerMode ?? conn?.mode
+
+  const ownerRoute =
+    connectionId && mode
+      ? { connectionId, mode, profile: unit.profile || 'default' }
+      : undefined
+
+  openSession(
+    unit.session_id,
+    to => {
+      window.location.hash = `#${to}`
+    },
+    'in-place',
+    { ownerRoute, workspaceMode: 'sessions' }
+  )
+}
+
+function ActiveWorkList({
+  embedded = false,
+  items,
+  owner,
+  ownerMode
+}: {
+  embedded?: boolean
+  items: readonly UpdateActiveWorkUnit[]
+  owner?: ResolvedOwner | null
+  ownerMode?: BackendUpdateOwnerMode
+}) {
+  const { t } = useI18n()
+  const w = t.updates.wait
+
+  if (items.length === 0) {
+    return null
+  }
+
+  const listClass = embedded
+    ? 'grid max-h-56 divide-y divide-amber-500/20 overflow-y-auto border-t border-amber-500/20 pt-1 text-left'
+    : 'grid max-h-56 divide-y divide-border/50 overflow-y-auto rounded-lg border border-border/70 bg-muted/30 px-2.5 text-left'
+
+  return (
+    <ul className={listClass} data-testid="backend-update-active-work">
+      {items.map((unit, index) => {
+        const title = workRowTitle(unit, w)
+        const subtitle = workRowSubtitle(unit)
+        const canOpen = Boolean(unit.session_id)
+
+        return (
+          <li
+            className="flex items-center justify-between gap-2 py-2"
+            key={`${unit.kind}:${unit.profile ?? ''}:${unit.work_id ?? unit.session_key ?? unit.session_id ?? unit.job_id ?? index}`}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-xs font-medium text-foreground" title={title}>
+                  {title}
+                </span>
+                {unit.waiting_for_user && (
+                  <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                    {w.waitingForAnswer}
+                  </span>
+                )}
+              </div>
+              {subtitle && <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p>}
+            </div>
+            {canOpen && (
+              <Button
+                className="h-7 shrink-0 px-2 text-xs"
+                onClick={() => openWorkUnitSession(unit, owner, ownerMode)}
+                size="sm"
+                type="button"
+                variant={unit.waiting_for_user ? 'default' : 'secondary'}
+              >
+                {w.openChat}
+              </Button>
+            )}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function ForceConfirmBlock({
+  count,
+  embedded = false,
+  forcing,
+  onCancel,
+  onConfirm
+}: {
+  count: number
+  embedded?: boolean
+  forcing: boolean
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const { t } = useI18n()
+  const w = t.updates.wait
+  const boxClass = embedded
+    ? 'grid gap-2.5 border-t border-destructive/30 pt-2.5 text-left'
+    : 'grid gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-left'
+
+  return (
+    <div className={boxClass} data-testid="backend-update-force-confirm">
+      <p className="text-xs font-semibold text-foreground">{w.forceConfirmTitle}</p>
+      <p className="text-xs leading-relaxed text-muted-foreground">{w.forceConfirmBody(Math.max(1, count))}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={forcing} onClick={onConfirm} size="sm" type="button" variant="destructive">
+          {forcing ? w.forcing : w.forceConfirmAction}
+        </Button>
+        <Button disabled={forcing} onClick={onCancel} size="sm" type="button" variant="secondary">
+          {w.keepWaiting}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+export function BackendUpdatePreflightNotice({
+  error,
+  forcing,
+  items,
+  loading = false,
+  onForceUpdate,
+  onRetry,
+  owner,
+  ownerMode
+}: {
+  error?: string | null
+  forcing: boolean
+  items: readonly UpdateActiveWorkUnit[]
+  loading?: boolean
+  onForceUpdate: () => void
+  onRetry?: () => void
+  owner?: ResolvedOwner | null
+  ownerMode?: BackendUpdateOwnerMode
+}) {
+  const { t } = useI18n()
+  const w = t.updates.wait
+  const [confirmForce, setConfirmForce] = useState(false)
+
+  if (error) {
+    return (
+      <div
+        className="grid gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-left"
+        data-testid="backend-update-preflight-error"
+        role="alert"
+      >
+        <div className="flex items-start gap-2">
+          <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-500" />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold text-foreground">{w.preflightErrorHeading}</p>
+            <p className="mt-0.5 break-words text-xs leading-relaxed text-muted-foreground">{error}</p>
+          </div>
+        </div>
+        {onRetry && (
+          <div className="flex justify-end">
+            <Button onClick={onRetry} size="sm" type="button" variant="secondary">
+              {w.retryCheck}
+            </Button>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  if (items.length === 0) {
+    return null
+  }
+
+  return (
+    <div
+      className="grid gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-left"
+      data-testid="backend-update-preflight"
+    >
+      <div className="flex items-start gap-2">
+        <AlertCircle className="mt-0.5 size-4 shrink-0 text-amber-500" />
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold text-foreground">{w.preflightHeading(items.length)}</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{w.preflightBody}</p>
+        </div>
+      </div>
+
+      <ActiveWorkList embedded items={items} owner={owner} ownerMode={ownerMode} />
+
+      {confirmForce ? (
+        <ForceConfirmBlock
+          count={items.length}
+          embedded
+          forcing={forcing || loading}
+          onCancel={() => setConfirmForce(false)}
+          onConfirm={onForceUpdate}
+        />
+      ) : (
+        <div className="flex justify-end">
+          <Button
+            className="h-auto px-0 text-xs text-muted-foreground hover:text-destructive"
+            disabled={forcing || loading}
+            onClick={() => setConfirmForce(true)}
+            size="sm"
+            type="button"
+            variant="text"
+          >
+            {w.forceAction}
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function BackendUpdateWaitingView({
+  onCancel,
+  onContinueInBackground,
+  onForce,
+  wait
+}: {
+  onCancel: () => void
+  onContinueInBackground: () => void
+  onForce: () => void
+  wait: BackendUpdateWaitState
+}) {
+  const { t } = useI18n()
+  const w = t.updates.wait
+  const portal = usePortalShell()
+  const [confirmForce, setConfirmForce] = useState(false)
+
+  const remaining = formatWaitDuration(wait.waitRemainingS)
+  const count = wait.activeWork.length
+
+  const content = (
+    <>
+      <div className={portal ? 'discovery-welcome-heading' : 'flex flex-col items-center gap-2 text-center'}>
+        {!portal && <Codicon aria-hidden className="size-8 animate-spin text-muted-foreground" name="loading" />}
+        <DialogTitle className={portal ? 'discovery-welcome-title' : 'text-center text-xl'}>
+          {w.waitingTitle}
+        </DialogTitle>
+        <DialogDescription
+          className={portal ? 'discovery-welcome-subtitle' : 'text-center text-sm'}
+          data-tone={portal ? 'regular' : undefined}
+        >
+          {w.waitingBody}
+        </DialogDescription>
+        {remaining && <p className="text-xs text-muted-foreground">{w.waitingCountdown(remaining)}</p>}
+      </div>
+
+      <ActiveWorkList items={wait.activeWork} owner={wait.owner} ownerMode={wait.ownerMode} />
+
+      <div className={portal ? 'updates-portal-progress' : ''}>
+        <Progress aria-label={w.waitingTitle} indeterminate value={0} />
+      </div>
+
+      {wait.cancelError && (
+        <p className="text-center text-xs text-amber-600 dark:text-amber-400" role="status">
+          {wait.cancelError}
+        </p>
+      )}
+
+      {confirmForce ? (
+        <ForceConfirmBlock
+          count={count}
+          forcing={wait.forcing}
+          onCancel={() => setConfirmForce(false)}
+          onConfirm={onForce}
+        />
+      ) : (
+        <div className={portal ? 'discovery-welcome-actions' : 'grid gap-2'}>
+          <Button
+            className={portal ? 'discovery-welcome-action' : 'font-semibold'}
+            onClick={onContinueInBackground}
+            size={portal ? 'default' : 'lg'}
+            type="button"
+          >
+            {w.continueInBackground}
+          </Button>
+          {wait.canCancel && (
+            <Button
+              className={portal ? 'discovery-welcome-action' : 'font-medium'}
+              disabled={wait.cancelling || wait.forcing}
+              onClick={onCancel}
+              type="button"
+              variant="secondary"
+            >
+              {wait.cancelling ? w.cancelling : w.cancelUpdate}
+            </Button>
+          )}
+          <Button
+            className="text-xs text-muted-foreground hover:text-destructive"
+            disabled={wait.cancelling || wait.forcing}
+            onClick={() => setConfirmForce(true)}
+            size="sm"
+            type="button"
+            variant="text"
+          >
+            {wait.forcing ? w.forcing : w.forceAction}
+          </Button>
+        </div>
+      )}
+    </>
+  )
+
+  if (portal) {
+    return <div className="discovery-welcome updates-portal">{content}</div>
+  }
+
+  return <div className="grid gap-4 px-6 pb-6 pt-7">{content}</div>
+}

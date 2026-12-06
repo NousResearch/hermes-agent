@@ -14,6 +14,7 @@ import type { DesktopVersionInfo } from '@/global'
 import { useI18n } from '@/i18n'
 import { Loader2, RefreshCw } from '@/lib/icons'
 import { sameVersionLine, shortVersion } from '@/lib/version-label'
+import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -180,9 +181,26 @@ function UpdateRowAction({ canCheck, target }: UpdateRowActionProps): ReactEleme
   const pages = useSettingsPagesCopy()
   const { t } = useI18n()
   const { checking, handleCheck, view } = useUpdateStatusView(target)
+  const backendWait = useStore($backendUpdateWait)
 
-  if (view.applying || view.tone === 'unsupported') {
+  if (view.tone === 'unsupported') {
     return null
+  }
+
+  if (view.applying) {
+    if (target !== 'backend') {
+      return null
+    }
+
+    const label = backendWait.waitingForIdle
+      ? t.updates.wait.pillHint(backendWait.activeWork.length)
+      : t.updates.stages.update
+
+    return (
+      <Button onClick={() => openUpdateOverlayFor('backend')} size="sm" variant="secondary">
+        {label}
+      </Button>
+    )
   }
 
   if (view.updateAvailable) {

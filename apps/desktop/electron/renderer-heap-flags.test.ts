@@ -100,4 +100,16 @@ describe('renderer heap flags', () => {
     expect(read('""')).toBeUndefined()
     expect(readDesktopLaunchConfig('terminal:\n  ssh_path: C:\\x.exe').sshPath).toBeUndefined()
   })
+
+  it('#77311-class: reads desktop.disable_gpu so Start-menu launches get the launcher bridge', () => {
+    // false = keep the GPU compositor (the RDP typing-lag escape hatch).
+    expect(readDesktopLaunchConfig('desktop:\n  disable_gpu: false\n').disableGpu).toBe(false)
+    expect(readDesktopLaunchConfig('desktop:\n  disable_gpu: "off"  # flicker-free here\n').disableGpu).toBe(false)
+    // true = always software rendering (no-GPU VMs where the GPU path hangs).
+    expect(readDesktopLaunchConfig('desktop:\n  disable_gpu: true\n').disableGpu).toBe(true)
+    // "auto" (the registered default) or an unrecognized word = unset: detection decides.
+    expect(readDesktopLaunchConfig('desktop:\n  disable_gpu: auto\n').disableGpu).toBeUndefined()
+    expect(readDesktopLaunchConfig('desktop:\n  disable_gpu: maybe\n').disableGpu).toBeUndefined()
+    expect(readDesktopLaunchConfig('desktop:\n  font_family: ""\n').disableGpu).toBeUndefined()
+  })
 })

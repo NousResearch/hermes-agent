@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
 import {
+  bridgeDisableGpuConfig,
   detectRemoteDisplay,
   isWindowsBinaryPathInWsl,
   isWslEnvironment,
@@ -87,6 +88,28 @@ test('detectRemoteDisplay honors the HERMES_DESKTOP_DISABLE_GPU override both wa
     }),
     null
   )
+})
+
+test('bridgeDisableGpuConfig bridges the tri-state only when the env is silent', () => {
+  // desktop.disable_gpu: false → keep the GPU compositor (the RDP lag escape hatch).
+  const keepGpu: NodeJS.ProcessEnv = {}
+  bridgeDisableGpuConfig(false, keepGpu)
+  assert.equal(keepGpu.HERMES_DESKTOP_DISABLE_GPU, '0')
+
+  // desktop.disable_gpu: true → always software rendering (no-GPU VMs).
+  const forceOff: NodeJS.ProcessEnv = {}
+  bridgeDisableGpuConfig(true, forceOff)
+  assert.equal(forceOff.HERMES_DESKTOP_DISABLE_GPU, '1')
+
+  // An explicit environment value always wins (launcher bridge + user override).
+  const explicit: NodeJS.ProcessEnv = { HERMES_DESKTOP_DISABLE_GPU: '1' }
+  bridgeDisableGpuConfig(false, explicit)
+  assert.equal(explicit.HERMES_DESKTOP_DISABLE_GPU, '1')
+
+  // "auto"/absent writes nothing: remote-display detection decides alone.
+  const untouched: NodeJS.ProcessEnv = {}
+  bridgeDisableGpuConfig(undefined, untouched)
+  assert.equal('HERMES_DESKTOP_DISABLE_GPU' in untouched, false)
 })
 
 test('resolveLinuxPasswordStore applies known backends on linux', () => {

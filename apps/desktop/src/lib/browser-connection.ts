@@ -1,6 +1,6 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
-import type { DesktopOauthLoginOptions, HermesApiRequest, HermesConnection } from '@/global'
+import type { DesktopConnectionKind, DesktopOauthLoginOptions, HermesApiRequest, HermesConnection } from '@/global'
 import { WEBAPP_LAUNCH_REQUIRED, webappSignInRequired } from '@/lib/browser-launch-session'
 import { signInSavedConnection, signOutSavedConnection } from '@/lib/browser-saved-connection-oauth'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
@@ -12,6 +12,7 @@ import {
   endpointUrl,
   GATEWAY_TICKET_MINT_TIMEOUT_MS,
   gatewaySocketUrl,
+  isMachineAsleep,
   navigateToBrowserLogin,
   ticketedWebsocketUrl
 } from '@/lib/browser-transport'
@@ -202,6 +203,15 @@ export function createBrowserConnectionBridge({
     }
   }
 
+  const asleepAgent = (row: { id: string; kind: DesktopConnectionKind; label: string }) => ({
+    connectionId: row.id,
+    connectionKind: row.kind,
+    connectionLabel: row.label,
+    handle: 'default',
+    profile: 'default',
+    targetProfile: 'default'
+  })
+
   // Every saved gateway's profiles, read through the serving gateway, each its own source keyed by
   // its registry id (the id native Desktop and group-chat records route by); one that cannot
   // answer is listed unreachable rather than failing the roster.
@@ -217,6 +227,13 @@ export function createBrowserConnectionBridge({
         try {
           return { agents: await relays.rosterAgents(row.id), row }
         } catch (error) {
+          // A sleeping Hermes Cloud machine the relay did not ask (a background read never wakes
+          // it): listed as available with its default agent, as native Desktop's roster lists it;
+          // opening it wakes it.
+          if (isMachineAsleep(error)) {
+            return { agents: [asleepAgent(row)], error: 'connect-on-demand', reachable: true, row }
+          }
+
           return { agents: [], error: error instanceof Error ? error.message : String(error), row }
         }
       })
@@ -228,7 +245,7 @@ export function createBrowserConnectionBridge({
         connectionId: entry.row.id,
         kind: entry.row.kind,
         label: entry.row.label,
-        reachable: !('error' in entry),
+        reachable: !('error' in entry) || entry.reachable === true,
         ...('error' in entry ? { error: entry.error } : {})
       }))
     }

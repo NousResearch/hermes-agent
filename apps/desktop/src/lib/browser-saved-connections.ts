@@ -37,7 +37,10 @@ const ROUTE = '/api/gateway-connections'
 
 /** The sockets a relayed connection opens; each is admitted here by this gateway's relay ticket. */
 export type RelayedSocketPath =
-  '/api/audio/speak-stream' | '/api/audio/transcribe-stream' | '/api/host-terminal' | '/api/ws'
+  | '/api/audio/speak-stream'
+  | '/api/audio/transcribe-stream'
+  | '/api/host-terminal'
+  | '/api/ws'
 
 export function relayBasePath(bootstrap: BrowserBootstrap, connectionId: string): string {
   return `${bootstrap.basePath}/api/relay/${encodeURIComponent(connectionId)}`
@@ -274,10 +277,12 @@ export function createBrowserSavedConnections({
   const serves = (connectionId: string, profile?: null | string) =>
     !profile?.trim() || (served.get(servedKey(connectionId))?.serves(profile) ?? true)
 
-  const installedProfiles = async (connectionId: string, timeoutMs: number) => {
+  // `background`: the roster's poll, which must not wake a sleeping Hermes Cloud machine.
+  const installedProfiles = async (connectionId: string, timeoutMs: number, background = false) => {
     const result = await browserApi<{ profiles?: { name?: string }[] }>(bootstrapFor(connectionId), {
       path: '/api/profiles',
-      timeoutMs
+      timeoutMs,
+      ...(background ? { passive: true } : {})
     })
 
     const names = [
@@ -313,7 +318,7 @@ export function createBrowserSavedConnections({
     }
 
     const names = await withTimeout(
-      installedProfiles(connectionId, RELAYED_ROSTER_TIMEOUT_MS),
+      installedProfiles(connectionId, RELAYED_ROSTER_TIMEOUT_MS, true),
       RELAYED_ROSTER_TIMEOUT_MS,
       `${row?.label ?? connectionId} did not answer`
     )

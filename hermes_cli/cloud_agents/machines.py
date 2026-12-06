@@ -2,7 +2,9 @@
 
 Listings are cached in this process by account id. ``GET /api/cloud/machines`` reads the cache and
 starts a background re-list when the account was listed more than 60 s ago (waiting at most 1 s for
-it); ``POST /api/cloud/machines/refresh`` re-lists before answering. Every successful listing runs
+it); ``POST /api/cloud/machines/refresh`` re-lists before answering, through the same single-flight
+re-list (concurrent refreshes of one account share one portal listing). A Nous sign-in completed on this gateway lists
+on its own (:func:`list_in_background`), so its machines appear without the Machines page open. Every successful listing runs
 :func:`hermes_cli.cloud_agents.sync.reconcile`; a failed one keeps the last good machines and changes
 no row. The re-list thread runs with the caller's context copied (profile scope bound): it reads
 only the install bearer it was handed and the root connections store.
@@ -30,7 +32,7 @@ from hermes_cli import gateway_connections as store
 from hermes_cli.cloud_agents import accounts, portal, sync
 from hermes_cli.cloud_agents.accounts import Account
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session
-from hermes_cli.cloud_agents.self_id import SelfIdentity
+from hermes_cli.cloud_agents.self_id import SelfIdentity, own_identity
 
 STALE_AFTER_S = 60.0
 SNAPSHOT_WAIT_S = 1.0
@@ -184,6 +186,14 @@ def relist_now(account: Account, session: Session, is_self: SelfIdentity) -> Non
         thread.join(RELIST_WAIT_S)
 
 
+def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
+    """Start the install account's listing without waiting (a Nous sign-in just completed), under
+    the default profile's scope, so its machines are saved with no Machines page open."""
+    with accounts.default_scope():
+        for account, session in accounts.sessions():
+            _start_relist(account, session, is_self or own_identity())
+
+
 def _stale(account_id: str, now: float) -> bool:
     refused = no_scope.get(account_id)
     if refused is not None and now - refused <= STALE_AFTER_S:
@@ -204,9 +214,10 @@ def snapshot(is_self: SelfIdentity) -> dict[str, Any]:
 
 
 def refresh(account_id: Optional[str], is_self: SelfIdentity) -> dict[str, Any]:
+    """Re-list (single-flight: joins a re-list already running for the account), then the snapshot."""
     for account, session in accounts.sessions():
         if account_id in (None, "", account.id):
-            relist(account, session, is_self)
+            relist_now(account, session, is_self)
     return build(is_self)
 
 

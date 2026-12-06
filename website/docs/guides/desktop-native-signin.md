@@ -134,10 +134,15 @@ held by **Hermes itself**, not by the app window:
 - **Saved automatically.** Every machine on the account that has a dashboard is
   saved as a connection, so its agents appear in the sidebar. A machine that is
   no longer listed is shown as missing, never deleted for you.
-- **Sleeping machines** are shown as **Sleeping**. Hermes never wakes one in the
-  background: it does not poll a sleeping machine's agents, and shows the last
-  agents it knew. **Use machine** on a sleeping machine starts it first, then
-  switches to it.
+- **Sleeping machines** look and work like any connection: they show as
+  available in the sidebar, and opening one, sending it a message or choosing
+  **Use machine** wakes it (the first answer can take a little longer). Only
+  background contact is held back: Hermes does not poll a sleeping machine's
+  agents, and shows the last agents it knew. The Machines page labels it
+  **Sleeping** for information. A **stopped** machine is started from the
+  Portal.
+- **Signing in to Nous lists the machines straight away,** without opening the
+  Machines page.
 - **This device.** When the Webapp is served by a Hermes Cloud machine, that
   machine is shown as **This device** and is never saved as a second connection
   to itself.

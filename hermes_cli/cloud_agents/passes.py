@@ -6,14 +6,18 @@ too), with a pass minted for that account (RFC 8693, ``audience=agent:<machine i
 audience comes only from the account's own listing: the row's machine id must be in that account's
 latest listing (re-listed once when it is not), and the row must still name the listed dashboard
 URL, so a pass is never handed to an address the row alone claims. A machine the listing calls
-sleeping (or not RUNNING) is never dialled: any request would wake it, and background polls
-(roster, sockets) must not; a listing older than ``machines.STALE_AFTER_S`` is re-listed before it
-is trusted to say a machine is awake. Only the user wakes one: Use machine on a sleeping row starts
-it through the portal first (``POST /api/cloud/agents/{id}/start``), which re-lists, so it is
-dialled. A row whose account is not this install's (a previous login) reads as one no account here
+asleep (or not RUNNING) is dialled for every request the user made, exactly as a hand-saved Cloud
+row is (the request itself wakes a scale-to-zero machine; a stopped one fails as it does on main);
+only a BACKGROUND request (``background``: the Webapp's roster, keeper and sync reads, marked
+``X-Hermes-Background: 1``) is refused (:class:`MachineAsleep`), so polls never wake a machine. A
+listing older than ``machines.STALE_AFTER_S`` is re-listed before it is trusted to say a machine
+is awake. A row whose account is not this install's (a previous login) reads as one no account here
 owns. A pass is cached until ~60 s before expiry; the one a remote just rejected (401) is
-re-minted; ``POST /api/cloud/agents/{id}/token`` reads the same cache (:func:`machine_pass`), so a
-looping caller cannot spend the account's exchange budget. The machine this gateway IS (by id, or by the row's or the listing's URL being one of
+re-minted, for the relay and for ``POST /api/cloud/agents/{id}/token`` alike: both read one cache
+(:func:`machine_pass`), so a looping caller cannot spend the account's exchange budget, and a caller
+that names the pass a machine just refused (``rejectedToken``) never gets that pass back. Every row
+with the machine link is checked the same way whatever it signs in with: a hand-saved token row
+the sync adopted keeps its session token (:func:`check_dialable`). The machine this gateway IS (by id, or by the row's or the listing's URL being one of
 this gateway's own public URLs) is never relayed to.
 """
 
@@ -48,6 +52,11 @@ class PassRefused(store.ConnectionStoreError):
     """The row cannot be dialled with a machine pass (not in the listing, moved, or this gateway)."""
 
 
+class MachineAsleep(PassRefused):
+    """A BACKGROUND request (roster poll, keeper) to a machine that is not awake: it would wake it.
+    A request the user made is never refused for this: the request itself wakes the machine."""
+
+
 def _find(account_id: str, machine_id: str) -> Optional[dict]:
     return next((m for m in machines.listing(account_id).machines if m["id"] == machine_id), None)
 
@@ -60,7 +69,7 @@ def url_key_in(url: object, is_self: SelfIdentity) -> bool:
 def _listed(account: accounts.Account, session: portal.Session, machine_id: str,
             is_self: SelfIdentity) -> Optional[dict]:
     """The machine as a listing no older than ``STALE_AFTER_S`` names it (re-listed once if needed):
-    a machine that fell asleep after an older listing must not be dialled awake."""
+    a machine that fell asleep after an older listing must not be polled awake."""
     found = _find(account.id, machine_id)
     listed_at = machines.listing(account.id).listed_at
     if found is None or listed_at is None or time.time() - listed_at > machines.STALE_AFTER_S:
@@ -97,9 +106,10 @@ def _mint(session: portal.Session, account_id: str, machine_id: str, rejected: s
         raise PassRefused(str(exc)) from None
 
 
-def machine_pass(account: accounts.Account, session: portal.Session, machine_id: str) -> dict:
-    """The route's ``{access_token, expires_in, scope, token_type}`` from the relay's cache."""
-    held = _cached(session, account.id, machine_id, "")
+def machine_pass(account: accounts.Account, session: portal.Session, machine_id: str, rejected: str = "") -> dict:
+    """The route's ``{access_token, expires_in, scope, token_type}`` from the relay's cache; never
+    the *rejected* pass (the one the machine just answered 401 to)."""
+    held = _cached(session, account.id, machine_id, rejected)
     return {"access_token": held.token, "expires_in": max(0, round(held.expires_at - time.time())),
             "scope": held.scope, "token_type": "Bearer"}
 
@@ -113,15 +123,30 @@ def _account(account_id: str) -> Optional[tuple[accounts.Account, portal.Session
         raise PassRefused(str(exc)) from None
 
 
-def target(entry: dict, rejected_token: str = "") -> Optional[tuple[str, dict[str, str]]]:
+def target(entry: dict, rejected_token: str = "", background: bool = False) -> Optional[tuple[str, dict[str, str]]]:
     """``(base_url, headers)`` dialling *entry* with a machine pass; None for a row no account
     here owns (it signs in on its own). The account is the default profile's, whichever profile
-    the relayed request is bound to (:func:`accounts.default_scope`)."""
+    the relayed request is bound to (:func:`accounts.default_scope`). *background* (no user asked
+    for this request) refuses a sleeping machine (:class:`MachineAsleep`)."""
     with accounts.default_scope():
-        return _target(entry, rejected_token)
+        checked = _checked(entry, background)
+        if checked is None:
+            return None
+        account, session, machine_id, url = checked
+        headers = store.connection_secret(entry["id"])["headers"]
+        return url, {**headers, "Authorization": f"Bearer {_mint(session, account.id, machine_id, rejected_token)}"}
 
 
-def _target(entry: dict, rejected_token: str) -> Optional[tuple[str, dict[str, str]]]:
+def check_dialable(entry: dict, background: bool = False) -> None:
+    """The same checks as :func:`target` for a row with the machine link that signs in on its own
+    (a hand-saved token row the sync adopted); a row no account here owns passes."""
+    with accounts.default_scope():
+        _checked(entry, background)
+
+
+def _checked(entry: dict, background: bool) -> Optional[tuple[accounts.Account, portal.Session, str, str]]:
+    """``(account, session, machine id, listed URL)`` for a row of an account here that may be
+    dialled now; None for a row no account here owns. Raises :class:`PassRefused`."""
     link = sync.machine_link(entry)
     if link is None:
         return None
@@ -138,10 +163,9 @@ def _target(entry: dict, rejected_token: str) -> Optional[tuple[str, dict[str, s
         raise PassRefused(f'"{entry.get("label")}" is not in {account.label or account.id}\'s machines any more.')
     if is_self.matches(machine):
         raise PassRefused(f'"{entry.get("label")}" is this gateway itself; it is not relayed.')
-    if machine.get("isSleeping") is True or machine.get("status") != "RUNNING":
-        raise PassRefused(f'"{entry.get("label")}" is sleeping; choose Use machine in Machines to wake it.')
+    if background and (machine.get("isSleeping") is True or machine.get("status") != "RUNNING"):
+        raise MachineAsleep(f'"{entry.get("label")}" is asleep; it wakes when you open it.')
     url = sync.url_key(machine.get("dashboardUrl"))
     if url is None or url != sync.url_key(entry.get("url")):
         raise PassRefused(f'"{entry.get("label")}" moved; refresh Cloud machines and try again.')
-    headers = store.connection_secret(entry["id"])["headers"]
-    return url, {**headers, "Authorization": f"Bearer {_mint(session, account.id, machine_id, rejected_token)}"}
+    return account, session, machine_id, url

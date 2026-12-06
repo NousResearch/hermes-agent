@@ -32,8 +32,8 @@ def start_agent(agent_id: str, account: Optional[str] = None,
     return started
 
 
-def mint_agent_token(agent_id: str, account: Optional[str] = None) -> dict[str, Any]:
+def mint_agent_token(agent_id: str, account: Optional[str] = None, rejected: str = "") -> dict[str, Any]:
     """The machine pass through the relay's cache (:func:`passes.machine_pass`): repeat calls reuse
-    one pass until ~60 s before it expires."""
+    one pass until ~60 s before it expires; *rejected* (a pass the machine refused) is re-minted."""
     owner, session = accounts.session_for(account)
-    return passes.machine_pass(owner, session, agent_id)
+    return passes.machine_pass(owner, session, agent_id, rejected)

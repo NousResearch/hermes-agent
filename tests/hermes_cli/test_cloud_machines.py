@@ -31,6 +31,7 @@ def _machine(mid, url, **extra):
 class _Portal(ThreadingHTTPServer):
     listings: dict   # bearer -> (status, body)
     seen: list
+    delay: float     # seconds each listing takes
 
 
 @pytest.fixture
@@ -58,6 +59,7 @@ def portal():
             if path == "/api/oauth/token":
                 return 200, {"access_token": f"pass-{form['audience']}-{len(server.seen)}", "expires_in": 600}
             bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            time.sleep(server.delay)  # health: allow HX013 -- a listing that takes time IS the case: refreshes overlap it
             return server.listings.get(bearer, (401, {"error": "invalid_token"}))
 
         def _send(self, status, body):
@@ -72,7 +74,7 @@ def portal():
             pass
 
     server = _Portal(("127.0.0.1", 0), Handler)
-    server.listings, server.seen = {}, []
+    server.listings, server.seen, server.delay = {}, [], 0.0
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server, f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
@@ -107,6 +109,14 @@ def gateway(tmp_path, monkeypatch, portal):
     return TestClient(app), home
 
 
+def _refresh(http, query="", body=None):
+    return http.post(f"/api/cloud/machines/refresh{query}", json=body or {})
+
+
+def _listings(server):
+    return [s for s in server.seen if s["method"] == "GET" and s["path"].startswith("/api/agents")]
+
+
 def _rows(home):
     doc = json.loads((home / "gateway-connections.json").read_text())
     return {c["id"]: c for c in doc["connections"] if c["kind"] != "local"}
@@ -135,7 +145,7 @@ def test_sync_adds_adopts_moves_reports_missing_and_ignores_a_failed_listing(gat
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
         _machine("m1", "https://one.example.test", name="Mine"), _machine("m2", "https://two.example.test"),
         _machine("m3", None), _machine("m4", "https://four.example.test", status="STARTING")]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     rows = {r.get("cloudMachineId"): r for r in _rows(home).values()}
     assert set(rows) == {"m1", "m2"}
     assert rows["m1"]["label"] == "Mine (A)" and rows["m1"]["autoDiscovered"] is True
@@ -143,7 +153,7 @@ def test_sync_adds_adopts_moves_reports_missing_and_ignores_a_failed_listing(gat
     assert rows["m2"]["cloudAccountId"] == "user-1:o1"
 
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one-b.example.test")]})
-    snap = http.post("/api/cloud/machines/refresh", json={"accountId": "user-1:o1"}).json()
+    snap = _refresh(http, body={"accountId": "user-1:o1"}).json()
     moved = {r.get("cloudMachineId"): r for r in _rows(home).values()}
     assert moved["m1"]["id"] == rows["m1"]["id"] and moved["m1"]["url"] == "https://one-b.example.test"
     assert "m2" in moved  # missing from a successful listing: reported, never deleted
@@ -152,7 +162,7 @@ def test_sync_adds_adopts_moves_reports_missing_and_ignores_a_failed_listing(gat
 
     before = (home / "gateway-connections.json").read_bytes()
     server.listings[INSTALL] = (500, {})
-    failed = http.post("/api/cloud/machines/refresh", json={}).json()["accounts"][0]
+    failed = _refresh(http).json()["accounts"][0]
     assert failed["state"] == "error" and next(m["id"] for m in failed["machines"]) == "m1"
     assert (home / "gateway-connections.json").read_bytes() == before
 
@@ -161,12 +171,12 @@ def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gatew
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
         _machine("m1", "https://one.example.test"), _machine("m2", "https://two.example.test")]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1", "m2"}
 
     monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")
     monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://two.example.test/")
-    snap = http.post("/api/cloud/machines/refresh", json={}).json()
+    snap = _refresh(http).json()
     assert snap["self"] == {"machineId": "m1"}
     flags = {m["id"]: (m["self"], m["connectionId"]) for m in snap["accounts"][0]["machines"]}
     assert flags == {"m1": (True, None), "m2": (True, None)}
@@ -179,7 +189,7 @@ def test_relay_dials_an_auto_cloud_row_with_a_pass_from_its_accounts_listing(gat
 
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     row = next(iter(_rows(home).values()))
     target = asyncio.run(relay.resolve_target(row["id"]))
     exchange = [s for s in server.seen if s["form"].get("audience")]
@@ -191,13 +201,16 @@ def test_relay_dials_an_auto_cloud_row_with_a_pass_from_its_accounts_listing(gat
 
     asleep = _machine("m2", "https://two.example.test", isSleeping=True)
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test"), asleep]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     sleeper = next(r for r in _rows(home).values() if r["cloudMachineId"] == "m2")
     minted = len([s for s in server.seen if s["form"].get("audience")])
-    # A sleeping machine is never dialled (any request would wake it), so not even a pass is minted.
-    with pytest.raises(relay.Unreachable, match="sleeping"):
-        asyncio.run(relay.resolve_target(sleeper["id"]))
+    # A background read of a sleeping machine is not sent (it would wake it): not even a pass is minted.
+    with pytest.raises(relay.Asleep, match="asleep"):
+        asyncio.run(relay.resolve_target(sleeper["id"], background=True))
     assert len([s for s in server.seen if s["form"].get("audience")]) == minted
+    # The user's own request goes through: the request itself wakes a scale-to-zero machine.
+    woken = asyncio.run(relay.resolve_target(sleeper["id"]))
+    assert woken.base_url == "https://two.example.test" and woken.bearer.startswith("pass-agent:m2")
 
     forged = {"id": "forged", "kind": "cloud", "label": "Forged", "url": "https://evil.example.test",
               "authMode": "oauth", "cloudAccountId": "user-1:o1", "cloudMachineId": "m7"}
@@ -230,14 +243,14 @@ def test_an_install_account_that_changes_or_signs_out_lets_go_of_its_rows_for_th
     store.save_connection({"kind": "remote", "label": "Hand", "url": "https://hand.example.test", "authMode": "oauth"})
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
         _machine("m1", "https://one.example.test"), _machine("m2", "https://hand.example.test")]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     assert {r.get("cloudAccountId") for r in _rows(home).values()} == {"user-1:o1"}
 
     # The install login is now another person: its listing re-adopts the hand-saved row at once.
     other = _jwt({"sub": "user-3", "email": "three@example.test"})
     server.listings[other] = (200, {"org": TEAM_B, "agents": [_machine("m2", "https://hand.example.test")]})
     _install_login(home, other)
-    snap = http.post("/api/cloud/machines/refresh", json={}).json()
+    snap = _refresh(http).json()
     assert [a["account"]["id"] for a in snap["accounts"]] == ["user-3:o2"]
     rows = [(r["label"], r.get("cloudAccountId"), r.get("cloudMachineId")) for r in _rows(home).values()]
     assert rows == [("Hand", "user-3:o2", "m2")]
@@ -300,7 +313,7 @@ def test_an_install_login_without_the_cloud_scope_shows_scope_required_until_sig
     fresh = _jwt({"sub": "user-1", "org_id": "o1", "email": "me@example.test", "v": 2})
     server.listings[fresh] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
     _install_login(home, fresh)
-    [entry] = http.post("/api/cloud/machines/refresh", json={}).json()["accounts"]
+    [entry] = _refresh(http).json()["accounts"]
     assert entry["account"]["source"] == "install" and entry["state"] == "ready" and entry["errorCode"] is None
     assert entry["account"]["canConnect"] is True and entry["account"]["canCreate"] is True
     assert server.seen[-1]["auth"] == f"Bearer {fresh}"
@@ -313,15 +326,15 @@ def test_the_relay_re_lists_an_old_listing_before_trusting_that_a_machine_is_awa
 
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     row = next(r for r in _rows(home).values() if r.get("cloudMachineId") == "m1")
     # The machine fell asleep after a listing that is now older than the snapshot's own re-list age.
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
         _machine("m1", "https://one.example.test", isSleeping=True)]})
     entry = machines.listing("user-1:o1")
     machines._store("user-1:o1", dataclasses.replace(entry, listed_at=time.time() - machines.STALE_AFTER_S - 1))
-    with pytest.raises(PassRefused, match="sleeping"):
-        reach.resolve_target(row["id"])
+    with pytest.raises(PassRefused, match="asleep"):
+        reach.resolve_target(row["id"], background=True)
 
 
 def test_machine_pass_refuses_a_row_whose_url_disagrees_with_the_listing(gateway, portal):
@@ -330,7 +343,7 @@ def test_machine_pass_refuses_a_row_whose_url_disagrees_with_the_listing(gateway
 
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     row = next(iter(_rows(home).values()))
     before = len(server.seen)
     with pytest.raises(PassRefused, match="moved"):
@@ -344,7 +357,7 @@ def test_a_client_cannot_stamp_or_strip_the_fields_only_the_machine_sync_writes(
     (http, home), (server, _url) = gateway, portal
     http.app.include_router(gateway_connections.router)
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     row = next(iter(_rows(home).values()))
     synced = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
     forged = {"cloudAccountId": "user-1:o1", "cloudMachineId": "m1", "autoDiscovered": True}
@@ -376,7 +389,7 @@ def test_an_install_listing_started_before_the_login_changed_saves_nothing(gatew
         body = real(listed_session, org)
         if listed_session.token == INSTALL:  # the profile signs in as B, whose listing lands first
             _install_login(home, other)
-            http.post("/api/cloud/machines/refresh", json={})
+            _refresh(http)
         return body
 
     monkeypatch.setattr(nous, "discover", switched_while_listing)
@@ -411,7 +424,7 @@ def test_an_older_listing_that_finishes_last_changes_nothing(gateway, portal, mo
     # Meanwhile the machine moved and fell asleep; a refresh started after it lands first.
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
         _machine("m1", "https://new.example.test", isSleeping=True)]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     release.set()
     older.join(5)
 
@@ -450,14 +463,14 @@ def test_moving_an_adopted_row_to_another_address_lets_go_of_the_machine(gateway
     (http, home), (server, _url) = gateway, portal
     store.save_connection({"kind": "remote", "label": "Mine", "url": "https://two.example.test", "authMode": "oauth"})
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m2", "https://two.example.test")]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     [row] = _rows(home).values()
     assert row["cloudMachineId"] == "m2"
 
     store.save_connection({**{k: row[k] for k in ("id", "kind", "label", "authMode")},
                            "url": "https://elsewhere.example.test"})
     assert "cloudMachineId" not in _rows(home)[row["id"]]
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     assert _rows(home)[row["id"]]["url"] == "https://elsewhere.example.test"
 
 
@@ -471,7 +484,7 @@ def test_relay_dials_an_adopted_hand_saved_remote_row_with_the_machine_pass(gate
     saved = store.save_connection({"kind": "remote", "label": "Mine", "url": "https://two.example.test",
                                    "authMode": "oauth"})[0]
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m2", "https://two.example.test")]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     row = _rows(home)[saved["id"]]
     assert (row["kind"], row["label"], row["cloudMachineId"]) == ("remote", "Mine", "m2")
     target = asyncio.run(relay.resolve_target(row["id"]))
@@ -484,7 +497,7 @@ def test_the_token_route_reuses_the_relays_cached_pass(gateway, portal):
 
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
-    http.post("/api/cloud/machines/refresh", json={})
+    _refresh(http)
     bodies = [http.post("/api/cloud/agents/m1/token?account=user-1:o1").json() for _ in range(5)]
     exchanges = [s for s in server.seen if s["form"].get("audience") == "agent:m1"]
     assert len(exchanges) == 1
@@ -513,7 +526,7 @@ def test_a_request_bound_to_a_named_profile_still_reads_the_default_profiles_nou
     server.listings[other] = (200, {"org": TEAM_B, "agents": [_machine("m9", "https://nine.example.test")]})
 
     snap = http.get("/api/cloud/machines?profile=coder").json()
-    snap = http.post("/api/cloud/machines/refresh?profile=coder", json={}).json()
+    snap = _refresh(http, "?profile=coder").json()
     assert [e["account"]["id"] for e in snap["accounts"]] == ["user-1:o1"]
     assert [m["id"] for m in snap["accounts"][0]["machines"]] == ["m1"]
     assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}  # the shared root store
@@ -523,3 +536,81 @@ def test_a_request_bound_to_a_named_profile_still_reads_the_default_profiles_nou
         target = asyncio.run(relay.resolve_target(row["id"]))
     assert target.bearer.startswith("pass-agent:m1")
     assert all(s["auth"] != f"Bearer {other}" for s in server.seen)
+
+
+def test_concurrent_refreshes_of_one_account_share_one_portal_listing(gateway, portal):
+    """Refresh joins the re-list already running for the account (single-flight), as the snapshot does."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    (http, _home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)  # the install account learns its team: one id from here on
+    before = len(_listings(server))
+    server.delay = 0.5
+    with ThreadPoolExecutor(8) as pool:
+        answers = list(pool.map(lambda _i: _refresh(http), range(8)))
+    assert {a.status_code for a in answers} == {200}
+    assert [m["id"] for m in answers[-1].json()["accounts"][0]["machines"]] == ["m1"]
+    assert len(_listings(server)) - before == 1
+
+
+def test_a_forced_refresh_never_returns_the_pass_the_machine_rejected(gateway, portal):
+    """Desktop's reconnect after a 401 names the refused pass; the cache replaces exactly that one."""
+    (http, _home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    first = http.post("/api/cloud/agents/m1/token?account=user-1:o1").json()["access_token"]
+    assert http.post("/api/cloud/agents/m1/token?account=user-1:o1", json={}).json()["access_token"] == first
+    rotated = http.post("/api/cloud/agents/m1/token?account=user-1:o1", json={"rejectedToken": first}).json()
+    assert rotated["access_token"] != first
+    # The rotated pass is the cached one now, for the next plain call and for a stale rejection alike.
+    assert http.post("/api/cloud/agents/m1/token?account=user-1:o1").json()["access_token"] == rotated["access_token"]
+    again = http.post("/api/cloud/agents/m1/token?account=user-1:o1", json={"rejectedToken": first}).json()
+    assert again["access_token"] == rotated["access_token"]
+    assert len([s for s in server.seen if s["form"].get("audience") == "agent:m1"]) == 2
+
+
+def test_an_adopted_token_row_wakes_for_the_user_and_is_never_polled_awake(gateway, portal):
+    """The machine link decides, not the sign-in: a hand-saved token-auth row the sync adopted keeps
+    its own session token; a user's request to its sleeping machine goes through (and wakes it),
+    a background read is not sent."""
+    from hermes_cli import gateway_connections as store
+    from hermes_cli import gateway_connections_reach as reach
+    from hermes_cli.cloud_agents.passes import MachineAsleep
+
+    (http, home), (server, _url) = gateway, portal
+    saved = store.save_connection({"kind": "remote", "label": "Mine", "url": "https://two.example.test",
+                                   "authMode": "token", "token": "hand-saved-session-token"})[0]
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m2", "https://two.example.test", isSleeping=True)]})
+    _refresh(http)
+    assert _rows(home)[saved["id"]]["cloudMachineId"] == "m2"
+    with pytest.raises(MachineAsleep):
+        reach.resolve_target(saved["id"], background=True)
+    url, headers = reach.resolve_target(saved["id"])
+    assert url == "https://two.example.test"
+    assert headers[reach.SESSION_TOKEN_HEADER] == "hand-saved-session-token" and "Authorization" not in headers
+
+
+def test_a_completed_nous_sign_in_lists_the_machines_with_no_machines_page_open(gateway, portal):
+    """Signing in to Nous on the gateway (Settings ▸ Providers, Desktop onboarding) lists on its own:
+    the machines are saved without any ``/api/cloud/*`` read."""
+    from hermes_cli import web_server_oauth as oauth
+    from hermes_cli.anon_sign_in import Completed
+
+    (_http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    sess = {"status": "pending", "_sign_in": iter([Completed(email="me@example.test")])}
+    oauth._oauth_sessions["signin-test"] = sess
+    try:
+        oauth._nous_sign_in_poller("signin-test")
+    finally:
+        oauth._oauth_sessions.pop("signin-test", None)
+    assert sess["status"] == "approved"
+    deadline = time.time() + 10
+    while time.time() < deadline and not (home / "gateway-connections.json").exists():
+        time.sleep(0.05)
+    while time.time() < deadline and not _rows(home):
+        time.sleep(0.05)
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
+    assert len(_listings(server)) == 1

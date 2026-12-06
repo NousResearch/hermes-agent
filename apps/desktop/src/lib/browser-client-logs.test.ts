@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { redactBrowserLogText } from './browser-client-log-redaction'
 import {
   BROWSER_CLIENT_LOG_MAX_LINE_CHARS,
   BROWSER_CLIENT_LOG_MAX_LINES,
   BROWSER_CLIENT_LOG_MAX_TOTAL_CHARS,
   createBrowserClientLogs,
-  disposeActiveBrowserClientLogs,
-  redactBrowserLogText
+  disposeActiveBrowserClientLogs
 } from './browser-client-logs'
 
 function createFakeConsole() {
@@ -522,13 +522,23 @@ describe('createBrowserClientLogs', () => {
         return 'dom-override-side-effect'
       }
     })
+    class SubclassedDomException extends DOMException {
+      override get message(): string {
+        errorGetterCalls += 1
 
-    fakeConsole.console.error('dom-errs', domErr, domErrWithOverride)
+        return 'dom-subclass-side-effect'
+      }
+    }
+    const domSubclassErr = new SubclassedDomException('Quota blocked', 'QuotaExceededError')
+
+    fakeConsole.console.error('dom-errs', domErr, domErrWithOverride, domSubclassErr)
     expect(errorGetterCalls).toBe(0)
     const afterDom = logs.getLines().join('\n')
     expect(afterDom).toContain('NotAllowedError: Clipboard write blocked')
     expect(afterDom).toContain('SecurityError: Storage denied')
+    expect(afterDom).toContain('QuotaExceededError: Quota blocked')
     expect(afterDom).not.toContain('dom-override-side-effect')
+    expect(afterDom).not.toContain('dom-subclass-side-effect')
 
     logs.dispose()
   })

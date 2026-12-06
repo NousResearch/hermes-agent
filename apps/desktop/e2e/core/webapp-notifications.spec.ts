@@ -18,24 +18,21 @@
  * (`npx playwright install chromium`, or HERMES_E2E_CHROMIUM).
  */
 
-import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
-import { createServer } from 'node:net'
 import * as path from 'node:path'
 
 import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
 
 import {
   composer,
-  coreAppEnv,
-  type CoreSandbox,
   createCoreSandbox,
   currentSessionId,
   DESKTOP_ROOT,
+  freePort,
   recordWebSockets,
-  REPO_ROOT,
   sandboxProcesses,
   send,
+  webappLaunchLink,
   writeProviderHome
 } from './harness'
 import { shellQuote } from './process-census'
@@ -51,8 +48,6 @@ const U = (n: number) => `U${n}-notify${nonce}`
 const A = (n: number) => `A${n}-notify${nonce}`
 const AI = (n: number) => `A${n}i-notify${nonce}`
 
-const PYTHON = process.env.HERMES_E2E_PYTHON || 'python3'
-
 const MOBILE_REFUSAL =
   "Failed to construct 'Notification': Illegal constructor. Use ServiceWorkerRegistration.showNotification() instead."
 
@@ -61,34 +56,6 @@ interface ShownNotification {
   focusSessionId: unknown
   tag: string
   title: string
-}
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      server.close(() => resolve(typeof address === 'object' && address ? address.port : 0))
-    })
-  })
-}
-
-/** Starts the gateway if needed and returns a one-use launch link for its Webapp. */
-function launchLink(sandbox: CoreSandbox): string {
-  const result = spawnSync(PYTHON, ['-m', 'hermes_cli.main', 'webapp', '--no-open', '--skip-build'], {
-    cwd: REPO_ROOT,
-    env: coreAppEnv(sandbox),
-    encoding: 'utf8',
-    timeout: 180_000
-  })
-
-  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
-  const link = /^\s+(http:\/\/127\.0\.0\.1:\d+\/webapp\/launch#\S+)$/m.exec(output)?.[1]
-  expect(result.status, `hermes webapp --no-open\n${output.replace(/ticket=\S+/g, 'ticket=<redacted>')}`).toBe(0)
-  expect(link, 'hermes webapp printed a one-use launch link').toBeTruthy()
-
-  return link!
 }
 
 type NotifyDoor = (payload: { kind?: string }) => Promise<boolean>
@@ -167,15 +134,24 @@ test('a Webapp notification shows through its worker where the constructor throw
     )
 
     const context = await browser.newContext({
+      hasTouch: true,
       permissions: ['notifications'],
-      viewport: { width: 1280, height: 860 }
+      viewport: { width: 390, height: 844 }
     })
 
     const page = await context.newPage()
     const ws = recordWebSockets(page)
-    await page.goto(launchLink(sandbox))
+    await page.goto(webappLaunchLink(sandbox))
     await expect(composer(page)).toBeVisible({ timeout: 180_000 })
     await recordNotifyOutcomes(page)
+
+    const origin = `http://127.0.0.1:${port}`
+
+    for (const assetPath of ['/', '/index.html', '/notification-worker.js']) {
+      const response = await page.request.get(`${origin}${assetPath}`)
+      expect(response.status(), assetPath).toBe(200)
+      expect(response.headers()['cache-control'] ?? '', `${assetPath} Cache-Control`).toContain('no-store')
+    }
 
     expect(
       await page.evaluate(() => {
@@ -214,7 +190,7 @@ test('a Webapp notification shows through its worker where the constructor throw
     await page.waitForTimeout(4_500)
     hold.open()
 
-    const approvalTag = `hermes:approval:${sessionId}`
+    const approvalTag = `hermes:approval:${JSON.stringify(['local', 'default', sessionId])}`
 
     // Within 15 s: headless Chromium closes a notification by itself after about 20 s, and a failure
     // should report what was on screen.
@@ -261,11 +237,20 @@ test('a Webapp notification shows through its worker where the constructor throw
       .poll(async () => (await shownNotifications(page)).filter(shown => shown.tag === approvalTag))
       .toEqual([])
 
-    // Settings' check, as a user runs it on the device.
+    // Settings' check, as a user runs it on the device. In the Portal shell the test button sits
+    // inside the Advanced disclosure on Notifications settings.
     await page.evaluate(() => {
       window.location.hash = '#/settings?tab=notifications'
     })
-    await page.getByRole('button', { name: 'Send test notification' }).click()
+    const sendTest = page.getByRole('button', { name: 'Send test notification' })
+    const advanced = page.locator('summary', { hasText: 'Advanced' }).first()
+    await expect(sendTest.or(advanced)).toBeVisible({ timeout: 30_000 })
+
+    if (!(await sendTest.isVisible())) {
+      await advanced.click()
+    }
+
+    await sendTest.click()
     await expect(page.getByText('Test sent.', { exact: false })).toBeVisible({ timeout: 30_000 })
     await expect(page.getByText('This system does not support native notifications.')).toHaveCount(0)
     await expect

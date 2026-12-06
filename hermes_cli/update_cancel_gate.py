@@ -49,7 +49,7 @@ def read_gate_state(action_id: Optional[str] = None, *, log_dir: Optional[Path] 
     if path is None:
         return None
     try:
-        state = path.read_text(encoding="utf-8").strip()
+        state = path.read_text(encoding="utf-8-sig").strip()
     except OSError:
         return None
     return state if state in (_CANCEL, _COMMITTED) else None

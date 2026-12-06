@@ -73,14 +73,27 @@ export interface BrowserAmbientCueOptions {
   tabId?: string
 }
 
+function encodeKeySegment(value: string): string {
+  // Reversible segment encoding escaping `%` and `:` without rejecting unpaired UTF-16 surrogates.
+  return value.replace(/[%:]/g, ch => (ch === '%' ? '%25' : '%3A'))
+}
+
+function decodeKeySegment(value: string): null | string {
+  if (/%(?!(?:25|3A))/i.test(value)) {
+    return null
+  }
+
+  return value.replace(/%(25|3A)/gi, (_, hex: string) => (hex === '25' ? '%' : ':'))
+}
+
 export function ambientCueStorageKey(basePath = ''): string {
   return `${STORAGE_KEY_PREFIX}${normalizeBasePath(basePath) || '/'}`
 }
 
 export function ambientCueEntryPrefix(basePath = '', key?: string): string {
-  const scopePrefix = `${STORAGE_ENTRY_PREFIX}${encodeURIComponent(normalizeBasePath(basePath) || '/')}:`
+  const scopePrefix = `${STORAGE_ENTRY_PREFIX}${encodeKeySegment(normalizeBasePath(basePath) || '/')}:`
 
-  return key === undefined ? scopePrefix : `${scopePrefix}${encodeURIComponent(key)}:`
+  return key === undefined ? scopePrefix : `${scopePrefix}${encodeKeySegment(key)}:`
 }
 
 function isExpired(at: number, current: number, ttl: number): boolean {
@@ -167,11 +180,7 @@ function decodeCueKeyFromStorageKey(storageKey: string, entryPrefix: string): nu
     return null
   }
 
-  try {
-    return decodeURIComponent(remainder.slice(0, separatorIndex))
-  } catch {
-    return null
-  }
+  return decodeKeySegment(remainder.slice(0, separatorIndex))
 }
 
 function readStoredClaim(
@@ -186,7 +195,7 @@ function readStoredClaim(
     return { at: Number.NaN, found: false, readable: false }
   }
 
-  const cuePrefix = `${entryPrefix}${encodeURIComponent(key)}:`
+  const cuePrefix = `${entryPrefix}${encodeKeySegment(key)}:`
   let count = 0
 
   try {
@@ -320,7 +329,7 @@ function writeStoredClaim(
 
   // Each write gets its own generation key so sweeping an expired generation in another
   // renderer's stale snapshot can never delete this live renewal.
-  const entryKey = `${entryPrefix}${encodeURIComponent(key)}:${at}:${randomUuid()}`
+  const entryKey = `${entryPrefix}${encodeKeySegment(key)}:${at}:${randomUuid()}`
   const encoded = String(at)
 
   try {

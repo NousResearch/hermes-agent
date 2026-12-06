@@ -6,8 +6,6 @@ from functools import cached_property
 import contextlib
 import json
 import logging
-import os
-import threading
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from persistence.core.errors import AuthorityRefusal
@@ -1255,10 +1253,6 @@ def workspace_ready(policy) -> bool:
     return cwd.is_absolute() and cwd.is_dir()
 
 
-# One rebuild per missing worktree path at a time (process-wide: chats of every profile share disks).
-_RECOVERY_LOCKS: dict[str, threading.Lock] = {}
-
-
 def recover_workspace(authority, session_id, policy) -> str | None:
     """Before a turn: a session whose Hermes worktree (``<repo>/.worktrees/<name>``) was removed
     gets a new tree at the same path, on its old branch when that survived, and its viewers a
@@ -1269,9 +1263,17 @@ def recover_workspace(authority, session_id, policy) -> str | None:
     """
     if policy is None or not session_id or workspace_ready(policy) or not Path(policy.cwd).is_absolute():
         return None
-    # Chats sharing the folder rebuild it once; the one that waited finds it back and warns too.
-    with _RECOVERY_LOCKS.setdefault(os.path.normcase(policy.cwd), threading.Lock()):
-        path = policy.cwd if workspace_ready(policy) else _rebuild_workspace(policy, session_id)
+    from hermes_cli.tui_worktree_resume import recorded_tree_for, tree_rebuild_lock
+    if (entry := recorded_tree_for(policy.cwd)) is None:
+        return None
+    try:
+        # The host-wide lock a CLI resume rebuilding the same tree takes too: one rebuild per tree,
+        # and a chat that waited finds it back and warns its own viewers too.
+        with tree_rebuild_lock(entry['path']):
+            path = policy.cwd if workspace_ready(policy) else _rebuild_workspace(policy, session_id)
+    except OSError as exc:  # lock timeout: another rebuild still running
+        logger.warning("worktree recovery of session %s not attempted: %s", session_id, exc)
+        return None
     if path is None or not workspace_ready(policy):
         return None
     live = authority.sessions.get(session_id) if authority is not None else None
@@ -1285,13 +1287,13 @@ def recover_workspace(authority, session_id, policy) -> str | None:
 
 
 def _rebuild_workspace(policy, session_id) -> str | None:
-    """Recreate the missing worktree *policy* names -> its path, or None. A Docker session's
-    containers still mount the deleted folder, so they are removed first, while the folder is
-    still missing, so no turn can start in it and none uses the replacement; the next command makes
-    a fresh one on the new tree ("No such container" recovery)."""
-    from hermes_cli.tui_worktree_resume import _recorded_tree_for, recreate_tui_worktree
+    """Under the tree's rebuild lock: recreate the missing worktree *policy* names -> its path, or
+    None. A Docker session's containers still mount the deleted folder, so they are removed first,
+    while the folder is still missing: no turn can start in it, and none uses the replacement. The
+    next command makes a fresh container on the new tree ("No such container" recovery)."""
+    from hermes_cli.tui_worktree_resume import recreate_tui_worktree
     terminal = json.loads(policy.terminal_json)
-    if (_recorded_tree_for(policy.cwd) is not None and terminal_uses_host_cwd(terminal)
+    if (terminal_uses_host_cwd(terminal)
             and str(terminal.get('TERMINAL_ENV') or '').strip().lower() == 'docker'):
         from terminal_backends.docker import remove_workspace_containers
         from tools.terminal_tool import workspace_key_for

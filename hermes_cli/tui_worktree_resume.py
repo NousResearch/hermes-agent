@@ -19,6 +19,7 @@ import logging
 import os
 import subprocess
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -27,6 +28,7 @@ logger = logging.getLogger(__name__)
 _RECORD_NAME = "tui_worktrees.json"
 _MAX_RECORDS = 500
 _holder = threading.local()
+_rebuild_holder = threading.local()
 
 
 def _record_path() -> Path:
@@ -94,7 +96,7 @@ def _registered_branch(repo: Path, tree: Path) -> str:
     return ""
 
 
-def _recorded_tree_for(cwd: str) -> Optional[dict]:
+def recorded_tree_for(cwd: str) -> Optional[dict]:
     """The record of the missing tree *cwd* is (or is inside), or None: this profile's launcher
     record, else git's own registration of a tree under ``<repo>/.worktrees/`` whose folder was
     deleted (the Desktop app's trees have no launcher record)."""
@@ -119,6 +121,18 @@ def _branch_exists(repo_root: str, branch: str) -> bool:
     return result.returncode == 0
 
 
+@contextmanager
+def tree_rebuild_lock(tree):
+    """Hold the host-wide rebuild lock of the tree at *tree* (an OS file lock beside it, freed when
+    its holder dies): the gateway and a CLI resume never rebuild one tree at once, and only the
+    holder clears a staging tree an interrupted rebuild left. Reentrant in one thread."""
+    from hermes_cli.auth import _file_lock
+    tree = Path(tree)
+    with _file_lock(tree.with_name(f".{tree.name}.recreate.lock"), _rebuild_holder, 300.0,
+                    f"Timed out waiting for another rebuild of {tree}"):
+        yield
+
+
 def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     """Recreate the recorded tree a session's missing *cwd* names -> its path, or None.
 
@@ -127,11 +141,11 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     """
     if not cwd or os.path.isdir(cwd):
         return None
-    entry = _recorded_tree_for(cwd)
+    entry = recorded_tree_for(cwd)
     if entry is None:
         return None
     from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-    from hermes_cli.worktree_ops import _git_quiet, _retain_worktree_for_session, _retention_store
+    from hermes_cli.worktree_ops import _retain_worktree_for_session, _retention_store
 
     repo_root, tree, branch = entry["repo_root"], Path(entry["path"]), entry["branch"]
     if tree.exists():  # a file, or a dir that appeared since: never overwrite it
@@ -140,16 +154,10 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     if env is None:
         return None
     try:
-        # A deleted tree keeps its admin entry, locked when Hermes retained it for a session (an
-        # earlier recovery did): unlock it so the prune drops it and the path can be added again.
-        _git_quiet(["worktree", "unlock", str(tree)], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
-        # A staging tree an interrupted rebuild left behind still holds the branch: drop it (the
-        # branch stays), or this rebuild would fall back to a fresh branch without its commits.
-        for leftover in tree.parent.glob(f".{tree.name}.recreate-*"):
-            _git_quiet(["worktree", "remove", "--force", str(leftover)], repo_root, timeout=60,
-                       stdin=subprocess.DEVNULL, env=env)
-        _git_quiet(["worktree", "prune"], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
-        added = _add_tree(repo_root, tree, branch, env)
+        with tree_rebuild_lock(tree):
+            if tree.exists():  # rebuilt by whoever held the lock before us
+                return None
+            added = _rebuild(repo_root, tree, branch, env)
         if added is None:
             return None
         _retain_worktree_for_session(repo_root, str(tree), session_id, _retention_store())
@@ -159,6 +167,22 @@ def recreate_tui_worktree(cwd: str, session_id: str) -> Optional[str]:
     # The branch the tree is on now, so a later recovery restores this branch's commits.
     record_tui_worktree({"path": str(tree), "branch": added, "repo_root": repo_root})
     return str(tree)
+
+
+def _rebuild(repo_root: str, tree: Path, branch: str, env) -> Optional[str]:
+    """Under the tree's rebuild lock: clear what an earlier tree left in git, then check it out
+    again -> the branch used, or None."""
+    from hermes_cli.worktree_ops import _git_quiet
+    # A deleted tree keeps its admin entry, locked when Hermes retained it for a session (an
+    # earlier recovery did): unlock it so the prune drops it and the path can be added again.
+    _git_quiet(["worktree", "unlock", str(tree)], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
+    # A staging tree an interrupted rebuild left behind still holds the branch: drop it (the
+    # branch stays), or this rebuild would fall back to a fresh branch without its commits.
+    for leftover in tree.parent.glob(f".{tree.name}.recreate-*"):
+        _git_quiet(["worktree", "remove", "--force", str(leftover)], repo_root, timeout=60,
+                   stdin=subprocess.DEVNULL, env=env)
+    _git_quiet(["worktree", "prune"], repo_root, timeout=15, stdin=subprocess.DEVNULL, env=env)
+    return _add_tree(repo_root, tree, branch, env)
 
 
 def _add_tree(repo_root: str, tree: Path, branch: str, env) -> Optional[str]:

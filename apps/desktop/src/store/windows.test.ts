@@ -220,20 +220,32 @@ describe('secondaryWindowOwnerRoute', () => {
     expect(secondaryWindowOwnerRoute('?win=secondary&profile=research')).toBeNull()
   })
 
-  it('inherits a non-local ambient connectionId for an unlisted subagent watch window', async () => {
+  it('inherits a non-local ambient connectionId for an unlisted subagent watch window on the browser host only', async () => {
     const open = vi.fn().mockResolvedValue({ ok: true })
     installBridge(open)
     $activeGatewayProfile.set('research')
     $connection.set({ connectionId: 'mini', mode: 'remote', profile: 'research', registryScoped: true } as never)
 
     try {
+      // Native Electron keeps the prior connectionId: null argument when no owner resolved.
+      delete document.documentElement.dataset.hermesDesktopHost
       await openSessionInNewWindow('orphan-mini-child', { watch: true })
-      expect(open).toHaveBeenCalledWith('orphan-mini-child', {
+      expect(open).toHaveBeenLastCalledWith('orphan-mini-child', {
+        connectionId: null,
+        profile: 'research',
+        watch: true
+      })
+
+      // Browser Webapp falls back to the non-local ambient connectionId so relayed watch pop-outs keep their gateway.
+      document.documentElement.dataset.hermesDesktopHost = 'browser'
+      await openSessionInNewWindow('orphan-mini-child', { watch: true })
+      expect(open).toHaveBeenLastCalledWith('orphan-mini-child', {
         connectionId: 'mini',
         profile: 'research',
         watch: true
       })
     } finally {
+      delete document.documentElement.dataset.hermesDesktopHost
       $connection.set(null)
     }
   })

@@ -1,5 +1,7 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
+import { isBrowserHostedDesktop } from '@/lib/platform'
+
 import { notifyError } from './notifications'
 import type { SessionProfileRoute } from './session-request-router'
 
@@ -296,7 +298,9 @@ export async function openSessionInNewWindow(
       isSessionOwnerRoute(owner) ? owner.profile : (owner ?? $activeGatewayProfile.get())
     )
 
-    const ambientConnectionId = $connection.get()?.connectionId?.trim() || windowConnectionOverride()
+    const ambientConnectionId = isBrowserHostedDesktop()
+      ? $connection.get()?.connectionId?.trim() || windowConnectionOverride()
+      : null
     const fallbackConnectionId =
       ambientConnectionId && ambientConnectionId !== LOCAL_CONNECTION_ID ? ambientConnectionId : null
     const connectionId = isSessionOwnerRoute(owner) ? owner.connectionId : fallbackConnectionId

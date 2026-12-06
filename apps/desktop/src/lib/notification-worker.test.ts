@@ -719,4 +719,56 @@ describe('notification worker', () => {
       [{ sessionId: 'stored-live-01', type: 'hermes:focus-session' }]
     ])
   })
+
+  it('preserves a concurrent duplicated tab announcement that arrives while an earlier write is awaiting clients.get', async () => {
+    const idb = createFakeIndexedDB()
+    const tabA = new FakeWindowClient(SCOPE, null, 'client-dup-a')
+    const tabB = new FakeWindowClient(SCOPE, null, 'client-dup-b')
+    const sw = await startWorker([tabA, tabB], idb)
+
+    const tabAGate = { paused: () => {}, release: () => {} }
+    const tabAPaused = new Promise<void>(resolve => {
+      tabAGate.paused = resolve
+    })
+    const originalGet = sw.clients.get
+    let interceptFirstA = true
+    sw.clients.get = vi.fn(async (id: string) => {
+      if (id === 'client-dup-a' && interceptFirstA) {
+        interceptFirstA = false
+        tabAGate.paused()
+        await new Promise<void>(resolve => {
+          tabAGate.release = resolve
+        })
+      }
+
+      return originalGet(id)
+    })
+
+    // Tab A starts announcing and pauses mid-liveWebappClients; Tab B announces the same notifier id before A resumes.
+    const postA = sw.postFrom({ id: 'client-dup-a' }, { tab: 'tab-dup-race', type: 'hermes:client-id' }, [
+      { postMessage: vi.fn() } as unknown as MessagePort
+    ])
+    await tabAPaused
+
+    const postB = sw.postFrom({ id: 'client-dup-b' }, { tab: 'tab-dup-race', type: 'hermes:client-id' }, [
+      { postMessage: vi.fn() } as unknown as MessagePort
+    ])
+    tabAGate.release()
+    await Promise.all([postA, postB])
+
+    // Cold worker restart: both duplicated tabs must still be recorded, so a stale-clientId click is ambiguous.
+    const swCold = await startWorker([tabA, tabB], idb)
+    await swCold.click({
+      clientId: 'client-before-dup-reload',
+      connectionId: 'mini',
+      focusSessionId: 'dup-race-session',
+      profile: 'research',
+      tab: 'tab-dup-race'
+    })
+
+    expect(swCold.clients.openWindow).toHaveBeenCalledWith(
+      `${SCOPE}?win=secondary&connectionId=mini&profile=research#/dup-race-session`
+    )
+    expect([tabA.focused, tabB.focused]).toEqual([0, 0])
+  })
 })

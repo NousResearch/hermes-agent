@@ -228,16 +228,18 @@ function recordNotifierClient(notifierId, clientId) {
   notifierClients.set(notifierId, current)
 
   const task = notifierWriteChain.then(async () => {
-    const merged = new Set([...(await readStoredClientIds(notifierId)), ...(notifierClients.get(notifierId) ?? [])])
+    const merged = new Set([
+      ...(await readStoredClientIds(notifierId)),
+      ...(notifierClients.get(notifierId) ?? []),
+      clientId
+    ])
     const live = await liveWebappClients(merged)
+    const fresh = [...(notifierClients.get(notifierId) ?? [])].filter(id => !merged.has(id))
 
     if (live.length === 0 && typeof self.clients.get === 'function') {
       // The registering tab already closed before the queued write ran: drop the dead entry instead
       // of writing it and evicting a live tab under the cap.
-      const inMem = notifierClients.get(notifierId)
-      const freshArrival = inMem && [...inMem].some(id => !merged.has(id))
-
-      if (!freshArrival) {
+      if (fresh.length === 0) {
         notifierClients.delete(notifierId)
         await writeStoredClientIds(notifierId, [])
       }
@@ -251,8 +253,9 @@ function recordNotifierClient(notifierId, clientId) {
       kept.push(clientId)
     }
 
-    notifierClients.set(notifierId, new Set(kept))
-    await writeStoredClientIds(notifierId, kept)
+    const next = [...new Set([...kept, ...fresh])]
+    notifierClients.set(notifierId, new Set(next))
+    await writeStoredClientIds(notifierId, next)
     await pruneInMemoryNotifiers(notifierId)
   })
 

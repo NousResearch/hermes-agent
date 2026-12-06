@@ -11,12 +11,11 @@ import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
  * grows unbounded.
  *
  * Coordination ladder:
- * 1. Atomic IndexedDB `readwrite` transaction (also wrapped in an exclusive Web
- *    Lock via `navigator.locks.request` in secure contexts). Unlike
+ * 1. Atomic IndexedDB `readwrite` transaction scoped by `basePath`. Unlike
  *    `localStorage` — whose per-renderer `CachedStorageArea` in Chromium updates
- *    asynchronously across processes and races with `navigator.locks` — an
- *    IndexedDB `readwrite` transaction reads from and commits to the browser
- *    process directly, making cross-tab arbitration linearizable over both
+ *    asynchronously across processes — an IndexedDB `readwrite` transaction
+ *    reads from and commits to the browser process directly while serializing
+ *    overlapping store access across all same-origin tabs over both
  *    HTTPS/localhost and plain-HTTP LAN origins.
  * 2. When IndexedDB is unavailable or blocked (`SecurityError` /
  *    `QuotaExceededError`), a lazy `BroadcastChannel` contention window paired
@@ -599,19 +598,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       return null
     }
 
-    const runIdb = () => idbStore.claim(scopeKey, normalizedKey, now, ttlFor, maxEntries)
-    const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
-    let result: IdBClaimResult = null
-
-    if (typeof locks?.request === 'function') {
-      try {
-        result = await locks.request(scopeKey, { mode: 'exclusive' }, runIdb)
-      } catch {
-        result = await runIdb()
-      }
-    } else {
-      result = await runIdb()
-    }
+    const result = await idbStore.claim(scopeKey, normalizedKey, now, ttlFor, maxEntries)
 
     if (!result) {
       return null

@@ -25,15 +25,15 @@ class TestResizeObserver {
     observers.delete(this)
   }
 
-  fire(target = [...this.targets][0]) {
+  fire(target = [...this.targets][0], height = 1) {
     this.callback(
       [
         {
           borderBoxSize: [],
           contentBoxSize: [],
           contentRect: {
-            bottom: 1,
-            height: 1,
+            bottom: height,
+            height,
             left: 0,
             right: 1,
             toJSON: () => ({}),
@@ -107,6 +107,13 @@ function viewportEl(container: HTMLElement): HTMLElement {
   return el!
 }
 
+function contentEl(container: HTMLElement): HTMLElement {
+  const el = container.querySelector('[data-slot="aui_thread-content"]') as HTMLElement | null
+  expect(el).toBeTruthy()
+
+  return el!
+}
+
 function fireContentResizes() {
   act(() => {
     for (const observer of [...observers]) {
@@ -116,20 +123,20 @@ function fireContentResizes() {
 }
 
 /** Deliver a resize of `target` only to observers that actually observe it. */
-function fireResizeOf(target: Element) {
+function fireResizeOf(target: Element, height = 1) {
   act(() => {
     for (const observer of [...observers]) {
       if (observer.targets.has(target)) {
-        observer.fire(target)
+        observer.fire(target, height)
       }
     }
   })
 }
 
-async function settleScroll(ticks = 3) {
+async function settleScroll(ticks = 3, delayMs = 0) {
   await act(async () => {
     for (let tick = 0; tick < ticks; tick += 1) {
-      await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+      await new Promise<void>(resolve => window.setTimeout(resolve, delayMs))
     }
   })
 }
@@ -157,9 +164,17 @@ function sessionMessages(key: string, turns = 1): ThreadMessage[] {
   ]).flat()
 }
 
-function ScrollHarness({ messages, sessionKey }: { messages: ThreadMessage[]; sessionKey: string | null }) {
+function ScrollHarness({
+  isRunning = false,
+  messages,
+  sessionKey
+}: {
+  isRunning?: boolean
+  messages: ThreadMessage[]
+  sessionKey: string | null
+}) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
-    isRunning: false,
+    isRunning,
     messages,
     onNew: async () => {}
   })
@@ -289,6 +304,172 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     viewportClientHeight = CLIENT_H - 240
     fireResizeOf(vp)
+
+    expect(vp.scrollTop).toBe(1000)
+  })
+
+  it('stays locked to bottom when a Portal status row disappears and grows the viewport back (RO before scroll)', async () => {
+    const { container } = render(
+      <ScrollHarness messages={sessionMessages('grow-ro-first')} sessionKey="grow-ro-first" />
+    )
+    const vp = viewportEl(container)
+    const content = contentEl(container)
+
+    await settleScroll(3, 5)
+    fireResizeOf(content, viewportScrollHeight)
+    expect(SCROLL_H - CLIENT_H - vp.scrollTop).toBeLessThanOrEqual(1)
+
+    // Status row appears (e.g. "1 Queued" or Subagents): viewport shrinks 32px
+    // and list.tsx re-pins scrollTop upward; the browser fires scroll at the new bottom.
+    viewportClientHeight = CLIENT_H - 32
+    fireResizeOf(vp, viewportClientHeight)
+    act(() => {
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(3, 5)
+    expect(vp.scrollTop).toBe(SCROLL_H - viewportClientHeight)
+
+    // Status row disappears: viewport grows back 32px, so the browser clamps
+    // scrollTop downward to the new bottom without resizing content.
+    // Order A: ResizeObserver fires before the browser's clamped scroll event.
+    viewportClientHeight = CLIENT_H
+    vp.scrollTop = SCROLL_H - CLIENT_H
+    fireResizeOf(vp, viewportClientHeight)
+    act(() => {
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(3, 5)
+
+    // Subsequent transcript growth past STICK_TO_BOTTOM_OFFSET_PX (70px) must
+    // still be followed by use-stick-to-bottom (lock was NOT broken by the clamp).
+    viewportScrollHeight = SCROLL_H + 200
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(4, 10)
+
+    expect(vp.getAttribute('data-following')).toBe('true')
+    expect(viewportScrollHeight - CLIENT_H - vp.scrollTop).toBeLessThanOrEqual(1)
+
+    // CONTROL: a genuine manual scroll-up still escapes the lock.
+    act(() => {
+      vp.scrollTop = 1000
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(3, 5)
+
+    viewportScrollHeight += 200
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(4, 10)
+
+    expect(vp.scrollTop).toBe(1000)
+    expect(vp.getAttribute('data-following')).toBe('false')
+  })
+
+  it('stays locked when viewport grows back with scroll firing before ResizeObserver, and never re-locks a scrolled-up reader', async () => {
+    const { container } = render(
+      <ScrollHarness messages={sessionMessages('grow-scroll-first')} sessionKey="grow-scroll-first" />
+    )
+    const vp = viewportEl(container)
+    const content = contentEl(container)
+
+    await settleScroll(3, 5)
+    fireResizeOf(content, viewportScrollHeight)
+
+    // Shrink by 32px, re-pin, settle.
+    viewportClientHeight = CLIENT_H - 32
+    fireResizeOf(vp, viewportClientHeight)
+    act(() => {
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(3, 5)
+
+    // Order B: browser dispatches the clamped scroll event BEFORE ResizeObserver.
+    viewportClientHeight = CLIENT_H
+    vp.scrollTop = SCROLL_H - CLIENT_H
+    act(() => {
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(3, 5)
+    fireResizeOf(vp, viewportClientHeight)
+
+    viewportScrollHeight = SCROLL_H + 200
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(4, 10)
+
+    expect(vp.getAttribute('data-following')).toBe('true')
+    expect(viewportScrollHeight - CLIENT_H - vp.scrollTop).toBeLessThanOrEqual(1)
+
+    // CONTROL: a reader who already scrolled up by 16px before the viewport grows
+    // (so the browser clamps their offset down to the new bottom) must NOT be re-locked.
+    viewportClientHeight = CLIENT_H - 32
+    fireResizeOf(vp, viewportClientHeight)
+    act(() => {
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(3, 5)
+
+    const scrolledUpTop = viewportScrollHeight - viewportClientHeight - 16
+    act(() => {
+      vp.scrollTop = scrolledUpTop
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(3, 5)
+
+    viewportClientHeight = CLIENT_H
+    vp.scrollTop = viewportScrollHeight - viewportClientHeight
+    act(() => {
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll(3, 5)
+    fireResizeOf(vp, viewportClientHeight)
+
+    const clampedTop = vp.scrollTop
+    viewportScrollHeight += 200
+    fireResizeOf(content, viewportScrollHeight)
+    await settleScroll(4, 10)
+
+    expect(vp.scrollTop).toBe(clampedTop)
+    expect(vp.getAttribute('data-following')).toBe('false')
+  })
+
+  it('keeps pinning synchronously when a queued pin scroll event fires after content grew before ResizeObserver', async () => {
+    const { container } = render(
+      <ScrollHarness isRunning messages={sessionMessages('stream-scroll-race')} sessionKey="stream-scroll-race" />
+    )
+    const vp = viewportEl(container)
+    const content = contentEl(container)
+
+    await settleScroll(3, 5)
+    expect(vp.scrollTop).toBe(SCROLL_H - CLIENT_H)
+
+    // Frame 1: streaming grows content +20px; onResize pins scrollTop synchronously,
+    // which queues an async browser scroll event at the written scrollTop.
+    viewportScrollHeight = SCROLL_H + 20
+    fireResizeOf(content, viewportScrollHeight)
+    const pinnedTop = viewportScrollHeight - CLIENT_H
+    expect(vp.scrollTop).toBe(pinnedTop)
+
+    // Before that queued scroll event fires, a tool card mounts (+42px).
+    // Browser runs scroll events before ResizeObserver in the frame.
+    viewportScrollHeight += 42
+    act(() => {
+      vp.dispatchEvent(new Event('scroll'))
+    })
+
+    // Next in the same frame, ResizeObserver delivers the new content size (+48px total).
+    // The stale queued scroll event at `pinnedTop` must NOT make onResize think the user
+    // scrolled 42px off bottom.
+    viewportScrollHeight += 6
+    fireResizeOf(content, viewportScrollHeight)
+
+    expect(vp.scrollTop).toBe(viewportScrollHeight - CLIENT_H)
+
+    // CONTROL: a real user scroll to a different scrollTop still cancels synchronous pinning.
+    act(() => {
+      vp.scrollTop = 1000
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    viewportScrollHeight += 100
+    fireResizeOf(content, viewportScrollHeight)
 
     expect(vp.scrollTop).toBe(1000)
   })

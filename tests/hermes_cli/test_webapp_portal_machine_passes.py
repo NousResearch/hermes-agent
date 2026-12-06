@@ -6,6 +6,8 @@ Desktop (``hdk_``) or mobile (``hmb_``) session, or, derived from a Hermes insta
 the ``act`` claim. Such a pass works as a bearer and as a socket's ``?token=``, while a browser login's
 own access token (``acg_``, the auth-code grant) stays refused there, keeping the sign-out binding.
 """
+import logging
+
 
 import pytest
 
@@ -154,3 +156,14 @@ def test_a_machine_pass_is_verified_once_per_request(gated, portal, rsa_keypair,
     assert _gateway_socket_with(gated, machine_pass) is None
     assert len(calls) == 2
 
+
+def test_a_pass_for_another_portal_or_machine_says_so_in_the_log(portal, rsa_keypair, caplog):
+    """A mis-set ``client_id`` or portal URL refuses every pass before ``verify_jwt`` can log why, so
+    the refusal says so itself: once, and without the token."""
+    caplog.set_level(logging.WARNING, logger=nous_plugin.__name__)
+    for foreign in ({"aud": "agent:other"}, {"iss": "https://other-idp.example"}):
+        look_alike = _mint_token(rsa_keypair, extra_claims={**PASSES["desktop"], **foreign})
+        assert not portal.issued_to_native_app(token=look_alike)
+    warnings = [r for r in caplog.records if r.name == nous_plugin.__name__ and r.levelno == logging.WARNING]
+    assert len(warnings) == 1, [r.getMessage() for r in warnings]
+    assert "agent:inst123" in warnings[0].getMessage() and look_alike not in warnings[0].getMessage()

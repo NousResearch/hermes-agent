@@ -784,6 +784,20 @@ it('keeps Move up, Move down, and drag-drop inside the pinned or unpinned run', 
   expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown })).toBeNull()
 })
 
+it('HADESK-436: machine and agent bodies rest clipped, without a permanent will-change layer', () => {
+  const { container } = mount([agent('studio', 'default', 'Studio'), agent('studio', 'ops', 'Studio')])
+
+  const machineClip = container.querySelector<HTMLElement>('.portal-machine-agents-clip')!
+  const agentClip = container.querySelector<HTMLElement>('.portal-agent-body-clip')!
+
+  expect(machineClip.hasAttribute('data-portal-disclosure')).toBe(true)
+  expect(machineClip.style.willChange).toBe('')
+  expect(machineClip.style.clipPath).toBe('inset(0px)')
+  expect(agentClip.style.willChange).toBe('')
+  expect(agentClip.style.height).toBe('auto')
+  expect(container.querySelector('[data-portal-motion]')).toBeNull()
+})
+
 it('HADESK-436: reopening a machine keeps each agent open or closed and its selected chat intact', () => {
   const first = agent('studio', 'default', 'Studio')
   const second = agent('studio', 'ops', 'Studio')

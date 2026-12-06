@@ -122,6 +122,12 @@ class NousDashboardAuthProvider(JwtOAuthProvider):
             claims = jwt.decode(token, options={"verify_signature": False})
         except jwt.InvalidTokenError:
             return False
+        # Only a pass THIS provider would verify: another stacked session provider's browser login
+        # with a look-alike sid or ``act`` must not be admitted here and then verified elsewhere.
+        audience = claims.get("aud")
+        audiences = audience if isinstance(audience, list) else [audience]
+        if claims.get("iss") != self._portal_url or self._client_id not in audiences:
+            return False
         sid = claims.get("sid")
         return (isinstance(sid, str) and sid.startswith(_NATIVE_APP_SID_PREFIXES)) or isinstance(claims.get("act"), dict)
 

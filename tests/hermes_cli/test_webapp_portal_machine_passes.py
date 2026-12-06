@@ -47,6 +47,12 @@ def test_a_machine_pass_works_on_its_own_and_a_browser_logins_token_does_not(gat
     _refused(gated.browser().get("/api/auth/me", headers=_bearer(browser_login)))
     _refused(gated.browser().post("/api/auth/ws-ticket", headers=_bearer(browser_login)))
 
+    # Admission is this provider's own answer: a look-alike from another issuer or for another
+    # machine is not its pass, whatever another stacked provider would make of it.
+    for foreign in ({"iss": "https://other-idp.example"}, {"aud": "agent:other"}):
+        look_alike = _mint_token(rsa_keypair, extra_claims={**PASSES[source], **foreign})
+        assert not portal.issued_to_native_app(token=look_alike)
+
 
 def test_a_machine_pass_opens_the_gateway_socket_and_a_browser_logins_token_does_not(gated, portal, rsa_keypair):
     assert _gateway_socket_with(gated, _mint_token(rsa_keypair, extra_claims=PASSES["desktop"])) is None

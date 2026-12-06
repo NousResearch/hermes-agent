@@ -27,6 +27,7 @@ import {
   desktopFileDiff,
   DesktopFileMissingError,
   desktopFsCacheKey,
+  desktopFsRequestRouteKey,
   desktopGitRoot,
   isReadFileErrorResult,
   readDesktopFileText,
@@ -48,7 +49,14 @@ import {
 } from '@/lib/preview-markdown-links'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
-import { markPreviewTabMissing, openPreview, type PreviewTarget } from '@/store/preview'
+import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
+import {
+  isPreviewTargetRetargeted,
+  isRenamedPreviewTarget,
+  markPreviewTabMissing,
+  openPreview,
+  type PreviewTarget
+} from '@/store/preview'
 import { setPreviewDirty } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
@@ -741,6 +749,121 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
+class FileRenamedDuringSaveError extends Error {
+  constructor() {
+    super('This file was renamed while saving. Save again to write to the new path.')
+    this.name = 'FileRenamedDuringSaveError'
+  }
+}
+
+async function runCoordinatedFileSave(options: {
+  baseline: string
+  draftRef: React.RefObject<string>
+  filePath: string
+  filePathRef: React.RefObject<string>
+  force: boolean
+  saveScope: string
+  saveScopeChangedMessage: string
+  saveTarget: PreviewTarget
+  sessionId?: string
+}): Promise<{ kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
+  const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId } =
+    options
+  const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: { sessionId } })
+  const startFileRenameSeq = getFileRenameSeq()
+
+  const requireEditorOwner = () => {
+    if (
+      fileEditScopeKey() !== saveScope ||
+      desktopFsRequestRouteKey({ sessionScope: { sessionId } }) !== saveRouteKey
+    ) {
+      throw new Error(saveScopeChangedMessage)
+    }
+  }
+
+  const requirePathUnchanged = () => {
+    if (
+      filePathRef.current !== filePath ||
+      isPreviewTargetRetargeted(saveTarget) ||
+      wasFilePathRenamedSince(startFileRenameSeq, saveRouteKey, filePath)
+    ) {
+      throw new FileRenamedDuringSaveError()
+    }
+  }
+
+  return withFileSaveLock(saveRouteKey, filePath, async () => {
+    requireEditorOwner()
+    requirePathUnchanged()
+
+    // Stale-on-disk guard: re-read what's on disk now and compare to the
+    // snapshot the user started from. If something changed underneath (an
+    // agent edit, an external save), don't clobber it silently — surface the
+    // choice. `force` is the user picking "overwrite" from that banner.
+    if (!force) {
+      try {
+        const current = await readTextPreview(filePath, sessionId)
+
+        requireEditorOwner()
+        requirePathUnchanged()
+
+        if (!current.binary && (current.text ?? '') !== baseline) {
+          return { kind: 'conflict' }
+        }
+      } catch (error) {
+        if (error instanceof FileRenamedDuringSaveError || (error instanceof Error && error.message === saveScopeChangedMessage)) {
+          throw error
+        }
+        // Couldn't re-read for the check — fall through after re-checking owner and rename state.
+      }
+    }
+
+    // Also guards Overwrite and catches any rename that happened while readTextPreview waited.
+    requireEditorOwner()
+    requirePathUnchanged()
+
+    // Sample the live draft immediately before writing so keystrokes typed
+    // during a slow conflict read are included in the saved bytes.
+    const writtenDraft = draftRef.current
+    await writeDesktopFileText(filePath, writtenDraft, { sessionId })
+    requirePathUnchanged()
+
+    return { kind: 'saved', writtenDraft }
+  })
+}
+
+function useInPlaceRenameReset(
+  filePath: string,
+  reloadKey: number,
+  target: PreviewTarget,
+  onReset: () => void,
+  onInPlaceRename: () => void
+) {
+  const prevFilePathRef = useRef(filePath)
+  const prevReloadKeyRef = useRef(reloadKey)
+  const targetRef = useRef(target)
+  const onResetRef = useRef(onReset)
+  const onInPlaceRenameRef = useRef(onInPlaceRename)
+  targetRef.current = target
+  onResetRef.current = onReset
+  onInPlaceRenameRef.current = onInPlaceRename
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks previous filePath/reloadKey props (not an atom) to detect in-place renames
+  useEffect(() => {
+    const isInPlaceRename =
+      prevReloadKeyRef.current === reloadKey &&
+      prevFilePathRef.current !== filePath &&
+      isRenamedPreviewTarget(targetRef.current, prevFilePathRef.current)
+    prevFilePathRef.current = filePath
+    prevReloadKeyRef.current = reloadKey
+
+    if (isInPlaceRename) {
+      onInPlaceRenameRef.current()
+    } else {
+      onResetRef.current()
+    }
+  }, [filePath, reloadKey])
+}
+
 export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered, reloadKey, sessionId, target }: {
   autoReloadKey?: number
   onClose?: () => void
@@ -782,22 +905,37 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const connection = useStore($connection)
   const fsCacheKey = desktopFsCacheKey(connection)
   const filePath = filePathForTarget(target)
+  const filePathRef = useRef(filePath)
+  filePathRef.current = filePath
+  const renameAbortErrorRef = useRef(false)
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
   useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
-  useEffect(() => {
-    setUserMode(null)
-    setEditing(false)
-    setDirty(false)
-    setSaving(false)
-    setSaveError(null)
-    setConflict(false)
-    draftRef.current = ''
-    baselineRef.current = ''
-  }, [filePath, reloadKey])
+  useInPlaceRenameReset(
+    filePath,
+    reloadKey,
+    target,
+    () => {
+      setUserMode(null)
+      setEditing(false)
+      setDirty(false)
+      setSaving(false)
+      renameAbortErrorRef.current = false
+      setSaveError(null)
+      setConflict(false)
+      draftRef.current = ''
+      baselineRef.current = ''
+    },
+    () => {
+      if (renameAbortErrorRef.current) {
+        renameAbortErrorRef.current = false
+      } else {
+        setSaveError(null)
+      }
+    }
+  )
 
   // In source mode HTML files take the same path as plain text files; the
   // pane owns the rendered (webview) mode. `previewKind === 'binary'` arrives
@@ -1037,51 +1175,48 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     }
 
     setSaving(true)
+    renameAbortErrorRef.current = false
     setSaveError(null)
 
-    // Keep the edit's owner across awaits: the FS facade routes each call via
-    // the window's current connection, which can change while validation waits.
-    const saveScope = editorScopeRef.current
-
-    const requireEditorOwner = () => {
-      if (fileEditScopeKey() !== saveScope) {
-        throw new Error(t.preview.saveScopeChanged)
-      }
-    }
+    const savePath = filePath
 
     try {
-      requireEditorOwner()
+      const outcome = await runCoordinatedFileSave({
+        baseline: baselineRef.current,
+        draftRef,
+        filePath: savePath,
+        filePathRef,
+        force,
+        saveScope: editorScopeRef.current,
+        saveScopeChangedMessage: t.preview.saveScopeChanged,
+        saveTarget: target,
+        sessionId
+      })
 
-      // Stale-on-disk guard: re-read what's on disk now and compare to the
-      // snapshot the user started from. If something changed underneath (an
-      // agent edit, an external save), don't clobber it silently — surface the
-      // choice. `force` is the user picking "overwrite" from that banner.
-      if (!force) {
-        try {
-          const current = await readTextPreview(filePath, sessionId)
+      if (outcome.kind === 'conflict') {
+        setConflict(true)
 
-          if (!current.binary && (current.text ?? '') !== baselineRef.current) {
-            setConflict(true)
-            setSaving(false)
-
-            return
-          }
-        } catch {
-          // Couldn't re-read for the check — fall through and attempt the write.
-        }
+        return
       }
 
-      // Also guards Overwrite: bypassing a content conflict never authorizes
-      // writing the same path on another connection/profile or this device.
-      requireEditorOwner()
-      await writeDesktopFileText(filePath, draftRef.current, { sessionId })
-      baselineRef.current = draftRef.current
-      setDirty(false)
+      baselineRef.current = outcome.writtenDraft
       setConflict(false)
-      setEditing(false)
       notifyWorkspaceChanged()
-      setSelfReload(n => n + 1)
+
+      // Keep the editor open and dirty if the user typed additional edits while
+      // the write request was in flight, so those keystrokes are never dropped.
+      if (draftRef.current !== outcome.writtenDraft) {
+        setDirty(true)
+      } else {
+        setDirty(false)
+        setEditing(false)
+        setSelfReload(n => n + 1)
+      }
     } catch (error) {
+      if (error instanceof FileRenamedDuringSaveError && filePathRef.current === savePath) {
+        renameAbortErrorRef.current = true
+      }
+
       setSaveError(error instanceof Error ? error.message : String(error))
     } finally {
       setSaving(false)

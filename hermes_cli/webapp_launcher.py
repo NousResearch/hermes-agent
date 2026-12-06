@@ -375,7 +375,7 @@ def _config_changes(target: Path, host: str | None, port: int | None) -> tuple[d
 
     from gateway.webapp_listener import (
         HOST_CHOICES, _config_document, _configured_address, configured_port, webapp_settings)
-    from hermes_cli.config import require_readable_config_before_write
+    from hermes_cli.config import require_writable_config
     from hermes_cli.hosting import hosted_by_nous_cloud
 
     settings = webapp_settings(target)
@@ -405,8 +405,9 @@ def _config_changes(target: Path, host: str | None, port: int | None) -> tuple[d
         # Turned off on purpose while it runs: say so rather than turn it back on.
         return {}, served
     try:
-        # The file itself must parse: a reader that falls back to defaults would judge another config.
-        require_readable_config_before_write(target / "config.yaml")
+        # The file itself must parse (a reader that falls back to defaults would judge another config),
+        # and this run may write it (not --ignore-user-config): refused before anything is built.
+        require_writable_config(target / "config.yaml")
         document = copy.deepcopy(_config_document(target))
     except (OSError, RuntimeError, ValueError) as exc:  # a parse error comes back as RuntimeError
         return {}, f"The Webapp was not turned on: {exc}"
@@ -451,7 +452,10 @@ def _restart_gateway(target: Path) -> str | None:
     name = profile_name_for_home(target)
     # Pinned to the gateway's home with that home's own credentials: it may start the gateway again.
     env = keep_deployment_stamps(served_profile_child_env(target_home=target, inherit_credentials=True))
-    command = runtime_command(get_project_root(), [*(["-p", name] if name else []), *RESTART_COMMAND.split()[1:]])
+    # --detach: a gateway started by hand is replaced the way `gateway ensure` starts one, instead of
+    # running in this piped child until the timeout kills it; a service manager ignores it.
+    command = runtime_command(get_project_root(),
+                              [*(["-p", name] if name else []), *RESTART_COMMAND.split()[1:], "--detach"])
     try:
         done = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
                               errors="replace", timeout=_RESTART_TIMEOUT_SECONDS, check=False)
@@ -482,21 +486,6 @@ def _settled_status(target: Path) -> dict:
     return status
 
 
-def _serves_elsewhere(target: Path) -> bool:
-    """Whether *target*'s running gateway serves the Webapp on another address or port than its config
-    names now (it reads the config only when it starts)."""
-    from gateway.webapp_listener import bind_origin, webapp_settings
-    status = _settled_status(target)
-    if status.get("state") != "serving" or not status.get("url"):
-        return False
-    settings = webapp_settings(target)
-    try:
-        port = urlsplit(status["url"]).port
-    except ValueError:
-        return True
-    return port != settings.port or bind_origin(settings.host, settings.port) != status.get("address")
-
-
 def _restart_once(target: Path) -> str | None:
     """Restart *target*'s gateway and wait until it answers and is past starting the Webapp; why it
     could not, else None."""
@@ -509,15 +498,19 @@ def _restart_once(target: Path) -> str | None:
 
 def _launch(target: Path, home: Path, *, moved: bool) -> dict | None:
     """Start *target*'s gateway and ask it for a launch link; None once a failure is printed. *moved*:
-    the config now names another address or port, so a gateway serving the Webapp elsewhere restarts
-    first. A gateway that started before the Webapp was turned on restarts once and is asked again;
-    when that restart fails, the command says to run it."""
+    this run saved another ``webapp.host`` or ``webapp.port``, so a gateway already running restarts
+    first, whatever it serves now: the status it reports names no loopback or wildcard bind, so it
+    cannot tell ``127.0.0.1`` from ``0.0.0.0``, and an unavailable Webapp (a port in use, a bind
+    refused for want of sign-in) is fixed only by that restart. A gateway that started before the
+    Webapp was turned on restarts once and is asked again; when that restart fails, the command says
+    to run it. Never more than one restart."""
     from gateway.webapp_listener import webapp_settings
     try:
+        running = moved and _gateway_state(target) != "absent"  # read before _ensure starts one
         _ensure(target)
         restarted = False
-        if moved and _serves_elsewhere(target):
-            print("The gateway serves the Webapp at another address. Restarting it to apply the new one...")
+        if running:
+            print("The gateway reads webapp.host and webapp.port when it starts. Restarting it to apply them...")
             if (why := _restart_once(target)) is not None:
                 print(f"The restart failed ({why}). Run {RESTART_COMMAND} to serve the Webapp at the new address.")
                 return None

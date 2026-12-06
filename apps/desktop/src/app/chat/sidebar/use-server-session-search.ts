@@ -1,13 +1,16 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { searchSessions, type SessionSearchResult } from '@/hermes'
 import { ALL_PROFILES, normalizeProfileKey } from '@/store/profile'
 
 const SEARCH_DEBOUNCE_MS = 200
+const NO_MATCHES: SessionSearchResult[] = []
 
 export interface ServerSessionSearch {
   serverMatches: SessionSearchResult[]
   searchPending: boolean
+  searchFailed: boolean
+  retrySearch: () => void
 }
 
 /**
@@ -17,42 +20,51 @@ export interface ServerSessionSearch {
  * profile is on screen. "All profiles" asks the primary as before.
  */
 export function useServerSessionSearch(query: string, profileScope: string): ServerSessionSearch {
-  const [serverMatches, setServerMatches] = useState<SessionSearchResult[]>([])
-  const [searchPending, setSearchPending] = useState(false)
+  const [attempt, setAttempt] = useState(0)
   const profile = profileScope === ALL_PROFILES ? null : normalizeProfileKey(profileScope)
+  const request = useMemo(() => ({ query, profile, attempt }), [query, profile, attempt])
+
+  const [outcome, setOutcome] = useState<{
+    request: typeof request
+    matches: SessionSearchResult[]
+    failed: boolean
+  } | null>(null)
 
   useEffect(() => {
-    if (!query) {
-      setServerMatches([])
-      setSearchPending(false)
-
+    if (!request.query) {
       return
     }
 
     let cancelled = false
 
-    setSearchPending(true)
-
-    const id = window.setTimeout(() => {
-      void searchSessions(query, profile)
-        .then(res => {
+    const timeout = window.setTimeout(() => {
+      void searchSessions(request.query, request.profile).then(
+        result => {
           if (!cancelled) {
-            setServerMatches(res.results)
+            setOutcome({ request, matches: result.results, failed: false })
           }
-        })
-        .catch(() => undefined)
-        .finally(() => {
+        },
+        () => {
           if (!cancelled) {
-            setSearchPending(false)
+            setOutcome({ request, matches: NO_MATCHES, failed: true })
           }
-        })
+        }
+      )
     }, SEARCH_DEBOUNCE_MS)
 
     return () => {
       cancelled = true
-      window.clearTimeout(id)
+      window.clearTimeout(timeout)
     }
-  }, [query, profile])
+  }, [request])
 
-  return { searchPending, serverMatches }
+  // Do not display old hits even for the render before the effect runs.
+  const current = query && outcome?.request === request ? outcome : null
+
+  return {
+    searchPending: Boolean(query) && !current,
+    searchFailed: current?.failed ?? false,
+    serverMatches: current?.matches ?? NO_MATCHES,
+    retrySearch: () => setAttempt(value => value + 1)
+  }
 }

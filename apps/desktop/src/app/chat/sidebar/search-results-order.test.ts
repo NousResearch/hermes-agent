@@ -101,6 +101,23 @@ describe('mergeSearchResults', () => {
     expect(merged[0]).toBe(targetSession)
   })
 
+  it('deduplicates aliases of a loaded conversation without changing its rank', () => {
+    const byAnyId = new Map([
+      ['target-alias', targetSession],
+      [TARGET_ID, targetSession]
+    ])
+
+    const merged = mergeSearchResults(
+      [targetSession, quotingSession],
+      TARGET_ID,
+      [{ ...idHit, session_id: 'target-alias' }, idHit],
+      byAnyId,
+      false
+    )
+
+    expect(merged).toEqual([targetSession, quotingSession])
+  })
+
   it('maps an unloaded server hit with the backend last_active, not its start time', () => {
     const merged = mergeSearchResults([], TARGET_ID, [idHit], new Map(), false)
 

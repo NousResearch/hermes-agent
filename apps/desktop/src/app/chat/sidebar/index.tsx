@@ -269,12 +269,12 @@ export function mergeSearchResults(
   }
 
   for (const match of serverMatches) {
-    if (out.has(match.session_id)) {
-      continue
-    }
-
     const loaded = sessionByAnyId.get(match.session_id)
-    out.set(match.session_id, loaded ?? searchResultToSession(match))
+    const id = loaded?.id ?? match.session_id
+
+    if (!out.has(id)) {
+      out.set(id, loaded ?? searchResultToSession(match))
+    }
   }
 
   // Client-only matches that the server didn't return (e.g. cwd/git-branch
@@ -287,6 +287,24 @@ export function mergeSearchResults(
   }
 
   return [...out.values()]
+}
+
+function searchSectionFeedback(
+  pending: boolean,
+  failed: boolean,
+  emptyMessage: string,
+  retry: () => void
+) {
+  return {
+    emptyState: pending ? (
+      <SidebarSessionSkeletons />
+    ) : failed ? null : (
+      <div className="wrap-anywhere grid min-h-24 place-items-center rounded-lg px-2 text-center text-xs text-(--ui-text-tertiary)">
+        {emptyMessage}
+      </div>
+    ),
+    footer: failed ? <SidebarLoadErrorState onRetry={retry} /> : null
+  }
 }
 
 interface ChatSidebarProps extends React.ComponentProps<typeof Sidebar> {
@@ -658,7 +676,7 @@ export function ChatSidebar({
     [isPinnedSession, filtersNarrow, sessionMatchesFilters]
   )
 
-  const { searchPending, serverMatches } = useServerSessionSearch(trimmedQuery, searchScope)
+  const { searchPending, searchFailed, serverMatches, retrySearch } = useServerSessionSearch(trimmedQuery, searchScope)
 
   const searchResults = useMemo(
     () => mergeSearchResults(sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending),
@@ -1630,15 +1648,7 @@ export function ChatSidebar({
               <SidebarSessionsSection
                 activeSessionId={activeSidebarSessionId}
                 contentClassName={cn('flex min-h-0 flex-1 flex-col gap-px pb-1.75', SCROLL_Y)}
-                emptyState={
-                  searchPending ? (
-                    <SidebarSessionSkeletons />
-                  ) : (
-                    <div className="wrap-anywhere grid min-h-24 place-items-center rounded-lg px-2 text-center text-xs text-(--ui-text-tertiary)">
-                      {s.noMatch(trimmedQuery)}
-                    </div>
-                  )
-                }
+                {...searchSectionFeedback(searchPending, searchFailed, s.noMatch(trimmedQuery), retrySearch)}
                 label={s.results}
                 onArchiveSession={onArchiveSession}
                 onBranchSession={onBranchSession}

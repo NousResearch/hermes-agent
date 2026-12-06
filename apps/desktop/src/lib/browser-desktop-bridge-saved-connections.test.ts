@@ -7,11 +7,15 @@ import { $defaultProfileRoute, setDefaultProfile } from '@/store/default-profile
 import { $connection, workspaceCwdForNewSession } from '@/store/session'
 import { dropTilesForProfile } from '@/store/session-states'
 import { providePortalPresentation } from '@/store/shell-presentation'
+import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
+import { browserOpensWebappWindows, stubBroadcastChannels } from '@/test/webapp-windows'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
+import { WEBAPP_LAUNCH_REQUIRED } from './browser-launch-session'
 import { dropBrowserProfilePrefs, migrateBrowserProfilePrefs } from './browser-profile-prefs'
 import { RELAYED_ROSTER_TIMEOUT_MS } from './browser-saved-connections'
 import { UnservedProfileError } from './browser-served-profiles'
+import { BrowserReauthRequiredError } from './browser-transport'
 
 type RelayWindow = Window & {
   __HERMES_AUTH_REQUIRED__?: boolean
@@ -154,9 +158,11 @@ afterEach(() => {
   delete win.__HERMES_AUTH_REQUIRED__
   delete win.__HERMES_BASE_PATH__
   delete win.__HERMES_UI_SURFACE__
+  clearWebappSession()
   Reflect.deleteProperty(win, 'hermesDesktop')
   document.documentElement.removeAttribute('data-hermes-desktop-host')
   window.localStorage.clear()
+  window.history.replaceState(null, '', '/#/')
   $connection.set(null)
   $defaultProfileRoute.set(null)
   vi.useRealTimers()
@@ -410,10 +416,113 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     expect($defaultProfileRoute.get()).toEqual(hubDefault)
   })
 
-  it('opens a relayed chat in this tab only, not in a window that boots on this gateway', async () => {
-    servingGateway()
+  it('opens a relayed session in a new window with its validated connectionId and profile without touching the opener', async () => {
+    const requests = servingGateway()
+    window.history.replaceState(null, '', '/hermes?profile=default#/local-chat')
     const desktop = install()
     await desktop.connections!.list()
+    const openerConn = await desktop.getConnection()
+    $connection.set(openerConn)
+    const { open } = browserOpensWebappWindows()
+
+    const requestsBeforeOpen = requests.length
+    const result = await desktop.openSessionWindow('m1', { connectionId: 'mini', profile: 'research', watch: true })
+
+    expect(result).toEqual({ ok: true })
+    expect(requests.length).toBe(requestsBeforeOpen)
+    expect(open).toHaveBeenCalledOnce()
+    const [rawUrl, target, features] = open.mock.calls[0]
+    const url = new URL(String(rawUrl))
+    expect(url.pathname).toBe('/hermes')
+    expect(url.searchParams.get('win')).toBe('secondary')
+    expect(url.searchParams.get('connectionId')).toBe('mini')
+    expect(url.searchParams.get('profile')).toBe('research')
+    expect(url.searchParams.get('watch')).toBe('1')
+    expect(url.hash).toBe('#/m1')
+    expect(target).toBe('_blank')
+    expect(features).toBe('noopener,noreferrer')
+    expect($connection.get()).toBe(openerConn)
+    expect(window.location.href).toContain('/hermes?profile=default#/local-chat')
+  })
+
+  it('loads saved connections before validating a relayed pop-out when the cache is cold, and refuses unknown or untrusted ids', async () => {
+    servingGateway()
+    window.history.replaceState(null, '', '/hermes?profile=default#/local-chat')
+    const desktop = install()
+    const { open } = browserOpensWebappWindows()
+
+    const opened = await desktop.openSessionWindow('m1', { connectionId: 'mini', profile: 'research' })
+    expect(opened).toEqual({ ok: true })
+    expect(open).toHaveBeenCalledOnce()
+    open.mockClear()
+
+    for (const badId of ['deleted-mini', 'https://evil.example', '../local']) {
+      const refused = await desktop.openSessionWindow('m1', { connectionId: badId, profile: 'research' })
+      expect(refused.ok).toBe(false)
+      expect(refused.error).toContain(`No connection with id "${badId}"`)
+    }
+
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('hands a relayed pop-out through /webapp/window under privateSession without putting any token in the URL', async () => {
+    const token = 't'.repeat(43)
+    const ticket = 'w'.repeat(43)
+    win.__HERMES_BASE_PATH__ = '/hermes'
+    win.__HERMES_UI_SURFACE__ = 'webapp'
+    seedWebappSession(token)
+    window.history.replaceState(null, '', '/hermes?profile=default#/local-chat')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL, init?: RequestInit) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (url.pathname === '/hermes/api/webapp/window-ticket' && init?.method === 'POST') {
+          return json({ ticket })
+        }
+
+        return json({})
+      })
+    )
+    stubBroadcastChannels()
+    const open = vi.spyOn(window, 'open').mockImplementation(raw => {
+      const handoff = new URL(String(raw))
+      const params = new URLSearchParams(handoff.hash.slice(1))
+      const ch = new BroadcastChannel(`hermes.webapp.window:${params.get('channel')}`)
+      ch.onmessage = event => {
+        if (event.data?.ticket) {
+          ch.postMessage({ type: 'done' })
+          ch.close()
+        }
+      }
+      queueMicrotask(() => ch.postMessage({ type: 'ready' }))
+
+      return null
+    })
+
+    expect(installBrowserDesktopBridge()).toBe(true)
+    const desktop = win.hermesDesktop!
+    await desktop.connections!.list()
+
+    const result = await desktop.openSessionWindow('m1', { connectionId: 'mini', profile: 'research' })
+    expect(result).toEqual({ ok: true })
+    const handoffUrl = new URL(String(open.mock.calls[0]?.[0]))
+    expect(handoffUrl.pathname).toBe('/hermes/webapp/window')
+    expect(handoffUrl.href).not.toContain(token)
+    expect(handoffUrl.href).not.toContain(ticket)
+    const fragment = new URLSearchParams(handoffUrl.hash.slice(1))
+    const query = new URLSearchParams(fragment.get('query') || '')
+    expect(query.get('win')).toBe('secondary')
+    expect(query.get('connectionId')).toBe('mini')
+    expect(query.get('profile')).toBe('research')
+    expect(fragment.get('route')).toBe('/m1')
+  })
+
+  it('preserves the refusal for another gateway when the host serves no saved connections (standalone dashboard)', async () => {
+    servingGateway()
+    const desktop = install({ surface: 'dashboard' })
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
 
     const result = await desktop.openSessionWindow('m1', { connectionId: 'mini', profile: 'research' })
@@ -426,6 +535,33 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     const redesigned = await desktop.openSessionWindow('m1', { connectionId: 'mini', profile: 'research' })
 
     expect(redesigned.error).toBe('A chat on another machine opens in this tab, not in a new window.')
+  })
+
+  it('surfaces sign-in and launch-required errors instead of swallowing them into missing-connection errors', async () => {
+    win.__HERMES_BASE_PATH__ = '/hermes'
+    win.__HERMES_UI_SURFACE__ = 'webapp'
+    vi.stubGlobal('fetch', vi.fn())
+    expect(installBrowserDesktopBridge()).toBe(true)
+
+    await expect(
+      win.hermesDesktop!.getConnectionFor!({ connectionId: 'mini', profile: 'research' })
+    ).rejects.toThrow(WEBAPP_LAUNCH_REQUIRED)
+
+    Reflect.deleteProperty(win, 'hermesDesktop')
+    document.documentElement.removeAttribute('data-hermes-desktop-host')
+    win.__HERMES_AUTH_REQUIRED__ = true
+    window.addEventListener('hermes:browser-reauth-required', event => event.preventDefault(), { once: true })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        json({ detail: 'Sign in required', error: 'session_expired', login_url: '/hermes/login?next=%2F' }, 401)
+      )
+    )
+    expect(installBrowserDesktopBridge()).toBe(true)
+
+    await expect(
+      win.hermesDesktop!.getConnectionFor!({ connectionId: 'mini', profile: 'research' })
+    ).rejects.toBeInstanceOf(BrowserReauthRequiredError)
   })
 
   it('lists the profiles of every saved gateway in the agent roster', async () => {

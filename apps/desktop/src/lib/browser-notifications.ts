@@ -9,7 +9,11 @@
  * it, a plain-http LAN address does not.
  */
 
+import { sessionWindowKey } from '@/lib/browser-window'
 import { flagTabAttention } from '@/store/browser-tab-attention'
+import { $connection } from '@/store/session'
+import { runtimeSessionOwner } from '@/store/session-states'
+import { windowConnectionOverride, windowProfileOverride } from '@/store/windows'
 
 export type BrowserNotificationPermission = 'default' | 'denied' | 'granted' | 'insecure' | 'unsupported'
 
@@ -52,8 +56,10 @@ export function onBrowserFocusSession(callback: FocusSessionListener): () => voi
 
 export interface BrowserNotifyPayload {
   body?: string
+  connectionId?: null | string
   focusSessionId?: string
   kind?: string
+  profile?: null | string
   sessionId?: string
   tag?: string
   title?: string
@@ -70,11 +76,23 @@ export function showBrowserNotification(payload: BrowserNotifyPayload): boolean 
   }
 
   const focusSessionId = payload.focusSessionId || payload.sessionId
+  const owner = payload.sessionId ? runtimeSessionOwner(payload.sessionId) : null
+  const ownerConnectionId = owner && typeof owner === 'object' ? owner.connectionId : null
+  const ownerProfile = owner && typeof owner === 'object' ? owner.profile : owner
+  const connection = $connection.get()
+  const scopeTag = focusSessionId
+    ? sessionWindowKey({
+        connectionId: payload.connectionId ?? ownerConnectionId ?? connection?.connectionId ?? windowConnectionOverride(),
+        profile: payload.profile ?? ownerProfile ?? connection?.profile ?? windowProfileOverride(),
+        sessionId: focusSessionId
+      })
+    : (payload.tag ?? '')
 
   const notification = new Notification(title, {
     body: payload.body,
-    // One OS entry per session+kind: a replayed event replaces, never stacks.
-    tag: `hermes:${payload.kind ?? ''}:${focusSessionId ?? payload.tag ?? ''}`
+    // One OS entry per (connectionId, profile, sessionId)+kind: a replayed event
+    // replaces, never stacks, while local and relayed sessions never collide.
+    tag: `hermes:${payload.kind ?? ''}:${scopeTag}`
   })
 
   notification.onclick = () => {

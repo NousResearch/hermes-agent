@@ -19,6 +19,7 @@ import {
   machineOrderKey
 } from '@/store/portal-agent-order'
 import { $profiles, defaultAgentDisplayName } from '@/store/profile'
+import { secondaryWindowOwnerRoute } from '@/store/windows'
 
 import { gatewayLabel } from './gateway-group-model'
 
@@ -103,8 +104,9 @@ export function useSimplifiedOwner() {
   const roster = useStore($fleetRoster)
   const activeConnection = useStore($activeConnectionId)
   const apiScope = useStore($apiRequestScope)
+  const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId ?? null
 
-  return apiScope.connectionId ?? roster?.primaryConnectionId ?? activeConnection ?? registry?.primary ?? null
+  return pinnedConnectionId ?? apiScope.connectionId ?? roster?.primaryConnectionId ?? activeConnection ?? registry?.primary ?? null
 }
 
 /** One display label per machine for every consumer (sidebar, picker, conversation header): the
@@ -155,10 +157,16 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
   // Rebuilt only when an input that can change the roster, its chats or its order moves: typing in
   // search re-renders the sidebar without re-bucketing every session into every agent.
+  const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId ?? null
+
   return useMemo(() => {
     const agents = new Map<string, SimplifiedAgent>()
 
     for (const agent of roster?.agents ?? []) {
+      if (pinnedConnectionId && agent.connectionId !== pinnedConnectionId) {
+        continue
+      }
+
       const id = JSON.stringify([agent.connectionId, agent.profile])
       agents.set(id, {
         id,
@@ -237,6 +245,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     machineOrder,
     metaAll,
     owner,
+    pinnedConnectionId,
     profiles,
     registry,
     roster,

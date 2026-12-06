@@ -125,6 +125,21 @@ describe('redactBrowserLogText', () => {
         expected: 'X-Hermes-Session-Token: [REDACTED], status: 502',
         input: 'X-Hermes-Session-Token: multi chunk secret, status: 502',
         leaks: ['multi', 'chunk', 'secret']
+      },
+      {
+        expected: 'password: [REDACTED], status: 401',
+        input: "password: don't-share-this, status: 401",
+        leaks: ["don't", 'share', 'this']
+      },
+      {
+        expected: 'password: [REDACTED] status=401',
+        input: "password: can't stop won't stop status=401",
+        leaks: ["can't", 'stop', "won't"]
+      },
+      {
+        expected: 'X-API-Key: [REDACTED]; next=ok',
+        input: "X-API-Key: don't-leak-this; next=ok",
+        leaks: ["don't", 'leak', 'this']
       }
     ]
 

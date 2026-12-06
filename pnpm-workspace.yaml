@@ -36,6 +36,7 @@ minimumReleaseAgeExclude:
   - electron@44.10.2  # CVE-2026-111497 (Node2Shell, CISA KEV): 44.9.3 bundles vulnerable Node 24.22.0; 44.10.2 bundles 24.22.2
   - pele@1.13.0  # the desktop diagram swap was parity-checked on it (math labels need 1.8.0+)
   - cross-spawn@7.1.2  # GHSA-ghv9-86vm-4v8m (critical) + GHSA-m6qr-m48x-3xhh fixed in 7.1.0, GHSA-w3gc-668g-rf8f in 7.1.1; 7.1.2 fixes 7.1.0's Windows batch-file regression
+  - minimatch@11.0.10  # GHSA-g3hv-75wg-m249 + GHSA-c859-jr93-m5j4 + GHSA-3924-r96c-gp9w; patched release is younger than the 14-day quarantine
   - dompurify@3.5.0  # GHSA-hrxw-jjj6-2g2j (high, SAFE_FOR_TEMPLATES bypass); no 3.4.x fix will ship
   - tar@7.5.24  # GHSA-ph3c-p786-j4rp (high, non-finite PAX size); the other tar advisories need 8.x
 
@@ -59,6 +60,9 @@ overrides:
   yaml: 2.9.1
   vitest: 4.1.12
   '@vitest/mocker': 4.1.12
+  '@eslint/config-array>minimatch': 11.0.10
+  '@typescript-eslint/typescript-estree>minimatch': 11.0.10
+  'eslint>minimatch': 11.0.10
 
 allowBuilds:
   unicode-animations: false

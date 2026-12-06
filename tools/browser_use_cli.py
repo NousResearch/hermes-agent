@@ -888,7 +888,8 @@ def _env_listing(text: str) -> str:
         in_value = quote is not None or pem
         if quote is not None and quote in line:
             quote = None
-        if _PEM_BEGIN in line or _PEM_END in line:
+        # The harness skips a comment line, so a marker on one opens or closes nothing.
+        if not line.startswith("#") and (_PEM_BEGIN in line or _PEM_END in line):
             pem = line.rfind(_PEM_BEGIN) > line.rfind(_PEM_END)
         if not line or line.startswith("#") or "=" not in line:
             continue

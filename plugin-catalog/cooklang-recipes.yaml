@@ -1,0 +1,24 @@
+name: cooklang-recipes
+title: Cooklang Recipes
+repo: https://github.com/nftpoetrist/hermes-cooklang-recipes
+sha: d1a3652b71c439d8bb50caa30d6cc1096f1b8968
+description: "Lets the agent read your Cooklang recipes, offline and read-only: the plain-text .cook recipes and .menu meal plans that CookCLI and the Cooklang apps use, in the folders listed in plugins.entries.cooklang-recipes.settings.collections. cook_search finds recipes by words, ingredients and tags, and answers \"what can I cook?\" from ingredients on hand and the collection's pantry.conf; cook_recipe gives one recipe or menu scaled by servings or a factor, with its ingredients added up and its steps written out with amounts; cook_shopping_list adds up several recipes and menus, expands recipe references, and groups the list by aisle.conf. Parsing, scaling, references and adding up follow the Cooklang specification and its conventions: all 99 of the specification's canonical tests pass but one (where the test contradicts the grammar), and the reference parser cooklang-rs agrees on 412 of 413 real recipes, scaled at five factors. Standard library only. Not affiliated with the Cooklang project. Disclosure — reads only the folders you configure (it lists them for .cook and .menu files and reads those plus aisle.conf and pantry.conf); files over 1 MB, hidden files and links out of the folder are skipped. Writes nothing (shopping lists are returned, not saved), keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-cooklang-recipes#readme
+readme: true
+known_issues:
+  - "No unit conversion: 250 ml and 1 cup of the same ingredient are listed side by side, as the specification leaves conversion to applications."
+  - "CookCLI's .shopping-list and .shopping-checked files are not read or written, and recipe pictures are not reported."
+  - "Nothing is cached: each call reads the recipes again (about 0.15 s for a search over 413 recipes)."
+capabilities:
+  provides_tools:
+    - cook_search
+    - cook_recipe
+    - cook_shopping_list
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

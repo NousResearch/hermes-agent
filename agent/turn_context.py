@@ -211,6 +211,28 @@ def append_notes_to_multimodal_content(content: Any, notes: Optional[str]) -> bo
 _UNTITLED_PLATFORMS = frozenset({"cron"})
 
 
+def _runtime_matches_turn_start_or_fallback(agent: Any, main_runtime: dict) -> bool:
+    """True when the agent still runs the turn-start runtime, or the fallback it switched to
+    inside this turn (#161590). The validator exists so a stale background title request can't
+    reload a model the runtime already unloaded (#19027); an automatic fallback is not a user
+    model switch — the fallback route is the runtime that actually answered the turn, and the
+    title call reaches it through the auxiliary fallback chain. A later user switch (current
+    runtime matches neither the snapshot nor the recorded fallback route) still skips."""
+    if (
+        getattr(agent, "model", None) == main_runtime["model"]
+        and getattr(agent, "provider", None) == main_runtime["provider"]
+    ):
+        return True
+    if not getattr(agent, "_provider_fallback_active", False):
+        return False
+    route = getattr(agent, "_provider_fallback_route", None)
+    return (
+        isinstance(route, (list, tuple))
+        and len(route) == 2
+        and (getattr(agent, "model", None), getattr(agent, "provider", None)) == (route[0], route[1])
+    )
+
+
 def _maybe_title_session_at_turn_start(
     agent: Any, messages: list[Any], title_user_message: Optional[str] = None,
 ) -> None:
@@ -264,7 +286,8 @@ def _maybe_title_session_at_turn_start(
             k: getattr(agent, k, None)
             for k in ("model", "provider", "base_url", "api_key", "api_mode", "session_id")
         }
-        # See #19027.
+        # See #19027 and #161590: the validator also accepts the fallback this turn
+        # switched to, so a deferred upgrade still fires after a 429 failover.
         upgrade = maybe_auto_title(
             session_db,
             session_id,
@@ -276,10 +299,7 @@ def _maybe_title_session_at_turn_start(
             ),
             main_runtime=main_runtime,
             title_callback=getattr(agent, "_on_session_title", None),
-            runtime_validator=lambda: (
-                getattr(agent, "model", None) == main_runtime["model"]
-                and getattr(agent, "provider", None) == main_runtime["provider"]
-            ),
+            runtime_validator=lambda: _runtime_matches_turn_start_or_fallback(agent, main_runtime),
             title_preview=title_preview,
             persistence=persistence,
         )

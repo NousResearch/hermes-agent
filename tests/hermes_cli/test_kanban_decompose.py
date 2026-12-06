@@ -250,3 +250,68 @@ def test_decompose_returns_false_when_task_not_triage(kanban_home):
     assert outcome.ok is False
 
 
+
+
+# --- #109566: an already-decomposed triage card must not reach the aux LLM ---------------------
+
+
+def _loop_parked_decomposed_root(conn) -> str:
+    """Production shape: a root that already fanned out, then blocked twice on the same cause, so
+    the block-loop breaker parked it back in triage."""
+    tid = kb.create_task(conn, title="root that already fanned out")
+    with kb.write_txn(conn):
+        kb._append_event(conn, tid, "decomposed", {"child_ids": []})
+    assert kb.block_task(conn, tid, reason="needs an operator decision", kind="needs_input")
+    assert kb.unblock_task(conn, tid)
+    assert kb.block_task(conn, tid, reason="needs an operator decision", kind="needs_input")
+    assert kb.get_task(conn, tid).status == "triage"
+    return tid
+
+
+def test_decompose_already_decomposed_triage_card_skips_aux_call(kanban_home):
+    with kbc.connect() as conn:
+        tid = _loop_parked_decomposed_root(conn)
+
+    patches = _patch_list_profiles(["orchestrator"])
+    for p in patches:
+        p.start()
+    try:
+        with _patch_aux_client('{"fanout": false, "title": "rewritten"}') as aux:
+            outcome = decomp.decompose_task(tid, author="me")
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert aux.call_count == 0
+    assert outcome.ok is False
+    assert outcome.reason == decomp.ALREADY_DECOMPOSED
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, tid)
+    assert task.status == "triage"
+    assert task.title == "root that already fanned out"
+
+
+def test_list_triage_ids_exclude_decomposed(kanban_home):
+    with kbc.connect() as conn:
+        settled = _loop_parked_decomposed_root(conn)
+        fresh = kb.create_task(conn, title="rough idea", triage=True)
+
+    assert set(decomp.list_triage_ids()) == {settled, fresh}
+    assert decomp.list_triage_ids(exclude_decomposed=True) == [fresh]
+
+
+def test_specify_still_rewrites_an_already_decomposed_triage_card(kanban_home):
+    """The refusal names ``kanban specify`` as the manual route; it must keep working."""
+    from hermes_cli import kanban_specify
+
+    with kbc.connect() as conn:
+        tid = _loop_parked_decomposed_root(conn)
+
+    with _patch_aux_client('{"title": "re-scoped by a human", "body": "new spec"}'):
+        outcome = kanban_specify.specify_task(tid, author="me")
+
+    assert outcome.ok is True
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, tid)
+    assert task.status != "triage"
+    assert task.title == "re-scoped by a human"

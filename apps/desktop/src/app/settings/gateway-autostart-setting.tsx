@@ -2,7 +2,6 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { isLocalGatewayTarget } from '@/components/onboarding/gateway-autostart-offer'
-import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import type { GatewayServiceStatus } from '@/global'
 import { useI18n } from '@/i18n'
@@ -155,12 +154,7 @@ export function GatewayAutostartSetting() {
   const description =
     unavailable && !saving ? unavailable : installed || !status ? copy.description : copy.descriptionOff
   const statusHint =
-    status && !unavailable ? (
-      <span className="inline-flex items-center gap-1.5">
-        <StatusDot tone={saving ? 'warn' : installed ? 'good' : 'muted'} />
-        <span>{gatewayAutostartStatusText(status, saving, copy)}</span>
-      </span>
-    ) : undefined
+    status && !unavailable ? gatewayAutostartStatusText(status, saving, copy) : undefined
 
   return (
     <>

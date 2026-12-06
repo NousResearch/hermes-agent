@@ -1,7 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 
-import { StatusDot } from '@/components/status-dot'
 import { Switch } from '@/components/ui/switch'
 import type { GatewayServiceStatus, HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
@@ -146,9 +145,8 @@ export function GatewayAutostartCheckbox({
       htmlFor={id}
     >
       <span className="grid min-w-0 gap-0.5">
-        <span className="flex items-center gap-2 text-sm font-medium leading-snug text-foreground" id={`${id}-title`}>
-          <StatusDot tone={checked ? 'good' : 'muted'} />
-          <span>{copy.title}</span>
+        <span className="text-sm font-medium leading-snug text-foreground" id={`${id}-title`}>
+          {copy.title}
         </span>
         <span className="text-xs leading-snug text-muted-foreground" id={`${id}-description`}>
           {caption}

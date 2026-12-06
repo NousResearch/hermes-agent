@@ -816,7 +816,10 @@ def _orphaned_tool_calls(messages: list[Any], i: int) -> bool:
     if not ids:
         return False
     results: set = set()
-    for row in messages[i + 1:]:
+    # Index forward instead of slicing: a slice copies the whole remaining history for every
+    # tool-calling assistant row, quadratic over a long transcript though the scan stops early.
+    for j in range(i + 1, len(messages)):
+        row = messages[j]
         if not (isinstance(row, dict) and row.get("role") == "tool"):
             break
         results.add(_sanitize_tool_id(row.get("tool_call_id") or ""))

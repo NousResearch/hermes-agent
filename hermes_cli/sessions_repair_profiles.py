@@ -134,10 +134,12 @@ _FOLLOWS_SESSION = "follows its target session's decision; no separate answer"
 _ORPHAN_ROUTE = "target session is absent from this store; nothing to rekey it to"
 
 
-def _routing_rows_not_askable(plan: RepairPlan) -> set[str]:
-    """Subjects of routing rows the ask prompt must not ask about: ones that follow their target
-    session's own decision, and ones whose target session is gone (nothing to rename onto)."""
-    return {f.subject for f in plan.findings
+def _routing_rows_not_askable(plan: RepairPlan) -> set[tuple[str, str]]:
+    """(store, subject) pairs of routing rows the ask prompt must not ask about: ones that follow
+    their target session's own decision, and ones whose target session is gone (nothing to
+    rename onto). Keyed by store: two profile stores can hold the same row (a copied state.db),
+    and one store's non-askable copy must not silence the other's."""
+    return {(f.store, f.subject) for f in plan.findings
             if f.kind == "routing_legacy_main"
             and (f.reason == _FOLLOWS_SESSION
                  or (f.reason or "").startswith(_ORPHAN_ROUTE))}
@@ -782,7 +784,7 @@ def _drop_sessions_json_entry(path: Path, key: str) -> dict[str, int]:
 
 
 def resolve_ask_decisions(plan: RepairPlan, session: _Session, *, prompt: Optional[
-        Callable[[str], str]] = None) -> dict[tuple[str, str], str]:
+        Callable[[str], str]] = None) -> dict[tuple[str, str, str], str]:
     """``--legacy-main ask``: ask the operator per reported legacy_main row.
 
     Each row is shown with its key, session id, title and first user message (read live through the
@@ -799,11 +801,13 @@ def resolve_ask_decisions(plan: RepairPlan, session: _Session, *, prompt: Option
     """
     follows = _routing_rows_not_askable(plan)
     rows = [f for f in plan.findings if f.kind in ("legacy_main", "routing_legacy_main")
-            and not f.repairable and f.subject not in follows]
+            and not f.repairable and (f.store, f.subject) not in follows]
     if not rows:
         return {}
-    decisions: dict[tuple[str, str], str] = {}
-    briefs: dict[str, dict[str, Any]] = {}
+    # Keyed by (store, kind, subject): two profile stores can hold the same session id or route
+    # key (a copied state.db), and one store's answer must never decide the other's row.
+    decisions: dict[tuple[str, str, str], str] = {}
+    briefs: dict[tuple[str, str], dict[str, Any]] = {}
     by_store: dict[str, Store] = {}
     for finding in rows:
         store = plan.by_profile.get(finding.store)
@@ -812,10 +816,13 @@ def resolve_ask_decisions(plan: RepairPlan, session: _Session, *, prompt: Option
         by_store[finding.store] = store
     for name, store in by_store.items():
         # Routing rows brief the session their entry POINTS at (that is what the operator judges);
-        # session rows brief themselves.
+        # session rows brief themselves. Briefs stay keyed per store: two profile stores can hold
+        # the same session id (a copied state.db), and one copy's preview must not stand in for
+        # the other's.
         ids = [(f._ctx.get("pointed") or f.subject) for f in rows if f.store == name]
         try:
-            briefs.update(session.db(store).legacy_main_session_briefs(ids))
+            for sid, brief in session.db(store).legacy_main_session_briefs(ids).items():
+                briefs[(name, sid)] = brief
         except Exception:
             # A store that cannot answer keeps its rows report-only; the traceback names the store.
             logger.exception("repair-profiles: could not read ask briefs for %s", name)
@@ -823,7 +830,7 @@ def resolve_ask_decisions(plan: RepairPlan, session: _Session, *, prompt: Option
     remaining = rows[:]
     while remaining:
         finding = remaining.pop(0)
-        brief = briefs.get(finding._ctx.get("pointed") or finding.subject) or {}
+        brief = briefs.get((finding.store, finding._ctx.get("pointed") or finding.subject)) or {}
         store = by_store.get(finding.store)
         if store is None:
             finding.reason = "kept: its store is not part of this scan"
@@ -845,23 +852,23 @@ def resolve_ask_decisions(plan: RepairPlan, session: _Session, *, prompt: Option
             # asked and every row after it are kept and say why. Interrupting is a decision to
             # stop answering, not to discard what was already answered.
             finding.reason = "kept: run interrupted before it was answered"
-            decisions[(finding.kind, finding.subject)] = "interrupted"
+            decisions[(finding.store, finding.kind, finding.subject)] = "interrupted"
             for leftover in remaining:
                 leftover.reason = "kept: run interrupted before it was asked"
-                decisions[(leftover.kind, leftover.subject)] = "interrupted"
+                decisions[(leftover.store, leftover.kind, leftover.subject)] = "interrupted"
             return decisions
         if answer == "r":
-            decisions[(finding.kind, finding.subject)] = "r"
+            decisions[(finding.store, finding.kind, finding.subject)] = "r"
             finding.action = f"rekey to agent:{store.profile}:"
             finding.reason = None
             finding._fix = _ask_rekey_fix(finding, store)
         else:
-            decisions[(finding.kind, finding.subject)] = "k"
+            decisions[(finding.store, finding.kind, finding.subject)] = "k"
             finding.reason = "kept by the operator (--legacy-main ask)"
     return decisions
 
 
-def carry_ask_decisions(plan: RepairPlan, decisions: dict[tuple[str, str], str]) -> None:
+def carry_ask_decisions(plan: RepairPlan, decisions: dict[tuple[str, str, str], str]) -> None:
     """Re-apply recorded ``ask`` answers to a freshly rescanned plan (the interactive path rescans
     writable after the prompt; the answers belong to the new findings, not the discarded ones)."""
     if not decisions:
@@ -872,7 +879,7 @@ def carry_ask_decisions(plan: RepairPlan, decisions: dict[tuple[str, str], str])
             continue
         if finding.subject in follows:
             continue
-        answer = decisions.get((finding.kind, finding.subject))
+        answer = decisions.get((finding.store, finding.kind, finding.subject))
         if answer != "r":
             if answer == "k":
                 finding.reason = "kept by the operator (--legacy-main ask)"

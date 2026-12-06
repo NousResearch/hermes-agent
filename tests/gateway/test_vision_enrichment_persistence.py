@@ -2,6 +2,8 @@
 it rides the API-bound user message and its ``api_content`` sidecar, while the durable row keeps the
 typed text plus ``@image:<path>`` refs, the form Desktop and Mobile render as a thumbnail."""
 from copy import deepcopy
+from datetime import UTC, datetime
+from types import SimpleNamespace
 import json
 
 import pytest
@@ -35,18 +37,26 @@ def _vision(outcome):
     return analyze
 
 
-async def _prepare(monkeypatch, tmp_path, text, outcome):
-    monkeypatch.setattr("tools.vision_tools.vision_analyze_tool", _vision(outcome))
+def _image(tmp_path):
     image = tmp_path / "native-inputs" / "abc" / "upload_photo.jpeg"
-    image.parent.mkdir(parents=True)
+    image.parent.mkdir(parents=True, exist_ok=True)
     image.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
+    return image
+
+
+async def _prepare(monkeypatch, tmp_path, text, outcome, timestamps=False, **event_fields):
+    monkeypatch.setattr("tools.vision_tools.vision_analyze_tool", _vision(outcome))
+    monkeypatch.setattr("gateway.run._message_timestamps_enabled", lambda _cfg=None: timestamps)
+    image = _image(tmp_path)
+    media = event_fields.pop("media", [(str(image), "image/jpeg")])
     source = SessionSource(platform=Platform.LOCAL, chat_id="desk", chat_type="dm", user_id="u1")
     event = MessageEvent(text=text, source=source, message_type=MessageType.PHOTO,
-                         media_urls=[str(image)], media_types=["image/jpeg"])
+                         media_urls=[m[0] for m in media], media_types=[m[1] for m in media],
+                         timestamp=datetime.fromtimestamp(STAMP, tz=UTC), **event_fields)
     runner = _runner()
     model_text = await runner._prepare_inbound_message_text(event=event, source=source, history=[])
-    message_text, persist, _ts = runner._hmwa_apply_message_timestamp(event, model_text)
-    return str(image), message_text, persist
+    message_text, persist, ts = runner._hmwa_apply_message_timestamp(event, model_text)
+    return str(image), message_text, persist, ts
 
 
 NOTE_MARKERS = {
@@ -60,7 +70,7 @@ NOTE_MARKERS = {
 @pytest.mark.parametrize("outcome", sorted(NOTE_MARKERS))
 @pytest.mark.parametrize("text", ["ios-7 image attached", ""])
 async def test_vision_note_rides_model_text_but_not_persisted_content(monkeypatch, tmp_path, outcome, text):
-    image, message_text, persist = await _prepare(monkeypatch, tmp_path, text, outcome)
+    image, message_text, persist, _ts = await _prepare(monkeypatch, tmp_path, text, outcome)
 
     assert NOTE_MARKERS[outcome] in message_text and image in message_text
     assert message_text.endswith(text)
@@ -123,15 +133,17 @@ def _user_inputs(payload):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["ok", "fail"])
+@pytest.mark.parametrize("timestamps", [False, True])
+@pytest.mark.parametrize("outcome", sorted(NOTE_MARKERS))
 @pytest.mark.parametrize("text", ["ios-7 image attached", ""])
 async def test_stored_row_is_clean_and_sidecar_replays_byte_identical(
-        monkeypatch, tmp_path, chat_agent, outcome, text):
-    image, message_text, persist = await _prepare(monkeypatch, tmp_path, text, outcome)
+        monkeypatch, tmp_path, chat_agent, outcome, text, timestamps):
+    image, message_text, persist, ts = await _prepare(monkeypatch, tmp_path, text, outcome, timestamps)
     make_agent, captured, db, sid = chat_agent
+    assert message_text.startswith("[") and (message_text != persist)
 
     result = make_agent().run_conversation(message_text, conversation_history=[], task_id="t1",
-                                           persist_user_message=persist, persist_user_timestamp=STAMP)
+                                           persist_user_message=persist, persist_user_timestamp=ts)
     assert result["completed"]
     first_user = _user_inputs(captured[0])
     assert len(first_user) == 1 and NOTE_MARKERS[outcome] in json.dumps(first_user[0])
@@ -143,9 +155,64 @@ async def test_stored_row_is_clean_and_sidecar_replays_byte_identical(
     assert "[The user sent an image" not in user_row["content"]
     assert user_row["api_content"] == message_text
 
-    replay, _observed = _build_gateway_agent_history(rows, inject_timestamps=False)
+    replay, _observed = _build_gateway_agent_history(rows, inject_timestamps=timestamps)
+    assert replay[0]["api_content"] == message_text
     result = make_agent().run_conversation("second question", conversation_history=replay, task_id="t2",
                                            persist_user_message="second question", persist_user_timestamp=STAMP + 30)
     assert result["completed"]
     assert _user_inputs(captured[1])[0] == first_user[0]
     assert captured[1]["input"][:len(captured[0]["input"])] == captured[0]["input"]
+
+
+def test_timestamp_change_still_drops_a_sidecar_without_the_current_stamp():
+    """A sidecar sent with no stamp (toggle turned on later) or another stamp is rewritten, as before."""
+    row = {"role": "user", "content": "caption\n@image:/x.png", "timestamp": STAMP,
+           "api_content": "[The user sent an image~ ...]\n\ncaption"}
+    replay, _ = _build_gateway_agent_history([row], inject_timestamps=True)
+    assert "api_content" not in replay[0] and replay[0]["content"].endswith("caption\n@image:/x.png")
+    other_stamp = dict(row, api_content="[Mon 2001-01-01 00:00 UTC] [The user sent an image~ ...]\n\ncaption")
+    replay, _ = _build_gateway_agent_history([other_stamp], inject_timestamps=True)
+    assert "api_content" not in replay[0]
+    replay, _ = _build_gateway_agent_history([row], inject_timestamps=False)
+    assert replay[0]["api_content"] == row["api_content"]
+
+
+@pytest.mark.asyncio
+async def test_existing_ref_is_not_repeated(monkeypatch, tmp_path):
+    image = _image(tmp_path)
+    _image_path, _message, persist, _ts = await _prepare(monkeypatch, tmp_path, f"check this\n@image:{image}", "ok")
+    assert persist == f"check this\n@image:{image}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", ["reply", "video"])
+async def test_image_only_turn_with_other_context_has_no_blank_run(monkeypatch, tmp_path, extra):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"fake-mp4")
+    fields = ({"reply_to_message_id": "m1", "reply_to_text": "earlier msg"} if extra == "reply" else
+              {"media": [(str(_image(tmp_path)), "image/jpeg"), (str(video), "video/mp4")]})
+    image, _message, persist, _ts = await _prepare(monkeypatch, tmp_path, "", "ok", **fields)
+    assert "\n\n\n" not in persist and "[The user sent an image" not in persist
+    assert persist.endswith(f"\n@image:{image}")
+
+
+@pytest.mark.parametrize("recovery", ["tool_tail", "resume_pending"])
+def test_recovery_turn_keeps_the_durable_text(monkeypatch, recovery):
+    """An interrupted-turn recovery wraps the model text but stores the inbound durable form."""
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.turn_context import TurnContext
+    monkeypatch.setattr("gateway.run._is_fresh_gateway_interruption", lambda *a, **k: True)
+    entries = {"k1": SimpleNamespace(resume_pending=True, resume_reason="restart_timeout",
+                                     last_resume_marked_at=STAMP)} if recovery == "resume_pending" else {}
+    runner = SimpleNamespace(session_store=SimpleNamespace(_entries=entries), _delivery_adapter_for=lambda _s: None)
+    source = SessionSource(platform=Platform.LOCAL, chat_id="desk", chat_type="dm", user_id="u1")
+    note = "[The user sent an image~ Here's what I can see:\nA bike.]\n[If you need a closer look ~]"
+    ctx = TurnContext(message=f"{note}\n\ncheck this photo", context_prompt="", history=[], source=source,
+                      session_id="s1", session_key="k1", run_generation=1,
+                      persist_user_message="check this photo\n@image:/x.png", persist_user_timestamp=STAMP)
+    turn = TurnRunner(runner, ctx)
+    turn._prepend_pending_note = lambda _attr: None
+    tail = [{"role": "tool", "content": "ok"}] if recovery == "tool_tail" else [{"role": "assistant", "content": "hi"}]
+    persist, _ts = turn._prepare_turn_message(tail)
+    assert persist == "check this photo\n@image:/x.png"
+    assert note in ctx.message and ctx.message != f"{note}\n\ncheck this photo"

@@ -83,8 +83,11 @@ def durable_user_text(event: Any, message_text: Any) -> Any:
         return text
     from agent.context_references import format_reference_value
     note, image_paths = vision
-    authored = text.replace(note, "", 1)
-    refs = "\n".join(f"@image:{format_reference_value(p)}" for p in image_paths if os.path.exists(p))
+    authored = text.replace(note, "", 1).rstrip("\n")
+    present = set(authored.splitlines())
+    refs = "\n".join(dict.fromkeys(
+        ref for ref in (f"@image:{format_reference_value(p)}" for p in image_paths if os.path.exists(p))
+        if ref not in present))
     if not refs:
         return authored or text
     return f"{authored}\n{refs}" if authored else refs

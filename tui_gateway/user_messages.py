@@ -30,7 +30,10 @@ _TURN_ERROR_CODE_COPY: dict[str, tuple[str, str]] = {
     "payload_too_large": ("The request was too large for this model", "Run /compress, then /retry."),
     "model_not_found": ("The model provider does not know this model", "Pick another model with /model."),
     "content_policy_blocked": ("The model provider refused this request (content policy)", "Rephrase and send again."),
-    "provider_policy_blocked": ("The model provider refused this request (account policy)", "Switch with /model."),
+    "provider_policy_blocked": (
+        "The model provider refused this request under its own policy",
+        "Reword the message or switch with /model.",
+    ),
     "guardrail_blocked": ("The model provider's prompt-injection guardrail blocked the request (not your key)",
                           "Change the guardrail to Redact or Flag in the provider's settings, or switch with /model."),
     "format_error": ("The model provider rejected the request format", "Try /retry; if it persists, switch with /model."),

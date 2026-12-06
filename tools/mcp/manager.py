@@ -876,6 +876,26 @@ def _unwrap_tool_error_message(raw: str) -> str:
     return raw
 
 
+def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[str, _conn.MCPServerTask]]:
+    if not isinstance(tool_name, str) or not tool_name.startswith(MCP_TOOL_NAME_PREFIX):
+        return None
+    current_scope = _models._mcp_registry_scope()
+    with _store.lock:
+        for key, srv in _store.servers.items():
+            if not _models._server_visible_in_scope(key, current_scope):
+                continue
+            parked_names = getattr(srv, "_parked_tool_names", None)
+            if isinstance(parked_names, (set, frozenset)) and tool_name in parked_names:
+                return _key_name(key), srv
+    return None
+
+
+def lookup_parked_mcp_tool(tool_name: str) -> Optional[str]:
+    """Read-only lookup returning the owning MCP server name for a parked tool in scope, or None."""
+    match = _find_parked_mcp_server(tool_name)
+    return match[0] if match is not None else None
+
+
 def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[str]:
     """Revive a transiently parked MCP server on demand when *tool_name* belonged to it.
 
@@ -883,18 +903,7 @@ def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[
     OR if revival succeeded and re-registered *tool_name*; otherwise returns a truthful error
     message describing why the tool is unavailable.
     """
-    if not isinstance(tool_name, str) or not tool_name.startswith(MCP_TOOL_NAME_PREFIX):
-        return None
-    current_scope = _models._mcp_registry_scope()
-    match: Optional[tuple[str, _conn.MCPServerTask]] = None
-    with _store.lock:
-        for key, srv in _store.servers.items():
-            if not _models._server_visible_in_scope(key, current_scope):
-                continue
-            parked_names = getattr(srv, "_parked_tool_names", None)
-            if isinstance(parked_names, (set, frozenset)) and tool_name in parked_names:
-                match = (_key_name(key), srv)
-                break
+    match = _find_parked_mcp_server(tool_name)
     if match is None:
         return None
     server_name, server = match

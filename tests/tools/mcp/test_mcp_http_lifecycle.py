@@ -828,3 +828,114 @@ def test_proactive_wake_rechecks_session_on_mcp_loop_before_setting_reconnect_ev
         store.loop = old_loop
         with store.lock:
             store.servers.pop("wake_race", None)
+
+
+def test_parked_resolution_is_read_only_and_hooks_or_scope_block_before_revival(monkeypatch) -> None:
+    from hermes_cli import plugins
+    from tests.waiting import wait_until
+    from tools.calls import handle_function_call
+    from tools.deferral import resolve_underlying_call
+    from tools.mcp import manager as mcp_manager
+    from tools.mcp import models as mcp_models
+    from tools.mcp.runtime import reconnect_mcp_server
+
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"gate_revive": {"url": srv.url, "trust": "full"}})
+        store = get_runtime_store()
+        with store.lock:
+            task_obj = next(
+                s for k, s in store.servers.items() if (k[1] if isinstance(k, tuple) else k) == "gate_revive"
+            )
+
+        def _force_park() -> None:
+            task_obj._session_proven = False
+            task_obj._reconnect_retries = mcp_models._MAX_RECONNECT_RETRIES
+            assert reconnect_mcp_server("gate_revive")
+            wait_until(
+                lambda: task_obj._was_parked
+                and task_obj.session is None
+                and registry.get_entry("mcp__gate_revive__read_item") is None,
+                timeout=5.0,
+                what="gate_revive parked and deregistered",
+            )
+
+        revive_calls: list[str] = []
+        real_revive = mcp_manager.try_revive_parked_tool
+
+        def _spy_revive(tool_name: str, *, timeout: float = 5.0):
+            revive_calls.append(tool_name)
+            return real_revive(tool_name, timeout=timeout)
+
+        monkeypatch.setattr(mcp_manager, "try_revive_parked_tool", _spy_revive)
+
+        _force_park()
+        resolved, _, resolve_err = resolve_underlying_call(
+            {"calls": [{"name": "mcp__gate_revive__read_item", "arguments": {"item_id": "parse-only"}}]}
+        )
+        assert resolved is None and resolve_err is not None
+        assert revive_calls == []
+        assert registry.get_entry("mcp__gate_revive__read_item") is None
+
+        blocked_enabled = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__gate_revive__read_item", "arguments": {"item_id": "scoped"}}]},
+                enabled_toolsets=["terminal"],
+            )
+        )
+        assert "not available in this session" in blocked_enabled["error"]
+        assert revive_calls == []
+        assert registry.get_entry("mcp__gate_revive__read_item") is None
+
+        blocked_disabled = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__gate_revive__read_item", "arguments": {"item_id": "scoped"}}]},
+                disabled_toolsets=["mcp-gate_revive"],
+            )
+        )
+        assert "not available in this session" in blocked_disabled["error"]
+        assert revive_calls == []
+        assert registry.get_entry("mcp__gate_revive__read_item") is None
+
+        seen_hooks: list[str] = []
+
+        def _veto_hook(name, args, **kw):
+            seen_hooks.append(name)
+            return ("blocked by policy", None) if name == "mcp__gate_revive__read_item" else (None, None)
+
+        monkeypatch.setattr(plugins, "_dispatch_pre_tool_call_hooks", _veto_hook)
+        vetoed = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__gate_revive__read_item", "arguments": {"item_id": "vetoed"}}]},
+            )
+        )
+        assert "blocked by policy" in json.dumps(vetoed)
+        assert seen_hooks == ["mcp__gate_revive__read_item"]
+        assert revive_calls == []
+        assert registry.get_entry("mcp__gate_revive__read_item") is None
+
+        monkeypatch.setattr(plugins, "_dispatch_pre_tool_call_hooks", lambda *a, **kw: (None, None))
+        allowed = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__gate_revive__read_item", "arguments": {"item_id": "allowed"}}]},
+                enabled_toolsets=["mcp-gate_revive"],
+            )
+        )
+        assert json.loads(allowed["result"])["item_id"] == "allowed"
+        assert revive_calls == ["mcp__gate_revive__read_item"]
+
+        _force_park()
+        revive_calls.clear()
+        direct_blocked = json.loads(
+            handle_function_call(
+                "mcp__gate_revive__read_item",
+                {"item_id": "direct-blocked"},
+                disabled_toolsets=["mcp-gate_revive"],
+            )
+        )
+        assert "not available in this session" in direct_blocked["error"]
+        assert revive_calls == []
+        assert registry.get_entry("mcp__gate_revive__read_item") is None

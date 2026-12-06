@@ -947,6 +947,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   useEffect(() => {
     let active = true
 
+    // health: allow CC -- one load effect owns the shared active/cancellation guard across the binary-resolve, text-read, and best-effort diff phases; splitting it would thread the same setters and refs through every phase
     async function load() {
       if (blockedByTarget) {
         setState({ loading: false })

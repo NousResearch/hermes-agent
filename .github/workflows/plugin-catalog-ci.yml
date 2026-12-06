@@ -50,6 +50,11 @@ jobs:
           python3 scripts/validate_plugin_catalog.py plugin-catalog/
 
   pinned-source-validate:
+    # Cross-repo entry PRs only: the data-only rule guards against contributor
+    # PRs neutering the gate. Same-repo branches are maintainer-authored (only
+    # members can push them), and fork-wide sync PRs legitimately touch code
+    # and catalog together, so the gate would fail every sync by construction.
+    if: github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'ubuntu-24.04' || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     steps:

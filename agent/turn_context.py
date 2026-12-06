@@ -450,7 +450,7 @@ def timed_out_request_fits_window(agent, request_tokens: int) -> bool:
     logger.warning(
         "Compression timed out but the request (~%s tokens) fits the model window (%s); "
         "sending it uncompressed this turn",
-        f"{request_tokens:,}", f"{agent.context_compressor.context_length:,}",
+        f"{int(request_tokens):,}", f"{int(agent.context_compressor.context_length or 0):,}",
     )
     return True
 

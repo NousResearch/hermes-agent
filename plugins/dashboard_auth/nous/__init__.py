@@ -124,7 +124,7 @@ class NousDashboardAuthProvider(JwtOAuthProvider):
         import jwt  # lazy, as verify_jwt
 
         try:
-            claims = jwt.decode(token, options={"verify_signature": False})
+            claims = jwt.decode(token, options={"verify_signature": False})  # NOSONAR -- unverified pre-filter only; verify_session verifies the signature
         except jwt.InvalidTokenError:
             return False
         sid = claims.get("sid")

@@ -18,6 +18,7 @@
  *    falling back to Hub.
  */
 import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import { connect, createServer, type Server } from 'node:net'
 import * as path from 'node:path'
@@ -39,10 +40,7 @@ import {
 } from './harness'
 import { type ScriptedProvider, startScriptedProvider } from './provider'
 
-const nonce = Math.random()
-  .toString(36)
-  .slice(2, 8)
-  .replace(/[^a-z0-9]/g, 'x')
+const nonce = randomUUID().replaceAll('-', '').slice(0, 8)
   .padEnd(4, 'q')
 
 const U = (n: number) => `U${n}-popout${nonce}`

@@ -283,7 +283,12 @@ async def issue_socket_ticket(request: Request, socket: str = "", profile: str |
         if socket == PLUGIN_SOCKET:
             if profile is not None and not _is_current_profile(profile):
                 _name, home = _cron_profile_home(profile)
-                profile_home = str(home.resolve())
+                resolved_home = home.resolve()
+                from hermes_cli.profiles import _get_default_hermes_home, _get_profiles_root
+
+                if resolved_home != _get_default_hermes_home().resolve() and resolved_home.parent != _get_profiles_root().resolve():
+                    raise HTTPException(400, "Invalid profile")
+                profile_home = str(resolved_home)
             else:
                 profile_home = str(get_process_hermes_home().resolve())
         else:

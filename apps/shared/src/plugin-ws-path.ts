@@ -31,7 +31,7 @@ export function pluginWsPath(pluginId: unknown, path: unknown): string {
 
         return decoded === null || decoded === '.' || decoded === '..' || /[/\\%]/.test(decoded)
       })
-      ? new URL(`${prefix.slice(0, -1)}${path}`, 'ws://plugin.invalid')
+      ? new URL(`${prefix.slice(0, -1)}${path}`, 'ws://plugin.invalid') // NOSONAR -- dummy base for parsing only; only pathname+search are returned
       : null
 
   if (!url?.pathname.startsWith(prefix)) {

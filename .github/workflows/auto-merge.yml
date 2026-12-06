@@ -31,7 +31,7 @@ concurrency:
 jobs:
   merge:
     name: Merge when gate is green
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Check gate and merge

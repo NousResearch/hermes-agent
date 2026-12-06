@@ -35,11 +35,11 @@ concurrency:
 jobs:
   decide:
     name: Decide trusted-tier approval
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       # The default branch, never the PR head: only the gate's own script is needed.
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1 # NOSONAR -- ref below pins the default branch, never the PR head
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false

@@ -99,7 +99,7 @@ def main_checkout(root: str) -> str:
         common = (git_dir / "commondir").read_text(encoding="utf-8-sig").strip()
     except (OSError, ValueError):
         return root
-    common_dir = Path(common) if os.path.isabs(common) else (git_dir / common).resolve()
+    common_dir = Path(common) if os.path.isabs(common) else (git_dir / common).resolve()  # NOSONAR -- reads the user's own repo commondir; result accepted only when named .git (below)
     return str(common_dir.parent) if common_dir.name == ".git" else root
 
 

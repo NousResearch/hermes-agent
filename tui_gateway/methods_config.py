@@ -127,6 +127,17 @@ def _(rid, params: dict) -> dict:
         return _ok(rid, {"repos": repos, "accepted": accepted, "discovery_policy": policy})
 
 
+def _project_tree_reader(db):
+    from contextlib import nullcontext
+
+    from persistence_assembly import Persistence, open_persistence_reader, store_location
+
+    # A large sidebar read must not borrow the launch store's writer connection
+    # when all shared readers are busy. Foreign-profile calls already hold a reader.
+    path = store_location(db.scope) if isinstance(db, Persistence) and not db.read_only else None
+    return open_persistence_reader(path) if path is not None and path.is_file() else nullcontext(db)
+
+
 def _stamped_project_tree(db, params, **kwargs):
     """``_build_project_tree`` + profile stamping shared by the two tree RPCs; identical
     concurrent requests share one build (``_coalesced_tree_build``)."""
@@ -146,7 +157,7 @@ def _(rid, params: dict) -> dict:
     """Project -> repo -> lane overview with counts + a few preview sessions per project, plus the
     flat set of session ids claimed by any project (excluded from flat Recents). Lanes carry no
     session rows; drill-in uses ``projects.project_sessions``."""
-    with _profile_db(params) as db:
+    with _profile_db(params) as store, _project_tree_reader(store) as db:
         if db is None:
             return _ok(rid, {"projects": [], "active_id": None, "scoped_session_ids": []})
         if params.get("per_project_limit") is not None:
@@ -165,7 +176,7 @@ def _(rid, params: dict) -> dict:
     project_id = str(params.get("project_id") or "")
     if not project_id:
         return _err(rid, 5063, "project_id required")
-    with _profile_db(params) as db:
+    with _profile_db(params) as store, _project_tree_reader(store) as db:
         if db is None:
             return _ok(rid, {"project": None})
         if params.get("limit") is not None or params.get("cursor") is not None:

@@ -470,8 +470,11 @@ def _get_registry_toolset_aliases() -> dict[str, str]:
 
 
 def _display_alias(ts_name: str, aliases: dict[str, str]) -> Optional[str]:
-    """First non-static alias pointing at *ts_name*, or None."""
-    return next((a for a, canonical in aliases.items() if canonical == ts_name and a not in TOOLSETS), None)
+    """First non-static, non-wildcard alias pointing at *ts_name*, or None."""
+    return next(
+        (a for a, canonical in aliases.items() if canonical == ts_name and a not in TOOLSETS and a not in {"all", "*"}),
+        None,
+    )
 
 
 def _plugin_display_names() -> list[str]:

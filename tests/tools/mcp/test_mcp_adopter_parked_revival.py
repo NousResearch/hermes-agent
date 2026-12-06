@@ -119,6 +119,11 @@ def test_adopter_revival_preserves_adopter_utilities_and_guards_grant_and_repark
         owner_home, adopter_home, adopter_scope, shared_key, task_obj = connect_shared_http_server(
             tmp_path, owner_yaml, adopter_yaml, prefix="util"
         )
+        with scoped_home(owner_home):
+            assert registry.get_entry("mcp__shared__read_item") is not None
+            assert registry.get_entry("mcp__shared__list_resources") is None
+        with scoped_home(adopter_home):
+            assert registry.get_entry("mcp__shared__list_resources") is not None
         store = get_runtime_store()
 
         force_park_http_server("shared", task_obj, owner_home=owner_home)

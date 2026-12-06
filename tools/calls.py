@@ -138,7 +138,7 @@ def _expand_disabled_toolset_names(names: list[str]) -> set[str]:
         is_bundle = name.startswith("hermes-") or bool((ts_def or {}).get("posture"))
         if is_bundle and ts_def and "tools" in ts_def:
             expanded.add(name)
-            expanded.update(ts_def.get("includes", ()))
+            expanded.update(inc for inc in ts_def.get("includes", ()) if inc not in {"all", "*"})
         else:
             expanded.update(_expand_toolset_names([name]))
     return expanded

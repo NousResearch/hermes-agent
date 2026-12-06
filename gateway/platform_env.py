@@ -13,6 +13,7 @@ import functools
 import importlib.util
 import json
 import logging
+import re
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -27,6 +28,20 @@ getenv = _getenv_str
 
 
 # --- small value parsers -----------------------------------------------------
+
+_ENV_REF_RE = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _expand_env_ref(value: str) -> str:
+    """Expand ``${VAR}`` / ``${env:VAR}`` in a platform credential.
+
+    ``gateway.config_loader`` already expands user YAML, but a caller that builds
+    ``GatewayConfig`` directly (tests, embedded hosts, a platform plugin row applied before
+    the loader) would otherwise hand ``PlatformConfig.token`` a literal placeholder — and the
+    precedence rule below would then treat that literal as a real token.
+    """
+    return _ENV_REF_RE.sub(lambda m: getenv(m.group(1), "") or "", value)
+
 
 def csv_list(value: str) -> list:
     return [part.strip() for part in value.split(",") if part.strip()]
@@ -163,7 +178,14 @@ class EnvCred:
         if self.warn_missing and not getenv(self.warn_missing[0]):
             logger.warning(self.warn_missing[1])
         platform_config = enable_from_env(config, self.platform)
-        if self.token and (token := getenv(self.token)):
+        # A token written in config.yaml wins over the ambient env var, and a ``${VAR}``
+        # placeholder is expanded here for callers that build a config without going through
+        # ``gateway.config_loader``. One secret store feeding several profiles exports the
+        # shared variable globally, so letting the env win would connect this profile with
+        # another profile's bot — silently, because both are valid tokens.
+        if isinstance(platform_config.token, str):
+            platform_config.token = _expand_env_ref(platform_config.token)
+        if self.token and (token := getenv(self.token)) and not platform_config.token:
             platform_config.token = token
         extra = platform_config.extra
         for key, env, *rest in self.fixed:

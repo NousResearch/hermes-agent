@@ -35,16 +35,14 @@ def _client_id() -> str:
     env = os.environ.get("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "").strip()
     if env:
         return env
-    try:
-        value = cfg_get(load_config(), "dashboard", "oauth", "client_id", default="")
-    except Exception:  # a broken config.yaml: the dashboard reports it; this machine reads as not cloud
-        return ""
-    return str(value or "").strip()
+    return str(cfg_get(load_config(), "dashboard", "oauth", "client_id", default="") or "").strip()
 
 
 def own_machine_id() -> Optional[str]:
     client_id = _client_id()
-    return client_id[len(_AGENT_PREFIX):] or None if client_id.startswith(_AGENT_PREFIX) else None
+    if not client_id.startswith(_AGENT_PREFIX):
+        return None
+    return client_id[len(_AGENT_PREFIX):] or None
 
 
 def own_identity(app_state: Any = None) -> SelfIdentity:

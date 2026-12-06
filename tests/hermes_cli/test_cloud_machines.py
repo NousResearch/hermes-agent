@@ -196,7 +196,7 @@ def test_sync_adds_adopts_moves_reports_missing_and_ignores_a_failed_listing(gat
     before = (home / "gateway-connections.json").read_bytes()
     server.listings[INSTALL] = (500, {})
     failed = http.post("/api/cloud/machines/refresh", json={}).json()["accounts"][0]
-    assert failed["state"] == "error" and [m["id"] for m in failed["machines"]][0] == "m1"
+    assert failed["state"] == "error" and next(m["id"] for m in failed["machines"]) == "m1"
     assert (home / "gateway-connections.json").read_bytes() == before
 
 

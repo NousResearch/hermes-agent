@@ -63,7 +63,7 @@ def account_key(user_id: str, org_id: str) -> str:
 
 def _read() -> dict[str, dict]:
     try:
-        doc = json.loads(store_path().read_text(encoding="utf-8"))
+        doc = json.loads(store_path().read_text(encoding="utf-8-sig"))
     except (FileNotFoundError, ValueError):
         return {}
     accounts = doc.get("accounts") if isinstance(doc, dict) else None

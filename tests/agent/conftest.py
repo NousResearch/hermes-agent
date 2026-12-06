@@ -62,7 +62,16 @@ def fake_pool_store(monkeypatch):
     production) see each other's persisted writes without touching the real filesystem."""
     store: dict[str, list] = {}
 
-    def _write(provider, entries, *, removed_ids=None, status_cleared_ids=None, token_bases=None):
+    def _write(
+        provider,
+        entries,
+        *,
+        removed_ids=None,
+        status_cleared_ids=None,
+        token_bases=None,
+        preserve_disk_order=False,
+        metadata_bases=None,
+    ):
         store[provider] = list(entries)
 
     def _read(provider=None):

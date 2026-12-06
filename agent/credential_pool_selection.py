@@ -285,7 +285,7 @@ class CredentialPoolSelectionMixin:
         self._store_seen = seen_in_store(rows.values())
 
     def _adopt_written_rows(self, written: list[dict[str, Any]]) -> None:
-        """After a write: take the rows the store overrode with a peer's newer token pair."""
+        """After a write: adopt the rows' use counts, labels and a peer's newer token pair."""
         from agent.credential_pool import PooledCredential
         from hermes_cli import auth as auth_mod
         rows = auth_mod._entry_ids(written)
@@ -299,10 +299,20 @@ class CredentialPoolSelectionMixin:
             self._store_seen = seen_in_store(written)
         for entry in self._entries:
             row = rows.get(entry.id)
+            if row is None:
+                continue
+            updated = replace(
+                entry,
+                request_count=row.get("request_count", entry.request_count),
+                label=row.get("label", entry.label),
+            )
+            if updated != entry:
+                self._replace_entry(entry, updated)
+                entry = updated
             pair = self._persisted_token_pairs.get(entry.id, (None, None))
             # Reference-only rows are intentionally secret-free on disk; never dehydrate
             # their live in-memory credential while adopting a concurrent generation.
-            if row is None or not any(pair):
+            if not any(pair):
                 continue
             # Adopt only rows the store overrode with a peer's newer pair; re-hydrating an
             # unchanged row would replace the live object on every ordinary flush.
@@ -449,7 +459,10 @@ class CredentialPoolSelectionMixin:
             rotated.append(replace(entry, priority=len(self._entries) - 1))
             self._entries = [replace(candidate, priority=idx) for idx, candidate in enumerate(rotated)]
         if rotate or (count and self._store_seen is not None):
-            self._persist()
+            # #72413: a round-robin rotation is an authoritative reorder; every other
+            # write preserves the newer on-disk order instead of rewriting it from
+            # stale state.
+            self._persist(preserve_disk_order=not rotate)
             entry = self._find(lambda candidate: candidate.id == entry.id) or entry
         self._current_id = entry.id
         return entry

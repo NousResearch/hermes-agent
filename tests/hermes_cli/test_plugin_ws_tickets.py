@@ -215,12 +215,21 @@ def test_url_token_and_query_ticket_are_rejected_on_webapp_plugin_ws(plugin_weba
     client = plugin_webapp.client
     ticket = _mint_plugin(client, "probe")
 
-    # URL session token must be refused with or without Origin.
+    # Browser-origin URL session token must be refused on the Webapp surface.
     _expect_refused(client, f"ws://localhost/api/plugins/probe/events?token={_TOKEN}", headers=_origin())
-    _expect_refused(client, f"ws://localhost/api/plugins/probe/events?token={_TOKEN}")
 
-    # A plugin ticket carried in ?ticket= (query string) instead of subprotocol must be refused.
+    # A plugin ticket carried in ?ticket= (query string) instead of subprotocol must be refused,
+    # with or without a browser Origin.
     _expect_refused(client, f"ws://localhost/api/plugins/probe/events?ticket={ticket}", headers=_origin())
+    _expect_refused(client, f"ws://localhost/api/plugins/probe/events?ticket={ticket}")
+
+    # A gateway subprotocol ticket must be refused even without a browser Origin.
+    gw = client.post("/api/webapp/socket-ticket", params={"socket": "gateway"}, headers=_SESSION).json()["ticket"]
+    _expect_refused(
+        client,
+        "ws://localhost/api/plugins/probe/events",
+        subprotocols=["hermes-gateway-v1", f"hermes-gateway-ticket.{gw}"],
+    )
 
     # Smuggling ?token= or ?ticket= alongside a valid subprotocol ticket must also be refused.
     fresh = _mint_plugin(client, "probe")
@@ -237,6 +246,81 @@ def test_url_token_and_query_ticket_are_rejected_on_webapp_plugin_ws(plugin_weba
         headers=_origin(),
         subprotocols=_plugin_protocols(fresh2),
     )
+
+
+def test_electron_token_mode_plugin_ws_still_opens_on_webapp(plugin_webapp, monkeypatch):
+    """Non-browser token-mode clients (packaged Electron with ``Origin: file://`` or absent Origin)
+    dialing a Webapp gateway with ``?token=`` keep live plugin streams in both loopback and gated
+    modes, while browser-origin ``?token=`` and browser-login tokens remain rejected."""
+    import time
+    from hermes_cli.dashboard_auth import clear_providers, register_provider
+    from hermes_cli.dashboard_auth.ws_tickets import _reset_for_tests
+    from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider, _sign
+    from tests.hermes_cli.test_dashboard_auth_ws_auth import _logged_in
+
+    client = plugin_webapp.client
+    # Loopback Webapp: packaged Electron (file://) and non-Origin token-mode clients still open.
+    for hdrs in ({"Origin": "file://"}, {}):
+        with client.websocket_connect(f"ws://localhost/api/plugins/probe/events?token={_TOKEN}", headers=hdrs) as ws:
+            info = ws.receive_json()
+            assert info["secret"] == "launch-secret"
+            ws.send_text("bye")
+
+    # Gated Webapp: real deployment session token works from packaged Electron (file://) and
+    # non-Origin clients; browser-origin ?token= and browser-login tokens remain refused.
+    deployment_token = _sign({
+        "sub": "deploy-1", "email": "deploy@example.test", "name": "Deploy", "org_id": "org-1",
+        "exp": int(time.time()) + 3600,
+    })
+
+    class _DeploymentTokenProvider(StubAuthProvider):
+        name = "session-token"
+
+        def matches_token(self, token: str) -> bool:
+            return token == deployment_token
+
+    server = plugin_webapp.server
+    _reset_for_tests()
+    clear_providers()
+    register_provider(StubAuthProvider())
+    register_provider(_DeploymentTokenProvider())
+    monkeypatch.setattr(server.app.state, "bound_host", "fly-app.fly.dev")
+    monkeypatch.setattr(server.app.state, "bound_port", 443, raising=False)
+    monkeypatch.setattr(server.app.state, "auth_required", True)
+    try:
+        gated = TestClient(server.app, base_url="https://fly-app.fly.dev")
+        # Deployment token succeeds from packaged Electron (file://) and non-Origin clients.
+        for hdrs in ({"Origin": "file://"}, {}):
+            with gated.websocket_connect(
+                f"wss://fly-app.fly.dev/api/plugins/probe/events?token={deployment_token}",
+                headers=hdrs,
+            ) as ws:
+                info = ws.receive_json()
+                assert info["secret"] == "launch-secret"
+                ws.send_text("bye")
+
+        # Browser-origin ?token= is still rejected at PluginApiWebSocketGate on Webapp.
+        _expect_refused(
+            gated,
+            f"wss://fly-app.fly.dev/api/plugins/probe/events?token={deployment_token}",
+            headers={"Origin": "https://fly-app.fly.dev"},
+        )
+
+        # A browser-login access token (not given to a native app) is rejected even with Origin: file://.
+        browser_client = TestClient(server.app, base_url="https://fly-app.fly.dev")
+        _logged_in(browser_client)
+        browser_at = next(
+            v for k, v in browser_client.cookies.items() if "hermes_session_at" in k
+        )
+        _expect_refused(
+            gated,
+            f"wss://fly-app.fly.dev/api/plugins/probe/events?token={browser_at}",
+            codes=(1008, 4401),
+            headers={"Origin": "file://"},
+        )
+    finally:
+        clear_providers()
+        _reset_for_tests()
 
 
 def test_missing_or_foreign_origin_and_bad_subprotocol_are_rejected(plugin_webapp):

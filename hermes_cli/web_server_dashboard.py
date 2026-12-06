@@ -1083,6 +1083,20 @@ async def _plugin_api_request_refused(name: str) -> bool:
     return _plugin_consent_withheld(plugin or {"name": name, "source": "user"})
 
 
+def _webapp_requires_plugin_ticket(ws: WebSocket) -> bool:
+    """True when a non-native plugin WS upgrade on the Webapp surface must present a scoped
+    ``hermes-plugin-ticket.`` subprotocol: every web-origin (browser) dial, plus any dial carrying
+    a query or gateway ticket (which must never open a plugin socket). Non-browser ``?token=``
+    clients (such as Electron token-mode connections with ``file://`` or absent Origin) fall
+    through to ``_ws_auth_ok``, matching ``/api/ws``."""
+    from hermes_cli.web_server_boundary import _gateway_ws_ticket_from_subprotocol
+
+    origin = (ws.headers.get("origin") or "").strip().lower()
+    if origin.startswith(("http://", "https://")):
+        return True
+    return "ticket" in ws.query_params or _gateway_ws_ticket_from_subprotocol(ws)[1] != "none"
+
+
 class PluginApiWebSocketGate:
     """:func:`_plugin_api_request_refused` for WebSocket upgrades. ``_plugin_api_runtime_gate`` is
     HTTP middleware and never sees one, so a plugin disabled at runtime kept accepting connections
@@ -1123,9 +1137,9 @@ class PluginApiWebSocketGate:
                 await self._handle_plugin_ticket_ws(scope, receive, send, ws, name)
                 return
             app_state = getattr(scope.get("app"), "state", None)
-            if getattr(app_state, "ui_surface", None) == "webapp":
+            if getattr(app_state, "ui_surface", None) == "webapp" and _webapp_requires_plugin_ticket(ws):
                 # On the Webapp surface, browser plugin sockets authenticate only via scoped
-                # single-use subprotocol tickets; URL tokens and query tickets are forbidden.
+                # single-use subprotocol tickets; URL tokens and query/gateway tickets are forbidden.
                 await send({"type": "websocket.close", "code": 4401, "reason": "auth: plugin_ticket_required"})
                 return
         with _native_ws_scope(scope) as admitted, plugin_request_scope(scope):

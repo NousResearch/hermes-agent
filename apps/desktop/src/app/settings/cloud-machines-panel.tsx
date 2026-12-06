@@ -116,7 +116,7 @@ export function CloudMachinesSection({ bridge, load, publish, retry, use }: Clou
           <Loader className="size-6 text-(--ui-text-tertiary)" label={copy.loading} type="rose-curve" />
         </div>
       </SettingsCard>
-    ) : load.state === 'error' ? (
+    ) : load.state === 'error' || load.state === 'unreachable' ? (
       <SettingsCard classicClassName="">
         <EmptyState
           action={
@@ -124,7 +124,7 @@ export function CloudMachinesSection({ bridge, load, publish, retry, use }: Clou
               {copy.retry}
             </Button>
           }
-          title={copy.loadFailed}
+          title={load.state === 'unreachable' ? copy.noGateway : copy.loadFailed}
         />
       </SettingsCard>
     ) : load.snapshot.accounts.length === 0 ? (

@@ -23,6 +23,7 @@ export interface CloudMachinesCopy {
   providerSignOutHint: string
   loading: string
   loadFailed: string
+  noGateway: string
   retry: string
   noMachines: string
   listStale: (error: string) => string
@@ -141,6 +142,7 @@ const en: CloudMachinesCopy = {
   providerSignOutHint: 'This is the account Hermes uses for models. Sign it out from Model settings.',
   loading: 'Loading Hermes Cloud machines',
   loadFailed: 'Couldn’t read your Hermes Cloud accounts.',
+  noGateway: 'Hermes Cloud needs a running Hermes: neither this computer’s nor the active connection’s answered.',
   retry: 'Try again',
   noMachines: 'No machines in this team yet.',
   listStale: error => `Couldn’t refresh (${error}). Showing the last list.`,
@@ -265,6 +267,8 @@ const de: CloudMachinesCopy = {
   providerSignOutHint: 'Dieses Konto nutzt Hermes für Modelle. Melde es in den Modelleinstellungen ab.',
   loading: 'Hermes-Cloud-Maschinen werden geladen',
   loadFailed: 'Deine Hermes-Cloud-Konten konnten nicht gelesen werden.',
+  noGateway:
+    'Hermes Cloud braucht ein laufendes Hermes: Weder das dieses Computers noch das der aktiven Verbindung hat geantwortet.',
   retry: 'Erneut versuchen',
   noMachines: 'Noch keine Maschinen in diesem Team.',
   listStale: error => `Aktualisierung fehlgeschlagen (${error}). Die letzte Liste wird angezeigt.`,
@@ -394,6 +398,8 @@ const es: CloudMachinesCopy = {
   providerSignOutHint: 'Hermes usa esta cuenta para los modelos. Cierra su sesión desde los ajustes de Modelo.',
   loading: 'Cargando máquinas de Hermes Cloud',
   loadFailed: 'No se pudieron leer tus cuentas de Hermes Cloud.',
+  noGateway:
+    'Hermes Cloud necesita un Hermes en marcha: no respondió ni el de este equipo ni el de la conexión activa.',
   retry: 'Reintentar',
   noMachines: 'Todavía no hay máquinas en este equipo.',
   listStale: error => `No se pudo actualizar (${error}). Se muestra la última lista.`,
@@ -521,6 +527,8 @@ const fr: CloudMachinesCopy = {
   providerSignOutHint: 'Hermes utilise ce compte pour les modèles. Déconnectez-le depuis les réglages du modèle.',
   loading: 'Chargement des machines Hermes Cloud',
   loadFailed: 'Impossible de lire vos comptes Hermes Cloud.',
+  noGateway:
+    'Hermes Cloud a besoin d’un Hermes actif : ni celui de cet ordinateur ni celui de la connexion active n’a répondu.',
   retry: 'Réessayer',
   noMachines: 'Aucune machine dans cette équipe pour l’instant.',
   listStale: error => `Actualisation impossible (${error}). La dernière liste est affichée.`,
@@ -653,6 +661,8 @@ const ja: CloudMachinesCopy = {
   providerSignOutHint: 'Hermes はこのアカウントをモデルに使っています。サインアウトはモデル設定から行ってください。',
   loading: 'Hermes Cloud のマシンを読み込み中',
   loadFailed: 'Hermes Cloud のアカウントを読み込めませんでした。',
+  noGateway:
+    'Hermes Cloud には実行中の Hermes が必要です。このコンピューターのものも、アクティブな接続のものも応答しませんでした。',
   retry: '再試行',
   noMachines: 'このチームにはまだマシンがありません。',
   listStale: error => `更新できませんでした（${error}）。前回の一覧を表示しています。`,
@@ -777,6 +787,7 @@ const zh: CloudMachinesCopy = {
   providerSignOutHint: 'Hermes 用这个账户调用模型。请在模型设置中退出登录。',
   loading: '正在加载 Hermes Cloud 机器',
   loadFailed: '无法读取你的 Hermes Cloud 账户。',
+  noGateway: 'Hermes Cloud 需要正在运行的 Hermes：这台电脑上的和当前连接的都没有响应。',
   retry: '重试',
   noMachines: '这个团队还没有机器。',
   listStale: error => `无法刷新（${error}）。正在显示上次的列表。`,
@@ -894,6 +905,7 @@ const zhHant: CloudMachinesCopy = {
   providerSignOutHint: 'Hermes 使用這個帳戶呼叫模型。請在模型設定中登出。',
   loading: '正在載入 Hermes Cloud 機器',
   loadFailed: '無法讀取你的 Hermes Cloud 帳戶。',
+  noGateway: 'Hermes Cloud 需要正在執行的 Hermes：這台電腦上的和目前連線的都沒有回應。',
   retry: '重試',
   noMachines: '這個團隊還沒有機器。',
   listStale: error => `無法重新整理（${error}）。正在顯示上次的清單。`,
@@ -1013,6 +1025,7 @@ const ru: CloudMachinesCopy = {
   providerSignOutHint: 'Hermes использует этот аккаунт для моделей. Выйти из него можно в настройках модели.',
   loading: 'Загрузка машин Hermes Cloud',
   loadFailed: 'Не удалось прочитать ваши аккаунты Hermes Cloud.',
+  noGateway: 'Для Hermes Cloud нужен запущенный Hermes: не ответил ни этот компьютер, ни активное подключение.',
   retry: 'Повторить',
   noMachines: 'В этой команде пока нет машин.',
   listStale: error => `Не удалось обновить (${error}). Показан последний список.`,
@@ -1135,6 +1148,7 @@ const ar: CloudMachinesCopy = {
   providerSignOutHint: 'يستخدم Hermes هذا الحساب للنماذج. سجّل الخروج منه من إعدادات النموذج.',
   loading: 'جارٍ تحميل أجهزة Hermes Cloud',
   loadFailed: 'تعذّرت قراءة حسابات Hermes Cloud الخاصة بك.',
+  noGateway: 'يحتاج Hermes Cloud إلى Hermes قيد التشغيل: لم يستجب Hermes هذا الكمبيوتر ولا Hermes الاتصال النشط.',
   retry: 'إعادة المحاولة',
   noMachines: 'لا توجد أجهزة في هذا الفريق بعد.',
   listStale: error => `تعذّر التحديث (${error}). تُعرض آخر قائمة.`,

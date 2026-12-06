@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 
+import { NO_GATEWAY_CODE, routeToAnsweringGateway } from '@/lib/cloud-gateway-route'
 import { createCloudMachinesClient } from '@/lib/cloud-machines-client'
 import { hostHas } from '@/lib/host-capabilities'
+import { $activeConnectionId } from '@/store/connections'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 
 import type {
   CloudAccountSnapshot,
@@ -18,8 +21,9 @@ let native: null | { api: Window['hermesDesktop']['api']; bridge: CloudMachinesB
 /**
  * The one Hermes Cloud machines bridge: the renderer's REST client over the attached gateway.
  * The Webapp's browser bridge builds it over the serving gateway (`cloud.machines`); native
- * Desktop builds it here over its api transport, pinned to the local gateway that holds the
- * install's accounts (never the preload's own machines bridge).
+ * Desktop builds it here over its api transport: the local gateway (it holds the install's
+ * accounts) when it answers, else the window's active connection's gateway (never the preload's
+ * own machines bridge).
  */
 export function cloudMachinesBridge(): CloudMachinesBridge | undefined {
   const desktop = window.hermesDesktop
@@ -33,7 +37,10 @@ export function cloudMachinesBridge(): CloudMachinesBridge | undefined {
   }
 
   if (native?.api !== desktop.api) {
-    native = { api: desktop.api, bridge: createCloudMachinesClient({ api: desktop.api, connectionId: 'local' }) }
+    const active = () => $activeConnectionId.get() ?? $connectionsRegistry.get()?.primary ?? null
+    const api = routeToAnsweringGateway(desktop.api, active)
+
+    native = { api: desktop.api, bridge: createCloudMachinesClient({ api }) }
   }
 
   return native.bridge
@@ -41,6 +48,7 @@ export function cloudMachinesBridge(): CloudMachinesBridge | undefined {
 
 export type CloudMachinesLoad =
   | { state: 'error' }
+  | { state: 'unreachable' }
   | { state: 'loading' }
   | { snapshot: CloudMachinesSnapshot; state: 'ready' }
 
@@ -61,7 +69,12 @@ export function useCloudMachines(bridge: CloudMachinesBridge | undefined) {
     bridge
       .snapshot()
       .then(snapshot => live && setLoad({ snapshot, state: 'ready' }))
-      .catch(() => live && setLoad(current => (current.state === 'ready' ? current : { state: 'error' })))
+      .catch((error: unknown) => {
+        const failed: CloudMachinesLoad = {
+          state: actionErrorCode(error) === NO_GATEWAY_CODE ? 'unreachable' : 'error'
+        }
+        live && setLoad(current => (current.state === 'ready' ? current : failed))
+      })
 
     return () => void (live = false)
   }, [bridge])

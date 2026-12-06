@@ -213,6 +213,73 @@ def _user_image_display_text(content: Any) -> str | None:
     return projected
 
 
+# A photo turn could persist its flattened MODEL input instead of the words + ``@image:`` refs: the per-turn
+# surface notes in front (``gateway.session_surface.surface_note``), the image routing hints with one
+# ``[screenshot]`` per image part, then what that call appended (the recalled ``<memory-context>`` block,
+# ``[System: …]`` gateway notes). Display reads of such rows show the words and refs; the stored row is never
+# rewritten. A row with no block, note or hint is returned untouched (``None``).
+_MODEL_INPUT_MEMORY_BLOCK_RE = re.compile(
+    r"^[ \t]*<\s*memory-context\s*>[\s\S]*?</\s*memory-context\s*>[ \t]*(?:\n|\Z)", re.IGNORECASE | re.MULTILINE)
+_MODEL_INPUT_IMAGE_HINT_RE = re.compile(r"\[Image attached(?: at)?: ([^\n\]]+)\]")
+_MODEL_INPUT_SCREENSHOT_RE = re.compile(r"\[screenshot(?: detail=(?:low|high|auto))?\]")
+# Leading per-turn notes, each one bracketed paragraph without an inner "]": tools/voice_live.VOICE_LIVE_TURN_NOTE,
+# tools/tts_streaming.SPEECH_INTERRUPTED_NOTE, agent/prompt_builder.hud_surface_note.
+_MODEL_INPUT_TURN_NOTES = (
+    "[Note: this message is a delegation from a live spoken conversation.",
+    "[Note: the user interrupted your previous spoken reply",
+    "[Note: this message came from HUD mode",
+)
+# voice_live_turn_note's transcript block: it runs to the first "]" that ends a line.
+_MODEL_INPUT_RECENT_SPOKEN = "[Recent spoken conversation, newest last:"
+_MODEL_INPUT_APPENDED_NOTES = ("[System:", "[System note:")
+
+
+def _strip_model_input_turn_notes(text: str) -> str:
+    while True:
+        rest = text.lstrip()
+        if rest.startswith(_MODEL_INPUT_TURN_NOTES):
+            end = rest.find("]")
+        elif rest.startswith(_MODEL_INPUT_RECENT_SPOKEN):
+            end = rest.find("]\n")
+            if end < 0 and rest.rstrip().endswith("]"):
+                end = len(rest.rstrip()) - 1
+        else:
+            return text
+        if end < 0:
+            return text
+        text = rest[end + 1:]
+
+
+def _model_input_user_display_text(content: Any) -> str | None:
+    """The words + ``@image:`` refs of a user row stored as its flattened model input, else ``None``."""
+    if not isinstance(content, str) or not (
+            _MODEL_INPUT_MEMORY_BLOCK_RE.search(content)
+            or content.lstrip().startswith(_MODEL_INPUT_TURN_NOTES)
+            or any(_MODEL_INPUT_IMAGE_HINT_RE.fullmatch(line) for line in content.split("\n"))):
+        return None
+    from agent.context_references import format_reference_value
+    text = _strip_model_input_turn_notes(_MODEL_INPUT_MEMORY_BLOCK_RE.sub("", content))
+    refs: list[str] = []
+    kept: list[str] = []
+    for line in text.split("\n"):
+        if hint := _MODEL_INPUT_IMAGE_HINT_RE.fullmatch(line):
+            refs.append(f"@image:{format_reference_value(hint[1])}")
+        elif _IMAGE_REF_RE.fullmatch(line):
+            refs.append(line)
+        else:
+            kept.append(line)
+    if refs:
+        markers = [i for i, line in enumerate(kept) if _MODEL_INPUT_SCREENSHOT_RE.fullmatch(line)]
+        if markers:
+            # Context appended after the image parts: a gateway note, never the user's words.
+            tail = "\n".join(kept[markers[-1] + 1:]).strip()
+            if tail.startswith(_MODEL_INPUT_APPENDED_NOTES) and tail.endswith("]"):
+                del kept[markers[-1] + 1:]
+        kept = [line for line in kept if not _MODEL_INPUT_SCREENSHOT_RE.fullmatch(line)]
+    words = "\n".join(kept).strip()
+    return "\n\n".join(part for part in (words, "\n".join(dict.fromkeys(refs))) if part) or None
+
+
 def _history_text_only_part(part: dict) -> bool:
     kind = part.get("type")
     return kind in _HISTORY_TEXT_KINDS or (kind is None and isinstance(part.get("text"), str))
@@ -320,6 +387,8 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         if m.get("display_kind") == "hidden":
             continue
         content_text = _user_image_display_text(m.get("content")) if role == "user" else None
+        if content_text is None and role == "user":
+            content_text = _model_input_user_display_text(m.get("content"))
         if content_text is None:
             content_text = _coerce_message_text(m.get("content"), image_urls=image_urls)
         if _is_display_hidden_marker(role, content_text):

@@ -475,6 +475,35 @@ def test_gateway_notes_alone_on_a_stored_image_turn_backfill_the_row(tmp_path):
     assert _previous_user_message_text([*reloaded, {"role": "assistant", "content": "x"}]) == "look"
 
 
+def test_a_stored_image_turn_backfill_writes_the_persist_override_not_the_wire_parts(tmp_path):
+    """The TUI writes the user's row at submit (#111868), so the prologue finds the image turn already
+    stored. Its list persist override (the words + ``@image:`` ref + the image part) is what the flush
+    writes for such a turn; the backfill must write the same, not the wire parts (API-only notes, the
+    image-path hint, the recalled memory appended here)."""
+    from persistence_assembly import open_persistence, profile_scope
+    from agent.turn_context import _append_multimodal_context
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "s", "desktop")
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    clean = "what is this?\n@image:/tmp/cat.png"
+    row = {"role": "user", "content": [
+        {"type": "text", "text": "[Note: API-only voice note]"},
+        {"type": "text", "text": "what is this?\n\n[Image attached at: /tmp/cat.png]"}, image]}
+    [row["_row_id"]] = seed_messages(db, "s", {"role": "user", "content": "what is this?"})
+    agent = types.SimpleNamespace(_session_db=db, persistence=db, session_id="s", _session_persist_lock=threading.Lock(),
+                                  _persist_user_message_override=[{"type": "text", "text": clean}, image],
+                                  _last_compaction_in_place=False)
+    _append_multimodal_context(agent, row, "Angi likes cats.", "", preflight_compressed=False)
+
+    assert "<memory-context>" in row["content"][-1]["text"]  # the wire still carries the context
+    stored = conversation(db, "s")[-1]
+    assert stored["content"] == clean + "\n[screenshot]"
+    assert stored["display_metadata"][TYPED_ASK] == clean
+
+
 def test_a_vetoed_turn_drops_its_typed_ask_stamp():
     """A gateway note can stamp a multimodal turn before a ``pre_llm_call`` hook vetoes it; the vetoed
     text must not survive in the stamp, where ``previous_message`` would hand it to memory providers."""

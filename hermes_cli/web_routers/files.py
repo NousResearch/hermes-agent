@@ -231,6 +231,46 @@ def _refuse_sensitive_write(target: Path, requested: str, root: Optional[Path] =
         raise HTTPException(status_code=403, detail="Writing sensitive files is not allowed")
 
 
+def _descendant_is_sensitive(path: Path, stores) -> bool:
+    """True when a recursive delete would remove this entry.
+
+    ``shutil.rmtree`` unlinks a symlink and does not follow it, so a link is
+    judged by its own name. A real file or directory is also judged by where
+    it resolves, which catches a credential store under a renamed directory.
+    """
+    if _is_sensitive_path(path):
+        return True
+    try:
+        if path.is_symlink():
+            return False
+    except OSError:
+        return True
+    return _is_local_sensitive_path(path, stores)
+
+
+def _tree_contains_sensitive_descendant(root: Path) -> bool:
+    stores = _local_stores()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        base = Path(dirpath)
+        for name in (*dirnames, *filenames):
+            if _descendant_is_sensitive(base / name, stores):
+                return True
+    return False
+
+
+def _refuse_sensitive_descendants(root: Path) -> None:
+    """403 when ``rmtree`` would remove a protected file the direct-path check never sees.
+
+    A walk that fails cannot show the tree is clear, so the delete is refused.
+    """
+    try:
+        blocked = _tree_contains_sensitive_descendant(root)
+    except OSError:
+        blocked = True
+    if blocked:
+        raise HTTPException(status_code=403, detail="Writing sensitive files is not allowed")
+
+
 _FS_TEXT_SOURCE_MAX_BYTES = 64 * 1024 * 1024
 _FS_TEXT_PREVIEW_MAX_BYTES = 512 * 1024
 # Spot-editor save ceiling: the editor only opens non-truncated text (<= the
@@ -1138,6 +1178,7 @@ def delete_managed_file(payload: ManagedFileDelete, request: Request):
     try:
         if target.is_dir():
             if payload.recursive:
+                _refuse_sensitive_descendants(target)
                 shutil.rmtree(target)
             else:
                 target.rmdir()

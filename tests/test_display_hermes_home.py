@@ -46,6 +46,20 @@ class TestDisplayHermesHomePosix(unittest.TestCase):
             out = hc.display_hermes_home()
         self.assertEqual(out, str(outside))
 
+    def test_unresolvable_os_home_falls_back_to_absolute(self):
+        """No OS home (a launcher's scrubbed env) costs only the ``~/`` shorthand; the
+        help-text formatter must not abort CLI startup (#146574)."""
+        import hermes_constants as hc
+
+        home = Path("C:/opt/hermes-custom") if os.name == "nt" else Path("/opt/hermes-custom")
+
+        def no_os_home():
+            raise RuntimeError("Could not determine home directory.")
+
+        with patch.object(hc, "get_hermes_home", return_value=home), patch.object(Path, "home", no_os_home):
+            out = hc.display_hermes_home()
+        self.assertEqual(out, str(home))
+
     def test_no_serving_schema_carries_tilde_backslash_chimera(self):
         """Fleet guard: no served tool schema string may combine '~/' with
         a backslash — the class of bug, not the one site."""

@@ -31,6 +31,29 @@ S.create_execution = lambda *a, **k: os._exit(137)  # SIGKILL in the advance→c
 S.tick(verbose=False, sync=True)
 """
 
+# The due scan's save (the one stamping pending_slot) hits a transient ENOSPC; the advance's save
+# a moment later lands, then the process dies before the fire claim.
+_CRASH_AFTER_UNSAVED_SCAN = """
+import errno, os, sys
+sys.path.insert(0, sys.argv[1])
+import cron.jobs as J
+import cron.scheduler as S
+real_scan, real_stage, in_scan = S.get_due_jobs, J._stage_jobs_payload, []
+def stage(*a, **k):
+    if in_scan:
+        raise OSError(errno.ENOSPC, "No space left on device")
+    return real_stage(*a, **k)
+def scan():
+    in_scan.append(1)
+    try:
+        return real_scan()
+    finally:
+        in_scan.clear()
+J._stage_jobs_payload, S.get_due_jobs = stage, scan
+S.create_execution = lambda *a, **k: os._exit(137)
+S.tick(verbose=False, sync=True)
+"""
+
 
 @pytest.fixture
 def slot_env(tmp_path, monkeypatch):
@@ -68,10 +91,10 @@ def slot_env(tmp_path, monkeypatch):
     def fires() -> int:
         return counter.read_text(encoding="utf-8").count("\n") if counter.exists() else 0
 
-    def crash_before_dispatch() -> None:
+    def crash_before_dispatch(script: str = _CRASH_BEFORE_DISPATCH) -> None:
         """Process 1: its tick advances the schedule, then it dies before any fire claim."""
         env = dict(os.environ, HERMES_HOME=str(home))
-        proc = subprocess.run([sys.executable, "-c", _CRASH_BEFORE_DISPATCH, str(REPO)],
+        proc = subprocess.run([sys.executable, "-c", script, str(REPO)],
                               env=env, cwd=str(REPO), capture_output=True, text=True, timeout=120, check=False)
         assert proc.returncode == 137, proc.stderr[-2000:]
 
@@ -103,6 +126,23 @@ class TestMissedWindowCatchUp:
         rec = J.get_job(job_id)
         assert "pending_slot" not in rec
         assert J._ensure_aware(J.datetime.fromisoformat(rec["next_run_at"])) > J._hermes_now()
+
+    def test_slot_survives_a_failed_scan_save_then_a_crash_before_dispatch(self, slot_env):
+        """A scan save that fails while the advance's save lands must not take the slot off the
+        schedule unrecorded: the restarted scheduler fires it exactly once."""
+        S, J = slot_env["S"], slot_env["J"]
+        job_id = slot_env["job_id"]
+
+        slot_env["crash"](_CRASH_AFTER_UNSAVED_SCAN)
+        after_crash = J.get_job(job_id)
+        assert J._ensure_aware(J.datetime.fromisoformat(after_crash["next_run_at"])) > J._hermes_now()
+        assert slot_env["fires"]() == 0
+
+        S.tick(verbose=False, sync=True)
+        assert slot_env["fires"]() == 1, "slot advanced past without a durable stamp was lost"
+        S.tick(verbose=False, sync=True)
+        assert slot_env["fires"]() == 1
+        assert "pending_slot" not in J.get_job(job_id)
 
     def test_fired_slot_is_not_replayed_after_restart(self, slot_env):
         """Contract half two: a slot that DID run before the restart stays run."""

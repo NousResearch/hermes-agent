@@ -378,11 +378,11 @@ class GatewayBusySessionMixin:
         if limit_message is not None:
             return None, limit_message
         try:
-            from hermes_cli.active_sessions import try_acquire_active_session
+            from hermes_cli.active_sessions import messaging_lane_surface, try_acquire_active_session
             platform = source.platform.value if source and source.platform else "gateway"
             return try_acquire_active_session(
                 session_id=session_key,
-                surface=f"gateway:{platform}",
+                surface=messaging_lane_surface(platform),
                 config=getattr(self, "config", None),
                 metadata={
                     "platform": platform,

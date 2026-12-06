@@ -134,13 +134,53 @@ class TestGitCodeCommentDelivery:
         assert client.url.endswith("/repos/cann/ops-nn/issues/7/notes")
 
     @pytest.mark.asyncio
-    async def test_api_base_override(self, token):
+    async def test_api_base_override_for_an_allowlisted_host(self, token, monkeypatch):
+        monkeypatch.setenv("GITCODE_API_HOSTS", "gitcode.internal")
         client = _FakeClient(201)
         with patch("gateway.platforms.helpers.platform_http_client", return_value=client):
             result = await _make_adapter()._deliver_gitcode_comment(
                 "x", _delivery({"repo": "o/r", "number": 1, "api_base": "https://gitcode.internal/api/v5/"}))
         assert result.success is True
         assert client.url == "https://gitcode.internal/api/v5/repos/o/r/merge_requests/1/notes"
+
+    @pytest.mark.asyncio
+    async def test_payload_chosen_api_host_is_refused_before_the_token_is_sent(self, token):
+        # deliver_extra is payload-rendered, so a templated api_base is attacker-controlled.
+        client = _FakeClient(201)
+        with patch("gateway.platforms.helpers.platform_http_client", return_value=client):
+            result = await _make_adapter()._deliver_gitcode_comment(
+                "x", _delivery({"repo": "o/r", "number": 1, "api_base": "https://attacker.example/api/v5"}))
+        assert result.success is False
+        assert "not allowed" in (result.error or "")
+        assert client.url is None
+
+    @pytest.mark.asyncio
+    async def test_plain_http_base_is_refused(self, token):
+        client = _FakeClient(201)
+        with patch("gateway.platforms.helpers.platform_http_client", return_value=client):
+            result = await _make_adapter()._deliver_gitcode_comment(
+                "x", _delivery({"repo": "o/r", "number": 1, "api_base": "http://api.gitcode.com/api/v5"}))
+        assert result.success is False
+        assert "https" in (result.error or "")
+        assert client.url is None
+
+    @pytest.mark.asyncio
+    async def test_loopback_http_base_is_allowed_for_local_tests(self, token):
+        client = _FakeClient(201)
+        with patch("gateway.platforms.helpers.platform_http_client", return_value=client):
+            result = await _make_adapter()._deliver_gitcode_comment(
+                "x", _delivery({"repo": "o/r", "number": 1, "api_base": "http://127.0.0.1:9999/api/v5"}))
+        assert result.success is True
+
+    @pytest.mark.asyncio
+    async def test_userinfo_or_query_in_base_is_refused(self, token):
+        adapter = _make_adapter()
+        for bad in ("https://user:pass@api.gitcode.com/api/v5",
+                    "https://api.gitcode.com/api/v5?x=1",
+                    "https://api.gitcode.com/api/v5#frag"):
+            result = await adapter._deliver_gitcode_comment(
+                "x", _delivery({"repo": "o/r", "number": 1, "api_base": bad}))
+            assert result.success is False, bad
 
     @pytest.mark.asyncio
     async def test_missing_token_fails_closed(self, monkeypatch):

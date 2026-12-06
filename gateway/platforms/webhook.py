@@ -27,6 +27,7 @@ from collections import deque
 from datetime import datetime, timezone, UTC
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 from typing import Any, Deque, Dict, List, Optional
 
 try:
@@ -1059,11 +1060,41 @@ class WebhookAdapter(BasePlatformAdapter):
     # ``Authorization: Bearer``; a query-param token is avoided so it never lands in request logs).
     _GITCODE_API_BASE = "https://api.gitcode.com/api/v5"
     _GITCODE_TOKEN_VARS = ("GITCODE_TOKEN", "GITCODE_ACCESS_TOKEN")
+    _GITCODE_DEFAULT_HOSTS = frozenset({"api.gitcode.com"})
     _GITCODE_TARGET_KINDS = {
         "merge_request": "merge_requests", "merge_requests": "merge_requests", "mr": "merge_requests",
         "pr": "merge_requests", "pull_request": "merge_requests",
         "issue": "issues", "issues": "issues",
     }
+
+    def _gitcode_api_base(self, extra: dict) -> tuple[Optional[str], Optional[str]]:
+        """Validated GitCode API base, or ``(None, why)``.
+
+        ``deliver_extra`` values are payload-rendered, so a route that templates ``api_base`` lets the
+        payload pick the host that receives the ``PRIVATE-TOKEN`` header. Every other payload-reachable
+        field is validated here (repo pattern, positive iid, fixed kind map); the base needs the same:
+        https only (loopback http for local tests), no userinfo/query/fragment, and a host pinned to
+        ``api.gitcode.com`` or named in ``GITCODE_API_HOSTS`` for a self-hosted instance.
+        """
+        raw = str(extra.get("api_base") or os.environ.get("GITCODE_API_BASE")
+                  or self._GITCODE_API_BASE).strip()
+        if not raw:
+            return None, "Empty GitCode API base"
+        try:
+            parts = urlsplit(raw)
+            host = (parts.hostname or "").lower()
+        except ValueError:
+            return None, "Invalid GitCode API base"
+        if parts.username or parts.password or parts.query or parts.fragment:
+            return None, "Invalid GitCode API base"
+        if parts.scheme.lower() != "https" and not (
+                parts.scheme.lower() == "http" and host in _LOOPBACK_HOSTS):
+            return None, "GitCode API base must use https"
+        allowed = set(self._GITCODE_DEFAULT_HOSTS) | set(_LOOPBACK_HOSTS)
+        allowed.update(h.strip().lower() for h in os.environ.get("GITCODE_API_HOSTS", "").split(",") if h.strip())
+        if host not in allowed:
+            return None, f"GitCode API host not allowed: {host}"
+        return raw.rstrip("/"), None
 
     def _gitcode_token(self, profile: Optional[str]) -> str:
         """GitCode personal access token for a delivery, read through the routed profile's secret scope."""
@@ -1107,8 +1138,10 @@ class WebhookAdapter(BasePlatformAdapter):
         if not token:
             logger.error("[webhook] GITCODE_TOKEN is not configured for gitcode_comment delivery")
             return SendResult(success=False, error="GITCODE_TOKEN not configured")
-        base = str(extra.get("api_base") or os.environ.get("GITCODE_API_BASE")
-                   or self._GITCODE_API_BASE).rstrip("/")
+        base, base_error = self._gitcode_api_base(extra)
+        if base_error:
+            logger.error("[webhook] gitcode_comment refused: %s", base_error)
+            return SendResult(success=False, error=base_error)
         url = f"{base}/repos/{repo}/{kind_path}/{iid}/notes"
         try:
             from gateway.platforms.helpers import platform_http_client

@@ -385,7 +385,7 @@ platforms:
 GITCODE_TOKEN=your-personal-access-token
 ```
 
-For a self-hosted instance set `GITCODE_API_BASE` (or `deliver_extra.api_base`) to its `/api/v5` root. Missing token, malformed repo/iid, or a non-2xx API response is logged and reported as a failed delivery instead of silently dropping the reply.
+For a self-hosted instance set `GITCODE_API_BASE` (or `deliver_extra.api_base`) to its `/api/v5` root and add its host to `GITCODE_API_HOSTS` (comma-separated). The base must be `https` (plain `http` is accepted only for `localhost`/loopback) and its host must be `api.gitcode.com` or listed in `GITCODE_API_HOSTS`: `deliver_extra` values are payload-templated, so an unrestricted base would let a crafted payload point the `PRIVATE-TOKEN` header at someone else's server. A missing token, a disallowed base, malformed repo/iid, or a non-2xx API response is logged and reported as a failed delivery instead of silently dropping the reply.
 
 ---
 

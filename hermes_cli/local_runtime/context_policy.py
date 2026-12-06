@@ -183,18 +183,28 @@ def plan_launch(profile: ModelProfile, budget: HardwareBudget, *, mtp_capable: b
 
 def fit_to_free_memory(plan: LaunchPlan, profile: ModelProfile, live: HardwareBudget, *,
                        mtp_capable: bool = False,
-                       fixed_overhead: int = RUNTIME_OVERHEAD_BYTES) -> LaunchPlan:
+                       fixed_overhead: int = RUNTIME_OVERHEAD_BYTES,
+                       requested_window: int | None = None) -> LaunchPlan:
     """Narrow a resident capacity plan to the window the card's free memory holds now.
 
     Only the window moves, and only down to the floor. A plan that already spills keeps its
     placement, and so does a card too busy to hold even the floor: moving weights to the CPU on a
     live reading is how a launch once pinned a fitting model to the CPU, because the reading still
-    counted memory the outgoing server was about to free.
+    counted memory the outgoing server was about to free. A granted (override) window is re-tried
+    against the live card as well: it survives while it fits zero-spill, and otherwise falls back
+    to the largest rung that does — a ladder-only re-plan once dropped a pinned window at every
+    boot because it never saw the grant.
     """
     decision = plan.decision
     if not isinstance(decision, WindowDecision) or decision.spilled:
         return plan
-    now = plan_launch(profile, live, mtp_capable=mtp_capable, fixed_overhead=fixed_overhead)
+    now = plan_launch(profile, live, mtp_capable=mtp_capable, fixed_overhead=fixed_overhead,
+                      requested_window=requested_window)
+    if (isinstance(now.decision, WindowDecision) and now.decision.spilled
+            and requested_window is not None):
+        # The grant does not fit zero-spill on the busy card: re-plan on the ladder alone so a
+        # spilled "restored" window cannot drag the plan into the floor-hold branch.
+        now = plan_launch(profile, live, mtp_capable=mtp_capable, fixed_overhead=fixed_overhead)
     if isinstance(now.decision, WindowDecision) and not now.decision.spilled:
         if now.decision.window >= decision.window:
             return plan

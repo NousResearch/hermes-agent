@@ -167,7 +167,8 @@ def test_read_sheets_json_formulas(workbook, tmp_path):
     csv_out = tmp_path / "data.csv"
     run("xlsx_read.py", workbook, "--csv", "--sheet", "Notes",
         "--out", csv_out)
-    text = csv_out.read_text(encoding="utf-8")
+    assert not csv_out.read_bytes().startswith(b"\xef\xbb\xbf")
+    text = csv_out.read_text(encoding="utf-8-sig")
     assert "Zürich" in text and "Фамилия" in text
 
 
@@ -194,7 +195,8 @@ def test_csv_roundtrip_nonascii(tmp_path):
 
     back = tmp_path / "back.csv"
     run("xlsx_to_csv.py", xlsx, back, "--sheet", "Import")
-    with open(back, newline="", encoding="utf-8") as fh:
+    assert not back.read_bytes().startswith(b"\xef\xbb\xbf")
+    with open(back, newline="", encoding="utf-8-sig") as fh:
         rows = list(csv.reader(fh))
     assert rows[1][0] == "Zürich"
     assert rows[1][2] == "Фамилия"
@@ -623,3 +625,32 @@ def test_recalc_reports_json_both_ways(tmp_path):
     formulas = json.loads(run("xlsx_read.py", out, "--formulas").stdout)
     entry = formulas["formulas"][0]
     assert entry["formula"] == "=SUM(A1:A2)" and entry["cached"] == 5
+
+
+@pytest.mark.parametrize(("encoding", "options"), [
+    ("utf-8-sig", ()),
+    ("utf-8", ()),
+    ("cp1252", ("--encoding", "cp1252")),
+])
+def test_csv_to_xlsx_preserves_header_text(tmp_path, encoding, options):
+    source = tmp_path / "input.csv"
+    output = tmp_path / "output.xlsx"
+    source.write_bytes("Café,Count\nParis,5\n".encode(encoding))
+
+    run("csv_to_xlsx.py", source, output, *options)
+
+    sheet = load_workbook(output)["Sheet1"]
+    assert sheet["A1"].value == "Café"
+    assert sheet["B1"].value == "Count"
+    assert sheet["B2"].value == 5
+
+
+def test_csv_to_xlsx_consumes_bom_before_parsing_quotes(tmp_path):
+    source = tmp_path / "input.csv"
+    output = tmp_path / "output.xlsx"
+    source.write_bytes('"City, region",Count\r\nA\ufeffB,5\r\n'.encode("utf-8-sig"))
+
+    run("csv_to_xlsx.py", source, output)
+
+    sheet = load_workbook(output).active
+    assert list(sheet.values) == [("City, region", "Count"), ("A\ufeffB", 5)]

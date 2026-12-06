@@ -1,10 +1,9 @@
-from unittest.mock import MagicMock, patch
-
 import pytest
 
 from agent.title_generator import _clean_title, _repair_mojibake, auto_title_session, generate_title
+from tests.fakes.fake_llm_provider import Text
 from tests.fixtures.storage_seed import seed_session
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 
 def test_utf8_read_as_cp1250_is_restored():
@@ -23,13 +22,6 @@ def test_clean_text_is_untouched():
 TURKISH = "Merhaba arkadaşım, selamlaşma için yazıyorum: çiçek, dağ, ılık, İstanbul, gölge, şeker, ütü"
 
 
-def _reply(content):
-    response = MagicMock()
-    response.choices = [MagicMock()]
-    response.choices[0].message.content = content
-    return response
-
-
 @pytest.mark.parametrize(("source", "model_output", "expected"), [
     # Byte-spelled characters mixed with intact ones, so no whole-string round trip applies (#149025).
     (TURKISH, "ArkadaÅŸ selamlaşma", "Arkadaş selamlaşma"),
@@ -37,23 +29,23 @@ def _reply(content):
     ("Привет, расскажи про мир и şehir", "ÐŸÑ€Ð¸Ð²ÐµÑ‚ Ð¼Ð¸Ñ€ ve şehir", "Привет мир ve şehir"),
     ("日本語のタイトル in İzmir", "æ—¥æœ¬èªž İzmir", "日本語 İzmir"),
 ])
-def test_byte_spelled_characters_the_user_typed_are_restored(source, model_output, expected):
-    with patch("agent.title_generator.call_llm", return_value=_reply(model_output)):
-        assert generate_title(source) == expected
+def test_byte_spelled_characters_the_user_typed_are_restored(source, model_output, expected, fake_llm):
+    fake_llm.push_aux(Text(model_output))
+    assert generate_title(source) == expected
 
 
-def test_undecodable_byte_residue_is_rejected():
+def test_undecodable_byte_residue_is_rejected(fake_llm):
     # The reported title: ``ı``/``ş`` bytes as cp1253/cp1252 glyphs plus residue (``μƒ``) no repair
     # recovers. Storing it is the bug; reject so the derived title from the user's own words stays.
-    with patch("agent.title_generator.call_llm", return_value=_reply("ArkadaμƒΔ±ΕŸ selamlaşma")):
-        assert generate_title("Arkadaşım ile selamlaşma") is None
+    fake_llm.push_aux(Text("ArkadaμƒΔ±ΕŸ selamlaşma"))
+    assert generate_title("Arkadaşım ile selamlaşma") is None
 
 
-def test_rejected_damaged_title_falls_back_to_the_users_words(tmp_path):
+def test_rejected_damaged_title_falls_back_to_the_users_words(tmp_path, fake_llm):
     db = storage_handle(tmp_path)
     seed_session(db, "s1", "telegram")
-    with patch("agent.title_generator.call_llm", return_value=_reply("ArkadaμƒΔ±ΕŸ selamlaşma")):
-        auto_title_session(db, "s1", "Arkadaşım ile selamlaşma", persistence=db)
+    fake_llm.push_aux(Text("ArkadaμƒΔ±ΕŸ selamlaşma"))
+    auto_title_session(db, "s1", "Arkadaşım ile selamlaşma", persistence=db)
     assert db.sessions.get_title("s1") == "Arkadaşım ile selamlaşma"
 
 
@@ -61,6 +53,6 @@ def test_rejected_damaged_title_falls_back_to_the_users_words(tmp_path):
     "Çiçek ğ ı İ ö ş ü", "İş planı", "Arkadaş selamlaşma", "Привет мир", "Ελληνικά θέματα", "日本語のタイトル",
     "Mail à Paul — notes", "Ăştia sunt pașii",
 ])
-def test_correct_non_latin_titles_are_untouched(title):
-    with patch("agent.title_generator.call_llm", return_value=_reply(title)):
-        assert generate_title(TURKISH + " Привет мир Ελληνικά 日本語 à Paul Ăştia pașii") == title
+def test_correct_non_latin_titles_are_untouched(title, fake_llm):
+    fake_llm.push_aux(Text(title))
+    assert generate_title(TURKISH + " Привет мир Ελληνικά 日本語 à Paul Ăştia pașii") == title

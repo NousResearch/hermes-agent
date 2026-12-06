@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { refreshSupportedSessionControlAfterTurn } = vi.hoisted(() => ({
@@ -11,6 +12,7 @@ import type { GatewayEventName } from '@hermes/shared'
 import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $activeGatewayProfile } from '@/store/profile'
+import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
 import {
   $lastReadAtBySessionId,
   $messagingSessions,
@@ -62,6 +64,10 @@ function context(type: GatewayEventName): GatewayEventContext {
 }
 
 describe('handleMessageStreamEvent session-control integration', () => {
+  beforeEach(() => {
+    refreshSupportedSessionControlAfterTurn.mockClear()
+  })
+
   it('refreshes only after message.complete, through the store seam', () => {
     expect(handleMessageStreamEvent(context('message.delta'))).toBe(true)
     expect(refreshSupportedSessionControlAfterTurn).not.toHaveBeenCalled()
@@ -211,5 +217,58 @@ describe('unread dot for a messaging turn Desktop sent', () => {
     publishSessionState('rt-tg', { ...createClientSessionState('tg-1'), busy: true })
     publishSessionState('rt-tg', { ...createClientSessionState('tg-1'), busy: false })
     expect($unreadFinishedSessionIds.get()).not.toContain('tg-1')
+  })
+})
+
+describe('message.complete and open approvals', () => {
+  it('keeps folder and site cards open past the turn and drops command approvals', () => {
+    setApprovalRequest({ command: 'rm -rf build', description: 'd', requestId: 'cmd', sessionId: 's1' })
+    setApprovalRequest({
+      command: '',
+      description: 'Allow C:\\docs',
+      kind: 'access',
+      requestId: 'folder',
+      sessionId: 's1',
+      target: { access: 'read', path: 'C:\\docs' }
+    })
+    setApprovalRequest({
+      command: '',
+      description: 'Allow the sandbox to reach pypi.org',
+      kind: 'network',
+      requestId: 'site',
+      sessionId: 's1',
+      target: { host: 'pypi.org' }
+    })
+
+    expect(handleMessageStreamEvent(context('message.complete'))).toBe(true)
+    expect(
+      sessionApprovalRequests('s1')
+        .get()
+        .map(request => request.requestId)
+    ).toEqual(['folder', 'site'])
+
+    clearAllPrompts()
+  })
+})
+
+describe('message.complete auth error surface enrichment', () => {
+  it('enriches a bare older-backend auth surface for a signed-out Nous turn from its error text', () => {
+    const ctx = context('message.complete')
+    ctx.payload = {
+      error: '⚠️ Hermes is not logged into Nous Portal.',
+      error_surface: { code: 'auth_permanent', layer: 'auth', retryable: false },
+      status: 'error',
+      text: '⚠️ Hermes is not logged into Nous Portal.'
+    }
+
+    expect(handleMessageStreamEvent(ctx)).toBe(true)
+    const failureArg = vi.mocked(ctx.deps.completeAssistantMessage).mock.calls[0]?.[3]
+    expect(failureArg?.surface).toMatchObject({
+      authKind: 'oauth',
+      code: 'auth_permanent',
+      layer: 'auth',
+      provider: 'nous',
+      providerLabel: 'Nous Portal'
+    })
   })
 })

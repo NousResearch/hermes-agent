@@ -1,0 +1,865 @@
+import { useStore } from '@nanostores/react'
+import { type DragEvent, type ReactNode, useEffect, useState } from 'react'
+
+import { requestComposerFocus } from '@/app/chat/composer/focus'
+import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
+import { Tip } from '@/components/ui/tooltip'
+import type { SessionInfo } from '@/hermes'
+import { useI18n } from '@/i18n'
+import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
+import { useStoreSelector } from '@/lib/use-session-slice'
+import { cn } from '@/lib/utils'
+import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { activeGatewayConnectionId } from '@/store/gateway'
+import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
+import { notify } from '@/store/notifications'
+import {
+  $portalProjectOrderByAgent,
+  moveProjectOrder,
+  persistProjectOrder,
+  reorderProjectList,
+  sortPortalProjects
+} from '@/store/portal-agent-order'
+import {
+  $pendingPortalProjectForNewChat,
+  $portalAgentProjects,
+  $portalProjectBackendSupport,
+  $portalProjectExpanded,
+  $portalProjectImportDismissed,
+  activePortalProjects,
+  agentPortalProjectsFor,
+  armPortalProjectNewChat,
+  dismissPortalProjectImport,
+  legacyPortalProjectImportCandidates,
+  ownerSupportsProjectMembership,
+  PORTAL_PROJECT_NAME_MAX,
+  type PortalProject,
+  setPortalProjectExpanded
+} from '@/store/portal-projects'
+import { $portalProjectImporting, importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
+import { fetchLocalPortalProjectSessions } from '@/store/portal-projects-local'
+import {
+  addPortalProjectFolderSynced,
+  deletePortalProjectSynced,
+  fetchPortalProjectSessions,
+  loadMorePortalProjectSessions,
+  renamePortalProjectSynced,
+  setPortalProjectAppearanceSynced
+} from '@/store/portal-projects-sync'
+import {
+  $activeProjectId,
+  copyPath,
+  pickProjectFolder,
+  requestStartWorkSession,
+  revealPath,
+  setActiveProject
+} from '@/store/projects'
+import { $selectedStoredSessionId } from '@/store/session'
+
+import { ProjectAppearancePicker } from '../projects/project-appearance'
+import { startSimplifiedAgentSession } from '../simplified-new-session-model'
+import type { SimplifiedAgent } from '../use-simplified-agents'
+
+import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-collapsed-rollup'
+import { useCollapsedLiveSummary } from './portal-live-mark'
+import { usePortalProjectsCopy } from './portal-projects-copy'
+
+/** Custom MIME type keeps project reorders from claiming agent, machine, or session drags. */
+const PROJECT_DRAG_TYPE = 'application/x-hermes-portal-project'
+
+/** The drop affordance, painted with the sidebar's own focus ring token. */
+const DROP_TARGET = [
+  'data-[drop-hover=true]:outline-2',
+  'data-[drop-hover=true]:-outline-offset-2',
+  'data-[drop-hover=true]:outline-sidebar-ring'
+].join(' ')
+
+/** The dragged row's dimmed state, so the source reads as lifted. */
+const DRAGGING = 'opacity-60'
+
+interface ProjectRowProps {
+  agent: SimplifiedAgent
+  allAgentSessionIds: readonly string[]
+  count: number
+  failed: boolean
+  gatewayOpen: boolean
+  hydrated: boolean
+  loading: boolean
+  owner: AgentSidebarOwner
+  project: PortalProject
+  searching: boolean
+  sessions: SessionInfo[]
+  open: boolean
+  renderChats: (sessions: SessionInfo[]) => ReactNode
+  /** Reorder state/handlers; absent for a lone project and while the row renames. */
+  dragging?: boolean
+  dropHover?: boolean
+  hasMore?: boolean
+  loadingMore?: boolean
+  moveDownDisabled?: boolean
+  moveUpDisabled?: boolean
+  onLoadOlder?: () => void
+  onDragEnd?: (event: DragEvent<HTMLDivElement>) => void
+  onDragLeave?: (event: DragEvent<HTMLDivElement>) => void
+  onDragOver?: (event: DragEvent<HTMLDivElement>) => void
+  onDragStart?: (event: DragEvent<HTMLDivElement>) => void
+  onDrop?: (event: DragEvent<HTMLDivElement>) => void
+  onMove?: (delta: -1 | 1) => void
+}
+
+interface PortalProjectMenuProps {
+  moveDownDisabled: boolean
+  moveUpDisabled: boolean
+  onAttachFolder: () => void
+  onCopyPath: () => void
+  onMove?: (delta: -1 | 1) => void
+  onRequestDelete: () => void
+  onRequestRename: () => void
+  onStartChat: () => void
+  owner: AgentSidebarOwner
+  project: PortalProject
+}
+
+/** The project row's ⋯ menu. Kept out of `PortalProjectRow` so the row stays a
+ *  thin composition of header, actions, and chats. */
+function PortalProjectMenu({
+  moveDownDisabled,
+  moveUpDisabled,
+  onAttachFolder,
+  onCopyPath,
+  onMove,
+  onRequestDelete,
+  onRequestRename,
+  onStartChat,
+  owner,
+  project
+}: PortalProjectMenuProps) {
+  const { t } = useI18n()
+  const p = t.sidebar.projects
+  const copy = usePortalProjectsCopy()
+  const activeProjectId = useStore($activeProjectId)
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          aria-label={copy.projectActions(project.name)}
+          className="portal-project-action-btn"
+          onClick={event => event.stopPropagation()}
+          size="icon-xs"
+          variant="ghost"
+        >
+          <MoreVertical aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={onStartChat}>
+          <Plus aria-hidden className="size-3.5" />
+          {copy.newChat}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {project.path ? (
+          <>
+            <DropdownMenuItem onSelect={() => void revealPath(project.path ?? null)}>
+              <Codicon aria-hidden name="folder-opened" size="0.875rem" />
+              {p.reveal}
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => void onCopyPath()}>
+              <Codicon aria-hidden name="copy" size="0.875rem" />
+              {p.copyPath}
+            </DropdownMenuItem>
+          </>
+        ) : null}
+        <DropdownMenuItem onSelect={() => void onAttachFolder()}>
+          <Codicon aria-hidden name="new-folder" size="0.875rem" />
+          {project.path ? copy.addFolder : copy.attachFolder}
+        </DropdownMenuItem>
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>
+            <Codicon aria-hidden name="symbol-color" size="0.875rem" />
+            {p.menuAppearance}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="w-48 p-2.5">
+            <ProjectAppearancePicker
+              color={project.color ?? null}
+              icon={project.icon ?? null}
+              noColorLabel={p.noColor}
+              onColor={color => setPortalProjectAppearanceSynced(owner, project, { color })}
+              onIcon={icon => setPortalProjectAppearanceSynced(owner, project, { icon })}
+            />
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={onRequestRename}>
+          <Pencil aria-hidden className="size-3.5" />
+          {p.menuRename}
+        </DropdownMenuItem>
+        {project.backend ? (
+          <DropdownMenuItem disabled={activeProjectId === project.id} onSelect={() => void setActiveProject(project.id)}>
+            <Codicon aria-hidden name="target" size="0.875rem" />
+            {p.menuSetActive}
+          </DropdownMenuItem>
+        ) : null}
+        {onMove && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem disabled={moveUpDisabled} onSelect={() => onMove(-1)}>
+              {t.sidebar.gatewayGroups.moveUp}
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={moveDownDisabled} onSelect={() => onMove(1)}>
+              {t.sidebar.gatewayGroups.moveDown}
+            </DropdownMenuItem>
+          </>
+        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          className="text-destructive focus:text-destructive"
+          onSelect={onRequestDelete}
+          variant="destructive"
+        >
+          <Trash2 aria-hidden className="size-3.5" />
+          {copy.deleteProject}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+interface ProjectRowHeaderProps {
+  checkTruncation: (node: HTMLSpanElement | null) => void
+  collapsedLive: ReturnType<typeof useCollapsedLiveSummary>
+  count: number
+  draft: string
+  onCancelRename: () => void
+  onCommitRename: () => void
+  onDraftChange: (value: string) => void
+  onToggle: () => void
+  open: boolean
+  project: PortalProject
+  renameLabel: string
+  renaming: boolean
+  rowTooltip: string
+  truncated: boolean
+}
+
+/** The project's name row: an inline rename field or the disclosure button. */
+function ProjectRowHeader({
+  checkTruncation,
+  collapsedLive,
+  count,
+  draft,
+  onCancelRename,
+  onCommitRename,
+  onDraftChange,
+  onToggle,
+  open,
+  project,
+  renameLabel,
+  renaming,
+  rowTooltip,
+  truncated
+}: ProjectRowHeaderProps) {
+  const { t } = useI18n()
+  const iconName = project.icon || 'folder'
+  const iconStyle = project.color ? { color: project.color } : undefined
+  const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
+  const labelSpan = (
+    <span className="portal-project-name" onMouseEnter={event => checkTruncation(event.currentTarget)}>
+      {project.name}
+    </span>
+  )
+
+  if (renaming) {
+    return (
+      <div className="portal-project-row is-renaming">
+        <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
+        <input
+          aria-label={renameLabel}
+          autoFocus
+          className="portal-project-rename-input"
+          maxLength={PORTAL_PROJECT_NAME_MAX}
+          onBlur={onCommitRename}
+          onChange={event => onDraftChange(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              onCommitRename()
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              onCancelRename()
+            }
+          }}
+          type="text"
+          value={draft}
+        />
+      </div>
+    )
+  }
+
+  return (
+    <button
+      aria-expanded={open}
+      aria-label={rollupSpoken ? `${project.name}, ${rollupSpoken}` : undefined}
+      className="portal-project-row"
+      data-slot="portal-project-row"
+      data-working={collapsedLive.workingAttr}
+      onClick={onToggle}
+      onFocus={event => checkTruncation(event.currentTarget.querySelector('.portal-project-name'))}
+      type="button"
+    >
+      <Codicon aria-hidden className="portal-project-icon" name={iconName} size="0.875rem" style={iconStyle} />
+      {truncated || project.path ? (
+        <Tip label={rowTooltip} placement="row">
+          {labelSpan}
+        </Tip>
+      ) : (
+        labelSpan
+      )}
+      <PortalCollapsedRollup
+        align="end"
+        className="portal-collapsed-rollup--project"
+        slotKey={`project:${project.id}`}
+        summary={collapsedLive.summary}
+      />
+      <span className="portal-project-count">{count}</span>
+      <ChevronRight aria-hidden className="portal-project-chevron" />
+    </button>
+  )
+}
+
+interface ProjectChatsProps {
+  hasDraftHere: boolean
+  hasMore?: boolean
+  loading: boolean
+  loadingLabel: string
+  loadingMore?: boolean
+  loadOlderLabel: string
+  newChatLabel: string
+  onLoadOlder?: () => void
+  onStartChat: () => void
+  open: boolean
+  renderChats: (sessions: SessionInfo[]) => ReactNode
+  sessions: SessionInfo[]
+}
+
+/** The expanded project's chats, or its loading/empty states. */
+function ProjectChats({
+  hasDraftHere,
+  hasMore = false,
+  loading,
+  loadingLabel,
+  loadingMore = false,
+  loadOlderLabel,
+  newChatLabel,
+  onLoadOlder,
+  onStartChat,
+  open,
+  renderChats,
+  sessions
+}: ProjectChatsProps) {
+  if (!open) {
+    return null
+  }
+
+  return (
+    <div className="portal-project-chats">
+      {hasDraftHere && (
+        <div className="portal-session-item">
+          <div
+            aria-current="page"
+            className="portal-session-row"
+            data-slot="portal-project-draft-chat"
+            onClick={() => requestComposerFocus()}
+          >
+            <span aria-hidden className="portal-row-mark" data-slot="session-status" data-state="idle">
+              <span>
+                <span />
+              </span>
+            </span>
+            <span className="truncate">{newChatLabel}</span>
+          </div>
+        </div>
+      )}
+      {sessions.length > 0 ? (
+        <>
+          {renderChats(sessions)}
+          {hasMore && onLoadOlder && (
+            <button
+              className="portal-session-more w-full justify-start"
+              data-slot="portal-project-load-older"
+              disabled={loadingMore}
+              onClick={onLoadOlder}
+              type="button"
+            >
+              {loadingMore ? loadingLabel : loadOlderLabel}
+            </button>
+          )}
+        </>
+      ) : loading && !hasDraftHere ? (
+        <div className="portal-project-loading" data-slot="portal-project-loading">
+          {loadingLabel}
+        </div>
+      ) : hasMore && onLoadOlder ? (
+        <button
+          className="portal-session-more w-full justify-start"
+          data-slot="portal-project-load-older"
+          disabled={loadingMore}
+          onClick={onLoadOlder}
+          type="button"
+        >
+          {loadingMore ? loadingLabel : loadOlderLabel}
+        </button>
+      ) : !hasDraftHere ? (
+        <button className="portal-project-empty-new" onClick={onStartChat} type="button">
+          <Plus aria-hidden className="size-3.5" />
+          <span>{newChatLabel}</span>
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+function PortalProjectRow({
+  agent,
+  allAgentSessionIds,
+  count,
+  failed,
+  gatewayOpen,
+  hasMore = false,
+  hydrated,
+  loading,
+  loadingMore = false,
+  open,
+  owner,
+  project,
+  renderChats,
+  searching,
+  sessions,
+  dragging = false,
+  dropHover = false,
+  moveDownDisabled = false,
+  moveUpDisabled = false,
+  onDragEnd,
+  onDragLeave,
+  onDragOver,
+  onDragStart,
+  onDrop,
+  onLoadOlder,
+  onMove
+}: ProjectRowProps) {
+  const { t } = useI18n()
+  const p = t.sidebar.projects
+  const copy = usePortalProjectsCopy()
+  const hasDraftHere = useStoreSelector($pendingPortalProjectForNewChat, pending => pending?.projectId === project.id)
+  const collapsedLive = useCollapsedLiveSummary(open, sessions)
+  const [truncated, setTruncated] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
+  const [draft, setDraft] = useState(project.name)
+
+  const checkTruncation = (node: HTMLSpanElement | null) => {
+    if (node) {
+      setTruncated(node.scrollWidth > node.clientWidth + 1)
+    }
+  }
+
+  useEffect(() => {
+    if (!open || !project.backend || searching || !gatewayOpen || hydrated || loading || failed) {
+      return
+    }
+
+    void fetchPortalProjectSessions(owner, project.id)
+  }, [failed, gatewayOpen, hydrated, loading, open, owner, project.backend, project.id, searching])
+
+  // A remote owner still refreshing after its connect would answer lookups unreliably; wait for it.
+  const ownerConnecting = useStoreSelector($hydratingSecondaryConnections, ids =>
+    Boolean(owner.connectionId && ids.has(owner.connectionId))
+  )
+
+  useEffect(() => {
+    if (open && !project.backend && !searching && gatewayOpen && !ownerConnecting) {
+      void fetchLocalPortalProjectSessions(owner, project.id)
+    }
+  }, [gatewayOpen, open, owner, ownerConnecting, project.backend, project.id, searching])
+
+  const startChatInProject = () => {
+    armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {
+      backend: Boolean(project.backend)
+    })
+
+    if (project.path) {
+      requestStartWorkSession(project.path, undefined, {
+        owner: {
+          connectionId: owner.connectionId ?? activeGatewayConnectionId() ?? 'local',
+          profile: agent.profile,
+          ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
+        }
+      })
+    } else {
+      startSimplifiedAgentSession(agent, { preservePendingProject: true })
+    }
+
+    requestComposerFocus()
+  }
+
+  const attachFolder = async () => {
+    try {
+      const picked = await pickProjectFolder()
+
+      if (picked) {
+        addPortalProjectFolderSynced(owner, project, picked)
+        notify({ durationMs: 3_000, kind: 'success', message: copy.attachedFolderToast(project.name) })
+      }
+    } catch {
+      // Picker cancelled or unavailable.
+    }
+  }
+
+  const commitRename = () => {
+    const trimmed = draft.trim()
+
+    if (trimmed && trimmed.length <= PORTAL_PROJECT_NAME_MAX && trimmed !== project.name) {
+      renamePortalProjectSynced(owner, project, trimmed)
+    }
+
+    setRenaming(false)
+  }
+
+  // Git-GUI parity with classic rows: copy needs a folder, and the toast repeats it.
+  const copyProjectPath = async () => {
+    if (!project.path) {
+      return
+    }
+
+    await copyPath(project.path)
+    notify({ durationMs: 2_000, kind: 'success', message: project.path, title: t.common.copied })
+  }
+
+  const confirmDelete = () => {
+    deletePortalProjectSynced(owner, project)
+    notify({ durationMs: 3_000, kind: 'info', message: copy.deletedToast(project.name) })
+  }
+
+  const requestRename = () => {
+    setDraft(project.name)
+    setRenaming(true)
+  }
+  const cancelRename = () => {
+    setDraft(project.name)
+    setRenaming(false)
+  }
+  const dragHandlers = renaming ? {} : { onDragEnd, onDragLeave, onDragOver, onDragStart, onDrop }
+  const rowTooltip = project.path ? `${project.name} — ${project.path}` : project.name
+
+  return (
+    <div className="portal-project-group" data-open={open || undefined} data-slot="portal-project-group">
+      <div
+        className={cn('portal-project-item', DROP_TARGET, dragging && DRAGGING)}
+        data-dragging={dragging ? 'true' : undefined}
+        data-drop-hover={dropHover ? 'true' : undefined}
+        data-slot="portal-project-item"
+        draggable={Boolean(onDragStart) && !renaming}
+        {...dragHandlers}
+      >
+        <ProjectRowHeader
+          checkTruncation={checkTruncation}
+          collapsedLive={collapsedLive}
+          count={count}
+          draft={draft}
+          onCancelRename={cancelRename}
+          onCommitRename={commitRename}
+          onDraftChange={setDraft}
+          onToggle={() => setPortalProjectExpanded(project.id, !open)}
+          open={open}
+          project={project}
+          renameLabel={copy.renameLabel(project.name)}
+          renaming={renaming}
+          rowTooltip={rowTooltip}
+          truncated={truncated}
+        />
+
+        {!renaming && (
+          <div className="portal-project-actions">
+            <Tip label={copy.newChatIn(project.name)}>
+              <Button
+                aria-label={copy.newChatIn(project.name)}
+                className="portal-project-action-btn"
+                onClick={event => {
+                  event.stopPropagation()
+                  startChatInProject()
+                }}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <Plus aria-hidden />
+              </Button>
+            </Tip>
+            <PortalProjectMenu
+              moveDownDisabled={moveDownDisabled}
+              moveUpDisabled={moveUpDisabled}
+              onAttachFolder={attachFolder}
+              onCopyPath={copyProjectPath}
+              onMove={onMove}
+              onRequestDelete={() => setConfirmDeleteOpen(true)}
+              onRequestRename={requestRename}
+              onStartChat={startChatInProject}
+              owner={owner}
+              project={project}
+            />
+          </div>
+        )}
+      </div>
+
+      <ConfirmDialog
+        confirmLabel={p.menuDelete}
+        description={p.deleteConfirm}
+        destructive
+        onClose={() => setConfirmDeleteOpen(false)}
+        onConfirm={confirmDelete}
+        open={confirmDeleteOpen}
+        title={copy.deleteConfirmTitle(project.name)}
+      />
+
+      <ProjectChats
+        hasDraftHere={hasDraftHere}
+        hasMore={hasMore}
+        loading={loading}
+        loadingLabel={t.common.loading}
+        loadingMore={loadingMore}
+        loadOlderLabel={t.sidebar.loadOlder}
+        newChatLabel={copy.newChat}
+        onLoadOlder={onLoadOlder}
+        onStartChat={startChatInProject}
+        open={open}
+        renderChats={renderChats}
+        sessions={sessions}
+      />
+    </div>
+  )
+}
+
+export interface PortalAgentProjectsProps {
+  agent: SimplifiedAgent
+  allAgentSessionIds: readonly string[]
+  gatewayOpen: boolean
+  onLoadOlderProject?: (projectId: string) => void
+  owner: AgentSidebarOwner
+  projects: readonly PortalProject[]
+  projectCounts?: ReadonlyMap<string, number>
+  projectFailed?: ReadonlyMap<string, boolean>
+  projectHasMore?: ReadonlyMap<string, boolean>
+  projectHydrated?: ReadonlyMap<string, boolean>
+  projectLoading?: ReadonlyMap<string, boolean>
+  projectLoadingMore?: ReadonlyMap<string, boolean>
+  sessionsByProject: ReadonlyMap<string, SessionInfo[]>
+  searching: boolean
+  renderChats: (sessions: SessionInfo[]) => ReactNode
+}
+
+/** Projects nested inside an expanded agent block, above its loose chats (Figma 1701:9935). */
+export function PortalAgentProjects({
+  agent,
+  allAgentSessionIds,
+  gatewayOpen,
+  onLoadOlderProject,
+  owner,
+  projectCounts,
+  projectFailed,
+  projectHasMore,
+  projectHydrated,
+  projectLoading,
+  projectLoadingMore,
+  projects,
+  renderChats,
+  searching,
+  sessionsByProject
+}: PortalAgentProjectsProps) {
+  const expanded = useStore($portalProjectExpanded)
+  const projectOrder = useStore($portalProjectOrderByAgent)
+  const allProjects = useStore($portalAgentProjects)
+  const backendSupport = useStore($portalProjectBackendSupport)
+  const importDismissed = useStore($portalProjectImportDismissed)
+  const importing = useStore($portalProjectImporting)
+  const copy = usePortalProjectsCopy()
+  const [dragProject, setDragProject] = useState<null | string>(null)
+  const [dropTarget, setDropTarget] = useState<null | string>(null)
+  const ownerKey = agentSidebarKey(owner)
+  const ordered = sortPortalProjects(activePortalProjects(projects), projectOrder[ownerKey])
+  const keys = ordered.map(project => project.id)
+  const reorderable = keys.length > 1
+  const entry = agentPortalProjectsFor(allProjects, owner)
+  const backendSupported = ownerSupportsProjectMembership(owner, undefined, backendSupport)
+  const legacyCandidates = legacyPortalProjectImportCandidates(entry, backendSupported)
+  const showImportBanner = !searching && legacyCandidates.length > 0 && !importDismissed[ownerKey]
+  const isImporting = Boolean(importing[ownerKey])
+
+  if (ordered.length === 0 && !showImportBanner) {
+    return null
+  }
+
+  const clearDrag = () => {
+    setDragProject(null)
+    setDropTarget(null)
+  }
+
+  const orderFor = (projectId: string, index: number) => {
+    const isDragging = dragProject === projectId
+
+    return {
+      dragging: isDragging,
+      dropHover: dropTarget === projectId && !isDragging,
+      moveDownDisabled: index >= keys.length - 1,
+      moveUpDisabled: index <= 0,
+      onDragEnd: (event: DragEvent<HTMLDivElement>) => {
+        event.stopPropagation()
+        clearDrag()
+      },
+      onDragLeave: (event: DragEvent<HTMLDivElement>) => {
+        event.stopPropagation()
+
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setDropTarget(current => (current === projectId ? null : current))
+        }
+      },
+      onDragOver: (event: DragEvent<HTMLDivElement>) => {
+        if (!event.dataTransfer.types.includes(PROJECT_DRAG_TYPE) || isDragging) {
+          return
+        }
+
+        event.preventDefault()
+        event.stopPropagation()
+        setDropTarget(projectId)
+      },
+      onDragStart: (event: DragEvent<HTMLDivElement>) => {
+        const target = event.target as HTMLElement
+
+        // The row's verbs and its chats are not drag handles.
+        if (target.closest('.portal-project-actions, .portal-project-chats')) {
+          event.preventDefault()
+
+          return
+        }
+
+        event.stopPropagation()
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData(PROJECT_DRAG_TYPE, projectId)
+        setDragProject(projectId)
+      },
+      onDrop: (event: DragEvent<HTMLDivElement>) => {
+        if (!event.dataTransfer.types.includes(PROJECT_DRAG_TYPE) || !dragProject) {
+          return
+        }
+
+        event.preventDefault()
+        event.stopPropagation()
+
+        const next = reorderProjectList(ownerKey, keys, dragProject, projectId)
+
+        if (next !== keys) {
+          persistProjectOrder(ownerKey, keys, next)
+        }
+
+        clearDrag()
+      },
+      onMove: reorderable
+        ? (delta: -1 | 1) => {
+            const next = moveProjectOrder(ownerKey, keys, projectId, delta)
+
+            if (next !== keys) {
+              persistProjectOrder(ownerKey, keys, next)
+            }
+          }
+        : undefined
+    }
+  }
+
+  return (
+    <div className="portal-agent-projects" data-slot="portal-agent-projects">
+      {showImportBanner && (
+        <div className="portal-project-import-banner" data-slot="portal-project-import-banner" role="region">
+          <span className="portal-project-import-text">{copy.importPrompt(legacyCandidates.length)}</span>
+          <div className="portal-project-import-actions">
+            <Button
+              disabled={isImporting}
+              onClick={() => void importLegacyPortalProjectMemberships(owner)}
+              size="xs"
+              variant="secondary"
+            >
+              {isImporting ? copy.importSyncing : copy.importSync}
+            </Button>
+            <Button
+              disabled={isImporting}
+              onClick={() => dismissPortalProjectImport(owner)}
+              size="xs"
+              variant="ghost"
+            >
+              {copy.importDismiss}
+            </Button>
+          </div>
+        </div>
+      )}
+      {ordered.map((project, index) => {
+        const chats = sessionsByProject.get(project.id) ?? []
+        const count = projectCounts?.get(project.id) ?? chats.length
+        const hasMore = projectHasMore?.get(project.id) ?? false
+
+        if (searching && chats.length === 0 && !hasMore) {
+          return null
+        }
+
+        const open = searching || (expanded[project.id] ?? false)
+        const order = orderFor(project.id, index)
+
+        return (
+          <PortalProjectRow
+            agent={agent}
+            allAgentSessionIds={allAgentSessionIds}
+            count={count}
+            dragging={order.dragging}
+            dropHover={order.dropHover}
+            failed={projectFailed?.get(project.id) ?? false}
+            gatewayOpen={gatewayOpen}
+            hasMore={hasMore}
+            hydrated={projectHydrated?.get(project.id) ?? !project.backend}
+            key={project.id}
+            loading={projectLoading?.get(project.id) ?? false}
+            loadingMore={projectLoadingMore?.get(project.id) ?? false}
+            moveDownDisabled={order.moveDownDisabled}
+            moveUpDisabled={order.moveUpDisabled}
+            onDragEnd={reorderable ? order.onDragEnd : undefined}
+            onDragLeave={reorderable ? order.onDragLeave : undefined}
+            onDragOver={reorderable ? order.onDragOver : undefined}
+            onDragStart={reorderable ? order.onDragStart : undefined}
+            onDrop={reorderable ? order.onDrop : undefined}
+            onLoadOlder={() => {
+              if (onLoadOlderProject) {
+                onLoadOlderProject(project.id)
+              } else {
+                void loadMorePortalProjectSessions(owner, project.id)
+              }
+            }}
+            onMove={order.onMove}
+            open={open}
+            owner={owner}
+            project={project}
+            renderChats={renderChats}
+            searching={searching}
+            sessions={chats}
+          />
+        )
+      })}
+    </div>
+  )
+}

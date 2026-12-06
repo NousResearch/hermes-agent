@@ -1024,6 +1024,7 @@ function refusedManagedSshUpdate(connectionId: string, correlationId: string, er
 }
 
 const DARWIN_DRAIN_UNSUPPORTED = 'darwin-drain-unsupported'
+const REMOTE_GATEWAY_ATTACHED = 'remote-gateway-attached'
 
 // The POSIX drain signals the owned serve only through a pidfd, which binds the
 // signal to the verified process. Darwin has no equivalent, so
@@ -1032,8 +1033,21 @@ const DARWIN_DRAIN_UNSUPPORTED = 'darwin-drain-unsupported'
 // forwards only to hit the refusal would disrupt healthy sessions for nothing.
 // A macOS remote with no live Desktop-owned serve needs no drain and updates.
 function managedSshDrainBlocker(
-  scopes: Array<{ profile: string; state?: { remotePlatform?: string } | null }>
+  scopes: Array<{ profile: string; state?: { gateway?: unknown; remotePlatform?: string } | null }>
 ): null | { reason: string; message: string } {
+  // A connection attached to the host's own gateway owns nothing to drain, and Desktop never stops
+  // or restarts that gateway (its turns may belong to other clients): the host updates itself.
+  const attached = scopes.filter(scope => scope.state?.gateway).map(scope => scope.profile)
+
+  if (attached.length > 0) {
+    return {
+      reason: REMOTE_GATEWAY_ATTACHED,
+      message:
+        `Skipped: this connection uses the Hermes gateway running on the remote (${attached.join(', ')}), ` +
+        'and Desktop does not stop or restart it. Run `hermes update` on the remote; Desktop reconnects when its gateway is back.'
+    }
+  }
+
   const blocked = scopes.filter(scope => scope.state?.remotePlatform === 'Darwin').map(scope => scope.profile)
 
   if (blocked.length === 0) {

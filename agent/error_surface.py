@@ -15,6 +15,7 @@ string sniffing when absent or partial.
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,8 @@ _FREE_TIER_RETRYABLE_KINDS = {"rate_limited", "at_capacity", "outage"}
 _NON_RETRYABLE_REASONS = {
     "auth", "auth_permanent", "billing", "billing_unverified", "content_policy_blocked",
     "provider_policy_blocked", "data_policy_denied", "model_not_found", "format_error", "ssl_cert_verification",
-    "context_overflow", "interpreter_shutdown", "upstream_blocked", "guardrail_blocked",
+    "context_overflow", "interpreter_shutdown", "upstream_blocked", "region_blocked",
+    "guardrail_blocked", "reasoning_configuration",
 }
 
 # Providers whose base_url is user-supplied rather than a known vendor.
@@ -126,9 +128,27 @@ def _provider_label(provider: str) -> str:
         return provider
 
 
-def auth_kind(provider: Optional[str]) -> str:
+def _agent_signed_in(agent: Any, slug: str) -> bool:
+    """True when ``agent`` sent ``slug``'s request with a sign-in grant rather than an API key.
+
+    Anthropic is on the API-keys tab yet is often reached through a Claude Code or Hermes login
+    (or an ``sk-ant-oat`` token in ``ANTHROPIC_TOKEN``, which the pool stores as an ``api_key``
+    row): the adapter's own OAuth verdict is the authority there (#158828)."""
+    if agent is None or str(getattr(agent, "provider", "") or "").strip().lower() != slug:
+        return False
+    if slug == "anthropic" and getattr(agent, "_is_anthropic_oauth", False) is True:
+        return True
+    current = getattr(getattr(agent, "_credential_pool", None), "current", None)
+    entry = current() if callable(current) else None
+    return getattr(entry, "auth_type", "") == "oauth"
+
+
+def auth_kind(provider: Optional[str], agent: Any = None) -> str:
     """``"oauth"`` for providers whose credential is an OAuth/subscription grant
-    (desktop Accounts tab), ``"api_key"`` for everything else."""
+    (desktop Accounts tab) or whose live credential on ``agent`` is a sign-in,
+    ``"api_key"`` for everything else."""
+    if _agent_signed_in(agent, (provider or "").strip().lower()):
+        return "oauth"
     try:
         from hermes_cli.provider_catalog import provider_catalog_by_slug
 
@@ -153,6 +173,14 @@ def _result_layer(reason: str, error_text: str, provider: str) -> str:
     if reason in _TRANSPORT_REASONS and _is_custom_endpoint(provider):
         return LAYER_ENDPOINT
     return LAYER_STREAMING if _looks_like_stream_drop(error_text) else LAYER_PROVIDER
+
+
+def _with_limit_details(surface: dict, result: dict) -> dict:
+    if surface["code"] == "rate_limit" and isinstance(plan := result.get("free_plan_limit"), dict):
+        surface.update(code="free_plan_limit", org_id=plan.get("org_id"), billing_url=plan.get("billing_url"))
+    if isinstance(resets_at := result.get("failure_resets_at"), (int, float)) and not isinstance(resets_at, bool):
+        surface["resets_at"] = float(resets_at)
+    return surface
 
 
 def build_error_surface_from_result(result: Any, provider: str = "", model: str = "") -> Optional[dict]:
@@ -209,15 +237,65 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
         if not isinstance(retryable, bool):
             retryable = reason not in _NON_RETRYABLE_REASONS
         surface = _surface(_result_layer(reason, error_text, provider), reason, retryable, provider, model)
-        # When the provider named the moment its limit lifts (Retry-After / ``resets_at``,
-        # ``agent/turn_recovery.py::_stamp_limit_reset``) the card can say "Limit resets at HH:mm"
-        # next to Retry instead of leaving the user to guess (#98852). Epoch seconds.
-        if isinstance(resets_at := result.get("failure_resets_at"), (int, float)) and not isinstance(resets_at, bool):
-            surface["resets_at"] = float(resets_at)
-        return surface
+        if reason == "invalid_provider" and error_text:
+            # The resolver's sentence names the stale provider and where to pick another one.
+            surface["message"] = error_text
+        if surface.get("auth_kind") == "api_key" and result.get("auth_kind") == "oauth":
+            # The turn sent a sign-in on an API-keys-tab provider (#158828): offer a re-login.
+            surface["auth_kind"] = "oauth"
+            surface.pop("api_key_env", None)
+        # Resets-at and the free-plan limit card come from the shared helper.
+        return _with_limit_details(surface, result)
     except Exception:  # pragma: no cover — never break the error path
         logger.debug("error_surface: result classification failed", exc_info=True)
         return None
+
+
+def _auth_error_in_chain(exc: BaseException) -> Optional[Any]:
+    """Return the first ``AuthError`` in ``exc``'s cause/context chain, or None."""
+    try:
+        from hermes_cli.auth_constants import AuthError
+    except ImportError:  # pragma: no cover — advisory only
+        return None
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, AuthError):
+            return cur
+        cur = cur.__cause__ or cur.__context__
+    return None
+
+
+def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) -> dict:
+    from hermes_cli.auth import is_rate_limited_auth_error
+
+    auth_code = str(getattr(auth_err, "code", "") or "").strip()
+    if auth_code == "invalid_provider":
+        surface = _surface(LAYER_PROVIDER, "invalid_provider", False, "", model)
+        surface["message"] = message
+        return surface
+    err_provider = str(getattr(auth_err, "provider", "") or "").strip().lower()
+    fallback_provider = (provider or "").strip().lower()
+    resolved = "" if auth_code == "no_provider_configured" else (
+        err_provider if err_provider not in ("", "auto") else fallback_provider
+    )
+    if resolved == "auto":
+        resolved = ""
+    if is_rate_limited_auth_error(auth_err):
+        surface = _surface(LAYER_PROVIDER, "rate_limit", True, resolved, model)
+        retry_after = getattr(auth_err, "retry_after", None)
+        if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool) and retry_after > 0:
+            surface["resets_at"] = time.time() + float(retry_after)
+        return surface
+    if auth_code == "temporarily_unavailable" or (
+        getattr(auth_err, "retryable", None) is True and not getattr(auth_err, "relogin_required", False)
+    ):
+        # Transient Portal outages / edge challenges on token refresh must stay retryable rather than
+        # inheriting non-retryable WAF codes like ``upstream_blocked`` (which hides Retry in Desktop).
+        code = "overloaded" if auth_code in ("", "temporarily_unavailable", "upstream_blocked") else auth_code
+        return _surface(LAYER_PROVIDER, code, True, resolved, model)
+    return _surface(LAYER_AUTH, "auth_permanent", False, resolved, model)
 
 
 def build_error_surface_from_exception(
@@ -232,6 +310,8 @@ def build_error_surface_from_exception(
         message = str(exc) or type(exc).__name__
         if _disk_full(exc):
             return _surface(LAYER_DISK, "disk_full", False, provider, model)
+        if (auth_err := _auth_error_in_chain(exc)) is not None:
+            return _auth_error_surface(auth_err, message, provider, model)
         api_like = (type(exc).__module__ or "").split(".")[0] in _API_EXC_MODULE_PREFIXES or hasattr(exc, "status_code")
         if not api_like or not isinstance(exc, Exception):
             return _surface(LAYER_GATEWAY, type(exc).__name__, True, provider, model)

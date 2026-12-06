@@ -2,7 +2,7 @@
 """Fan-out resource benchmark for hermes-agent.
 
 Spawns N in-process child AIAgents via the REAL delegate_task code path
-(tools.delegate_tool.delegate_task) against a local fake OpenAI server, with
+(agent.subagents.spawn.delegate_task) against a local fake OpenAI server, with
 children editing python files across W distinct git worktrees so the LSP
 (pyright) path is exercised for real. Measures, for the host process:
 
@@ -104,11 +104,15 @@ def _count_live(cls_name: str) -> int:
 def _snap(pid: int, db_path: str) -> dict:
     st = open(f"/proc/{pid}/status", encoding="utf-8").read()
     g = lambda k: int(st.split(k + ":")[1].split()[0])
-    tcp = subprocess.run(f"ss -tanp 2>/dev/null | grep -c 'pid={pid},'", shell=True, capture_output=True, text=True, check=False).stdout.strip()
+    try:
+        sockets = subprocess.run(["ss", "-tanp"], capture_output=True, text=True, timeout=30, check=False).stdout
+    except FileNotFoundError:  # no iproute2: count 0, as the old shell pipeline did
+        sockets = ""
+    tcp = sum(f"pid={pid}," in line for line in sockets.splitlines())
     kids = subprocess.run(["ps", "-o", "args=", "--ppid", str(pid)], capture_output=True, text=True, check=False).stdout
     return {
         "threads": g("Threads"), "rss_mb": g("VmRSS") // 1024, "fds": len(os.listdir(f"/proc/{pid}/fd")),
-        "tcp": int(tcp or 0), "pyright": kids.count("pyright"), "kernels": kids.count("hermes_kernel_runner"),
+        "tcp": tcp, "pyright": kids.count("pyright"), "kernels": kids.count("hermes_kernel_runner"),
         "db_mb": round(os.path.getsize(db_path) / 2**20, 1) if os.path.exists(db_path) else 0,
         "httpx_clients": _count_live("Client"), "transports": _count_live("HTTPTransport"), "session_dbs": _count_live("StoreHolder"), "live_agents": _count_live("AIAgent"),
     }
@@ -165,7 +169,7 @@ def main() -> None:
     srv = _serve()
     port = srv.server_address[1]
     from run_agent import AIAgent
-    from tools import delegate_tool
+    from agent.subagents import spawn as delegate_tool
 
     from persistence_assembly import open_persistence, profile_scope
     db_path = os.path.join(home, "state.db")

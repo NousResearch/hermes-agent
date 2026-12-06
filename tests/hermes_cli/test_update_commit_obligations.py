@@ -432,3 +432,23 @@ def test_an_arm_racing_a_release_is_never_undone_by_it(root, monkeypatch):
 
     record = read_host_obligation() or {}
     assert record.get("expected_sha") == "e" * 40 and record.get("owners") == ["other-install"]
+
+
+def test_a_new_attempt_does_not_report_an_earlier_attempts_unsettled_stash(tmp_path):
+    """A second update in one process that never stashes must not end partial naming the first
+    attempt's stash: the autostash is per attempt, like the commit-point state."""
+    from hermes_cli.update_cmd_stash import _stash_local_changes_if_needed, _unrestored_autostash_notice
+
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "app.py").write_text("print('hermes')\n", encoding="utf-8")
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-qm", "init")
+    (repo / "app.py").write_text("print('local patch')\n", encoding="utf-8")
+    assert _stash_local_changes_if_needed(["git"], repo)  # the first attempt stashed and never settled it
+    assert _unrestored_autostash_notice() is not None
+
+    commit.begin_update_attempt()
+
+    assert _unrestored_autostash_notice() is None

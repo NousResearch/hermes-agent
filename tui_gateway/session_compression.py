@@ -76,7 +76,7 @@ def _derived_default_threshold_percent(agent: Any, compression: dict) -> float:
 # (config key == compressor attr, ctor-default fallback, min_value)
 _COMPRESSION_INT_KEYS = (
     ("proactive_prune_tokens", 0, 0),
-    ("proactive_prune_min_result_chars", 8000, 0),
+    ("proactive_prune_min_result_chars", 8000, 200),
     ("proactive_prune_min_reclaim_tokens", 4096, 0),
     ("protect_last_n", 20, 0),
     ("min_tail_user_messages", 1, 1),
@@ -127,7 +127,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
             from agent.agent_init import _parse_config_int
             raw = _parse_config_int(raw, default)
         with contextlib.suppress(TypeError, ValueError):
-            setattr(cc, key, max(min_value, default if raw is None else int(raw)))
+            setattr(cc, key, max(min_value, default if raw is None else int(raw or default) if key == "proactive_prune_min_result_chars" else int(raw)))
     with contextlib.suppress(TypeError, ValueError):
         ratio_raw = compression.get("target_ratio", _compressor_ctor_default("summary_target_ratio", 0.20))
         cc.summary_target_ratio = max(0.10, min(float(ratio_raw), 0.80))
@@ -140,7 +140,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     # resolve_model_threshold returns ``pct`` unchanged when model_thresholds is empty.
     from agent.context_compressor import resolve_model_threshold
     pct: float | None = None
-    if "threshold" in compression:
+    if isinstance(compression, dict) and "threshold" in compression:
         with contextlib.suppress(TypeError, ValueError):
             pct = float(compression["threshold"])
     if pct is None:
@@ -341,10 +341,10 @@ def _sync_session_key_after_compress(
     # Even if the approval module fails to import, anchor session_key on the continuation id.
     session["session_key"] = new_session_id
     with contextlib.suppress(Exception):
-        from tools import approval
+        from approval import gate as approval
         with contextlib.suppress(Exception):
             approval.unregister_gateway_notify(old_key)
-        from tools.approval_yolo import transfer_session_yolo
+        from approval.yolo import transfer_session_yolo
         transfer_session_yolo(old_key, new_session_id)
         with contextlib.suppress(Exception):
             approval.register_gateway_notify(new_session_id, lambda data: _emit_approval_request(sid, data))

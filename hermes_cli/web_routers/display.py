@@ -4,7 +4,7 @@ The Desktop renderer calls ``display.observe`` on its authenticated ``/api/ws`` 
 single-use 30 s ticket pinned to that profile's RFB socket, then opens this route with
 ``?display_ticket=``. No websockify, no new port: the bridge splices the profile's 0600 Unix socket
 into the WebSocket as binary frames with backpressure both ways, and runs the client stream through
-:class:`tools.bot_desktop.rfb_filter.RfbClientFilter` so keyboard, pointer and clipboard reach Xvnc
+:class:`bots.desktop.rfb_filter.RfbClientFilter` so keyboard, pointer and clipboard reach Xvnc
 only from the viewer that currently holds the lease. noVNC's ``viewOnly`` is UX; this is the gate.
 
 A lease change closes the evicted viewer's socket with 4000 ``control-taken`` so its UI drops back to
@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -49,7 +49,7 @@ def _should_evict(held: dict, lease, viewer_id: str) -> bool:
     UI repaints; a plain hand-back to the agent, pure watchers and the new holder stay connected. The
     hand-back also forgets that this viewer ever held: after it, they are a plain watcher again and a
     later takeover by someone else must not evict them. ``held`` is the per-connection memory."""
-    from tools.bot_desktop import lease as _lease
+    from bots.desktop import lease as _lease
     if lease.holder != _lease.HUMAN:
         held["ever"] = False
         return False
@@ -85,6 +85,12 @@ async def display_ws(ws: WebSocket) -> None:
         return
     await ws.accept()
     info = _consume_display_ticket(ws)
+    relay = getattr(ws.app.state, "session_relay", None)
+    if info is None and relay is not None and ws.query_params.get("display_ticket"):
+        # A standalone serve that relays ``/api/ws``: ``display.observe`` ran on the gateway, which holds
+        # the ticket. A ticket this process minted (the attach-only local path) was consumed above.
+        await relay.relay_display(ws, ws.query_params["display_ticket"])
+        return
     if info is None:
         await ws.close(code=_CLOSE_BAD_TICKET, reason="display ticket missing, expired or used")
         return
@@ -115,7 +121,7 @@ async def _open_rfb(profile_home: Path):
     the terminal backend: a ``docker exec`` / ``ssh`` relay whose stdio IS the RFB stream (``relay`` is that
     Popen; None for a socket). Raises OSError when nothing is running."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.bot_desktop import runtime as _bd_runtime
+    from bots.desktop import runtime as _bd_runtime
     token = set_hermes_home_override(profile_home)
     try:
         if _bd_runtime.sandbox_screen_running():
@@ -142,8 +148,8 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     """Pump RFB bytes between the viewer socket (already accepted) and THIS profile's Xvnc, gated by
     the lease."""
     from hermes_constants import hermes_home_key
-    from tools.bot_desktop import lease as _lease
-    from tools.bot_desktop.rfb_filter import RfbClientFilter
+    from bots.desktop import lease as _lease
+    from bots.desktop.rfb_filter import RfbClientFilter
 
     profile_home = str(info["hermes_home"])
     profile_key = hermes_home_key(profile_home)
@@ -161,7 +167,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     # Input gate cache: reading lease.json per client message (a stat + read on the event loop for
     # every pointer move) is replaced by a decision refreshed on this process's on_change callback
     # and by a file re-read at most every _LEASE_REFRESH_S, so another process's takeover still lands.
-    allowed = {"input": held["ever"], "at": loop.time()}
+    allowed: dict[str, Any] = {"input": held["ever"], "at": loop.time()}
 
     def _refresh_allowed(lease=None) -> None:
         if lease is None:
@@ -172,7 +178,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     def _may_send_input() -> bool:
         if loop.time() - allowed["at"] > _LEASE_REFRESH_S:
             _refresh_allowed()
-        return allowed["input"]
+        return bool(allowed["input"])
 
     def _on_lease(key: str, lease) -> None:
         if key != profile_key:

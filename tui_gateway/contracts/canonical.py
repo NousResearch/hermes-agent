@@ -115,21 +115,28 @@ canonical_method("session.mutate", params=SessionMutateParams, result=SessionMut
 
 class SessionPruneParams(Params):
     """Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as
-    ``hermes sessions prune`` builds them) or ``never_active_days`` (``--never-active``)."""
+    ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the
+    dashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's
+    delete-empty sweep)."""
 
     filters: dict[str, JsonValue] | None = None
     never_active_days: float | None = None
+    ids: list[str] | None = None
+    empty: bool | None = None
 
 
 class SessionPruneResult(Result):
     deleted: int
     routing_deleted: int | None = None
     skipped: int | None = None
+    #: ``ids`` only: the selected rows a live turn or compression still owns, kept.
+    skipped_ids: list[str] | None = None
 
 
 canonical_method("session.prune", params=SessionPruneParams, result=SessionPruneResult,
                  doc="Local operator only: the owner deletes the ended sessions `hermes sessions prune` "
-                     "selected, skipping busy sessions and retained reset owners.")
+                     "selected, skipping busy sessions and retained reset owners; or the dashboard's "
+                     "bulk delete of named sessions, or its sweep of empty ones.")
 
 
 class CommandObserveParams(Params):
@@ -179,10 +186,12 @@ class SessionInventoryFields(Result):
 
 
 class CanonicalClientLabel(Result):
-    """The client a session's creator declared itself as (``session.create`` ``client``)."""
+    """The client a session's creator declared itself as (``session.create`` ``client``); ``kind`` only
+    when it named one this owner knows."""
 
     name: str
     version: str | None = None
+    kind: str | None = None
 
 
 class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
@@ -254,6 +263,8 @@ class SessionStats(Result):
     provider: str
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
+    # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
+    prompt_cache_warm_until: float | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,
@@ -498,6 +509,48 @@ class CronCancelResult(Result):
 
 canonical_method("cron.cancel", params=CronAdmissionParams, result=CronCancelResult,
                  doc="Cancel a queued cron admission or latch cancellation on a started one.")
+
+
+# ── inbox (gateway/session_inbox.py) ──────────────────────────────────────────────────────────
+
+
+class InboxListParams(ProfileParams):
+    limit: int = 50
+
+
+class InboxItem(Result):
+    """A scheduled job's finished (or still running) run session filed into the profile's Inbox."""
+
+    session_id: str
+    job_id: str
+    job_name: str
+    delivered_at: float
+    preview: str
+    unread: bool
+    running: bool
+
+
+class InboxListResult(Result):
+    items: list[InboxItem]
+    unread_count: int
+
+
+canonical_method("inbox.list", params=InboxListParams, result=InboxListResult,
+                 doc="The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first.")
+
+
+class InboxReadParams(ProfileParams):
+    session_id: str
+    read: bool = True
+
+
+class InboxReadResult(Result):
+    session_id: str
+    unread: bool
+
+
+canonical_method("inbox.read", params=InboxReadParams, result=InboxReadResult,
+                 doc="Mark one Inbox item read (or unread): the session's shared last_read_at watermark.")
 
 
 class KanbanRunParams(Params):

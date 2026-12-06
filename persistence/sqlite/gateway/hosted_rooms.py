@@ -18,14 +18,15 @@ from persistence.conversation.sessions import TitleConflict, sanitize_title
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, EventConflictError, EventCursorConflictError, HostedMemberGuard, HostedOwnerClaim,
     HostedPlacement, HostedRoomError, HostedRoomRefusal, RoomConflictError, RoomHeldGrantsPendingError,
-    RoomHistoryExpiredError, RoomNotFoundError, RoomProbeUnavailableError,
+    RoomHistoryExpiredError, RoomMembershipBusyError, RoomMembershipConflictError, RoomNotFoundError, RoomProbeUnavailableError,
 )
 from session_rules.hosted_rooms import (
     CONTEXT_EVENT_KIND, CONTROL_EVENT_BYTE_RESERVE, CONTROL_EVENT_COUNT_RESERVE, DISBANDED_ROOM_RETENTION_SECONDS,
     IDENTIFIER_RE, MAX_ACTIVE_ROOMS, MAX_DISBANDED_ROOM_TOMBSTONES, MAX_EVENTS_PER_ROOM, MAX_GATEWAY_EVENT_BYTES,
     MAX_LOG_PAGE_BYTES, MAX_ROOM_EVENT_BYTES, _CONTEXT_ACTOR, _CONTROL_EVENT_KINDS, _EMPTY_CONTEXT, _actor_id,
     _actor_json, _claim_payload_json, _control_event, _legacy_members_match, _payload_json, _room_id,
-    _system_actor_json, _validate_members, _validate_room_name, clock as _now, context_from_payload, retry_fields,
+    _system_actor_json, _validate_members, _validate_room_name, check_member_edit, clock as _now, context_from_payload,
+    retry_fields,
     utf8_len, validate_context,
 )
 from session_rules.legacy_local import same_owner
@@ -681,7 +682,55 @@ class SQLiteHostedRoomRepository:
             conn.execute(_INSERT_EVENT, (
                 room_id, seq, event_id, "room.renamed", actor_json, int(room["authority_epoch"]), payload_json, now))
             updated = conn.execute(_SELECT_ROOM, (room_id,)).fetchone()
-            return {**_room_from_row(updated), "event": _event_from_row(_load_event(conn, room_id, event_id))}
+            renamed_event = _load_event(conn, room_id, event_id)
+            if renamed_event is None:
+                raise RuntimeError(f"renamed event {event_id} missing right after insert")
+            return {**_room_from_row(updated), "event": _event_from_row(renamed_event)}
+        with translated():
+            return self._files._hosted_write(placement, write, immediate=True)
+
+    def replace_members(self, *, placement: HostedPlacement, room_id: str, event_id: str,
+                        members: list[dict[str, JsonValue]], expected_revision: int, expected_latest_seq: int,
+                        authority_gateway_id: str, authority_epoch: int, ready: bool) -> Mapping[str, JsonValue]:
+        members, members_json = _validate_members(members)
+        now = _now(None)
+        kind = "room.members_changed"
+        actor = {"kind": "system", "id": "room-control"}
+        actor_json = _actor_json(actor)
+
+        def write(conn: sqlite3.Connection) -> dict[str, Any]:
+            room = _room_row(conn, _SELECT_ROOM, (room_id,), room_id)
+            if room["disbanded_at"] is not None:
+                raise RoomNotFoundError("hosted room not found")
+            _require_authority(room, authority_gateway_id, authority_epoch, "stale hosted room authority")
+            if (existing := _load_event(conn, room_id, event_id)) is not None:
+                payload = json.loads(existing["payload_json"])
+                if existing["kind"] != kind or payload.get("members") != members or (
+                        payload.get("expected_revision") != expected_revision):
+                    raise EventConflictError("event_id already exists with different immutable content")
+                return _room_from_row(room, idempotent=True)
+            if room["revision"] != expected_revision or room["next_seq"] - 1 != expected_latest_seq:
+                raise RoomMembershipConflictError("This Group Chat changed. Reopen Manage members and try again.")
+            previous = json.loads(room["members_json"])
+            if previous == members:
+                # An unchanged roster must not fence Continue on a paused discussion.
+                return _room_from_row(room)
+            if not ready:
+                raise RoomMembershipBusyError("Finish the current Group Chat work before editing members.")
+            former = (json.loads(row["payload_json"])["previous_members"] for row in conn.execute(
+                """SELECT payload_json FROM hosted_room_events
+                   WHERE room_id=? AND kind='room.members_changed' ORDER BY seq DESC""", (room_id,)))
+            check_member_edit(members, previous, former,
+                              context_from_payload(_latest_payload(conn, room_id, CONTEXT_EVENT_KIND, None)))
+            _append_locked(
+                conn, room_id=room_id, event_id=event_id, kind=kind, actor=actor, actor_json=actor_json,
+                payload_json=_payload_json({"previous_members": previous, "members": members,
+                                            "expected_revision": expected_revision}),
+                authority_gateway_id=authority_gateway_id, authority_epoch=authority_epoch,
+                expected_latest_seq=expected_latest_seq, control_reserve=False, now=now)
+            conn.execute("UPDATE hosted_rooms SET members_json=?, revision=revision+1 WHERE room_id=?",
+                         (members_json, room_id))
+            return _room_from_row(_reload(conn, _SELECT_ROOM, (room_id,), "updated room could not be reloaded"))
         with translated():
             return self._files._hosted_write(placement, write, immediate=True)
 
@@ -714,8 +763,11 @@ class SQLiteHostedRoomRepository:
             context = validate_context(
                 purpose, notes, current["routing"] if routing is None else routing,
                 current["lead_member_id"] if lead_member_id is None else lead_member_id)
-            if first is None and context["routing"] == "lead" and context["lead_member_id"] not in seated:
-                raise HostedRoomError("the lead must be a member of this Group Chat")
+            if first is None and context["routing"] == "lead":
+                room = _room_row(conn, _SELECT_ROOM, (room_id,), room_id)
+                active = {member["member_id"] for member in json.loads(room["members_json"])}
+                if context["lead_member_id"] not in seated & active:
+                    raise HostedRoomError("the lead must be a member of this Group Chat")
             payload = context if original is None else retry_fields(context, original)
             event = _append_locked(
                 conn, room_id=room_id, event_id=event_id, kind=CONTEXT_EVENT_KIND, actor=actor, actor_json=actor_json,

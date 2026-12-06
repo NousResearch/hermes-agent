@@ -1294,6 +1294,9 @@ function Invoke-HermesStep([string]$Exe, [string[]]$HermesArgs, [string]$Tag) {
     # redirected streams, which is the very wait we just bounded. HasExited is
     # already true here, so this call only settles ExitCode.
     [void]$proc.WaitForExit(5000)
+    # The update has exited under our own handle: the release must not take
+    # whatever process wears its pid by then for the update still running.
+    if ($Tag -eq 'update') { Complete-MarkerDelegate $proc.Id }
     if ($abandoned) {
         Write-HandoffLog ("{0}!| pipe drain abandoned after {1}s: '{0}' exited but a surviving descendant still holds its stdout/stderr handles. Continuing the hand-off with the output captured so far (#90455)." -f $Tag, $script:StepDrainGraceSeconds)
     }

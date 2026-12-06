@@ -171,6 +171,29 @@ def _verify_access_token(
         phase="verify" if audit else "bearer verify", log=_log, on_unreachable=_audit_unreachable)
 
 
+def verify_bearer(request: Request, token: str):
+    """The verified Session for access token *token* presented on its own (a bearer header, a
+    socket's ``?token=``), or ``None``. A token that works alone on this listener
+    (``webapp_sign_in.access_token_works_alone``) is verified across the provider stack; on the
+    gateway's Webapp any other token works only as a pass its provider's IdP issued straight to a
+    native app (``DashboardAuthProvider.issued_to_native_app``), verified by that same provider, so
+    no provider vouches for a token another one accepts. One ``verify_session`` per provider tried;
+    a ``ProviderError`` (``scan_session_providers``: raised only when no provider admits the token,
+    naming the first unreachable one) means answer 503."""
+    if webapp_sign_in.access_token_works_alone(request, token):
+        return _verify_access_token(request, access_token=token, audit=False)
+
+    def _native_app_session(provider):
+        try:
+            admitted = provider.issued_to_native_app(token=token)
+        except Exception:  # health: allow BLE001 -- a broken hook answers no (a 401), not a 500 or 503
+            _log.warning("dashboard auth provider %s failed its native-app check", provider.name, exc_info=True)
+            return None
+        return provider.verify_session(access_token=token) if admitted else None
+
+    return scan_session_providers(None, _native_app_session, phase="native-app bearer verify", log=_log)
+
+
 #: The header Hermes Desktop's "Session token" connection presents its token in, and the provider
 #: that alone may verify it there: the deployment session token (``HERMES_DASHBOARD_SESSION_TOKEN``).
 _SESSION_TOKEN_HEADER = "x-hermes-session-token"
@@ -189,6 +212,8 @@ def _session_token_header_session(request: Request):
         return None
     provider = next(
         (p for p in list_session_providers() if p.name == _SESSION_TOKEN_PROVIDER), None)
+    # Main's rule, never the native-app leg: only this provider verifies the header, so no other
+    # provider's token (nor its IdP's outage) reaches anything through it.
     if provider is None or not webapp_sign_in.access_token_works_alone(request, token):
         return None
     return provider.verify_session(access_token=token)
@@ -201,17 +226,17 @@ def peek_session(request: Request):
     decide how much to show; an expired or unverifiable session reads as signed out."""
     bearer = _extract_bearer(request)
     if bearer:
-        if not webapp_sign_in.access_token_works_alone(request, bearer):
+        try:
+            return verify_bearer(request, bearer)
+        except ProviderError:
             return None
-        access_token, provider_hint = bearer, None
-    else:
-        gateway = webapp_sign_in.cookie_gateway(request)
-        access_token, _rt = read_session_cookies(request, gateway)
-        if not access_token and not _rt:
-            return _session_token_header_session(request)
-        if not access_token or (webapp_sign_in.applies(request) and not webapp_sign_in.check(request)):
-            return None
-        provider_hint = read_session_provider(request, gateway)
+    gateway = webapp_sign_in.cookie_gateway(request)
+    access_token, _rt = read_session_cookies(request, gateway)
+    if not access_token and not _rt:
+        return _session_token_header_session(request)
+    if not access_token or (webapp_sign_in.applies(request) and not webapp_sign_in.check(request)):
+        return None
+    provider_hint = read_session_provider(request, gateway)
     try:
         return _verify_access_token(
             request, access_token=access_token, provider_hint=provider_hint, audit=False)
@@ -266,10 +291,8 @@ async def _serve_bearer(request: Request, call_next: Callable[[Request], Awaitab
                         bearer: str, cookie_logout: bool) -> Response:
     if cookie_logout:
         return await call_next(request)
-    if not webapp_sign_in.access_token_works_alone(request, bearer):
-        return _unauth_response(request, reason="invalid_or_expired_session")
     try:
-        bearer_session = _verify_access_token(request, access_token=bearer, audit=False)
+        bearer_session = verify_bearer(request, bearer)
     except ProviderError as e:
         return unreachable_response(str(e))
     if bearer_session is not None:
@@ -282,6 +305,9 @@ async def gated_auth_middleware(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
     """Engaged only when ``app.state.auth_required is True``."""
     if not getattr(request.app.state, "auth_required", False):
+        return await call_next(request)
+    from hermes_cli.dashboard_auth.plugin_activation import has_plugin_activation_token
+    if has_plugin_activation_token(request):
         return await call_next(request)
     # Already authenticated by the token-auth seam (service caller on a registered token
     # route): not a cookie session, must not bounce to /login.
@@ -300,8 +326,10 @@ async def gated_auth_middleware(
     # RFC 8252 native-app bearer path: the same provider-minted access token the cookie flow
     # stores, verified with the same provider stack, no cookie read or set. A presented-but-
     # invalid bearer gets the structured 401 so the desktop refreshes/re-logs instead of
-    # following a cookie redirect. On the gateway's Webapp only tokens it gave a native app's
-    # sign-in work here: a browser login's tokens work only as its cookies, which sign-out ends.
+    # following a cookie redirect. On the gateway's Webapp only tokens no browser login there can
+    # hold work here (``verify_bearer``: ones it gave a native app's sign-in, the deployment session
+    # token, a Portal machine pass): a browser login's tokens work only as its cookies, which
+    # sign-out ends.
     bearer = _extract_bearer(request)
     if bearer:
         return await _serve_bearer(request, call_next, bearer, cookie_logout)

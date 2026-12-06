@@ -93,9 +93,93 @@ describe('redactBrowserLogText', () => {
     // Redaction must be idempotent.
     expect(redactBrowserLogText(redacted)).toBe(redacted)
   })
+
+  it('redacts multi-word unquoted assignments and headers without eating sibling fields', () => {
+    const cases: Array<{ expected: string; input: string; leaks: string[] }> = [
+      {
+        expected: 'password: [REDACTED]',
+        input: 'password: correct horse battery staple',
+        leaks: ['correct', 'horse', 'battery', 'staple']
+      },
+      {
+        expected: 'password: [REDACTED], status: 401',
+        input: 'password: abc def ghi, status: 401',
+        leaks: ['abc', 'def', 'ghi']
+      },
+      {
+        expected: 'password: [REDACTED] token=[REDACTED] status=401',
+        input: 'password: one two three token=four five six status=401',
+        leaks: ['one', 'two', 'three', 'four', 'five', 'six']
+      },
+      {
+        expected: 'password: [REDACTED]',
+        input: 'password: true story secret',
+        leaks: ['story', 'secret']
+      },
+      {
+        expected: 'password: false, retries: 2',
+        input: 'password: false, retries: 2',
+        leaks: []
+      },
+      {
+        expected: 'X-Hermes-Session-Token: [REDACTED], status: 502',
+        input: 'X-Hermes-Session-Token: multi chunk secret, status: 502',
+        leaks: ['multi', 'chunk', 'secret']
+      }
+    ]
+
+    for (const { expected, input, leaks } of cases) {
+      const redacted = redactBrowserLogText(input)
+      expect(redacted).toBe(expected)
+
+      for (const piece of leaks) {
+        expect(redacted).not.toContain(piece)
+      }
+
+      // Redaction must remain idempotent.
+      expect(redactBrowserLogText(redacted)).toBe(redacted)
+    }
+  })
 })
 
 describe('createBrowserClientLogs', () => {
+  it('redacts multi-word and comma-containing secret values on serialized objects before storage while preserving non-secret siblings', () => {
+    const fakeConsole = createFakeConsole()
+    const fakeWindow = createFakeWindow()
+
+    const logs = createBrowserClientLogs({
+      targetConsole: fakeConsole.console,
+      targetWindow: fakeWindow
+    })
+
+    fakeConsole.console.error('auth failed', {
+      empty: { password: false, token: null },
+      headers: {
+        Authorization: 'Custom alpha beta',
+        'X-Hermes-Session-Token': 'part1, part2'
+      },
+      host: 'localhost',
+      nested: { apiKey: 'multi chunk, api key', enabled: true },
+      password: 'correct horse, battery staple'
+    })
+
+    const line = logs.getLines().join('\n')
+
+    for (const leaked of ['correct', 'horse', 'battery', 'staple', 'alpha', 'beta', 'part1', 'part2', 'multi', 'chunk']) {
+      expect(line, `secret token leaked: ${leaked}`).not.toContain(leaked)
+    }
+
+    expect(line).toContain('password: [REDACTED]')
+    expect(line).toContain('Authorization: [REDACTED]')
+    expect(line).toContain('X-Hermes-Session-Token: [REDACTED]')
+    expect(line).toContain('apiKey: [REDACTED]')
+    expect(line).toContain('host: localhost')
+    expect(line).toContain('enabled: true')
+    expect(line).toContain('password: false')
+    expect(line).toContain('token: null')
+
+    logs.dispose()
+  })
   it('enforces line-count, per-line, and total-size caps while redacting secrets before truncation', async () => {
     const fakeConsole = createFakeConsole()
     const fakeWindow = createFakeWindow()

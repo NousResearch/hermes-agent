@@ -13,7 +13,8 @@ import {
   isRemoteFsRenameSupported,
   isUnsupportedRenameRouteError,
   markRemoteFsRenameSupport,
-  probeRemoteFsRenameSupport
+  probeRemoteFsRenameSupport,
+  watchRemoteFsRenameSupport
 } from '@/lib/remote-fs-rename'
 import { $connection } from '@/store/session'
 
@@ -326,6 +327,20 @@ export function ensureRemoteFsRenameSupport(): Promise<boolean> {
   const connection = $connection.get()
 
   return probeRemoteFsRenameSupport({
+    cacheKey: desktopFsCacheKey(connection),
+    connectionId: connection?.connectionId || undefined,
+    profile: connection?.profile || undefined
+  })
+}
+
+export function watchCurrentRemoteFsRenameSupport(): () => void {
+  if (!isDesktopFsRemoteMode()) {
+    return () => undefined
+  }
+
+  const connection = $connection.get()
+
+  return watchRemoteFsRenameSupport({
     cacheKey: desktopFsCacheKey(connection),
     connectionId: connection?.connectionId || undefined,
     profile: connection?.profile || undefined

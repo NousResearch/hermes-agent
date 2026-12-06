@@ -10,14 +10,8 @@ import { useResizeObserver } from '@/hooks/use-resize-observer'
 import {
   canRenameDesktopFiles,
   desktopFsCacheKey,
-  ensureRemoteFsRenameSupport,
-  isDesktopFsRemoteMode
+  watchCurrentRemoteFsRenameSupport
 } from '@/lib/desktop-fs'
-import {
-  didRemoteFsRenameProbeFail,
-  isRemoteFsRenameProbePending,
-  REMOTE_FS_RENAME_RETRY_DELAYS_MS
-} from '@/lib/remote-fs-rename'
 import { cn } from '@/lib/utils'
 import { type RepoChangeKind, repoChangeKindForPath } from '@/store/coding-status'
 import { $renamingPath, beginInlineRename } from '@/store/file-actions'
@@ -83,56 +77,7 @@ export function ProjectTree({
   const treeRef = useRef<TreeApi<TreeNode> | null>(null)
   const [size, setSize] = useState({ height: 0, width: 0 })
 
-  useEffect(() => {
-    if (!isDesktopFsRemoteMode()) {
-      return
-    }
-
-    let cancelled = false
-    let pendingAttempts = 0
-    let failureAttempts = 0
-    let timer: ReturnType<typeof setTimeout> | undefined
-
-    const runProbe = async () => {
-      await ensureRemoteFsRenameSupport()
-
-      if (cancelled) {
-        return
-      }
-
-      // Explicitly pending SSH probes keep polling at a capped interval while mounted;
-      // transient transport failures retain bounded backoff; confirmed true/false stops.
-      let delayMs: number | undefined
-
-      if (isRemoteFsRenameProbePending(remoteCacheKey)) {
-        delayMs =
-          REMOTE_FS_RENAME_RETRY_DELAYS_MS[Math.min(pendingAttempts++, REMOTE_FS_RENAME_RETRY_DELAYS_MS.length - 1)]
-      } else if (
-        didRemoteFsRenameProbeFail(remoteCacheKey) &&
-        failureAttempts < REMOTE_FS_RENAME_RETRY_DELAYS_MS.length
-      ) {
-        delayMs = REMOTE_FS_RENAME_RETRY_DELAYS_MS[failureAttempts++]
-      }
-
-      if (delayMs === undefined) {
-        return
-      }
-
-      timer = setTimeout(() => {
-        void runProbe()
-      }, delayMs)
-    }
-
-    void runProbe()
-
-    return () => {
-      cancelled = true
-
-      if (timer !== undefined) {
-        clearTimeout(timer)
-      }
-    }
-  }, [remoteCacheKey, workspaceTick])
+  useEffect(() => watchCurrentRemoteFsRenameSupport(), [remoteCacheKey, workspaceTick])
 
   const syncTreeSize = useCallback((entries: readonly ResizeObserverEntry[]) => {
     const el = containerRef.current

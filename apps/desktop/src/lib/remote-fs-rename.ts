@@ -163,3 +163,50 @@ export function probeRemoteFsRenameSupport(target: RemoteFsRenameTarget): Promis
 
   return probe
 }
+
+/** Subscribe to remote `fs_rename` capability discovery for `target`.
+ *  Owns the full probe lifecycle in one place: capped-interval polling while the
+ *  gateway reports an asynchronous SSH probe (`fs_rename_pending: true`), bounded
+ *  backoff on transient transport failures, immediate stop on confirmed true/false,
+ *  and timer cancellation on cleanup. */
+export function watchRemoteFsRenameSupport(target: RemoteFsRenameTarget): () => void {
+  let cancelled = false
+  let pendingAttempts = 0
+  let failureAttempts = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const runProbe = async () => {
+    await probeRemoteFsRenameSupport(target)
+
+    if (cancelled) {
+      return
+    }
+
+    let delayMs: number | undefined
+
+    if (pendingProbeKeys.has(target.cacheKey)) {
+      delayMs =
+        REMOTE_FS_RENAME_RETRY_DELAYS_MS[Math.min(pendingAttempts++, REMOTE_FS_RENAME_RETRY_DELAYS_MS.length - 1)]
+    } else if (failedProbeKeys.has(target.cacheKey) && failureAttempts < REMOTE_FS_RENAME_RETRY_DELAYS_MS.length) {
+      delayMs = REMOTE_FS_RENAME_RETRY_DELAYS_MS[failureAttempts++]
+    }
+
+    if (delayMs === undefined) {
+      return
+    }
+
+    timer = setTimeout(() => {
+      void runProbe()
+    }, delayMs)
+  }
+
+  void runProbe()
+
+  return () => {
+    cancelled = true
+
+    if (timer !== undefined) {
+      clearTimeout(timer)
+    }
+  }
+}

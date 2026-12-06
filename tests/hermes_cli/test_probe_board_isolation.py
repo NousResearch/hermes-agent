@@ -10,7 +10,7 @@ from hermes_cli import kanban_db
 
 
 def _virtual_native_home(tmp_path: Path, monkeypatch) -> Path:
-    # Virtual paths only: nothing is created and no board is opened.
+    # Virtual paths only: the virtual home is never created and no board is opened.
     native = tmp_path / "virtual" / ".hermes"
     monkeypatch.setattr(hermes_constants, "_get_platform_default_hermes_home", lambda: native)
     monkeypatch.delenv("HERMES_KANBAN_HOME", raising=False)
@@ -18,18 +18,24 @@ def _virtual_native_home(tmp_path: Path, monkeypatch) -> Path:
 
 
 @pytest.mark.parametrize(
-    "relative",
+    ("relative", "env_is_relative"),
     [
-        "profiles/p/cache/scratch/probe",
-        "kanban/workspaces/task/probe",
-        "cache/scratch/probe",
-        "kanban/boards/b/workspaces/task/probe",
+        ("profiles/p/cache/scratch/probe", False),
+        ("kanban/workspaces/task/probe", False),
+        ("cache/scratch/probe", False),
+        ("kanban/boards/b/workspaces/task/probe", False),
+        ("cache/scratch/probe", True),
     ],
 )
-def test_probe_home_keeps_its_own_board_root(tmp_path, monkeypatch, relative):
+def test_probe_home_keeps_its_own_board_root(tmp_path, monkeypatch, relative, env_is_relative):
     native = _virtual_native_home(tmp_path, monkeypatch)
     probe = native / relative
-    monkeypatch.setenv("HERMES_HOME", str(probe))
+    env_home = probe
+    if env_is_relative:
+        # A relative HERMES_HOME must still give an absolute root.
+        monkeypatch.chdir(tmp_path)
+        env_home = probe.relative_to(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(env_home))
     assert kanban_db.kanban_home() == probe
     assert kanban_db.boards_root() == probe / "kanban" / "boards"
 

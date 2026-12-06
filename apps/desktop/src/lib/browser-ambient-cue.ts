@@ -192,6 +192,17 @@ function writeStoredLedger(storageKey: string, entries: Map<string, number>): bo
   }
 }
 
+function mirrorClaimToStorage(storageKey: string, key: string, at: number, ttlFor: (entryKey: string) => number): void {
+  const stored = readStoredLedger(storageKey, at, ttlFor)
+
+  if (!stored.readable) {
+    return
+  }
+
+  stored.entries.set(key, at)
+  writeStoredLedger(storageKey, stored.entries)
+}
+
 function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
   let db: IDBDatabase | null = null
   let opening: Promise<IDBDatabase | null> | null = null
@@ -308,11 +319,24 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
       getReq.onsuccess = () => {
         const current = now()
         const { entries, pruned } = parseLedgerValue(getReq.result, current, ttlFor)
+        const stored = readStoredLedger(scopeKey, current, ttlFor)
+        let merged = false
+
+        if (stored.readable) {
+          for (const [entryKey, at] of stored.entries) {
+            const existing = entries.get(entryKey)
+
+            if (existing === undefined || at > existing) {
+              entries.set(entryKey, at)
+              merged = true
+            }
+          }
+        }
 
         if (entries.has(key)) {
           result = { outcome: 'duplicate' }
 
-          if (pruned) {
+          if (pruned || merged) {
             if (entries.size === 0) {
               store.delete(scopeKey)
             } else {
@@ -675,6 +699,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     }
 
     recordMemoryClaim(normalizedKey, result.at)
+    mirrorClaimToStorage(scopeKey, normalizedKey, result.at, ttlFor)
 
     return true
   }

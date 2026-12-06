@@ -276,7 +276,9 @@ def browser_exec_available() -> bool:
 def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
     """Stable per-task scratch dir that persists across browser_exec calls"""
     if os.environ.get("BH_AGENT_WORKSPACE"):
-        return os.environ["BH_AGENT_WORKSPACE"]
+        # Absolute, as browser_harness.paths resolves it: the approval reads and the harness loads the same dir
+        # (a relative or ~ path would follow the child's cwd and HOME, a missing component before `..` the resolve).
+        return str(Path(os.environ["BH_AGENT_WORKSPACE"]).expanduser().resolve())
     try:
         safe = _TASK_ID_SAFE_RE.sub("_", str(task_id or "default"))[:80] or "default"
         path = Path(get_hermes_home()) / "cache" / "browser-use" / "workspace" / safe

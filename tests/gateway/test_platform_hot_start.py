@@ -1062,3 +1062,59 @@ def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_
     finally:
         platform_registry.unregister("latechat")
     assert started == ["latechat"]
+
+
+def test_a_standalone_gateway_that_hosts_another_profile_keeps_its_env_only_platforms(tmp_path, monkeypatch):
+    """A native hosted room makes a standalone gateway host a second profile: unscoped secret reads fail
+    closed from then on while ``multiplex_profiles`` stays off. The reconcile read its launch profile's
+    platforms unscoped, so a platform configured only through ``.env`` (the bundled a2a here) read as
+    unconfigured and the next config or .env edit stopped it (#162458). Its read, and an adapter it
+    starts mid-run, bind the launch profile's own scope, as the gateway's turns do."""
+    from agent import secret_scope
+    import tui_gateway.launch_profile_policy as launch_policy
+    from gateway.config import load_gateway_config
+    from gateway.run import GatewayRunner
+    from gateway.run_platform_reconcile import plan_platform_changes
+    from hermes_cli.plugins import discover_plugins
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("A2A_PORT", "unset-below")
+    monkeypatch.delenv("A2A_PORT")  # restored to absent: the reconcile writes the .env value into os.environ
+    monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", False)
+    monkeypatch.setattr(launch_policy, "_snapshot", None)
+    (tmp_path / "config.yaml").write_text("gateway:\n  multiplex_profiles: false\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("A2A_PORT=9999\n", encoding="utf-8")
+    discover_plugins()
+    runner = GatewayRunner(load_gateway_config())
+
+    def read():
+        _fresh, prints, *_rest = runner._read_primary_platforms(runner._primary_platform_home(), [])
+        return {platform: build_print for platform, (_config, build_print) in prints.items()}
+
+    built = read()
+    assert "a2a" in {p.value for p in built}
+    launch_policy.activate_multi_profile_hosting()
+    assert secret_scope.is_multiplex_active() and not runner._multiplex_on()
+
+    wanted = read()
+    plan = plan_platform_changes(wanted, built, set(built))
+    assert wanted == built and not plan.stop and not plan.restart, plan
+
+    # A platform the reconcile starts mid-run is built inside the same launch scope.
+    seen: list = []
+
+    async def _prepare(platform, platform_config, build_print):
+        seen.append(secret_scope.get_secret("A2A_PORT"))
+
+    async def _connect(pending):
+        return []
+
+    async def _aggregate(*_args):
+        return None
+
+    runner._prepare_primary_adapter = _prepare
+    runner._start_connect_pending = _connect
+    runner._start_aggregate_connect_results = _aggregate
+    a2a = next(p for p in wanted if p.value == "a2a")
+    asyncio.run(runner._hot_start_primary_platforms([(a2a, runner.config.platforms.get(a2a), wanted[a2a])]))
+    assert seen == ["9999"]

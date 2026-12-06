@@ -627,13 +627,21 @@ class GatewayPlatformReconcileMixin:
                 fresh = load_platform_config_strict()
                 wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
         else:
+            from agent.secret_scope import invalidate_env_file_cache
+            from gateway.run_turn import GatewayTurnMixin
             undo = self._apply_dotenv_changes(home)
-            try:
-                fresh = load_platform_config_strict()
-            except PlatformConfigUnreadable:
-                undo()  # the running adapters keep reading the environment they were built from
-                raise
-            wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
+            # A standalone gateway that came to host another profile (a native hosted room) reads its
+            # unscoped secrets fail closed: bind the launch profile's own scope, as its turns do, or
+            # every platform configured only through .env reads as unconfigured and is stopped (#162458).
+            # A no-op until then, so a single-profile gateway reads exactly what it did.
+            invalidate_env_file_cache(home / ".env")
+            with GatewayTurnMixin._standalone_launch_scope():
+                try:
+                    fresh = load_platform_config_strict()
+                except PlatformConfigUnreadable:
+                    undo()  # the running adapters keep reading the environment they were built from
+                    raise
+                wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
         prints = {p: (c, self._primary_build_print(p, c)) for p, c in wanted}
         return fresh, prints, _dependency_blocked(fresh), installed
 
@@ -700,10 +708,12 @@ class GatewayPlatformReconcileMixin:
         """Boot's prepare -> connect -> publish-or-queue path for platforms started mid-run. Under multiplex
         the whole create/connect runs in the default profile's scope: its adapters read their secrets
         there, and ``os.environ`` still holds the boot-time values."""
-        from contextlib import nullcontext
         from gateway.run import _async_profile_runtime_scope, _dispose_unused_adapter
+        from tui_gateway.launch_profile_policy import async_launch_profile_scope_if_multiplexed
+        # Standalone binds nothing until the process hosts another profile; then its adapters read the
+        # launch profile's own scope, or their unscoped secret reads fail closed (#162458).
         scope = (_async_profile_runtime_scope(self._primary_platform_home()) if self._multiplex_on()
-                 else nullcontext())
+                 else async_launch_profile_scope_if_multiplexed())
         async with scope:
             pending = []
             for platform, platform_config, build_print in items:

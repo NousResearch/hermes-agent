@@ -52,6 +52,18 @@
   container-type: inline-size;
 }
 
+/* The shell's h-full/overflow-hidden frame would clip an agent's list with nothing left to
+   scroll it; growing to the content hands the scroll to the host. */
+.agent-capability-page {
+  height: auto;
+  overflow: visible;
+}
+
+.agent-capability-page > .page-search-body {
+  flex: none;
+  overflow: visible;
+}
+
 .agent-capability-list.capabilities-scroll {
   overflow: visible;
   scrollbar-gutter: auto;

@@ -309,8 +309,9 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
 
     const pinned = async (props: ComponentProps<typeof CapabilitiesView>) => {
       queryClient.setQueryData(['public-catalog', 'plugins'], parseCatalog('plugins', [library]))
+      let result: ReturnType<typeof render>
       await act(async () => {
-        render(
+        result = render(
           <QueryClientProvider client={queryClient}>
             <MemoryRouter initialEntries={['/settings?tab=plugins']}>
               <CapabilitiesView embedded fixedProfile="ops" {...props} />
@@ -318,6 +319,8 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
           </QueryClientProvider>
         )
       })
+
+      return result!
     }
 
     it('the agent\'s settings page lists only what is installed: no library, no way to install', async () => {
@@ -326,6 +329,22 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
       await screen.findByRole('link', { name: 'Browse the plugin catalog' })
       expect(screen.queryByText('weather-plugin')).toBeNull()
       expect(screen.queryByRole('button', { name: git })).toBeNull()
+    })
+
+    it('an agent\'s editor grows to its content so a dialog frame can scroll it (#163703)', async () => {
+      const { container } = await pinned({})
+
+      await waitFor(() =>
+        expect(container.querySelector('section')?.classList.contains('agent-capability-page')).toBe(true)
+      )
+    })
+
+    it('the classic shell keeps its own scrolling frame', async () => {
+      $shellChoice.set(false)
+      const { container } = await pinned({})
+
+      expect(container.querySelector('section')).not.toBeNull()
+      expect(container.querySelector('section.agent-capability-page')).toBeNull()
     })
 
     it('a dialog that pins an agent keeps the library and Install from Git', async () => {

@@ -10,6 +10,11 @@ from threading import Lock, Thread, current_thread
 from typing import Any, Optional
 from datetime import UTC
 
+from agent.local_engine_registry import BUILTIN as _BUILTIN_ENGINE
+from agent.local_engine_registry import engines as _local_engines
+from agent.local_engine_registry import get_engine as _get_local_engine
+from agent.local_engine_registry import local_model_ids, qualify, split_model_id
+
 _pricing_prewarm_lock = Lock()
 _pricing_prewarm_threads: dict[tuple[str, tuple[tuple[str, str], ...]], Thread] = {}
 
@@ -1016,22 +1021,31 @@ def inject_local_runtime_row(rows: list[dict], ctx: ConfigContext) -> tuple[list
     if local_row is None:
         return rows, None
     rows = _without_slug(rows, "llamacpp") + [local_row]
-    # A live session on the managed server reports provider "custom" (raw base_url label), which
-    # would materialize a duplicate "Custom endpoint" row with the same staged models stealing the
-    # checkmark. The Local row owns the managed server's identity — drop such custom rows, but only
-    # one pointing AT the managed server: a saved endpoint elsewhere that shares model names is a
-    # different provider the user must still be able to switch back to.
-    managed_url = _managed_runtime_url() if local_row.get("is_current") else ""
-    if managed_url:
-        staged = set(local_row["models"])
+    # A live session on the managed server (or a plugin engine's server) reports provider "custom"
+    # (raw base_url label), which would materialize a duplicate "Custom endpoint" row with the same
+    # models stealing the checkmark. The Local row owns those servers' identity — drop such custom
+    # rows, but only one pointing AT the server: a saved endpoint elsewhere that shares model names is
+    # a different provider the user must still be able to switch back to.
+    if local_row.get("is_current"):
+        owned = {url: None for url in (_managed_runtime_url(),) if url}  # url -> engine owning it
+        owned.update({url: engine for engine, url in _running_engine_urls()})
+        listed = set(local_row["models"])
 
-        def _is_managed_custom(row: dict) -> bool:
+        def _is_owned_custom(row: dict) -> bool:
+            if _slug(row) != "custom":
+                return False
             models = {str(m) for m in (row.get("models") or [])}
-            return (_slug(row) == "custom" and bool(models) and models <= staged
-                    and str(row.get("api_url") or "").strip().rstrip("/") == managed_url)
+            engine = owned.get(str(row.get("api_url") or "").strip().rstrip("/"), _NOT_OWNED)
+            if not models or engine is _NOT_OWNED:
+                return False
+            # A plugin engine's server lists its models unqualified; the Local row qualifies them.
+            return all(m in listed or (engine is not None and qualify(engine.name, m) in listed) for m in models)
 
-        rows = [r for r in rows if not _is_managed_custom(r)]
+        rows = [r for r in rows if not _is_owned_custom(r)]
     return rows, local_row
+
+
+_NOT_OWNED = object()
 
 
 def _local_runtime_excluded(ctx: ConfigContext) -> bool:
@@ -1052,16 +1066,58 @@ def _managed_runtime_url() -> str:
     return str((managed or {}).get("base_url") or "").strip().rstrip("/")
 
 
+def _running_engine_urls() -> list[tuple[Any, str]]:
+    """``(engine, base_url)`` of every plugin engine whose server is running (normalized URL). Reads
+    ``current_endpoint()`` only — the picker never starts anything."""
+    out = []
+    for engine in _local_engines():
+        if engine.name == _BUILTIN_ENGINE:
+            continue
+        try:
+            endpoint = engine.current_endpoint()
+        except Exception:  # health: allow BLE001 -- one broken plugin engine must not break the picker
+            logging.getLogger(__name__).warning("local engine %s current_endpoint failed", engine.name, exc_info=True)
+            continue
+        url = str(endpoint.base_url or "").strip().rstrip("/") if endpoint else ""
+        if url:
+            out.append((engine, url))
+    return out
+
+
+def _current_engine_url(ctx: ConfigContext) -> str:
+    """Base URL of the running plugin engine the current model belongs to, ``""`` when the current
+    model is llama.cpp's or that engine's server isn't running."""
+    name, _ = split_model_id(ctx.current_model)
+    if name == _BUILTIN_ENGINE:
+        return ""
+    return next((url for engine, url in _running_engine_urls() if engine.name == name), "")
+
+
+def _model_engines(models: list[str]) -> dict[str, dict[str, str]]:
+    """``{qualified_id: {"engine", "engine_label"}}`` for the models served by plugin engines."""
+    out = {}
+    for model in models:
+        name, _ = split_model_id(model)
+        engine = _get_local_engine(name) if name != _BUILTIN_ENGINE else None
+        if engine is not None:
+            out[model] = {"engine": name, "engine_label": engine.display_name}
+    return out
+
+
 def _local_runtime_row(ctx: ConfigContext) -> dict | None:
-    """The ``llamacpp`` row from staged GGUFs (``None`` when none) — downloaded models must be selectable
-    before the server runs (selection starts it via the runtime_provider seam). The row's id comes from
+    """The ``llamacpp`` row: staged GGUFs plus every other local engine's models, the latter qualified
+    ``<engine>:<model>`` (``None`` when there are none) — downloaded models must be selectable before
+    the server runs (selection starts it via the runtime_provider seam). The row's id comes from
     the provider registry's own definition, never a local literal: a row the resolver can't resolve is
     the bug this row's offline-first contract depends on not having."""
     try:
         from hermes_cli.local_runtime.bootstrap import staged_model_ids
         from hermes_cli.providers import LLAMACPP_ALIASES, LLAMACPP_PROVIDER_ID
 
-        staged = staged_model_ids()
+        # llama.cpp's models come from the staged files, not its engine listing: the engine reads as
+        # unavailable until the runtime binary is installed, but a staged GGUF must stay selectable.
+        staged = [*staged_model_ids(),
+                  *(m for m in local_model_ids() if split_model_id(m)[0] != _BUILTIN_ENGINE)]
         if not staged:
             return None
         current = (ctx.current_provider or "").strip().lower() in LLAMACPP_ALIASES
@@ -1076,9 +1132,17 @@ def _local_runtime_row(ctx: ConfigContext) -> dict | None:
                                == managed["base_url"].rstrip("/"))
             except Exception:
                 current = False
+        if not current:
+            # A live session on a plugin engine's server: the current model belongs to that engine and
+            # the session's base_url is the endpoint the engine reports it is running at.
+            engine_url = _current_engine_url(ctx)
+            current = bool(engine_url and (ctx.current_base_url or "").strip().rstrip("/") == engine_url)
         # Bare "Local" user-facing (engine name is an implementation detail); authenticated = reachability.
-        return _row(LLAMACPP_PROVIDER_ID, "Local", current, models=staged, total_models=len(staged),
-                    source="local-runtime", authenticated=True, auth_type="local", warning=None)
+        row = _row(LLAMACPP_PROVIDER_ID, "Local", current, models=staged, total_models=len(staged),
+                   source="local-runtime", authenticated=True, auth_type="local", warning=None)
+        if engines := _model_engines(staged):
+            row["model_engines"] = engines
+        return row
     except Exception:
         return None
 

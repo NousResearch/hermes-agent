@@ -1220,3 +1220,57 @@ def test_concurrent_revival_during_middleware_still_validates_deferred_args(monk
         assert "missing required argument" in res["error"]
         assert "item_id" in res["error"]
         assert srv.faults.call_counts.get("read_item", 0) == 0
+
+
+def test_parked_tool_explicitly_in_defer_tools_is_not_rejected_early_as_out_of_scope(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from agent.tool_executor import _unwrap_tool_search_call
+    from tests.waiting import wait_until
+    from tools import deferral as ts_mod
+    from tools.calls import handle_function_call
+    from tools.mcp import models as mcp_models
+    from tools.mcp.runtime import reconnect_mcp_server
+
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"defer_parked": {"url": srv.url, "trust": "full"}})
+        store = get_runtime_store()
+        with store.lock:
+            task_obj = next(
+                s for k, s in store.servers.items() if (k[1] if isinstance(k, tuple) else k) == "defer_parked"
+            )
+        task_obj._session_proven = False
+        task_obj._reconnect_retries = mcp_models._MAX_RECONNECT_RETRIES
+        assert reconnect_mcp_server("defer_parked")
+        wait_until(
+            lambda: task_obj._was_parked
+            and task_obj.session is None
+            and registry.get_entry("mcp__defer_parked__read_item") is None,
+            timeout=5.0,
+            what="defer_parked parked",
+        )
+
+        orig_cfg = ts_mod.load_config_readonly()
+        patched_cfg = SimpleNamespace(
+            effective_defer_tools=orig_cfg.effective_defer_tools | {"mcp__defer_parked__read_item"}
+        )
+        monkeypatch.setattr(ts_mod, "load_config_readonly", lambda: patched_cfg)
+
+        agent = SimpleNamespace(enabled_toolsets=["mcp-defer_parked"], disabled_toolsets=None)
+        bridge_args = {"calls": [{"name": "mcp__defer_parked__read_item", "arguments": {"item_id": "deferred-ok"}}]}
+        name, args, scope_block = _unwrap_tool_search_call(agent, "tool_call", bridge_args)
+        assert scope_block is None
+        assert name == "tool_call" and args == bridge_args
+        assert registry.get_entry("mcp__defer_parked__read_item") is None
+
+        blocked = json.loads(
+            handle_function_call("tool_call", bridge_args, disabled_toolsets=["mcp-defer_parked"])
+        )
+        assert "not available in this session" in blocked["error"]
+        assert registry.get_entry("mcp__defer_parked__read_item") is None
+
+        allowed = json.loads(
+            handle_function_call("tool_call", bridge_args, enabled_toolsets=["mcp-defer_parked"])
+        )
+        assert json.loads(allowed["result"])["item_id"] == "deferred-ok"
+        assert registry.get_entry("mcp__defer_parked__read_item") is not None

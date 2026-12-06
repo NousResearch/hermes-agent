@@ -94,14 +94,14 @@ def _served_homes(runner) -> list[Path]:
     return sorted(homes)
 
 
-def _cron_busy(homes, *, scheduled: bool = True) -> str | None:
-    """A running job (a manual Run now included) always holds the gateway; *scheduled* jobs only hold
-    one whose ticker would fire them (never a ``--sessions-only`` gateway, which runs no ticker)."""
+def _cron_busy(homes) -> str | None:
+    """A running job (a manual Run now included) always holds the gateway; the scheduled jobs of *homes*
+    hold one whose ticker would fire them (a ``--sessions-only`` gateway, which runs none, passes no homes)."""
     from cron.jobs import is_job_runnable, is_terminal_job, load_jobs, use_cron_store
     from cron.scheduler import get_running_job_ids
     if get_running_job_ids():
         return "cron job running"
-    for home in homes if scheduled else ():
+    for home in homes:
         if not (home / "cron" / "jobs.json").exists():
             continue
         with use_cron_store(home):
@@ -203,7 +203,7 @@ def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | N
         homes = _served_homes(runner)
         from gateway.run_sessions_only import runner_sessions_only
         return (_messaging_busy(runner) or _ledger_busy(runner) or _profile_start_busy(runner)
-                or _cron_busy(homes, scheduled=not runner_sessions_only(runner)) or _kanban_busy()
+                or _cron_busy(() if runner_sessions_only(runner) else homes) or _kanban_busy()
                 or _store_gates_busy(homes))
     except Exception as exc:
         from storage_user_copy import error_type_name

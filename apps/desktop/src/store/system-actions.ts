@@ -185,9 +185,14 @@ async function readSharedGatewayProfiles(profile?: ProfileScope): Promise<null |
 // ambient scope serves callers without an owner (#71352). `confirm` is for a
 // restart the user picked from a menu or the palette: it always asks first
 // (one dialog, naming the machine and any agents sharing its gateway).
+// `onSharedRestart` hears every profile a completed shared restart covered, so
+// a caller holding per-profile "restart needed" state can clear all of them.
 export async function runGatewayRestart(
   profile?: ProfileScope,
-  { confirm: askAlways = false }: { confirm?: boolean } = {}
+  {
+    confirm: askAlways = false,
+    onSharedRestart
+  }: { confirm?: boolean; onSharedRestart?: (profiles: readonly string[]) => void } = {}
 ): Promise<boolean> {
   const shared = await confirmSharedGatewayRestart(profile, askAlways)
 
@@ -205,6 +210,7 @@ export async function runGatewayRestart(
 
     if (shared) {
       notify({ kind: 'success', message: translateNow('commandCenter.sharedGatewayRestarted', shared.length) })
+      onSharedRestart?.(shared)
     }
 
     clearPluginRestartsIfConfirmed(restarted, answeredBy, shared ?? [])

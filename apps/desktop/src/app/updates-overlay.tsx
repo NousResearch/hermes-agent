@@ -257,7 +257,7 @@ export function UpdatesOverlay() {
     setUpdateOverlayOpen(next)
 
     if (canResetApplyOnClose(next, phase, apply.stage)) {
-      resetUpdateApplyState()
+      resetUpdateApplyState(target)
     }
   }
 

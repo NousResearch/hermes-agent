@@ -109,4 +109,53 @@ describe('backend update wait multi-owner & dialog scoping (HADESK-425)', () => 
     expect($backendUpdateWait.get().preflightOwner?.connectionId).toBe('conn-b')
   })
 
+  it('preserves a running background backend update wait when closing a client error or manual view', async () => {
+    updateHermesMock.mockResolvedValueOnce({ action_id: 'act-bg-keep', name: 'hermes-update', ok: true, pid: 505 })
+    getActionStatusMock.mockResolvedValue({
+      action_id: 'act-bg-keep',
+      active_work: [{ kind: 'chat', profile: 'default', session_id: 's-bg', title: 'Long task' }],
+      can_cancel: true,
+      exit_code: null,
+      lines: ['  ⏳ still waiting for idle — 800s left'],
+      name: 'hermes-update',
+      pid: 505,
+      running: true,
+      wait_remaining_s: 800,
+      waiting_for_idle: true
+    })
+
+    const run = applyBackendUpdate()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect($backendUpdateApply.get().applying).toBe(true)
+    expect($backendUpdateWait.get().waitingForIdle).toBe(true)
+    expect($backendUpdateWait.get().actionId).toBe('act-bg-keep')
+
+    $updateApply.set({
+      applying: false,
+      command: null,
+      error: 'apply-failed',
+      log: [],
+      message: 'client fail',
+      percent: null,
+      stage: 'error'
+    })
+    resetUpdateApplyState('client')
+
+    expect($updateApply.get().stage).toBe('idle')
+    expect($backendUpdateApply.get().applying).toBe(true)
+    expect($backendUpdateWait.get().waitingForIdle).toBe(true)
+    expect($backendUpdateWait.get().actionId).toBe('act-bg-keep')
+
+    getActionStatusMock.mockResolvedValueOnce({
+      action_id: 'act-bg-keep',
+      exit_code: 0,
+      lines: ['=== hermes-update completed act-bg-keep ==='],
+      name: 'hermes-update',
+      pid: null,
+      running: false
+    })
+    await vi.advanceTimersByTimeAsync(1500)
+    await run
+  })
+
 })

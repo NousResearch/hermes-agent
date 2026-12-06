@@ -172,13 +172,17 @@ export const openUpdateOverlayFor = (target: UpdateTarget): void => {
   }
 }
 
-export const resetUpdateApplyState = () => {
-  invalidateBackendInstallIntent()
-  pendingEverythingAfterBackend = false
-  clearBackendCancelPendingExit()
-  $updateApply.set(IDLE)
-  $backendUpdateApply.set(IDLE)
-  resetBackendUpdateWait()
+export const resetUpdateApplyState = (target?: UpdateTarget) => {
+  if (target !== 'backend') {
+    $updateApply.set(IDLE)
+  }
+  if (target !== 'client' && (!target || !backendUpdateInFlight)) {
+    invalidateBackendInstallIntent()
+    pendingEverythingAfterBackend = false
+    clearBackendCancelPendingExit()
+    $backendUpdateApply.set(IDLE)
+    resetBackendUpdateWait()
+  }
 }
 
 const UPDATE_TOAST_ID = 'desktop-update-available'

@@ -650,14 +650,11 @@ def _rt_remove(container, key) -> str:
 
 
 def _rt_assign(container, key, value) -> None:
-    """``container[key] = value`` in a round-trip tree. Comment lines between a mapping key and
-    its block entries have nothing to precede once the value is an empty ``[]``/``{}``: ruamel
-    still writes them, puts the empty collection on its own line and loses the line break before
-    a later key. Drop them, as ruamel already does when the new value is a scalar. (A list item
-    keeps its own ``-  # note`` in that slot, and an emptied item dumps fine, so lists are left.)
-    The lines that *followed* the old value (or the old last key when appending a new key) are
-    the next section's banner/description, so they move onto the new tail instead of being dropped
-    or stranded inside an expanded collection."""
+    """``container[key] = value`` in a round-trip tree. The lines that *followed* the old value
+    (or the old last key when appending a new key) are the next section's banner/description, so
+    they move onto the new tail instead of being dropped or stranded inside an expanded
+    collection. (Lines above an emptied value's entries are placed by the dump itself:
+    ``hermes_yaml._move_comments_above_empty_values``.)"""
     if key in container or isinstance(container, list):
         rest = _take_following(container, key)
     elif container:
@@ -667,9 +664,6 @@ def _rt_assign(container, key, value) -> None:
     if isinstance(value, (dict, list)) and not hasattr(value, "ca"):
         value = _rt_value(value)
     container[key] = value
-    slots = container.ca.items.get(key)
-    if slots and isinstance(container, dict) and isinstance(value, (dict, list)) and not value:
-        slots[3] = None
     _give_following(container, key, rest)
 
 

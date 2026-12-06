@@ -255,9 +255,10 @@ class TestAtomicRoundtripYamlSave:
         assert "# note" in text
 
     @pytest.mark.parametrize("above", ["    # describe the entries\n", "\n"], ids=["comment-line", "blank-line"])
-    def test_lines_above_removed_entries_go_with_them(self, config_path, above):
+    def test_lines_above_removed_entries_stay_after_the_empty_value(self, config_path, above):
         """A comment or blank line between a key and its entries used to be written before a bare
-        ``[]`` on its own line, after which the next key lost its line break."""
+        ``[]`` on its own line, after which the next key lost its line break. The lines are the
+        user's (the shipped example keeps commented-out options there), so they stay, after it."""
         config_path.write_text(
             f"a:\n  l:\n{above}    - x\n  o: 1\nb: 2\nz: 3\n", encoding="utf-8")
         state = {"a": {"l": [], "o": 1}, "b": 2, "z": 3}
@@ -266,7 +267,7 @@ class TestAtomicRoundtripYamlSave:
 
         atomic_roundtrip_yaml_save(config_path, state)
 
-        assert config_path.read_text(encoding="utf-8") == "a:\n  l: []\n  o: 1\nb: 2\nz: 3\n"
+        assert config_path.read_text(encoding="utf-8") == f"a:\n  l: []\n{above}  o: 1\nb: 2\nz: 3\n"
 
     def test_refuses_a_write_that_would_not_read_back(self, config_path, monkeypatch):
         """The last line of defence: whatever the emitter gets wrong, config.yaml is only replaced

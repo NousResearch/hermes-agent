@@ -142,9 +142,50 @@ class _RoundTripEmitter(RoundTripEmitter):
             self.no_newline = False
 
 
+def _move_comments_above_empty_values(node: Any) -> None:
+    """Comment and blank lines between a mapping key and its first entry belong to no entry once
+    the value is an empty ``{}``/``[]``: ruamel writes them, then the empty value on its own line at
+    column 0, and the file no longer parses (#164823, where the shipped example's commented-out
+    ``delegation:`` options sat above the one key a migration removed). Every round-trip writer
+    reaches the dump, so the lines move here, after the value and its own comment, as written."""
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.tokens import CommentToken
+
+    if isinstance(node, CommentedSeq):
+        for value in node:
+            _move_comments_above_empty_values(value)
+    if not isinstance(node, CommentedMap):
+        return
+    for key, value in node.items():
+        if not isinstance(value, (dict, list)) or value:
+            _move_comments_above_empty_values(value)
+            continue
+        slots = node.ca.items.get(key)
+        if not (slots and slots[3]):
+            continue
+        above = "".join(" " * token.column + token.value for token in slots[3])
+        slots[3] = None
+        if getattr(value, "ca", None) is not None:
+            value.fa.set_flow_style()  # an emptied block node is otherwise written on a line of its own
+            if value.ca.comment:
+                value.ca.comment[1] = None  # the same lines, shared with the emptied node
+        if slots[2] is None:
+            slots[2] = CommentToken("\n" + above, CommentMark(0), None)
+        else:
+            own, _, after = slots[2].value.partition("\n")
+            slots[2].value = own + "\n" + above + after
+
+
+class _RoundTripYAML(YAML):
+    def dump(self, data: Any, stream: Any = None, **kw: Any) -> Any:
+        _move_comments_above_empty_values(data)
+        return super().dump(data, stream, **kw)
+
+
 def roundtrip_yaml() -> YAML:
     """Create a fresh comment/quote-preserving editor for user-authored YAML."""
-    yaml = YAML(typ="rt")
+    yaml = _RoundTripYAML(typ="rt")
     yaml.Emitter = _RoundTripEmitter
     yaml.width = ROUNDTRIP_YAML_WIDTH
     yaml.Resolver = _Yaml11Resolver

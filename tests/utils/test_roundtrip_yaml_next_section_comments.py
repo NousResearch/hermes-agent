@@ -14,7 +14,7 @@ import hermes_yaml as yaml
 
 from utils import atomic_roundtrip_yaml_save, atomic_roundtrip_yaml_update
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "cli-config.yaml.example"
+EXAMPLE = Path(__file__).resolve().parents[2] / "cli-config.yaml.example"
 
 
 @pytest.mark.parametrize(

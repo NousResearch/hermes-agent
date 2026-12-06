@@ -490,3 +490,26 @@ class TestBOMToleranceSiblingSites:
         assert fm is not None
         assert fm.get("name") == "bp"
 
+
+def test_iter_skill_index_files_drops_symlink_cycles_and_keeps_aliases(tmp_path):
+    """A link to a directory already on the walk's path is not followed again; two links to one
+    directory, outside each other's ancestry, are both listed."""
+    def skill(path):
+        path.mkdir(parents=True)
+        (path / "SKILL.md").write_text("---\nname: s\n---\n", encoding="utf-8")
+
+    skill(tmp_path / "group" / "own")
+    skill(tmp_path / "elsewhere" / "shared")
+    skill(tmp_path / "x" / "sx")
+    skill(tmp_path / "y" / "sy")
+    (tmp_path / "group" / "loop").symlink_to(tmp_path / "group", target_is_directory=True)
+    (tmp_path / "group" / "alias").symlink_to(tmp_path / "elsewhere" / "shared", target_is_directory=True)
+    (tmp_path / "alias").symlink_to(tmp_path / "elsewhere" / "shared", target_is_directory=True)
+    (tmp_path / "x" / "to_y").symlink_to(tmp_path / "y", target_is_directory=True)
+    (tmp_path / "y" / "to_x").symlink_to(tmp_path / "x", target_is_directory=True)
+
+    found = [p.relative_to(tmp_path).as_posix() for p in iter_skill_index_files(tmp_path, "SKILL.md")]
+
+    assert found == sorted([
+        "alias/SKILL.md", "elsewhere/shared/SKILL.md", "group/alias/SKILL.md", "group/own/SKILL.md",
+        "x/sx/SKILL.md", "x/to_y/sy/SKILL.md", "y/sy/SKILL.md", "y/to_x/sx/SKILL.md"])

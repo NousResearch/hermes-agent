@@ -2919,6 +2919,8 @@ export const ruOverrides = {
     showStack: 'Показать панель состояния',
     agents: 'Агенты',
     background: count => `${count} ${RU_NOUN(count, 'фоновая задача', 'фоновые задачи', 'фоновых задач')}`,
+    backgroundTask: 'Фоновая задача',
+    subagent: 'Субагент',
     goalActive: 'Цель активна',
     goalBlocked: 'Цель заблокирована',
     goalDone: 'Цель выполнена',

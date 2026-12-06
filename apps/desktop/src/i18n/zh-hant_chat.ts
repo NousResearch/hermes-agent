@@ -217,6 +217,8 @@ export const zhHantChat = {
     showStack: '顯示狀態面板',
     agents: '代理',
     background: count => `${count} 個背景任務`,
+    backgroundTask: '背景任務',
+    subagent: '子代理',
     goalActive: '目標進行中',
     goalBlocked: '目標受阻',
     goalDone: '目標已完成',

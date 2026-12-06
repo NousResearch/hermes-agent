@@ -3161,6 +3161,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     showStack: string
     agents: string
     background: (count: number) => string
+    backgroundTask: string
+    subagent: string
     goalActive: string
     goalBlocked: string
     goalDone: string

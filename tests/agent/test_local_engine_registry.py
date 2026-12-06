@@ -90,6 +90,20 @@ def test_engines_order_and_lookup():
     assert reg.get_engine("llamacpp") is reg.engines()[0]
 
 
+@pytest.mark.parametrize("name", [
+    "custom", "local", "openrouter", "ollama", "vllm", "lmstudio", "lm-studio", "llama-cpp",  # the brief's list
+    "anthropic", "claude", "nous", "deepseek", "kimi", "openai",  # registry ids and their aliases
+])
+def test_provider_ids_and_aliases_are_not_engine_names(name):
+    """``<engine>:<model>`` ids must never parse as ``<provider>:<model>`` (``/model``, aux alias tables)."""
+    with pytest.raises(ValueError, match="provider"):
+        reg.validate_plugin_engine(FakeEngine(name))
+
+
+def test_a_provider_name_is_only_reserved_for_plugins():
+    assert reg.validate_name("ollama") == "ollama"  # the plain syntax check still answers
+
+
 def test_invalid_and_reserved_names_rejected():
     with pytest.raises(ValueError):
         reg.validate_name("Bad Name")

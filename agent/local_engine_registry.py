@@ -36,7 +36,26 @@ def validate_name(name: str, *, plugin: bool = False) -> str:
         raise ValueError(f"engine name {name!r} must match {NAME_RE.pattern}")
     if plugin and key == BUILTIN:
         raise ValueError("engine name 'llamacpp' is reserved for the built-in engine")
+    if plugin and _is_provider_name(key):
+        raise ValueError(f"engine name {name!r} is a provider id or alias: '{key}:<model>' would select that provider")
     return key
+
+
+def _is_provider_name(key: str) -> bool:
+    """True when ``key`` names a provider anywhere a ``<name>:<model>`` id is parsed: ``/model`` input
+    (``hermes_cli.models``), the provider tables and aliases (``hermes_cli.providers``), and the auth
+    registry with its plugin-declared aliases (``hermes_cli.auth.resolve_provider``)."""
+    from hermes_cli import providers
+    from hermes_cli.auth import AuthError, resolve_provider
+    from hermes_cli.models import _KNOWN_PROVIDER_NAMES
+
+    if key in _KNOWN_PROVIDER_NAMES or key in providers.ALIASES or providers.normalize_provider(key) != key:
+        return True
+    try:
+        resolve_provider(key)
+    except AuthError:  # unknown provider: not one of theirs
+        return False
+    return True
 
 
 def validate_plugin_engine(engine: LocalEngine) -> None:

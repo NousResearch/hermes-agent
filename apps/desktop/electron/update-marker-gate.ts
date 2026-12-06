@@ -375,6 +375,23 @@ function keepsGateShut(verdict: MarkerHelperVerdict, absent: boolean): boolean {
   return STILL_RUNNING.has(verdict.kind) && (!absent || verdict.kind === 'held')
 }
 
+/** Keys only a PM receipt carries (`pm.receipt.begin`); an update receipt embeds them as `pm_*`. */
+const PM_ONLY_KEYS = ['venv_rebuild', 'feature_list', 'refusal', 'plugin_checks']
+
+/**
+ * `hermes_cli.update_receipt._is_update_receipt`: `pm update` also stamps
+ * `kind: 'update'`, so the PM-only keys tell its receipt apart.
+ */
+function isUpdateReceipt(receipt: unknown): receipt is Record<string, any> {
+  if (!receipt || typeof receipt !== 'object') {
+    return false
+  }
+
+  const kind = (receipt as Record<string, unknown>).kind
+
+  return (kind === undefined || kind === null || kind === 'update') && !PM_ONLY_KEYS.some(key => key in receipt)
+}
+
 /**
  * A v1 marker (no `ct:`, no delegate) reads live on a bare alive pid for up to
  * V1_MAX_AGE_S, so a recycled pid (Windows, #122206) parks boot ~20 min. A
@@ -401,7 +418,7 @@ async function failedAfterV1Start(hermesHome: string, marker: UpdateMarker | nul
       continue // missing or unreadable: the next pointer
     }
 
-    if (receipt?.kind && receipt.kind !== 'update') {
+    if (!isUpdateReceipt(receipt)) {
       continue
     }
 

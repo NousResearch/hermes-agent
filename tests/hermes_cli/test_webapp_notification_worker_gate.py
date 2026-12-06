@@ -45,6 +45,8 @@ def test_worker_script_answers_without_a_session(gated_webapp, prefix):
     assert response.content == WORKER
     # A service worker registers only from a script served with a JavaScript MIME type.
     assert response.headers["content-type"].split(";")[0] == "text/javascript"
+    # Reverse proxies and HTTP caches must never serve a stale service worker across updates.
+    assert "no-store" in response.headers.get("cache-control", "")
 
 
 @pytest.mark.parametrize("path", ["/notification-worker.js.map", "/notification-worker.jsx", "/sw.js"])
@@ -62,3 +64,55 @@ def test_missing_worker_is_a_404_not_the_page(gated_webapp):
 
     assert response.status_code == 404
     assert "html" not in response.headers.get("content-type", "")
+
+
+def test_worker_linked_outside_the_dist_is_a_404(gated_webapp, tmp_path):
+    outside = tmp_path / "outside.js"
+    outside.write_bytes(b"console.log('outside')\n")
+    worker = web_server.app.state.web_dist / "notification-worker.js"
+    worker.unlink()
+    worker.symlink_to(outside)
+
+    response = gated_webapp.get("/notification-worker.js", follow_redirects=False)
+
+    assert response.status_code == 404
+    assert b"outside" not in response.content
+    assert "html" not in response.headers.get("content-type", "")
+
+
+@pytest.mark.parametrize("path", ["/", "/index.html"])
+def test_webapp_index_stays_no_store_across_updates(monkeypatch, tmp_path, path):
+    """store/new-version.ts polls the Webapp index with cache: no-store to detect rebuilt entries."""
+    from fastapi import FastAPI
+    from hermes_cli.web_server_dashboard import mount_spa
+
+    dist = tmp_path / "dist-webapp"
+    dist.mkdir()
+    index = dist / "index.html"
+    index.write_text(
+        '<!doctype html><html><head><script type="module" src="/assets/index-old.js"></script></head></html>',
+        encoding="utf-8",
+    )
+    app = FastAPI()
+    app.state.ui_surface = "webapp"
+    app.state.auth_required = False
+    app.state.web_dist = dist
+    monkeypatch.setattr(web_server, "app", app)
+    monkeypatch.delenv("HERMES_SERVE_HEADLESS", raising=False)
+    mount_spa(app)
+    client = TestClient(app)
+
+    before = client.get(path)
+    assert before.status_code == 200
+    assert "no-store" in before.headers.get("cache-control", "")
+    assert "/assets/index-old.js" in before.text
+
+    index.write_text(
+        '<!doctype html><html><head><script type="module" src="/assets/index-new.js"></script></head></html>',
+        encoding="utf-8",
+    )
+    after = client.get(path)
+    assert after.status_code == 200
+    assert "no-store" in after.headers.get("cache-control", "")
+    assert "/assets/index-new.js" in after.text
+    assert "/assets/index-old.js" not in after.text

@@ -1,0 +1,282 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  BROWSER_CLIENT_LOG_MAX_LINE_CHARS,
+  BROWSER_CLIENT_LOG_MAX_LINES,
+  BROWSER_CLIENT_LOG_MAX_TOTAL_CHARS,
+  createBrowserClientLogs,
+  disposeActiveBrowserClientLogs,
+  redactBrowserLogText
+} from './browser-client-logs'
+
+function createFakeConsole() {
+  const warn = vi.fn()
+  const error = vi.fn()
+
+  return {
+    console: { error, warn } as Pick<Console, 'error' | 'warn'>,
+    error,
+    warn
+  }
+}
+
+function createFakeWindow() {
+  const target = new EventTarget()
+
+  return {
+    addEventListener: target.addEventListener.bind(target) as Window['addEventListener'],
+    dispatchEvent: target.dispatchEvent.bind(target),
+    removeEventListener: target.removeEventListener.bind(target) as Window['removeEventListener']
+  }
+}
+
+afterEach(() => {
+  disposeActiveBrowserClientLogs()
+  vi.restoreAllMocks()
+})
+
+describe('redactBrowserLogText', () => {
+  it('force-redacts tokens, tickets, headers, cookies, /api/ queries, vendor keys, and emails', () => {
+    const secrets = [
+      'bearer_secret_token_9876543210',
+      'basic_user:pass_secret_9876543210',
+      'hdr_session_secret_9876543210',
+      'x_api_key_secret_9876543210',
+      'cookie_sid_secret_9876543210',
+      'set_cookie_secret_9876543210',
+      'api_query_ticket_9876543210',
+      'api_query_path_secret_9876543210',
+      'launch_ticket_secret_9876543210',
+      'ws_ticket_secret_9876543210',
+      'enc_token_secret_9876543210',
+      'dbl_ws_secret_9876543210',
+      'sk-proj-secretkeyvalue1234567890',
+      'ghp_SecretGitHubPat1234567890',
+      'xoxb-1234567890-secret-slack-token',
+      'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig_secret_9876543210',
+      'url_pass_secret_9876543210',
+      'ssh_pass_secret_9876543210',
+      'assign_api_key_9876543210',
+      'alice@example.com'
+    ]
+
+    const sample = [
+      `Authorization: Bearer ${secrets[0]}`,
+      `Proxy-Authorization: Basic ${secrets[1]}`,
+      `X-Hermes-Session-Token: ${secrets[2]}`,
+      `{"x-api-key": "${secrets[3]}"}`,
+      `Cookie: hermes_session=${secrets[4]}; theme=dark`,
+      `Set-Cookie: hermes_session=${secrets[5]}; Path=/; HttpOnly`,
+      `GET https://host.invalid/hermes/api/files/stream?ticket=${secrets[6]}&path=/home/${secrets[7]}`,
+      `open https://host.invalid/webapp/launch#ticket=${secrets[8]}`,
+      `ws://host.invalid/other?ws_ticket=${secrets[9]}&ok=1`,
+      `https://outer.invalid/?next=%2Fx%3Ftoken%3D${secrets[10]}`,
+      `https://outer.invalid/?r=x%2526ws_ticket%253D${secrets[11]}`,
+      `keys: ${secrets[12]} ${secrets[13]} ${secrets[14]} ${secrets[15]}`,
+      `https://alice:${secrets[16]}@proxy.invalid/path`,
+      `ssh root@100.84.204.123:${secrets[17]}:22`,
+      `api_key="${secrets[18]}"`,
+      `reported by ${secrets[19]} (unit user@1000.service)`
+    ].join('\n')
+
+    const redacted = redactBrowserLogText(sample)
+
+    for (const secret of secrets) {
+      expect(redacted, `secret leaked: ${secret}`).not.toContain(secret)
+    }
+
+    // Preserves route names, benign query params outside /api/, and systemd units.
+    expect(redacted).toContain('/hermes/api/files/stream?[REDACTED]')
+    expect(redacted).toContain('&ok=1')
+    expect(redacted).toContain('user@1000.service')
+    // Redaction must be idempotent.
+    expect(redactBrowserLogText(redacted)).toBe(redacted)
+  })
+})
+
+describe('createBrowserClientLogs', () => {
+  it('enforces line-count, per-line, and total-size caps while redacting secrets before truncation', async () => {
+    const fakeConsole = createFakeConsole()
+    const fakeWindow = createFakeWindow()
+    const moment = new Date(2026, 11, 6, 3, 4, 5, 67)
+
+    const logs = createBrowserClientLogs({
+      maxLineChars: 120,
+      maxLines: 5,
+      maxTotalChars: 420,
+      now: () => moment,
+      targetConsole: fakeConsole.console,
+      targetWindow: fakeWindow
+    })
+
+    for (let i = 0; i < 10; i += 1) {
+      fakeConsole.console.warn(`entry-${i}`)
+    }
+
+    const recent = await logs.bridge.getRecentLogs()
+    expect(recent.path).toBe('')
+    expect(recent.lines).toHaveLength(5)
+    expect(recent.lines[0]).toContain('2026-12-06 03:04:05,067 [browser warn] entry-5')
+    expect(recent.lines[4]).toContain('entry-9')
+
+    // A secret straddling maxLineChars is redacted BEFORE the line is clamped.
+    const prefix = 'x'.repeat(70)
+    const straddlingSecret = 'sk-proj-straddlingSecretValue1234567890'
+    fakeConsole.console.error(`${prefix} ${straddlingSecret}`)
+
+    const afterOversize = logs.getLines()
+    const lastLine = afterOversize[afterOversize.length - 1]
+    expect(lastLine.length).toBeLessThanOrEqual(120)
+    expect(lastLine).not.toContain('straddlingSecret')
+    expect(lastLine).not.toContain('sk-proj-')
+
+    // Total stored characters stay within maxTotalChars even across many max-length lines.
+    for (let i = 0; i < 6; i += 1) {
+      fakeConsole.console.warn(`fill-${i}-${'a'.repeat(200)}`)
+    }
+
+    const bounded = logs.getLines()
+    const total = bounded.reduce((sum, line) => sum + line.length, 0)
+    expect(total).toBeLessThanOrEqual(420)
+    expect(bounded.length).toBeLessThanOrEqual(5)
+    expect(BROWSER_CLIENT_LOG_MAX_LINES).toBe(500)
+    expect(BROWSER_CLIENT_LOG_MAX_LINE_CHARS).toBe(2_000)
+    expect(BROWSER_CLIENT_LOG_MAX_TOTAL_CHARS).toBe(128_000)
+
+    logs.dispose()
+  })
+
+  it('guards against console re-entrancy and passes original arguments and stack traces untouched to DevTools', () => {
+    const fakeConsole = createFakeConsole()
+    const fakeWindow = createFakeWindow()
+
+    const logs = createBrowserClientLogs({
+      targetConsole: fakeConsole.console,
+      targetWindow: fakeWindow
+    })
+
+    let getterCalls = 0
+    const reentrantObject = {
+      get label() {
+        getterCalls += 1
+        // Calling console.warn inside formatting must not recurse infinitely.
+        fakeConsole.console.warn('nested-reentrant-warning')
+
+        return 'outer-value'
+      }
+    }
+
+    const originalErr = new Error('original error with stack')
+    fakeConsole.console.warn('outer', reentrantObject)
+    fakeConsole.console.error('boom', originalErr)
+
+    expect(getterCalls).toBe(1)
+    // Original DevTools console receives the exact untouched object and Error references
+    // (asserted by identity so Vitest's deep equality does not re-trigger the getter).
+    expect(fakeConsole.warn).toHaveBeenCalledTimes(2)
+    expect(fakeConsole.warn.mock.calls[0]).toEqual(['nested-reentrant-warning'])
+    expect(fakeConsole.warn.mock.calls[1]?.[0]).toBe('outer')
+    expect(fakeConsole.warn.mock.calls[1]?.[1]).toBe(reentrantObject)
+    expect(fakeConsole.error).toHaveBeenCalledTimes(1)
+    expect(fakeConsole.error.mock.calls[0]?.[0]).toBe('boom')
+    const receivedErr = fakeConsole.error.mock.calls[0]?.[1] as Error
+    expect(receivedErr).toBe(originalErr)
+    expect(receivedErr.stack).toContain('original error with stack')
+
+    const joined = logs.getLines().join('\n')
+    expect(joined).toContain('outer {label: outer-value}')
+    expect(joined).toContain('original error with stack')
+    expect(joined).not.toContain('nested-reentrant-warning')
+
+    logs.dispose()
+  })
+
+  it('handles circular objects and throwing getters without breaking console output', () => {
+    const fakeConsole = createFakeConsole()
+    const fakeWindow = createFakeWindow()
+
+    const logs = createBrowserClientLogs({
+      targetConsole: fakeConsole.console,
+      targetWindow: fakeWindow
+    })
+
+    const circular: Record<string, unknown> = { ok: true }
+    circular.self = circular
+    Object.defineProperty(circular, 'bad', {
+      enumerable: true,
+      get() {
+        throw new Error('getter exploded')
+      }
+    })
+
+    expect(() => fakeConsole.console.warn('circ', circular)).not.toThrow()
+    expect(fakeConsole.warn).toHaveBeenCalledTimes(1)
+    expect(fakeConsole.warn.mock.calls[0]?.[0]).toBe('circ')
+    expect(fakeConsole.warn.mock.calls[0]?.[1]).toBe(circular)
+    expect(logs.getLines().join('\n')).toContain('[Circular]')
+    expect(logs.getLines().join('\n')).toContain('bad: [unreadable]')
+
+    logs.dispose()
+  })
+
+  it('captures window error, unhandledrejection, logLine, and reportRendererError with zero storage or network I/O', () => {
+    const fakeConsole = createFakeConsole()
+    const fakeWindow = createFakeWindow()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => Promise.reject(new Error('no network')))
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
+
+    const logs = createBrowserClientLogs({
+      targetConsole: fakeConsole.console,
+      targetWindow: fakeWindow
+    })
+
+    const errEvent = new ErrorEvent('error', {
+      colno: 14,
+      error: new TypeError('cannot read /api/sessions?token=err_tok_secret_12345'),
+      filename: 'https://host.invalid/assets/app.js',
+      lineno: 88,
+      message: 'Uncaught TypeError'
+    })
+    fakeWindow.dispatchEvent(errEvent)
+
+    const rejectionEvent = new Event('unhandledrejection') as PromiseRejectionEvent
+    Object.defineProperty(rejectionEvent, 'reason', {
+      value: new Error('WS closed: Bearer rej_bearer_secret_67890')
+    })
+    fakeWindow.dispatchEvent(rejectionEvent)
+
+    logs.logLine('[boot] gateway.open +15ms (90ms) ticket=boot_ticket_secret_111')
+    logs.reportRendererError({
+      boundary: 'root',
+      componentStack: 'at Root\n  at App',
+      label: 'main',
+      message: 'render crash X-Hermes-Session-Token: crash_hdr_secret_222'
+    })
+
+    const joined = logs.getLines().join('\n')
+    expect(joined).toContain('[browser uncaught]')
+    expect(joined).toContain('/api/sessions?[REDACTED]')
+    expect(joined).toContain('[browser rejection]')
+    expect(joined).toContain('WS closed: Bearer [REDACTED]')
+    expect(joined).toContain('[boot] gateway.open')
+    expect(joined).toContain('[renderer crash:main] [error-boundary:root]')
+    expect(joined).not.toContain('err_tok_secret_12345')
+    expect(joined).not.toContain('rej_bearer_secret_67890')
+    expect(joined).not.toContain('boot_ticket_secret_111')
+    expect(joined).not.toContain('crash_hdr_secret_222')
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(setItemSpy).not.toHaveBeenCalled()
+
+    // dispose() restores original console methods and stops capturing window events.
+    logs.dispose()
+    expect(fakeConsole.console.warn).toBe(fakeConsole.warn)
+    expect(fakeConsole.console.error).toBe(fakeConsole.error)
+
+    const countBefore = logs.getLines().length
+    fakeConsole.console.warn('after-dispose')
+    fakeWindow.dispatchEvent(new ErrorEvent('error', { message: 'after-dispose-error' }))
+    expect(logs.getLines().length).toBe(countBefore)
+  })
+})

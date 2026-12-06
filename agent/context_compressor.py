@@ -3131,10 +3131,13 @@ class ContextCompressor(
         reset/end/rebind, model recalibration) is a reclamation or a fresh
         start, so the over-threshold no-op dedup key must not survive it —
         otherwise an identical lockout after a full compaction (rearm back
-        at 0) would be silent (#101889).
+        at 0) would be silent (#101889). The stale-generation latch clears too:
+        a rebind may have reloaded the transcript, so the verdict must be
+        re-derived rather than inherited from the previous generation.
         """
         self._proactive_prune_rearm_tokens = self._proactive_prune_cold_credit = 0
         self._last_reclaim_block_warn = None
+        self._prune_stale_generations = {}
 
     def _billed_basis_over_threshold(self, current_tokens: int | None) -> bool:
         """Whether a provider-billed reading says the session is over threshold.

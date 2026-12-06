@@ -13,7 +13,7 @@ import {
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
 import type * as PortalProjectsSync from '@/store/portal-projects-sync'
-import { restorePortalSessionMembershipSynced } from '@/store/portal-projects-sync'
+import { moveSessionToPortalProjectSynced, restorePortalSessionMembershipSynced } from '@/store/portal-projects-sync'
 import { refreshProjectTree } from '@/store/projects'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -589,15 +589,21 @@ it('passes git_repo_root to the Portal project submenu so deeper repo-owned work
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to project' }))
 
   const repoItem = await screen.findByRole('menuitem', { name: 'Canonical Repo' })
+  vi.mocked(moveSessionToPortalProjectSynced).mockClear()
   vi.mocked(notify).mockClear()
   fireEvent.click(repoItem)
-  expect(notify).not.toHaveBeenCalled()
+  expect(moveSessionToPortalProjectSynced).not.toHaveBeenCalled()
 
   fireEvent.keyDown(screen.getByRole('button', { name: 'Actions' }), { key: 'Enter' })
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Move to project' }))
   const wtItem = await screen.findByRole('menuitem', { name: 'Worktree Folder' })
   fireEvent.click(wtItem)
   await waitFor(() => expect(notify).toHaveBeenCalled())
+  expect(moveSessionToPortalProjectSynced).toHaveBeenCalledWith(
+    owner,
+    'wt-chat',
+    expect.objectContaining({ id: 'p_wt' })
+  )
   const toast = vi.mocked(notify).mock.calls.at(-1)?.[0] as { action: { onClick: () => void }; message: string }
   expect(toast.message).toBe('Moved to Worktree Folder.')
   toast.action.onClick()

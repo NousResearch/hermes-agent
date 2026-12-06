@@ -329,9 +329,18 @@ What they do:
 - `edit` — modify schedule, prompt, delivery, etc.
 - `tick` — run one scheduler pass and exit (for a system crontab or other external
   scheduler). **The gateway must be running:** agent jobs execute inside the gateway, and a
-  tick never starts one. With no gateway up, agent jobs are skipped with a logged reason
-  (`hermes cron list` shows it) and fire on the next tick after `hermes gateway start`; their
-  schedule is not advanced or penalised. `no_agent` script jobs still run from a bare tick.
+  tick never starts one. Before anything dispatches, the gate pings the gateway once per tick
+  (discovery in <=100 ms plus one HTTP `GET <api_origin>/health`, total budget
+  `cron.gateway_health_timeout_ms` — default 200 ms). With no gateway up, agent jobs are
+  skipped: each is stamped `last_fire_error` with reason `gateway_unavailable`
+  (`hermes cron list` shows it), no execution row is written, the due instant is not advanced,
+  and they fire on the next tick once `hermes gateway start` brings the gateway back. One log
+  line per tick names the skipped jobs. At `cron.gateway_health_skip_threshold` consecutive
+  skipped ticks (default 3) the gate opens ONE consolidated alert (log + home-channel notice
+  via the gateway-side watcher), suppresses per-job skip notices for the rest of the outage,
+  and fires one recovered notice on the next healthy ping — which also clears the stale
+  `gateway_unavailable` stamps. `no_agent` script jobs still run from a bare tick. `cron.gateway_health_gate: false`
+  disables the gate entirely (jobs dispatch unconditionally).
 
 **Name-based lookup.** The mutating verbs (`pause`, `resume`, `run`, `cancel`, `remove`, `edit`) plus the agent's `cronjob_manage` tool now accept a job **name** (case-insensitive) in place of the hex ID. The agent and CLI both prefer an exact ID match if one exists; ambiguous name matches (multiple jobs sharing the same name) are refused with the full list of candidate IDs so you can pick one explicitly. Names are not unique, so this guard is load-bearing — it prevents silently mutating the wrong job when two share a name.
 

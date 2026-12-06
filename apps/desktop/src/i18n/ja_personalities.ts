@@ -25,5 +25,6 @@ export const jaPersonalities: PersonalitiesTranslations = {
   create: '作成',
   save: '保存',
   deleteTitle: name => `パーソナリティ ${name} を削除しますか?`,
-  deleteDescription: '選択中の場合、新しいチャットはパーソナリティなしに戻ります。'
+  deleteDescription: '選択中の場合、新しいチャットはパーソナリティなしに戻ります。',
+  deleteUnsupported: '削除するには、このエージェントの Hermes を更新する必要があります。更新するか、config.yaml からエントリを削除してください。'
 }

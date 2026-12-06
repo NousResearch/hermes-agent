@@ -25,5 +25,6 @@ export const ruPersonalities: PersonalitiesTranslations = {
   create: 'Создать',
   save: 'Сохранить',
   deleteTitle: name => `Удалить личность ${name}?`,
-  deleteDescription: 'Если она выбрана, новые чаты снова начнутся без личности.'
+  deleteDescription: 'Если она выбрана, новые чаты снова начнутся без личности.',
+  deleteUnsupported: 'Для удаления этому агенту нужен более новый Hermes. Обновите его или удалите запись из его config.yaml.'
 }

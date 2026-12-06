@@ -25,5 +25,6 @@ export const esPersonalities: PersonalitiesTranslations = {
   create: 'Crear',
   save: 'Guardar',
   deleteTitle: name => `¿Eliminar la personalidad ${name}?`,
-  deleteDescription: 'Si está seleccionada, los chats nuevos vuelven a no tener personalidad.'
+  deleteDescription: 'Si está seleccionada, los chats nuevos vuelven a no tener personalidad.',
+  deleteUnsupported: 'Para eliminarla, este agente necesita un Hermes más reciente. Actualízalo o quita la entrada de su config.yaml.'
 }

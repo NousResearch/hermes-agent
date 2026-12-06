@@ -27,6 +27,7 @@ const getHermesConfigSchema = vi.fn()
 const saveHermesConfig = vi.fn()
 const getElevenLabsVoices = vi.fn()
 const getTerminalBackends = vi.fn()
+const getStatus = vi.fn()
 
 // Keep the real read-origin helpers (WeakMap peek/bind) live: the shared
 // config hook reaches them through the barrel, and a bare mock would throw.
@@ -43,6 +44,7 @@ vi.mock('@/hermes', async () => ({
     options?.unset?.length ? saveHermesConfig(config, profile, options) : saveHermesConfig(config, profile),
   getElevenLabsVoices: () => getElevenLabsVoices(),
   getTerminalBackends: (scope?: unknown) => getTerminalBackends(scope),
+  getStatus: (scope?: unknown) => getStatus(scope),
   setApiRequestProfile: () => {}
 }))
 
@@ -96,6 +98,7 @@ beforeEach(() => {
   getElevenLabsVoices.mockResolvedValue({ available: false })
   getHermesConfigSchema.mockResolvedValue({ fields: {} })
   saveHermesConfig.mockResolvedValue({ ok: true })
+  getStatus.mockResolvedValue({ config_unset: ['personalities', 'agent.personalities'] })
 })
 
 afterEach(() => {
@@ -311,7 +314,9 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     try {
       renderConfigSettings('chat')
 
-      fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+      const del = await screen.findByRole('button', { name: 'Delete' })
+      await waitFor(() => expect(del.hasAttribute('disabled')).toBe(false))
+      fireEvent.click(del)
       await vi.advanceTimersByTimeAsync(700)
 
       // The backend deep-merges the patch, so the removal travels as an explicit unset.
@@ -320,6 +325,89 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
           unset: [['personalities', 'poet']]
         })
       )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses Delete, with the reason, on a backend that cannot unset a config entry', async () => {
+    // An older backend has no `config_unset`: its merge would keep the entry, so a Delete there
+    // would clear the page and leave the personality on disk.
+    getStatus.mockResolvedValue({})
+    getHermesConfigRecord.mockResolvedValue({
+      display: { personality: 'poet' },
+      personalities: { poet: { system_prompt: 'Answer in rhyme.' } }
+    })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'display.personality': { type: 'string' } } })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      renderConfigSettings('chat')
+
+      expect(await screen.findByText(/Deleting needs a newer Hermes/)).toBeTruthy()
+      const del = screen.getByRole('button', { name: 'Delete' })
+      expect(del.hasAttribute('disabled')).toBe(true)
+      fireEvent.click(del)
+      await vi.advanceTimersByTimeAsync(700)
+
+      expect(saveHermesConfig).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the last delete of a delete, re-create, delete queued behind a slow save', async () => {
+    // Each queued save once read one shared removal list: the first delete's save sent and cleared
+    // the second's too, the re-create then restored the entry, and the last delete sent nothing.
+    scopeProfileMock.set('research')
+    getHermesConfigRecord.mockResolvedValue({
+      display: { personality: 'poet' },
+      personalities: { poet: { description: 'Verse', system_prompt: 'A.' } }
+    })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'display.personality': { type: 'string' } } })
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    const slow = Promise.withResolvers<{ ok: boolean }>()
+    saveHermesConfig.mockReturnValueOnce(slow.promise)
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    const remove = async () => {
+      const del = await screen.findByRole('button', { name: 'Delete' })
+      await waitFor(() => expect(del.hasAttribute('disabled')).toBe(false))
+      fireEvent.click(del)
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull())
+      await vi.advanceTimersByTimeAsync(700)
+    }
+
+    try {
+      renderConfigSettings('chat')
+
+      // An edit (clearing the description) whose save stays in flight.
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      const editDialog = await screen.findByRole('dialog')
+      fireEvent.change(within(editDialog).getByLabelText(/Description/), { target: { value: '' } })
+      fireEvent.click(within(editDialog).getByRole('button', { name: 'Save' }))
+      await vi.advanceTimersByTimeAsync(700)
+      await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+      // A cleared description is written, not left out for the merge to keep.
+      expect(saveHermesConfig.mock.calls[0][0]).toEqual({ personalities: { poet: { description: '' } } })
+
+      await remove()
+      fireEvent.click(await screen.findByRole('combobox'))
+      fireEvent.click(await screen.findByRole('option', { name: 'Custom…' }))
+      const createDialog = await screen.findByRole('dialog')
+      fireEvent.change(within(createDialog).getByLabelText('Name'), { target: { value: 'poet' } })
+      fireEvent.change(within(createDialog).getByLabelText('System prompt'), { target: { value: 'C.' } })
+      fireEvent.click(within(createDialog).getByRole('button', { name: 'Create' }))
+      await vi.advanceTimersByTimeAsync(700)
+      await remove()
+
+      slow.resolve({ ok: true })
+      await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(4))
+      expect(saveHermesConfig.mock.calls[3]).toEqual([
+        { display: { personality: '' } },
+        'research',
+        { unset: [['personalities', 'poet']] }
+      ])
     } finally {
       vi.useRealTimers()
     }

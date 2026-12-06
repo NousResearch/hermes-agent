@@ -25,5 +25,6 @@ export const enPersonalities: PersonalitiesTranslations = {
   create: 'Create',
   save: 'Save',
   deleteTitle: name => `Delete the ${name} personality?`,
-  deleteDescription: 'If it is selected, new chats go back to no personality.'
+  deleteDescription: 'If it is selected, new chats go back to no personality.',
+  deleteUnsupported: 'Deleting needs a newer Hermes on this agent. Update it, or remove the entry from its config.yaml.'
 }

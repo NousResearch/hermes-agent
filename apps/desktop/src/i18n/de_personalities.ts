@@ -25,5 +25,6 @@ export const dePersonalities: PersonalitiesTranslations = {
   create: 'Erstellen',
   save: 'Speichern',
   deleteTitle: name => `Persönlichkeit ${name} löschen?`,
-  deleteDescription: 'Ist sie ausgewählt, starten neue Chats wieder ohne Persönlichkeit.'
+  deleteDescription: 'Ist sie ausgewählt, starten neue Chats wieder ohne Persönlichkeit.',
+  deleteUnsupported: 'Zum Löschen braucht dieser Agent ein neueres Hermes. Aktualisiere es oder entferne den Eintrag aus seiner config.yaml.'
 }

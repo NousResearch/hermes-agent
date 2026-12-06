@@ -5,7 +5,8 @@ import hermes_yaml as yaml
 
 import hermes_cli.config as config_mod
 
-_CONFIG = """display:
+_CONFIG = """# hand-written: keep me
+display:
   personality: poet
 personalities:
   poet:
@@ -57,3 +58,33 @@ def test_a_put_without_unset_still_never_drops_a_key(client):
 
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert set(raw["personalities"]) == {"poet", "pirate-ish", "bard"}
+
+
+def test_unset_saves_through_the_round_trip_writer(client):
+    """A removal is a full-state replace (``atomic_config_replace``), not a raw dump: comments stay."""
+    c, path = client
+    r = c.put("/api/config", json={"config": {}, "unset": [["personalities", "poet"]]})
+    assert r.status_code == 200, r.text
+    assert path.read_text(encoding="utf-8").startswith("# hand-written: keep me\n")
+
+
+@pytest.mark.parametrize("path", [
+    ["display"],                      # a whole section
+    ["model", "default"],             # a setting
+    ["personalities"],                # the block itself, not one entry
+    ["agent", "personalities", "poet", "system_prompt"],  # inside an entry
+    ["personalities", " "],
+    [],
+])
+def test_unset_refuses_paths_outside_the_personality_entries(client, path):
+    c, file = client
+    before = file.read_bytes()
+    r = c.put("/api/config", json={"config": {"display": {"personality": "x"}}, "unset": [path]})
+    assert r.status_code == 422, r.text
+    assert file.read_bytes() == before
+
+
+def test_status_advertises_which_blocks_can_be_unset(client):
+    c, _ = client
+    body = c.get("/api/status").json()
+    assert body["config_unset"] == ["personalities", "agent.personalities"]

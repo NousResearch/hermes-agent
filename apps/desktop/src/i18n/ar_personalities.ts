@@ -25,5 +25,6 @@ export const arPersonalities: PersonalitiesTranslations = {
   create: 'إنشاء',
   save: 'حفظ',
   deleteTitle: name => `حذف الشخصية ${name}؟`,
-  deleteDescription: 'إذا كانت محددة، تعود المحادثات الجديدة إلى عدم استخدام شخصية.'
+  deleteDescription: 'إذا كانت محددة، تعود المحادثات الجديدة إلى عدم استخدام شخصية.',
+  deleteUnsupported: 'يتطلب الحذف إصدارًا أحدث من Hermes لدى هذا الوكيل. حدّثه، أو أزل الإدخال من ملف config.yaml الخاص به.'
 }

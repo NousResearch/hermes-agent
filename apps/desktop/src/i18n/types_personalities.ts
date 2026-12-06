@@ -27,4 +27,6 @@ export interface PersonalitiesTranslations {
   save: string
   deleteTitle: (name: string) => string
   deleteDescription: string
+  /** Shown instead of a working Delete when the agent's backend cannot remove a config entry. */
+  deleteUnsupported: string
 }

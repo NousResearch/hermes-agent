@@ -25,5 +25,6 @@ export const zhHantPersonalities: PersonalitiesTranslations = {
   create: '建立',
   save: '儲存',
   deleteTitle: name => `刪除個性 ${name}？`,
-  deleteDescription: '如果它已被選取，新對話會恢復為無個性。'
+  deleteDescription: '如果它已被選取，新對話會恢復為無個性。',
+  deleteUnsupported: '刪除需要此代理使用較新版本的 Hermes。請更新，或從其 config.yaml 移除該項目。'
 }

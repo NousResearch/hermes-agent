@@ -124,7 +124,7 @@ import { warnIfTerminalBackendUnavailable } from '@/store/terminal-backend-warni
 import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
 
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
-import { notifyPrimaryReauth } from './primary-reauth-notice'
+import { createPrimaryReauthState } from './primary-reauth-notice'
 import { useConnectionsRegistry } from './use-connections-registry'
 import { useDefaultProfilePreference } from './use-default-profile-preference'
 import { useLauncherTransitions } from './use-launcher-transitions'
@@ -494,48 +494,14 @@ export function useGatewayBoot({
     // reconnect attempt); null while healthy. Drives the time-based
     // escalation below. Reset on a stable open or a manual/wake reconnect.
     let reconnectFailingSince: number | null = null
-    // Surface "sign in again" once per disconnect episode, not on every backoff
-    // tick — a stale OAuth ticket fails every attempt and would otherwise stack
-    // identical error toasts (and their haptics). Reset on the next clean open.
-    let reauthNotified = false
     // After boot, a primary auth failure must not cover a healthy secondary.
-    let primaryReauthError: string | null = null
-    let primaryReauthCause: unknown = null
-
-    const clearPrimaryReauth = () => {
-      primaryReauthError = null
-      primaryReauthCause = null
-      reauthNotified = false
-    }
-
-    const recordReauthFailure = (err: unknown): unknown => {
-      if (cancelled || !isGatewayReauthRequired(err)) {
-        return null
+    const primaryReauth = createPrimaryReauthState({
+      isBootCompleted: () => bootCompleted,
+      isCancelled: () => cancelled,
+      markBootCompleted: () => {
+        bootCompleted = true
       }
-
-      primaryReauthCause = err
-
-      if (!reauthNotified) {
-        primaryReauthError = err instanceof Error ? err.message : String(err)
-        syncPrimaryReauthError()
-        reauthNotified = true
-        notifyPrimaryReauth(primaryReauthError, () => primaryReauthError ?? '')
-      }
-
-      return err
-    }
-
-    const syncPrimaryReauthError = () => {
-      if (!bootCompleted || !primaryReauthError) {
-        return
-      }
-
-      if (isActivePrimary()) {
-        failDesktopBoot(primaryReauthError)
-      } else if (activeGateway()?.connectionState === 'open' && $desktopBoot.get().error === primaryReauthError) {
-        completeDesktopBoot()
-      }
-    }
+    })
 
     // Raised once the reconnect loop has been failing for
     // RECONNECT_ESCALATE_AFTER_MS so we fire a single non-blocking toast.
@@ -589,7 +555,7 @@ export function useGatewayBoot({
 
     const wakeRecovery = createWakeRecovery({
       canProbe: () => !cancelled && bootCompleted && gatewayOpen() && !$gatewaySwitching.get(),
-      canReconnect: () => !cancelled && !primaryReauthError && !gatewayOpen() && !$gatewaySwitching.get(),
+      canReconnect: () => !cancelled && !primaryReauth.getError() && !gatewayOpen() && !$gatewaySwitching.get(),
       getWorkingSessionCount: () => $workingSessionIds.get().length,
       onReprobeForceClose: () => {
         ownCloseReason = 'timeout'
@@ -714,7 +680,7 @@ export function useGatewayBoot({
 
         wakeRecovery.settleReconnectDial(attempt, { connected: true, reauthError: null })
       } catch (err) {
-        wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError: recordReauthFailure(err) })
+        wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError: primaryReauth.recordFailure(err) })
       } finally {
         const retryAction = wakeRecovery.finishReconnectAttempt(attempt)
 
@@ -762,7 +728,7 @@ export function useGatewayBoot({
     function scheduleReconnect(manual?: { profile: string; activationEpoch: number }) {
       if (
         cancelled ||
-        primaryReauthError ||
+        primaryReauth.getError() ||
         wakeRecovery.isReconnecting() ||
         reconnectTimer !== null ||
         gatewayOpen() ||
@@ -944,7 +910,7 @@ export function useGatewayBoot({
 
       // A reconnect still looking up the OLD route drops it and looks again.
       primaryRouteRevision += 1
-      clearPrimaryReauth()
+      primaryReauth.clear()
       wakeRecovery.noteRouteChange()
       ownCloseReason = 'manual'
       gateway.close()
@@ -1006,7 +972,7 @@ export function useGatewayBoot({
         bootRetryAttempt = 0
         bootAttemptStartedAt = null
         resetReconnectBackoff()
-        clearPrimaryReauth()
+        primaryReauth.clear()
         bootFailed = false
 
         gateway.close()
@@ -1101,8 +1067,7 @@ export function useGatewayBoot({
           return
         }
 
-        completeDesktopBoot()
-        bootCompleted = true
+        primaryReauth.finishBootOverlay()
         // Rediscover local-runtime jobs (model downloads, runtime installs)
         // that were running before a reload — the backend registry is the
         // authority; this just resumes following it.
@@ -1156,11 +1121,10 @@ export function useGatewayBoot({
         }
 
         if (payload.error && shouldApplyPostBootProgressError(payload.error)) {
-          primaryReauthError = payload.error
-          primaryReauthCause = null
+          primaryReauth.setProgressError(payload.error)
 
           if (bootCompleted) {
-            syncPrimaryReauthError()
+            primaryReauth.sync()
           } else {
             applyDesktopBootProgress(payload)
           }
@@ -1301,8 +1265,8 @@ export function useGatewayBoot({
       }
     })
 
-    const offActiveGatewayReauth = $gateway.listen(syncPrimaryReauthError)
-    const offActiveStateReauth = $gatewayState.listen(syncPrimaryReauthError)
+    const offActiveGatewayReauth = $gateway.listen(primaryReauth.sync)
+    const offActiveStateReauth = $gatewayState.listen(primaryReauth.sync)
 
     const offState = gateway.onState(st => {
       // Mirror to the composer only while the primary is the active profile —
@@ -1312,7 +1276,7 @@ export function useGatewayBoot({
       if (st === 'open') {
         bootSnapshotSuperseded = true
         openedAt = Date.now()
-        clearPrimaryReauth()
+        primaryReauth.clear()
         clearReconnectTimer()
         wakeRecovery.noteSocketOpen()
 
@@ -1426,23 +1390,20 @@ export function useGatewayBoot({
     const offPowerResume = desktop.onPowerResume?.(() => void forceReconnectNow('power-resume'))
     const offConnectionApplied = desktop.onConnectionApplied?.(detail => void softSwitch(detail))
 
-    const offPrimaryRecovery = registerPrimaryGatewayRecovery(
+    const startRequestReconnect = () => {
+      clearReconnectTimer()
+      void attemptReconnect(undefined, 'request')
+    }
+
+    const primaryRecovery = createPrimaryRecoveryHandler({
       gateway,
-      createPrimaryRecoveryHandler({
-        gateway,
-        getReauthError: () =>
-          primaryReauthError
-            ? (primaryReauthCause ?? Object.assign(new Error(primaryReauthError), { needsOauthLogin: true }))
-            : null,
-        isOpen: gatewayOpen,
-        isUnavailable: () => cancelled || !initialDialCompleted || bootFailed || $gatewaySwitching.get(),
-        startRequestReconnect: () => {
-          clearReconnectTimer()
-          void attemptReconnect(undefined, 'request')
-        },
-        wakeRecovery
-      })
-    )
+      getReauthError: primaryReauth.getCauseError,
+      isOpen: gatewayOpen,
+      isUnavailable: () => cancelled || !initialDialCompleted || bootFailed || $gatewaySwitching.get(),
+      startRequestReconnect,
+      wakeRecovery
+    })
+    const offPrimaryRecovery = registerPrimaryGatewayRecovery(gateway, primaryRecovery)
 
     const offGatewayReconnect = registerGatewayReconnect(async (options?: GatewayReconnectOptions) => {
       if (cancelled || !bootCompleted || $gatewaySwitching.get()) {
@@ -1465,7 +1426,7 @@ export function useGatewayBoot({
       // it keeps the unconditional re-dial as the escape hatch for a socket
       // the probe path cannot certify.
       if (options?.source !== 'restart-followthrough') {
-        clearPrimaryReauth()
+        primaryReauth.clear()
         ownCloseReason = 'manual'
         gateway.close()
         clearReconnectTimer()
@@ -1843,8 +1804,7 @@ export function useGatewayBoot({
           return
         }
 
-        completeDesktopBoot()
-        bootCompleted = true
+        primaryReauth.finishBootOverlay()
         bootRetryAttempt = 0
         bootAttemptStartedAt = null
         // A Docker/SSH terminal backend that fails its probe means shell

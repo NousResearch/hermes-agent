@@ -201,6 +201,25 @@ async def _ensure_named_dm_topic(adapter: Any, chat_id: str, name: str, *, refre
     return str(thread_id)
 
 
+async def resolve_named_dm_topic_for_replay(
+    adapter: Any, platform: Any, chat_id: Any, thread_id: Optional[str]
+) -> Optional[str]:
+    """Resolve a ledgered Telegram DM-topic *name* to its thread id before a replay send.
+
+    A ledger row stores the target's ``thread_id`` as it was when the live send failed. For
+    ``telegram:<positive chat id>:<topic name>`` that is the NAME, not a number: the live router
+    resolves it through the adapter, but the Bot API cannot look a topic up by name (#80483) and
+    the adapter casts the routing id with ``int()``. A replay that passes the name straight
+    through therefore fails every attempt with ``invalid literal for int()`` and the owed text is
+    lost without a trace. Resolve through the live adapter, exactly as the live lane does.
+    """
+    if not thread_id or platform != Platform.TELEGRAM:
+        return thread_id
+    if _looks_like_int(str(thread_id)) or not looks_like_telegram_private_chat_id(str(chat_id)):
+        return thread_id
+    return await _ensure_named_dm_topic(adapter, str(chat_id), str(thread_id), refresh=False)
+
+
 class DeliveryRouter:
     """Resolves delivery targets and dispatches messages to platform adapters."""
 

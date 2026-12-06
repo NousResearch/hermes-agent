@@ -607,3 +607,42 @@ def test_managed_environment_selects_sdist_seed_only_for_online_windows_pm_cache
     offline_env = environment.managed_environment(tmp_path / "venv-offline", offline=True)
     assert offline_env._selective_seed is False
     assert (machine / ".seeded").is_file()
+
+
+def test_slim_sdist_only_hpkg_marks_full_seed_complete_and_skips_doomed_offline_retry(tmp_path, monkeypatch):
+    """A Windows uv-cache.hpkg already pruned to pre-built sdists has nothing left to promote
+    after scope='sdists'; seeding it records .seeded directly so an HTTP download failure surfaces
+    immediately without a misleading doomed --offline retry."""
+    from pm.uv_cache_prune import prune_uv_cache_to_sdists
+    from scripts.bundles.native import pack_uv_cache_archive
+
+    loose, machine = _make_payload_cache(tmp_path, monkeypatch)
+    pruned = prune_uv_cache_to_sdists(loose)
+    assert pruned is not None and pruned > 0
+    pack_uv_cache_archive(loose, loose.parent / packages.UV_CACHE_ARCHIVE_NAME)
+    shutil.rmtree(loose)
+
+    seeded = packages.uv_cache_dir(scope="sdists")
+
+    assert seeded == machine
+    assert (machine / "archive-v0" / "sdistBucket00001" / "pilk" / "__init__.py").is_file()
+    assert (machine / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "VeTTI3yY6UPI1P1w" / "pilk-0.2.4-cp314-cp314-win_amd64.whl").is_file()
+    assert not (machine / "archive-v0" / "wheelBucket00001").exists()
+    assert (machine / ".seeded").is_file()
+    assert not (machine / ".seeded-sdists").exists()
+    assert packages.uv_cache_full_seed_pending() is False
+    assert packages.uv_cache_seed_bytes() == 0
+
+    calls: list[bool] = []
+    stream = io.StringIO()
+
+    def fake_run(self, args, *, cwd, timeout):
+        calls.append(self.offline)
+        return subprocess.CompletedProcess(args, 1, "", "Failed to fetch: https://pypi.org/simple/requests/")
+
+    monkeypatch.setattr(PythonEnvironment, "_run", fake_run)
+    with pytest.raises(InstallError):
+        _selective_env(tmp_path, machine, output=stream).sync(tmp_path)
+
+    assert calls == [False]
+    assert "seeding the bundled cache" not in stream.getvalue()

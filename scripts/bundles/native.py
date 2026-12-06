@@ -84,7 +84,7 @@ def _arch_guard(store_dir: Path) -> list[str]:
 
 
 
-from pm.uv_cache_prune import lock_package_names, prune_uv_cache_to_lock
+from pm.uv_cache_prune import lock_package_names, prune_uv_cache_to_lock, prune_uv_cache_to_sdists
 
 __all__ = [
     "PORTABLE_GIT_TRIM_SUBDIRS",
@@ -92,6 +92,7 @@ __all__ = [
     "lock_package_names",
     "pack_uv_cache_archive",
     "prune_uv_cache_to_lock",
+    "prune_uv_cache_to_sdists",
     "stage_uv_cache",
     "trim_portable_git",
 ]
@@ -423,6 +424,26 @@ def prune_staged_store(store_dir: Path, names: list[str]) -> None:
             shutil.rmtree(entry)
 
 
+def _pack_windows_uv_cache(payload_cache: Path, out: Path) -> tuple[int | None, int]:
+    """Prune downloadable PyPI wheels and pack the Windows uv-cache into ``uv-cache.hpkg``."""
+    sdist_pruned = prune_uv_cache_to_sdists(payload_cache)
+    if sdist_pruned is None:
+        print("⚠ uv-cache: sdist layout unrecognized; keeping full lock-scoped cache", flush=True)
+    else:
+        print(
+            f"✓ uv-cache: pruned {sdist_pruned} downloadable wheel entries for Windows (keeping pre-built sdists)",
+            flush=True,
+        )
+    from scripts.bundles.msix_names import drop_msix_reserved_names
+    for tree in drop_msix_reserved_names(out):
+        print(f"✓ msix: dropped {tree.as_posix()} (holds a package-reserved name, never read at runtime)")
+    archive_path = out / UV_CACHE_ARCHIVE_NAME
+    packed = pack_uv_cache_archive(payload_cache, archive_path)
+    shutil.rmtree(long_root(payload_cache))
+    print(f"✓ uv-cache: packed {packed} entries into {UV_CACHE_ARCHIVE_NAME} (ZIP_STORED)", flush=True)
+    return sdist_pruned, packed
+
+
 def prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
                    tools: Path | None = None, env: dict | None = None) -> Path:
     """Prepare final payload dependencies inside the caller's isolated PM process.
@@ -531,10 +552,10 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     facts.record_state("venv", Venv(repo_dir).expected_stamp(features, plugin_dirs=[]), features)
     print(f"✓ enabled-features.json ({len(features)} extras recorded)")
 
-    # Ship the full uv cache (build-only sdist sources are already excluded by
-    # stage_uv_cache). Any per-install venv rebuild —
-    # plugin extras, feature changes — resolves entirely from the shipped
-    # wheels with zero network access, on every profile of this install.
+    # POSIX payloads keep the full symlinked uv cache (deduplicated against venv/
+    # below); Windows MSIX forbids links into venv/ and online rebuilds already
+    # resolve public PyPI wheels on demand, so Windows prunes downloadable wheels
+    # before packing uv-cache.hpkg (keeping compiler-built native sdists intact).
     payload_cache = out / "uv-cache"
     if payload_cache.exists():
         shutil.rmtree(payload_cache, ignore_errors=True)
@@ -543,17 +564,16 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         print(f"  uv-cache: copying {src_cache} → payload...", flush=True)
         stage_uv_cache(src_cache, payload_cache)
         pruned = prune_uv_cache_to_lock(payload_cache, repo_dir)
-        print(f"✓ uv-cache (lock-scoped: pruned {pruned} stale entries; offline rebuilds resolve from shipped wheels)", flush=True)
+        scope_note = (
+            "pre-built sdists only on Windows"
+            if current_target().startswith("win32-")
+            else "offline rebuilds resolve from shipped wheels"
+        )
+        print(f"✓ uv-cache (lock-scoped: pruned {pruned} stale entries; {scope_note})", flush=True)
     else:
         raise InstallError("uv-cache", "runtime dependency cache is missing")
     if current_target().startswith("win32-"):
-        from scripts.bundles.msix_names import drop_msix_reserved_names
-        for tree in drop_msix_reserved_names(out):
-            print(f"✓ msix: dropped {tree.as_posix()} (holds a package-reserved name, never read at runtime)")
-        archive_path = out / UV_CACHE_ARCHIVE_NAME
-        packed = pack_uv_cache_archive(payload_cache, archive_path)
-        shutil.rmtree(long_root(payload_cache))
-        print(f"✓ uv-cache: packed {packed} entries into {UV_CACHE_ARCHIVE_NAME} (ZIP_STORED)", flush=True)
+        _pack_windows_uv_cache(payload_cache, out)
         git_fact = facts.get("git")
         if git_fact and git_fact.get("entry"):
             # record_tools() below hashes the trimmed tree into facts.json.

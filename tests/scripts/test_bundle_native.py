@@ -1253,3 +1253,75 @@ def test_staged_uv_cache_prune_drops_an_editable_bucket_only_its_pointer_names(t
     assert not (shipped / "archive-v0" / "EDITBUCKET123456").exists()
     assert not (shipped / "sdists-v10" / "editable").exists()
     assert (shipped / built).is_file()
+
+
+def test_pack_windows_uv_cache_prunes_downloadable_wheels_and_packs_sdists(tmp_path):
+    """Windows payload preparation drops downloadable PyPI wheels from the staged uv-cache before
+    packing uv-cache.hpkg, keeping only pre-built sdists, their archive-v0 buckets, and metadata."""
+    import zipfile
+
+    out = tmp_path / "payload"
+    cache = out / "uv-cache"
+    sdist_bucket = cache / "archive-v0" / "sdistBucket00001"
+    (sdist_bucket / "pilk-0.2.4.dist-info").mkdir(parents=True)
+    (sdist_bucket / "pilk").mkdir()
+    (sdist_bucket / "pilk" / "core.pyd").write_bytes(b"native-bytes")
+    sdist_rev = cache / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "rev1"
+    sdist_rev.mkdir(parents=True)
+    (sdist_rev / "pilk-0.2.4-cp314-cp314-win_amd64").write_text("archive-v0/sdistBucket00001", encoding="utf-8")
+    (sdist_rev / "pilk-0.2.4-cp314-cp314-win_amd64.whl").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+    wheel_bucket = cache / "archive-v0" / "wheelBucket00001"
+    (wheel_bucket / "requests-2.32.3.dist-info").mkdir(parents=True)
+    (wheel_bucket / "requests").mkdir()
+    (wheel_bucket / "requests" / "__init__.py").write_text("# pypi wheel\n", encoding="utf-8")
+    wheel_rev = cache / "wheels-v7" / "pypi" / "requests" / "2.32.3" / "rev1"
+    wheel_rev.mkdir(parents=True)
+    (wheel_rev / "requests-2.32.3-py3-none-any").write_text("archive-v0/wheelBucket00001", encoding="utf-8")
+    (cache / "simple-v27" / "pypi").mkdir(parents=True)
+    (cache / "simple-v27" / "pypi" / "requests.rkyv").write_bytes(b"index")
+    (cache / "interpreter-v4").mkdir(parents=True)
+    (cache / "interpreter-v4" / "py314.rkyv").write_bytes(b"py")
+    (cache / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8")
+
+    pruned, packed = native._pack_windows_uv_cache(cache, out)
+
+    assert pruned is not None and pruned > 0
+    assert packed > 0
+    assert not cache.exists()
+    archive = out / native.UV_CACHE_ARCHIVE_NAME
+    assert archive.is_file()
+    with zipfile.ZipFile(archive, "r") as zf:
+        names = set(zf.namelist())
+        assert "archive-v0/sdistBucket00001/pilk/core.pyd" in names
+        assert "sdists-v10/pypi/pilk/0.2.4/rev1/pilk-0.2.4-cp314-cp314-win_amd64.whl" in names
+        assert "interpreter-v4/py314.rkyv" in names
+        assert "CACHEDIR.TAG" in names
+        assert not any(n.startswith(("wheels-v7/", "simple-v27/", "archive-v0/wheelBucket00001/")) for n in names)
+        tail_offset = min(
+            info.header_offset for info in zf.infolist() if not info.filename.startswith("archive-v0/")
+        )
+        assert tail_offset % 65_536 == 0
+
+
+def test_pack_windows_uv_cache_fails_open_on_unrecognized_sdist_layout(tmp_path):
+    """When sdists-v* cannot be parsed, Windows uv-cache packing keeps the full lock-scoped cache."""
+    import zipfile
+
+    out = tmp_path / "payload"
+    cache = out / "uv-cache"
+    wheel_bucket = cache / "archive-v0" / "wheelBucket00001"
+    wheel_bucket.mkdir(parents=True)
+    (wheel_bucket / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    sdist_rev = cache / "sdists-v10" / "pypi" / "pilk" / "0.2.4" / "rev1"
+    sdist_rev.mkdir(parents=True)
+    (sdist_rev / "pilk-0.2.4-cp314-cp314-win_amd64").write_text("archive-v0/missingBucket999", encoding="utf-8")
+    (sdist_rev / "pilk-0.2.4-cp314-cp314-win_amd64.whl").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+    pruned, packed = native._pack_windows_uv_cache(cache, out)
+
+    assert pruned is None
+    assert packed > 0
+    assert not cache.exists()
+    with zipfile.ZipFile(out / native.UV_CACHE_ARCHIVE_NAME, "r") as zf:
+        assert "archive-v0/wheelBucket00001/mod.py" in set(zf.namelist())

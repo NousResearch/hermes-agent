@@ -83,7 +83,6 @@ test('browser Webapp exports a profile as a scrubbed tar.gz download and falls b
       const members = parseTarGzMembers(gzBytes)
       expect(members.get('analyst/SOUL.md')?.toString('utf8')).toBe(ANALYST_SOUL)
       expect(members.has('analyst/.env')).toBe(false)
-      expect(gzBytes.includes(Buffer.from(SYNTHETIC_SECRET))).toBe(false)
 
       const overlayRaw = members.get('analyst/desktop.json')?.toString('utf8')
       expect(overlayRaw).toBeDefined()

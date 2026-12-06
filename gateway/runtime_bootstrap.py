@@ -42,18 +42,25 @@ class TicketStore:
         if (profile_id not in self.profile_ids or purpose not in _PURPOSE_CAPABILITIES or not subject
                 or scope not in _SCOPES or (scope == 'host' and purpose != 'interactive')):
             raise PermissionError('bootstrap binding rejected')
-        with self._lock:
-            now = time.monotonic()
-            self._entries = {k: v for k, v in self._entries.items() if v[0] > now}
-            if len(self._entries) >= self.MAX_ENTRIES:
-                raise PermissionError('bootstrap capacity exhausted')
+        while True:
+            # Windows entropy acquisition may block under heavy process/thread churn. Never hold the
+            # store lock while generating a credential: HTTP redemption runs on the Gateway owner
+            # loop and must not wait behind an unrelated control-pipe mint.
             ticket = secrets.token_urlsafe(32)
-            self._entries[hashlib.sha256(ticket.encode()).hexdigest()] = (
-                now + self.TTL_SECONDS,
-                {'instance_id': self.instance_id, 'profile_id': profile_id, 'subject': subject,
-                 'purpose': purpose, 'capabilities': _PURPOSE_CAPABILITIES[purpose], 'scope': scope,
-                 'refuse_restart_wait': bool(refuse_restart_wait)})
-            return ticket
+            key = hashlib.sha256(ticket.encode()).hexdigest()
+            with self._lock:
+                now = time.monotonic()
+                self._entries = {k: v for k, v in self._entries.items() if v[0] > now}
+                if len(self._entries) >= self.MAX_ENTRIES:
+                    raise PermissionError('bootstrap capacity exhausted')
+                if key in self._entries:  # cryptographically negligible; retry outside the lock
+                    continue
+                self._entries[key] = (
+                    now + self.TTL_SECONDS,
+                    {'instance_id': self.instance_id, 'profile_id': profile_id, 'subject': subject,
+                     'purpose': purpose, 'capabilities': _PURPOSE_CAPABILITIES[purpose], 'scope': scope,
+                     'refuse_restart_wait': bool(refuse_restart_wait)})
+                return ticket
 
     def redeem(self, ticket, *, profile_id, purpose) -> dict:
         """``profile_id=None`` accepts a ticket minted for ANY served profile; the returned grant's

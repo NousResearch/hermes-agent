@@ -226,6 +226,27 @@ def _cron_store_scope(home: Path):
         reset_hermes_home_override(token)
 
 
+def _many_cron_profiles() -> bool:
+    """More than one installed profile. An external provider's registry is not profile-scoped, so it
+    cannot serve them and the built-in ticker owns their stores (``scheduler_for_profile_mode``)."""
+    return sum(1 for p in _cron_profile_dicts(include_run_elsewhere=True) if p.get("name")) > 1
+
+
+def _ticker_heartbeat_age(cron_jobs) -> Optional[float]:
+    """The store's ticker heartbeat age when a built-in ticker is expected to write it, else None.
+
+    An external provider fires jobs by webhook with no ticker, so a heartbeat an earlier ticker left
+    behind would read as a stopped scheduler (#164885). A multi-profile host still runs the built-in
+    ticker. The stamp's writer pid is no proof of a ticker: a container restart hands the same pid to
+    the provider's gateway.
+    """
+    from cron.scheduler_provider import InProcessCronScheduler, resolve_cron_scheduler
+
+    if isinstance(resolve_cron_scheduler(), InProcessCronScheduler) or _many_cron_profiles():
+        return cron_jobs.get_ticker_heartbeat_age()
+    return None
+
+
 def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args, **kwargs):
     """Run a cron.jobs helper against the selected profile's cron directory."""
     profile_name, home = _cron_profile_home(target_profile)
@@ -235,7 +256,7 @@ def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args,
             result = create_job_with_scheduler_registration(*args, **kwargs)
         else:
             result = getattr(cron_jobs, func_name)(*args, **kwargs)
-        heartbeat_age = cron_jobs.get_ticker_heartbeat_age()
+        heartbeat_age = _ticker_heartbeat_age(cron_jobs)
     if isinstance(result, list):
         return [_annotate_cron_job(j, profile_name, home, heartbeat_age) for j in result]
     if isinstance(result, dict):
@@ -260,7 +281,7 @@ def _notify_cron_provider_for_profile(target_profile: Optional[str]) -> None:
             provider = resolve_cron_scheduler()
             external = not isinstance(provider, InProcessCronScheduler)
             # Every installed profile counts: a marked one's jobs can sit in the same remote registry.
-            if external and sum(1 for p in _cron_profile_dicts(include_run_elsewhere=True) if p.get("name")) > 1:
+            if external and _many_cron_profiles():
                 _log.warning(
                     "Skipping cron provider reconcile for profile %s: "
                     "external provider '%s' reconcile is not "

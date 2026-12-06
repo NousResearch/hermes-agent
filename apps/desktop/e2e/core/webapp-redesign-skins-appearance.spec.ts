@@ -302,6 +302,43 @@ test('Portal custom skin keeps split-pane backdrops uniform, scales composer tex
       expect(largeMetrics!.placeholderHeight!).toBeCloseTo((22 * 125) / 110, 1)
     }
 
+    // At the supported 90% text size (18px line-height < 36px min-height), an empty or single-line
+    // Portal composer must stay collapsed with zero ResizeObserver expand/collapse oscillation.
+    await page.evaluate(() => {
+      const root = window.document.documentElement
+      root.style.setProperty('--chat-text-scale', '0.9')
+      root.style.setProperty('--chat-text-scale-relative', String(90 / 110))
+    })
+
+    const stabilityAt90 = await page.evaluate(async () => {
+      const body = window.document.querySelector<HTMLElement>('[data-slot="portal-composer-body"]')!
+      const input = window.document.querySelector<HTMLElement>('[data-portal-composer] [data-slot="composer-rich-input"]')!
+      let flips = 0
+      const observer = new MutationObserver(() => {
+        flips += 1
+      })
+      observer.observe(body, { attributeFilter: ['data-expanded'], attributes: true })
+      await new Promise(resolve => setTimeout(resolve, 250))
+      observer.disconnect()
+
+      return {
+        expanded: body.hasAttribute('data-expanded'),
+        flips,
+        lineHeight: Number.parseFloat(getComputedStyle(input).lineHeight)
+      }
+    })
+
+    expect(stabilityAt90.lineHeight).toBeCloseTo(18, 1)
+    expect(stabilityAt90.expanded).toBe(false)
+    expect(stabilityAt90.flips).toBe(0)
+
+    // Typing a short single-line draft at 90% must also stay collapsed without oscillating.
+    const firstInput = page.locator('[data-portal-composer] [data-slot="composer-rich-input"]').first()
+    await firstInput.click()
+    await page.keyboard.type('hi')
+    await page.waitForTimeout(200)
+    await expect(page.locator('[data-slot="portal-composer-body"]').first()).not.toHaveAttribute('data-expanded', '')
+
     const classicUrl = new URL(page.url())
     classicUrl.searchParams.set('shell', 'classic')
     classicUrl.hash = '#/settings?tab=config:appearance&page=window-layout'

@@ -169,3 +169,13 @@ def test_blank_chat_type_both_scopes_gated_grants_only_the_intersection():
     assert p.can_run("999", "group-only") is False
     assert p.can_run("999", "shared") is True
     assert p.can_run("999", "help") is True
+
+
+def test_discard_is_in_the_floor_but_reset_is_not():
+    """The lost-turn pause notice tells every chat user to send /discard; a gated non-admin can,
+    while /new (/reset) and the rest stay admin-only unless listed."""
+    p = policy_from_extra({"group_allow_admin_from": ["111"]}, "group")
+    assert p.enabled
+    assert p.can_run("999", "discard") is True
+    assert p.can_run("999", "new") is False
+    assert p.can_run("999", "stop") is False

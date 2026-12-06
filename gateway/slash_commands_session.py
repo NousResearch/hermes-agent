@@ -206,9 +206,22 @@ async def paused_followers(runner, session_id) -> int:
     return sum(row.status == 'queued' and row.principal_id.startswith('messaging:') for row in rows)
 
 
+def _is_slack(source) -> bool:
+    return getattr(getattr(source, 'platform', None), 'value', None) == 'slack'
+
+
 def discard_command_for(source) -> str:
-    """The lost-turn discard command this chat can send: Slack registers no native ``/discard``."""
-    return '/hermes discard' if getattr(getattr(source, 'platform', None), 'value', None) == 'slack' else '/discard'
+    """The lost-turn discard command this chat can send. Slack registers no native ``/discard``
+    (its slash cap) and refuses slash commands inside a thread, which is where a paused channel
+    conversation lives; typed as a message, ``/hermes discard`` is an unknown command. The Slack
+    adapter rewrites a leading ``!`` on a known gateway command (``_rewrite_known_bang_command``),
+    so ``!discard`` reaches ``/discard`` in a thread, in a DM and after an @mention."""
+    return '!discard' if _is_slack(source) else '/discard'
+
+
+def reset_command_for(source) -> str:
+    """The ``/reset`` this chat can send: ``!reset`` on Slack, as in ``discard_command_for``."""
+    return '!reset' if _is_slack(source) else '/reset'
 
 
 class GatewaySessionCommandsMixin:

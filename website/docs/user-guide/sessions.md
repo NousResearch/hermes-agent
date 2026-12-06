@@ -1237,10 +1237,38 @@ sessions:
   vacuum_after_prune: true  # reclaim disk space after a pruning sweep
   min_vacuum_interval_days: 30 # don't rewrite the DB more often than this
   min_interval_hours: 24    # don't re-run the sweep more often than this
+  compress_settled_results: true # default is true — see "Settled-result compression" below
 ```
 
 Installs that set any of these keys explicitly keep their values; only unset
 keys follow the defaults.
+
+### Settled-result compression
+
+Every settled turn keeps one stored result in `state.db` (its reply, outcome flags, usage and a copy
+of that turn's transcript). Nothing reclaims those rows while their session lives — prunes only
+reach deleted sessions — so a long-lived DM or a cron-heavy install accumulates them.
+
+`sessions.compress_settled_results` (default `true`) stores those rows compressed once they pass
+16 KiB, which is where the bytes are: measured on a 2.5 GB store, 1,199 rows held 122.8 MB and
+**compressed to 62.3 MB (49% smaller)**, taking `state_meta` from 132.6 MB to 66.2 MB, with no change
+to what any reader sees — a row keeps its exact
+bytes and is only inflated when it is read. Nothing is deleted, the reply and accounting stay
+inclusive, and exact retries replay identically. The pass runs at most once per
+`sessions.min_interval_hours` and runs even when `auto_prune` is off, because it deletes nothing.
+
+The switch covers **both** halves of the feature: with `sessions.compress_settled_results: false`,
+settlements (and the captured-result resolution and retirement compaction that write the same rows)
+store plain text, and the backfill does not run — so nothing new is written in a shape an older
+release cannot read.
+
+Compression is **upgrade-only for the affected rows**. A row written compressed stays compressed, so an
+older release reading it fails: it sees a BLOB where it expects JSON text and the read raises
+(`UnicodeDecodeError` or `json.JSONDecodeError` depending on the row's bytes) instead of returning a
+wrong result. Rows under the 16 KiB floor are untouched and keep working in both directions. To keep
+a rollback cheap, set `compress_settled_results: false` *before* upgrading; otherwise rolling back
+breaks replay, polling and bot receipts for the large settled turns written while this was on, until
+you are back on a release that carries the codec.
 
 Only **ended** sessions are ever deleted. Active sessions are never auto-pruned,
 regardless of age. Ended sessions are aged from their last activity — the

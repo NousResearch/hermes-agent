@@ -171,6 +171,49 @@ def test_settlement_and_captured_recovery_sanitize_only_unpaired_surrogates(stor
     assert load_result(raw2)['note'] == 'truncated byte ' + chr(0xFFFD) + '; explicit pair 🎮'
 
 
+def test_a_compressed_result_keeps_the_surrogate_sanitisation_of_both_write_paths(store, monkeypatch):
+    """A result large enough for the codec keeps #144413's guarantee on both producers.
+
+    ``_sqlite_text`` normalises the text BEFORE it is compressed: a lone surrogate would fail
+    ``store_result_text``'s own ``encode('utf-8')``, and wrapping the codec's output instead binds
+    ``bytes`` to a helper that expects ``str``. The row is a BLOB here (the floor is 16 KiB), so
+    this is the case the small-payload test above cannot see."""
+    from persistence.sqlite.conversation._store import terminal
+    from persistence.sqlite.conversation._store.terminal import RESULT_PREFIX, load_result
+
+    assert terminal.COMPRESS_MIN_BYTES <= 64 * 1024
+    monkeypatch.setattr(terminal, 'compression_enabled', lambda: True)
+    # The result codec normalises the lone surrogate to U+FFFD (a payload keeps its escape).
+    expected = 'truncated byte ' + chr(0xFFFD) + '; explicit pair 🎮'
+    pad = 'x' * (2 * terminal.COMPRESS_MIN_BYTES)
+    holder = _holder(store)
+    epoch = begin_runtime_epoch(holder, instance_id='boot')
+    row, _ = admit_session_input(holder, epoch=epoch, principal_id='human', session_id='s',
+                                 request_id='settle-big', payload={'text': 'hello'})
+    claimed = claim_session_input(holder, epoch=epoch, session_id='s')
+    settle_session_input(holder, epoch=epoch, admission_id=row['admission_id'],
+                         generation=claimed['generation'], outcome='completed',
+                         result={'note': _SURROGATE_TEXT, 'pad': pad})
+    raw = holder._conn.execute('SELECT value FROM state_meta WHERE key=?',
+                               (RESULT_PREFIX + row['admission_id'],)).fetchone()[0]
+    assert isinstance(raw, bytes), 'the settlement row did not go through the codec'
+    assert load_result(raw)['note'] == expected
+
+    row2, _ = admit_session_input(holder, epoch=epoch, principal_id='human', session_id='s',
+                                  request_id='recover-big', payload={'text': 'hello again'})
+    claimed2 = claim_session_input(holder, epoch=epoch, session_id='s')
+    holder._conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=?",
+                         (row2['admission_id'],))
+    resolved = resolve_unknown_session_input(holder, epoch=epoch, admission_id=row2['admission_id'],
+                                             generation=claimed2['generation'],
+                                             _captured=('completed', {'note': _SURROGATE_TEXT, 'pad': pad}))
+    assert resolved['status'] == 'terminal' and resolved['outcome'] == 'completed'
+    raw2 = holder._conn.execute('SELECT value FROM state_meta WHERE key=?',
+                                (RESULT_PREFIX + row2['admission_id'],)).fetchone()[0]
+    assert isinstance(raw2, bytes), 'the captured-result row did not go through the codec'
+    assert load_result(raw2)['note'] == expected
+
+
 def test_a_stored_surrogate_payload_is_read_and_rewritten_by_every_later_step(store):
     from persistence.authority.runtime import DeferredPick
     holder = _holder(store)

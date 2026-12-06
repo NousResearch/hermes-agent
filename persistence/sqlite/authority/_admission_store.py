@@ -229,6 +229,10 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
     result and the terminal status are stored; raising rolls the settlement back."""
     if outcome not in ('completed', 'interrupted', 'rejected', 'failed'):
         raise AuthorityRefusal('invalid_params')
+    # Resolved OUTSIDE the write: the switch reads the profile's config, and a cold config load must
+    # not happen while the store's writer is held.
+    from persistence.sqlite.conversation._store.terminal import compression_enabled
+    compress = compression_enabled()
     def write(conn):
         _epoch(conn, epoch)
         row = _admission(conn, admission_id)
@@ -243,10 +247,15 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
                                  display_metadata=boundary.display_metadata)
         if result is not None:
             from ._runtime import RESULT_PREFIX
-            encoded = _json(encode_result(compact_result(result, user_message=json.loads(row['payload_json']).get('text'))))
+            from persistence.sqlite.conversation._store.terminal import store_result_text
+            # ``_sqlite_text`` INSIDE the codec: a lone surrogate must be normalised before the
+            # text is encoded, and the compressed shape is a BLOB that carries no UTF-8 constraint
+            # (so wrapping the codec's output instead raises AttributeError on the bytes).
+            encoded = store_result_text(_sqlite_text(_json(encode_result(compact_result(
+                result, user_message=json.loads(row['payload_json']).get('text'))))), compress=compress)
             conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) '
                          'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                         (RESULT_PREFIX + admission_id, _sqlite_text(encoded)))
+                         (RESULT_PREFIX + admission_id, encoded))
         conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?", (outcome, admission_id))
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
@@ -415,6 +424,8 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
     before its settlement write failed; it commits with the resolution (only for an ``unknown``
     row stamped by this same owner epoch), so the finished answer is not thrown away."""
     from ._runtime import RESULT_PREFIX
+    from persistence.sqlite.conversation._store.terminal import compression_enabled, store_result_text
+    compress = compression_enabled()
     def write(conn):
         _epoch(conn, epoch)
         row = _admission(conn, admission_id)
@@ -431,8 +442,10 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
                 raise AuthorityRefusal('invalid_params')
             conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) '
                          'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                         (RESULT_PREFIX + admission_id, _sqlite_text(_json(encode_result(compact_result(
-                             stored, user_message=json.loads(row['payload_json']).get('text')))))))
+                         (RESULT_PREFIX + admission_id, store_result_text(_sqlite_text(
+                             _json(encode_result(compact_result(
+                                 stored, user_message=json.loads(row['payload_json']).get('text'))))),
+                             compress=compress)))
         # ``notice`` says the turn was interrupted: never beside a captured result this resolution commits.
         close_discarded_turn(holder, conn, row, None if (
             _captured is not None and row['owner_epoch'] == epoch) else notice)

@@ -679,9 +679,10 @@ export function useComposerActions({
       return
     }
 
-    for (const path of paths) {
-      await attachImagePath(path)
-    }
+    // Add every picked image chip synchronously before awaiting previews so
+    // switching chats while thumbnails load cannot leak later picks into the
+    // newly active chat.
+    await Promise.all(paths.map(path => attachImagePath(path)))
   }, [attachImagePath, copy.attachImages, copy.imageAttachFailed, currentCwd, t.composer.images])
 
   const pasteClipboardImage = useCallback(
@@ -823,14 +824,23 @@ export function useComposerActions({
         return
       }
 
+      // Add every picked chip synchronously before awaiting image previews so
+      // switching chats while a preview loads cannot leak later picks into the
+      // newly active chat.
+      const pendingPreviews: Promise<boolean>[] = []
+
       for (const path of paths) {
         if (kind === 'folder') {
           attachContextFolderPath(path)
         } else if (isImagePath(path)) {
-          await attachImagePath(path)
+          pendingPreviews.push(attachImagePath(path))
         } else {
           attachContextFilePath(path)
         }
+      }
+
+      if (pendingPreviews.length > 0) {
+        await Promise.all(pendingPreviews)
       }
     },
     [attachContextFilePath, attachContextFolderPath, attachImagePath, copy.attachFailed, currentCwd]

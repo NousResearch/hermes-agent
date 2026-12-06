@@ -137,6 +137,22 @@ def _drop_carried_route_state(existing: dict, merged: dict) -> None:
             drop_carried_route_state(old_aux.get(task), block, merged)
 
 
+def _unset_paths(merged: dict, paths: list[list[str]]) -> None:
+    """Drop each key path from *merged*, copying the dicts on the way so ``existing`` (which the
+    shallow merge shares nested dicts with) keeps its own. A missing path is already unset."""
+    for path in paths:
+        if not path:
+            continue
+        node = merged
+        for key in path[:-1]:
+            child = node.get(key)
+            if not isinstance(child, dict):
+                break
+            node[key] = node = dict(child)
+        else:
+            node.pop(path[-1], None)
+
+
 @router.put("/api/config")
 async def update_config(
     body: ConfigUpdate, profile: Optional[str] = None, preserve_language: bool = False
@@ -154,6 +170,7 @@ async def update_config(
                 existing = require_readable_config_before_write()
                 incoming = _denormalize_config_from_web(body.config)
                 merged = _deep_merge(existing, incoming)
+                _unset_paths(merged, body.unset)
                 _drop_carried_route_state(existing, merged)
                 # Compare normalized approvals.mode across the in-memory
                 # documents, not config blocks and not cache re-reads: the page

@@ -19,6 +19,7 @@ import { deModelSettings } from './de_model_settings'
 import { deNotices } from './de_notices'
 import { deNotifications } from './de_notifications'
 import { deOnboarding } from './de_onboarding'
+import { dePersonalities } from './de_personalities'
 import { dePluginPreviewAccess } from './de_plugin_preview_access'
 import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
@@ -707,6 +708,7 @@ export const deOverrides = {
   },
   settings: {
     memoryLayers: deMemoryLayers,
+    personalities: dePersonalities,
     subpages: {
       appearanceTheme: 'Design',
       appearanceTypography: 'Typografie',

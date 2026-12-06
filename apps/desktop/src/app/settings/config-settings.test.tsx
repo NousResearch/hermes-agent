@@ -38,11 +38,16 @@ vi.mock('@/hermes', async () => ({
   profileScopeKey: (scope?: unknown) => (typeof scope === 'string' && scope.trim()) || 'default',
   getHermesConfigRecord: (profile?: string) => getHermesConfigRecord(profile),
   getHermesConfigSchema: () => getHermesConfigSchema(),
-  saveHermesConfig: (config: unknown, profile?: string) => saveHermesConfig(config, profile),
+  // Forward the options only when they carry a removal, so the plain-save assertions keep two args.
+  saveHermesConfig: (config: unknown, profile?: string, options?: { unset?: unknown[] }) =>
+    options?.unset?.length ? saveHermesConfig(config, profile, options) : saveHermesConfig(config, profile),
   getElevenLabsVoices: () => getElevenLabsVoices(),
   getTerminalBackends: (scope?: unknown) => getTerminalBackends(scope),
   setApiRequestProfile: () => {}
 }))
+
+// Deleting a personality asks first; answer yes without mounting the shared dialog.
+vi.mock('@/store/confirm', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
 
 vi.mock('../hooks/use-on-profile-switch', () => ({
   useOnProfileSwitch: () => {}
@@ -257,6 +262,64 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
       await vi.advanceTimersByTimeAsync(700)
 
       await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ checkpoints: { enabled: true } }, 'nash'))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('creates a custom personality on the "Applies to" profile and selects it', async () => {
+    scopeProfileMock.set('research')
+    getHermesConfigRecord.mockResolvedValue({ display: { personality: '' } })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'display.personality': { type: 'string' } } })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    // Radix Select scrolls the highlighted option into view; jsdom has no layout.
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+
+    try {
+      renderConfigSettings('chat')
+
+      fireEvent.click(await screen.findByRole('combobox'))
+      fireEvent.click(await screen.findByRole('option', { name: 'Custom…' }))
+
+      const dialog = await screen.findByRole('dialog')
+      fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Poet' } })
+      fireEvent.change(within(dialog).getByLabelText('System prompt'), { target: { value: ' Answer in rhyme. ' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+      await vi.advanceTimersByTimeAsync(700)
+
+      await vi.waitFor(() =>
+        expect(saveHermesConfig).toHaveBeenCalledWith(
+          { display: { personality: 'poet' }, personalities: { poet: { system_prompt: 'Answer in rhyme.' } } },
+          'research'
+        )
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('deletes the selected custom personality from that profile, not just from the page', async () => {
+    scopeProfileMock.set('research')
+    getHermesConfigRecord.mockResolvedValue({
+      display: { personality: 'poet' },
+      personalities: { poet: { system_prompt: 'Answer in rhyme.' }, bard: 'Sing.' }
+    })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'display.personality': { type: 'string' } } })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      renderConfigSettings('chat')
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+      await vi.advanceTimersByTimeAsync(700)
+
+      // The backend deep-merges the patch, so the removal travels as an explicit unset.
+      await vi.waitFor(() =>
+        expect(saveHermesConfig).toHaveBeenCalledWith({ display: { personality: '' } }, 'research', {
+          unset: [['personalities', 'poet']]
+        })
+      )
     } finally {
       vi.useRealTimers()
     }

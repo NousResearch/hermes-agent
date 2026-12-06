@@ -20,6 +20,7 @@ import { frModelSettings } from './fr_model_settings'
 import { frNotices } from './fr_notices'
 import { frNotifications } from './fr_notifications'
 import { frOnboarding } from './fr_onboarding'
+import { frPersonalities } from './fr_personalities'
 import { frPluginPreviewAccess } from './fr_plugin_preview_access'
 import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
@@ -707,6 +708,7 @@ export const frOverrides = {
   },
   settings: {
     memoryLayers: frMemoryLayers,
+    personalities: frPersonalities,
     subpages: {
       appearanceTheme: 'Thème',
       appearanceTypography: 'Typographie',

@@ -68,6 +68,7 @@ import { MemoryLayersSlot } from './memory/memory-layers'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
 import { ModelSettings, ModelSettingsSkeleton } from './model-settings'
 import { OnboardingSettings } from './onboarding-settings'
+import { PersonalityField } from './personality-field'
 import { PortalSafetySettings } from './portal-safety-fields'
 import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
 import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
@@ -321,6 +322,7 @@ function ConfigSettingsInner({
         writeScope: owner ?? writeScope ?? scopeProfile,
         version: 0,
         savedVersion: 0,
+        unset: [],
         queue: Promise.resolve()
       }
       savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
@@ -391,7 +393,9 @@ function ConfigSettingsInner({
 
         try {
           const patch = diffConfig(pending.baseline, snapshot)
-          const result = await saveHermesConfig(patch, pending.writeScope)
+          // A removal the diff cannot carry; a key the snapshot has again is no longer one.
+          const unset = pending.unset.filter(path => getNested(snapshot, path.join('.')) === undefined)
+          const result = await saveHermesConfig(patch, pending.writeScope, { unset })
 
           if (!result.ok) {
             throw new Error(c.autosaveFailed)
@@ -403,6 +407,7 @@ function ConfigSettingsInner({
           // pre-save value diffs to nothing and the revert never reaches disk.
           pending.baseline = snapshot
           pending.savedVersion = v
+          pending.unset = pending.unset.filter(path => !unset.includes(path))
 
           // Mirror the saved record into the shared cache so MCP/model surfaces
           // reflect the edit without their own refetch.
@@ -446,18 +451,19 @@ function ConfigSettingsInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; avoid re-scheduling autosave on locale change
   }, [config, draft, editsActiveAgent, onConfigSaved, owner, saveVersion])
 
-  const applyConfig = (next: HermesConfigRecord) => {
+  const applyConfig = (next: HermesConfigRecord, unset: string[][] = []) => {
     if (!draft.current) {
       return
     }
 
+    draft.current.unset.push(...unset)
     draft.current.config = next
     draft.current.version += 1
     setConfig(next)
     setSaveVersion(draft.current.version)
   }
 
-  const updateConfig = (next: HermesConfigRecord) => {
+  const updateConfig = (next: HermesConfigRecord, unset?: string[][]) => {
     // Guard the single most destructive config edit: clearing the entire
     // "Enabled Toolsets" list silently disables memory, terminal, web search,
     // delegation, and most tools, and a stray select-all + Backspace can do it.
@@ -473,7 +479,7 @@ function ConfigSettingsInner({
       return
     }
 
-    applyConfig(next)
+    applyConfig(next, unset)
   }
 
   const sectionFields = useMemo(() => {
@@ -653,12 +659,26 @@ function ConfigSettingsInner({
       ? activeSectionId !== 'chat'
       : !showModelSettings && !showDesktopSettings && !showAttachments && !showSharedMetrics)
 
+  // An agent page names its primary rows the way its design draws them.
+  const agentRowCopy = (key: string) =>
+    compactAgent ? { descriptionOverride: agentRows[key]?.[1], labelOverride: agentRows[key]?.[0] } : {}
+
   const renderField = ([key, field]: [string, ConfigFieldSchema]) => (
     <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`} key={key}>
       {key === 'delegation.model' ? (
         <SubagentModelGate scope={writeScope ?? scopeProfile}>
           <DelegationRouteRow config={config} onConfigChange={updateConfig} scope={writeScope ?? scopeProfile} />
         </SubagentModelGate>
+      ) : key === 'display.personality' ? (
+        <PersonalityField
+          config={config}
+          {...agentRowCopy(key)}
+          enumOptions={enumOptionsFor(key, getNested(config, key), config)}
+          onConfigChange={updateConfig}
+          schema={field}
+          schemaKey={key}
+          value={configFieldValue(config, key)}
+        />
       ) : (
         <HostGatedConfigField
           descriptionExtra={

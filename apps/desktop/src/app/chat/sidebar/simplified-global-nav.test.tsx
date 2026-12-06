@@ -134,24 +134,14 @@ it.each([
   expect(screen.getByRole('button', { current: 'page' }).getAttribute('aria-label')).toBe(label)
 })
 
-it('opens the Settings popover menu with sections, Agent settings and Documentation (HADESK-265)', () => {
-  render(
-    <MemoryRouter initialEntries={['/']}>
-      <RootTooltipProvider>
-        <SimplifiedGlobalNav onNavigate={vi.fn()} />
-      </RootTooltipProvider>
-    </MemoryRouter>
-  )
-  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-  const menu = screen.getByRole('menu', { name: 'Settings' })
-  expect(within(menu).getByRole('menuitem', { name: /Account & Plan/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /Agent settings/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /System/i })).toBeTruthy()
-  expect(within(menu).getByRole('menuitem', { name: /Documentation/i })).toBeTruthy()
+it('keeps the Settings rail row a plain navigation control, never a popover (HADESK-440)', () => {
+  mount('/')
 
-  // HADESK-388: System is a Settings page now — the menu no longer swaps in a status popover.
-  fireEvent.click(within(menu).getByRole('menuitem', { name: /System/i }))
-  expect(screen.queryByText('System status body')).toBeNull()
+  const settings = screen.getByRole('button', { name: 'Settings' })
+
+  expect(settings.getAttribute('aria-haspopup')).toBeNull()
+  fireEvent.click(settings)
+  expect(screen.queryByRole('menu')).toBeNull()
 })
 
 it('collapses to 80px and expands back to remembered width via `[` shortcut (HADESK-265)', () => {

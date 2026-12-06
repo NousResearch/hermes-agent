@@ -183,21 +183,26 @@ describe('GitHub PR inline links', () => {
     expect(screen.getByRole('link').textContent).toBe(`PR #${number}`)
   })
 
-  it('shortens owner/repo#N labels and keeps other authored labels', async () => {
+  it('keeps owner/repo#N and other authored labels, shortens #N', async () => {
     render(
       <MarkdownTextContent
         isRunning={false}
-        text={`[NousResearch/hermes-agent#164443](${URL_164443}) and [discussion_r4809715896](${URL_164443}#discussion_r4809715896) and [my fix](${URL_164443}/files)`}
+        text={`[NousResearch/hermes-agent#164443](${URL_164443}) and [#164443](${URL_164443}) and [discussion_r4809715896](${URL_164443}#discussion_r4809715896) and [my fix](${URL_164443}/files)`}
       />
     )
 
     const links = (await screen.findAllByRole('link')) as HTMLAnchorElement[]
-    expect(links.map(link => link.textContent)).toEqual(['PR #164443', 'discussion_r4809715896', 'my fix'])
-    expect(links[1].getAttribute('href')).toBe(`${URL_164443}#discussion_r4809715896`)
+    expect(links.map(link => link.textContent)).toEqual([
+      'NousResearch/hermes-agent#164443',
+      'PR #164443',
+      'discussion_r4809715896',
+      'my fix'
+    ])
+    expect(links[2].getAttribute('href')).toBe(`${URL_164443}#discussion_r4809715896`)
     await settle()
-    // One backend call for three links to the same PR; each glyph, authored labels included, names the state.
+    // One backend call for four links to the same PR; each glyph, authored labels included, names the state.
     expect(api).toHaveBeenCalledTimes(1)
-    expect(screen.getAllByRole('img', { name: 'Merged' })).toHaveLength(3)
+    expect(screen.getAllByRole('img', { name: 'Merged' })).toHaveLength(4)
     expect(screen.queryByText('Merged')).toBeNull()
   })
 

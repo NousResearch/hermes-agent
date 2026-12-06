@@ -110,8 +110,9 @@ function sameRepo(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase()
 }
 
-/** True when a link's visible text only restates the PR (`the bare URL`, `owner/repo#N`, `#N`,
- *  `PR #N`), so the chip may replace it with `PR #N`. Any other authored label is kept. */
+/** True when a link's visible text only restates the PR (the bare URL, `#N`, `PR #N`), so the chip
+ *  may replace it with `PR #N`. Any other authored label is kept, including `owner/repo#N`: it
+ *  tells apart PRs of different repositories in one message. */
 export function isRestatedPrLabel(text: string, ref: GithubPrRef): boolean {
   const label = text.trim()
 
@@ -125,13 +126,9 @@ export function isRestatedPrLabel(text: string, ref: GithubPrRef): boolean {
     return true
   }
 
-  const short = /^(?:(?:pr|pull request)\s*)?(?:([\w.-]+)\/([\w.-]+))?#(\d+)$/i.exec(label)
+  const short = /^(?:(?:pr|pull request)\s*)?#(\d+)$/i.exec(label)
 
-  if (!short || Number(short[3]) !== ref.number) {
-    return false
-  }
-
-  return !short[1] || (sameRepo(short[1], ref.owner) && sameRepo(short[2], ref.repo))
+  return short !== null && Number(short[1]) === ref.number
 }
 
 export function githubPrKey(ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>): string {
@@ -181,10 +178,17 @@ export function githubPrOwnerFor(scope?: GithubPrScopeOwner): GithubPrOwner {
     return ambient
   }
 
+  // The window's profile names a profile on the window's gateway; a tile pinned to another gateway
+  // without a profile of its own asks that gateway's default profile instead.
+  const otherGateway =
+    Boolean(scope.connectionId) &&
+    scope.connectionId !== ambient.connectionId &&
+    scope.connectionId !== ambient.identity
+
   return {
     connectionId: scope.connectionId || ambient.connectionId,
     identity: scope.connectionId || ambient.identity,
-    profile: scope.profile ?? ambient.profile
+    profile: scope.profile || (otherGateway ? null : ambient.profile)
   }
 }
 
@@ -227,6 +231,33 @@ function isPreview(value: unknown): value is GithubPrPreview {
 // timeout, 429, 5xx) is transient. Errors arrive as text that leads with or names the status.
 const DEFINITIVE_STATUS_RE = /\b(400|401|403|404)\b/
 
+// A visible message may hold dozens of PR links: at most this many lookups are in flight at once,
+// the rest wait their turn in order, so a burst never floods the backend or GitHub's budget.
+export const GITHUB_PR_MAX_CONCURRENT = 4
+let lookupsInFlight = 0
+const waitingLookups: Array<() => void> = []
+
+async function withLookupSlot<T>(run: () => Promise<T>): Promise<T> {
+  if (lookupsInFlight < GITHUB_PR_MAX_CONCURRENT) {
+    lookupsInFlight += 1
+  } else {
+    // The finishing lookup hands its slot straight to the next in line.
+    await new Promise<void>(resolve => waitingLookups.push(resolve))
+  }
+
+  try {
+    return await run()
+  } finally {
+    const next = waitingLookups.shift()
+
+    if (next) {
+      next()
+    } else {
+      lookupsInFlight -= 1
+    }
+  }
+}
+
 interface FetchResult {
   entry: GithubPrPreviewEntry
   /** Whether a failure says nothing about the PR (keep the last good answer through it). */
@@ -245,13 +276,15 @@ async function fetchPreview(
 
   try {
     // Passive read: the owner's profile routes it, without the foreground slot an explicit scope takes.
-    const value = await hermesApi<unknown>({
-      ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
-      ...(owner.profile ? { profile: owner.profile } : {}),
-      passive: true,
-      path: `/api/git/github-pr?${query.toString()}`,
-      timeoutMs: 15_000
-    })
+    const value = await withLookupSlot(() =>
+      hermesApi<unknown>({
+        ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
+        ...(owner.profile ? { profile: owner.profile } : {}),
+        passive: true,
+        path: `/api/git/github-pr?${query.toString()}`,
+        timeoutMs: 15_000
+      })
+    )
 
     return { entry: isPreview(value) ? { data: value, status: 'ready' } : ERROR, transient: false }
   } catch (error) {

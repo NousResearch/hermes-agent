@@ -9,6 +9,7 @@ import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $leftSideOpen, $sidebarOpen } from '@/store/layout'
 import { $portalShell } from '@/store/shell-variant'
 import { $titlebarAppActionsSide, type BandToolId, titlebarAppActionsClusterCounts } from '@/store/titlebar-app-actions'
+import { canPinWindow } from '@/store/window-pin'
 
 import { $workspaceIsPage } from '../routes'
 
@@ -57,6 +58,7 @@ export function useBandHiddenTools(): ReadonlySet<BandToolId> {
     'history-forward': noHistory,
     hud: !canUseHud(),
     layout: portalCompact,
+    pin: !canPinWindow(),
     'right-sidebar': false,
     settings: portal,
     sidebar: portal && (narrow ? workspacePage && !compact : reveal !== 'band')

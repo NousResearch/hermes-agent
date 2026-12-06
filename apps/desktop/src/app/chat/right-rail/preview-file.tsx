@@ -49,7 +49,7 @@ import {
 } from '@/lib/preview-markdown-links'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
-import { markPreviewTabMissing, openPreview, type PreviewTarget } from '@/store/preview'
+import { isRenamedPreviewTarget, markPreviewTabMissing, openPreview, type PreviewTarget } from '@/store/preview'
 import { setPreviewDirty } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
@@ -740,6 +740,39 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
+function useInPlaceRenameReset(
+  filePath: string,
+  reloadKey: number,
+  target: PreviewTarget,
+  onReset: () => void,
+  onInPlaceRename: () => void
+) {
+  const prevFilePathRef = useRef(filePath)
+  const prevReloadKeyRef = useRef(reloadKey)
+  const targetRef = useRef(target)
+  const onResetRef = useRef(onReset)
+  const onInPlaceRenameRef = useRef(onInPlaceRename)
+  targetRef.current = target
+  onResetRef.current = onReset
+  onInPlaceRenameRef.current = onInPlaceRename
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks previous filePath/reloadKey props (not an atom) to detect in-place renames
+  useEffect(() => {
+    const isInPlaceRename =
+      prevReloadKeyRef.current === reloadKey &&
+      prevFilePathRef.current !== filePath &&
+      isRenamedPreviewTarget(targetRef.current, prevFilePathRef.current)
+    prevFilePathRef.current = filePath
+    prevReloadKeyRef.current = reloadKey
+
+    if (isInPlaceRename) {
+      onInPlaceRenameRef.current()
+    } else {
+      onResetRef.current()
+    }
+  }, [filePath, reloadKey])
+}
+
 export function LocalFilePreview({
   onClose,
   onSelectRendered,
@@ -790,17 +823,25 @@ export function LocalFilePreview({
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
-  useEffect(() => {
-    setUserMode(null)
-    setEditing(false)
-    setDirty(false)
-    setSaving(false)
-    setSaveError(null)
-    setConflict(false)
-    draftRef.current = ''
-    baselineRef.current = ''
-  }, [filePath, reloadKey])
+  useInPlaceRenameReset(
+    filePath,
+    reloadKey,
+    target,
+    () => {
+      setUserMode(null)
+      setEditing(false)
+      setDirty(false)
+      setSaving(false)
+      setSaveError(null)
+      setConflict(false)
+      draftRef.current = ''
+      baselineRef.current = ''
+    },
+    () => {
+      setSaveError(null)
+      setConflict(false)
+    }
+  )
 
   // In source mode HTML files take the same path as plain text files; the
   // pane owns the rendered (webview) mode. `previewKind === 'binary'` arrives

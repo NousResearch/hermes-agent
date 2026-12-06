@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import type { HermesApiRequest, HermesConnection } from '@/global'
+import { $previewTabs, openPreview, retargetPreviewTabsForRename } from '@/store/preview'
 import { $connection } from '@/store/session'
 
 import { LocalFilePreview } from './preview-file'
@@ -192,3 +193,105 @@ it.each(['connection', 'profile', 'local', 'api-route'] as const)(
     }
   }
 )
+
+it('preserves an unsaved draft and baseline across an in-place rename and saves to the new path', async () => {
+  const origin = { connectionId: 'gateway-a', mode: 'remote', profile: 'default' } as HermesConnection
+  const files = new Map<string, string>([['/workspace/note.txt', 'initial baseline']])
+  const writes: Array<{ content: string; path: string }> = []
+  const rangeDescriptors = Object.getOwnPropertyDescriptors(Range.prototype)
+
+  try {
+    vi.stubGlobal('hermesDesktop', {
+      api: async (request: HermesApiRequest) => {
+        if (request.path.startsWith('/api/fs/read-text?')) {
+          const requestedPath = new URL(request.path, 'http://localhost').searchParams.get('path') || ''
+          const text = files.get(requestedPath)
+
+          if (text === undefined) {
+            throw new Error(`404: Path not found: ${requestedPath}`)
+          }
+
+          return { binary: false, path: requestedPath, text, truncated: false }
+        }
+
+        if (request.path === '/api/fs/write-text') {
+          const body = request.body as { content: string; path: string }
+          writes.push(body)
+          files.set(body.path, body.content)
+
+          return { path: body.path }
+        }
+
+        if (request.path.startsWith('/api/fs/git-root?')) {
+          return { root: null }
+        }
+
+        throw new Error(`Unexpected request: ${request.path}`)
+      }
+    })
+    Object.defineProperties(Range.prototype, {
+      getClientRects: { configurable: true, value: () => [] },
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
+    })
+
+    $connection.set(origin)
+    setApiRequestConnection('gateway-a')
+    setApiRequestProfile('default')
+    $previewTabs.set([])
+
+    openPreview({
+      kind: 'file',
+      label: 'note.txt',
+      language: 'text',
+      path: '/workspace/note.txt',
+      previewKind: 'text',
+      source: '/workspace/note.txt',
+      url: 'file:///workspace/note.txt'
+    })
+
+    const initialTab = $previewTabs.get()[0]!
+    const rendered = render(<LocalFilePreview reloadKey={0} target={initialTab.target} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
+    act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'unsaved draft before rename' } }))
+
+    // Simulate backend rename + store retarget while the user is still editing.
+    files.delete('/workspace/note.txt')
+    files.set('/workspace/renamed-note.txt', 'initial baseline')
+    act(() => {
+      retargetPreviewTabsForRename('/workspace/note.txt', '/workspace/renamed-note.txt', {
+        connectionId: 'gateway-a',
+        profile: 'default'
+      })
+    })
+    const renamedTab = $previewTabs.get()[0]!
+    rendered.rerender(<LocalFilePreview reloadKey={0} target={renamedTab.target} />)
+
+    // Editor must stay mounted with the unsaved draft intact.
+    expect(editor.dom.isConnected).toBe(true)
+    expect(editor.state.doc.toString()).toBe('unsaved draft before rename')
+
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+    await screen.findByRole('button', { name: 'Edit' })
+
+    expect(writes).toEqual([{ content: 'unsaved draft before rename', path: '/workspace/renamed-note.txt' }])
+    expect(files.has('/workspace/note.txt')).toBe(false)
+    expect(files.get('/workspace/renamed-note.txt')).toBe('unsaved draft before rename')
+  } finally {
+    cleanup()
+    $previewTabs.set([])
+    vi.unstubAllGlobals()
+    $connection.set(null)
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
+
+    for (const key of ['getClientRects', 'getBoundingClientRect']) {
+      if (rangeDescriptors[key]) {
+        Object.defineProperty(Range.prototype, key, rangeDescriptors[key])
+      } else {
+        Reflect.deleteProperty(Range.prototype, key)
+      }
+    }
+  }
+})

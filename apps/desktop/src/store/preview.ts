@@ -964,11 +964,26 @@ export interface PreviewRenameOwnerScope {
 
 let silentPreviewTabUpdate = false
 
+/** Records the previous file path for targets created by `retargetPreviewTabsForRename`
+ *  so a mounted `LocalFilePreview` can keep its active spot-editor draft and baseline
+ *  intact across an in-place rename instead of discarding unsaved text. */
+const renamedFromByTarget = new WeakMap<PreviewTarget, string>()
+
 /** True while a background metadata rewrite (such as retargeting an open file
  *  tab after an in-place rename) is updating `$previewTabs` without intending
  *  to steal focus away from the active pane (e.g. the File Browser). */
 export function isSilentPreviewTabUpdate(): boolean {
   return silentPreviewTabUpdate
+}
+
+export function isRenamedPreviewTarget(target: PreviewTarget, previousPath: string): boolean {
+  const from = renamedFromByTarget.get(target)
+
+  if (!from) {
+    return false
+  }
+
+  return from === previousPath || stripTrailingRenameSeparator(from) === stripTrailingRenameSeparator(previousPath)
 }
 
 function stripTrailingRenameSeparator(path: string): string {
@@ -1060,25 +1075,29 @@ export function retargetPreviewTabsForRename(
     const reclassified = extChanged ? classifyLocalPreviewFile(nextPath) : null
     const keepSourceWhileEditing = Boolean(dirtyUrls[tab.target.url])
 
+    const nextTarget: PreviewTarget = {
+      ...tab.target,
+      ...(reclassified
+        ? {
+            dataUrl: undefined,
+            language: reclassified.language,
+            mimeType: undefined,
+            previewKind: reclassified.previewKind,
+            renderMode: keepSourceWhileEditing ? ('source' as const) : undefined
+          }
+        : {}),
+      label: exact ? fileBasename(nextPath) : tab.target.label,
+      missing: undefined,
+      path: nextPath,
+      source: nextSource,
+      url: nextUrl
+    }
+
+    renamedFromByTarget.set(nextTarget, tab.target.path || key)
+
     return {
       ...tab,
-      target: {
-        ...tab.target,
-        ...(reclassified
-          ? {
-              dataUrl: undefined,
-              language: reclassified.language,
-              mimeType: undefined,
-              previewKind: reclassified.previewKind,
-              renderMode: keepSourceWhileEditing ? ('source' as const) : undefined
-            }
-          : {}),
-        label: exact ? fileBasename(nextPath) : tab.target.label,
-        missing: undefined,
-        path: nextPath,
-        source: nextSource,
-        url: nextUrl
-      }
+      target: nextTarget
     }
   })
 

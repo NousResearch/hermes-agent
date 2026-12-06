@@ -8,26 +8,54 @@ vi.mock('@hermes/plugin-sdk', async () => {
   const { relativeTime } = await import('@/lib/time')
 
   // The shell's shared message renderer; media marks whether MEDIA: paths would resolve locally.
-  const MessageTextContent = ({ media = true, previewOnly = false, text }: { media?: boolean; previewOnly?: boolean; text: string }) =>
-    <div data-media={String(media)} data-preview-only={String(previewOnly)} data-testid="message-text"><Streamdown>{text}</Streamdown></div>
+  const MessageTextContent = ({
+    media = true,
+    previewOnly = false,
+    text
+  }: {
+    media?: boolean
+    previewOnly?: boolean
+    text: string
+  }) => (
+    <div data-media={String(media)} data-preview-only={String(previewOnly)} data-testid="message-text">
+      <Streamdown>{text}</Streamdown>
+    </div>
+  )
 
   // The real one-to-one tool rows, so a group reply's tool record renders as a chat's would.
   const { ToolRecordRows } = await import('@/components/assistant-ui/tool/record-rows')
 
-  return { ...await (await import('./group-test-utils')).pluginSdkMock({}), MessageTextContent, Streamdown, ToolRecordRows, relativeTime, useI18n: () => ({ locale: 'en', t: en }),
+  return {
+    ...(await (await import('./group-test-utils')).pluginSdkMock({})),
+    MessageTextContent,
+    Streamdown,
+    ToolRecordRows,
+    relativeTime,
+    useI18n: () => ({ locale: 'en', t: en }),
     Button: (props: ComponentProps<'button'>) => <button {...props} />,
-    Codicon: () => <span />, Tip: ({ children }: { children: ReactNode }) => <>{children}</> }
+    Codicon: () => <span />,
+    Tip: ({ children }: { children: ReactNode }) => <>{children}</>
+  }
 })
 // The on-demand full-output fetch behind a tool row's "Show all" and Copy.
 const getSessionMessage = vi.hoisted(() => vi.fn())
-vi.mock('@/api/sessions', async importOriginal => ({ ...await importOriginal<Record<string, unknown>>(), getSessionMessage }))
+vi.mock('@/api/sessions', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  getSessionMessage
+}))
 vi.mock('./canonical-group-labels', async () => {
   const { CANONICAL_GROUP_LOCALES } = await import('./canonical-group-locales')
 
   return { useCanonicalGroupLabels: () => ({ ...CANONICAL_GROUP_LOCALES.en, download: 'Download' }) }
 })
 
-import { AssistantRuntimeProvider, MessagePrimitive, type ThreadMessage, ThreadPrimitive, useExternalStoreRuntime } from '@assistant-ui/react'
+import {
+  AssistantRuntimeProvider,
+  MessagePrimitive,
+  type ThreadMessage,
+  ThreadPrimitive,
+  useExternalStoreRuntime
+} from '@assistant-ui/react'
 import { useMemo } from 'react'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '@/components/assistant-ui/test-utils'
@@ -49,16 +77,35 @@ afterEach(cleanup)
 // groups.log returns actor.kind/id and Unix-second created_at, including on replay.
 it('renders the canonical log actors, timestamps and Markdown without transport markers', () => {
   const events = [
-    { seq: 1, kind: 'message.user', actor: { kind: 'user', id: 'uid:42', display_name: 'Morgan' },
-      created_at: 1792152000, payload: { text: 'Please **review** this.' } },
-    { seq: 2, kind: 'message.member', actor: { kind: 'member', id: 'helper', display_name: 'Historical Helper' },
-      created_at: 1792152001, payload: { text: '**Done**' } },
-    { seq: 3, kind: 'message.member', actor: { kind: 'member', id: 'reviewer' },
-      created_at: 1792152002, payload: { text: 'Checked.' } },
-    { seq: 4, kind: 'message.member', actor: { kind: 'member', id: 'departed-bot' },
-      created_at: 1792152003, payload: { text: 'Earlier reply.' } },
-    { seq: 5, kind: 'turn.settled', actor: { kind: 'gateway', id: 'owner' },
-      created_at: 1792152004, payload: {} }
+    {
+      seq: 1,
+      kind: 'message.user',
+      actor: { kind: 'user', id: 'uid:42', display_name: 'Morgan' },
+      created_at: 1792152000,
+      payload: { text: 'Please **review** this.' }
+    },
+    {
+      seq: 2,
+      kind: 'message.member',
+      actor: { kind: 'member', id: 'helper', display_name: 'Historical Helper' },
+      created_at: 1792152001,
+      payload: { text: '**Done**' }
+    },
+    {
+      seq: 3,
+      kind: 'message.member',
+      actor: { kind: 'member', id: 'reviewer' },
+      created_at: 1792152002,
+      payload: { text: 'Checked.' }
+    },
+    {
+      seq: 4,
+      kind: 'message.member',
+      actor: { kind: 'member', id: 'departed-bot' },
+      created_at: 1792152003,
+      payload: { text: 'Earlier reply.' }
+    },
+    { seq: 5, kind: 'turn.settled', actor: { kind: 'gateway', id: 'owner' }, created_at: 1792152004, payload: {} }
   ]
 
   const members = [
@@ -68,7 +115,9 @@ it('renders the canonical log actors, timestamps and Markdown without transport 
 
   const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
 
-  expect([...container.querySelectorAll('[data-room-message] [data-selectable-text]')].map(node => node.getAttribute('dir'))).toEqual(['auto', 'auto', 'auto', 'auto'])
+  expect(
+    [...container.querySelectorAll('[data-room-message] [data-selectable-text]')].map(node => node.getAttribute('dir'))
+  ).toEqual(['auto', 'auto', 'auto', 'auto'])
   expect(screen.getByText('Morgan')).toBeTruthy()
   expect(screen.getByText('Historical Helper')).toBeTruthy()
   expect(screen.getByText('Code Reviewer')).toBeTruthy()
@@ -78,9 +127,19 @@ it('renders the canonical log actors, timestamps and Markdown without transport 
   expect(screen.getByText('review').getAttribute('data-streamdown')).toBe('strong')
   expect(screen.queryByText('turn.settled')).toBeNull()
   // Room text goes through the shared renderer, never resolving MEDIA: paths on this gateway.
-  expect(screen.getAllByTestId('message-text').map(node => node.dataset.media)).toEqual(['false', 'false', 'false', 'false'])
+  expect(screen.getAllByTestId('message-text').map(node => node.dataset.media)).toEqual([
+    'false',
+    'false',
+    'false',
+    'false'
+  ])
   // Its images, file links and directive cards stay inert too.
-  expect(screen.getAllByTestId('message-text').map(node => node.dataset.previewOnly)).toEqual(['true', 'true', 'true', 'true'])
+  expect(screen.getAllByTestId('message-text').map(node => node.dataset.previewOnly)).toEqual([
+    'true',
+    'true',
+    'true',
+    'true'
+  ])
   expect([...container.querySelectorAll('time')].map(node => node.dateTime)).toEqual(
     events.slice(0, 4).map(event => new Date(event.created_at * 1000).toISOString())
   )
@@ -89,12 +148,27 @@ it('renders the canonical log actors, timestamps and Markdown without transport 
 
 it('keeps attachment-only messages and rows without optional display metadata readable', () => {
   const events = [
-    { seq: 1, room_id: binding.roomId, event_id: 'file-event', kind: 'message.member',
-      actor: { kind: 'member', id: 'bare-bot' }, created_at: 0,
-      payload: { attachments: [{ attachment_id: 'att_00000000000000000000000000000001', kind: 'file', name: 'notes.txt', mime: 'text/plain' }] } },
+    {
+      seq: 1,
+      room_id: binding.roomId,
+      event_id: 'file-event',
+      kind: 'message.member',
+      actor: { kind: 'member', id: 'bare-bot' },
+      created_at: 0,
+      payload: {
+        attachments: [
+          { attachment_id: 'att_00000000000000000000000000000001', kind: 'file', name: 'notes.txt', mime: 'text/plain' }
+        ]
+      }
+    },
     { seq: 2, kind: 'message.user', actor: { kind: 'user', id: 'desktop' }, payload: { text: 'Older message' } },
-    { seq: 3, kind: 'message.member', actor: { kind: 'member', id: 'helper' }, created_at: Number.NaN,
-      payload: { text: 'Missing clock' } },
+    {
+      seq: 3,
+      kind: 'message.member',
+      actor: { kind: 'member', id: 'helper' },
+      created_at: Number.NaN,
+      payload: { text: 'Missing clock' }
+    },
     { seq: 4, kind: 'message.user', actor: { kind: 'user', id: 'helper' }, payload: { text: 'Different principal' } }
   ]
 
@@ -131,12 +205,25 @@ it('keeps failed, cancelled, deferred and unavailable work visible without print
   const members = [{ member_id: 'helper', profile: 'helper', handle: 'helper', display_name: 'Code Helper' }]
   const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
 
-  for (const label of ['Turn failed', 'Turn cancelled', 'Turn deferred', 'Member unavailable',
-    'Stop requested', 'Group disbanded', 'Group ownership changed', 'Group work limit reached']) {
+  for (const label of [
+    'Turn failed',
+    'Turn cancelled',
+    'Turn deferred',
+    'Member unavailable',
+    'Stop requested',
+    'Group disbanded',
+    'Group ownership changed',
+    'Group work limit reached'
+  ]) {
     expect(screen.getByText(label)).toBeTruthy()
   }
 
-  for (const detail of ['Provider timed out', 'Stopped by the operator', 'Waiting for the owner', 'Connection unavailable']) {
+  for (const detail of [
+    'Provider timed out',
+    'Stopped by the operator',
+    'Waiting for the owner',
+    'Connection unavailable'
+  ]) {
     expect(container.textContent).toContain(detail)
   }
 
@@ -145,30 +232,57 @@ it('keeps failed, cancelled, deferred and unavailable work visible without print
   expect(container.textContent).not.toMatch(/turn\.(settled|started)|constructor/)
 })
 
-it.each([null, false, '', '1792152000', Number.NaN, Number.POSITIVE_INFINITY, 1e20])('omits an invalid event timestamp (%s) without losing its message', createdAt => {
-  const event = { seq: 1, kind: 'message.user', created_at: createdAt, payload: { text: 'Still readable' } } as unknown as CanonicalGroupEvent
-  const { container } = render(<CanonicalGroupHistory binding={binding} events={[event]} />)
+it.each([null, false, '', '1792152000', Number.NaN, Number.POSITIVE_INFINITY, 1e20])(
+  'omits an invalid event timestamp (%s) without losing its message',
+  createdAt => {
+    const event = {
+      seq: 1,
+      kind: 'message.user',
+      created_at: createdAt,
+      payload: { text: 'Still readable' }
+    } as unknown as CanonicalGroupEvent
+    const { container } = render(<CanonicalGroupHistory binding={binding} events={[event]} />)
 
-  expect(screen.getByText('Still readable')).toBeTruthy()
-  expect(container.querySelector('time')).toBeNull()
-})
+    expect(screen.getByText('Still readable')).toBeTruthy()
+    expect(container.querySelector('time')).toBeNull()
+  }
+)
 
 it.each(['member turn cancelled', 'Stopped by the operator'])('keeps only useful cancellation detail: %s', reason => {
-  const { container } = render(<CanonicalGroupHistory binding={binding} events={[
-    { seq: 1, kind: 'turn.cancelled', payload: { reason } }
-  ]} />)
+  const { container } = render(
+    <CanonicalGroupHistory binding={binding} events={[{ seq: 1, kind: 'turn.cancelled', payload: { reason } }]} />
+  )
 
-  expect(container.textContent).toBe(reason === 'member turn cancelled' ? 'Turn cancelled' : `Turn cancelled: ${reason}`)
+  expect(container.textContent).toBe(
+    reason === 'member turn cancelled' ? 'Turn cancelled' : `Turn cancelled: ${reason}`
+  )
 })
 
 it('aligns user bubbles right (with composer-human-message) and bots left with avatar + @handle', () => {
   const events: CanonicalGroupEvent[] = [
-    { seq: 1, kind: 'message.user', actor: { kind: 'user', id: 'desktop' }, payload: { text: 'Hey @ops check this' }, created_at: 1700000000 },
-    { seq: 2, kind: 'message.member', actor: { kind: 'member', id: 'm1' }, payload: { text: 'On it @user' }, created_at: 1700000010 }
+    {
+      seq: 1,
+      kind: 'message.user',
+      actor: { kind: 'user', id: 'desktop' },
+      payload: { text: 'Hey @ops check this' },
+      created_at: 1700000000
+    },
+    {
+      seq: 2,
+      kind: 'message.member',
+      actor: { kind: 'member', id: 'm1' },
+      payload: { text: 'On it @user' },
+      created_at: 1700000010
+    }
   ]
   const members = [{ member_id: 'm1', profile: 'ops', handle: 'ops', display_name: 'Ops Bot' }]
   const { container } = render(
-    <CanonicalGroupHistory avatarFor={(name, size) => <span data-avatar={`${name}:${size}`} />} binding={binding} events={events} members={members} />
+    <CanonicalGroupHistory
+      avatarFor={(name, size) => <span data-avatar={`${name}:${size}`} />}
+      binding={binding}
+      events={events}
+      members={members}
+    />
   )
 
   const userRow = container.querySelector('[data-room-message="user"]') as HTMLElement
@@ -184,23 +298,47 @@ it('aligns user bubbles right (with composer-human-message) and bots left with a
   expect(botRow.textContent).toContain('@ops')
 })
 
-describe('a reply\'s tool record', () => {
-  const reply = { seq: 2, event_id: 'dmessage:1', room_id: 'room-one', kind: 'message.member', actor: { kind: 'member', id: 'reviewer' },
-    created_at: 1792152001, payload: { text: 'Checked the notes.' } }
+describe("a reply's tool record", () => {
+  const reply = {
+    seq: 2,
+    event_id: 'dmessage:1',
+    room_id: 'room-one',
+    kind: 'message.member',
+    actor: { kind: 'member', id: 'reviewer' },
+    created_at: 1792152001,
+    payload: { text: 'Checked the notes.' }
+  }
 
   // Exactly what the gateway publishes: which tools ran, the outcome and the duration, nothing argument-derived.
-  const record = { seq: 3, event_id: 'dtools:1', kind: 'turn.tools', actor: { kind: 'gateway', id: 'owner' }, created_at: 1792152001,
-    payload: { message_event_id: 'dmessage:1', member_id: 'reviewer', tools: [
-      { name: 'read_file', status: 'ok', duration_s: 0.4 },
-      { name: 'web_search', status: 'error', duration_s: 1.2 }] } }
+  const record = {
+    seq: 3,
+    event_id: 'dtools:1',
+    kind: 'turn.tools',
+    actor: { kind: 'gateway', id: 'owner' },
+    created_at: 1792152001,
+    payload: {
+      message_event_id: 'dmessage:1',
+      member_id: 'reviewer',
+      tools: [
+        { name: 'read_file', status: 'ok', duration_s: 0.4 },
+        { name: 'web_search', status: 'error', duration_s: 1.2 }
+      ]
+    }
+  }
 
   const members = [{ member_id: 'reviewer', profile: 'reviewer', handle: 'review', display_name: 'Code Reviewer' }]
   const toolRows = (container: HTMLElement) => [...container.querySelectorAll('[data-room-message] [data-tool-row]')]
 
-  beforeAll(() => { stubThreadEnvironment(); stubThreadViewportSize() })
-  afterEach(() => { setInterfaceMode('advanced'); $shellChoice.set(null) })
+  beforeAll(() => {
+    stubThreadEnvironment()
+    stubThreadViewportSize()
+  })
+  afterEach(() => {
+    setInterfaceMode('advanced')
+    $shellChoice.set(null)
+  })
 
-  it('shows each tool the member ran under its reply in the redesigned shell\'s Advanced mode', () => {
+  it("shows each tool the member ran under its reply in the redesigned shell's Advanced mode", () => {
     $shellChoice.set(true)
     setInterfaceMode('advanced')
     const { container } = render(<CanonicalGroupHistory binding={binding} events={[reply, record]} members={members} />)
@@ -241,15 +379,22 @@ describe('a reply\'s tool record', () => {
   const withTools = (tools: { name: string; status: string; duration_s?: number }[]) => {
     const id = `dmessage:edit-${++nextReply}`
 
-    return [{ ...reply, event_id: id }, { ...record, payload: { ...record.payload, message_event_id: id, tools } }]
+    return [
+      { ...reply, event_id: id },
+      { ...record, payload: { ...record.payload, message_event_id: id, tools } }
+    ]
   }
 
-  const summaryOf = (container: HTMLElement) => container.querySelector('[data-room-message] [data-tool-summary] button')
+  const summaryOf = (container: HTMLElement) =>
+    container.querySelector('[data-room-message] [data-tool-summary] button')
 
   it('shows a reply that only edited files as one plain row per edit, each counted', () => {
     $shellChoice.set(true)
-    const events = withTools([{ name: 'patch', status: 'ok', duration_s: 0.2 }, { name: 'write_file', status: 'ok', duration_s: 0.3 },
-      { name: 'edit_file', status: 'error', duration_s: 0.1 }])
+    const events = withTools([
+      { name: 'patch', status: 'ok', duration_s: 0.2 },
+      { name: 'write_file', status: 'ok', duration_s: 0.3 },
+      { name: 'edit_file', status: 'error', duration_s: 0.1 }
+    ])
     const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
 
     const summary = summaryOf(container)
@@ -260,15 +405,27 @@ describe('a reply\'s tool record', () => {
     // The failed edit keeps its error state.
     expect(toolRows(container).filter(row => row.querySelector('.text-destructive'))).toHaveLength(1)
     // Each edit shows its duration, like any other recorded call.
-    expect(toolRows(container).map(row => row.querySelector('[data-slot="tool-duration"]')?.textContent)).toEqual(['200ms', '300ms', '100ms'])
+    expect(toolRows(container).map(row => row.querySelector('[data-slot="tool-duration"]')?.textContent)).toEqual([
+      '200ms',
+      '300ms',
+      '100ms'
+    ])
   })
 
   it('never offers a technical payload the record does not hold', () => {
     $shellChoice.set(true)
     setToolViewMode('technical')
     try {
-      const { container } = render(<CanonicalGroupHistory binding={binding} events={withTools([{ name: 'read_file', status: 'ok', duration_s: 0.2 },
-        { name: 'terminal', status: 'ok', duration_s: 0.3 }])} members={members} />)
+      const { container } = render(
+        <CanonicalGroupHistory
+          binding={binding}
+          events={withTools([
+            { name: 'read_file', status: 'ok', duration_s: 0.2 },
+            { name: 'terminal', status: 'ok', duration_s: 0.3 }
+          ])}
+          members={members}
+        />
+      )
       fireEvent.click(summaryOf(container)!)
       toolRows(container).forEach(row => row.querySelector('button') && fireEvent.click(row.querySelector('button')!))
       expect(container.querySelector('[data-room-message]')!.textContent).not.toContain('Tool payload')
@@ -279,7 +436,10 @@ describe('a reply\'s tool record', () => {
 
   it('counts an edit beside a read in the same summary', () => {
     $shellChoice.set(true)
-    const events = withTools([{ name: 'read_file', status: 'ok', duration_s: 0.2 }, { name: 'patch', status: 'ok', duration_s: 0.3 }])
+    const events = withTools([
+      { name: 'read_file', status: 'ok', duration_s: 0.2 },
+      { name: 'patch', status: 'ok', duration_s: 0.3 }
+    ])
     const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
 
     const summary = summaryOf(container)
@@ -291,7 +451,10 @@ describe('a reply\'s tool record', () => {
 
   it('keeps finished command rows visible while another chat waits for a command approval', () => {
     $shellChoice.set(true)
-    const events = withTools([{ name: 'terminal', status: 'ok', duration_s: 0.5 }, { name: 'execute_code', status: 'ok', duration_s: 0.7 }])
+    const events = withTools([
+      { name: 'terminal', status: 'ok', duration_s: 0.5 },
+      { name: 'execute_code', status: 'ok', duration_s: 0.7 }
+    ])
     const idle = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
     const html = idle.container.innerHTML
     idle.unmount()
@@ -326,32 +489,62 @@ describe('a reply\'s tool record', () => {
     const { container } = render(<CanonicalGroupHistory binding={binding} events={events} members={members} />)
 
     expect(container.querySelector('[data-tool-records-omitted]')?.textContent).toBe('8 more tool calls not recorded')
-    const whole = render(<CanonicalGroupHistory binding={binding} events={withTools([{ name: 'terminal', status: 'ok', duration_s: 0.1 }])} members={members} />)
+    const whole = render(
+      <CanonicalGroupHistory
+        binding={binding}
+        events={withTools([{ name: 'terminal', status: 'ok', duration_s: 0.1 }])}
+        members={members}
+      />
+    )
     expect(whole.container.querySelector('[data-tool-records-omitted]')).toBeNull()
     expect(whole.container.textContent).not.toContain('not recorded')
   })
 
   // A row carrying a chat's truncated-output preview, painted as a record row (inside the record view) or as a chat's.
-  const PREVIEW_CALL = { type: 'tool-call', toolCallId: 'record-preview:0', toolName: 'terminal', args: {}, argsText: '',
-    result: { exit_code: 0, output: 'A'.repeat(2048) }, resultBytes: 9000, resultChars: 9000, resultRowId: 42, resultTruncated: true }
+  const PREVIEW_CALL = {
+    type: 'tool-call',
+    toolCallId: 'record-preview:0',
+    toolName: 'terminal',
+    args: {},
+    argsText: '',
+    result: { exit_code: 0, output: 'A'.repeat(2048) },
+    resultBytes: 9000,
+    resultChars: 9000,
+    resultRowId: 42,
+    resultTruncated: true
+  }
   const PREVIEW_PARTS = { ToolGroup: ToolGroupSlot, tools: { Fallback: ToolFallback } } as const
   const PREVIEW_MESSAGE = { Message: () => <MessagePrimitive.Parts components={PREVIEW_PARTS} /> }
 
   function PreviewRow({ recordView }: { recordView: boolean }) {
-    const messages = useMemo(() => [{ id: `preview-${recordView}`, role: 'assistant', content: [PREVIEW_CALL],
-      status: { type: 'complete', reason: 'stop' }, createdAt: new Date(0),
-      metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} } } as unknown as ThreadMessage], [recordView])
+    const messages = useMemo(
+      () => [
+        {
+          id: `preview-${recordView}`,
+          role: 'assistant',
+          content: [PREVIEW_CALL],
+          status: { type: 'complete', reason: 'stop' },
+          createdAt: new Date(0),
+          metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} }
+        } as unknown as ThreadMessage
+      ],
+      [recordView]
+    )
     const runtime = useExternalStoreRuntime<ThreadMessage>({ messages, isRunning: false, onNew: async () => {} })
 
     return (
       <ToolRecordViewContext.Provider value={recordView}>
-        <AssistantRuntimeProvider runtime={runtime}><ThreadPrimitive.Messages components={PREVIEW_MESSAGE} /></AssistantRuntimeProvider>
+        <AssistantRuntimeProvider runtime={runtime}>
+          <ThreadPrimitive.Messages components={PREVIEW_MESSAGE} />
+        </AssistantRuntimeProvider>
       </ToolRecordViewContext.Provider>
     )
   }
 
   const openRows = (container: HTMLElement) =>
-    container.querySelectorAll('[data-tool-row] button[aria-expanded="false"]').forEach(button => fireEvent.click(button))
+    container
+      .querySelectorAll('[data-tool-row] button[aria-expanded="false"]')
+      .forEach(button => fireEvent.click(button))
 
   it('never shows an output preview bar or Show all on a record row, nor fetches a full output', () => {
     $selectedStoredSessionId.set('one-to-one-chat')

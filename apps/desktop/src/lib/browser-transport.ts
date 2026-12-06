@@ -62,13 +62,17 @@ function abortReason(signal: AbortSignal): unknown {
 }
 
 function classifyFetchError(error: unknown, request: BrowserFetchRequest, timedOut: boolean): unknown {
-  if (request.signal?.aborted) {return error}
+  if (request.signal?.aborted) {
+    return error
+  }
 
   if (timedOut && request.timeoutMs !== undefined) {
     return new BrowserTimeoutError(request.path, request.timeoutMs, { cause: error })
   }
 
-  if (isAbortError(error)) {return error}
+  if (isAbortError(error)) {
+    return error
+  }
 
   return new BrowserNetworkError(request.path, { cause: error })
 }
@@ -100,7 +104,9 @@ function startRequestAbort(request: BrowserFetchRequest): {
 
   return {
     cleanup: () => {
-      if (timeout !== null) {window.clearTimeout(timeout)}
+      if (timeout !== null) {
+        window.clearTimeout(timeout)
+      }
       request.signal?.removeEventListener('abort', onCallerAbort)
     },
     didTimeout: () => timedOut,
@@ -120,7 +126,9 @@ export class BrowserReauthRequiredError extends Error {
 }
 
 export function browserBootstrap(): BrowserBootstrap | null {
-  if (!hasBrowserHostBootstrap()) {return null}
+  if (!hasBrowserHostBootstrap()) {
+    return null
+  }
 
   const win = window as Window & BrowserHostGlobals
   const authRequired = win.__HERMES_AUTH_REQUIRED__ === true
@@ -145,11 +153,7 @@ export function endpointUrl(path: string, basePath: string, profile?: null | str
     throw new Error('Hermes API paths must remain on the Webapp origin')
   }
 
-  if (
-    normalizedBase &&
-    url.pathname !== normalizedBase &&
-    !url.pathname.startsWith(`${normalizedBase}/`)
-  ) {
+  if (normalizedBase && url.pathname !== normalizedBase && !url.pathname.startsWith(`${normalizedBase}/`)) {
     throw new Error('Hermes API paths must remain inside the configured base path')
   }
 
@@ -175,12 +179,10 @@ export function websocketUrl(
   })
 }
 
-function reauthError(
-  bootstrap: BrowserBootstrap,
-  response: Response,
-  text: string
-): BrowserReauthRequiredError | null {
-  if (!bootstrap.authRequired || response.status !== 401) {return null}
+function reauthError(bootstrap: BrowserBootstrap, response: Response, text: string): BrowserReauthRequiredError | null {
+  if (!bootstrap.authRequired || response.status !== 401) {
+    return null
+  }
 
   let payload: { detail?: unknown; error?: unknown; login_url?: unknown } = {}
 
@@ -205,7 +207,9 @@ function reauthError(
     return null
   }
 
-  if (target.origin !== window.location.origin) {return null}
+  if (target.origin !== window.location.origin) {
+    return null
+  }
 
   return new BrowserReauthRequiredError(
     `${String(payload.error)}: ${String(payload.detail || 'Unauthorized')}`,
@@ -219,7 +223,9 @@ export function navigateToBrowserLogin(error: BrowserReauthRequiredError): void 
     detail: { loginUrl: error.loginUrl }
   })
 
-  if (window.dispatchEvent(event)) {window.location.assign(error.loginUrl)}
+  if (window.dispatchEvent(event)) {
+    window.location.assign(error.loginUrl)
+  }
 }
 
 interface BrowserFetchRequest {
@@ -233,7 +239,9 @@ interface BrowserFetchRequest {
 }
 
 function enforceResponseAuth(bootstrap: BrowserBootstrap, response: Response, text: string): void {
-  if (!bootstrap.authRequired && response.status === 401) {throw webappSignInRequired()}
+  if (!bootstrap.authRequired && response.status === 401) {
+    throw webappSignInRequired()
+  }
 
   const authError = reauthError(bootstrap, response, text)
 
@@ -250,16 +258,22 @@ async function performAuthenticatedFetch(
   abort: ReturnType<typeof startRequestAbort>
   response: Response
 }> {
-  if (!bootstrap.authRequired && !bootstrap.token) {throw webappSignInRequired()}
+  if (!bootstrap.authRequired && !bootstrap.token) {
+    throw webappSignInRequired()
+  }
 
   const url = endpointUrl(request.path, bootstrap.basePath, request.profile)
 
-  if (request.signal?.aborted) {throw abortReason(request.signal)}
+  if (request.signal?.aborted) {
+    throw abortReason(request.signal)
+  }
 
   const abort = startRequestAbort(request)
   const headers = new Headers(request.headers)
 
-  if (bootstrap.token) {headers.set(SESSION_HEADER, bootstrap.token)}
+  if (bootstrap.token) {
+    headers.set(SESSION_HEADER, bootstrap.token)
+  }
 
   try {
     const response = await fetch(url, {
@@ -292,9 +306,13 @@ export async function browserFetch(
       throw classifyFetchError(error, request, abort.didTimeout())
     }
 
-    if (request.signal?.aborted) {throw abortReason(request.signal)}
+    if (request.signal?.aborted) {
+      throw abortReason(request.signal)
+    }
 
-    if (!response.ok) {enforceResponseAuth(bootstrap, response, text)}
+    if (!response.ok) {
+      enforceResponseAuth(bootstrap, response, text)
+    }
 
     return { response, text }
   } finally {
@@ -320,7 +338,9 @@ export async function browserFetchBlobResponse(
         throw classifyFetchError(error, request, abort.didTimeout())
       }
 
-      if (request.signal?.aborted) {throw abortReason(request.signal)}
+      if (request.signal?.aborted) {
+        throw abortReason(request.signal)
+      }
 
       enforceResponseAuth(bootstrap, response, text)
       throw new BrowserApiError(response.status, text, response.statusText)
@@ -336,7 +356,9 @@ export async function browserFetchBlobResponse(
       throw classifyFetchError(error, request, abort.didTimeout())
     }
 
-    if (request.signal?.aborted) {throw abortReason(request.signal)}
+    if (request.signal?.aborted) {
+      throw abortReason(request.signal)
+    }
 
     return { blob, response }
   } finally {
@@ -345,10 +367,7 @@ export async function browserFetchBlobResponse(
 }
 
 /** A gateway route's body as a Blob, for a download a ticketed link cannot reach. */
-export async function browserFetchBlob(
-  bootstrap: BrowserBootstrap,
-  request: BrowserFetchRequest
-): Promise<Blob> {
+export async function browserFetchBlob(bootstrap: BrowserBootstrap, request: BrowserFetchRequest): Promise<Blob> {
   return (await browserFetchBlobResponse(bootstrap, request)).blob
 }
 
@@ -388,7 +407,9 @@ export async function browserApi<T>(
     throw new BrowserApiError(response.status, text, response.statusText)
   }
 
-  if (!text) {return null as T}
+  if (!text) {
+    return null as T
+  }
 
   if (/^\s*<(?:!doctype|html)/i.test(text)) {
     throw new Error(`Hermes API returned HTML for ${request.path}`)
@@ -436,7 +457,9 @@ export async function fileEndpointUrl(
 
     const ticket = String(result?.ticket || '')
 
-    if (!ticket) {throw new Error('Hermes did not return a file ticket')}
+    if (!ticket) {
+      throw new Error('Hermes did not return a file ticket')
+    }
     url.searchParams.set('ticket', ticket)
   }
 
@@ -490,9 +513,13 @@ export async function ticketedWebsocketUrl(
 
   const ticket = String(result?.ticket || '').trim()
 
-  if (!ticket) {throw new Error(`Hermes did not return a ticket for ${path}`)}
+  if (!ticket) {
+    throw new Error(`Hermes did not return a ticket for ${path}`)
+  }
 
-  if (!gateway) {return websocketUrl(bootstrap.basePath, path, { ticket }, profile)}
+  if (!gateway) {
+    return websocketUrl(bootstrap.basePath, path, { ticket }, profile)
+  }
 
   const url = new URL(gatewaySocketUrl(bootstrap, profile))
   url.searchParams.set('ticket', ticket)

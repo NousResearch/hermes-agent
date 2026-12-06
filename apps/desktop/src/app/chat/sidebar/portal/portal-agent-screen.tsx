@@ -42,7 +42,9 @@ const screenOpens = () => typeof host.openWorkspace === 'function'
 export async function openAgentScreen(connectionId: null | string, profile: string): Promise<boolean> {
   try {
     const machine = connectionId ?? 'local'
-    const served = (await host.profileRoutes()).find(route => route.connectionId === machine && route.profile === profile)
+    const served = (await host.profileRoutes()).find(
+      route => route.connectionId === machine && route.profile === profile
+    )
     const bot = screenBotOwnFirst({ connectionId, profile }, $lastRoster.get())
 
     openBotScreen(served ? { ...bot, targetProfile: served.targetProfile || served.profile } : bot, null)

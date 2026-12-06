@@ -27,6 +27,7 @@ import {
 import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 import { relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { $findInPage } from '@/store/find-in-page'
 
 // Same rhythm as the sidebar's subagent popover (WCAG 1.4.13): a short hover delay so a pointer
 // crossing the transcript does not flash cards, and a grace period that lets the pointer travel
@@ -250,7 +251,8 @@ function GithubPrCard({ anchorEl, cardId, data }: { anchorEl: HTMLElement; cardI
 
   // Escape belongs to the open card: claimed on the window's capture phase, ahead of the composer's
   // own Esc (stop the turn), and registered as a layer so the global dispatcher yields too. A dialog
-  // or menu holding focus keeps its own Escape.
+  // or menu holding focus keeps its own Escape, and so does an open Find in Page bar: its window
+  // listener ignores `defaultPrevented`, so claiming the key here would close both with one press.
   useEffect(() => {
     const releaseLayer = pushEscapeLayer(ESCAPE_PRIORITY.linkCard)
 
@@ -258,6 +260,7 @@ function GithubPrCard({ anchorEl, cardId, data }: { anchorEl: HTMLElement; cardI
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
+        $findInPage.get().active ||
         !isTopEscapeLayer(ESCAPE_PRIORITY.linkCard) ||
         (event.target instanceof Element && event.target.closest(OVERLAY_SURFACE))
       ) {
@@ -344,7 +347,7 @@ interface GithubPrLinkProps extends Omit<ComponentProps<'a'>, 'children' | 'href
  *  like every other chat link. */
 export function GithubPrLink({ children, className, href, label, prRef, ...rest }: GithubPrLinkProps) {
   const { t } = useI18n()
-  const entry = useGithubPrPreview(prRef)
+  const { entry, recheck } = useGithubPrPreview(prRef)
   const data = entry?.status === 'ready' ? entry.data : null
   const state = data?.state
   const shortened = isRestatedPrLabel(label, prRef)
@@ -369,10 +372,14 @@ export function GithubPrLink({ children, className, href, label, prRef, ...rest 
     []
   )
 
+  // The hover / focus request stands while the preview loads: the card renders once data arrives if
+  // the link is still held (leaving or blurring clears the target first). Stale data is re-asked.
   const request = (immediate: boolean) => {
     const el = wrapperRef.current
 
-    if (el && data) {
+    recheck()
+
+    if (el) {
       scheduleOpen({ anchorEl: el, cardId }, immediate)
     }
   }
@@ -381,6 +388,7 @@ export function GithubPrLink({ children, className, href, label, prRef, ...rest 
     <span
       className={cn('github-pr-link', className)}
       data-pr-state={state}
+      data-shortened={shortened ? 'true' : undefined}
       data-slot="github-pr-link"
       onBlur={() => scheduleHide()}
       onFocus={event => {

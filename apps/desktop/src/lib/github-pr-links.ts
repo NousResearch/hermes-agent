@@ -1,13 +1,17 @@
-// GitHub pull-request links in chat: parse the URL, decide the visible label, and keep a small
-// renderer cache of the backend's live preview (`GET /api/git/github-pr`, hermes_cli/github_pr_preview.py).
+// GitHub pull-request links in chat: parse the URL, decide the visible label, and read the backend's
+// live preview (`GET /api/git/github-pr`, hermes_cli/github_pr_preview.py) through the query layer.
 //
-// The backend owns the GitHub call and its credentials (public and private repositories); this is a
-// cache of its answer so a transcript with many links to one PR asks once, and a remount does not
-// ask again until the entry goes stale.
+// The backend owns the GitHub call and its credentials (public and private repositories, per
+// profile); the query cache holds its answer keyed by the owning (connection, profile) and the PR,
+// so a transcript with many links to one PR asks once, and another gateway or profile asks anew.
 
-import { useEffect, useSyncExternalStore } from 'react'
+import { type QueryKey, queryOptions, useQuery } from '@tanstack/react-query'
+import { useCallback, useMemo } from 'react'
 
+import { $apiRequestScope, ambientOwnerConnectionId, getApiRequestConnection, getApiRequestProfile } from '@/api/client'
 import { hermesApi } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
+import { useStoresSelector } from '@/lib/use-session-slice'
 
 export type GithubPrState = 'closed' | 'draft' | 'merged' | 'open'
 
@@ -126,46 +130,50 @@ export function githubPrKey(ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>)
   return `${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}#${ref.number}`
 }
 
-// ── renderer cache ────────────────────────────────────────────────────────────────────────────────
+// ── preview query ─────────────────────────────────────────────────────────────────────────────────
 
 /** Mirrors the backend TTLs: moving PRs refresh sooner than settled ones; failures retry later. */
 const TTL_ACTIVE_MS = 5 * 60_000
 const TTL_SETTLED_MS = 30 * 60_000
 const TTL_ERROR_MS = 2 * 60_000
-const MAX_ENTRIES = 300
-
-interface CacheSlot {
-  entry: GithubPrPreviewEntry
-  expires: number
-}
-
-const cache = new Map<string, CacheSlot>()
-const inflight = new Map<string, Promise<GithubPrPreviewEntry>>()
-const listeners = new Map<string, Set<() => void>>()
+const QUERY_ROOT = 'github-pr'
 const LOADING: GithubPrPreviewEntry = { status: 'loading' }
+const ERROR: GithubPrPreviewEntry = { status: 'error' }
 
-function emit(key: string) {
-  listeners.get(key)?.forEach(listener => listener())
+/** The gateway + profile a preview is asked of. A profile belongs to one gateway, so both halves key
+ *  the answer: another gateway or profile may see a private repository this one cannot. */
+export interface GithubPrOwner {
+  /** Registry connection pin (null → the window's primary). Sent as the request's routing pin. */
+  connectionId: null | string
+  /** Cache identity of the serving connection (`'local'` for the local pool); never sent. */
+  identity: string
+  profile: null | string
 }
 
-function store(key: string, entry: GithubPrPreviewEntry) {
-  const settled = entry.status === 'ready' && (entry.data.state === 'merged' || entry.data.state === 'closed')
-  const ttl = entry.status === 'error' ? TTL_ERROR_MS : settled ? TTL_SETTLED_MS : TTL_ACTIVE_MS
+export function githubPrOwner(): GithubPrOwner {
+  return {
+    connectionId: getApiRequestConnection(),
+    identity: ambientOwnerConnectionId() ?? 'primary',
+    profile: getApiRequestProfile()
+  }
+}
 
-  cache.delete(key)
-  cache.set(key, { entry, expires: Date.now() + ttl })
+function useGithubPrOwner(): GithubPrOwner {
+  const identity = useStoresSelector([$apiRequestScope], (): string => JSON.stringify(githubPrOwner()))
 
-  while (cache.size > MAX_ENTRIES) {
-    const oldest = cache.keys().next().value
+  return useMemo((): GithubPrOwner => JSON.parse(identity) as GithubPrOwner, [identity])
+}
 
-    if (oldest === undefined) {
-      break
-    }
+export function githubPrQueryKey(owner: GithubPrOwner, ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>): QueryKey {
+  return [QUERY_ROOT, owner.identity, owner.profile ?? '', githubPrKey(ref)]
+}
 
-    cache.delete(oldest)
+function ttlFor(entry: GithubPrPreviewEntry | undefined): number {
+  if (entry?.status === 'ready') {
+    return entry.data.state === 'merged' || entry.data.state === 'closed' ? TTL_SETTLED_MS : TTL_ACTIVE_MS
   }
 
-  emit(key)
+  return TTL_ERROR_MS
 }
 
 function isPreview(value: unknown): value is GithubPrPreview {
@@ -179,101 +187,103 @@ function isPreview(value: unknown): value is GithubPrPreview {
   )
 }
 
-/** The cached entry for a PR (loading until the first answer), never fetching by itself. */
-export function peekGithubPrPreview(ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>): GithubPrPreviewEntry {
-  return cache.get(githubPrKey(ref))?.entry ?? LOADING
-}
-
-/** Fetch (or join the in-flight fetch of) one PR's preview. Never rejects: a missing endpoint (an
- *  older backend), no bridge, or a GitHub failure resolves to `{ status: 'error' }` and the link
- *  stays a plain shortened chip. */
-export function loadGithubPrPreview(
+async function fetchPreview(
+  owner: GithubPrOwner,
   ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>
 ): Promise<GithubPrPreviewEntry> {
-  const key = githubPrKey(ref)
-  const slot = cache.get(key)
-
-  if (slot && slot.expires > Date.now()) {
-    return Promise.resolve(slot.entry)
-  }
-
-  const pending = inflight.get(key)
-
-  if (pending) {
-    return pending
-  }
-
   if (typeof window === 'undefined' || !window.hermesDesktop?.api) {
-    store(key, { status: 'error' })
-
-    return Promise.resolve(cache.get(key)!.entry)
+    return ERROR
   }
 
   const query = new URLSearchParams({ number: String(ref.number), owner: ref.owner, repo: ref.repo })
 
-  const promise = Promise.resolve()
-    .then(() =>
-      hermesApi<unknown>({ passive: true, timeoutMs: 15_000, path: `/api/git/github-pr?${query.toString()}` })
-    )
-    .then(
-      (value): GithubPrPreviewEntry => (isPreview(value) ? { data: value, status: 'ready' } : { status: 'error' }),
-      (): GithubPrPreviewEntry => ({ status: 'error' })
-    )
-    .then(entry => {
-      inflight.delete(key)
-      // A stale answer after a refresh keeps the newer one's data instead of flashing back to error.
-      const previous = cache.get(key)?.entry
-
-      store(key, entry.status === 'error' && previous?.status === 'ready' ? previous : entry)
-
-      return cache.get(key)!.entry
+  try {
+    // Passive read: the owner's profile routes it, without the foreground slot an explicit scope takes.
+    const value = await hermesApi<unknown>({
+      ...(owner.connectionId ? { connectionId: owner.connectionId } : {}),
+      ...(owner.profile ? { profile: owner.profile } : {}),
+      passive: true,
+      path: `/api/git/github-pr?${query.toString()}`,
+      timeoutMs: 15_000
     })
 
-  inflight.set(key, promise)
-
-  return promise
-}
-
-function subscribe(key: string, listener: () => void): () => void {
-  const set = listeners.get(key) ?? new Set()
-
-  set.add(listener)
-  listeners.set(key, set)
-
-  return () => {
-    set.delete(listener)
-
-    if (!set.size) {
-      listeners.delete(key)
-    }
+    return isPreview(value) ? { data: value, status: 'ready' } : ERROR
+  } catch {
+    return ERROR
   }
 }
 
-/** Live preview entry for a PR link; starts (or joins) the lookup on mount and when stale. */
-export function useGithubPrPreview(ref: GithubPrRef | null): GithubPrPreviewEntry | null {
-  const key = ref ? githubPrKey(ref) : ''
+/** Never rejects: a missing endpoint (an older backend), no bridge, or a GitHub failure is an
+ *  `{ status: 'error' }` entry and the link stays a plain shortened chip. A failed refresh keeps the
+ *  last good data instead of flashing back to error. */
+function previewQuery(owner: GithubPrOwner, ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>) {
+  const queryKey = githubPrQueryKey(owner, ref)
 
-  const entry = useSyncExternalStore(
-    listener => (key ? subscribe(key, listener) : () => undefined),
-    () => (key ? (cache.get(key)?.entry ?? LOADING) : null),
-    () => (key ? (cache.get(key)?.entry ?? LOADING) : null)
+  return queryOptions({
+    queryFn: async (): Promise<GithubPrPreviewEntry> => {
+      const entry = await fetchPreview(owner, ref)
+      const previous = queryClient.getQueryData<GithubPrPreviewEntry>(queryKey)
+
+      return entry.status === 'error' && previous?.status === 'ready' ? previous : entry
+    },
+    // Outlives every TTL so a failed refresh still finds the last good answer to keep.
+    gcTime: TTL_SETTLED_MS * 2,
+    queryKey,
+    retry: false,
+    staleTime: query => ttlFor(query.state.data)
+  })
+}
+
+/** The cached entry for a PR under the current owner (loading until the first answer); never fetches. */
+export function peekGithubPrPreview(
+  ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>,
+  owner: GithubPrOwner = githubPrOwner()
+): GithubPrPreviewEntry {
+  return queryClient.getQueryData<GithubPrPreviewEntry>(githubPrQueryKey(owner, ref)) ?? LOADING
+}
+
+/** Fetch (or join the in-flight fetch of) one PR's preview for an owner; a fresh entry answers from
+ *  the cache. */
+export function loadGithubPrPreview(
+  ref: Pick<GithubPrRef, 'number' | 'owner' | 'repo'>,
+  owner: GithubPrOwner = githubPrOwner()
+): Promise<GithubPrPreviewEntry> {
+  return queryClient.fetchQuery(previewQuery(owner, ref))
+}
+
+export interface GithubPrPreviewHandle {
+  entry: GithubPrPreviewEntry | null
+  /** Re-ask the backend when the entry is stale (hover / focus on the link). */
+  recheck: () => void
+}
+
+const IDLE_REF = { number: 0, owner: '', repo: '' }
+
+/** Live preview entry for a PR link under the current (connection, profile). Starts (or joins) the
+ *  lookup on mount, re-asks on its TTL while the link stays mounted (so a PR that merges while the
+ *  chat is open changes its glyph, and a failed lookup retries), and `recheck` re-asks stale data. */
+export function useGithubPrPreview(ref: GithubPrRef | null): GithubPrPreviewHandle {
+  const owner = useGithubPrOwner()
+  const options = previewQuery(owner, ref ?? IDLE_REF)
+
+  const { data, isStale, refetch } = useQuery(
+    {
+      ...options,
+      enabled: Boolean(ref),
+      refetchInterval: query => ttlFor(query.state.data)
+    },
+    queryClient
   )
 
-  const owner = ref?.owner ?? ''
-  const repo = ref?.repo ?? ''
-  const number = ref?.number ?? 0
-
-  useEffect(() => {
-    if (key) {
-      void loadGithubPrPreview({ number, owner, repo })
+  const recheck = useCallback(() => {
+    if (ref && isStale) {
+      void refetch()
     }
-  }, [key, number, owner, repo])
+  }, [isStale, ref, refetch])
 
-  return entry
+  return { entry: ref ? (data ?? LOADING) : null, recheck }
 }
 
 export function __resetGithubPrPreviewCache(): void {
-  cache.clear()
-  inflight.clear()
-  listeners.clear()
+  queryClient.removeQueries({ queryKey: [QUERY_ROOT] })
 }

@@ -1,8 +1,13 @@
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
 import { isTopEscapeLayer } from '@/lib/escape-layers'
 import { __resetGithubPrPreviewCache } from '@/lib/github-pr-links'
+import { $findInPage } from '@/store/find-in-page'
 
 import { closeGithubPrCard, placeGithubPrCard, PR_CARD_HIDE_GRACE_MS, PR_CARD_OPEN_DELAY_MS } from './github-pr-link'
 import { MarkdownTextContent } from './markdown-text'
@@ -53,10 +58,11 @@ function installApi(handler?: (path: string) => unknown) {
   })
 }
 
+// The query layer batches its notifications on a zero-delay timer: let a few macrotasks run.
 async function settle() {
   await act(async () => {
-    for (let i = 0; i < 6; i++) {
-      await Promise.resolve()
+    for (let i = 0; i < 3; i++) {
+      await new Promise(resolve => setTimeout(resolve, 0))
     }
   })
 }
@@ -234,6 +240,32 @@ describe('GitHub PR hover card', () => {
     matches.mockRestore()
   })
 
+  it('Escape yields to an open Find in Page bar instead of closing both', async () => {
+    const chip = await renderReady()
+    const anchor = screen.getByRole('link')
+    const matches = vi.spyOn(anchor, 'matches').mockImplementation(selector => selector === ':focus-visible')
+
+    act(() => anchor.focus())
+    expect(screen.getByRole('tooltip')).toBeTruthy()
+
+    $findInPage.set({ ...$findInPage.get(), active: true })
+
+    try {
+      const findBarEscape = vi.fn((event: KeyboardEvent) => event.defaultPrevented)
+      window.addEventListener('keydown', findBarEscape)
+      fireEvent.keyDown(chip, { key: 'Escape' })
+      window.removeEventListener('keydown', findBarEscape)
+
+      // The bar's Escape is the one gesture: the card stays and the key reaches the bar unclaimed.
+      expect(screen.getByRole('tooltip')).toBeTruthy()
+      expect(findBarEscape).toHaveBeenCalledTimes(1)
+      expect(findBarEscape.mock.results[0].value).toBe(false)
+    } finally {
+      $findInPage.set({ ...$findInPage.get(), active: false })
+      matches.mockRestore()
+    }
+  })
+
   it('shows a lock for a private repository', async () => {
     installApi(path => {
       const number = Number(new URLSearchParams(path.split('?')[1]).get('number'))
@@ -274,5 +306,116 @@ describe('placeGithubPrCard', () => {
 
   it('aligns to the end edge in RTL', () => {
     expect(placeGithubPrCard({ bottom: 120, left: 500, right: 600, top: 100 }, card, viewport, true).left).toBe(264)
+  })
+})
+
+describe('GitHub PR link: early hover and live refresh', () => {
+  async function flush() {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  }
+
+  it('opens the card when the preview arrives while the link is still hovered', async () => {
+    const answer = Promise.withResolvers<unknown>()
+    installApi(() => answer.promise)
+    vi.useFakeTimers()
+    render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
+    await flush()
+
+    const chip = screen.getByRole('link').closest('[data-slot="github-pr-link"]') as HTMLElement
+    fireEvent.mouseEnter(chip)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_CARD_OPEN_DELAY_MS + 20)
+    })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    answer.resolve(preview(164443, 'merged'))
+    await flush()
+    expect(screen.getByRole('tooltip').textContent).toContain('PR 164443 title')
+  })
+
+  it('does not open when the pointer left before the preview arrived', async () => {
+    const answer = Promise.withResolvers<unknown>()
+    installApi(() => answer.promise)
+    vi.useFakeTimers()
+    render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
+    await flush()
+
+    const chip = screen.getByRole('link').closest('[data-slot="github-pr-link"]') as HTMLElement
+    fireEvent.mouseEnter(chip)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_CARD_OPEN_DELAY_MS + 20)
+    })
+    fireEvent.mouseLeave(chip)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PR_CARD_HIDE_GRACE_MS + 20)
+    })
+
+    answer.resolve(preview(164443, 'merged'))
+    await flush()
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('refreshes an expired preview while the link stays mounted, so a PR that merges changes its glyph', async () => {
+    let state = 'open'
+    installApi(path => preview(Number(new URLSearchParams(path.split('?')[1]).get('number')), state))
+    vi.useFakeTimers()
+    render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
+    await flush()
+    expect(screen.getByRole('img', { name: 'Open' })).toBeTruthy()
+
+    state = 'merged'
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000 + 10)
+    })
+    await flush()
+    expect(screen.getByRole('img', { name: 'Merged' })).toBeTruthy()
+    expect(api).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries a failed lookup while the link stays mounted', async () => {
+    let fail = true
+    installApi(path => {
+      if (fail) {
+        throw new Error('502 GitHub is unavailable')
+      }
+
+      return preview(Number(new URLSearchParams(path.split('?')[1]).get('number')), 'closed')
+    })
+    vi.useFakeTimers()
+    render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
+    await flush()
+    expect(screen.queryByRole('img', { name: 'Closed' })).toBeNull()
+
+    fail = false
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 10)
+    })
+    await flush()
+    expect(screen.getByRole('img', { name: 'Closed' })).toBeTruthy()
+  })
+})
+
+describe('GitHub PR link wrapping', () => {
+  it('keeps only the shortened PR #N label on one line; an authored label wraps as prose', async () => {
+    render(
+      <MarkdownTextContent
+        isRunning={false}
+        text={`Short: ${URL_164443}. Long: [the follow-up that moves cron run-now onto the relay](${URL_164443}).`}
+      />
+    )
+
+    const [short, long] = (await screen.findAllByRole('link')).map(
+      link => link.closest('[data-slot="github-pr-link"]') as HTMLElement
+    )
+
+    expect(short.getAttribute('data-shortened')).toBe('true')
+    expect(long.hasAttribute('data-shortened')).toBe(false)
+
+    const prLinkCss = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'github-pr-link.css'), 'utf8')
+    const nowrapSelectors = [...prLinkCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{[^}]*white-space:\s*nowrap/g)].map(m => m[1].trim())
+    const anchorRule = nowrapSelectors.filter(selector => selector.includes('.github-pr-link-anchor'))
+    expect(anchorRule).toEqual([".github-pr-link[data-shortened='true'] .github-pr-link-anchor"])
   })
 })

@@ -121,6 +121,7 @@ class MCPServerTask:
         self._tools: list = []
         self._registered_tool_names: list[str] = []
         self._parked_tool_names: set[str] = set()
+        self._adopter_tool_names: dict[str, set[str]] = {}
         self._in_connect_attempt: bool = False
         self._connect_failure_seq: int = 0
         self._config: dict = {}
@@ -984,6 +985,7 @@ class MCPServerTask:
             await asyncio.gather(*self._pending_refresh_tasks, return_exceptions=True)
             self._pending_refresh_tasks.clear()
         self._parked_tool_names.clear()
+        self._adopter_tool_names.clear()
         self._deregister_tools()
         self.session = None
         self._ready.clear()

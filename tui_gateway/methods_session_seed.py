@@ -88,6 +88,7 @@ def _seed_branch_row(record: dict, key: str, parent_session_id: str, history: li
             record["pending_title"] = None
             # The first submit's _persist_branch_seed is the fallback for a failed seed, not a second copy.
             record["_branch_seed_persisted"] = True
+            record.pop("_db_row_pending", None)  # row committed: transcript reads go to the DB
     except Exception:
         logger.warning("seeded-branch persistence failed for %s; falling back to lazy row creation", key,
                        exc_info=True)
@@ -110,6 +111,7 @@ def _seed_row(record: dict) -> None:
         with contextlib.suppress(Exception), _session_db(record) as db, _persistence_for(db) as persistence:
             if persistence is not None:
                 _discard_unadmitted(persistence, key)
+        record["_db_row_pending"] = True  # compensation delete: draft again until the first prompt
         return
     try:
         if title := record.get("pending_title"):

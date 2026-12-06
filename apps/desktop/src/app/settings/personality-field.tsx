@@ -39,8 +39,8 @@ interface PersonalityFieldProps extends Omit<ConfigFieldProps, 'onChange'> {
   config: HermesConfigRecord
   /** The agent whose backend saves the edit: it decides whether Delete can work. */
   profile?: ProfileScope
-  /** Applies an edit to the page draft; its save sends a dropped entry as a removal. */
-  onConfigChange: (next: HermesConfigRecord) => void
+  /** Applies an edit to the page draft; *removed* names the entries a Delete dropped. */
+  onConfigChange: (next: HermesConfigRecord, removed?: readonly string[][]) => void
 }
 
 /** `display.personality`: the picker plus a "Custom…" entry, and Edit/Delete for the selected
@@ -70,7 +70,8 @@ export function PersonalityField({ config, onConfigChange, profile, ...props }: 
     })
 
     if (ok) {
-      onConfigChange(withoutPersonality(config, entry.name).config)
+      const { config: next, unset } = withoutPersonality(config, entry.name)
+      onConfigChange(next, unset)
     }
   }
 

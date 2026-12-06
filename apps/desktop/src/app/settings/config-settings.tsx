@@ -7,7 +7,7 @@ import { useSearchParams } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { getElevenLabsVoices, getHermesConfigSchema, saveHermesConfig } from '@/hermes'
+import { getElevenLabsVoices, getHermesConfigSchema } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
@@ -44,7 +44,7 @@ import { PanelEmpty } from '../overlays/panel'
 
 import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
 import { AgentConfigFields } from './agent-config-fields'
-import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from './config-draft'
+import { type ConfigSettingsDraft, ConfigSettingsDraftContext, saveDraftSnapshot } from './config-draft'
 import { configSubpageForField } from './config-subpages'
 import { ConfigTransferGroup } from './config-transfer'
 import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from './delegation-route-row'
@@ -54,7 +54,6 @@ import { FallbackModelsField } from './fallback-models-field'
 import {
   clearsEnabledToolsets,
   configFieldValue,
-  diffConfig,
   enumOptionsFor,
   getNested,
   isExternalMemoryProvider,
@@ -68,7 +67,6 @@ import { MemoryLayersSlot } from './memory/memory-layers'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
 import { ModelSettings, ModelSettingsSkeleton } from './model-settings'
 import { OnboardingSettings } from './onboarding-settings'
-import { removedPersonalityEntries } from './personalities'
 import { PersonalityField } from './personality-field'
 import { PortalSafetySettings } from './portal-safety-fields'
 import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
@@ -323,6 +321,7 @@ function ConfigSettingsInner({
         writeScope: owner ?? writeScope ?? scopeProfile,
         version: 0,
         savedVersion: 0,
+        removals: [],
         queue: Promise.resolve()
       }
       savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
@@ -392,21 +391,7 @@ function ConfigSettingsInner({
         }
 
         try {
-          const patch = diffConfig(pending.baseline, snapshot)
-          // The backend merges the patch, so an entry this snapshot dropped travels as a removal.
-          const unset = removedPersonalityEntries(pending.baseline, snapshot)
-          const result = await saveHermesConfig(patch, pending.writeScope, { unset })
-
-          if (!result.ok) {
-            throw new Error(c.autosaveFailed)
-          }
-
-          // The saved snapshot becomes the new baseline, so the next autosave
-          // diffs against what's actually on disk instead of the page-load
-          // (or last-baseline) copy — otherwise reverting a field to its
-          // pre-save value diffs to nothing and the revert never reaches disk.
-          pending.baseline = snapshot
-          pending.savedVersion = v
+          const patch = await saveDraftSnapshot(pending, v, snapshot, c.autosaveFailed)
 
           // Mirror the saved record into the shared cache so MCP/model surfaces
           // reflect the edit without their own refetch.
@@ -450,10 +435,14 @@ function ConfigSettingsInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; avoid re-scheduling autosave on locale change
   }, [config, draft, editsActiveAgent, onConfigSaved, owner, saveVersion])
 
-  const applyConfig = (next: HermesConfigRecord) => {
+  /** *removed*: entries the user deleted in this edit (saved as `unset`, see saveDraftSnapshot). */
+  const applyConfig = (next: HermesConfigRecord, removed: readonly string[][] = []) => {
     if (!draft.current) {
       return
     }
+
+    const version = draft.current.version + 1
+    draft.current.removals.push(...removed.map(path => ({ path, version })))
 
     draft.current.config = next
     draft.current.version += 1
@@ -461,7 +450,7 @@ function ConfigSettingsInner({
     setSaveVersion(draft.current.version)
   }
 
-  const updateConfig = (next: HermesConfigRecord) => {
+  const updateConfig = (next: HermesConfigRecord, removed?: readonly string[][]) => {
     // Guard the single most destructive config edit: clearing the entire
     // "Enabled Toolsets" list silently disables memory, terminal, web search,
     // delegation, and most tools, and a stray select-all + Backspace can do it.
@@ -477,7 +466,7 @@ function ConfigSettingsInner({
       return
     }
 
-    applyConfig(next)
+    applyConfig(next, removed)
   }
 
   const sectionFields = useMemo(() => {

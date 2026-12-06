@@ -40,6 +40,9 @@ from pathlib import Path
 
 POLL_SECONDS = 0.25
 REPORT_SECONDS = 30.0
+# Another run's scan holds acquire.lock for milliseconds; a run that cannot take it
+# for this long is queued behind a run waiting on a full pool.
+CONTENDED_GRACE_SECONDS = 1.0
 
 
 class CallerGone(Exception):
@@ -160,6 +163,7 @@ def acquire(
     """Lock this run's share of the pool, waiting while every slot is held. Returns the fds."""
     turn = None
     reported = None
+    started = time.monotonic()
     try:
         while True:
             if turn is None:
@@ -169,7 +173,9 @@ def acquire(
                 if held:
                     return held
             now = time.monotonic()
-            if reported is None or now - reported >= REPORT_SECONDS:
+            # Without the turn lock this run has not seen the pool yet.
+            quiet = turn is None and now - started < CONTENDED_GRACE_SECONDS
+            if not quiet and (reported is None or now - reported >= REPORT_SECONDS):
                 reported = now
                 _report_waiting(pool_dir, size, hint)
             _pause(stdin_fd)

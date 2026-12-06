@@ -167,7 +167,9 @@ def _resolve_gateway(home: Path, settle_s: float | None = None, *, start: bool =
     deadline = time.monotonic() + (_SETTLE_S if settle_s is None else settle_s)
     while True:
         left = max(deadline - time.monotonic(), 0.5)
-        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True) if why is None and start
+        # Sessions only: a user who never started a gateway must not wake its messaging bots or cron.
+        found = (ensure_gateway_runtime(owner_home, timeout=left, idle_exit=True, sessions_only=True)
+                 if why is None and start
                  else discover_gateway_endpoint(owner_home, timeout=min(left, 5.0)))
         if attachable(found) or found.state not in {"draining", "starting"} or time.monotonic() >= deadline:
             break

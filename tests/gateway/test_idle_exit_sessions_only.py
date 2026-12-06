@@ -1,0 +1,328 @@
+"""``gateway run --sessions-only``: the dashboard relay's on-demand gateway wakes no bot and no cron.
+
+A user who only runs a standalone ``hermes dashboard``/``hermes serve`` (no gateway service) has the
+relay start ``gateway run --idle-exit`` for its chats. That daemon must still own sessions (control
+socket, local API, manual Run now) but must not connect messaging platforms or start the cron ticker.
+A full gateway the user starts later (Desktop, ``hermes webapp``, ``hermes gateway run``) replaces it.
+"""
+from __future__ import annotations
+
+import asyncio
+import types
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from gateway import run_sessions_only
+from hermes_cli import gateway_runtime as runtime
+from hermes_cli import gateway_runtime_replace as replace
+from hermes_cli.gateway_runtime import GatewayDiscovery, GatewayEndpoint
+
+
+@pytest.fixture(autouse=True)
+def _reset_mode():
+    run_sessions_only.reset_sessions_only()
+    yield
+    run_sessions_only.reset_sessions_only()
+
+
+def _ready(home: Path, *, sessions_only: bool = False) -> GatewayDiscovery:
+    return GatewayDiscovery("ready", GatewayEndpoint(
+        profile_id=str(home), instance_id="i", authority_epoch=1, runtime_protocol=1,
+        api_origin="http://127.0.0.1:1", supervisor="none",
+        capabilities=frozenset({"session-authority-v1"}), sessions_only=sessions_only))
+
+
+# ── the gateway side: no adapters, no cron ticker, sessions still served ─────────────────────
+
+
+def _runner(**extra):
+    platform = SimpleNamespace(enabled=True)
+    return SimpleNamespace(config=SimpleNamespace(platforms={"telegram": platform}), **extra)
+
+
+def test_sessions_only_runner_builds_no_primary_messaging_adapter():
+    from gateway.run import GatewayRunner
+
+    def _never(*_a, **_k):
+        raise AssertionError("a sessions-only gateway must not build a messaging adapter")
+
+    runner = _runner(_prepare_primary_adapter=_never, _primary_build_print=_never)
+    run_sessions_only.enable_sessions_only(runner)
+    result = asyncio.run(GatewayRunner._start_prefilter_platforms(runner))
+    assert result == (False, 0, [], [])
+
+
+def test_sessions_only_runner_builds_no_secondary_profile_adapter(tmp_path):
+    from gateway.run import GatewayRunner
+    runner = _runner()
+    run_sessions_only.enable_sessions_only(runner)
+    built = asyncio.run(GatewayRunner._prepare_one_profile_platform(
+        runner, "work", tmp_path, SimpleNamespace(value="telegram"), SimpleNamespace(enabled=True), True, {}))
+    assert built is None
+
+
+def test_sessions_only_runner_refuses_a_platform_reconcile():
+    from gateway.run import GatewayRunner
+    runner = _runner(_running=True)
+    run_sessions_only.enable_sessions_only(runner)
+    receipt = asyncio.run(GatewayRunner._reconcile_platforms(runner, None, reason="control-socket"))
+    assert receipt["applied"] is False
+    assert receipt["error"] == run_sessions_only.SESSIONS_ONLY_RECONCILE_ERROR
+
+
+class _Ticker:
+    built: list = []
+
+    def __init__(self, *a, **k):
+        _Ticker.built.append(k)
+
+    def start(self):
+        return None
+
+    def restart_if_dead(self):
+        return None
+
+    def is_alive(self):
+        return False
+
+
+def _start_cron(monkeypatch, tmp_path, *, sessions_only: bool):
+    from cron import scheduler_thread
+    from gateway import run as gateway_run
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _Ticker.built = []
+    housekeeping = []
+    monkeypatch.setattr(scheduler_thread, "SupervisedTickerThread", _Ticker)
+    monkeypatch.setattr(gateway_run, "_start_gateway_housekeeping",
+                        lambda *_a, **kw: housekeeping.append(kw))
+    monkeypatch.setattr(gateway_run, "_cron_tick_profile_homes", lambda config: [])
+    runner = types.SimpleNamespace(
+        config=types.SimpleNamespace(multiplex_profiles=False), adapters={}, _profile_adapters=None,
+        _primary_profile_name="default", _draining=False, _external_drain_active=False)
+    if sessions_only:
+        run_sessions_only.enable_sessions_only(runner)
+
+    async def _go():
+        return gateway_run._start_gateway_start_cron_and_housekeeping(runner)
+
+    cron_stop, provider, thread, house = asyncio.run(_go())
+    cron_stop.set()
+    house.join(timeout=5)
+    return runner, provider, thread, housekeeping
+
+
+def test_sessions_only_starts_no_cron_ticker_but_keeps_run_now(monkeypatch, tmp_path):
+    runner, provider, thread, housekeeping = _start_cron(monkeypatch, tmp_path, sessions_only=True)
+    assert _Ticker.built == []  # no scheduled ticks, no ticker respawn
+    assert thread is None
+    # Manual Run now (``cron-run-now``) admits through the provider the bootstrap published.
+    assert runner._cron_provider is provider and provider is not None
+    # Housekeeping still runs, with no misfire catch-up and no ticker supervisor.
+    assert housekeeping and housekeeping[0]["cron_provider"] is None and housekeeping[0]["cron_thread"] is None
+
+
+def test_full_gateway_still_starts_its_cron_ticker(monkeypatch, tmp_path):
+    _, provider, thread, housekeeping = _start_cron(monkeypatch, tmp_path, sessions_only=False)
+    assert len(_Ticker.built) == 1 and thread is not None
+    assert housekeeping[0]["cron_provider"] is provider and housekeeping[0]["cron_thread"] is thread
+
+
+def test_identify_and_status_carry_sessions_only_only_when_set():
+    from gateway.control_socket import build_identify_payload, build_status_payload
+    assert "sessions_only" not in build_identify_payload()
+    assert "sessions_only" not in build_status_payload()
+    run_sessions_only.enable_sessions_only(SimpleNamespace())
+    assert build_identify_payload()["sessions_only"] is True
+    assert build_status_payload()["sessions_only"] is True
+
+
+def test_start_gateway_forwards_sessions_only_to_the_bootstrap(monkeypatch):
+    from gateway import run as gateway_run, run_bootstrap
+    seen = {}
+
+    async def bootstrap(config, replace, verbosity, force, idle_exit, sessions_only=False):
+        seen.update(idle_exit=idle_exit, sessions_only=sessions_only)
+        return True
+
+    monkeypatch.setattr(run_bootstrap, "start_gateway", bootstrap)
+    assert asyncio.run(gateway_run.start_gateway(idle_exit=True, sessions_only=True)) is True
+    assert seen == {"idle_exit": True, "sessions_only": True}
+
+
+def test_cli_run_accepts_the_hidden_flag_and_passes_it(monkeypatch):
+    from hermes_cli import gateway as gateway_cli
+    calls = []
+    monkeypatch.setattr(gateway_cli, "_maybe_redirect_run_to_s6_supervision", lambda args: False)
+    monkeypatch.setattr(gateway_cli, "run_gateway", lambda *a, **k: calls.append(k))
+    gateway_cli._cmd_run(SimpleNamespace(idle_exit=True, sessions_only=True, quiet=True))
+    assert calls[0]["sessions_only"] is True and calls[0]["idle_exit"] is True
+
+
+# ── runtime metadata readers ─────────────────────────────────────────────────────────────────
+
+
+def _identify(home: Path, **extra) -> dict:
+    return {"runtime_protocol": 1, "served_profiles": [{"home": str(home), "profile_id": str(home)}],
+            "state": "ready", "capabilities": ["session-authority-v1"], "authority_epoch": 1,
+            "instance_id": "i", "api_origin": "http://127.0.0.1:9", "supervisor": "none", **extra}
+
+
+def test_endpoint_reads_sessions_only_and_defaults_it_off(tmp_path):
+    assert runtime._endpoint(_identify(tmp_path), tmp_path).endpoint.sessions_only is False
+    assert runtime._endpoint(_identify(tmp_path, sessions_only=True), tmp_path).endpoint.sessions_only is True
+    # Only a real ``true`` counts: junk from an odd peer never reads as sessions-only.
+    assert runtime._endpoint(_identify(tmp_path, sessions_only="yes"), tmp_path).endpoint.sessions_only is False
+
+
+# ── the client side: relay start, attach unchanged, full-gateway upgrade ─────────────────────
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    home = (tmp_path / ".hermes").resolve()
+    home.mkdir()
+    monkeypatch.setattr(runtime, "_update_fenced", lambda homes: False)
+    monkeypatch.setattr(runtime, "run_elsewhere_verdict", lambda h: None)
+    from hermes_cli import gateway_runtime_service as service
+    monkeypatch.setattr(service, "refresh_ready_owner_launcher", lambda h, observed: None)
+    return home
+
+
+def _script(monkeypatch, verdicts):
+    def discover(h, timeout=2.0):
+        return verdicts.pop(0) if len(verdicts) > 1 else verdicts[0]
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", discover)
+
+
+def _spawns(monkeypatch):
+    from hermes_cli import gateway_runtime_service as service, gateway_runtime_start as start
+    spawned = []
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda h, deadline: None)
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway",
+                        lambda h, deadline, **k: spawned.append(k) or SimpleNamespace(poll=lambda: None, pid=1))
+    monkeypatch.setattr(start, "stdio_log_size", lambda h: 0)
+    return spawned
+
+
+def _no_replace(monkeypatch):
+    def _never(h, *, deadline):
+        raise AssertionError("a running gateway must not be replaced here")
+    monkeypatch.setattr(replace, "replace_incompatible_owner", _never)
+
+
+def test_relay_ensures_with_sessions_only(monkeypatch, tmp_path):
+    from hermes_cli import web_server_session_relay as relay_mod
+    calls = []
+    monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+    monkeypatch.setattr(runtime, "run_elsewhere_verdict", lambda home: None)
+    monkeypatch.setattr(runtime, "ensure_gateway_runtime",
+                        lambda home, **k: calls.append(k) or _ready(tmp_path))
+    assert relay_mod._resolve_gateway(tmp_path).state == "ready"
+    assert calls[0]["idle_exit"] is True and calls[0]["sessions_only"] is True
+
+
+def test_relay_start_spawns_a_sessions_only_idle_gateway(home, monkeypatch):
+    _script(monkeypatch, [GatewayDiscovery("absent"), GatewayDiscovery("absent"), _ready(home, sessions_only=True)])
+    spawned = _spawns(monkeypatch)
+    result = runtime.ensure_gateway_runtime(home, timeout=5, idle_exit=True, sessions_only=True)
+    assert result.state == "ready"
+    assert spawned == [{"idle_exit": True, "sessions_only": True}]
+
+
+def test_relay_attaches_unchanged_to_a_running_full_gateway(home, monkeypatch):
+    _script(monkeypatch, [_ready(home)])
+    spawned = _spawns(monkeypatch)
+    _no_replace(monkeypatch)
+    result = runtime.ensure_gateway_runtime(home, timeout=5, idle_exit=True, sessions_only=True)
+    assert result.state == "ready" and result.endpoint.sessions_only is False
+    assert spawned == []
+
+
+def test_an_idle_exit_client_attaches_to_a_sessions_only_gateway(home, monkeypatch):
+    # The TUI / chat client: its sessions are served; it never stops the dashboard's gateway.
+    _script(monkeypatch, [_ready(home, sessions_only=True)])
+    spawned = _spawns(monkeypatch)
+    _no_replace(monkeypatch)
+    result = runtime.ensure_gateway_runtime(home, timeout=5, idle_exit=True)
+    assert result.state == "ready" and result.endpoint.sessions_only is True and spawned == []
+
+
+def test_a_full_gateway_caller_replaces_a_sessions_only_gateway(home, monkeypatch):
+    _script(monkeypatch, [_ready(home, sessions_only=True), GatewayDiscovery("absent"),
+                          GatewayDiscovery("absent"), _ready(home)])
+    spawned = _spawns(monkeypatch)
+    stopped = []
+    monkeypatch.setattr(replace, "replace_incompatible_owner", lambda h, *, deadline: stopped.append(h) or None)
+    result = runtime.ensure_gateway_runtime(home, timeout=5, idle_exit=False)
+    assert stopped == [home]
+    assert result.state == "ready" and result.endpoint.sessions_only is False
+    assert spawned == [{"idle_exit": False}]  # the full gateway: no --idle-exit, no --sessions-only
+
+
+def test_a_full_gateway_caller_starts_the_installed_service_after_the_upgrade(home, monkeypatch):
+    from hermes_cli import gateway_runtime_service as service
+    _script(monkeypatch, [_ready(home, sessions_only=True), GatewayDiscovery("absent"),
+                          GatewayDiscovery("absent"), _ready(home)])
+    spawned = _spawns(monkeypatch)
+    started = []
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda h, deadline: "unit")
+    monkeypatch.setattr(service, "start_existing_gateway_service", lambda s, deadline: started.append(s))
+    monkeypatch.setattr(replace, "replace_incompatible_owner", lambda h, *, deadline: None)
+    assert runtime.ensure_gateway_runtime(home, timeout=5).state == "ready"
+    assert started == ["unit"] and spawned == []
+
+
+def test_a_refused_upgrade_attaches_to_the_sessions_only_gateway(home, monkeypatch):
+    _script(monkeypatch, [_ready(home, sessions_only=True)])
+    spawned = _spawns(monkeypatch)
+    stops = []
+    monkeypatch.setattr(replace, "replace_incompatible_owner",
+                        lambda h, *, deadline: stops.append(h) or "owner_did_not_exit")
+    result = runtime.ensure_gateway_runtime(home, timeout=5)
+    assert result.state == "ready" and result.endpoint.sessions_only is True
+    assert stops == [home] and spawned == []  # tried once, never a stop loop or a second owner
+
+
+def test_spawn_command_carries_sessions_only_only_on_an_idle_exit_start(tmp_path, monkeypatch):
+    import subprocess
+    import time
+    from hermes_cli import gateway_runtime_start as start
+    commands = []
+
+    class _Popen:
+        pid = 1
+
+        def __init__(self, command, **_k):
+            commands.append(command)
+
+    monkeypatch.setattr(start.sys, "platform", "linux")
+    monkeypatch.setattr(subprocess, "Popen", _Popen)
+    monkeypatch.setattr(start, "reap_in_background", lambda child: None)
+    monkeypatch.setattr(start, "_daemon_python", lambda root, home: "python")
+    home = tmp_path / "profiles" / "p"
+    home.mkdir(parents=True)
+    for kwargs in ({"idle_exit": True, "sessions_only": True}, {"idle_exit": True}, {"sessions_only": True}):
+        start.spawn_unmanaged_gateway(home, deadline=time.monotonic() + 30, **kwargs)
+    assert ["--sessions-only" in c for c in commands] == [True, False, False]
+    assert "--idle-exit" in commands[0]
+
+
+def test_a_hand_run_full_gateway_replaces_a_sessions_only_one(monkeypatch):
+    from gateway import status
+    monkeypatch.setattr(status, "get_running_pid", lambda *a, **k: 4242)
+    monkeypatch.setattr(status, "_read_pid_record", lambda *a, **k: {
+        "pid": 4242, "argv": ["hermes", "gateway", "run", "--quiet", "--idle-exit", "--sessions-only"]})
+    assert run_sessions_only.running_gateway_is_sessions_only() is True
+    monkeypatch.setattr(status, "_read_pid_record", lambda *a, **k: {
+        "pid": 4242, "argv": ["hermes", "gateway", "run", "--replace"]})
+    assert run_sessions_only.running_gateway_is_sessions_only() is False
+
+
+def test_update_restart_keeps_a_sessions_only_gateway_sessions_only():
+    from hermes_cli import gateway as gateway_cli
+    args = gateway_cli._gateway_run_args_for_profile("default", idle_exit=True, sessions_only=True)
+    assert "--sessions-only" in args and "--idle-exit" in args
+    assert "--sessions-only" not in gateway_cli._gateway_run_args_for_profile("default", idle_exit=True)
+    assert "--sessions-only" not in gateway_cli._gateway_run_args_for_profile("default", sessions_only=True)

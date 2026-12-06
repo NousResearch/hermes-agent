@@ -1,0 +1,77 @@
+"""``gateway run --sessions-only``: a session owner that wakes no messaging bot and no cron ticker.
+
+A standalone ``hermes dashboard``/``hermes serve`` hands its chats to the gateway through the session
+relay, which starts an on-demand ``gateway run --idle-exit`` when none runs. For a user who never
+installed or started a gateway, that daemon must serve sessions only: the local API and WebSocket, the
+control socket, the session store, approvals and the dashboard's manual Run now. It must not connect
+the profile's messaging platforms (Telegram, Discord, Slack, ...) or start the scheduled cron ticker,
+which that user never asked to run.
+
+The mode is published live on the control socket (``identify``/``status`` carry ``sessions_only: true``)
+and in ``gateway.pid``'s ``argv``; never in ``gateway_state.json``, whose snapshot is merged across lives.
+A client that wants the full gateway (``ensure_gateway_runtime`` with ``idle_exit`` and ``sessions_only``
+both False: Desktop, ``hermes webapp``) replaces a sessions-only owner instead of attaching to it.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+SESSIONS_ONLY_FLAG = "--sessions-only"
+
+# Process-wide: one gateway process runs one mode, and ``identify`` has no runner to ask.
+_active = False
+
+
+def enable_sessions_only(runner: Any) -> None:
+    """Mark this process (and *runner*) as a sessions-only gateway; called once, before ``runner.start``."""
+    global _active
+    _active = True
+    runner._sessions_only = True
+    logger.info("Sessions-only gateway: messaging platforms and the cron ticker stay off "
+                "(manual Run now still works)")
+
+
+def apply_sessions_only(runner: Any, sessions_only: bool) -> None:
+    """The bootstrap's one call: enable the mode when ``gateway run --sessions-only`` asked for it."""
+    if sessions_only:
+        enable_sessions_only(runner)
+
+
+def reset_sessions_only() -> None:
+    """Forget the mode (tests, and a later in-process run that is not sessions-only)."""
+    global _active
+    _active = False
+
+
+def sessions_only_active() -> bool:
+    return _active
+
+
+def runner_sessions_only(runner: Any) -> bool:
+    """Whether *runner* serves sessions only (no messaging adapters may start)."""
+    return getattr(runner, "_sessions_only", False) is True
+
+
+def identity_fields() -> dict[str, Any]:
+    """Extra ``identify``/``status`` fields: absent for a full gateway, so existing readers see no change."""
+    return {"sessions_only": True} if _active else {}
+
+
+def running_gateway_is_sessions_only() -> bool:
+    """This profile's live gateway is a ``gateway run --sessions-only`` (its PID record's argv): a full
+    ``gateway run`` the user starts replaces it instead of refusing as a duplicate."""
+    from gateway.status import _read_pid_record, get_running_pid
+    try:
+        pid = get_running_pid()
+        record = _read_pid_record() if pid is not None else None
+    except (OSError, ValueError, TypeError):
+        return False
+    argv = record.get("argv") if isinstance(record, dict) and record.get("pid") == pid else None
+    return isinstance(argv, list) and SESSIONS_ONLY_FLAG in argv
+
+
+SESSIONS_ONLY_RECONCILE_ERROR = ("this gateway serves sessions only (started for the dashboard); "
+                                 "start the full gateway to run messaging platforms: hermes gateway start")

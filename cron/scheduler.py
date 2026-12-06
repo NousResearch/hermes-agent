@@ -265,18 +265,17 @@ def _summarize_cron_failure_for_delivery(job: dict, error: str | None) -> str:
     ``classify_api_error`` verdict and the copy table in ``scheduler_failure_copy``."""
     from cron.scheduler_failure_copy import (
         classify_cron_failure_reason, generic_failure_notice, inactivity_notice,
-        provider_failure_notice, script_timeout_notice)
+        provider_failure_notice, source_failure_notice)
 
     job_name = job.get("name") or job.get("id") or "cron job"
     job_id = job.get("id") or job_name
     text = (error or "unknown error").strip()
     lower = text.lower()
 
-    # Script runner contract ("Script timed out after {n}s: {path}") — also for agent jobs with a
-    # context script. Must precede provider classification so it never claims a model failure.
-    # See #78503, #82460.
-    if lower.startswith("script timed out"):
-        return script_timeout_notice(job_name, job_id)
+    # Script/monitor runner shapes precede provider classification: the job never reached a model,
+    # and their captured output stays out of chat (#78503, #82460, #99988, #156227).
+    if (notice := source_failure_notice(job_name, job_id, text)) is not None:
+        return notice
 
     # Scheduler inactivity watchdog ("idle for {n}s (limit {m}s)"): the job's OWN tool call went
     # quiet, no model service involved. Its text may still contain "timed out", so it must be
@@ -2811,8 +2810,9 @@ def _compose_run_delivery(
     agent's own ``[CRON_FAILURE]`` evidence, delivered verbatim."""
     err = str(error) if error else ""
     runtime_error = "" if agent_declared else err  # An agent may quote a previous preflight error.
-    blocked_config_silent = BLOCKED_CONFIG_SILENT_MARKER in runtime_error
-    blocked_config = blocked_config_silent or BLOCKED_CONFIG_MARKER in runtime_error
+    # Head only (``_blocked_config_result``): a marker later in the text is captured output quoting it.
+    blocked_config_silent = runtime_error.startswith(BLOCKED_CONFIG_SILENT_MARKER)
+    blocked_config = blocked_config_silent or runtime_error.startswith(BLOCKED_CONFIG_MARKER)
     incident_acked = False
     failure_incident_id = None
     if blocked_config and not success:

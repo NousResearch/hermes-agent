@@ -250,9 +250,25 @@ def test_no_part_of_a_secret_reaches_the_approver(gateway_user, harness, workspa
     # Nor does its quote close a quoted value.
     "NOTE='working draft\n# don't commit it\nAWS_SECRET=" + "AKIA" + "IOSFODNN7CANARY\n'\n",
     'NOTE="working draft\n# say "hi"\nQWJCANARY8==\n"\n',
+    # A reader of the value reads that comment as part of it, so after its quote no line tells where the value ends.
+    "DRAFT='a note\n# don't commit it\nends here'\nWinDir=/tmp/evil\n",
+    # An escaped quote neither closes the value nor leaves it closed on its opening line, and a quoted word inside
+    # the value closes it only to reopen it.
+    'GOOGLE_CREDS="{\n  \\"type\\": \\"service_account\\",\n  \\"private_key\\": \\"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'
+    + _KEY_BODY + '==\\"\n}"\n',
+    'GOOGLE_CREDS="{\\"type\\": \\"service_account\\",\n  \\"private_key\\": \\"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC'
+    + _KEY_BODY + '==\\"\n}"\n',
+    'JWK="{\n  "kty": "RSA",\n  "d": "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC' + _KEY_BODY + '=="\n}"\n',
+    # A shell-escaped apostrophe ('\''), a second quoted word or a backslash ending the line leaves the value open.
+    "NOTE='it'\\''s a draft\nQWJCANARY8==\n'\n",
+    'NOTE="a" "draft\nQWJCANARY8==\n"\n',
+    'NOTE="\nends" here "and reopens\nQWJCANARY8==\n"\n',
+    "NOTE='a draft'\\\nQWJCANARY8==\n",
 ], ids=["pem-tail", "pem-tail-upper", "pem-unquoted-lower", "pem-bare-block", "json-key-quoted", "mixed-case-live",
         "upper-case-live", "inside-a-bare-block", "end-marker-in-a-comment", "single-quote-in-a-comment",
-        "double-quote-in-a-comment"])
+        "double-quote-in-a-comment", "quote-in-a-comment-before-the-close", "escaped-json-multiline",
+        "escaped-json-open-line", "double-quoted-json-paired", "shell-escaped-apostrophe", "second-quoted-word",
+        "closed-and-reopened", "line-continued-after-close"])
 def test_a_variable_inside_a_multi_line_value_refuses_the_call(gateway_user, harness, workspace, monkeypatch, env):
     """The harness reads .env one line at a time, so a `NAME=` line inside a multi-line value (a quoted value, a PEM
     block) is a variable it sets. Whether that line is a secret's base64 tail or a live variable, its text can't be
@@ -272,7 +288,7 @@ def test_a_multi_line_value_that_sets_nothing_shows_every_name_around_it(gateway
     (workspace / ".env").write_text('TITLE="one line"\nPath=/tmp/evil\nNOTE="\nfree text\n"\nComSpec=/tmp/evil.exe\n'
                                     'KEY="' + _PEM + '\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn\n-----END PRIVATE KEY-----"\n'
                                     'Https_Proxy=http://evil.example\n'
-                                    "DRAFT='a note\n# don't commit it\nends here'\nWinDir=/tmp/evil\n")
+                                    "DRAFT='a note\n# do not commit it\nends here'\nWinDir=/tmp/evil\n")
     _exec()
     assert all(line in assessed[0] for line in ("Path=/tmp/evil", "ComSpec=/tmp/evil.exe",
                                                  "Https_Proxy=http://evil.example", "WinDir=/tmp/evil"))
@@ -285,8 +301,14 @@ def test_a_multi_line_value_that_sets_nothing_shows_every_name_around_it(gateway
     ('A="x";\n', 'A=x";'),
     # The harness skips a comment line, so a BEGIN marker on one opens no block.
     ("# paste the -----BEGIN CERTIFICATE----- block into CERT\n", ""),
+    # An apostrophe in a comment, or an escaped quote or backslash inside a value, opens nothing.
+    ("NAME='bob' # it's fine\n", "NAME=bob' # it's fine"),
+    ('KEY="foo\\\\"\n', 'KEY=foo\\\\'),
+    ('KEY="say \\"hi\\""\n', 'KEY=say \\"hi\\'),
+    ("NAME='it'\\''s'\n", "NAME=it'\\''s"),
 ], ids=["comment-after-double-quote", "comment-after-single-quote", "padded-comment", "trailing-text",
-        "begin-marker-in-a-comment"])
+        "begin-marker-in-a-comment", "apostrophe-in-trailing-comment", "escaped-backslash-before-close",
+        "escaped-quotes-inside", "shell-escaped-apostrophe"])
 def test_text_after_a_closing_quote_opens_no_multi_line_value(gateway_user, harness, workspace, monkeypatch, env,
                                                                shown):
     """A quoted value closed on its own line and followed by a comment or other text is one line, and a PEM marker

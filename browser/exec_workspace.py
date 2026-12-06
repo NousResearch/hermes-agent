@@ -82,6 +82,46 @@ class WorkspaceSnapshot:
         return WorkspaceSnapshot.read(workspace) == self
 
 
+_CONTINUED = "\\"  # in place of an open quote: a backslash outside quotes ended the line, which goes on in the next
+
+
+@dataclass(frozen=True)
+class _QuoteDialect:
+    """How one reader of a ``.env`` the author may have written it for reads quotes: where a backslash escapes the
+    next character (``None`` is outside quotes), and whether the line goes on after a value's closing quote."""
+
+    escapes_in: frozenset[Optional[str]]
+    reads_past_close: bool
+
+    def open_quote(self, text: str, quote: Optional[str]) -> Optional[str]:
+        """The quote still open at the end of ``text`` read from inside ``quote`` (None: outside any quote), or
+        ``_CONTINUED``."""
+        quote = None if quote == _CONTINUED else quote
+        escaped = False
+        for index, char in enumerate(text):
+            if escaped:
+                escaped = False
+            elif char == "\\" and quote in self.escapes_in:
+                escaped = True
+            elif quote is not None:
+                if char == quote and not self.reads_past_close:
+                    return None
+                quote = None if char == quote else quote
+            elif char == "#" and (index == 0 or text[index - 1].isspace()):
+                break
+            elif char in ("'", '"'):
+                quote = char
+        return _CONTINUED if escaped and quote is None else quote
+
+
+# A line is inside a multi-line value when any of these readers would leave a quote open before it: a shell sourcing
+# the file (escapes outside quotes and in double quotes, quotes reopen after a close, a backslash ending a line outside
+# quotes continues it, ` #` starts a comment) and python-dotenv (escapes in either quote; after the closing quote the
+# line is a comment or an error). A quote inside an unquoted value opens nothing: only a shell reads one that way.
+_QUOTE_DIALECTS = (_QuoteDialect(frozenset({None, '"'}), reads_past_close=True),
+                   _QuoteDialect(frozenset({'"', "'"}), reads_past_close=False))
+
+
 def _env_listing(text: str) -> str:
     """A workspace ``.env`` as the harness parses it (``browser_harness.helpers._load_env_file``): one
     ``KEY=value`` per line it would set, comments and lines without ``=`` dropped. Each line is redacted on its
@@ -93,16 +133,18 @@ def _env_listing(text: str) -> str:
     tell which (``Https_Proxy`` is live to urllib, ``QWJ0==`` reads as a name): it can be neither shown nor
     hidden, so the listing refuses."""
     shown, seen = [], set()
-    quote = None  # the quote a value opened on an earlier line and has not closed yet
+    quotes = (None,) * len(_QUOTE_DIALECTS)  # per reader, the quote a value opened on an earlier line, still open
     pem = False  # inside a PEM block a line opened and no line has closed yet
+    lost = False  # a quote on a comment line inside a value left no telling where the value ends
     for number, line in enumerate(text.splitlines(), 1):
         line = line.strip()
-        in_value = quote is not None or pem
-        # The harness skips a comment line, so a quote or PEM marker on one opens or closes nothing.
+        in_value = any(quotes) or pem or lost
+        # The harness skips a comment line, so a quote or PEM marker on one opens or closes nothing for it. A reader
+        # of a quoted value reads the line as part of the value, though, so a quote there may end it or not.
         if line.startswith("#"):
+            lost = lost or (any(quotes) and ("'" in line or '"' in line))
             continue
-        if quote is not None and quote in line:
-            quote = None
+        quotes = tuple(quote and dialect.open_quote(line, quote) for dialect, quote in zip(_QUOTE_DIALECTS, quotes))
         if _PEM_BEGIN in line or _PEM_END in line:
             pem = line.rfind(_PEM_BEGIN) > line.rfind(_PEM_END)
         if not line or "=" not in line:
@@ -111,10 +153,10 @@ def _env_listing(text: str) -> str:
             raise UnshowableWorkspaceFile(f"line {number} of the workspace .env is inside a multi-line value, and the "
                                           "harness, which reads .env one line at a time, would set it as a variable")
         key, value = (part.strip() for part in line.split("=", 1))
-        # The quote opens a multi-line value only if it does not recur on the line: `"v" # c` and `"v";` close
-        # where they open, as the closer above accepts the quote anywhere on a line.
-        if value[:1] in ("'", '"') and value[0] not in value[1:]:
-            quote = value[0]
+        # A value that starts with a quote is multi-line when any reader leaves a quote open at the end of the line:
+        # `"v" # c`, `"v";`, `"a \"b\""` and `'it'\''s'` close on their line, `"{\"k\": 1,` and `"a" "b` do not.
+        if value[:1] in ("'", '"'):
+            quotes = tuple(dialect.open_quote(value, None) for dialect in _QUOTE_DIALECTS)
         name, assignment = key, f"{key}={value.strip(chr(34)).strip(chr(39))}"
         # Where the redactor finds a secret it can mask part of a value the harness sets whole (` #x` is not a
         # comment there) or the name itself (a token left of `=`): show none of the value, and the name masked.

@@ -258,7 +258,8 @@ def _scan_discovered_repos_remote(conn, policy: dict) -> bool:
         if err.filename and _is_excluded(err.filename):
             return
         authoritative = False
-        logger.debug("discover_repos scan could not read %s", err.filename, exc_info=err)
+        logger.debug(  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            "discover_repos scan could not read %s", err.filename, exc_info=err)
     for root in roots:
         if not os.path.isdir(root):
             # `os.walk` on a missing root yields nothing; an unmounted volume must not wipe.

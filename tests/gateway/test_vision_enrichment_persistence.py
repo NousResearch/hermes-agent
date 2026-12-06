@@ -164,17 +164,87 @@ async def test_stored_row_is_clean_and_sidecar_replays_byte_identical(
     assert captured[1]["input"][:len(captured[0]["input"])] == captured[0]["input"]
 
 
-def test_timestamp_change_still_drops_a_sidecar_without_the_current_stamp():
-    """A sidecar sent with no stamp (toggle turned on later) or another stamp is rewritten, as before."""
+def test_an_image_sidecar_sent_without_the_row_stamp_is_restamped_not_dropped():
+    """Turned on after the turn, or another stamp: the description stays, under the row's own stamp."""
+    from gateway.message_timestamps import format_message_timestamp, render_user_content_with_timestamp
+    from hermes_time import get_timezone
+    note = "[The user sent an image~ Here's what I can see:\nA red bicycle.]"
     row = {"role": "user", "content": "caption\n@image:/x.png", "timestamp": STAMP,
-           "api_content": "[The user sent an image~ ...]\n\ncaption"}
-    replay, _ = _build_gateway_agent_history([row], inject_timestamps=True)
-    assert "api_content" not in replay[0] and replay[0]["content"].endswith("caption\n@image:/x.png")
-    other_stamp = dict(row, api_content="[Mon 2001-01-01 00:00 UTC] [The user sent an image~ ...]\n\ncaption")
-    replay, _ = _build_gateway_agent_history([other_stamp], inject_timestamps=True)
-    assert "api_content" not in replay[0]
+           "api_content": f"{note}\n\ncaption"}
+    stamp = format_message_timestamp(STAMP, tz=get_timezone())
+    other = dict(row, api_content=render_user_content_with_timestamp(row["api_content"], STAMP - 3600, tz=UTC))
+    no_ref = dict(row, content="caption")  # a relay URL that was never localized gets no @image: ref
+    for stored in (row, other, no_ref):
+        replay, _ = _build_gateway_agent_history([stored], inject_timestamps=True)
+        assert replay[0]["api_content"] == f"{stamp} {note}\n\ncaption"
+        assert replay[0]["content"] == f"{stamp} {stored['content']}"
     replay, _ = _build_gateway_agent_history([row], inject_timestamps=False)
     assert replay[0]["api_content"] == row["api_content"]
+    for text in ("hi", "```\n@image:/x.png\n```"):  # text rows keep main's drop
+        plain = {"role": "user", "content": text, "timestamp": STAMP, "api_content": f"[System note: stale.]\n\n{text}"}
+        replay, _ = _build_gateway_agent_history([plain], inject_timestamps=True)
+        assert "api_content" not in replay[0]
+
+
+def test_a_recovery_wrapped_sidecar_replays_its_sent_bytes():
+    """Recovery turns now store the durable text; the stamped text they sent sits after the system note."""
+    from gateway.message_timestamps import render_user_content_with_timestamp
+    from hermes_time import get_timezone
+    stamped = render_user_content_with_timestamp("[The user sent an image~ ...]\n\ncaption", STAMP, tz=get_timezone())
+    row = {"role": "user", "content": "caption\n@image:/x.png", "timestamp": STAMP,
+           "api_content": f"[System note: The previous turn was interrupted.]\n\n{stamped}"}
+    replay, _ = _build_gateway_agent_history([row], inject_timestamps=True)
+    assert replay[0]["api_content"] == row["api_content"]
+
+
+@pytest.mark.asyncio
+async def test_queued_follow_up_keeps_the_description_on_stamped_replay(monkeypatch, tmp_path, chat_agent):
+    """The queued follow-up path (run_turn.py) stores durable_user_text and never stamps its model text."""
+    from gateway.run_inbound_media import durable_user_text
+    monkeypatch.setattr("tools.vision_tools.vision_analyze_tool", _vision("ok"))
+    image = _image(tmp_path)
+    source = SessionSource(platform=Platform.LOCAL, chat_id="desk", chat_type="dm", user_id="u1")
+    event = MessageEvent(text="and this one?", source=source, message_type=MessageType.PHOTO,
+                         media_urls=[str(image)], media_types=["image/jpeg"])
+    message = await _runner()._prepare_inbound_message_text(event=event, source=source, history=[])
+    make_agent, _captured, db, sid = chat_agent
+    assert make_agent().run_conversation(message, conversation_history=[], task_id="t1",
+                                         persist_user_message=durable_user_text(event, message))["completed"]
+    from gateway.message_timestamps import format_message_timestamp
+    from hermes_time import get_timezone
+    rows = conversation(db, sid)
+    replay, _ = _build_gateway_agent_history(rows, inject_timestamps=True)
+    stamp = format_message_timestamp(next(r for r in rows if r["role"] == "user")["timestamp"], tz=get_timezone())
+    assert "A red bicycle against a brick wall." in message
+    assert replay[0]["api_content"] == f"{stamp} {message}"
+
+
+@pytest.mark.asyncio
+async def test_retry_refuses_the_image_turn_like_a_native_image_turn(monkeypatch, tmp_path):
+    """/retry re-sends stored text as a TEXT event: the image and its description would both be gone."""
+    from unittest.mock import AsyncMock, MagicMock
+    _image_path, message, persist, _ts = await _prepare(monkeypatch, tmp_path, "what is this?", "ok")
+    session_entry = SimpleNamespace(session_id="sid", last_prompt_tokens=123)
+    facade = SimpleNamespace(
+        _store=MagicMock(), get_or_create_session=AsyncMock(return_value=session_entry),
+        load_transcript=AsyncMock(return_value=[{"role": "user", "content": persist, "api_content": message},
+                                                {"role": "assistant", "content": "a bicycle"}]),
+        rewrite_transcript=AsyncMock(return_value=True))
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.session_store, runner._async_session_store, runner._handle_message = facade._store, facade, AsyncMock()
+    result = await runner._handle_retry_command(
+        MessageEvent(text="/retry", message_type=MessageType.TEXT, source=MagicMock()))
+    assert result.startswith("Cannot retry that message safely:")
+    runner._handle_message.assert_not_awaited()
+    facade.rewrite_transcript.assert_not_awaited()
+    # Typed text that only quotes the syntax, and a row stored before this change (note in content), still retry.
+    runner._handle_message.return_value = "answer"
+    for row in ({"role": "user", "content": "how do I attach one?\n@image:/x.png"},
+                {"role": "user", "content": message, "api_content": f"[Mon 2026-12-07 10:00:00 UTC] {message}"}):
+        facade.load_transcript.return_value[0] = row
+        result = await runner._handle_retry_command(
+            MessageEvent(text="/retry", message_type=MessageType.TEXT, source=MagicMock()))
+        assert result == "answer" and runner._handle_message.await_args.args[0].text == row["content"]
 
 
 @pytest.mark.asyncio

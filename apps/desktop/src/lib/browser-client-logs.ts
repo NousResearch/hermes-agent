@@ -127,12 +127,15 @@ const API_QUERY_STRING_RE = /(\/api(?:\/[^\s?#"'<>]*)?\?)(?!\[REDACTED\](?:[\s#"
 const RAW_URL_PARAM_RE = /([?#&;])([A-Za-z0-9_.~+%-]+)=([^?#&;\s"'<>]*)/g
 const ENCODED_URL_PARAM_RE =
   /(%(?:25)?(?:3f|23|26|3b))((?:(?!%(?:25)?3d|%(?:25)?(?:3f|23|26|3b))[^\s"'<>]){1,160}?)(%(?:25)?3d|=)(.*?)(?=%(?:25)?(?:3f|23|26|3b)|[\s"'<>]|$)/gi
+// Match double- and single-quoted secrets independently (allowing the opposite quote inside),
+// and fail closed when a closing quote was stripped by an upstream length cap or line break.
+const QUOTED_SECRET_VALUE = `(?:(")(?!\\[REDACTED\\]")(?:\\\\[^\\r\\n]|[^"\\\\\\r\\n])*\\\\?"?|(')(?!\\[REDACTED\\]')(?:\\\\[^\\r\\n]|[^'\\\\\\r\\n])*\\\\?'?)`
 const NEXT_KV_LOOKAHEAD = '[A-Za-z_][A-Za-z0-9_.-]*(?:[ \\t]*=|:[ \\t])'
 // Disjoint non-whitespace + horizontal-space runs: linear-time capture of multi-word bare values
 // stopping cleanly before structural delimiters, newlines, or the next `key=val` / `key: val` pair.
 const BARE_VALUE_SEGMENT = `[^\\s,}\\]"';]+(?:[ \\t]+(?!${NEXT_KV_LOOKAHEAD})[^\\s,}\\]"';]+)*`
 const QUOTED_HEADER_RE = new RegExp(
-  `(["']?(?:${SENSITIVE_HEADER_PATTERN})["']?\\s*[:=]\\s*)(["'])(?!\\[REDACTED\\]\\2)((?:\\\\.|[^"'\\\\\\r\\n])*)\\2`,
+  `(["']?(?:${SENSITIVE_HEADER_PATTERN})["']?[ \\t]*[:=][ \\t]*)${QUOTED_SECRET_VALUE}`,
   'gi'
 )
 const COOKIE_HEADER_PAIRS_RE = /(\b(?:set-)?cookie\s*:\s*)(?!\[REDACTED\])([!#$%&'*+\-.^_`|~0-9A-Za-z]+=[^\r\n}"']+)/gi
@@ -143,7 +146,7 @@ const BARE_HEADER_RE = new RegExp(
 const BEARER_BASIC_RE =
   /(\b(?:Bearer|Basic)\s+)(?!(?:realm|scope|error|error_description|error_uri)=)(?!\[REDACTED\])([A-Za-z0-9._~+/=-]{8,}(?::[A-Za-z0-9._~+/=-]+)*)/gi
 const QUOTED_ASSIGNMENT_RE = new RegExp(
-  `(["']?\\b(?:${SENSITIVE_ASSIGNMENT_KEYS})\\b["']?\\s*[:=]\\s*)(["'])(?!\\[REDACTED\\]\\2)((?:\\\\.|[^"'\\\\\\r\\n])*)\\2`,
+  `(["']?\\b(?:${SENSITIVE_ASSIGNMENT_KEYS})\\b["']?[ \\t]*[:=][ \\t]*)${QUOTED_SECRET_VALUE}`,
   'gi'
 )
 const BARE_ASSIGNMENT_RE = new RegExp(
@@ -211,6 +214,12 @@ function redactUrlParams(input: string): string {
   return text
 }
 
+function replaceQuotedSecret(_match: string, prefix: string, doubleQuote?: string, singleQuote?: string): string {
+  const quote = doubleQuote ?? singleQuote ?? '"'
+
+  return `${prefix}${quote}${REDACTED}${quote}`
+}
+
 function isSensitiveObjectKey(key: string): boolean {
   return SENSITIVE_OBJECT_KEY_NAMES.has(key.toLowerCase().replace(/[^a-z0-9]/g, ''))
 }
@@ -227,11 +236,11 @@ export function redactBrowserLogText(input: string): string {
     text = text.replace(SSH_PASSWORD_TARGET_RE, `$1:${REDACTED}`)
     text = text.replace(API_QUERY_STRING_RE, `$1${REDACTED}`)
     text = redactUrlParams(text)
-    text = text.replace(QUOTED_HEADER_RE, `$1$2${REDACTED}$2`)
+    text = text.replace(QUOTED_HEADER_RE, replaceQuotedSecret)
     text = text.replace(COOKIE_HEADER_PAIRS_RE, `$1${REDACTED}`)
     text = text.replace(BARE_HEADER_RE, `$1${REDACTED}`)
     text = text.replace(BEARER_BASIC_RE, `$1${REDACTED}`)
-    text = text.replace(QUOTED_ASSIGNMENT_RE, `$1$2${REDACTED}$2`)
+    text = text.replace(QUOTED_ASSIGNMENT_RE, replaceQuotedSecret)
     text = text.replace(BARE_ASSIGNMENT_RE, `$1${REDACTED}`)
     text = text.replace(VENDOR_TOKEN_RE, REDACTED)
     text = text.replace(EMAIL_ADDRESS_RE, REDACTED_EMAIL)

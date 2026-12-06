@@ -140,6 +140,47 @@ describe('redactBrowserLogText', () => {
       expect(redactBrowserLogText(redacted)).toBe(redacted)
     }
   })
+
+  it('redacts mixed-quote and unterminated quoted secrets without losing idempotency', () => {
+    const cases: Array<{ expected: string; input: string; leaks: string[] }> = [
+      {
+        expected: 'password="[REDACTED]" status=200',
+        input: 'password="don\'t-share-this" status=200',
+        leaks: ['don\'t', 'share', 'this']
+      },
+      {
+        expected: 'password=\'[REDACTED]\' status=200',
+        input: 'password=\'say "secret" now\' status=200',
+        leaks: ['say', 'secret', 'now']
+      },
+      {
+        expected: 'X-API-Key: "[REDACTED]" status=401',
+        input: 'X-API-Key: "don\'t-leak-header" status=401',
+        leaks: ['don\'t', 'leak', 'header']
+      },
+      {
+        expected: 'password="[REDACTED]"\nnext=ok',
+        input: 'password="unterminated-secret-tail\nnext=ok',
+        leaks: ['unterminated', 'secret', 'tail']
+      },
+      {
+        expected: 'X-Hermes-Session-Token: \'[REDACTED]\'',
+        input: 'X-Hermes-Session-Token: \'unterminated-session-token\\',
+        leaks: ['unterminated', 'session', 'token']
+      }
+    ]
+
+    for (const { expected, input, leaks } of cases) {
+      const redacted = redactBrowserLogText(input)
+      expect(redacted).toBe(expected)
+
+      for (const piece of leaks) {
+        expect(redacted).not.toContain(piece)
+      }
+
+      expect(redactBrowserLogText(redacted)).toBe(redacted)
+    }
+  })
 })
 
 describe('createBrowserClientLogs', () => {
@@ -177,6 +218,29 @@ describe('createBrowserClientLogs', () => {
     expect(line).toContain('enabled: true')
     expect(line).toContain('password: false')
     expect(line).toContain('token: null')
+
+    logs.dispose()
+  })
+
+  it('masks quoted secrets whose closing quote is cut off by argument or logLine input caps', () => {
+    const fakeConsole = createFakeConsole()
+    const fakeWindow = createFakeWindow()
+
+    const logs = createBrowserClientLogs({
+      targetConsole: fakeConsole.console,
+      targetWindow: fakeWindow
+    })
+
+    // Exceeds MAX_ARG_CHARS * 3 (3,000), slicing off the closing quote before redaction.
+    fakeConsole.console.error(`password="${'topsecret'.repeat(500)}"`)
+    // Exceeds logLine's 6,000-char cap, slicing off the closing quote before redaction.
+    logs.logLine(`X-API-Key: '${'capcutkey'.repeat(1_000)}'`)
+
+    const joined = logs.getLines().join('\n')
+    expect(joined).toContain('password="[REDACTED]"')
+    expect(joined).toContain("X-API-Key: '[REDACTED]'")
+    expect(joined).not.toContain('topsecret')
+    expect(joined).not.toContain('capcutkey')
 
     logs.dispose()
   })

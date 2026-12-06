@@ -421,6 +421,7 @@ class CreateTaskBody(BaseModel):
     priority: int = 0
     workspace_kind: Optional[str] = None  # None = scratch, or the board project's worktree when scoped
     workspace_path: Optional[str] = None
+    remote_workspace_verified: bool = False
     parents: list[str] = Field(default_factory=list)
     triage: bool = False
     idempotency_key: Optional[str] = None

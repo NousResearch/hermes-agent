@@ -826,6 +826,69 @@ def test_create_rejects_unverified_host_dir_for_remote_assignee(worker_env, tmp_
     }))
     assert local_accepted["ok"] is True, local_accepted
 
+    # Path-less worktree with no default_workdir or project: nothing exists to probe,
+    # so even remote_workspace_verified=true must refuse.
+    unset_worktree = json.loads(kt._handle_create({
+        "title": "docker path-less worktree without anchor",
+        "assignee": "dockerpeer",
+        "workspace_kind": "worktree",
+        "remote_workspace_verified": True,
+    }))
+    assert "default_workdir" in unset_worktree["error"]
+
+    # Board default_workdir materializes a host path on path-less worktree/dir cards.
+    kb_runtime.write_board_metadata("default", default_workdir=str(shared))
+    try:
+        docker_pathless_rejected = json.loads(kt._handle_create({
+            "title": "docker path-less worktree via default_workdir",
+            "assignee": "dockerpeer",
+            "workspace_kind": "worktree",
+        }))
+        assert "remote_workspace_verified" in docker_pathless_rejected["error"]
+        assert str(shared) in docker_pathless_rejected["error"]
+
+        docker_pathless_accepted = json.loads(kt._handle_create({
+            "title": "docker path-less worktree verified",
+            "assignee": "dockerpeer",
+            "workspace_kind": "worktree",
+            "remote_workspace_verified": True,
+        }))
+        assert docker_pathless_accepted["ok"] is True, docker_pathless_accepted
+
+        ssh_pathless_rejected = json.loads(kt._handle_create({
+            "title": "ssh path-less worktree via host default_workdir",
+            "assignee": "peer",
+            "workspace_kind": "worktree",
+            "remote_workspace_verified": True,
+        }))
+        assert "dispatcher will block it" in ssh_pathless_rejected["error"]
+    finally:
+        kb_runtime.write_board_metadata("default", default_workdir="")
+
+    # Project-linked task upgrades omitted workspace_kind to <repo>/.worktrees/<id>.
+    from hermes_cli import projects_db as pdb
+
+    repo_dir = tmp_path / "project-repo"
+    repo_dir.mkdir()
+    with pdb.connect_closing() as pconn:
+        pdb.create_project(pconn, slug="proj-remote", name="Proj", primary_path=str(repo_dir))
+
+    proj_rejected = json.loads(kt._handle_create({
+        "title": "docker project worktree unverified",
+        "assignee": "dockerpeer",
+        "project": "proj-remote",
+    }))
+    assert "remote_workspace_verified" in proj_rejected["error"]
+    assert str(repo_dir / ".worktrees") in proj_rejected["error"]
+
+    proj_accepted = json.loads(kt._handle_create({
+        "title": "docker project worktree verified",
+        "assignee": "dockerpeer",
+        "project": "proj-remote",
+        "remote_workspace_verified": True,
+    }))
+    assert proj_accepted["ok"] is True, proj_accepted
+
 
 @pytest.mark.parametrize("explicit", [{"workspace_kind": "scratch"}, {"project": ""}])
 @pytest.mark.parametrize("target_scoped", [False, True])

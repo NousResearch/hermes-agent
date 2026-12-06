@@ -176,3 +176,53 @@ def test_dispatch_blocks_incompatible_review_once_and_unblock_restores_review(
     assert blocked is not None and blocked.status == "blocked"
     assert blocked.block_kind == "capability"
     assert resumed is not None and resumed.status == "review"
+
+
+def test_cli_create_enforces_remote_workspace_guard(kanban_home, tmp_path):
+    import argparse
+    from hermes_cli import kanban as kcli
+    from hermes_cli import kanban_parser as kparser
+
+    for name, backend in (("sshpeer", "ssh"), ("dockerpeer", "docker")):
+        prof = kanban_home / "profiles" / name
+        prof.mkdir(parents=True)
+        (prof / "config.yaml").write_text(f"terminal:\n  backend: {backend}\n", encoding="utf-8")
+
+    host_dir = tmp_path / "host-repo"
+    host_dir.mkdir()
+    wrap = argparse.ArgumentParser(add_help=False)
+    parser = kparser.build_parser(wrap.add_subparsers(dest="_top"))
+
+    rc_unverified = kcli._cmd_create(parser.parse_args([
+        "create", "cli docker dir unverified",
+        "--assignee", "dockerpeer",
+        "--workspace", f"dir:{host_dir}",
+    ]))
+    assert rc_unverified == 2
+
+    rc_verified = kcli._cmd_create(parser.parse_args([
+        "create", "cli docker dir verified",
+        "--assignee", "dockerpeer",
+        "--workspace", f"dir:{host_dir}",
+        "--remote-workspace-verified",
+    ]))
+    assert rc_verified == 0
+
+    kb.write_board_metadata("default", default_workdir=str(host_dir))
+    try:
+        rc_pathless_unverified = kcli._cmd_create(parser.parse_args([
+            "create", "cli docker pathless worktree",
+            "--assignee", "dockerpeer",
+            "--workspace", "worktree",
+        ]))
+        assert rc_pathless_unverified == 2
+
+        rc_ssh_override = kcli._cmd_create(parser.parse_args([
+            "create", "cli ssh host dir",
+            "--assignee", "sshpeer",
+            "--workspace", f"dir:{host_dir}",
+            "--remote-workspace-verified",
+        ]))
+        assert rc_ssh_override == 2
+    finally:
+        kb.write_board_metadata("default", default_workdir="")

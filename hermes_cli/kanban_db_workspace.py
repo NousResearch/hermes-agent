@@ -21,7 +21,7 @@ import contextlib
 
 from agent.runtime_scope import bind_profile_scope
 from hermes_cli.config import load_config
-from hermes_cli.profiles import normalize_profile_name, resolve_profile_env
+from hermes_cli.profiles import normalize_profile_name, profile_exists, resolve_profile_env
 from hermes_cli.worktree_ops import release_lsp_clients
 from terminal_backends.terminal_scope import terminal_env
 from utils.git import run_git
@@ -888,6 +888,103 @@ def _row_field(row: Any, name: str, default: Any = None) -> Any:
         return default
 
 
+def _is_shared_workspace_path(raw_path: Optional[str], *, board: Optional[str]) -> bool:
+    if not raw_path:
+        return False
+    try:
+        path = Path(raw_path).expanduser().resolve(strict=False)
+        shared_root = Path(_kb.workspaces_root(board=board)).expanduser().resolve(strict=False)
+        return path == shared_root or path.is_relative_to(shared_root)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def validate_create_workspace(
+    assignee: Optional[str],
+    workspace_kind: Optional[str],
+    workspace_path: Optional[str],
+    *,
+    remote_workspace_verified: bool = False,
+    board: Optional[str] = None,
+) -> None:
+    """Enforce remote persistent-workspace rules on materialized ``create_task`` paths.
+
+    Runs after ``create_task`` resolves board ``default_workdir`` and project
+    worktree paths so path-less ``dir``/``worktree`` and project-linked cards
+    cannot bypass the check on ``kanban_create``, CLI ``kanban create``, or the
+    dashboard API. Unknown assignees (no profile directory on disk) stay
+    exempt here to preserve existing unknown-assignee create semantics; the
+    dispatcher still blocks ``ssh``/``unknown`` profiles fail-closed before spawn.
+    """
+    if not assignee or not profile_exists(assignee):
+        return
+    kind = str(workspace_kind or "scratch").strip().lower()
+    raw_path = str(workspace_path or "").strip() or None
+    if kind == "scratch" and raw_path is None:
+        return
+    backend = _assignee_terminal_backend(assignee)
+    if backend == "local":
+        return
+    if backend in {"ssh", "unknown"}:
+        if _is_shared_workspace_path(raw_path, board=board):
+            return
+        raise ValueError(
+            f"assignee profile {assignee!r} uses terminal backend {backend!r}; host directory "
+            f"{raw_path or '<unset>'!r} is outside the board's shared workspaces root "
+            f"{_kb.workspaces_root(board=board)!s}. The dispatcher will block it even with "
+            "remote_workspace_verified=true. Use workspace_kind='scratch' or an explicit "
+            "path below that shared root. The card was not created."
+        )
+    if raw_path is None:
+        raise ValueError(
+            f"assignee profile {assignee!r} uses terminal backend {backend!r}; {kind} workspace "
+            "has no workspace_path, project repo, or board default_workdir to verify. "
+            "Pass an explicit workspace_path (or configure board default_workdir / project) "
+            "and probe it from that profile/backend with remote_workspace_verified=true, "
+            "or use a local assignee / remote scratch workspace. The card was not created."
+        )
+    if not remote_workspace_verified:
+        raise ValueError(
+            f"assignee profile {assignee!r} uses terminal backend {backend!r}; host directory "
+            f"{raw_path!r} is not proof that the worker can read the same bytes. "
+            "Probe the exact path from that profile/backend first, then retry with "
+            "remote_workspace_verified=true, or use a local assignee / remote scratch "
+            "workspace. Host-created worktrees require the same remote visibility proof. "
+            "The card was not created."
+        )
+
+
+def resolve_create_workspace(
+    *,
+    assignee: Optional[str],
+    workspace_kind: str,
+    workspace_path: Optional[str],
+    branch_name: Optional[str],
+    project_obj: Any,
+    project_repo: Optional[str],
+    task_id: str,
+    title: str,
+    board: Optional[str],
+    remote_workspace_verified: bool = False,
+) -> tuple[Optional[str], Optional[str]]:
+    """Materialize ``(workspace_path, branch_name)`` for ``create_task`` and validate remote access."""
+    eff_path, eff_branch = workspace_path, branch_name
+    if eff_path is None and project_repo is None and workspace_kind in {"dir", "worktree"}:
+        board_default = _kb._board_meta_for(board).get("default_workdir")
+        if board_default:
+            eff_path = str(board_default)
+    if project_obj is not None and workspace_kind == "worktree":
+        if project_repo and not eff_path:
+            eff_path = os.path.join(project_repo, ".worktrees", task_id)
+        if not eff_branch:
+            eff_branch = _kb._project_branch_name(project_obj, task_id, title)
+    validate_create_workspace(
+        assignee, workspace_kind, eff_path,
+        remote_workspace_verified=bool(remote_workspace_verified), board=board,
+    )
+    return eff_path, eff_branch
+
+
 def _ssh_workspace_guard_reason(
     row: Any, assignee: str, *, board: Optional[str],
 ) -> Optional[str]:
@@ -906,14 +1003,8 @@ def _ssh_workspace_guard_reason(
     raw_path = str(_row_field(row, "workspace_path", "") or "").strip()
     if kind == "scratch" and not raw_path:
         return None
-    if raw_path:
-        try:
-            path = Path(raw_path).expanduser().resolve(strict=False)
-            shared_root = Path(_kb.workspaces_root(board=board)).expanduser().resolve(strict=False)
-            if path == shared_root or path.is_relative_to(shared_root):
-                return None
-        except (OSError, RuntimeError, ValueError):
-            pass
+    if _is_shared_workspace_path(raw_path, board=board):
+        return None
     return (
         f"workspace incompatible with {'SSH' if backend == 'ssh' else backend} assignee "
         f"{assignee!r}: {kind} workspace "

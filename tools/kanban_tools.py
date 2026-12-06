@@ -13,14 +13,11 @@ import logging
 import os
 import time
 from contextlib import ExitStack, contextmanager
-from pathlib import Path
 from typing import Any, Callable, Optional
 
 from agent.delegation_context import owned_kanban_task
 from agent.redact import redact_sensitive_text
-from agent.runtime_scope import bind_profile_scope
 from hermes_cli.goals import judge_goal
-from hermes_cli.profiles import get_profile_dir, profile_exists
 from tools.registry import no_cache_check_fn, registry, tool_error
 from hermes_cli.config import cfg_get, load_config
 from hermes_cli.kanban_db_project_link import same_dir_workspace
@@ -1114,49 +1111,6 @@ def _persisted_session_id(session_id: Optional[str]) -> Optional[str]:
         return session_id if state.sessions.get(session_id) else None
 
 
-def _validate_remote_dir_workspace(
-    assignee: str, workspace_kind: Optional[str], workspace_path: Optional[str],
-    *, remote_workspace_verified: bool, board: Optional[str],
-) -> None:
-    """Refuse a host ``dir`` assumption for a remote terminal profile.
-
-    ``workspace_path`` is persisted by the board, but file/terminal tools run in
-    the assignee's configured backend.  An SSH/docker/modal worker therefore may
-    see a different filesystem even when the absolute pathname is identical.
-    The explicit override is an operator assertion backed by a real probe from
-    that worker/backend; it is never inferred from host-side ``Path.exists``.
-    """
-    if workspace_kind not in {"dir", "worktree"} or not workspace_path:
-        return
-    if not profile_exists(assignee):
-        return  # preserve existing unknown-assignee handling when no skills are pinned
-    with bind_profile_scope(get_profile_dir(assignee), hydrate_secrets=False):
-        backend = str(cfg_get(load_config(), "terminal", "backend", default="local") or "local")
-    if backend == "ssh":
-        from hermes_cli import kanban_db as _kb  # health: allow PLC0415 -- lazy like _board so non-kanban contexts skip loading kanban_db
-
-        try:
-            candidate = Path(workspace_path).expanduser().resolve(strict=False)
-            shared_root = Path(_kb.workspaces_root(board=board)).expanduser().resolve(strict=False)
-            shared = candidate == shared_root or candidate.is_relative_to(shared_root)
-        except (OSError, RuntimeError, ValueError):
-            shared = False
-        _check(shared,
-               f"assignee profile {assignee!r} uses terminal backend 'ssh'; host directory "
-               f"{workspace_path!r} is outside the board's shared workspaces root "
-               f"{_kb.workspaces_root(board=board)!s}. The dispatcher will block it even with "
-               "remote_workspace_verified=true. Use workspace_kind='scratch' or an explicit "
-               "path below that shared root. The card was not created.")
-    elif backend != "local":
-        _check(remote_workspace_verified,
-               f"assignee profile {assignee!r} uses terminal backend {backend!r}; host directory "
-               f"{workspace_path!r} is not proof that the worker can read the same bytes. "
-               "Probe the exact path from that profile/backend first, then retry with "
-               "remote_workspace_verified=true, or use a local assignee / remote scratch "
-               "workspace. Host-created worktrees require the same remote visibility proof. "
-               "The card was not created.")
-
-
 @_kanban_handler("kanban_create")
 def _handle_create(args: dict, **kw) -> str:
     """Create a (child) task; orchestrator workers use this to fan out."""
@@ -1177,10 +1131,6 @@ def _handle_create(args: dict, **kw) -> str:
     triage, skills, goal_mode = (
         _parse_bool_arg(args, "triage"), _coerce_str_list(args.get("skills"), "skills", "skill names"),
         _parse_bool_arg(args, "goal_mode"))
-    _validate_remote_dir_workspace(
-        str(assignee), workspace_kind, workspace_path,
-        remote_workspace_verified=remote_workspace_verified, board=args.get("board"),
-    )
     model_override, provider_override = args.get("model"), args.get("provider")
     _check(model_override or not provider_override, "'provider' requires 'model' to be set as well")
     parents = _coerce_str_list(args.get("parents") or [], "parents", "task ids")
@@ -1212,6 +1162,7 @@ def _handle_create(args: dict, **kw) -> str:
             parents=tuple(parents), tenant=args.get("tenant") or os.environ.get("HERMES_TENANT"),
             priority=_opt_int(args.get("priority"), 0),
             workspace_kind=workspace_kind, workspace_path=workspace_path, project_id=project_id,
+            remote_workspace_verified=remote_workspace_verified,
             # Board-project inheritance must read the board this call opened, not the
             # session's current board.
             board=args.get("board"),

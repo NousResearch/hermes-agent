@@ -35,6 +35,14 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  githubPrLink: {
+    stateMerged: 'マージ済み',
+    stateOpen: 'オープン',
+    stateDraft: 'ドラフト',
+    stateClosed: 'クローズ',
+    branch: 'ブランチ',
+    privateRepo: 'プライベートリポジトリ'
+  },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
   keybinds: {
     actions: { 'agents.new': '新しいプロファイル（プロファイルページ）', 'nav.back': '戻る', 'nav.forward': '進む' }

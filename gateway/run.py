@@ -210,7 +210,7 @@ def _cached_agent_for_hygiene(gateway, session_key: str):
         return None
     lock = getattr(gateway, "_agent_cache_lock", None)
     try:
-        with (lock or suppress()):
+        with (lock or nullcontext()):
             entry = cache.get(session_key)
     except Exception:
         entry = None
@@ -1491,7 +1491,7 @@ def _current_max_iterations() -> int:
     return _resolve_turn_limit(os.getenv("HERMES_MAX_ITERATIONS"))
 
 
-from contextlib import asynccontextmanager as _asynccontextmanager, contextmanager as _contextmanager, suppress
+from contextlib import asynccontextmanager as _asynccontextmanager, contextmanager as _contextmanager, nullcontext, suppress
 
 
 class MultiplexConfigError(RuntimeError):

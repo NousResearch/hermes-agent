@@ -641,8 +641,9 @@ async def admit_managed(authority, ref, row, policy):
     """The ingress route into a managed worker. A removed folder is refused before a worker exists,
     like the in-process runner: a worker failing in its policy scope reads as a LOST execution
     (``unknown``) and parks every follower behind it."""
-    from gateway.session_policy import workspace_ready, workspace_unavailable_result
-    if not workspace_ready(policy):
+    from gateway.session_policy import recover_workspace, workspace_ready, workspace_unavailable_result
+    if not workspace_ready(policy) and await asyncio.to_thread(
+            recover_workspace, authority, ref.session_id, policy) is None:
         result = workspace_unavailable_result(policy)
         authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
         return result['final_response']

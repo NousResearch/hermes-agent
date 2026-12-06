@@ -1446,6 +1446,11 @@ export interface StatusResponse {
   /** Config blocks whose entries PUT /api/config can remove (its `unset` field), e.g.
    *  `personalities`. Absent on an older backend, which keeps a removed entry. */
   config_unset?: string[]
+  /** Whether server-backed File Browser rename (`POST /api/fs/rename`) is supported for the
+   *  requested profile. Signed-in callers only; absent on an older backend. */
+  fs_rename?: boolean
+  /** True while an SSH profile's asynchronous `fs_rename` capability probe is still in flight. */
+  fs_rename_pending?: boolean
   config_path: string
   config_version: number
   env_path: string

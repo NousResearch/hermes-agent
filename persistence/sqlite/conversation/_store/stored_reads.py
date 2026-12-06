@@ -17,6 +17,7 @@ from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_tool_copy_sql
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
 from persistence.sqlite.conversation._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
+from persistence.sqlite.conversation._store.core import row_dict
 from persistence.sqlite.conversation._store.messages import (
     _decode_content, _dedupe_display_generations, _display_rows_from_conn, _encode_content, _fetch_conversation_rows,
     _message_column_names, _resume_lineage_ids, _row_to_message_dict, _rows_to_conversation,
@@ -96,10 +97,12 @@ def _ids(values: Iterable[str]) -> str:
 
 def display_generations(holder: StoreHolder, session_id: str, lineage_ids: list[str]) -> list[tuple[dict[str, Any], int]]:
     """``[(replay dict with its row id, first durable id), ...]`` of the lineage's display set: the one display
-    dedupe over every segment, keyed by each message's first durable row, a removed original's included."""
+    dedupe over every segment, keyed by each message's first durable row, a removed original's included.
+    The rows are read into dicts first: the dedupe and the decode read ~30 columns of each row by name, a
+    linear scan on a ``sqlite3.Row`` (10-30 ms of a ~4,800-row lineage, more with longer messages)."""
     first_ids: dict[int, int] = {}
-    rows = _dedupe_display_generations(holder, _fetch_conversation_rows(
-        holder, lineage_ids, "", with_session_id=False, with_compacted=True), drop_removed=True, first_ids=first_ids)
+    fetched = _fetch_conversation_rows(holder, lineage_ids, "", with_session_id=False, with_compacted=True)
+    rows = _dedupe_display_generations(holder, [row_dict(row) for row in fetched], drop_removed=True, first_ids=first_ids)
     messages = _rows_to_conversation(holder, rows, session_id=session_id, include_ancestors=True,
                                      repair_alternation=False, include_row_ids=True)
     return [(message, first_ids.get(message["_row_id"], message["_row_id"])) for message in messages]

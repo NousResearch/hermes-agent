@@ -5,7 +5,6 @@ import { useStore } from '@nanostores/react'
 import {
   type ComponentProps,
   type Dispatch,
-  type KeyboardEvent,
   type ReactNode,
   type SetStateAction,
   useEffect,
@@ -46,7 +45,7 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
-import { $projectTree, refreshProjectTree } from '@/store/projects'
+import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -56,6 +55,7 @@ import type { ChatSidebar } from '../index'
 import { ProjectDialog } from '../project-dialog'
 import { WorktreeDialog } from '../projects/worktree-dialog'
 import { $sessionListPinDragging } from '../reorderable-list'
+import { moveRowFocus } from '../row-focus'
 import { SidebarLoadErrorState, SidebarSessionSkeletons, SidebarStorageCorruptNotice } from '../section-states'
 import { SimplifiedAgentList } from '../simplified-agent-list'
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
@@ -95,34 +95,6 @@ function ownerBucketKey(connectionId: string | null | undefined, profile: string
 
 /** Shared empty list: a machine with no chats keeps one reference across renders. */
 const NO_SESSION_IDS: readonly string[] = []
-
-const ROW_STEP: Record<string, (index: number, count: number) => number> = {
-  ArrowDown: (index, count) => Math.min(index + 1, count - 1),
-  ArrowUp: index => Math.max(index - 1, 0),
-  Home: () => 0,
-  End: (_, count) => count - 1
-}
-
-/** Arrow keys walk the visible rows (sections, machines, agents, chats); Tab still reaches row actions. */
-export function moveRowFocus(event: KeyboardEvent<HTMLElement>) {
-  const step = ROW_STEP[event.key]
-  const target = event.target as HTMLElement
-
-  if (!step || target.dataset.slot !== 'row-button') {
-    return
-  }
-
-  const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-slot="row-button"]')].filter(
-    row => !row.closest('[hidden], [inert]')
-  )
-
-  const next = rows[step(rows.indexOf(target), rows.length)]
-
-  if (next && next !== target) {
-    event.preventDefault()
-    next.focus()
-  }
-}
 
 interface PortalSidebarListStatesProps {
   empty: boolean
@@ -411,18 +383,24 @@ function buildAgentChatLimits(params: {
 export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const gatewayState = useStore($gatewayState)
   const snapshotRefreshing = useStore($sidebarSnapshotRefreshing)
+  const activeConnection = useStore($activeConnectionId)
+  const activeProfile = useStore($activeGatewayProfile)
 
-  // Warm registered Projects once connected so the composer project picker, Cmd+K,
-  // and Move-to-project menu show real projects on first click without blocking boot.
+  // Warm registered Projects and trigger one-time repo discovery per (gateway, profile)
+  // so the composer project picker, Cmd+K, and Move-to-project menu show scanned repos
+  // on first click without blocking boot.
   useEffect(() => {
-    if (gatewayState !== 'open' || $projectTree.get().length > 0) {
+    if (gatewayState !== 'open') {
       return
     }
 
-    const timer = window.setTimeout(() => void refreshProjectTree(), 1_200)
+    const timer = window.setTimeout(
+      () => void refreshProjectTree().finally(() => void scanAndRecordRepos()),
+      1_200
+    )
 
     return () => window.clearTimeout(timer)
-  }, [gatewayState])
+  }, [activeConnection, activeProfile, gatewayState])
   const {
     t,
     all,
@@ -468,8 +446,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const archivedSessionIds = new Set(archivedSessions.map(row => row.id))
   const pendingProjectNewChat = useStore($pendingPortalProjectForNewChat)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
-  const activeConnection = useStore($activeConnectionId)
-  const activeProfile = useStore($activeGatewayProfile)
   // Grouping every session by owner once per list beats rescanning `all` inside each agent card.
   const allSessionIdsByOwner = useMemo(() => {
     const byOwner = new Map<string, string[]>()

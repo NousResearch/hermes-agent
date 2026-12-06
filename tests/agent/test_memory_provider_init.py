@@ -120,6 +120,15 @@ def test_aiagent_forwards_user_id_alt_to_memory_provider():
     assert provider.init_kwargs["platform"] == "feishu"
     assert "warning_callback" not in provider.init_kwargs
     assert "status_callback" not in provider.init_kwargs
+    # notice_callback goes to every platform (the AgentNotice channel): a provider that pauses
+    # (out of credits, rejected credential) can reach the user without the model relaying it.
+    notice_cb = provider.init_kwargs["notice_callback"]
+    notice_cb(None)  # no driver sink attached yet (gateway wires it per turn) → must no-op
+    seen = []
+    agent.notice_callback = seen.append  # type: ignore[attr-defined] # test double on a real AIAgent
+    notice = object()
+    notice_cb(notice)
+    assert seen == [notice]  # late-bound: resolves agent.notice_callback at call time
 
 
 class CoreShadowProvider:

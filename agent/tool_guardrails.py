@@ -36,6 +36,18 @@ IDEMPOTENT_TOOL_NAMES = frozenset({
 
 # Pollers: legitimately re-invoked with identical args; the identical-call NOTICE never fires.
 STALL_GUARD_REPEATABLE_TOOLS = frozenset({"process_manage"})
+# Kanban run-lifecycle tools (mirrors tools/kanban_tools._RUN_LIFECYCLE_TOOLS — kept literal
+# here because this module is dependency-free and imported by agent/__init__ paths).
+# An identical-args retry of a terminal handoff is a replay, never a new experiment.
+KANBAN_LIFECYCLE_TOOL_NAMES = frozenset({
+    "kanban_complete", "kanban_block",
+    "kanban_request_review", "kanban_request_changes",
+    "kanban_schedule",
+})
+# After this many identical FAILED lifecycle calls the next identical call is blocked and the
+# turn halts — deterministically, regardless of hard_stop_enabled. Evidence: observed attended worker runs replayed the same summary-less kanban_complete {artifacts, board} 19
+# times on a warn-only (interactive-platform) config, ignoring every appended warning.
+LIFECYCLE_IDENTICAL_FAILURE_BLOCK_AFTER = 3
 _STALL_GUARD_REPEATABLE_SUFFIXES = ("_get_result", "_poll")  # generated / MCP poller conventions
 # Nth consecutive identical (tool, args, result) call that fires the notice; 3 tolerates one double-check.
 STALL_GUARD_IDENTICAL_CALL_THRESHOLD = 3
@@ -265,6 +277,12 @@ _STEER_CHANGE_COURSE = (
     "different tool) or answer the user with what you already have."
 )
 _DECISION_MESSAGES: dict[str, str] = {
+    "lifecycle_identical_failure_block": (
+        "Blocked {tool_name}: this run-lifecycle call failed {count} times with identical "
+        "arguments. The run is stopped to break the loop — the task was NOT completed, "
+        "blocked, scheduled or handed off by these calls, and nothing further was mutated. "
+        "The last result above states exactly what was missing; do not retry the identical call."
+    ),
     "repeated_exact_failure_steer": (
         "Not run again: this is attempt {count} of the exact same {tool_name} call with identical "
         "arguments, and every run failed the same way. " + _STEER_CHANGE_COURSE
@@ -412,6 +430,12 @@ class ToolCallGuardrailController:
 
         # A mutation since this call last failed makes the retry a new experiment.
         exact_count = 0 if self._progress_since_failure.get(signature) else self._exact_failure_counts.get(signature, 0)
+        # Kanban lifecycle calls are a terminal handoff: a 4th identical replay after 3
+        # identical failures is stopped deterministically on every surface (observed attended
+        # worker runs replayed the same summary-less kanban_complete 19 times). A successful
+        # mutating call in between still resets the streak via _progress_since_failure.
+        if tool_name in KANBAN_LIFECYCLE_TOOL_NAMES and exact_count >= LIFECYCLE_IDENTICAL_FAILURE_BLOCK_AFTER:
+            return self._decide("block", "lifecycle_identical_failure_block", tool_name, exact_count, signature)
         if exact_count >= self.config.exact_failure_block_after:
             self._exact_failure_counts[signature] = exact_count + 1
             return self._steer("repeated_exact_failure_steer", tool_name, exact_count + 1, signature)

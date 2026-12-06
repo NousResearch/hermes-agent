@@ -70,7 +70,11 @@ def acquire(session_key):
     with approval._lock:
         # Only a transport built to outlive its turn is kept; a turn-scoped callback is not.
         notifier = approval._gateway_notify_cbs.get(session_key)
-        lease = NotifyLease(session_key, getattr(notifier, "background_notify", None), had_client=notifier is not None)
+        had_client = notifier is not None
+        if had_client:
+            from gateway.session_api_turn import api_turn_unwatched
+            had_client = not api_turn_unwatched()  # a canonical API turn registers one with no client watching
+        lease = NotifyLease(session_key, getattr(notifier, "background_notify", None), had_client=had_client)
         _leases.add(lease)
         return lease
 

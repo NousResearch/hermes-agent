@@ -1645,6 +1645,17 @@ def _stranded_api_child_denial() -> dict | None:
     return stranded_denial(session_key, True, "code", "browser_exec", _BROWSER_EXEC_DESCRIPTION)
 
 
+def _api_turn_unwatched() -> bool:
+    """A canonical API turn no client watches (its TurnRunner notifier answers nothing). A background child keeps
+    what its lease recorded at dispatch: its parent's client stops watching when that turn ends."""
+    from gateway.session_api_turn import api_turn_unwatched
+    if not api_turn_unwatched():
+        return False
+    from approval.notify_lease import current
+    lease = current(get_current_session_key())
+    return lease is None or not lease.had_client
+
+
 def check_browser_exec_guard(script: Callable[[], str]) -> dict:
     """Approve a browser_exec script before the harness runs it (#157913). ``script()`` builds the
     text to assess and show (the code plus what the harness loads with it); it is called only where a
@@ -1665,6 +1676,7 @@ def check_browser_exec_guard(script: Callable[[], str]) -> dict:
     # client, webhooks). Same rule as execute_code: an interactive CLI or a local viewer's own turn is not
     # asked per script.
     approval_callback, is_cli, is_gateway, is_ask = _presence()
+    is_ask = is_ask and not _api_turn_unwatched()
     if (denied := _stranded_api_child_denial()) is not None:
         return denied
     if (not is_gateway and not is_ask) or _is_local_viewer_turn():

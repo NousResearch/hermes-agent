@@ -367,7 +367,7 @@ async def execute_admission(authority, ref, row):
             if is_api:
                 # Committed media resolves under the owning profile's home, like admission did.
                 prepared = prepare_api_execution(authority, ref, row['payload'])
-                api_execution.set(prepared)
+                api_execution.set({**prepared, 'admission_id': row['admission_id']})
                 if isinstance(event.text, list):
                     # The durable transcript keeps the committed media references (the same
                     # ``[Image attached ...]`` hints native transports persist), not only the caption.

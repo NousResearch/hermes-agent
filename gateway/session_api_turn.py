@@ -419,6 +419,19 @@ def _settled_api_result(authority, admission_id):
 
 
 _CONTROL_EVENTS = frozenset({'approval.request', 'approval.settled', 'clarify.request', 'clarify.settled'})
+# Live observe_api_controls() subscriptions per admission id (uuid4, unique across served profiles): a
+# client that can answer the admission's prompts. Read by api_turn_unwatched().
+_control_watchers: dict[str, int] = {}
+_control_watchers_lock = threading.Lock()
+
+
+def _watch_controls(admission_id, delta):
+    with _control_watchers_lock:
+        count = _control_watchers.get(admission_id, 0) + delta
+        if count:
+            _control_watchers[admission_id] = count
+        else:
+            _control_watchers.pop(admission_id, None)
 
 
 @contextmanager
@@ -457,6 +470,7 @@ def observe_api_controls(admitted, sink):
     # cannot invalidate setup or block scheduling an already-admitted turn.
     with events.lock:
         events.observers.add(observer)
+    _watch_controls(row['admission_id'], 1)
     try:
         current = admission_row(authority_persistence(authority).admissions.get(admission_id=row['admission_id'])) or row
         if current['status'] == 'started':
@@ -468,13 +482,9 @@ def observe_api_controls(admitted, sink):
                     if pid:
                         seen_requests.add(pid)
                     sink(prompt['kind'] + '.request', prompt)
-    except BaseException:
-        with events.lock:
-            events.observers.discard(observer)
-        raise
-    try:
         yield
     finally:
+        _watch_controls(row['admission_id'], -1)
         with events.lock:
             events.observers.discard(observer)
 
@@ -584,6 +594,14 @@ def publish_api_tool_event(authority, session_id, generation, event_type, call_i
         authority.with_running_generation(session_id, generation, emit)
     except AuthorityRefusal:
         return
+
+
+def api_turn_unwatched():
+    """True on a canonical API execution no client watches for approval prompts: a streaming chat or
+    /v1/runs request observes them (observe_api_controls), a plain request does not. The TurnRunner
+    registers an approval notifier for every turn, so that can't tell."""
+    current = api_execution.get()
+    return current is not None and not _control_watchers.get(current['admission_id'])
 
 
 def api_runtime_locked():

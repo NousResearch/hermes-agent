@@ -1345,7 +1345,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     ) -> Optional[BasePlatformAdapter]:
         """Validate and instantiate one eligible secondary platform adapter without connecting."""
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
-        if not platform_config.enabled:
+        from gateway.run_sessions_only import runner_sessions_only
+        if not platform_config.enabled or runner_sessions_only(self):
             return None
         if platform in profile_map or platform in (
                 (getattr(self, "_profile_failed_platforms", None) or {}).get(profile_name) or {}) or (

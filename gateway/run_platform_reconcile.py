@@ -438,6 +438,9 @@ class GatewayPlatformReconcileMixin:
         primary = getattr(self, "_primary_profile_name", None) or "default"
         if not getattr(self, "_running", False):
             return {"applied": False, "pending": True, "error": "gateway is not running yet"}
+        from gateway.run_sessions_only import SESSIONS_ONLY_RECONCILE_ERROR, runner_sessions_only
+        if runner_sessions_only(self):
+            return {"applied": False, "error": SESSIONS_ONLY_RECONCILE_ERROR}
         if profile_name not in (None, primary):
             if (self._served_profile_homes or {}).get(profile_name) is None:
                 return {"applied": False, "error": f"profile '{profile_name}' is not served by this gateway"}

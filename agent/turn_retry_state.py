@@ -37,6 +37,9 @@ class TurnRetryState:
     native_compaction_reject_retry_attempted: bool = False
     image_shrink_retry_attempted: bool = False
     multimodal_tool_content_retry_attempted: bool = False
+    # Explicit streaming-channel refusal (dp2_router-style TTC aliases): one re-issue of the
+    # SAME route non-streamed before falling through to fallback activation (kanban t_e0499185).
+    streaming_refusal_retry_visit: int | None = None
     reasoning_mandatory_retry_visit: int | None = None
     oauth_1m_beta_retry_attempted: bool = False
     llama_cpp_grammar_retry_attempted: bool = False

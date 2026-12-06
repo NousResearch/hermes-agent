@@ -43,6 +43,11 @@ export interface RightSidebarTranslations {
   terminalOpenInteractive: string
   terminalCloseOthers: string
   terminalCloseAll: string
+  terminalStatusWorking: string
+  terminalStatusBlocked: string
+  terminalStatusPermission: string
+  terminalStatusQuestion: string
+  terminalStatusAuth: string
   terminalNewOn: string
   terminalGatewayRemoved: string
   terminalGatewayRemovedBody: string

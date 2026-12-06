@@ -3592,6 +3592,11 @@ export const ruOverrides = {
     terminalNew: 'Новый терминал',
     terminalCloseOthers: 'Закрыть другие',
     terminalCloseAll: 'Закрыть все',
+    terminalStatusWorking: 'Работает',
+    terminalStatusBlocked: 'Ждёт вас',
+    terminalStatusPermission: 'Ждёт разрешения',
+    terminalStatusQuestion: 'Ждёт ответа',
+    terminalStatusAuth: 'Ждёт входа',
     terminalNewOn: 'Новый терминал на…',
     terminalGatewayRemoved: 'Удалённый шлюз',
     terminalGatewayRemovedBody:

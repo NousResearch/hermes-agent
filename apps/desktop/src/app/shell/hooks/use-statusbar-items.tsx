@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router'
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
 import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
 import type { CommandCenterSection } from '@/app/command-center'
+import { TerminalToggleIcon } from '@/app/right-sidebar/terminal/program-status-dot'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
@@ -33,7 +34,6 @@ import {
   Hash,
   Layers3,
   Loader2,
-  Terminal,
   Zap
 } from '@/lib/icons'
 import { type RuntimeReadinessResult } from '@/lib/runtime-readiness'
@@ -826,7 +826,7 @@ export function useStatusbarItems({
         actionId: 'view.showTerminal',
         className: `w-7 justify-center px-0${terminalShowing ? ' bg-accent/55 text-foreground' : ''}`,
         hidden: !chatOpen,
-        icon: <Terminal className="size-3.5" />,
+        icon: <TerminalToggleIcon showing={terminalShowing} />,
         id: 'terminal',
         onSelect: () => toggleTerminalPane(),
         title: terminalShowing ? copy.hideTerminal : copy.showTerminal,

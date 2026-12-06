@@ -3334,6 +3334,11 @@ export const jaOverrides = {
     terminalNew: '新しいターミナル',
     terminalCloseOthers: '他を閉じる',
     terminalCloseAll: 'すべて閉じる',
+    terminalStatusWorking: '実行中',
+    terminalStatusBlocked: '入力待ち',
+    terminalStatusPermission: '許可待ち',
+    terminalStatusQuestion: '回答待ち',
+    terminalStatusAuth: 'サインイン待ち',
     terminalNewOn: '新しいターミナルを開く場所…',
     terminalGatewayRemoved: '削除されたゲートウェイ',
     terminalGatewayRemovedBody:

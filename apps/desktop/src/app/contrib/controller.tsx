@@ -136,6 +136,7 @@ import { usePresenceRoute } from '../hooks/use-presence-route'
 import { HudShell } from '../hud/hud-shell'
 import { installDesignSystemPaletteRow } from '../redesign/design-system/palette'
 import { $terminalCollapsedRail, $terminalTakeover, setTerminalTakeover } from '../right-sidebar/store'
+import { TerminalPaneTabLead, TerminalPaneTabTitle } from '../right-sidebar/terminal/program-status-dot'
 import { terminalPaletteToggle } from '../right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, WORKSPACE_PAGE_HEADER_AREA } from '../routes'
 import { Butterbar } from '../shell/butterbar'
@@ -309,8 +310,17 @@ const toolPanes = (portal: boolean) => [
       height: '20vh',
       maxHeight: '80vh',
       lifecycleKeepAlive: true,
-      tabLead: portal ? () => <Codicon name="terminal" size="0.8125rem" /> : undefined,
-      tabTitle: () => <LocalizedTabTitle select={t => t.sidebar.terminal} />,
+      // The pane's tab carries the loudest terminal's program status dot: on the
+      // icon where inactive tabs fold to it (redesign), else after the title.
+      tabLead: portal ? () => <TerminalPaneTabLead /> : undefined,
+      tabTitle: () =>
+        portal ? (
+          <LocalizedTabTitle select={t => t.sidebar.terminal} />
+        ) : (
+          <TerminalPaneTabTitle>
+            <LocalizedTabTitle select={t => t.sidebar.terminal} />
+          </TerminalPaneTabTitle>
+        ),
       tabTitleText: () => translateNow('sidebar.terminal')
     },
     render: renderTerminalPane

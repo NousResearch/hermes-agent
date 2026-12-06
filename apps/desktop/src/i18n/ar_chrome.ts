@@ -584,6 +584,11 @@ export const arChrome = {
     loadingFiles: 'جار تحميل الملفات...',
     terminalHide: 'إخفاء الطرفية',
     terminalNewOn: 'طرفية جديدة على…',
+    terminalStatusWorking: 'يعمل',
+    terminalStatusBlocked: 'بانتظارك',
+    terminalStatusPermission: 'بانتظار الإذن',
+    terminalStatusQuestion: 'بانتظار إجابة',
+    terminalStatusAuth: 'بانتظار تسجيل الدخول',
     terminalGatewayRemoved: 'بوابة محذوفة',
     terminalGatewayRemovedBody:
       'حُذفت البوابة التي كانت تعمل عليها هذه الطرفية، لذا لا يمكن إعادة فتحها. أغلق علامة التبويب هذه.',

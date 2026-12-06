@@ -1349,7 +1349,10 @@ function Get-CommittedReceiptOutcome {
     # hermes_constants.get_default_hermes_root: a <root>\profiles\<name> home files under <root>
     $parent = Split-Path -Parent $root
     if ($parent -and (Split-Path -Leaf $parent) -eq 'profiles') { $root = Split-Path -Parent $parent }
-    $path = Join-Path $root 'logs\update_receipts\latest.json'
+    $path = Join-Path $root 'logs\update_receipts\latest-update.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $path = Join-Path $root 'logs\update_receipts\latest.json'
+    }
     $receipt = $null
     try { $receipt = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json } catch { return $null }
     if ($null -eq $receipt -or -not $script:UpdateCorrelation) { return $null }

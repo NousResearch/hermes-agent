@@ -387,9 +387,30 @@ async function failedAfterV1Start(hermesHome: string, marker: UpdateMarker | nul
     return false
   }
 
+  const receiptsDir = path.join(hermesHome, 'logs', 'update_receipts')
+  let text: string
+
   try {
-    const text = await fs.promises.readFile(path.join(hermesHome, 'logs', 'update_receipts', 'latest.json'), 'utf8')
+    text = await fs.promises.readFile(path.join(receiptsDir, 'latest-update.json'), 'utf8')
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') {
+      return false
+    }
+
+    try {
+      text = await fs.promises.readFile(path.join(receiptsDir, 'latest.json'), 'utf8')
+    } catch {
+      return false
+    }
+  }
+
+  try {
     const receipt = JSON.parse(text.replace(/^\uFEFF/, ''))
+
+    if (receipt?.kind && receipt.kind !== 'update') {
+      return false
+    }
+
     const finishedS = Date.parse(receipt?.finished_at) / 1000
 
     // Line 2 is whole seconds: a receipt from the marker's own start second is ambiguous, so it waits.

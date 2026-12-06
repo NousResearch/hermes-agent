@@ -49,10 +49,14 @@ export function readStoppedRun(hermesHome: string, correlationId: string | null)
     return null // no run identity: a receipt on disk cannot be attributed to this result
   }
 
+  const dir = receiptDirectory(hermesHome)
+  const updatePath = path.join(dir, 'latest-update.json')
+  const receiptPath = fs.existsSync(updatePath) ? updatePath : path.join(dir, 'latest.json')
+
   let parsed: any
 
   try {
-    parsed = JSON.parse(fs.readFileSync(path.join(receiptDirectory(hermesHome), 'latest.json'), 'utf8'))
+    parsed = JSON.parse(fs.readFileSync(receiptPath, 'utf8'))
   } catch {
     return null
   }
@@ -98,7 +102,9 @@ const STOP_EXPLANATIONS: Record<string, UpdateStopExplanation> = {
 }
 
 export function explainUpdateStop(stopClass: string | null): UpdateStopExplanation | null {
-  return stopClass === null ? null : Object.prototype.hasOwnProperty.call(STOP_EXPLANATIONS, stopClass)
-    ? STOP_EXPLANATIONS[stopClass]
-    : null
+  return stopClass === null
+    ? null
+    : Object.prototype.hasOwnProperty.call(STOP_EXPLANATIONS, stopClass)
+      ? STOP_EXPLANATIONS[stopClass]
+      : null
 }

@@ -293,7 +293,8 @@ update_committed_after_exit() { # -> 0 iff this run's receipt shows the commit p
   local root="$HERMES_HOME" f outcome
   # hermes_constants.get_default_hermes_root: a <root>/profiles/<name> home files under <root>
   [ "$(basename "$(dirname "$root")")" != profiles ] || root="$(dirname "$(dirname "$root")")"
-  f="$root/logs/update_receipts/latest.json"
+  f="$root/logs/update_receipts/latest-update.json"
+  [ -f "$f" ] || f="$root/logs/update_receipts/latest.json"
   [ -f "$f" ] && [ -n "$UPDATE_CORRELATION" ] || return 1
   [ "$(receipt_json_field "$f" correlation_id)" = "$UPDATE_CORRELATION" ] || return 1
   [ -n "$(receipt_json_field "$f" finished_at)" ] || return 1

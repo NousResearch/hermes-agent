@@ -165,3 +165,23 @@ def test_roundtrip_dump_keeps_items_after_an_empty_mapping_apart(opening):
     editor.dump(editor.load(original), stream)
     assert stream.getvalue() == original
     assert yaml.safe_load(stream.getvalue()) == yaml.safe_load(original)
+
+
+@pytest.mark.parametrize("empty", [
+    lambda doc: doc["sec"].pop("only"),
+    lambda doc: doc.__setitem__("sec", {}),
+    lambda doc: doc.__setitem__("sec", []),
+], ids=["key-removed-in-place", "fresh-mapping", "fresh-list"])
+def test_comment_lines_above_an_emptied_value_stay_after_it(empty):
+    """#164823: every round-trip writer (config migrations, ``config set``/``unset``, the plugin
+    selection rewrite in ``pm``) dumped the lines above a section's first entry, then the emptied
+    section's ``{}`` at column 0, and the next start could not read config.yaml."""
+    above = "  # backend: x      # strategy\n                     # continued\n\n  #   more\n"
+    editor = yaml.roundtrip_yaml()
+    doc = editor.load(f"sec:\n{above}  only: 1          # own\n  # after: 2\n# banner\nz: 1\n")
+    empty(doc)
+    stream = io.StringIO()
+    editor.dump(doc, stream)
+    text = stream.getvalue()
+    assert yaml.safe_load(text)["z"] == 1 and not yaml.safe_load(text)["sec"]
+    assert text.startswith(("sec: {}\n" + above, "sec: []\n" + above))

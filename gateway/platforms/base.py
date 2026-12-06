@@ -443,7 +443,8 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
-from agent.file_safety import deny_path_under
+from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under
+from tools.environments.base import get_sandbox_dir
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
 from gateway.session_transcript import TranscriptReadError
@@ -763,10 +764,10 @@ _MEDIA_DELIVERY_TRUST_RECENT_DEFAULT_SECONDS = 600
 _MEDIA_DELIVERY_DENIED_PREFIXES = (
     "/etc", "/proc", "/sys", "/dev", "/root", "/boot", "/var/log", "/var/lib", "/var/run")
 
-# Credential / config dirs denied under $HOME (Library/Keychains = macOS), resolved at check time.
-_MEDIA_DELIVERY_DENIED_HOME_SUBPATHS = (
-    ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config", ".azure", ".gcloud",
-    "Library/Keychains")
+# Credential / config stores denied under $HOME (Library/Keychains = macOS), resolved at check time; the
+# read guard's home credential files plus the coding-CLI stores Hermes imports credentials from.
+_MEDIA_DELIVERY_DENIED_HOME_SUBPATHS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config", ".azure",
+    ".gcloud", "Library/Keychains", *HOME_CREDENTIAL_FILES, ".claude", ".claude.json", ".codex")
 
 def _sqlite_files(name: str) -> tuple[str, ...]:
     """A SQLite store plus its WAL/SHM/rollback-journal sidecars."""
@@ -840,8 +841,9 @@ def _media_delivery_denied_paths() -> list[Path]:
     # Native ``~``, an operator ``$HOME``, AND the account home a re-homed child keeps only in HERMES_REAL_HOME.
     real_home = _or_default(get_real_home, "", exc=(OSError, RuntimeError, ValueError))
     homes = dict.fromkeys(Path(h) for h in (os.path.expanduser("~"), os.environ.get("HOME"), real_home) if h)
-    # ...plus every ``{home}/home`` that ``terminal.home_mode: profile`` gives tool subprocesses as HOME.
-    homes.update(dict.fromkeys(r / "home" for r in _credential_home_roots()))
+    # ...plus each {home}/home (home_mode: profile) and Docker sandbox home; none if get_sandbox_dir() can't mkdir.
+    sandbox_homes = _or_default(lambda: list((get_sandbox_dir() / "docker").glob("*/home")), [], exc=(OSError,))
+    homes.update(dict.fromkeys([*(r / "home" for r in _credential_home_roots()), *sandbox_homes]))
     return [*map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES),
             *(home / sub for home in homes for sub in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS),
             *(r / rel for r in _credential_home_roots() for rel in _ROOT_CREDENTIAL_PATHS),
@@ -1040,27 +1042,24 @@ def validate_media_delivery_path(path: str, session_key: str = "") -> Optional[s
     resolved = _translate_docker_container_media_path(expanded, session_key=session_key) or _resolve_path(expanded, strict=True)
     if resolved is None or not resolved.is_file():
         return None
-    # Project-local secret env files (.env, .envrc, ...) are read-blocked anywhere on disk by
-    # agent/file_safety.get_read_block_error; mirror that here (the denylist's stated invariant)
-    # before the allowlist, so they are never deliverable in any mode or location. Judged on the
-    # resolved name, so a symlink to a .env is caught; the predicate case-folds.
+    if (verdict := _delivery_verdict(resolved)) is not None:
+        return str(resolved) if verdict else None
+    # Neither: non-strict (default) delivers it; strict trusts only fresh files (pandoc -o /tmp/x.pdf).
+    from gateway.media_policy import media_delivery_strict
+    return str(resolved) if not media_delivery_strict() or (
+        (window := _media_delivery_recency_seconds()) > 0 and _file_is_recently_produced(resolved, window)) else None
+
+
+def _delivery_verdict(resolved: Path) -> Optional[bool]:
+    """False: never deliverable (env file / denylisted). True: under a cache / operator allowlist root. None: neither."""
+    # Read-blocked anywhere by agent/file_safety, so denied even under an allowlist root (resolved, case-folded).
     if is_project_env_basename(resolved.name):
-        return None
-    # Cache / operator allowlist is trusted unconditionally, regardless of mode.
+        return False
     for root in _media_delivery_allowed_roots():
         resolved_root = _resolve_path(root, expand=True)
         if resolved_root is not None and _path_is_within(resolved, resolved_root):
-            return str(resolved)
-    # Non-strict (default): anything not denylisted (/etc, /proc, ~/.ssh, Hermes-root secrets).
-    from gateway.media_policy import media_delivery_strict
-    if not media_delivery_strict():
-        return None if _path_under_denied_prefix(resolved) else str(resolved)
-    # Strict: recency trust for fresh files (pandoc -o /tmp/x.pdf); denylist still applies.
-    window = _media_delivery_recency_seconds()
-    if (window > 0 and not _path_under_denied_prefix(resolved)
-            and _file_is_recently_produced(resolved, window)):
-        return str(resolved)
-    return None
+            return True
+    return False if _path_under_denied_prefix(resolved) else None
 
 
 def _validated_delivery_path(raw_path, session_key: str, label: str,
@@ -3204,12 +3203,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Bare local file paths (absolute, ``~/`` or drive-letter) with deliverable extensions ->
         ``(expanded_paths, cleaned_text)``. Candidates must exist on disk (URLs / hallucinated paths
         ignored); paths inside fenced or inline code are skipped so code samples are never
-        mutilated. Dispatch by type lives in ``gateway/run.py``."""
+        mutilated. A credential-denylisted path is neither returned nor cut from the text, so the
+        reader keeps its name (#154893). Dispatch by type lives in ``gateway/run.py``."""
         ext_part = '|'.join(e.lstrip('.') for e in MEDIA_DELIVERY_EXTS)
-        # Lookbehind rejects URL/relative matches (https://…/img.png, ./foo.png).
-        # (?<![/:\w.]) prevents matching inside URLs (e.g. https://…/img.png) and relative paths (./foo.png)
-        # (?:~/|/)    anchors to absolute or home-relative Unix paths (?:[A-Za-z]:[/\\]) anchors to Windows
-        # drive-letter paths (#34632)
+        # (?<![/:\w.]) rejects URL/relative matches (https://…/img.png, ./foo.png); (?:~/|/) anchors
+        # absolute or home-relative Unix paths, (?:[A-Za-z]:[/\\]) Windows drive-letter paths (#34632).
         path_re = re.compile(
             r'(?<![/:\w.])(?:~/|/|[A-Za-z]:[/\\])(?:[\w.\-]+[/\\])*[\w.\-]+\.(?:' + ext_part + r')\b',
             re.IGNORECASE)
@@ -3220,11 +3218,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 continue
             raw = match.group(0)
             expanded = os.path.expanduser(raw)
-            if os.path.isfile(expanded):
-                unique.setdefault(expanded, raw)
-            else:
+            if not os.path.isfile(expanded):
                 # Most common reason a promised file never arrives — log the gap.
                 logger.info("Skipping bare file path in reply (no file on disk): %s", _log_safe_path(raw))
+            elif (resolved := _resolve_path(Path(expanded), strict=True)) and _delivery_verdict(resolved) is False:
+                logger.warning("Not attaching credential path named in reply: %s", _log_safe_path(raw))
+            else:
+                unique.setdefault(expanded, raw)
         if not unique:
             return [], content
         cleaned = content

@@ -141,8 +141,8 @@ def _reuse_guard_harness(
 def test_reuse_rejects_networked_container_when_lockdown_requested(monkeypatch):
     commands = _reuse_guard_harness(monkeypatch, existing_mode="bridge", network=False)
 
-    assert any(cmd[1] == "rm" and "-f" not in cmd for cmd in commands), (
-        "removal must let the daemon preserve an active sibling when docker_network=false"
+    assert any(cmd[1] == "rm" and "-f" not in cmd and "-v" in cmd for cmd in commands), (
+        "removal must let the daemon preserve an active sibling and still drop anonymous volumes"
     )
     run_cmd = next(cmd for cmd in commands if len(cmd) > 2 and cmd[1:3] == ["run", "-d"])
     assert "--network=none" in run_cmd
@@ -171,7 +171,9 @@ def test_reuse_recreates_container_built_from_another_image_when_pinned(monkeypa
     commands = _reuse_guard_harness(monkeypatch, existing_mode="bridge", network=True,
                                     existing_image="old/image:1", image_pinned=True)
 
-    assert any(cmd[1] == "rm" and "-f" not in cmd for cmd in commands), "never force-remove an active sandbox"
+    assert any(cmd[1] == "rm" and "-f" not in cmd and "-v" in cmd for cmd in commands), (
+        "never force-remove an active sandbox, but still drop its anonymous volumes"
+    )
     assert any(len(cmd) > 2 and cmd[1:3] == ["run", "-d"] for cmd in commands)
 
 

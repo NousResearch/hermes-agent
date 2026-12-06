@@ -402,21 +402,91 @@ function formatUnknown(value: unknown, depth = 0, seen = new WeakSet<object>()):
   return '[unknown]'
 }
 
-function formatConsoleArgs(args: readonly unknown[]): string {
-  const parts: string[] = []
+const CONSOLE_FORMAT_SPEC_RE = /%([%sdifoOc])/g
 
-  for (const arg of args) {
-    let text: string
+function safeFormatArg(arg: unknown): string {
+  let text: string
 
-    try {
-      text = formatUnknown(arg)
-    } catch {
-      text = '[unserializable]'
+  try {
+    text = formatUnknown(arg)
+  } catch {
+    text = '[unserializable]'
+  }
+
+  // Bound per-argument length generously so redaction still sees whole tokens before final clamping.
+  return text.length > MAX_ARG_CHARS * 3 ? text.slice(0, MAX_ARG_CHARS * 3) : text
+}
+
+function formatConsoleNumber(arg: unknown, integer: boolean): string {
+  if (typeof arg !== 'number' && typeof arg !== 'bigint' && typeof arg !== 'string' && typeof arg !== 'boolean') {
+    return 'NaN'
+  }
+
+  const num = Number(arg)
+
+  if (!Number.isFinite(num)) {
+    return String(num)
+  }
+
+  return integer ? String(Math.trunc(num)) : String(num)
+}
+
+function applyConsoleFormatString(template: string, args: readonly unknown[]): { formatted: string; nextIndex: number } {
+  let nextIndex = 1
+  const formatted = template.replace(CONSOLE_FORMAT_SPEC_RE, (spec, code: string) => {
+    if (code === '%') {
+      return '%'
     }
 
+    if (nextIndex >= args.length) {
+      return spec
+    }
+
+    const value = args[nextIndex]
+    nextIndex += 1
+
+    if (code === 'c') {
+      return ''
+    }
+
+    if (code === 'd' || code === 'i') {
+      return formatConsoleNumber(value, true)
+    }
+
+    if (code === 'f') {
+      return formatConsoleNumber(value, false)
+    }
+
+    return safeFormatArg(value)
+  })
+
+  return { formatted, nextIndex }
+}
+
+function formatConsoleArgs(args: readonly unknown[]): string {
+  if (args.length === 0) {
+    return ''
+  }
+
+  const parts: string[] = []
+  let startIndex = 0
+
+  if (args.length > 1 && typeof args[0] === 'string' && args[0].includes('%')) {
+    const template = args[0].length > MAX_ARG_CHARS * 3 ? args[0].slice(0, MAX_ARG_CHARS * 3) : args[0]
+    const { formatted, nextIndex } = applyConsoleFormatString(template, args)
+
+    if (formatted) {
+      parts.push(formatted)
+    }
+
+    startIndex = nextIndex
+  }
+
+  for (let i = startIndex; i < args.length; i += 1) {
+    const text = safeFormatArg(args[i])
+
     if (text) {
-      // Bound per-argument length generously so redaction still sees whole tokens before final clamping.
-      parts.push(text.length > MAX_ARG_CHARS * 3 ? text.slice(0, MAX_ARG_CHARS * 3) : text)
+      parts.push(text)
     }
   }
 

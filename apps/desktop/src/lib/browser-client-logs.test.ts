@@ -270,6 +270,34 @@ describe('createBrowserClientLogs', () => {
     logs.dispose()
   })
 
+  it('applies console format substitutions before redaction while passing original arguments untouched to DevTools', () => {
+    const fakeConsole = createFakeConsole()
+    const fakeWindow = createFakeWindow()
+
+    const logs = createBrowserClientLogs({
+      targetConsole: fakeConsole.console,
+      targetWindow: fakeWindow
+    })
+
+    const extra = { host: 'localhost' }
+    fakeConsole.console.warn('X-Hermes-Session-Token: %s, status: %d', 'fmt_sess_secret_999', 502)
+    fakeConsole.console.error('%c[auth]%c password=%s, 100%% done %o', 'color:red', '', 'fmt pass phrase', extra)
+
+    // Original DevTools console receives untouched format template and argument references.
+    expect(fakeConsole.warn).toHaveBeenCalledWith('X-Hermes-Session-Token: %s, status: %d', 'fmt_sess_secret_999', 502)
+    expect(fakeConsole.error.mock.calls[0]?.[0]).toBe('%c[auth]%c password=%s, 100%% done %o')
+    expect(fakeConsole.error.mock.calls[0]?.[4]).toBe(extra)
+
+    const joined = logs.getLines().join('\n')
+    expect(joined).toContain('X-Hermes-Session-Token: [REDACTED], status: 502')
+    expect(joined).toContain('[auth] password=[REDACTED], 100% done {host: localhost}')
+    expect(joined).not.toContain('fmt_sess_secret_999')
+    expect(joined).not.toContain('fmt pass phrase')
+    expect(joined).not.toContain('color:red')
+
+    logs.dispose()
+  })
+
   it('masks quoted secrets whose closing quote is cut off by argument or logLine input caps', () => {
     const fakeConsole = createFakeConsole()
     const fakeWindow = createFakeWindow()

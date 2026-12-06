@@ -202,9 +202,7 @@ export function ComposerProjectPill({
         </DropdownMenuItem>
         {activeProject && !activeProject.isAuto && (
           <>
-            <DropdownMenuItem
-              onSelect={() => openProjectRename({ id: activeProject.id, name: activeProject.label })}
-            >
+            <DropdownMenuItem onSelect={() => openProjectRename({ id: activeProject.id, name: activeProject.label })}>
               <Pencil className="size-3.5 shrink-0 opacity-70" />
               <span>{t.sidebar.projects.menuRename}</span>
             </DropdownMenuItem>
@@ -228,13 +226,7 @@ export function ComposerProjectPill({
   )
 }
 
-export function ComposerApprovalPill({
-  disabled,
-  profile
-}: {
-  disabled: boolean
-  profile?: null | string
-}) {
+export function ComposerApprovalPill({ disabled, profile }: { disabled: boolean; profile?: null | string }) {
   const { t } = useI18n()
   const copy = t.shell.approvalMode
   const activeProfile = useStore($activeGatewayProfile)

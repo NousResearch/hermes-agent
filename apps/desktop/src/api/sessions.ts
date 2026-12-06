@@ -1,11 +1,7 @@
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
-import {
-  pageHonorsLatestOrder,
-  recordTranscriptTail,
-  type TranscriptTailCaptureSink
-} from '@/store/transcript-tail'
+import { pageHonorsLatestOrder, recordTranscriptTail, type TranscriptTailCaptureSink } from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
   ProjectMembershipEdit,
@@ -747,12 +743,7 @@ interface LatestMessagesPrefetchEntry {
 
 const latestMessagesPrefetch = new Map<string, LatestMessagesPrefetchEntry>()
 
-function latestMessagesPrefetchKey(
-  connectionId: string,
-  profile: string,
-  id: string,
-  passive: boolean
-): string {
+function latestMessagesPrefetchKey(connectionId: string, profile: string, id: string, passive: boolean): string {
   return JSON.stringify([connectionId, profile, id, passive])
 }
 

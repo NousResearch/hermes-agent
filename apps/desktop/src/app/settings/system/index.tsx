@@ -24,7 +24,13 @@ import { useSimplifiedAgents, useSimplifiedOwner } from '../../chat/sidebar/use-
 import { MaintenancePanel } from '../../command-center/maintenance'
 import { useStatusSnapshot } from '../../shell/hooks/use-status-snapshot'
 import { SettingsContent } from '../primitives'
-import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview, SettingsPageDescription } from '../settings-card'
+import {
+  SettingsCard,
+  SettingsDisclosure,
+  SettingsGroup,
+  SettingsOverview,
+  SettingsPageDescription
+} from '../settings-card'
 
 import { SystemStatusItemsContext } from './status-items-context'
 
@@ -107,7 +113,9 @@ function RecentActivity() {
           {lines.map(trimLogLine).join('\n')}
         </LogView>
       ) : (
-        <p className="text-[length:var(--portal-type-caption-size)] text-(--ui-text-tertiary)">{t.commandCenter.noLogs}</p>
+        <p className="text-[length:var(--portal-type-caption-size)] text-(--ui-text-tertiary)">
+          {t.commandCenter.noLogs}
+        </p>
       )}
     </section>
   )

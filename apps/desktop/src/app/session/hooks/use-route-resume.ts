@@ -75,10 +75,7 @@ function dispatchRouteResume(
 /** Manual Retry on the exhausted-resume overlay: keep a secondary pop-out pinned
  *  to its URL owner so a conflicting remembered hint for the same stored id on
  *  another gateway cannot hijack the retry. */
-export function retryManualRouteResume(
-  resumeSession: RouteResumeOptions['resumeSession'],
-  sessionId: string
-): void {
+export function retryManualRouteResume(resumeSession: RouteResumeOptions['resumeSession'], sessionId: string): void {
   const ownerRoute = isBrowserHostedDesktop() ? (secondaryWindowOwnerRoute() ?? undefined) : undefined
 
   if (ownerRoute) {

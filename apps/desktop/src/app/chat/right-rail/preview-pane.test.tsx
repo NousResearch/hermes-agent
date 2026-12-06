@@ -1575,7 +1575,13 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
       }
 
       if (req.path.startsWith('/api/fs/read-text')) {
-        return { binary: false, byteSize: 21, language: 'html', path: '/srv/report.html', text: '<h1>After Switch</h1>' }
+        return {
+          binary: false,
+          byteSize: 21,
+          language: 'html',
+          path: '/srv/report.html',
+          text: '<h1>After Switch</h1>'
+        }
       }
 
       return {}

@@ -6,6 +6,7 @@ import { stubBroadcastChannels } from '@/test/webapp-windows'
 import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
 
 import {
+  ambientCueEntryStorageKey,
   ambientCueStorageKey,
   type BrowserAmbientCueArbiter,
   createBrowserAmbientCueArbiter
@@ -678,7 +679,7 @@ describe('browser ambient cue deduplication', () => {
         }
       })
 
-      const crashScopeKey = ambientCueStorageKey('/crash-before-commit')
+      const crashEntryKey = ambientCueEntryStorageKey('/crash-before-commit', 'speak:turn:crashed-before-commit')
       const crashingTab = createArbiter({
         basePath: '/crash-before-commit',
         contentionWindowMs: 25,
@@ -717,15 +718,13 @@ describe('browser ambient cue deduplication', () => {
       // uncommitted IndexedDB write and closes crashingTab's BroadcastChannel.
       stagedWrite = null
       crashingTab.dispose()
-      expect(window.localStorage.getItem(crashScopeKey)).toBeNull()
+      expect(window.localStorage.getItem(crashEntryKey)).toBeNull()
 
       // Allow the survivor's own IndexedDB commit to succeed once it retries after crashingTab disappears.
       holdCommit = false
       await vi.advanceTimersByTimeAsync(60)
       expect(await survivorClaim).toBe(true)
-      expect(JSON.parse(window.localStorage.getItem(crashScopeKey)!)).toEqual({
-        'speak:turn:crashed-before-commit': clock
-      })
+      expect(window.localStorage.getItem(crashEntryKey)).toBe(String(clock))
 
       // Bounded safety valve: for a short-TTL cue (sound:*), if a committing peer stalls past the
       // cue's own TTL without committing or closing, the waiting peer cleanly exits false instead of leaking.
@@ -753,6 +752,78 @@ describe('browser ambient cue deduplication', () => {
       await vi.advanceTimersByTimeAsync(150)
       expect(await boundedClaim).toBe(false)
       stalledTab.dispose()
+    })
+
+    it('preserves saved fallback/mirror claims when another tab concurrently commits an unrelated cue with a stale localStorage snapshot', async () => {
+      vi.useFakeTimers()
+      const channels = stubBroadcastChannels()
+      installMockIndexedDb()
+      let clock = 50_000
+
+      // Tab 1 wins a 10-minute speech claim via IndexedDB, mirrors it to localStorage, and closes its channel.
+      const tab1 = createArbiter({ basePath: '/unrelated-race', contentionWindowMs: 25, now: () => clock, tabId: 't1' })
+      const win1 = tab1.claim('speak:turn:first')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await win1).toBe(true)
+      expect(channels.size).toBe(0)
+
+      // Tab 2 claims an unrelated key while seeing a stale pre-replication localStorage snapshot (getItem -> null).
+      const getItemSpy = vi.spyOn(window.localStorage, 'getItem').mockReturnValue(null)
+      const tab2 = createArbiter({ basePath: '/unrelated-race', contentionWindowMs: 25, now: () => clock, tabId: 't2' })
+      const win2 = tab2.claim('sound:other-session')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await win2).toBe(true)
+      getItemSpy.mockRestore()
+
+      // Later Tab 3 hits a transient IndexedDB failure and checks fallback storage for Tab 1's speech key:
+      // Tab 2's unrelated write must NOT have erased Tab 1's saved claim.
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        value: {
+          open: vi.fn(() => {
+            throw new DOMException('Transient IDB failure', 'AbortError')
+          })
+        }
+      })
+      clock += 5_000
+      const tab3 = createArbiter({ basePath: '/unrelated-race', contentionWindowMs: 25, now: () => clock, tabId: 't3' })
+      const duplicateCheck = tab3.claim('speak:turn:first')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await duplicateCheck).toBe(false)
+
+      // Sibling fallback path: two fallback tabs claiming unrelated keys under a stale snapshot preserve each other too.
+      const fallbackA = createArbiter({
+        basePath: '/unrelated-fallback',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'fa'
+      })
+      const fbWinA = fallbackA.claim('speak:turn:fb-1')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await fbWinA).toBe(true)
+
+      const fbStaleGet = vi.spyOn(window.localStorage, 'getItem').mockReturnValue(null)
+      const fallbackB = createArbiter({
+        basePath: '/unrelated-fallback',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'fb'
+      })
+      const fbWinB = fallbackB.claim('sound:fb-2')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await fbWinB).toBe(true)
+      fbStaleGet.mockRestore()
+
+      clock += 5_000
+      const fallbackC = createArbiter({
+        basePath: '/unrelated-fallback',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'fc'
+      })
+      const fbDup = fallbackC.claim('speak:turn:fb-1')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await fbDup).toBe(false)
     })
   })
 
@@ -841,20 +912,33 @@ describe('browser ambient cue deduplication', () => {
       expect(channels.size).toBe(0)
     })
 
-    it('recovers from malformed localStorage JSON in fallback mode and deduplicates same-tab concurrent calls', async () => {
+    it('recovers from malformed localStorage values in fallback mode, prunes expired per-cue entries, and deduplicates same-tab concurrent calls', async () => {
       vi.useFakeTimers()
       removeWebLocks()
       removeIndexedDb()
       stubBroadcastChannels()
-      const storageKey = ambientCueStorageKey('/corrupt-ls')
-      window.localStorage.setItem(storageKey, '{not-valid-json')
+      let clock = 1_000
+      const entryKey = ambientCueEntryStorageKey('/corrupt-ls', 'sound:s1')
+      const expiredKey = ambientCueEntryStorageKey('/corrupt-ls', 'sound:expired')
+      const emptyKey = ambientCueEntryStorageKey('/corrupt-ls', 'sound:empty')
+      window.localStorage.setItem(entryKey, '{not-valid-timestamp')
+      window.localStorage.setItem(expiredKey, '100')
+      window.localStorage.setItem(emptyKey, '')
 
-      const tab = createArbiter({ basePath: '/corrupt-ls', contentionWindowMs: 30, now: () => 1_000 })
+      const tab = createArbiter({ basePath: '/corrupt-ls', contentionWindowMs: 30, now: () => clock })
 
       const pending = Promise.all([tab.claim('sound:s1'), tab.claim('sound:s1')])
       await vi.advanceTimersByTimeAsync(35)
       expect(await pending).toEqual([true, false])
-      expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toEqual({ 'sound:s1': 1_000 })
+      expect(window.localStorage.getItem(entryKey)).toBe('1000')
+      expect(window.localStorage.getItem(emptyKey)).toBeNull()
+
+      clock += 2_000
+      const next = tab.claim('sound:s2')
+      await vi.advanceTimersByTimeAsync(35)
+      expect(await next).toBe(true)
+      expect(window.localStorage.getItem(entryKey)).toBeNull()
+      expect(window.localStorage.getItem(expiredKey)).toBeNull()
     })
   })
 

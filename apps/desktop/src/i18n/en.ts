@@ -1243,7 +1243,7 @@ export const en: Translations = {
         'Speak each finished reply in Desktop. Same switch as the composer button; it applies to every open window, and turning it off stops a reply mid-sentence. "Read Responses Aloud" below is for messaging and the CLI.',
       spokenVoiceConversationsTitle: 'Speak in Chained Voice Chat even when read-aloud is off',
       spokenVoiceConversationsDesc:
-        'By default, Chained Voice Chat follows “Read replies aloud in this app.” Turn this on to keep speaking Chained replies when that setting is off. GPT Live conversations are unchanged. This preference is shared across windows and profiles.',
+        'By default, Chained Voice Chat follows the “Read replies aloud in this app” setting. Enable this to keep Chained replies spoken when that setting is off. GPT Live is unchanged. This preference is shared by all windows.',
       showOptions: 'Show options'
     },
     hudModifier: {

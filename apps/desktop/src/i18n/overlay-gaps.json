@@ -1349,6 +1349,8 @@
   "settings.config.keepAwakeTitle": ["ar"],
   "settings.config.keepAwakeWhileWorking": ["ar"],
   "settings.config.showOptions": ["ar","ja","ru"],
+  "settings.config.spokenVoiceConversationsDesc": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
+  "settings.config.spokenVoiceConversationsTitle": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "settings.config.toolsetsWipeConfirm": ["ar","ja","zh-hant"],
   "settings.config.voiceShortcutHintDesc": ["de","es","fr"],
   "settings.config.voiceShortcutHintTitle": ["de","es","fr"],

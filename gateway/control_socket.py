@@ -637,6 +637,12 @@ def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIM
                                  timeout=timeout)
 
 
+def cancel_gateway_update_pause(home: Path, *,
+                                timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
+    """Cancel a pending ``pause-for-update`` wait if teardown has not begun yet."""
+    return query_gateway_control(home, "cancel-update-pause", timeout=timeout)
+
+
 def rescan_gateway_profiles(home: Path, *, timeout: float = 8.0) -> Optional[dict[str, Any]]:
     """Ask the multiplexer serving ``home`` to reconcile ``profiles/`` now (hot-serve a created profile,
     unroute a deleted one). Returns its ``{"served_profiles", "added", "removed", ...}`` answer, or None

@@ -246,6 +246,8 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
     async def _run_restart() -> None:
         try:
             await _restart_when_idle()
+        except asyncio.CancelledError:
+            return
         except Exception:
             # Nothing else awaits this task, so its failure is logged here, except one raised inside its
             # own stop() after the stop's guard was entered: the guard logged that one and owns the exit.
@@ -356,4 +358,32 @@ def force_restart(runner, *, detached: bool = False, via_service: bool = True) -
         # A restart is already waiting: the force's relaunch plan replaces the one it captured
         # (an update pause must not launch a /restart's detached helper mid-update).
         runner._restart_detached, runner._restart_via_service = detached, via_service
+    return True
+
+
+def cancel_pending_restart(runner) -> bool:
+    """Cancel a pending restart-when-idle wait before ``stop()`` or cutover begins.
+
+    Returns True when a pending wait was cleared; False when no restart is waiting
+    or teardown has already started.
+    """
+    if not getattr(runner, "_restart_requested", False):
+        return False
+    if getattr(runner, "_stop_task", None) is not None or getattr(runner, "_draining", False):
+        return False
+    task = getattr(runner, "_restart_task", None)
+    if task is not None and not task.done():
+        task.cancel()
+    runner._restart_task = None
+    runner._restart_task_started = False
+    runner._restart_requested = False
+    runner._restart_detached = False
+    runner._restart_via_service = False
+    runner._restart_force_event = None
+    budgets = runner.__dict__.pop("_budgets_before_force", None)
+    if budgets is not None:
+        runner._restart_drain_timeout, runner._cron_drain_timeout = budgets
+    if not getattr(runner, "_external_drain_active", False):
+        runner._scale_to_zero_status(runner._serving_state(), "restart cancel: status restore failed")
+    logger.info("Cancelled pending restart-when-idle wait; gateway continues serving")
     return True

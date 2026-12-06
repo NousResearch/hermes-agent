@@ -1,0 +1,236 @@
+"""Behavior tests for HADESK-425 backend update wait/cancel/force endpoints and helpers."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+from hermes_cli.web_routers import actions, update_wait
+
+
+def _seed_profile_db(profile_home: Path, session_id: str, title: str, session_key: str | None = None) -> None:
+    profile_home.mkdir(parents=True, exist_ok=True)
+    db_path = profile_home / "state.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, session_key TEXT, "
+            "started_at REAL, last_activity_at REAL)"
+        )
+        conn.execute(
+            "INSERT INTO sessions (id, title, session_key, started_at, last_activity_at) VALUES (?, ?, ?, ?, ?)",
+            (session_id, title, session_key, 100.0, 200.0),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_dedupe_drain_heartbeat_lines_keeps_only_latest_block_and_preserves_context() -> None:
+    lines = [
+        "=== hermes-update started 2026-12-05 02:41:55 abcdef0123456789abcdef0123456789 ===",
+        "→ Fetching updates...",
+        "→ Found 23 new commit(s)",
+        "  ⏳ still waiting for idle — 1855s left of this wait (live work is never interrupted)",
+        "     waiting on 2 active work unit(s):",
+        "       • chat turn agent:dev:local:dm:local-1 pid 10, running 10m00s",
+        "     finish or kill the work above to restart now, or `hermes update --force` to stop it now",
+        "  ⏳ still waiting for idle — 1825s left of this wait (live work is never interrupted)",
+        "     waiting on 1 active work unit(s):",
+        "       • chat turn agent:dev:local:dm:local-1 pid 10, running 10m30s",
+        "     finish or kill the work above to restart now, or `hermes update --force` to stop it now",
+    ]
+    deduped = update_wait.dedupe_drain_heartbeat_lines(lines)
+    assert "→ Fetching updates..." in deduped
+    assert "→ Found 23 new commit(s)" in deduped
+    assert not any("1855s left" in line for line in deduped)
+    assert any("1825s left" in line for line in deduped)
+    assert len(deduped) == 7
+
+
+def test_detect_update_wait_state_transitions_at_pause_boundary() -> None:
+    waiting_lines = [
+        "=== hermes-update started 2026-12-05 02:41:55 abcdef0123456789abcdef0123456789 ===",
+        "  ⏳ Waiting up to 1885s for in-flight turns on hermes-gateway to finish before the update...",
+        "  ⏳ still waiting for idle — 1554s left of this wait",
+    ]
+    state = update_wait.detect_update_wait_state(waiting_lines, None, running=True, active_work=[{"kind": "chat"}])
+    assert state == {"waiting_for_idle": True, "can_cancel": True, "wait_remaining_s": 1554}
+
+    paused_lines = [*waiting_lines, "  ⏸ Paused for the update: hermes-gateway"]
+    post_pause = update_wait.detect_update_wait_state(paused_lines, None, running=True, active_work=[])
+    assert post_pause == {"waiting_for_idle": False, "can_cancel": False, "wait_remaining_s": None}
+
+    done = update_wait.detect_update_wait_state(waiting_lines, None, running=False, active_work=[])
+    assert done == {"waiting_for_idle": False, "can_cancel": False, "wait_remaining_s": None}
+
+
+def test_collect_update_active_work_enriches_session_titles_and_filters_restart_safe_cron(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / ".hermes"
+    dev_home = root / "profiles" / "dev"
+    _seed_profile_db(dev_home, "local-abc123", "Fix Webapp update wait UX")
+
+    monkeypatch.setattr(update_wait, "get_hermes_home", lambda: dev_home)
+    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: root)
+    monkeypatch.setattr(
+        "gateway.control_socket.query_gateway_control",
+        lambda home, verb, **_kw: {
+            "pid": 4242,
+            "active_work": [
+                {
+                    "kind": "chat",
+                    "session": "agent:dev:local:dm:local-abc123",
+                    "model": "claude-opus-5-5[1m]",
+                    "current_tool": "process_manage",
+                    "elapsed_s": 312.4,
+                    "waiting_for_user": True,
+                    "pid": 4242,
+                },
+                {
+                    "kind": "cron",
+                    "job_id": "nightly-safe",
+                    "restart_safe": True,
+                    "pid": 9999,
+                },
+            ],
+        }
+        if Path(home).resolve() == root.resolve()
+        else None,
+    )
+
+    work = update_wait.collect_update_active_work()
+    assert len(work) == 1
+    assert work[0]["profile"] == "dev"
+    assert work[0]["session_id"] == "local-abc123"
+    assert work[0]["title"] == "Fix Webapp update wait UX"
+    assert work[0]["waiting_for_user"] is True
+    assert work[0]["current_tool"] == "process_manage"
+
+
+class _FakeProc:
+    def __init__(self, pid: int = 777) -> None:
+        self.pid = pid
+        self.returncode: int | None = None
+        self.terminated = False
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.returncode = -15
+
+    def wait(self, _timeout: float | None = None) -> int:
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+    def kill(self) -> None:
+        self.returncode = -9
+
+
+class _FakeRequest:
+    def __init__(self, payload: dict) -> None:
+        self._payload = payload
+
+    async def json(self) -> dict:
+        return self._payload
+
+
+@pytest.mark.asyncio
+async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    action_log = log_dir / actions._ACTION_LOG_FILES["hermes-update"]
+    update_log = log_dir / "update.log"
+    action_id = "a" * 32
+    log_contents = (
+        f"=== hermes-update started 2026-12-05 02:41:55 {action_id} ===\n"
+        "  ⏳ still waiting for idle — 900s left of this wait\n"
+        "     waiting on 1 active work unit(s):\n"
+        "       • chat turn agent:default:local:dm:local-1 pid 10, running 5m00s\n"
+    )
+    action_log.write_text(log_contents, encoding="utf-8")
+    update_log.write_text(log_contents, encoding="utf-8")
+
+    procs: dict = {}
+    ids: dict = {}
+    commands: dict = {}
+    results: dict = {}
+    spawned: list[list[str]] = []
+
+    monkeypatch.setattr(actions, "_ACTION_PROCS", procs)
+    monkeypatch.setattr(actions, "_ACTION_IDS", ids)
+    monkeypatch.setattr(actions, "_ACTION_COMMANDS", commands)
+    monkeypatch.setattr(actions, "_ACTION_RESULTS", results)
+    monkeypatch.setattr(actions, "_server_path", lambda name: log_dir if name == "_ACTION_LOG_DIR" else tmp_path)
+    monkeypatch.setattr(actions, "is_commit_build", lambda _p: False)
+    monkeypatch.setattr(actions, "_dashboard_local_update_managed_externally", lambda: False)
+    monkeypatch.setattr("hermes_cli.update_contract.evaluate_update_admission", lambda _p: None)
+    monkeypatch.setattr("hermes_cli.logs.log_file_path", lambda _name: update_log)
+    monkeypatch.setattr(actions, "_latest_update_receipt_summary", lambda _aid=None: None)
+    monkeypatch.setattr(update_wait, "collect_update_active_work", lambda: [{"kind": "chat", "session_id": "local-1"}])
+
+    def _fake_spawn(subcmd, name, **_kw):
+        spawned.append(list(subcmd))
+        proc = _FakeProc(pid=555)
+        procs[name] = proc
+        ids[name] = action_id
+        return proc
+
+    monkeypatch.setattr(actions, "_spawn_hermes_action", _fake_spawn)
+
+    # 1) Cold force start spawns `hermes update --force`.
+    res = await actions.update_hermes(_FakeRequest({"force": True}))
+    assert res["ok"] is True
+    assert res["forced"] is True
+    assert spawned == [["update", "--force"]]
+
+    # 2) While running, GET status returns action_id + waiting_for_idle + can_cancel + active_work.
+    status = await actions.get_action_status("hermes-update", lines=200)
+    assert status["running"] is True
+    assert status["action_id"] == action_id
+    assert status["waiting_for_idle"] is True
+    assert status["can_cancel"] is True
+    assert status["wait_remaining_s"] == 900
+    assert status["active_work"] == [{"kind": "chat", "session_id": "local-1"}]
+
+    # 3) Force on an already-running update escalates the waiting gateway instead of spawning twice.
+    escalated_calls: list[bool] = []
+    monkeypatch.setattr(update_wait, "escalate_running_update_force", lambda: (escalated_calls.append(True) or True))
+    already = await actions.update_hermes(_FakeRequest({"force": True}))
+    assert already["already_running"] is True
+    assert already["forced"] is True
+    assert len(escalated_calls) == 1
+    assert len(spawned) == 1
+
+    # 4) Cancel while still in pre-pause wait terminates the process and clears gateway pause.
+    gw_cancel_calls: list[bool] = []
+    monkeypatch.setattr(update_wait, "cancel_gateway_pauses", lambda: (gw_cancel_calls.append(True) or True))
+    proc = procs["hermes-update"]
+    cancelled = await actions.cancel_hermes_update()
+    assert cancelled == {"ok": True, "cancelled": True, "gateway_cancelled": True}
+    assert proc.terminated is True
+    assert len(gw_cancel_calls) == 1
+    assert "hermes-update" not in procs
+
+    # 5) Cancel after checkout move (`⏸ Paused for the update:`) is refused with 409.
+    procs["hermes-update"] = _FakeProc(pid=888)
+    ids["hermes-update"] = action_id
+    action_log.write_text(
+        action_log.read_text(encoding="utf-8") + "  ⏸ Paused for the update: hermes-gateway\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(HTTPException) as exc:
+        await actions.cancel_hermes_update()
+    assert exc.value.status_code == 409
+    assert procs["hermes-update"].terminated is False

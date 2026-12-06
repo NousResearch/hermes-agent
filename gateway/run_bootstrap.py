@@ -384,6 +384,22 @@ async def _start_gateway_start_control_socket(runner):
                 "pid": os.getpid(), "drain_timeout": _drain, "force": force,
                 "waiting_on": accepted_box[1] if len(accepted_box) > 1 else []}
 
+        def _cancel_update_pause_handler(_params: dict) -> dict:
+            """Cancel a pending restart-when-idle wait if teardown has not started yet."""
+            cancelled_box: list[bool] = []
+            _done = threading.Event()
+
+            def _cancel() -> None:
+                try:
+                    from gateway.restart_when_idle import cancel_pending_restart
+                    cancelled_box.append(bool(cancel_pending_restart(runner)))
+                finally:
+                    _done.set()
+
+            _main_loop.call_soon_threadsafe(_cancel)
+            _done.wait(timeout=5.0)
+            return {"cancelled": bool(cancelled_box and cancelled_box[0]), "pid": os.getpid()}
+
         def _rescan_profiles_handler() -> dict:
             """``hermes profile create/delete`` asks the multiplexer to reconcile ``profiles/`` now
             (the watcher also rescans periodically). Runs on the socket executor: marshal onto the loop
@@ -400,7 +416,9 @@ async def _start_gateway_start_control_socket(runner):
             return {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **result}
 
         _control_server = GatewayControlServer(
-            verb_handlers={"pause-for-update": _pause_for_update_handler, "identify": _identify_runtime,
+            verb_handlers={"pause-for-update": _pause_for_update_handler,
+                           "cancel-update-pause": _cancel_update_pause_handler,
+                           "identify": _identify_runtime,
                            "rescan-profiles": _rescan_profiles_handler,
                            "migrate-profile-identity": migrate_profile_identity_verb(runner),
                            "unserve-profile": unserve_profile_verb(runner),

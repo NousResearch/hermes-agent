@@ -245,9 +245,25 @@ def _update_refused(error: str, message: str, update_command: str) -> dict[str, 
     }
 
 
+@status_router.get("/api/hermes/update/active-work")
+async def get_update_active_work():
+    """Active work units that would hold an in-place ``hermes update`` pause."""
+    from hermes_cli.web_routers.update_wait import collect_update_active_work
+
+    active_work = await asyncio.to_thread(collect_update_active_work)
+    return {"active_work": active_work, "count": len(active_work)}
+
+
 @router.post("/api/hermes/update")
-async def update_hermes():
-    """Kick off ``hermes update`` in the background."""
+async def update_hermes(request: Request = None):  # type: ignore[assignment]
+    """Kick off ``hermes update`` (or escalate an already-waiting update with ``force: true``)."""
+    force = False
+    if request is not None:
+        with contextlib.suppress(Exception):
+            body = await request.json()
+            if isinstance(body, dict):
+                force = body.get("force") is True
+
     if is_commit_build(_server_path("PROJECT_ROOT")):
         return _update_refused("commit-build", COMMIT_BUILD_UPDATE_MESSAGE, "")
 
@@ -270,16 +286,67 @@ async def update_hermes():
 
     existing = _ACTION_PROCS.get("hermes-update")
     if existing is not None and existing.poll() is None:
-        response = {"ok": True, "pid": existing.pid, "name": "hermes-update", "already_running": True}
+        escalated = False
+        if force:
+            from hermes_cli.web_routers.update_wait import escalate_running_update_force
+            escalated = await asyncio.to_thread(escalate_running_update_force)
+        response: dict[str, Any] = {
+            "ok": True, "pid": existing.pid, "name": "hermes-update", "already_running": True,
+        }
+        if force:
+            response["forced"] = escalated
         action_id = _ACTION_IDS.get("hermes-update")
         if action_id:
             response["action_id"] = action_id
         return response
 
     action_id = secrets.token_hex(16)
+    subcommand = ["update", "--force"] if force else ["update"]
     with http_failure("Failed to spawn hermes update", 500, "Failed to start update"):
-        proc = _spawn_hermes_action(["update"], "hermes-update", env_overrides={"HERMES_ACTION_ID": action_id})
-    return {"ok": True, "pid": proc.pid, "name": "hermes-update", "action_id": action_id}
+        proc = _spawn_hermes_action(subcommand, "hermes-update", env_overrides={"HERMES_ACTION_ID": action_id})
+    return {"ok": True, "pid": proc.pid, "name": "hermes-update", "action_id": action_id, "forced": force}
+
+
+@router.post("/api/hermes/update/cancel")
+async def cancel_hermes_update():
+    """Cancel an in-flight ``hermes update`` that is still waiting before the checkout moves."""
+    from hermes_cli.web_routers.update_wait import (
+        append_cancel_log,
+        cancel_gateway_pauses,
+        collect_update_active_work,
+        detect_update_wait_state,
+    )
+
+    proc = _ACTION_PROCS.get("hermes-update")
+    if proc is None or proc.poll() is not None:
+        raise HTTPException(status_code=409, detail="No running update to cancel.")
+
+    log_dir = _server_path("_ACTION_LOG_DIR")
+    tail = _tail_lines(log_dir / _ACTION_LOG_FILES["hermes-update"], 2000)
+    action_id = _ACTION_IDS.get("hermes-update") or _persisted_action_id(log_dir, "hermes-update")
+    receipt = _latest_update_receipt_summary(action_id)
+    active_work = await asyncio.to_thread(collect_update_active_work)
+    wait_state = detect_update_wait_state(tail, receipt, running=True, active_work=active_work)
+    if not wait_state["can_cancel"]:
+        raise HTTPException(
+            status_code=409,
+            detail="Update has already begun modifying files and can no longer be cancelled safely.",
+        )
+
+    gateway_cancelled = await asyncio.to_thread(cancel_gateway_pauses)
+    pid = proc.pid
+    with contextlib.suppress(OSError):
+        proc.terminate()
+    try:
+        await asyncio.to_thread(proc.wait, 5)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(proc.wait, 2)
+    await asyncio.to_thread(append_cancel_log, log_dir / _ACTION_LOG_FILES["hermes-update"])
+    _finish_action("hermes-update", -1, pid)
+    return {"ok": True, "cancelled": True, "gateway_cancelled": gateway_cancelled}
 
 
 _NON_APPLYABLE_MESSAGES = {
@@ -441,6 +508,7 @@ async def get_action_status(name: str, lines: int = 200):
     tail = _tail_lines(log_dir / log_file_name, requested_lines)
 
     durable_update_action_id = None
+    spawned_action_id = None
     update_receipt_summary = action_receipt_summary = None
     if name == "hermes-update":
         # ``hermes update`` mirrors to the ROOT home's update.log (main_dashboard), never this
@@ -483,10 +551,30 @@ async def get_action_status(name: str, lines: int = 200):
                 proc.wait(timeout=1)
             _finish_action(name, exit_code, pid)
 
-    response = {"name": name, "running": running, "exit_code": exit_code, "pid": pid, "lines": tail}
+    response: dict[str, Any] = {"name": name, "running": running, "exit_code": exit_code, "pid": pid, "lines": tail}
     if name == "import":
         response.update(_import_report(log_dir / log_file_name, pid))
-    if durable_update_action_id:
+    if name == "hermes-update":
+        from hermes_cli.web_routers.update_wait import (
+            collect_update_active_work,
+            dedupe_drain_heartbeat_lines,
+            detect_update_wait_state,
+        )
+
+        response["lines"] = dedupe_drain_heartbeat_lines(tail)
+        active_action_id = durable_update_action_id or (_ACTION_IDS.get(name) if running else None) or (
+            spawned_action_id if running else None
+        )
+        if active_action_id:
+            response["action_id"] = active_action_id
+        active_work = await asyncio.to_thread(collect_update_active_work) if running else []
+        wait_state = detect_update_wait_state(tail, update_receipt_summary, running=running, active_work=active_work)
+        response["waiting_for_idle"] = wait_state["waiting_for_idle"]
+        response["can_cancel"] = wait_state["can_cancel"]
+        response["wait_remaining_s"] = wait_state["wait_remaining_s"]
+        if wait_state["waiting_for_idle"] or active_work:
+            response["active_work"] = active_work
+    elif durable_update_action_id:
         response["action_id"] = durable_update_action_id
     if update_receipt_summary is not None:
         response["receipt"] = update_receipt_summary

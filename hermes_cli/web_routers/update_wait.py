@@ -1,0 +1,396 @@
+"""Structured drain/wait helpers for dashboard-initiated ``hermes update`` runs.
+
+Keeps ``web_routers/actions.py`` compact while enriching active work units with
+navigable session metadata, deduplicating repeated 30-second drain heartbeats,
+detecting safe pre-commit cancel windows, and escalating or cancelling a waiting
+update without leaking gateway restart state.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import re
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Callable, Optional
+from urllib.parse import quote
+
+from hermes_cli.sqlite_safe_read import connect_tracked
+from hermes_constants import get_default_hermes_root, get_hermes_home
+
+_log = logging.getLogger("hermes_cli.web_server")
+
+_WAITING_REMAINING_RE = re.compile(r"still waiting for idle\s+—\s+(\d+)s left")
+_WAITING_BUDGET_RE = re.compile(r"Waiting up to (\d+)s for in-flight turns")
+_HEARTBEAT_START_RE = re.compile(r"^\s*⏳\s+still waiting for idle\b")
+_HEARTBEAT_CONT_RE = re.compile(
+    r"^\s+(?:waiting on \d+ active work unit|•|\(|a chat turn waiting on|finish or kill the work above)"
+)
+_POST_PAUSE_MARKERS = (
+    "⏸ Paused for the update:",
+    "→ Resolving Python dependencies",
+    "→ Installing Python dependencies",
+    "→ Preparing Node dependencies",
+    "✓ Code updated!",
+    "▶ Restarted paused gateway",
+    "→ Building the TUI",
+    "→ Building the web UI",
+    "→ Building the Webapp renderer",
+)
+_POST_PAUSE_STAGES = frozenset({
+    "Installing dependencies",
+    "Building web UI",
+    "Building TUI",
+    "Restarting Hermes services",
+    "Finishing up",
+})
+_SESSION_ROUTE_RE = re.compile(r"^agent:([^:]+):([^:]+):([^:]+):(.+)$")
+_UPDATE_START_PREFIX = "=== hermes-update started "
+
+
+def parse_session_route(session_key: Optional[str]) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Parse ``agent:<profile>:<platform>:<chat_type>:<chat_id>`` into ``(profile, platform, chat_id)``."""
+    if not session_key or not isinstance(session_key, str):
+        return None, None, None
+    match = _SESSION_ROUTE_RE.match(session_key.strip())
+    if not match:
+        return None, None, None
+    return match.group(1), match.group(2), match.group(4)
+
+
+def _profile_home_for_name(profile: Optional[str], root_home: Path) -> Path:
+    """Resolve *profile*'s home under *root_home* without hardcoding ``~/.hermes``."""
+    if not profile or profile == "default":
+        return root_home
+    candidate = root_home / "profiles" / profile
+    if candidate.is_dir():
+        return candidate
+    with contextlib.suppress(Exception):
+        from hermes_cli.profiles import get_profile_dir
+        resolved = get_profile_dir(profile)
+        if resolved.is_dir():
+            return resolved
+    return root_home
+
+
+def _lookup_session_metadata(
+    profile_home: Path,
+    *,
+    session_id: Optional[str],
+    session_key: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    """Read ``(session_id, title)`` read-only from *profile_home*'s ``state.db``; never raises."""
+    db_path = profile_home / "state.db"
+    if not db_path.is_file():
+        return session_id, None
+    uri = f"file:{quote(str(db_path))}?mode=ro"
+    try:
+        with contextlib.closing(connect_tracked(uri, tracking_path=db_path, uri=True, timeout=0.5)) as conn:
+            row = None
+            if session_id:
+                row = conn.execute(
+                    "SELECT id, title FROM sessions WHERE id = ? LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+            if row is None and session_key:
+                row = conn.execute(
+                    "SELECT id, title FROM sessions WHERE session_key = ? "
+                    "ORDER BY COALESCE(last_activity_at, started_at) DESC LIMIT 1",
+                    (session_key,),
+                ).fetchone()
+            if row is not None:
+                found_id = str(row[0]) if row[0] else session_id
+                found_title = str(row[1]).strip() if row[1] else None
+                return found_id, found_title or None
+    except (sqlite3.Error, OSError):
+        return session_id, None
+    return session_id, None
+
+
+def _cron_title(job_id: Optional[str], home: Path) -> Optional[str]:
+    if not job_id:
+        return None
+    with contextlib.suppress(Exception):
+        from hermes_cli.update_cmd_drain_report import _cron_job_name
+        return _cron_job_name(str(job_id), home)
+    return None
+
+
+def _candidate_gateway_homes() -> list[Path]:
+    """Root home plus the active profile home (deduplicated, preserving order)."""
+    current = get_hermes_home()
+    root = get_default_hermes_root(home=current)
+    homes: list[Path] = []
+    for candidate in (root, current):
+        resolved = candidate.resolve()
+        if resolved not in homes:
+            homes.append(resolved)
+    return homes
+
+
+def _raw_active_work_units(homes: list[Path]) -> list[dict[str, Any]]:
+    """Query live gateways over the control socket, falling back to ``gateway_state.json``."""
+    from gateway.control_socket import query_gateway_control
+    from gateway.status import read_runtime_status
+
+    units: list[dict[str, Any]] = []
+    seen_pids: set[int] = set()
+    for home in homes:
+        answer = None
+        with contextlib.suppress(Exception):
+            answer = query_gateway_control(home, "active-work", timeout=1.5)
+        if isinstance(answer, dict) and isinstance(answer.get("active_work"), list):
+            pid = answer.get("pid")
+            if isinstance(pid, int) and pid in seen_pids:
+                continue
+            if isinstance(pid, int):
+                seen_pids.add(pid)
+            units.extend(u for u in answer["active_work"] if isinstance(u, dict))
+            continue
+        with contextlib.suppress(Exception):
+            record = read_runtime_status(home / "gateway_state.json") or {}
+            pid = record.get("pid")
+            if isinstance(pid, int) and pid in seen_pids:
+                continue
+            work = record.get("active_work")
+            if isinstance(work, list):
+                if isinstance(pid, int):
+                    seen_pids.add(pid)
+                units.extend(u for u in work if isinstance(u, dict))
+    return units
+
+
+def _enrich_chat_identity(
+    unit: dict[str, Any],
+    profile_home: Path,
+    raw_session: Optional[str],
+    direct_sid: Optional[str],
+    _profile: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    return _lookup_session_metadata(profile_home, session_id=direct_sid, session_key=raw_session)
+
+
+def _enrich_cron_identity(
+    unit: dict[str, Any],
+    profile_home: Path,
+    _raw_session: Optional[str],
+    direct_sid: Optional[str],
+    _profile: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    job_id = str(unit.get("job_id") or "").strip() or None
+    title = _cron_title(job_id, profile_home) or (f"Routine {job_id}" if job_id else "Routine")
+    return direct_sid, title
+
+
+def _enrich_delegation_identity(
+    unit: dict[str, Any],
+    _profile_home: Path,
+    raw_session: Optional[str],
+    direct_sid: Optional[str],
+    profile: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    goal = str(unit.get("goal") or "").strip()
+    title = goal or f"Subagent {unit.get('delegation_id') or ''}".strip()
+    sid = raw_session if (raw_session and not profile) else direct_sid
+    return sid, title
+
+
+def _enrich_process_identity(
+    unit: dict[str, Any],
+    _profile_home: Path,
+    _raw_session: Optional[str],
+    direct_sid: Optional[str],
+    _profile: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    title = str(unit.get("command") or "").strip() or f"Background process {unit.get('process_id') or ''}".strip()
+    return direct_sid, title
+
+
+_KIND_ENRICHERS: dict[
+    str,
+    Callable[
+        [dict[str, Any], Path, Optional[str], Optional[str], Optional[str]],
+        tuple[Optional[str], Optional[str]],
+    ],
+] = {
+    "chat": _enrich_chat_identity,
+    "managed": _enrich_chat_identity,
+    "session": _enrich_chat_identity,
+    "cron": _enrich_cron_identity,
+    "delegation": _enrich_delegation_identity,
+    "process": _enrich_process_identity,
+}
+
+
+def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
+    kind = str(unit.get("kind") or "work")
+    raw_session = str(unit.get("session") or "").strip() or None
+    profile, platform, chat_id = parse_session_route(raw_session)
+    direct_sid = chat_id if platform == "local" else (raw_session if raw_session and not profile else None)
+    profile_home = _profile_home_for_name(profile, root_home)
+
+    enricher = _KIND_ENRICHERS.get(kind)
+    session_id, title = (
+        enricher(unit, profile_home, raw_session, direct_sid, profile)
+        if enricher is not None
+        else (direct_sid, None)
+    )
+
+    return {
+        "kind": kind,
+        "session_key": raw_session,
+        "session_id": session_id,
+        "profile": profile or "default",
+        "title": title,
+        "model": unit.get("model"),
+        "current_tool": unit.get("current_tool"),
+        "elapsed_s": unit.get("elapsed_s"),
+        "waiting_for_user": bool(unit.get("waiting_for_user")),
+        "pid": unit.get("pid"),
+        "job_id": unit.get("job_id"),
+    }
+
+
+def collect_update_active_work() -> list[dict[str, Any]]:
+    """Enriched active work units across the served gateway(s) for pre-flight and drain views."""
+    homes = _candidate_gateway_homes()
+    root_home = homes[0] if homes else get_default_hermes_root(home=get_hermes_home())
+    raw_units = _raw_active_work_units(homes)
+    deduped: list[dict[str, Any]] = []
+    seen_keys: set[tuple[Any, ...]] = set()
+    for unit in raw_units:
+        if unit.get("kind") == "cron" and unit.get("restart_safe"):
+            continue
+        enriched = _enrich_unit(unit, root_home)
+        key = (
+            enriched["kind"],
+            enriched["session_key"] or enriched["session_id"] or enriched["job_id"] or enriched["title"],
+            enriched["pid"],
+        )
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        deduped.append(enriched)
+    return deduped
+
+
+def _current_run_lines(lines: list[str]) -> list[str]:
+    """Slice *lines* from the latest ``=== hermes-update started`` header onward."""
+    last_start = -1
+    for idx, line in enumerate(lines):
+        if line.startswith(_UPDATE_START_PREFIX):
+            last_start = idx
+    return lines[last_start:] if last_start >= 0 else list(lines)
+
+
+def dedupe_drain_heartbeat_lines(lines: list[str]) -> list[str]:
+    """Collapse repeated ``still waiting for idle`` blocks so only the newest heartbeat stays.
+
+    Preserves all non-heartbeat lines (fetch/pull/build/error lines) in order so long
+    30-minute drains do not evict real diagnostic context from the 300-line UI tail.
+    """
+    blocks: list[tuple[int, int]] = []
+    i = 0
+    total = len(lines)
+    while i < total:
+        if _HEARTBEAT_START_RE.match(lines[i]):
+            end = i + 1
+            while end < total and _HEARTBEAT_CONT_RE.match(lines[end]):
+                end += 1
+            blocks.append((i, end))
+            i = end
+        else:
+            i += 1
+    if len(blocks) <= 1:
+        return list(lines)
+
+    drop_ranges = blocks[:-1]
+    result: list[str] = []
+    cursor = 0
+    for start, end in drop_ranges:
+        if start > cursor:
+            result.extend(lines[cursor:start])
+        cursor = end
+    if cursor < total:
+        result.extend(lines[cursor:])
+    return result
+
+
+def detect_update_wait_state(
+    lines: list[str],
+    receipt: Optional[dict[str, Any]],
+    *,
+    running: bool,
+    active_work: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Classify whether an in-flight ``hermes-update`` is waiting on active work and safe to cancel."""
+    if not running:
+        return {"waiting_for_idle": False, "can_cancel": False, "wait_remaining_s": None}
+
+    run_lines = _current_run_lines(lines)
+    past_pause = False
+    in_wait = False
+    remaining_s: Optional[int] = None
+
+    stage = str((receipt or {}).get("stage") or "").strip()
+    if stage in _POST_PAUSE_STAGES:
+        past_pause = True
+
+    for line in run_lines:
+        if any(marker in line for marker in _POST_PAUSE_MARKERS):
+            past_pause = True
+            in_wait = False
+            continue
+        rem = _WAITING_REMAINING_RE.search(line)
+        if rem:
+            in_wait = True
+            remaining_s = int(rem.group(1))
+            continue
+        budget = _WAITING_BUDGET_RE.search(line)
+        if budget:
+            in_wait = True
+            remaining_s = int(budget.group(1))
+
+    waiting_for_idle = (not past_pause) and (in_wait or (bool(active_work) and stage == "Downloading updates"))
+    can_cancel = not past_pause
+    return {
+        "waiting_for_idle": waiting_for_idle,
+        "can_cancel": can_cancel,
+        "wait_remaining_s": remaining_s if waiting_for_idle else None,
+    }
+
+
+def escalate_running_update_force() -> bool:
+    """Ask every live gateway on this install to force-stop its active work now."""
+    from gateway.control_socket import pause_gateway_for_update
+
+    escalated = False
+    for home in _candidate_gateway_homes():
+        with contextlib.suppress(Exception):
+            ack = pause_gateway_for_update(home, force=True, timeout=5.0)
+            if isinstance(ack, dict) and (ack.get("pausing") or ack.get("force")):
+                escalated = True
+    return escalated
+
+
+def cancel_gateway_pauses() -> bool:
+    """Ask every live gateway on this install to clear a pending restart-when-idle wait."""
+    from gateway.control_socket import cancel_gateway_update_pause
+
+    cancelled = False
+    for home in _candidate_gateway_homes():
+        with contextlib.suppress(Exception):
+            ack = cancel_gateway_update_pause(home, timeout=5.0)
+            if isinstance(ack, dict) and ack.get("cancelled"):
+                cancelled = True
+    return cancelled
+
+
+def append_cancel_log(log_path: Path) -> None:
+    """Append a cancellation marker line to the action log file (called off the event loop)."""
+    with contextlib.suppress(OSError):
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "ab", buffering=0) as log_file:
+            log_file.write(f"\n=== hermes-update cancelled {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n".encode())

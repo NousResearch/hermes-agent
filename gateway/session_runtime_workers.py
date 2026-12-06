@@ -51,6 +51,32 @@ def _open_prompts(authority, sid):
     return bool(getattr(getattr(live, 'controls', None), 'remote_responders', None))
 
 
+def annotate_waiting_prompts(runner, units):
+    """Mark ``chat``/``managed``/``session`` active-work entries parked on an approval or clarify."""
+    waiting_routes = set()
+    waiting_sids = set()
+    for authority in all_authorities(runner):
+        for sid, live in list(getattr(authority, 'sessions', {}).items()):
+            controls = getattr(live, 'controls', None)
+            waiting_fn = getattr(controls, 'waiting_kinds', None)
+            if callable(waiting_fn) and waiting_fn():
+                waiting_sids.add(sid)
+                route = getattr(live, 'route', None)
+                if route:
+                    waiting_routes.add(route)
+    if not waiting_routes and not waiting_sids:
+        return units
+    for unit in units:
+        if not isinstance(unit, dict):
+            continue
+        if unit.get('kind') in ('chat', 'managed', 'session'):
+            session = unit.get('session')
+            route = unit.get('route')
+            if session in waiting_routes or session in waiting_sids or route in waiting_routes:
+                unit['waiting_for_user'] = True
+    return units
+
+
 def uncounted_runtime_work_units(runner):
     """One ``active_work`` entry per unit ``uncounted_runtime_work`` counts, each naming the real
     unit: a managed worker's session and process, an executing session's id and route, a tracked

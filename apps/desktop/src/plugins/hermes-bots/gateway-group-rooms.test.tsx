@@ -9,7 +9,7 @@
  */
 
 import type * as HermesSdk from '@hermes/plugin-sdk'
-import { act, cleanup, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -41,6 +41,7 @@ import {
   forgetCanonicalGroup,
   refreshGatewayGroupRooms
 } from './canonical-group-registry'
+import { canonicalGroupRequest } from './canonical-groups'
 import { renderGatewayRooms } from './gateway-group-rooms-test-harness'
 
 const gatewayState = () => gateway.state as ReturnType<typeof atom<string>>
@@ -78,17 +79,61 @@ it('lists rooms once the socket opens, with no Refresh button and no error text'
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+it('opens a host-listed room through its owning profile, not the active profile', async () => {
+  gatewayState().set('open')
+  requestProfile.mockImplementation(async (_route, method) => {
+    if (method === 'groups.list_all') {
+      return { rooms: [{ ...room, profile: ' writer ' }], next_offset: null }
+    }
+
+    if (method === 'groups.state') {return { room }}
+
+    return { rooms: [], next_offset: null }
+  })
+  const onOpen = vi.fn(async (key: string) => {
+    const binding = $canonicalGroupBindings.get()[key]
+    await canonicalGroupRequest(binding, 'groups.state', { room_id: binding.roomId })
+  })
+  renderGatewayRooms(onOpen)
+  const row = await screen.findByRole('button', { name: 'Launch crew' })
+  fireEvent.click(row)
+
+  expect(onOpen).toHaveBeenCalledWith('canonical:local:writer:room-1', 'key')
+  expect(requestProfile.mock.calls).toEqual([
+    [expect.objectContaining({ targetProfile: 'default' }), 'groups.list_all', { profile: 'default', limit: 100, offset: 0 }],
+    [expect.objectContaining({ targetProfile: 'writer' }), 'groups.state', { profile: 'writer', room_id: 'room-1' }]
+  ])
+})
+
+it('falls back to the active profile when the gateway does not know groups.list_all', async () => {
+  gatewayState().set('open')
+  requestProfile.mockImplementation(async (_route, method) => {
+    if (method === 'groups.list_all') {
+      throw Object.assign(new Error('unknown method: groups.list_all'), { code: -32601 })
+    }
+
+    return { rooms: [room], next_offset: null }
+  })
+  const onOpen = vi.fn()
+  renderGatewayRooms(onOpen)
+  fireEvent.click(await screen.findByRole('button', { name: 'Launch crew' }))
+
+  expect(requestProfile.mock.calls.map(([, method]) => method)).toEqual(['groups.list_all', 'groups.list'])
+  expect(onOpen).toHaveBeenCalledWith('canonical:local:default:room-1', 'key')
+})
+
 it('keeps the last good list when a re-read fails', async () => {
   gatewayState().set('open')
   renderGatewayRooms()
   await screen.findByRole('button', { name: 'Launch crew' })
 
-  requestProfile.mockRejectedValue(new Error('groups.list exploded'))
+  requestProfile.mockRejectedValue(Object.assign(new Error('permission_denied'), { code: 4001 }))
   await act(async () => { refreshGatewayGroupRooms() })
   await waitFor(() => expect(requestProfile.mock.calls.length).toBeGreaterThan(1))
 
   expect(screen.getByRole('button', { name: 'Launch crew' })).toBeTruthy()
-  expect(screen.queryByText(/exploded/)).toBeNull()
+  expect(screen.queryByText('permission_denied')).toBeNull()
+  expect(requestProfile.mock.calls.map(([, method]) => method)).toEqual(['groups.list_all', 'groups.list_all'])
 })
 
 it('lists nothing, and says nothing, on a connection with no registry id or no gateway Group Chats', async () => {

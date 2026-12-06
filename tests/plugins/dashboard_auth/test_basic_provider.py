@@ -43,6 +43,7 @@ def _clear_basic_env(monkeypatch):
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(dashboard_auth_shared, "_PROCESS_FALLBACK_SECRETS", {})
+    monkeypatch.setattr(dashboard_auth_shared, "_PROCESS_UNSAVED_REVOCATIONS", {})
 
 
 # ---------------------------------------------------------------------------
@@ -276,6 +277,61 @@ class TestRegister:
                 assert mod2 is not mod1  # proves _load_directory_module evicted and re-executed it
                 assert p2.verify_session(access_token=s.access_token) is not None
                 assert p2.refresh_session(refresh_token=s.refresh_token).user_id == "admin"
+        finally:
+            clear_providers()
+
+    def test_forced_discover_plugins_preserves_unsaved_logout_after_write_failure(self, tmp_path, monkeypatch):
+        # If saving the revocation file fails (e.g. disk full / read-only), forced re-discovery
+        # keeps the same fallback signing key, so the unsaved logout must survive provider
+        # replacement and keep both access and refresh tokens rejected.
+        import hermes_cli.plugins as plugins_mod
+
+        home = tmp_path / "hermes"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "admin")
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "hunter2")
+        clear_providers()
+        try:
+            with patch.object(plugins_mod, "_plugin_manager", None):
+                plugins_mod.discover_plugins(force=True)
+                p1 = get_provider("basic")
+                assert p1 is not None
+                mod1 = sys.modules[type(p1).__module__]
+                logged_out = p1.complete_password_login(username="admin", password="hunter2")
+                kept = p1.complete_password_login(username="admin", password="hunter2")
+
+                def _fail_write(*_args, **_kwargs):
+                    raise OSError("read-only filesystem")
+
+                monkeypatch.setattr(mod1, "atomic_json_write", _fail_write)
+                p1.revoke_session(refresh_token=logged_out.refresh_token)
+                revoked_file = home / basic_plugin._REVOKED_PATH
+                assert not revoked_file.exists()
+
+                plugins_mod.discover_plugins(force=True)
+                p2 = get_provider("basic")
+                assert p2 is not None and p2 is not p1
+                mod2 = sys.modules[type(p2).__module__]
+                assert mod2 is not mod1
+                assert p2.verify_session(access_token=logged_out.access_token) is None
+                with pytest.raises(RefreshExpiredError):
+                    p2.refresh_session(refresh_token=logged_out.refresh_token)
+                assert p2.verify_session(access_token=kept.access_token) is not None
+
+                # Once disk writes succeed again, the earlier unsaved logout is flushed to disk too.
+                p2.revoke_session(refresh_token=kept.refresh_token)
+                assert revoked_file.exists()
+                assert all(
+                    store.snapshot(0) == {}
+                    for store in dashboard_auth_shared._PROCESS_UNSAVED_REVOCATIONS.values()
+                )
+                monkeypatch.setattr(dashboard_auth_shared, "_PROCESS_UNSAVED_REVOCATIONS", {})
+                plugins_mod.discover_plugins(force=True)
+                p3 = get_provider("basic")
+                assert p3 is not None
+                assert p3.verify_session(access_token=logged_out.access_token) is None
+                assert p3.verify_session(access_token=kept.access_token) is None
         finally:
             clear_providers()
 

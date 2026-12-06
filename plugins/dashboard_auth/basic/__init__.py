@@ -28,8 +28,8 @@ from typing import Optional
 from hermes_cli.dashboard_auth import DashboardAuthProvider, InvalidCredentialsError, RefreshExpiredError, Session
 from hermes_constants import get_hermes_home, hermes_home_key
 from plugins.dashboard_auth._shared import (
-    NonInteractiveMixin, SkipRegistration, load_config_section, process_fallback_secret, register_provider,
-    resolve_env_or_cfg)
+    NonInteractiveMixin, SkipRegistration, load_config_section, process_fallback_secret, process_unsaved_revocations,
+    register_provider, resolve_env_or_cfg)
 from utils import atomic_json_write, read_json_or_empty
 
 logger = logging.getLogger(__name__)
@@ -187,6 +187,7 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         self._ttl = max(60, int(ttl_seconds))
         self._revoked_path = get_hermes_home() / _REVOKED_PATH
         self._revoked: dict[str, int] = {}
+        self._unsaved_revoked = process_unsaved_revocations(hermes_home_key())
 
     # ---- password login ----------------------------------------------------
 
@@ -236,19 +237,27 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         # (``session_ttl_seconds`` may exceed the refresh TTL).
         self._revoked = {sid: exp for sid, exp in self._revoked.items() if exp > now}
         self._revoked[str(payload["sid"])] = now + max(self._ttl, _REFRESH_TTL_SECONDS)
+        snapshot = dict(self._revoked)
         try:
-            atomic_json_write(self._revoked_path, self._revoked, mode=0o600)
+            atomic_json_write(self._revoked_path, snapshot, mode=0o600)
         except OSError as exc:
+            self._unsaved_revoked.record(snapshot, now)
             logger.warning("dashboard-auth-basic: could not persist the revoked session (%s); "
                            "it stays revoked until this process exits", exc)
+        else:
+            self._unsaved_revoked.discard_persisted(snapshot)
 
     def _load_revoked(self) -> None:
         """Merge the revocation file (another process sharing the secret, or this one before a
-        restart, may have written it). Read every time: a replacement can keep the old mtime on a
-        coarse-timestamp filesystem, and skipping it would also let this process's next write drop
-        that revocation. The file only holds unexpired logouts, so the read is small."""
+        restart, may have written it) plus any in-process revocations whose disk write failed.
+        Read every time: a replacement can keep the old mtime on a coarse-timestamp filesystem,
+        and skipping it would also let this process's next write drop that revocation. The file
+        only holds unexpired logouts, so the read is small."""
         stored = read_json_or_empty(self._revoked_path)
         self._revoked.update({str(k): v for k, v in stored.items() if isinstance(v, int)})
+        for sid, exp in self._unsaved_revoked.snapshot(int(time.time())).items():
+            if exp > self._revoked.get(sid, 0):
+                self._revoked[sid] = exp
 
     def _is_revoked(self, payload: dict) -> bool:
         sid = payload.get("sid")

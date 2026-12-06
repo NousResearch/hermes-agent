@@ -75,7 +75,7 @@ def test_cached_client_follows_managed_endpoint_restart(managed_server):
 
 
 def test_autodiscovery_honors_api_key_for_auth_required_server(monkeypatch):
-    from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
+    from hermes_cli.local_runtime import endpoint as ep
 
     monkeypatch.setattr(
         detect,
@@ -90,18 +90,36 @@ def test_autodiscovery_honors_api_key_for_auth_required_server(monkeypatch):
         ),
     )
 
+    verified = []
+    monkeypatch.setattr(
+        ep,
+        "_verify_llamacpp_auth_probe",
+        lambda base_url, api_key, timeout_s=3.0: (verified.append(api_key), api_key in {"secret-123", "explicit-456", "model-789"})[1],
+    )
+
     monkeypatch.delenv("LLAMACPP_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    assert resolve_llamacpp_endpoint(config={}, wait_for_boot_s=0) is None
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-cloud-openai-key")
+    cloud_cfg = {"model": {"provider": "openai", "api_key": "sk-cloud-model-key"}}
+    assert ep.resolve_llamacpp_endpoint(config=cloud_cfg, wait_for_boot_s=0) is None
+    assert verified == []
+
+    monkeypatch.setenv("LLAMACPP_API_KEY", "wrong-key")
+    assert ep.resolve_llamacpp_endpoint(config={}, wait_for_boot_s=0) is None
 
     monkeypatch.setenv("LLAMACPP_API_KEY", "secret-123")
-    assert resolve_llamacpp_endpoint(config={}, wait_for_boot_s=0) == {
+    assert ep.resolve_llamacpp_endpoint(config={}, wait_for_boot_s=0) == {
         "base_url": "http://127.0.0",
         "api_key": "secret-123",
     }
 
     monkeypatch.delenv("LLAMACPP_API_KEY", raising=False)
-    assert resolve_llamacpp_endpoint(config={}, wait_for_boot_s=0, explicit_api_key="explicit-456") == {
+    llamacpp_cfg = {"model": {"provider": "llamacpp", "api_key": "model-789"}}
+    assert ep.resolve_llamacpp_endpoint(config=llamacpp_cfg, wait_for_boot_s=0) == {
+        "base_url": "http://127.0.0",
+        "api_key": "model-789",
+    }
+
+    assert ep.resolve_llamacpp_endpoint(config={}, wait_for_boot_s=0, explicit_api_key="explicit-456") == {
         "base_url": "http://127.0.0",
         "api_key": "explicit-456",
     }

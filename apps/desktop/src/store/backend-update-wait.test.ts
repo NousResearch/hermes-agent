@@ -1187,4 +1187,118 @@ describe('backend update wait store (HADESK-425)', () => {
       window.hermesDesktop = prevDesktop
     }
   })
+
+  it('returns cancelled and aborts Update Everything when an observed-cancelling action is replaced on the next poll', async () => {
+    const { applyEverythingUpdate } = await import('@/store/updates')
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            { id: 'remote-1', label: 'Primary' },
+            { id: 'peer-2', label: 'Peer 2' }
+          ]
+        }),
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      updateHermesMock.mockResolvedValueOnce({
+        action_id: 'act-A',
+        name: 'hermes-update',
+        ok: true,
+        pid: 801
+      })
+      let polls = 0
+      getActionStatusMock.mockImplementation(async (): Promise<ActionStatusResponse> => {
+        polls += 1
+
+        if (polls === 1) {
+          return {
+            action_id: 'act-A',
+            active_work: [{ kind: 'chat', title: 'Live turn' }],
+            can_cancel: false,
+            cancelling: true,
+            exit_code: null,
+            lines: ['  ⏳ still waiting for idle — 900s left'],
+            name: 'hermes-update',
+            pid: 801,
+            running: true,
+            wait_remaining_s: null,
+            waiting_for_idle: false
+          }
+        }
+
+        // Next poll sees replacement action B: A's follower must still report CANCELLED and NOT fan out!
+        return {
+          action_id: 'act-B',
+          can_cancel: true,
+          cancelling: false,
+          exit_code: null,
+          lines: [],
+          name: 'hermes-update',
+          pid: 802,
+          running: true,
+          wait_remaining_s: 900,
+          waiting_for_idle: true
+        }
+      })
+
+      const run = applyEverythingUpdate()
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await vi.advanceTimersByTimeAsync(1500)
+      await run
+
+      expect(updateAll).not.toHaveBeenCalled()
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
+
+  it('discards a late reattachRunningBackendUpdate response from connection A after switching to B', async () => {
+    let resolveA!: (v: ActionStatusResponse) => void
+    getActionStatusMock.mockReturnValueOnce(
+      new Promise<ActionStatusResponse>(resolve => {
+        resolveA = resolve
+      })
+    )
+
+    $connection.set({
+      baseUrl: 'http://shared-tunnel:8443',
+      connectionId: 'conn-A',
+      mode: 'remote',
+      profile: 'default'
+    } as never)
+    const reattachA = reattachRunningBackendUpdate()
+
+    // User switches to conn-B before A's rejoin response arrives.
+    $connection.set({
+      baseUrl: 'http://shared-tunnel:8443',
+      connectionId: 'conn-B',
+      mode: 'remote',
+      profile: 'default'
+    } as never)
+
+    resolveA({
+      action_id: 'act-on-A',
+      can_cancel: true,
+      exit_code: null,
+      lines: ['  ⏳ still waiting for idle — 900s left'],
+      name: 'hermes-update',
+      pid: 900,
+      running: true,
+      wait_remaining_s: 900,
+      waiting_for_idle: true
+    })
+
+    const attached = await reattachA
+    expect(attached).toBe(false)
+    expect($backendUpdateApply.get().applying).toBe(false)
+    expect($backendUpdateWait.get().owner).toBeNull()
+  })
 })

@@ -1299,107 +1299,96 @@ async function resolveFinishedBackendPoll(
   return last.exit_code !== null ? 'break' : 'continue'
 }
 
+function finishObservedBackendCancel(): DesktopUpdateApplyResult {
+  pendingEverythingAfterBackend = false
+  clearBackendCancelPendingExit()
+  bumpBackendWaitCancelGeneration()
+  resetBackendUpdateWait()
+  $backendUpdateApply.set(IDLE)
+  setUpdateOverlayOpen(false)
+  void checkBackendUpdates({ force: true })
+  return CANCELLED_RESULT
+}
+
+type BackendPollStatus = Awaited<ReturnType<typeof getActionStatus>>
+
+const setBackendApplyStage = (stage: 'pull' | 'restart', key: 'updates.applyStatus.pulling' | 'updates.applyStatus.restarting') =>
+  $backendUpdateApply.set({ ...$backendUpdateApply.get(), applying: true, stage, message: translateNow(key) })
+
+async function fetchBackendPoll(ctx: BackendFollowContext): Promise<BackendPollStatus | null> {
+  const pinned = explicitOwner(ctx.owner)
+  try {
+    return pinned
+      ? await getActionStatus(ctx.name, 2000, undefined, pinned)
+      : await getActionStatus(ctx.name, 2000)
+  } catch {
+    return null
+  }
+}
+
+const isReplacedAction = (ctx: BackendFollowContext, polled: BackendPollStatus): boolean =>
+  Boolean(ctx.actionId && polled.action_id && polled.action_id !== ctx.actionId)
+
+const hasObservedCancel = (observed: boolean, actionId?: string | null): boolean =>
+  observed || isBackendCancelPendingExit(actionId)
+
 async function followBackendUpdate(
   ctx: BackendFollowContext,
   cancelGen = backendWaitCancelGeneration()
 ): Promise<DesktopUpdateApplyResult> {
-  let last: Awaited<ReturnType<typeof getActionStatus>> | null = null
+  let last: BackendPollStatus | null = null
   let actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS
   let deadline = actionDeadline
   let reconnecting = false
+  let observedCancel = isBackendCancelPendingExit(ctx.actionId)
 
   while (Date.now() < deadline) {
     await waitForBackendPollTick(BACKEND_ACTION_POLL_MS)
+    if (isBackendFollowCancelled(cancelGen)) { return CANCELLED_RESULT }
 
-    if (isBackendFollowCancelled(cancelGen)) {
-      return CANCELLED_RESULT
-    }
+    const polled = await fetchBackendPoll(ctx)
+    if (isBackendFollowCancelled(cancelGen)) { return CANCELLED_RESULT }
 
-    try {
-      const pinned = explicitOwner(ctx.owner)
-      const polled = pinned
-        ? await getActionStatus(ctx.name, 2000, undefined, pinned)
-        : await getActionStatus(ctx.name, 2000)
-
-      if (isBackendFollowCancelled(cancelGen)) {
-        return CANCELLED_RESULT
-      }
-
-      if (ctx.actionId && polled.action_id && polled.action_id !== ctx.actionId) {
-        ingestBackendWaitStatus(polled)
-        break
-      }
-
-      last = polled
-      ingestBackendActionStatus(last)
-      ingestBackendWaitStatus(last)
-    } catch {
-      if (isBackendFollowCancelled(cancelGen)) {
-        return CANCELLED_RESULT
-      }
-
+    if (polled === null) {
       if (!reconnecting) {
         reconnecting = true
         deadline = Date.now() + BACKEND_RETURN_MAX_MS
-        $backendUpdateApply.set({
-          ...$backendUpdateApply.get(),
-          applying: true,
-          stage: 'restart',
-          message: translateNow('updates.applyStatus.restarting')
-        })
+        setBackendApplyStage('restart', 'updates.applyStatus.restarting')
       }
-
       continue
     }
 
-    if (last.running) {
-      if (last.waiting_for_idle) {
-        actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS
-        deadline = actionDeadline
-      }
-
-      if (reconnecting) {
-        reconnecting = false
-        deadline = actionDeadline
-        $backendUpdateApply.set({
-          ...$backendUpdateApply.get(),
-          applying: true,
-          stage: 'pull',
-          message: translateNow('updates.applyStatus.pulling')
-        })
-      }
-
-      continue
-    }
-
-    if (isBackendCancelPendingExit(last.action_id ?? ctx.actionId)) {
-      pendingEverythingAfterBackend = false
-      clearBackendCancelPendingExit()
-      bumpBackendWaitCancelGeneration()
-      resetBackendUpdateWait()
-      $backendUpdateApply.set(IDLE)
-      setUpdateOverlayOpen(false)
-      void checkBackendUpdates({ force: true })
-
-      return CANCELLED_RESULT
-    }
-
-    const outcome = await resolveFinishedBackendPoll(last, ctx, cancelGen)
-
-    if (outcome === 'continue') {
-      continue
-    }
-
-    if (outcome === 'break') {
+    if (isReplacedAction(ctx, polled)) {
+      observedCancel = hasObservedCancel(observedCancel, ctx.actionId)
+      ingestBackendWaitStatus(polled)
       break
     }
 
+    last = polled
+    if (last.cancelling) { observedCancel = true }
+    ingestBackendActionStatus(last)
+    ingestBackendWaitStatus(last)
+
+    if (last.running) {
+      if (last.waiting_for_idle) { deadline = actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS }
+      if (reconnecting) {
+        reconnecting = false
+        deadline = actionDeadline
+        setBackendApplyStage('pull', 'updates.applyStatus.pulling')
+      }
+      continue
+    }
+
+    if (hasObservedCancel(observedCancel, last.action_id ?? ctx.actionId)) { return finishObservedBackendCancel() }
+
+    const outcome = await resolveFinishedBackendPoll(last, ctx, cancelGen)
+    if (outcome === 'continue') { continue }
+    if (outcome === 'break') { break }
     return outcome
   }
 
-  if (isBackendFollowCancelled(cancelGen)) {
-    return CANCELLED_RESULT
-  }
+  if (isBackendFollowCancelled(cancelGen)) { return CANCELLED_RESULT }
+  if (hasObservedCancel(observedCancel, ctx.actionId)) { return finishObservedBackendCancel() }
 
   return failBackendApply(
     { shown: translateNow('updates.applyStatus.failed'), result: 'Backend update failed.' },
@@ -1601,13 +1590,14 @@ export async function reattachRunningBackendUpdate(): Promise<boolean> {
     return false
   }
 
+  const requestKey = backendStatusScopeKey()
   const owner = resolveOwnerNow()
   const ownerMode = $connection.get()?.mode ?? null
 
   try {
     const status = await getActionStatus('hermes-update', 200, undefined, owner)
 
-    if (!status.running || backendUpdateInFlight) {
+    if (!status.running || backendUpdateInFlight || backendStatusScopeKey() !== requestKey) {
       return false
     }
 

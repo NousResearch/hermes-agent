@@ -904,7 +904,27 @@ def test_candidate_gateway_homes_includes_named_profiles_and_authority_profile_r
     assert forced_homes == [dev_home]
     # A1: once Force wins the gate, Cancel is mutually excluded (returns False) while Commit still succeeds.
     assert update_cancel_gate.request_cancel(act) is False
+    # A17: Force disables Cancel, while keeping waiting_for_idle=True until the updater actually leaves drain wait.
+    forced_wait = update_wait.detect_update_wait_state(
+        ["  ⏳ still waiting for idle — 870s left"],
+        running=True,
+        action_id=act,
+    )
+    assert forced_wait == {
+        "waiting_for_idle": True,
+        "can_cancel": False,
+        "cancelling": False,
+        "wait_remaining_s": 870,
+    }
     assert update_cancel_gate.claim_commit(act) is True
+
+    # A16: when there are NO verified owned targets (e.g. adopted-restart-only wait), Force returns
+    # False WITHOUT claiming the gate so Cancel remains available.
+    act_no_targets = "6" * 32
+    update_cancel_gate.record_pause_targets([], action_id=act_no_targets)
+    assert update_wait.escalate_running_update_force(act_no_targets) is False
+    assert update_cancel_gate.read_gate_state(act_no_targets) is None
+    assert update_cancel_gate.request_cancel(act_no_targets) is True
 
     # Conversely, on a fresh action where Cancel wins first, detect_update_wait_state withdraws
     # waiting_for_idle and can_cancel (reporting cancelling=True) AND escalate_running_update_force refuses.

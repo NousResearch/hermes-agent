@@ -406,7 +406,8 @@ def detect_update_wait_state(
         return {"waiting_for_idle": False, "can_cancel": False, "cancelling": True, "wait_remaining_s": None}
 
     run_lines = _current_run_lines(lines)
-    past_pause = gate_state in ("committed", "forced")
+    past_pause = gate_state == "committed"
+    forced = gate_state == "forced"
     in_wait = False
     remaining_s: Optional[int] = None
 
@@ -426,7 +427,7 @@ def detect_update_wait_state(
             remaining_s = int(budget.group(1))
 
     waiting_for_idle = (not past_pause) and in_wait
-    can_cancel = bool(action_id) and (not past_pause)
+    can_cancel = bool(action_id) and (not past_pause) and (not forced)
     return {
         "waiting_for_idle": waiting_for_idle,
         "can_cancel": can_cancel,
@@ -473,11 +474,16 @@ def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
     from hermes_cli.update_cancel_gate import claim_force
 
     with _ACTION_CONTROL_LOCK:
+        targets = _verified_pause_targets(action_id)
+        if not targets:
+            # No owned pause target to force (e.g. only an adopted `/restart` is waiting):
+            # leave the gate unclaimed so Cancel remains available.
+            return False
         if action_id and not claim_force(action_id):
             return False
 
         escalated = False
-        for home in _verified_pause_targets(action_id):
+        for home in targets:
             with contextlib.suppress(Exception):
                 ack = pause_gateway_for_update(home, force=True, only_if_draining=True, timeout=5.0)
                 if isinstance(ack, dict) and not ack.get("not_draining") and (ack.get("pausing") or ack.get("force")):

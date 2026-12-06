@@ -212,6 +212,16 @@ class TestScan:
                       {"role": "tool", "content": json.dumps({"output": "done", "exit_code": 0}), "tool_call_id": "call_X"})
         assert scan_approval_history(path, days=0) == []
 
+    def test_a_composite_id_stored_on_both_rows_still_counts(self, db_path):
+        """Before results were stored under the bare half, both rows of such a session carried `call_…|fc_…`;
+        comparing on the bare half must keep counting that approval."""
+        path, con = db_path
+        call = {"id": "call_X|fc_Y", "type": "function",
+                "function": {"name": "terminal", "arguments": json.dumps({"command": "docker restart web"})}}
+        seed_messages(con, "s1", {"role": "assistant", "content": "", "tool_calls": json.dumps([call])},
+                      {"role": "tool", "content": APPROVED, "tool_call_id": "call_X|fc_Y"})
+        assert [c for c, _ in scan_approval_history(path, days=0)] == ["docker restart web"]
+
     def test_a_malformed_call_older_than_the_window_does_not_stop_the_scan(self, db_path):
         """Ids are counted over all history, so a rejected call with `[]` arguments from long ago is read too."""
         path, con = db_path

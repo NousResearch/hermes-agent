@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import threading
 import time
 import weakref
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from typing import Any, Literal, Optional
 
 from persistence import (
@@ -33,7 +35,7 @@ from persistence.authority.subagents import SubagentLimits, SubagentRecovery
 from process_identity import holder_process_is_dead
 
 from .._backend import SQLiteStore, register_repository, translated
-from ..conversation._store.compression import _session_turn_lease_key_on_conn
+from ..conversation._store.compression import _cap_busy_wait, _session_turn_lease_key_on_conn
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._delivery_ledger import LEDGER_PATIENCE_S, DeliveryObligationVerbs
 from .subagents import KEEP_WAITING_UNITS_SQL, SubagentLedgerVerbs, recover_subagents
@@ -87,6 +89,38 @@ def _claim_lease_row(conn, table: str, key_col: str, key: str, holder: str, now:
         (key, holder, now, expires_at))
     owner = conn.execute(f"SELECT holder FROM {table} WHERE {key_col} = ?", (key,)).fetchone()
     return owner is not None and owner["holder"] == holder, reclaimed_holder
+
+
+def _turn_lease_expiry_within(store, session_id: str, holder: str, timeout_s: float) -> Optional[float]:
+    """``turn_lease_expires_at`` answered within ``timeout_s`` end to end, SELECTs only: a pooled reader when one is
+    free, else the writer connection behind a bounded mutex wait. Every SQLite busy wait is capped to the time left;
+    past the deadline it raises ``StoreContention`` instead of answering late."""
+    deadline = time.monotonic() + max(0.0, float(timeout_s))
+    with store._read_ctx(pooled_only=True) as pooled:
+        if pooled is not None:
+            return _lease_expiry_on(store, pooled, session_id, holder, deadline)
+    with writer_mutex_until(store._lock, deadline):
+        if store._conn is None:
+            raise sqlite3.ProgrammingError(f"SessionDB for {store.db_path} is closed")
+        return _lease_expiry_on(store, store._conn, session_id, holder, deadline)
+
+
+def _lease_expiry_on(store, conn, session_id: str, holder: str, deadline: float) -> Optional[float]:
+    """The bounded lease SELECTs on ``conn``; its own busy timeout comes back afterwards."""
+    previous_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    try:
+        conversation_id = _session_turn_lease_key_on_conn(store, conn, session_id, deadline=deadline)
+        _cap_busy_wait(conn, deadline)
+        row = conn.execute(
+            "SELECT expires_at FROM session_turn_leases WHERE conversation_id = ? AND holder = ?",
+            (conversation_id, holder),
+        ).fetchone()
+        if time.monotonic() >= deadline:
+            raise StoreContention("session turn lease ownership read exceeded its deadline")
+        return float(row[0]) if row else None
+    finally:
+        with suppress(sqlite3.Error):
+            conn.execute(f"PRAGMA busy_timeout={int(previous_ms)}")
 
 
 # The in-memory offer of each returned completion stays with the caller.
@@ -304,10 +338,14 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         with translated():
             store._execute_write(_do)
 
-    def turn_lease_expires_at(self, *, session_id: SessionId, holder: str) -> Optional[float]:
+    def turn_lease_expires_at(self, *, session_id: SessionId, holder: str,
+                              timeout_s: Optional[float] = None) -> Optional[float]:
         if not session_id or not holder:
             return None
         store = self._store.holder()
+        if timeout_s is not None:
+            with translated():
+                return _turn_lease_expiry_within(store, session_id, holder, timeout_s)
         with translated(), store._read_ctx() as conn:
             row = conn.execute(
                 "SELECT expires_at FROM session_turn_leases WHERE conversation_id = ? AND holder = ?",

@@ -235,7 +235,7 @@ class InMemoryCoordinationRepository(SubagentRecords, DelegationLedger, Obligati
         if key in leases and leases[key][0] == holder:
             del leases[key]
 
-    def turn_lease_expires_at(self, *, session_id: SessionId, holder: str) -> Optional[float]:
+    def turn_lease_expires_at(self, *, session_id: SessionId, holder: str, timeout_s: Optional[float] = None) -> Optional[float]:
         if not session_id or not holder:
             return None
         row = self._table("coord_turn_leases").get(self._key(str(session_id)))

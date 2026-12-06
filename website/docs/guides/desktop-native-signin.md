@@ -127,7 +127,16 @@ through a gateway:
   automatically (connections you saved by hand stay).
 - **Signed in to Nous on this computer already?** If this install's Hermes is
   signed in to Nous for models, its machines are listed without any browser
-  step; sign that account out with `hermes auth logout nous`.
+  step; sign that account out with `hermes auth logout nous`. That Nous login
+  asks the portal for the `cloud_agents:manage` permission when you sign in,
+  which lets it open, create and start machines. A login made before that
+  permission existed shows **Sign in again** on its account: that runs the
+  Machines-page sign-in for the same account (your model login is untouched),
+  or run `hermes auth login nous`. Hermes running **on** a Hermes Cloud machine
+  never asks for it, so a Cloud machine does not reach its teammates' machines
+  by default; an account you add on the Machines page (or **Sign in again**)
+  does ask for it, on any computer, because adding it is you asking to manage
+  those machines.
 - **Connecting to an agent needs no second sign-in.** The app trades its
   Hermes Cloud session for a short-lived token scoped to that one agent and
   renews it in the background, so the agent never shows its own login page.

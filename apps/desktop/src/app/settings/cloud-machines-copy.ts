@@ -34,6 +34,9 @@ export interface CloudMachinesCopy {
   startFailed: string
   connect: string
   connectHint: string
+  /** The install login predates the Cloud scope (`errorCode: cloud_scope_required`). */
+  signInAgain: string
+  scopeRequiredHint: string
   createMachine: string
   createNeedsPermission: string
   addAccount: string
@@ -152,6 +155,8 @@ const en: CloudMachinesCopy = {
   startFailed: 'Couldn’t start the machine',
   connect: 'Connect',
   connectHint: 'Sign in once more in your browser to connect this team’s machines.',
+  signInAgain: 'Sign in again',
+  scopeRequiredHint: 'Sign in again to open and create machines from this account.',
   createMachine: 'Create machine',
   createNeedsPermission: 'Creating machines needs one more browser sign-in. Choose Connect on this account.',
   addAccount: 'Add another account',
@@ -276,6 +281,8 @@ const de: CloudMachinesCopy = {
   startFailed: 'Die Maschine konnte nicht gestartet werden',
   connect: 'Verbinden',
   connectHint: 'Melde dich noch einmal im Browser an, um die Maschinen dieses Teams zu verbinden.',
+  signInAgain: 'Erneut anmelden',
+  scopeRequiredHint: 'Melde dich erneut an, um Maschinen mit diesem Konto zu öffnen und zu erstellen.',
   createMachine: 'Maschine erstellen',
   createNeedsPermission:
     'Zum Erstellen von Maschinen ist eine weitere Anmeldung im Browser nötig. Wähle bei diesem Konto Verbinden.',
@@ -405,6 +412,8 @@ const es: CloudMachinesCopy = {
   startFailed: 'No se pudo iniciar la máquina',
   connect: 'Conectar',
   connectHint: 'Inicia sesión una vez más en tu navegador para conectar las máquinas de este equipo.',
+  signInAgain: 'Volver a iniciar sesión',
+  scopeRequiredHint: 'Vuelve a iniciar sesión para abrir y crear máquinas con esta cuenta.',
   createMachine: 'Crear máquina',
   createNeedsPermission:
     'Para crear máquinas hace falta otro inicio de sesión en el navegador. Elige Conectar en esta cuenta.',
@@ -532,6 +541,8 @@ const fr: CloudMachinesCopy = {
   startFailed: 'Impossible de démarrer la machine',
   connect: 'Connecter',
   connectHint: 'Connectez-vous une fois de plus dans votre navigateur pour connecter les machines de cette équipe.',
+  signInAgain: 'Se reconnecter',
+  scopeRequiredHint: 'Reconnectez-vous pour ouvrir et créer des machines avec ce compte.',
   createMachine: 'Créer une machine',
   createNeedsPermission:
     'Créer des machines demande une connexion de plus dans le navigateur. Choisissez Connecter sur ce compte.',
@@ -664,6 +675,8 @@ const ja: CloudMachinesCopy = {
   startFailed: 'マシンを起動できませんでした',
   connect: '接続',
   connectHint: 'このチームのマシンに接続するには、ブラウザでもう一度サインインしてください。',
+  signInAgain: 'もう一度サインイン',
+  scopeRequiredHint: 'このアカウントでマシンを開いたり作成したりするには、もう一度サインインしてください。',
   createMachine: 'マシンを作成',
   createNeedsPermission:
     'マシンを作成するには、ブラウザでもう一度サインインが必要です。このアカウントで「接続」を選んでください。',
@@ -788,6 +801,8 @@ const zh: CloudMachinesCopy = {
   startFailed: '无法启动机器',
   connect: '连接',
   connectHint: '请在浏览器中再登录一次，以连接这个团队的机器。',
+  signInAgain: '重新登录',
+  scopeRequiredHint: '请重新登录，以便用此账户打开和创建机器。',
   createMachine: '创建机器',
   createNeedsPermission: '创建机器需要再在浏览器中登录一次。请在此账户上选择“连接”。',
   addAccount: '添加其他账户',
@@ -905,6 +920,8 @@ const zhHant: CloudMachinesCopy = {
   startFailed: '無法啟動機器',
   connect: '連線',
   connectHint: '請在瀏覽器中再登入一次，以連線這個團隊的機器。',
+  signInAgain: '重新登入',
+  scopeRequiredHint: '請重新登入，以便用此帳戶開啟和建立機器。',
   createMachine: '建立機器',
   createNeedsPermission: '建立機器需要再在瀏覽器中登入一次。請在此帳戶上選擇「連線」。',
   addAccount: '新增其他帳戶',
@@ -1024,6 +1041,8 @@ const ru: CloudMachinesCopy = {
   startFailed: 'Не удалось запустить машину',
   connect: 'Подключить',
   connectHint: 'Войдите ещё раз в браузере, чтобы подключить машины этой команды.',
+  signInAgain: 'Войти снова',
+  scopeRequiredHint: 'Войдите снова, чтобы открывать и создавать машины с этого аккаунта.',
   createMachine: 'Создать машину',
   createNeedsPermission:
     'Чтобы создавать машины, нужен ещё один вход в браузере. Выберите «Подключить» у этого аккаунта.',
@@ -1146,6 +1165,8 @@ const ar: CloudMachinesCopy = {
   startFailed: 'تعذّر تشغيل الجهاز',
   connect: 'اتصال',
   connectHint: 'سجّل الدخول مرة أخرى في المتصفح لتوصيل أجهزة هذا الفريق.',
+  signInAgain: 'تسجيل الدخول مجددًا',
+  scopeRequiredHint: 'سجّل الدخول مجددًا لفتح الأجهزة وإنشائها من هذا الحساب.',
   createMachine: 'إنشاء جهاز',
   createNeedsPermission: 'يحتاج إنشاء الأجهزة إلى تسجيل دخول آخر في المتصفح. اختر «اتصال» في هذا الحساب.',
   addAccount: 'إضافة حساب آخر',

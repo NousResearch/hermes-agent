@@ -17,6 +17,7 @@ const wireSnapshot = {
         userId: 'u1'
       },
       error: null,
+      errorCode: null,
       listedAt: 5,
       machines: [
         { dashboardUrl: 'https://me.example', id: 'm1', isSleeping: true, name: 'Me', self: true, status: 'RUNNING' }

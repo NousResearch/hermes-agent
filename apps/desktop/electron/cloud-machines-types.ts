@@ -66,6 +66,9 @@ export interface CloudAccountSnapshot {
   /** `idle` before the first listing; `error` keeps the last good `machines`. */
   state: 'error' | 'idle' | 'loading' | 'ready'
   error: null | string
+  /** Why the last listing failed, when the gateway names it: `cloud_scope_required` = this sign-in
+   *  lacks the Hermes Cloud scope and must sign in again. */
+  errorCode: null | string
   /** ms since epoch of the last successful listing. */
   listedAt: null | number
 }

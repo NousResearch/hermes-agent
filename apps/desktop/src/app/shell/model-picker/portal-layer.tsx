@@ -17,7 +17,7 @@ interface ModelPickerPortalProps extends Omit<HTMLAttributes<HTMLDivElement>, 's
 
 const VIEWPORT_PADDING = 8
 const MENU_GAP = 6
-const HELP_GAP = 9
+const HELP_GAP = 8
 
 /**
  * Floating Portal layers must not live inside `DropdownMenuContent`: Radix
@@ -75,7 +75,7 @@ export function ModelPickerPortal({
         let vertical: 'above' | 'below' = 'below'
 
         if (top + height > viewportHeight - VIEWPORT_PADDING) {
-          top = anchor.top - height
+          top = anchor.bottom - height
           vertical = 'above'
         }
 
@@ -133,6 +133,7 @@ export function ModelPickerPortal({
       }}
       style={{
         left: position?.left ?? 0,
+        pointerEvents: 'auto',
         position: 'fixed',
         top: position?.top ?? 0,
         visibility: position ? 'visible' : 'hidden'

@@ -24,6 +24,12 @@ import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { ModelCatalogMenu, ModelMenuCloseContext, type ModelMenuController } from '../../model-catalog-menu'
 import { resetRecentModels } from '../filter-state'
+import {
+  resetWebTelemetry,
+  setWebTelemetryConsent,
+  setWebTelemetrySink,
+  type WebTelemetryEvent
+} from '../telemetry'
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
@@ -75,6 +81,8 @@ afterEach(() => {
   $favoriteModels.set([])
   $shellChoice.set(null)
   resetRecentModels()
+  resetWebTelemetry()
+  delete window.document.documentElement.dataset.hermesDesktopHost
   vi.clearAllMocks()
 })
 
@@ -92,7 +100,7 @@ function renderMenu() {
   render(
     <QueryClientProvider client={queryClient}>
       <ModelMenuCloseContext.Provider value={closeMenu}>
-        <DropdownMenu onOpenChange={onOpenChange} open>
+        <DropdownMenu modal={false} onOpenChange={onOpenChange} open>
           <DropdownMenuContent>
             <ModelCatalogMenu controller={controller} />
           </DropdownMenuContent>
@@ -237,9 +245,40 @@ describe('the portal picker filters the displayed catalog', () => {
 
     link.focus()
 
-    expect(link.ownerDocument.activeElement).toBe(link)
+    await waitFor(() => expect(link.ownerDocument.activeElement).toBe(link))
     expect(screen.getByRole('dialog', { name: 'Filter models' })).toBeTruthy()
+    expect(screen.getByRole('dialog', { name: 'About task rankings' })).toBeTruthy()
     expect(onOpenChange).not.toHaveBeenCalledWith(false)
+  })
+
+  it('keeps Filter open and tracks the bench link from inside portalled help', async () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    resetWebTelemetry()
+    const events: WebTelemetryEvent[] = []
+
+    setWebTelemetrySink(event => events.push(event))
+    setWebTelemetryConsent(true)
+
+    renderMenu()
+
+    await screen.findByText('Gemini 3.1 Pro')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.focus(screen.getByRole('button', { name: 'About task rankings' }))
+
+    const link = screen.getByRole('link', { name: 'View Hermes Bench (opens in a new tab)' })
+
+    fireEvent.pointerDown(link)
+    fireEvent.click(link)
+
+    expect(screen.getByRole('dialog', { name: 'Filter models' })).toBeTruthy()
+
+    const bench = events.find(
+      event => event.name === 'model_picker_control_activated' && event.control === 'bench_link'
+    )
+
+    expect(bench?.name).toBe('model_picker_control_activated')
+    expect(bench?.name === 'model_picker_control_activated' ? bench.help_open_id : null).toBeTruthy()
   })
 
   it('orders favorite rows by the active benchmark sort', async () => {

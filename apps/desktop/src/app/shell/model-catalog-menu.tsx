@@ -290,7 +290,6 @@ export function ModelCatalogMenu({
   const copyPicker = t.modelPicker
   const portal = usePortalShell()
   const [search, setSearch] = useState<string>('')
-  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } = useModelPickerFilterState(portal, search)
   const closeMenu = useContext(ModelMenuCloseContext)
   // "Add custom model…" turns the search box into slug entry: the catalog
   // steps aside until something is typed, and the placeholder says what to
@@ -355,6 +354,7 @@ export function ModelCatalogMenu({
   )
 
   const pickerProviders = usePickerProviders({ customModels, localModelsShown, providers })
+  const { changeFilterState, filterState, pickerCopy, pickerOpenId, searchRef, trackSelection } = useModelPickerFilterState(portal, search, pickerProviders.length, Boolean(providers))
 
   const current = controller.current
 

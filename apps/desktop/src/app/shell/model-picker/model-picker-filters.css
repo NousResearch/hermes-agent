@@ -318,17 +318,17 @@
    trip between the ⓘ trigger and its panel never crosses a dead pixel seam. */
 :root[data-shell='portal'] .mp-help-bridge {
   position: absolute;
-  top: -9px;
-  bottom: -9px;
-  width: 9px;
+  top: -10px;
+  bottom: -10px;
+  width: 10px;
 }
 
 :root[data-shell='portal'] .mp-help-panel[data-placement^='right'] .mp-help-bridge {
-  left: -9px;
+  left: -10px;
 }
 
 :root[data-shell='portal'] .mp-help-panel[data-placement^='left'] .mp-help-bridge {
-  right: -9px;
+  right: -10px;
 }
 
 :root[data-shell='portal'] .mp-help-title {

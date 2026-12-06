@@ -235,6 +235,33 @@ describe('the About task rankings help popover', () => {
     expect(pointer?.name === 'model_picker_control_activated' ? pointer.input_method : null).toBe('pointer')
   })
 
+  it('preserves help_open_id while crossing the hover bridge into the panel', () => {
+    const { trigger } = renderHelp()
+
+    fireEvent.pointerEnter(trigger)
+    const panel = screen.getByRole('dialog', { name: 'About task rankings' })
+    const shown = events.find(event => event.name === 'model_picker_help_shown')
+
+    expect(shown?.name).toBe('model_picker_help_shown')
+    const helpId = shown?.name === 'model_picker_help_shown' ? shown.help_open_id : ''
+
+    fireEvent.pointerLeave(trigger, { relatedTarget: panel })
+    fireEvent.pointerEnter(panel)
+
+    expect(screen.getByRole('dialog', { name: 'About task rankings' })).toBeTruthy()
+
+    const link = screen.getByRole('link', { name: 'View Hermes Bench (opens in a new tab)' })
+
+    fireEvent.pointerDown(link)
+    fireEvent.click(link)
+
+    const control = events.find(event => event.name === 'model_picker_control_activated')
+
+    expect(control?.name).toBe('model_picker_control_activated')
+    expect(control?.name === 'model_picker_control_activated' ? control.help_open_id : null).toBe(helpId)
+    expect(events.filter(event => event.name === 'model_picker_help_shown')).toHaveLength(1)
+  })
+
   it('flips left and above when the viewport would clip it', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 400 })
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 300 })

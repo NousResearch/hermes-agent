@@ -28,17 +28,22 @@ function openedIds() {
 
 describe('portal picker telemetry wiring', () => {
   it('uses a random picker_open_id per mount and reports a search in the close event', () => {
-    const first = renderHook(({ search }) => useModelPickerFilterState(true, search), {
+    const first = renderHook(({ search }) => useModelPickerFilterState(true, search, 2, true), {
       initialProps: { search: '' }
     })
 
     first.rerender({ search: 'gemini' })
+    first.rerender({ search: '' })
     first.unmount()
 
-    const second = renderHook(() => useModelPickerFilterState(true, ''))
+    const second = renderHook(() => useModelPickerFilterState(true, '', 2, true))
 
     expect(openedIds()).toHaveLength(2)
     expect(new Set(openedIds()).size).toBe(2)
+
+    expect(events.find(event => event.name === 'model_picker_opened')).toMatchObject({
+      connected_provider_count_bucket: '2-3'
+    })
 
     const closed = events.find(event => event.name === 'model_picker_closed')
 
@@ -46,6 +51,20 @@ describe('portal picker telemetry wiring', () => {
     expect(closed?.name === 'model_picker_closed' ? closed.had_search : null).toBe(true)
 
     second.unmount()
+  })
+
+  it('does not count a whitespace-only query as a search', () => {
+    const picker = renderHook(({ search }) => useModelPickerFilterState(true, search, 2, true), {
+      initialProps: { search: '' }
+    })
+
+    picker.rerender({ search: '   ' })
+    picker.unmount()
+
+    const closed = events.find(event => event.name === 'model_picker_closed')
+
+    expect(closed?.name).toBe('model_picker_closed')
+    expect(closed?.name === 'model_picker_closed' ? closed.had_search : null).toBe(false)
   })
 
   it('records the connected provider count bucket from the resolved provider list', () => {
@@ -69,7 +88,7 @@ describe('portal picker telemetry wiring', () => {
   })
 
   it('never emits model selections from the Classic shell', () => {
-    const classic = renderHook(() => useModelPickerFilterState(false, ''))
+    const classic = renderHook(() => useModelPickerFilterState(false, '', 2, true))
 
     classic.result.current.trackSelection('accepted', 'keyboard')
 

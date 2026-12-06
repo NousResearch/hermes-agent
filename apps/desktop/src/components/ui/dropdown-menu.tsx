@@ -281,6 +281,8 @@ function DropdownMenuContent({
             onFocusOutside={event => {
               if (isModelPickerPortal(event.target)) {
                 event.preventDefault()
+
+                return
               }
 
               onFocusOutside?.(event)
@@ -288,6 +290,8 @@ function DropdownMenuContent({
             onInteractOutside={event => {
               if (isModelPickerPortal(event.target)) {
                 event.preventDefault()
+
+                return
               }
 
               onInteractOutside?.(event)
@@ -295,6 +299,8 @@ function DropdownMenuContent({
             onPointerDownOutside={event => {
               if (isModelPickerPortal(event.target)) {
                 event.preventDefault()
+
+                return
               }
 
               onPointerDownOutside?.(event)

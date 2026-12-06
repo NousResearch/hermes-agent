@@ -46,7 +46,12 @@ export interface ModelPickerFilterController {
  * Portal picker filter state + its telemetry lifecycle. The picker's main
  * component stays a renderer: state, recents and events live here.
  */
-export function useModelPickerFilterState(portal: boolean, search: string): ModelPickerFilterController {
+export function useModelPickerFilterState(
+  portal: boolean,
+  search: string,
+  connectedProviderCount = 0,
+  ready = true
+): ModelPickerFilterController {
   const { locale } = useI18n()
   const [pickerOpenId] = useState(() => `model-picker-${randomUuid()}`)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -55,7 +60,9 @@ export function useModelPickerFilterState(portal: boolean, search: string): Mode
   const filterStateRef = useRef(filterState)
   const pickerOpenedAt = useRef(0)
   filterStateRef.current = filterState
-  hadSearchRef.current = search.length > 0
+  if (search.trim().length > 0) {
+    hadSearchRef.current = true
+  }
 
   const changeFilterState = useCallback(
     (next: ModelPickerFilterState, inputMethod: PickerInputMethod = 'unknown') => {
@@ -90,7 +97,6 @@ export function useModelPickerFilterState(portal: boolean, search: string): Mode
     }
 
     pickerOpenedAt.current = Date.now()
-    trackModelPickerOpened({ filterState: filterStateRef.current, pickerOpenId })
 
     return () => {
       cancelModelPickerSearchCompleted()
@@ -103,6 +109,15 @@ export function useModelPickerFilterState(portal: boolean, search: string): Mode
       })
     }
   }, [pickerOpenId, portal])
+
+  useEffect(() => {
+    if (!portal || !ready) {
+      return
+    }
+
+    setWebTelemetryProviderCount(connectedProviderCount)
+    trackModelPickerOpened({ filterState: filterStateRef.current, pickerOpenId })
+  }, [connectedProviderCount, pickerOpenId, portal, ready])
 
   return {
     changeFilterState,

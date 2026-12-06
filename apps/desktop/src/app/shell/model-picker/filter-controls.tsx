@@ -125,6 +125,11 @@ export function ModelPickerFilterBar({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
 
+      // Help owns its own clicks; never close Filter before the link's click.
+      if (target instanceof Element && target.closest('[data-model-picker-layer="help"]')) {
+        return
+      }
+
       if (!filterWrapperRef.current?.contains(target) && !filterMenuRef.current?.contains(target)) {
         closeFilter(false)
       }
@@ -170,7 +175,12 @@ export function ModelPickerFilterBar({
         return
       }
 
-      const layer = providerOpen && lastLayerRef.current === 'provider' ? 'provider' : filterOpen ? 'filter' : null
+      const layer =
+        providerOpen && (!filterOpen || lastLayerRef.current === 'provider')
+          ? 'provider'
+          : filterOpen
+            ? 'filter'
+            : null
 
       if (!layer) {
         return
@@ -234,7 +244,13 @@ export function ModelPickerFilterBar({
               pickerOpenId
             })
             lastLayerRef.current = 'filter'
-            setFilterOpen(open => !open)
+            const next = !filterOpen
+
+            if (next) {
+              setProviderOpen(false)
+            }
+
+            setFilterOpen(next)
           }}
           ref={filterTriggerRef}
           type="button"
@@ -343,7 +359,13 @@ export function ModelPickerFilterBar({
                 pickerOpenId
               })
               lastLayerRef.current = 'provider'
-              setProviderOpen(open => !open)
+              const next = !providerOpen
+
+              if (next) {
+                setFilterOpen(false)
+              }
+
+              setProviderOpen(next)
             }}
             ref={providerTriggerRef}
             type="button"

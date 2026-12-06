@@ -81,6 +81,7 @@ describe('the portal model picker filter row', () => {
 
     const menu = screen.getByRole('dialog', { name: 'Filter models' })
 
+    expect(menu.closest('[data-model-picker-portal="true"]')?.getAttribute('style')).toContain('pointer-events: auto')
     expect(within(menu).getByText('Show')).toBeTruthy()
     expect(within(menu).getByText('Sort by')).toBeTruthy()
     expect(within(menu).getByText('Best for')).toBeTruthy()
@@ -191,6 +192,26 @@ describe('the portal model picker filter row', () => {
 
     expect(screen.queryByRole('dialog', { name: 'Filter models' })).toBeNull()
     expect(filter.isConnected).toBe(true)
+  })
+
+  it('keeps Filter and Provider mutually exclusive', () => {
+    render(<Harness />)
+
+    const providerTrigger = screen.getByRole('button', { name: 'All providers' })
+    const filterTrigger = screen.getByRole('button', { name: 'Filter' })
+
+    fireEvent.click(providerTrigger)
+    expect(screen.getByRole('menu', { name: 'Choose a provider' })).toBeTruthy()
+
+    fireEvent.click(filterTrigger)
+
+    expect(screen.queryByRole('menu', { name: 'Choose a provider' })).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Filter models' })).toBeTruthy()
+
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Filter models' }), { key: 'Escape' })
+
+    expect(screen.queryByRole('dialog', { name: 'Filter models' })).toBeNull()
+    expect(Harness.outerKeyDown).not.toHaveBeenCalled()
   })
 
   it('closes only the portalled provider menu on Escape and restores its trigger', () => {

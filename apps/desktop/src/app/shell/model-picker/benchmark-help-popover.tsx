@@ -171,7 +171,7 @@ export function BenchmarkHelpPopover({ copy, onOpenChange, pickerOpenId }: Bench
         announce('hover', 'pointer')
       }}
       onPointerLeave={event => {
-        if (event.pointerType === 'touch') {
+        if (event.pointerType === 'touch' || withinHelp(event.relatedTarget)) {
           return
         }
 
@@ -233,7 +233,7 @@ export function BenchmarkHelpPopover({ copy, onOpenChange, pickerOpenId }: Bench
           setHovered(true)
         }}
         onPointerLeave={event => {
-          if (event.pointerType === 'touch') {
+          if (event.pointerType === 'touch' || withinHelp(event.relatedTarget)) {
             return
           }
 

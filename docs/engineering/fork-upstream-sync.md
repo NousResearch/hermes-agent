@@ -51,8 +51,8 @@ conflict. Everything else either merges in untouched or stays as the fork has it
     git fetch https://github.com/NousResearch/hermes-agent.git main:refs/remotes/upstream/main
     scripts/fork_sync_touchpoints.sh refs/remotes/upstream/main
 
-The script is read-only. It prints the files changed on both sides (stdout) and the counts (stderr). On the
-upstream a58c96e7..67ebeaa6 check it printed 54 files out of 1548 changed upstream and 478 changed in the fork.
+The script is read-only. It prints the files changed on both sides (stdout) and the counts (stderr). With merge base
+31cbf71 and upstream 67ebeaa6 it printed 54 files out of 1548 changed upstream and 478 changed in the fork.
 
 Per sync:
 

@@ -146,13 +146,13 @@ def test_a_config_that_would_still_keep_it_off_is_left_as_it_is(world, capsys, c
 
 
 def test_a_config_that_cannot_be_written_is_reported_and_left_as_it_is(world, capsys):
-    """Hermes keeps its home user-only (0700), so a refused write is simulated at the config writer."""
-    from hermes_cli import config_backend
+    """Hermes keeps its home user-only (0700), so a refused write is simulated at the file write."""
+    from utils import files
 
-    def refuse(path, updates):
+    def refuse(path, *args, **kwargs):
         raise PermissionError(13, "Permission denied", str(path))
 
-    world["monkeypatch"].setattr(config_backend, "write_config_keys", refuse)
+    world["monkeypatch"].setattr(files, "_atomic_write", refuse)
     assert launcher.cmd_webapp(_args()) == 1
     assert f"Could not save the Webapp settings in {world['config']}" in capsys.readouterr().out
     assert world["config"].read_text(encoding="utf-8") == COMMENTED
@@ -309,3 +309,86 @@ def test_ignore_user_config_refuses_before_building(world, capsys):
     assert "ignored in this run" in capsys.readouterr().out
     assert world["config"].read_text(encoding="utf-8") == COMMENTED
     assert (world["calls"]["build"], world["calls"]["ensure"]) == (0, [])
+
+
+def _serving(url: str, bind_host: str) -> dict:
+    return {"ok": True, "result": {"state": "serving", "url": url, "reason": None, "bind_host": bind_host}}
+
+
+@pytest.mark.parametrize(("config", "flags", "before", "after"), [
+    ("webapp:\n  enabled: true\n", {"port": 9200},
+     _serving("http://127.0.0.1:9120", "127.0.0.1"), _serving("http://127.0.0.1:9200", "127.0.0.1")),
+    ("webapp:\n  enabled: true\n  host: 0.0.0.0\n", {"host": "127.0.0.1"},
+     _serving("http://127.0.0.1:9120", "0.0.0.0"), _serving("http://127.0.0.1:9120", "127.0.0.1")),
+])
+def test_a_run_after_a_failed_restart_still_restarts_onto_the_saved_address(world, config, flags, before, after):
+    """The first run saves the new address and its restart fails; the config then already matches the
+    flag, so the second, identical run saves nothing, but the gateway still serves the old address
+    (``bind_host``/port): it restarts once onto the saved one and opens it."""
+    world["config"].write_text(config, encoding="utf-8")
+    world["restarts"][0] = "Refusing to restart: 1 chat is still running"
+    world["answers"]["webapp-status"] = before
+    assert launcher.cmd_webapp(_args(**flags)) == 1
+    saved = world["config"].read_text(encoding="utf-8")
+    assert saved != config and world["calls"]["opened"] == []
+    world["restarts"][0] = None
+    world["answers"]["webapp-status"] = [before, after]
+    assert launcher.cmd_webapp(_args(**flags)) == 0
+    assert world["config"].read_text(encoding="utf-8") == saved
+    assert world["calls"]["restarted"] == [world["root"], world["root"]]
+    assert world["calls"]["opened"] == [LINK]
+
+
+def test_a_run_after_a_failed_restart_restarts_a_webapp_left_unavailable(world):
+    world["config"].write_text("webapp:\n  enabled: true\n  port: 9200\n", encoding="utf-8")
+    reason = "could not listen on 127.0.0.1:9120 (Address already in use)"
+    world["answers"]["webapp-status"] = [
+        {"ok": True, "result": {"state": "unavailable", "url": None, "reason": reason}},
+        _serving("http://127.0.0.1:9200", "127.0.0.1")]
+    assert launcher.cmd_webapp(_args(port=9200)) == 0
+    assert world["calls"]["restarted"] == [world["root"]] and world["calls"]["opened"] == [LINK]
+
+
+def test_a_matching_gateway_is_not_restarted_when_the_flags_match_the_config(world):
+    world["config"].write_text("webapp:\n  enabled: true\n  host: 0.0.0.0\n", encoding="utf-8")
+    world["answers"]["webapp-status"] = _serving("http://127.0.0.1:9120", "0.0.0.0")
+    assert launcher.cmd_webapp(_args(host="0.0.0.0", port=9120)) == 0
+    assert world["calls"]["restarted"] == []
+
+
+def test_enabled_host_and_port_are_saved_in_one_write_keeping_comments(world):
+    from utils import files
+    writes = []
+    real = files._atomic_write
+    world["monkeypatch"].setattr(files, "_atomic_write", lambda *a, **k: writes.append(a[0]) or real(*a, **k))
+    world["answers"]["webapp-status"] = {"ok": True, "result": {"state": "stopped", "url": None, "reason": None}}
+    assert launcher.cmd_webapp(_args(host="::1", port=9200)) == 0
+    text = world["config"].read_text(encoding="utf-8")
+    assert len(writes) == 1
+    for kept in ("# my settings", "# the model I use", "# not yet", "# flip me"):
+        assert kept in text
+    from gateway.webapp_listener import webapp_settings
+    settings = webapp_settings(world["root"])
+    assert (settings.enabled, settings.host, settings.port) == (True, "::1", 9200)
+
+
+def test_a_write_that_fails_leaves_no_partial_settings(world, capsys):
+    """The disk fills as the port is written: a key-by-key save would already have written enabled and
+    host; the one write fails whole, so the file is as it was."""
+    import io
+
+    from utils import files
+    real = files._atomic_write
+
+    def fail_on_port(path, write, *args, **kwargs):
+        text = io.StringIO()
+        write(text)
+        if "9200" in text.getvalue():
+            raise OSError(28, "No space left on device", str(path))
+        return real(path, write, *args, **kwargs)
+
+    world["monkeypatch"].setattr(files, "_atomic_write", fail_on_port)
+    assert launcher.cmd_webapp(_args(host="::1", port=9200)) == 1
+    assert "Could not save the Webapp settings" in capsys.readouterr().out
+    assert world["config"].read_text(encoding="utf-8") == COMMENTED
+    assert (world["calls"]["ensure"], world["calls"]["opened"]) == ([], [])

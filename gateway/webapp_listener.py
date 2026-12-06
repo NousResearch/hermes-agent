@@ -423,6 +423,11 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
             from hermes_cli.dashboard_auth.single_owner import multi_account_providers
             if multi_account := multi_account_providers():
                 status["multi_account_sign_in"] = multi_account
+        bound = getattr(getattr(getattr(web, "app", None), "state", None), "bound_host", None)
+        if status["state"] == "serving" and isinstance(bound, str):
+            # The host this listener bound, loopback and wildcard included (``address`` names only a
+            # specific one), so hermes webapp can tell 127.0.0.1 from 0.0.0.0 and restart onto its config.
+            status["bind_host"] = bound
         return status
 
     def webapp_launch(params, _peer):

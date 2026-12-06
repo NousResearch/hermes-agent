@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from agent import empty_response_guard as _empty_guard
 from agent.message_metadata import append_message
-from agent.message_sanitization import _sanitize_surrogates
+from agent.message_sanitization import _sanitize_surrogates, is_visually_empty
 from agent.turn_context_compaction import _refund_api_call
 from agent.turn_recovery import interruptible_backoff_sleep
 
@@ -356,7 +356,7 @@ def recover_empty_response(
 
     # Empty-response retries: truly empty replies AND reasoning-only replies after
     # completion-reminder exhaustion.
-    _truly_empty = not agent._strip_think_blocks(final_response).strip()
+    _truly_empty = is_visually_empty(agent._strip_think_blocks(final_response))
     _empty_candidate = _truly_empty and (not _has_structured or agent._thinking_prefill_retries >= 2)
     action, interrupt_result, _deterministic_empty = _retry_empty(
         agent, response, finish_reason, _empty_candidate, messages=messages,

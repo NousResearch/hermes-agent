@@ -191,6 +191,24 @@ export function ProjectTree({
     beginInlineRename(node.data.id)
   }, [])
 
+  // Keep a stable node renderer identity across `data` updates (folder expand,
+  // git status, workspace ticks) so react-arborist updates rows in place instead
+  // of remounting them and wiping an active `InlineRenameInput` draft.
+  const rowPropsRef = useRef({ cwd, onActivateFile, onActivateFolder, onPreviewFile })
+  rowPropsRef.current = { cwd, onActivateFile, onActivateFolder, onPreviewFile }
+  const renderTreeNode = useCallback(
+    (props: NodeRendererProps<TreeNode>) => (
+      <ProjectTreeRow
+        {...props}
+        onAttachFile={rowPropsRef.current.onActivateFile}
+        onAttachFolder={rowPropsRef.current.onActivateFolder}
+        onPreviewFile={rowPropsRef.current.onPreviewFile}
+        relativeTo={rowPropsRef.current.cwd}
+      />
+    ),
+    []
+  )
+
   return (
     <div
       className="min-h-0 flex-1 overflow-hidden"
@@ -219,15 +237,7 @@ export function ProjectTree({
           rowHeight={portal ? PORTAL_ROW_HEIGHT : ROW_HEIGHT}
           width={size.width}
         >
-          {props => (
-            <ProjectTreeRow
-              {...props}
-              onAttachFile={onActivateFile}
-              onAttachFolder={onActivateFolder}
-              onPreviewFile={onPreviewFile}
-              relativeTo={cwd}
-            />
-          )}
+          {renderTreeNode}
         </Tree>
       ) : (
         <TreeSizingState />

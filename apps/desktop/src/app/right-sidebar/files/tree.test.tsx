@@ -277,4 +277,55 @@ describe('ProjectTree context-menu clicks', () => {
       resetRemoteFsRenameSupport()
     }
   })
+
+  it('preserves an active inline rename draft when tree data updates (e.g. folder expansion)', async () => {
+    const { $renamingPath, beginInlineRename } = await import('@/store/file-actions')
+    const initialData = [{ children: [], id: '/w/docs', isDirectory: true, name: 'docs' }]
+    const expandedData = [
+      {
+        children: [{ id: '/w/docs/guide.md', isDirectory: false, name: 'guide.md' }],
+        id: '/w/docs',
+        isDirectory: true,
+        name: 'docs'
+      }
+    ]
+    const rendered = render(
+      <ProjectTree
+        collapseNonce={0}
+        cwd="/w"
+        data={initialData}
+        onActivateFile={vi.fn()}
+        onActivateFolder={vi.fn()}
+        onLoadChildren={vi.fn()}
+        onNodeOpenChange={vi.fn()}
+        openState={{}}
+      />
+    )
+
+    try {
+      beginInlineRename('/w/docs')
+      const input = (await screen.findByLabelText('New name')) as HTMLInputElement
+      fireEvent.change(input, { target: { value: 'handbook' } })
+      expect(input.value).toBe('handbook')
+
+      // Re-rendering with updated tree data (and fresh callback props) must not remount the input.
+      rendered.rerender(
+        <ProjectTree
+          collapseNonce={0}
+          cwd="/w"
+          data={expandedData}
+          onActivateFile={vi.fn()}
+          onActivateFolder={vi.fn()}
+          onLoadChildren={vi.fn()}
+          onNodeOpenChange={vi.fn()}
+          openState={{ '/w/docs': true }}
+        />
+      )
+      const afterInput = screen.getByLabelText('New name') as HTMLInputElement
+      expect(afterInput).toBe(input)
+      expect(afterInput.value).toBe('handbook')
+    } finally {
+      $renamingPath.set(null)
+    }
+  })
 })

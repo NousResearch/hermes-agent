@@ -1150,7 +1150,7 @@ class PluginApiWebSocketGate:
         await send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
 
     async def _handle_plugin_ticket_ws(self, scope, receive, send, ws: WebSocket, name: str) -> None:
-        from hermes_cli.web_server_plugin_profiles import plugin_request_scope, refuse_secondary_plugin_socket
+        from hermes_cli.web_server_plugin_profiles import refuse_secondary_plugin_socket
         from hermes_cli.web_server_profiles import _config_profile_scope, _hermes_home_scope
         from hermes_cli.web_session_sockets import (
             admitted_with,
@@ -1177,7 +1177,7 @@ class PluginApiWebSocketGate:
             track(tracked, admitted)
         profile_home = info.get("profile_home")
         home_ctx = _hermes_home_scope(profile_home) if profile_home else nullcontext()
-        with home_ctx, _config_profile_scope(None), plugin_request_scope(wrapped_scope):
+        with home_ctx, _config_profile_scope(None):
             if not await _plugin_api_request_refused(name):
                 if not await refuse_secondary_plugin_socket(wrapped_scope, receive, wrapped_send, name):
                     await self.app(wrapped_scope, receive, wrapped_send)
@@ -1226,10 +1226,12 @@ async def _plugin_route_secret_scope(conn: HTTPConnection, profile: Optional[str
     from hermes_cli.web_server_plugin_profiles import in_process_router_refused
     from hermes_cli.web_server_profiles import _config_profile_scope, _is_current_profile
     name = _plugin_api_name(conn.scope)
-    with _config_profile_scope(profile):
+    ticket_bound = getattr(conn.state, "plugin_ws_ticket_principal", None) is not None
+    effective_profile = None if ticket_bound else profile
+    with _config_profile_scope(effective_profile):
         # The plugin must not run on a profile that disabled it (#134889), and this router is the
         # launch profile's copy: a secondary profile reaches it only for bundled plugins (PLG-3).
-        if (not _is_current_profile(profile) and await _plugin_api_request_refused(name)) or in_process_router_refused(name):
+        if ((ticket_bound or not _is_current_profile(effective_profile)) and await _plugin_api_request_refused(name)) or in_process_router_refused(name):
             if conn.scope["type"] == "websocket":
                 raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION)
             raise HTTPException(status_code=404, detail="Plugin not found")

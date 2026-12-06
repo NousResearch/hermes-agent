@@ -162,7 +162,8 @@ def _plugin_ticket_profile_matches(ws, profile_home: Optional[str]) -> bool:
     if not profile_home:
         return True
     from hermes_cli.config import get_process_hermes_home
-    from hermes_cli.web_server_profiles import _is_current_profile, _resolve_profile_dir
+    from hermes_cli.web_server_cron import _cron_profile_home
+    from hermes_cli.web_server_profiles import _is_current_profile
     from hermes_constants import hermes_home_key
 
     expected = hermes_home_key(profile_home)
@@ -171,7 +172,7 @@ def _plugin_ticket_profile_matches(ws, profile_home: Optional[str]) -> bool:
             resolved = get_process_hermes_home()
         else:
             try:
-                resolved = _resolve_profile_dir(value.strip())
+                _name, resolved = _cron_profile_home(value)
             except HTTPException:
                 return False
         if hermes_home_key(resolved) != expected:

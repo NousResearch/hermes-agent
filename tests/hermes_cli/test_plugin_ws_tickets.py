@@ -1033,3 +1033,29 @@ def test_prefixed_root_path_plugin_ws_ticket_opens(plugin_webapp):
         headers=_origin(),
     )
 
+
+def test_mixed_case_profile_selector_works_for_mint_redemption_and_routing(plugin_webapp):
+    """Minting with a mixed-case profile selector (e.g. ``profile=Beta`` for ``beta``) and
+    dialing with that same selector must resolve consistently across mint, redemption, and
+    plugin route scoping while still rejecting mismatched profiles."""
+    client = plugin_webapp.client
+    ticket = _mint_plugin(client, "probe", profile="Beta")
+    with client.websocket_connect(
+        "ws://localhost/api/plugins/probe/events?profile=Beta",
+        headers=_origin(),
+        subprotocols=_plugin_protocols(ticket),
+    ) as ws:
+        assert ws.accepted_subprotocol == _PLUGIN_PROTO
+        info = ws.receive_json()
+        assert info["home"] == str(plugin_webapp.beta)
+        assert info["secret"] == "beta-secret"
+        ws.send_text("bye")
+
+    # Mismatched profile selector still refused.
+    ticket2 = _mint_plugin(client, "probe", profile="Beta")
+    _expect_refused(
+        client,
+        "ws://localhost/api/plugins/probe/events?profile=default",
+        headers=_origin(),
+        subprotocols=_plugin_protocols(ticket2),
+    )

@@ -1,7 +1,10 @@
 """Which cron execution the current code runs inside, for plugins (``ctx.current_cron_execution()``).
 
 The scheduler binds it once it has won the execution's ``claimed`` → ``running`` transition (or a
-restart-safe worker adopted it) and resets it when the fire ends. It is a ContextVar, so it follows
+restart-safe worker adopted it) and resets it when the fire ends. Work started from a send that
+outlives it and serves other jobs' rows too (the gateway's ledger redelivery and adapter recovery)
+starts in ``outside_cron_execution()``, and every ledger-row send runs inside
+``without_cron_execution()``, so no job's identity rides along. It is a ContextVar, so it follows
 the agent onto the threads the scheduler already runs it on via ``contextvars.copy_context()`` and
 never leaks to another concurrently firing job or profile. Model output cannot reach it: tool
 subprocesses do not share the interpreter. Delegated children read ``None`` — they are not the
@@ -9,9 +12,10 @@ scheduled occurrence.
 """
 from __future__ import annotations
 
-from contextvars import ContextVar, Token
+from contextlib import contextmanager
+from contextvars import Context, ContextVar, Token, copy_context
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional
+from typing import Any, Iterator, Mapping, Optional
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,29 @@ def exit_cron_execution(token: Optional[Token]) -> None:
         _CURRENT.reset(token)
 
 
+def outside_cron_execution() -> Context:
+    """A copy of the current context with no cron execution bound, for a task that outlives this
+    send and drains other jobs' rows (``create_task(..., context=outside_cron_execution())``).
+
+    asyncio copies the caller's context into every callback and task, so a shared worker armed from
+    inside a fire would otherwise send every later row as that fire. Everything else the caller bound
+    (profile scope, home override) carries over."""
+    context = copy_context()
+    context.run(_CURRENT.set, None)
+    return context
+
+
+@contextmanager
+def without_cron_execution() -> Iterator[None]:
+    """Run the block with no cron execution bound, whatever the caller bound; restored on exit.
+
+    The boundary for sends that belong to no fire: a gateway delivery-ledger row stores no job or
+    execution, so its send must never borrow the identity of whatever task happens to drain it."""
+    token = _CURRENT.set(None)
+    try:
+        yield
+    finally:
+        _CURRENT.reset(token)
 def _current_bound() -> Optional[_BoundCronExecution]:
     from agent.delegation_context import is_delegated_child_context
 

@@ -18,6 +18,7 @@ import time
 import weakref as _weakref
 from agent.async_utils import consume_detached_task_result
 from contextvars import Context
+from cron.execution_identity import outside_cron_execution
 from datetime import datetime, timedelta, timezone, UTC
 from gateway.config import (
     ON_ALL_ADAPTERS_DOWN_POLICIES,
@@ -247,10 +248,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         if tasks is None:
             tasks = self._fatal_handler_tasks = set()
         # shield(): a plain `await task` would tunnel the caller's cancellation into the detached
-        # task; with shield the caller sees CancelledError and the handler runs to completion.
-        await asyncio.shield(
-            self._track_task_in(tasks, asyncio.create_task(self._handle_adapter_fatal_error_detached(adapter)))
-        )
+        # task; with shield the caller sees CancelledError and the handler runs to completion. A cron
+        # send can be the first to notice the failure: its job's identity stays out of the recovery.
+        await asyncio.shield(self._track_task_in(tasks, asyncio.create_task(
+            self._handle_adapter_fatal_error_detached(adapter), context=outside_cron_execution())))
 
     def _reconnect_queue_entry(
         self, platform, adapter, platform_config, *, attempts: int, delay: float, queued: bool = True

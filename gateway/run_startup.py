@@ -18,6 +18,7 @@ from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from pathlib import Path
 from agent.i18n import t
+from cron.execution_identity import outside_cron_execution, without_cron_execution
 from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
 from gateway.platforms.base import BasePlatformAdapter
@@ -469,7 +470,10 @@ class GatewayStartupMixin:
                 pending.pop(key, None)
                 wakes.pop(key, None)
 
-        task = asyncio.create_task(_redeliver_after_wait(), name="flood-redelivery:{}:{}".format(*key))
+        # One worker drains every job's rows for this bot identity: it must not inherit the cron
+        # identity of whichever fire happened to arm it (cron/scheduler_delivery_standalone.py).
+        task = asyncio.create_task(_redeliver_after_wait(), name="flood-redelivery:{}:{}".format(*key),
+                                   context=outside_cron_execution())
         pending[key] = task
         # The gateway's ordinary shutdown drain must cancel sleeping timers too.
         background = getattr(self, "_background_tasks", None)
@@ -485,7 +489,15 @@ class GatewayStartupMixin:
     async def _redeliver_claimed_obligations(self, claimed: list) -> int:
         """Redeliver final responses for claimed rows (network half of the split): runs inside the
         bounded boot-send task, so a flood-limited send can be abandoned by the restore gate without
-        reopening the turn-replay window. Returns the redelivered count."""
+        reopening the turn-replay window. Returns the redelivered count.
+
+        Every ledger-row send goes through here. A row stores no cron job or execution, so it is sent
+        with none bound, whichever task drains it (flood worker, reconnect, boot): a cron identity in
+        the caller's context belongs to some other fire."""
+        with without_cron_execution():
+            return await self._send_claimed_obligations(claimed)
+
+    async def _send_claimed_obligations(self, claimed: list) -> int:
         # No early return on an empty claim: the boot sweep may have ADOPTED flood-refused rows that are
         # not due yet, and those still need their timer armed below.
         try:
@@ -509,7 +521,10 @@ class GatewayStartupMixin:
             try:
                 result = await adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata)
             except Exception as send_err:
-                logger.warning("obligation %s: redelivery send raised: %s", row["obligation_id"], send_err)
+                logger.warning(
+                    "obligation %s: redelivery send raised: %s",
+                    row["obligation_id"], send_err, exc_info=True,
+                )
                 result = None
             with _log_suppressed(logging.DEBUG, "delivery ledger update failed", exc_info=True):
                 if result is not None and getattr(result, "success", False):

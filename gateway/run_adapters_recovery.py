@@ -20,6 +20,7 @@ import time
 from typing import Callable, Iterable, Optional
 
 from agent.async_utils import consume_detached_task_result
+from cron.execution_identity import outside_cron_execution
 from gateway.config import Platform
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.helpers import carry_inbound_dedup, hand_over_held_inbound
@@ -753,6 +754,7 @@ class GatewaySecondaryReconnectMixin:
         task = profile_pending[platform] = self._retain_background_task(asyncio.create_task(
             _after_delay() if delay > 0 else self._run_secondary_profile_reconnect(profile_name, platform, adapter),
             name=f"secondary-reconnect:{profile_name}:{platform.value}",
+            context=outside_cron_execution(),  # it drains every job's ledger rows once connected
         ))
         if adapter is not None:  # the failed predecessor still owns its bot while it waits to reconnect
             self._hold_secondary_claims(profile_name, platform, task, self._adapter_claims(platform, adapter))

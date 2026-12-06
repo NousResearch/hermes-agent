@@ -7,9 +7,12 @@ import { Codicon } from '@/components/ui/codicon'
 import { SearchField } from '@/components/ui/search-field'
 import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { $pluginRecords } from '@/contrib/plugins-store'
+import { uninstallDiskPlugin } from '@/contrib/runtime-loader'
 import { setSkillEnabled, setToolsetEnabled } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { getServers, serverEnabled } from '@/lib/mcp-servers'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import { useRootAttribute } from '@/lib/root-attribute'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
@@ -20,9 +23,11 @@ import {
   $agentPluginsStatus,
   isDesktopRelevantPlugin,
   loadAgentPlugins,
+  removeDesktopPluginHalf,
   toggleAgentPlugin
 } from '@/store/agent-plugins'
-import { notify } from '@/store/notifications'
+import { confirm } from '@/store/confirm'
+import { notify, notifyError } from '@/store/notifications'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
 import { joinLocalServers } from '../capabilities/connectors/data/join'
@@ -30,6 +35,7 @@ import { useConnectorsListQuery, usePluginServers } from '../capabilities/connec
 import { deriveCards } from '../capabilities/connectors/derive'
 import { isConnectedCard } from '../capabilities/connectors/redesign/taxonomy'
 import type { HostedConnectorInput, LocalServerInput } from '../capabilities/connectors/types'
+import { useDesktopPluginToggle } from '../capabilities/plugins/desktop-toggle'
 import { skillsQueryKey, useSkillsQuery } from '../capabilities/skills/skills-data'
 import { ToolsetDetail } from '../capabilities/toolsets/toolset-detail'
 import { toolsetsQueryKey, useToolsetsQuery } from '../capabilities/toolsets/toolsets-data'
@@ -85,11 +91,24 @@ export interface CollectionItem {
   description?: string
   enabled: boolean
   needsSetup?: string
+  /** A standalone desktop plugin can be removed from this app; bundled ones never can. */
+  removable?: boolean
   /** False when the row has no settings page, hiding the gear its collection would otherwise show. */
   settings?: boolean
 }
 
+/** Desktop plugins are app-wide: the Add-ons page lists them in their own section, outside the
+ *  per-agent On/Off buckets, with the switch and app-wide removal they have on Capabilities. */
+export interface CollectionAppWideSection {
+  description: string
+  items: readonly CollectionItem[]
+  onRemove?: (item: CollectionItem) => void
+  onToggle: (item: CollectionItem, enabled: boolean) => Promise<void>
+  title: string
+}
+
 export interface SwitchCollectionProps {
+  appWide?: CollectionAppWideSection
   bulkNoun: string
   failed: boolean
   findMore?: () => void
@@ -106,6 +125,7 @@ export interface SwitchCollectionProps {
 /** The shared switch list: search when the list is long, On then Off, and a bulk action whose
  *  result carries Undo. */
 export function SwitchCollection({
+  appWide,
   bulkNoun,
   failed,
   findMore,
@@ -119,19 +139,26 @@ export function SwitchCollection({
   searchPlaceholder
 }: SwitchCollectionProps) {
   const copy = useAgentOverviewCopy()
+  const { t } = useI18n()
   const [search, setSearch] = useState('')
   const [pending, setPending] = useState<Set<string>>(new Set())
   const [banner, setBanner] = useState<null | { retry: () => void }>(null)
   const [bulkBusy, setBulkBusy] = useState(false)
-  const long = items.length > 8
+  const appItems = appWide?.items ?? []
+  const long = items.length + appItems.length > 8
   const needle = search.trim().toLocaleLowerCase()
-  const visible = needle
-    ? items.filter(item => `${item.name}\n${item.description ?? ''}`.toLocaleLowerCase().includes(needle))
-    : items
+  const matches = (item: CollectionItem) =>
+    `${item.name}\n${item.description ?? ''}`.toLocaleLowerCase().includes(needle)
+  const visible = needle ? items.filter(matches) : items
+  const appVisible = needle ? appItems.filter(matches) : appItems
   const on = visible.filter(item => item.enabled && !item.needsSetup)
   const off = visible.filter(item => !item.enabled || item.needsSetup)
 
-  async function flip(item: CollectionItem, enabled: boolean) {
+  async function flip(
+    item: CollectionItem,
+    enabled: boolean,
+    toggle: (item: CollectionItem, enabled: boolean) => Promise<void> = onToggle
+  ) {
     if (pending.has(item.id)) {
       return
     }
@@ -140,9 +167,9 @@ export function SwitchCollection({
     setBanner(null)
 
     try {
-      await onToggle(item, enabled)
+      await toggle(item, enabled)
     } catch {
-      setBanner({ retry: () => void flip(item, enabled) })
+      setBanner({ retry: () => void flip(item, enabled, toggle) })
     } finally {
       setPending(previous => {
         const next = new Set(previous)
@@ -171,7 +198,11 @@ export function SwitchCollection({
     }
   }
 
-  const row = (item: CollectionItem) => (
+  const row = (
+    item: CollectionItem,
+    toggle: (item: CollectionItem, enabled: boolean) => Promise<void> = onToggle,
+    remove?: (item: CollectionItem) => void
+  ) => (
     <div className="agent-collection-row" data-disabled={pending.has(item.id) ? '' : undefined} key={item.id}>
       <span className="agent-collection-row-text">
         <span className="agent-collection-row-title">{item.name}</span>
@@ -196,12 +227,24 @@ export function SwitchCollection({
               <Codicon aria-hidden name="settings" />
             </Button>
           )}
+          {remove && item.removable && (
+            <Button
+              aria-label={`${t.skills.plugins.uninstall}: ${item.name}`}
+              className="text-destructive hover:text-destructive"
+              disabled={pending.has(item.id) || bulkBusy}
+              onClick={() => remove(item)}
+              size="xs"
+              variant="text"
+            >
+              {t.skills.plugins.uninstall}
+            </Button>
+          )}
           <Switch
             aria-disabled={pending.has(item.id) || bulkBusy}
             aria-label={`${item.name}: ${item.enabled ? copy.on : copy.off}`}
             checked={item.enabled}
             disabled={pending.has(item.id) || bulkBusy}
-            onCheckedChange={checked => void flip(item, checked)}
+            onCheckedChange={checked => void flip(item, checked, toggle)}
           />
         </>
       )}
@@ -280,15 +323,22 @@ export function SwitchCollection({
       </div>
       {on.length > 0 && (
         <PageSection heading="h3" title={copy.on}>
-          <PageCard className="agent-overview-card">{on.map(row)}</PageCard>
+          <PageCard className="agent-overview-card">{on.map(item => row(item))}</PageCard>
+        </PageSection>
+      )}
+      {appWide && appVisible.length > 0 && (
+        <PageSection description={appWide.description} heading="h3" title={appWide.title}>
+          <PageCard className="agent-overview-card">
+            {appVisible.map(item => row(item, appWide.onToggle, appWide.onRemove))}
+          </PageCard>
         </PageSection>
       )}
       {off.length > 0 && (
         <PageSection heading="h3" title={copy.off}>
-          <PageCard className="agent-overview-card">{off.map(row)}</PageCard>
+          <PageCard className="agent-overview-card">{off.map(item => row(item))}</PageCard>
         </PageSection>
       )}
-      {!visible.length && <p className="agent-collection-empty">{copy.noItems}</p>}
+      {!visible.length && !appVisible.length && <p className="agent-collection-empty">{copy.noItems}</p>}
       <span className="sr-only">{bulkNoun}</span>
     </div>
   )
@@ -525,11 +575,14 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
   )
 }
 
-function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
+export function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
   const copy = useAgentOverviewCopy()
+  const { t } = useI18n()
   const navigate = useNavigate()
   const request = useSettingsGatewayRequest()
   const rows = useStore($agentPlugins)
+  const desktopRecords = useStore($pluginRecords)
+  const toggleDesktop = useDesktopPluginToggle()
   const ownerKey = useStore($agentPluginsOwnerKey)
   const loadedProfile = useStore($agentPluginsProfile)
   const status = useStore($agentPluginsStatus)
@@ -550,6 +603,16 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
     name: row.name,
     settings: Boolean(row.settings_schema?.length)
   }))
+  const desktopPlugins = new Map(Object.values(desktopRecords).map(record => [`desktop:${record.id}`, record]))
+  const appWideItems: CollectionItem[] = [...desktopPlugins].map(([id, record]) => ({
+    description: record.description,
+    enabled: record.status !== 'disabled',
+    id,
+    name: record.name,
+    removable: record.kind === 'disk' && !record.packageName,
+    settings: false
+  }))
+  const p = t.skills.plugins
 
   function openSettings(item: CollectionItem) {
     const row = installed.find(candidate => (candidate.key ?? candidate.name) === item.id)
@@ -576,8 +639,55 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
     }
   }
 
+  async function setDesktop(item: CollectionItem, enabled: boolean) {
+    const record = desktopPlugins.get(item.id)
+
+    if (record) {
+      await toggleDesktop(record, enabled, owner, owner.profile)
+    }
+  }
+
+  function removeDesktop(item: CollectionItem) {
+    const record = desktopPlugins.get(item.id)
+
+    if (!record) {
+      return
+    }
+
+    void confirm({
+      confirmLabel: p.uninstall,
+      description: p.uninstallDesktopConfirmBody(record.name),
+      destructive: true,
+      title: p.uninstallConfirmTitle(record.name)
+    }).then(async ok => {
+      if (!ok) {
+        return
+      }
+
+      const result = await uninstallDiskPlugin(
+        record.id,
+        isBrowserHostedDesktop()
+          ? ({ name }) => removeDesktopPluginHalf(request, { name, profile: owner.profile })
+          : undefined
+      )
+
+      if (result.ok) {
+        notify({ kind: 'success', message: p.uninstalledDesktop(record.name) })
+      } else {
+        notifyError(result.error, p.uninstallFailed(record.name))
+      }
+    })
+  }
+
   return (
     <SwitchCollection
+      appWide={{
+        description: copy.runsInAppHint,
+        items: appWideItems,
+        onRemove: removeDesktop,
+        onToggle: setDesktop,
+        title: copy.runsInApp
+      }}
       bulkNoun={copy.addons}
       failed={status === 'error'}
       findMore={() => navigate(agentCapabilityHref('plugins', owner))}
@@ -614,7 +724,7 @@ function AddonsCollection({ owner }: { owner: AgentRouteOwner }) {
           setBusy(false)
         }
       }}
-      searchPlaceholder={copy.searchPlaceholder(items.length, copy.addons.toLocaleLowerCase())}
+      searchPlaceholder={copy.searchPlaceholder(items.length + appWideItems.length, copy.addons.toLocaleLowerCase())}
     />
   )
 }

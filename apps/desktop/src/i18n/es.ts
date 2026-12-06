@@ -4122,6 +4122,8 @@ export const esOverrides = {
     showStack: 'Mostrar la pila de estado',
     agents: 'Agentes',
     background: count => `${count} en segundo plano`,
+    backgroundTask: 'Tarea en segundo plano',
+    subagent: 'Subagente',
     goalActive: 'Objetivo activo',
     goalBlocked: 'Objetivo bloqueado',
     goalDone: 'Objetivo completado',

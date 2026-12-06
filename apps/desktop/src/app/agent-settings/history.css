@@ -155,9 +155,9 @@
   min-height: 28px;
   font-size: var(--portal-type-meta-size);
 }
-.agent-history-filter-trigger[data-active] {
-  border-color: var(--portal-text-brand);
-  background: var(--portal-raw-brand-10);
+:root[data-shell='portal'] button[data-size][data-variant='secondary'].agent-history-filter-trigger[data-active] {
+  background-color: var(--portal-surface-brand-selected);
+  box-shadow: inset 0 0 0 1px var(--portal-text-brand);
 }
 .agent-history-filter-count {
   padding: 0 4px;
@@ -914,4 +914,225 @@
   border-radius: var(--portal-radius-chip);
   background: var(--portal-raw-ink-8);
   vertical-align: middle;
+}
+
+/* ── HADESK-380 · Chats page ──────────────────────────────────────────────────────────────── */
+.agent-chats {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding-bottom: var(--portal-page-end-space);
+}
+
+.agent-chats-banner {
+  margin: 0;
+}
+
+.conn-banner-success .conn-retry {
+  color: var(--portal-text-primary);
+}
+
+.agent-chats-cleanup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-body-size);
+  line-height: 1.4;
+}
+
+.agent-chats-cleanup > span {
+  color: var(--portal-page-description-ink);
+}
+
+.agent-chats-cleanup > button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--portal-text-brand);
+  cursor: pointer;
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+.agent-chats-cleanup > button:hover {
+  text-decoration: underline;
+}
+
+.agent-chats-cleanup > button:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+}
+
+.agent-chats-toolbar {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px;
+}
+
+.agent-chats-search {
+  min-width: 0;
+  flex: 1;
+}
+
+.agent-chats-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding-block: 0.25rem;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-ui-size);
+}
+
+.agent-chats-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+}
+
+.agent-chats-card {
+  min-width: 0;
+}
+
+.agent-chats-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.agent-chat-row {
+  position: relative;
+  display: flex;
+  min-height: 62px;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.agent-chat-row + .agent-chat-row {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+/* One full-bleed wash: the shared `.portal-row-bleed-hover::before` paints hover edge to edge
+   inside the card. The row itself never paints a second, inset rectangle. */
+.agent-chat-row[data-selected]::before {
+  background: var(--portal-surface-selected);
+}
+
+.agent-chat-check {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+}
+
+.agent-chat-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  text-align: start;
+}
+
+.agent-chat-title-line {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-chat-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.34;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-chat-row[data-unread] .agent-chat-title {
+  font-weight: var(--portal-weight-semibold);
+}
+
+.agent-chat-unread-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--portal-text-brand);
+}
+
+.agent-chat-pin {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--ui-text-tertiary);
+}
+
+.agent-chat-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.34;
+}
+
+.agent-chat-running {
+  color: var(--portal-status-online);
+}
+
+.agent-chat-time {
+  flex-shrink: 0;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.34;
+}
+
+/* The row's menu keeps its slot whether or not it is shown: hover only reveals it, so the title
+   never shifts under the pointer. */
+.agent-chat-menu {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  place-items: center;
+  opacity: 0;
+  transition: opacity var(--portal-motion-fast);
+}
+
+.agent-chat-row:hover .agent-chat-menu,
+.agent-chat-menu:focus-within,
+.agent-chat-menu:has([data-state='open']) {
+  opacity: 1;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .agent-chat-menu {
+    opacity: 1;
+  }
+}
+
+.agent-chat-row :is(.agent-chat-main, .agent-chat-check) :focus-visible,
+.agent-chat-main:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+}
+
+/* Light mode: the Select bar's Delete… keeps the solid danger ink at full strength, not the pale
+   bright red that reads thin on the danger-tinted fill. */
+:root[data-shell='portal']:not(.dark) .agent-chats-selection .agent-chats-delete {
+  color: var(--portal-surface-danger-solid);
+  opacity: 1;
 }

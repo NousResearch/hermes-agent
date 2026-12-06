@@ -306,6 +306,11 @@ declare global {
         // backend under the new HERMES_HOME (reloads the window). Pass null to
         // clear the preference.
         set: (name: string | null) => Promise<DesktopActiveProfile>
+        // Browser host only: stream a profile archive from the gateway and trigger a browser download.
+        downloadArchive?: (
+          name: string,
+          options?: { connectionId?: null | string; extraFiles?: Record<string, string> }
+        ) => Promise<{ filename: string }>
       }
       api: <T>(request: HermesApiRequest) => Promise<T>
       notify: (payload: HermesNotification) => Promise<boolean>
@@ -1653,6 +1658,8 @@ export interface DesktopCloudAgentSignInResult {
 
 export interface DesktopBootProgress {
   error: string | null
+  /** The kind of the error main reported, when it has one the overlay reads (an SSH gateway attach failure). */
+  errorKind?: string | null
   fakeMode: boolean
   /** True when the boot failure is a Nous Cloud agent that is down (HTTP 502/503/504). */
   isCloudBackendDown?: boolean

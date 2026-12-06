@@ -12,6 +12,12 @@
   container-type: inline-size;
 }
 
+/* Pages the new agent header already names (Chat apps, Workspace, Runtime & limits, plugin settings,
+   config fields) have no section list: one full-width column, never a 184px empty track. */
+.agent-settings-editor[data-chrome='page'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .agent-settings-navigation {
   display: grid;
   align-content: start;
@@ -313,12 +319,11 @@
 }
 
 @container (min-width: 28rem) {
-  .agent-settings-body .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
+  .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
     grid-template-columns: minmax(0, 1fr);
     align-items: start;
   }
-  .agent-settings-body
-    .agent-avatar-setting
+  .agent-avatar-setting
     [data-slot='settings-row']:not([data-wide])
     > div
     > div:last-child:not(:first-child) {
@@ -328,12 +333,11 @@
 }
 
 @container (min-width: 42rem) {
-  .agent-settings-body .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
+  .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
     grid-template-columns: minmax(12rem, 1fr) minmax(0, auto);
     align-items: center;
   }
-  .agent-settings-body
-    .agent-avatar-setting
+  .agent-avatar-setting
     [data-slot='settings-row']:not([data-wide])
     > div
     > div:last-child:not(:first-child) {

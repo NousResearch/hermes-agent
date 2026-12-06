@@ -1,10 +1,10 @@
 import { atom, type WritableAtom } from 'nanostores'
 
 import type { SessionInfo } from '@/hermes'
-import { isUnderPath } from '@/lib/path-compare'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { matchActiveFolderPortalProject } from '@/store/portal-project-folder-match'
 import { dropPortalCarriedSessions, rekeyPortalCarriedSessions } from '@/store/portal-projects-carried'
 import {
   $removedSessionIds,
@@ -718,6 +718,14 @@ function isCachedPortalRowRemoved(
   )
 }
 
+function collectRowIdentityIds(rows: readonly SessionInfo[]): Set<string> {
+  return new Set(rows.flatMap(row => tombstoneRowIds(row)).filter(Boolean))
+}
+
+function rowSharesIdentity(row: SessionInfo, ids: ReadonlySet<string>): boolean {
+  return tombstoneRowIds(row).some(id => Boolean(id) && ids.has(id))
+}
+
 /** Single pure reducer for first-page paged merges (used by both `projects.tree` and forced
  *  `projects.project_sessions` head refreshes). Drops locally removed rows across tombstone clears,
  *  drops stale tails when backend totals shrink externally, and resets to page 1 + fresh cursor when
@@ -731,7 +739,7 @@ function mergePagedPortalProjectHead(
   const shelfSessions = input.shelfSessions.filter(
     row => !isCachedPortalRowRemoved(row, removedNow, input.removalSnapshot)
   )
-  const freshIds = new Set(freshRows.map(row => row.id))
+  const freshIds = collectRowIdentityIds(freshRows)
   const prevRows = prev?.sessions ?? []
   const prevSnapshot = prev?.tailRemovalSnapshot
   const hadLoadedTail = prevRows.length > freshRows.length
@@ -744,9 +752,31 @@ function mergePagedPortalProjectHead(
   const contiguous = !input.hasMore || overlapsPrev
   const unexpectedShrink =
     prev !== undefined && input.freshSessionCount < Math.max(0, prev.sessionCount - locallyRemovedCount)
+  const freshShelfByIdentity = new Map<string, SessionInfo>()
+
+  for (const row of shelfSessions) {
+    for (const id of tombstoneRowIds(row)) {
+      if (id) {
+        freshShelfByIdentity.set(id, row)
+      }
+    }
+  }
+
   const olderTail =
     hadLoadedTail && contiguous && !unexpectedShrink
-      ? survivingPrev.filter(row => !freshIds.has(row.id))
+      ? survivingPrev
+          .filter(row => !rowSharesIdentity(row, freshIds))
+          .map(row => {
+            for (const id of tombstoneRowIds(row)) {
+              const refreshed = freshShelfByIdentity.get(id)
+
+              if (refreshed) {
+                return refreshed
+              }
+            }
+
+            return row
+          })
       : []
   const keptOlderTail = olderTail.length > 0
   const mergedSessions = keptOlderTail ? dedupeSessionsById([...freshRows, ...olderTail]) : freshRows
@@ -1466,7 +1496,7 @@ function isSessionExcludedFromProject(params: {
   live?: SessionInfo
   optimistic: string | null | undefined
   projectId: string
-  row?: Pick<SessionInfo, 'cwd' | 'id' | 'project_id'>
+  row?: Pick<SessionInfo, 'cwd' | 'git_repo_root' | 'id' | 'project_id'>
 }): boolean {
   const { agentProjects, backendOwnerMap, backendSupportsProjectId, id, live, optimistic, projectId, row } = params
 
@@ -1543,44 +1573,16 @@ function resolveExplicitPortalProject(
   return undefined
 }
 
-function matchActiveFolderPortalProject(projects: readonly PortalProject[], rawCwd: string | null | undefined): string | null {
-  const cwd = rawCwd?.trim()
-
-  if (!cwd) {
-    return null
-  }
-
-  let bestId: string | null = null
-  let bestLength = -1
-
-  for (const project of projects) {
-    if (project.archived) {
-      continue
-    }
-
-    const roots = project.folders?.length ? project.folders : project.path ? [project.path] : []
-
-    for (const root of roots) {
-      if (root && isUnderPath(root, cwd) && root.length > bestLength) {
-        bestId = project.id
-        bestLength = root.length
-      }
-    }
-  }
-
-  return bestId
-}
-
 /** Resolve which active project owns a session (parity with `tui_gateway/project_tree.py`):
  *  1. In-flight optimistic local write (until settled).
  *  2. Authoritative backend `session.project_id`: `""` -> loose (Home); active project id -> that project.
  *  3. Local `localStorage` fallback strictly for local-only (`!backend`) projects or older backends
  *     lacking `project_id` support.
  *  4. Otherwise (`project_id` is `null`, absent, or points to an archived/deleted project):
- *     longest matching active workspace folder prefix -> `backendOwnerMap` -> null. */
+ *     deepest active workspace folder match across `[cwd, git_repo_root]` -> `backendOwnerMap` -> null. */
 export function resolvePortalProjectForSession(
   entry: AgentPortalProjects,
-  session: { id: string; cwd?: string | null; project_id?: string | null },
+  session: { id: string; cwd?: string | null; git_repo_root?: string | null; project_id?: string | null },
   backendOwnerMap?: ReadonlyMap<string, string>,
   options?: { optimistic?: string | null; backendSupportsProjectId?: boolean }
 ): string | null {
@@ -1591,7 +1593,7 @@ export function resolvePortalProjectForSession(
     return explicit
   }
 
-  const folderOwner = matchActiveFolderPortalProject(entry.projects, session.cwd)
+  const folderOwner = matchActiveFolderPortalProject(entry.projects, [session.cwd, session.git_repo_root])
 
   if (folderOwner) {
     return folderOwner

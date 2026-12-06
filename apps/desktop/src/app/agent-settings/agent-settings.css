@@ -1,3 +1,5 @@
+@import '../capabilities/connectors/redesign/connections.css';
+
 /* The column is the page stage contract's (portal-pages.css). No bottom padding: the scrollers run
    to the stage's edge and keep their own end space. */
 [data-page-surface] .management-panel.agent-management {
@@ -272,7 +274,7 @@
 .agent-overview-row {
   display: flex;
   width: 100%;
-  min-height: 0;
+  min-height: 56px;
   align-items: center;
   gap: 12px;
   padding: var(--portal-settings-row-pad) 0;
@@ -283,6 +285,7 @@
 }
 
 .agent-overview-row + .agent-overview-row,
+.agent-overview-empty + .agent-overview-row,
 .agent-overview-footer {
   border-top: 1px solid var(--portal-stroke-divider);
 }
@@ -304,9 +307,14 @@
   inset-inline-end: 0;
 }
 
-/* A running screen in the Screen row's place: the plugin's own tile (its colours and caption are
-   classic's), never wider than a comfortable preview, with the radius of a control nested in the
-   card. The row around it is not itself a control, so it takes no row hover (index.tsx). */
+/* A running screen in the Screen row's place: the plugin's tile, on the rows' own rhythm. */
+.agent-overview-screen {
+  padding-block: 12px;
+}
+
+.agent-overview-row + .agent-overview-screen {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
 
 .portal-agent-screen-thumbnail {
   width: 100%;
@@ -320,11 +328,6 @@
 .agent-overview-row:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-inset);
-}
-
-.agent-overview-row > span:nth-child(2) {
-  font-size: var(--portal-type-ui-size);
-  font-weight: var(--portal-weight-regular);
 }
 
 .agent-overview-row > .codicon {
@@ -644,4 +647,675 @@
 .agent-directory-settings-link:hover {
   text-decoration: underline;
   text-underline-offset: 0.1875rem;
+}
+
+/* ── HADESK-380 · the flat Overview ─────────────────────────────────────────────────────────
+   One scrolling stack: attention (when needed), chats, then the four sections. Every row is a
+   56px single line or a 62px two-line row (20px title + 2px gap + 16px description), with the
+   value at 14/20 72% and a 20px chevron. Cards are the shared HADESK-379 borderless bleed. */
+.agent-overview-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+  padding-bottom: var(--portal-page-end-space);
+}
+
+.agent-overview-section {
+  min-width: 0;
+}
+
+.agent-overview-card {
+  min-width: 0;
+}
+
+.agent-overview-row[data-two-line] {
+  min-height: 62px;
+}
+
+.agent-overview-row + .agent-overview-row {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.agent-overview-row-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-overview-row-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-settings-row-label-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-overview-row-description {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ui-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.34;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-overview-row-value {
+  max-width: 50%;
+  flex-shrink: 0;
+  overflow: hidden;
+  color: var(--ui-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-overview-row-link {
+  flex-shrink: 0;
+  color: var(--portal-text-brand);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.4;
+}
+
+.agent-overview-row > .codicon {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  color: var(--ui-text-quaternary);
+}
+
+.agent-overview-chat-row {
+  align-items: center;
+}
+
+.agent-overview-chat-body {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-overview-chat-body .agent-overview-row-title {
+  flex: 1;
+}
+
+.agent-overview-chat-row[data-unread] .agent-overview-row-title {
+  color: var(--portal-text-primary);
+  font-weight: var(--portal-weight-semibold);
+}
+
+.agent-overview-unread-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--portal-text-brand);
+}
+
+.agent-overview-chat-meta {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.34;
+}
+
+.agent-overview-pin {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--ui-text-tertiary);
+}
+
+.agent-overview-skeleton {
+  display: block;
+  height: 10px;
+  border-radius: var(--portal-radius-chip);
+  background: var(--portal-surface-skeleton);
+}
+
+.agent-overview-empty {
+  padding: var(--portal-settings-row-pad) 0;
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-ui-size);
+}
+
+.agent-open-chat {
+  display: inline-flex;
+  height: 2.25rem;
+  white-space: nowrap;
+  align-items: center;
+  padding-inline: 1rem;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1.4;
+}
+
+.agent-open-chat:hover {
+  background: var(--portal-surface-brand-hover);
+}
+
+.agent-open-chat:active {
+  background: var(--portal-surface-brand-pressed);
+}
+
+.agent-open-chat:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+/* ── HADESK-380 · 640px right sheets ─────────────────────────────────────────────────────── */
+/* A sheet owns the window while it is open, exactly like the Connections drawer: the band's fixed
+   clusters stand down and the scrim/panel take the modal rungs so nothing chrome-shaped floats over
+   the dimmed page. */
+:root[data-shell='portal'][data-agent-sheet] :is([data-titlebar-cluster], .portal-session-tab-cluster) {
+  visibility: hidden;
+}
+
+:root[data-shell='portal'][data-agent-sheet] [data-slot='sheet-overlay'] {
+  z-index: var(--z-modal-backdrop);
+}
+
+:root[data-shell='portal'][data-agent-sheet] [data-browser-portal-host='menu'] {
+  z-index: var(--z-modal-popover);
+}
+
+:root[data-shell='portal'] .agent-sheet {
+  z-index: var(--z-modal);
+  inset-block: 5px;
+  inset-inline-end: 5px;
+  width: min(40rem, calc(100vw - 10px));
+  height: auto;
+  max-width: calc(100vw - 10px);
+  gap: 0;
+  padding: 1rem 3.625rem 0;
+  overflow: hidden;
+  border: 1px solid var(--portal-stroke-floating);
+  border-radius: var(--portal-radius-frame);
+  background: var(--portal-surface-elevated);
+  box-shadow: var(--portal-shadow-floating);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal']:not(.dark) .agent-sheet {
+  background: var(--portal-surface-elevated);
+}
+
+.agent-sheet-toprow {
+  display: flex;
+  height: 1.875rem;
+  flex-shrink: 0;
+  justify-content: flex-end;
+}
+
+.agent-sheet-close {
+  display: grid;
+  width: 1.875rem;
+  height: 1.875rem;
+  place-items: center;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-control);
+  color: var(--portal-text-secondary);
+}
+
+.agent-sheet-close:hover {
+  background: var(--portal-surface-control-hover);
+  color: var(--portal-text-primary);
+}
+
+.agent-sheet-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-block: 0 2rem;
+  padding-inline: 1.5rem;
+}
+
+.agent-sheet-title {
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-display);
+  font-size: var(--portal-type-display-xl-size);
+  font-weight: var(--portal-weight-display);
+  letter-spacing: var(--portal-tracking-display);
+  line-height: 1.1;
+}
+
+.agent-sheet-description {
+  margin: 0;
+  color: var(--portal-page-description-ink);
+  font-size: var(--portal-type-ui-size);
+  line-height: 1.4;
+}
+
+.agent-sheet-banner {
+  margin-inline: 1.5rem;
+}
+
+.agent-sheet-card {
+  overflow: clip;
+  border-radius: var(--portal-radius-frame);
+  background: var(--portal-settings-card);
+}
+
+:root[data-shell='portal']:not(.dark) .agent-sheet-card {
+  background: var(--portal-surface-card);
+}
+
+.agent-sheet-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1rem;
+  overflow-y: auto;
+  padding-block-end: 3rem;
+  overscroll-behavior: contain;
+}
+
+.agent-choice-option {
+  display: flex;
+  min-height: 62px;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 24px;
+  cursor: pointer;
+}
+
+.agent-choice-option + .agent-choice-option {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.agent-choice-option[aria-hidden='true'] {
+  cursor: default;
+}
+
+.agent-choice-option:not([aria-hidden='true']):hover {
+  background: var(--portal-surface-row-hover);
+}
+
+.agent-choice-option:has(> input:focus-visible) {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: calc(-1 * var(--portal-focus-ring-width));
+}
+
+.agent-choice-option:first-child {
+  border-start-start-radius: var(--portal-radius-frame);
+  border-start-end-radius: var(--portal-radius-frame);
+}
+
+.agent-choice-option:last-child {
+  border-end-start-radius: var(--portal-radius-frame);
+  border-end-end-radius: var(--portal-radius-frame);
+}
+
+.agent-choice-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-choice-title {
+  color: var(--portal-text-primary);
+  font-size: var(--portal-settings-row-label-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+}
+
+/* The sheets' quiet escape hatch: one text row under the card, never a second control cluster. */
+.agent-sheet-more {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--portal-text-brand);
+  cursor: pointer;
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+.agent-sheet-more:hover {
+  text-decoration: underline;
+}
+
+.agent-sheet-empty-block {
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+  padding: 1rem 0;
+}
+
+.agent-sheet-empty-block > p {
+  margin: 0;
+  color: var(--portal-text-secondary);
+}
+
+.agent-choice-description {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.34;
+}
+
+.agent-choice-radio {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  place-items: center;
+  border: 1px solid var(--portal-stroke-strong);
+  border-radius: 50%;
+  color: var(--portal-text-on-brand);
+}
+
+.agent-choice-option[data-selected] .agent-choice-radio {
+  border-color: var(--portal-surface-brand);
+  background: var(--portal-surface-brand);
+}
+
+.agent-choice-option[data-selected] .agent-choice-radio .codicon {
+  font-size: var(--portal-type-meta-size);
+}
+
+.agent-name-color-card {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 12px 24px;
+}
+
+.agent-name-row {
+  display: flex;
+  min-height: 56px;
+  align-items: center;
+  gap: 12px;
+}
+
+.agent-sheet-swatches {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 8px;
+  padding-bottom: 8px;
+}
+
+.agent-sheet-swatch {
+  width: 100%;
+  aspect-ratio: 1;
+  border: 0;
+  border-radius: 50%;
+  background: currentColor;
+  cursor: pointer;
+}
+
+.agent-sheet-swatch[data-selected] {
+  outline: 2px solid var(--portal-text-primary);
+  outline-offset: 2px;
+}
+
+.agent-sheet-swatch:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+.agent-routine-notice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: start;
+  padding: 14px 24px;
+  border-radius: var(--portal-radius-frame);
+  background: color-mix(in srgb, var(--portal-text-primary) 5%, transparent);
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-body-size);
+  line-height: 1.4;
+}
+
+.agent-routine-notice p {
+  margin: 0;
+}
+
+.agent-routine-notice-icon {
+  display: grid;
+  width: 16px;
+  height: 20px;
+  place-items: center;
+  color: var(--portal-text-secondary);
+}
+
+.agent-sheet-link {
+  grid-column: 2;
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--portal-text-brand);
+  cursor: pointer;
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+.agent-sheet-link:hover {
+  text-decoration: underline;
+}
+
+.agent-sheet-link:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+}
+
+.agent-routine-row {
+  display: flex;
+  width: 100%;
+  min-height: 62px;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 24px;
+  text-align: start;
+}
+
+.agent-routine-row + .agent-routine-row {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.agent-routine-row:not([aria-hidden='true']):hover {
+  background: var(--portal-surface-row-hover);
+}
+
+.agent-routine-row:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: calc(-1 * var(--portal-focus-ring-width));
+}
+
+.agent-routine-view {
+  flex-shrink: 0;
+  color: var(--portal-text-brand);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+.agent-sheet-empty {
+  padding: 16px 24px;
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-ui-size);
+}
+
+/* ── HADESK-380 · collection pages ───────────────────────────────────────────────────────── */
+.agent-collection {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+  padding-bottom: var(--portal-page-end-space);
+}
+
+.agent-collection-config {
+  gap: 1.5rem;
+}
+
+.agent-collection-toolbar {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px;
+}
+
+.agent-collection-search {
+  min-width: 0;
+  flex: 1;
+}
+
+.agent-collection-row {
+  display: flex;
+  min-height: 62px;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.agent-collection-row + .agent-collection-row {
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.agent-collection-row-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-collection-row-title {
+  color: var(--portal-text-primary);
+  font-size: var(--portal-settings-row-label-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+}
+
+.agent-collection-row-description {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.34;
+}
+
+.agent-collection-empty,
+.agent-collection-note {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-ui-size);
+}
+
+.agent-collection .conn-banner {
+  margin: 0;
+}
+
+.agent-collection > button {
+  align-self: flex-start;
+}
+
+.agent-collection-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.agent-instructions-page {
+  padding-bottom: var(--portal-page-end-space);
+}
+
+.agent-title-switch {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+.agent-title-switch > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-title-switch .codicon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  color: var(--ui-text-secondary);
+}
+
+.agent-title-switch:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+  border-radius: var(--portal-radius-chip);
+}
+
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] .agent-sheet {
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: 100vw;
+    max-width: 100vw;
+    border: 0;
+    border-radius: 0;
+    padding: 1.25rem 1rem;
+  }
+
+  .agent-sheet-header {
+    padding-inline: 0;
+  }
+
+  .agent-sheet-banner {
+    margin-inline: 0;
+  }
+}
+
+.agent-app-row {
+  width: 100%;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: start;
+}
+
+.agent-app-row > .codicon {
+  flex-shrink: 0;
+  color: var(--ui-text-quaternary);
+}
+
+.agent-app-row:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
 }

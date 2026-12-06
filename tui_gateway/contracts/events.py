@@ -890,13 +890,48 @@ event("pet.hatch.progress", PetHatchProgressPayload, doc="Pet hatch (row drawing
 
 
 class ChangeSignalPayload(OpenPayload):
-    """``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet.changed."""
+    """``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet/groups/sessions/projects."""
+
+
+class ProfileSessionsChangePayload(Payload):
+    """Per-profile delta inside a ``sessions.changed`` broadcast."""
+
+    profile: str
+    seq: int
+    session_ids: list[str] | None = None
+    deleted_ids: list[str] | None = None
+    full_refresh: bool = False
+    tree_changed: bool = False
+
+
+class SessionsChangedPayload(OpenPayload):
+    """``change_watcher._sessions_changed_payload``: names affected profile(s), monotonic
+    per-profile ``seq``, and changed/deleted ``session_id``s (or ``full_refresh: true`` when
+    rows cannot be attributed individually). All fields are optional so legacy empty ``{}``
+    payloads remain valid in both directions."""
+
+    profiles: list[str] | None = None
+    changes: list[ProfileSessionsChangePayload] | None = None
+    full_refresh: bool | None = None
+    broadcast_id: str | None = None
+
+
+class ProjectsChangedPayload(OpenPayload):
+    """``change_watcher._projects_changed_payload``: names affected profile(s) and monotonic
+    per-profile ``seq`` when ``projects.db`` moves. Empty ``{}`` remains valid for older gateways."""
+
+    profiles: list[str] | None = None
+    profile_seqs: dict[str, int] | None = None
+    full_refresh: bool | None = None
+    broadcast_id: str | None = None
 
 
 event("cron.changed", ChangeSignalPayload, doc="cron/jobs.json moved; refetch the cron list.")
-event("sessions.changed", ChangeSignalPayload, doc="state.db moved; refetch the session list.")
+event("sessions.changed", SessionsChangedPayload,
+      doc="state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh).")
 event("platforms.changed", ChangeSignalPayload, doc="gateway_state.json moved; refetch platform status.")
-event("projects.changed", ChangeSignalPayload, doc="projects.db moved; refetch the project list + tree.")
+event("projects.changed", ProjectsChangedPayload,
+      doc="projects.db moved; names affected profile(s) (empty {} = legacy full refresh).")
 event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch pairing.")
 event("skills.changed", ChangeSignalPayload,
       doc="A skill root moved (installed/removed elsewhere); refetch commands.catalog from the gateway.")
@@ -926,9 +961,11 @@ __all__ = [
     "MoaPhasePayload", "MoaProgressPayload", "MoaReferencePayload", "NoticePayload",
     "NotificationClearPayload", "NotificationShowPayload", "OpenPayload", "PaneRevealPayload",
     "PetChangedPayload", "PetGenerateProgressPayload", "PetHatchProgressPayload", "PreviewClosePayload",
-    "PreviewOpenPayload", "PreviewRestartProgressPayload", "ReactionPayload", "ResumePhaseStatus",
+    "PreviewOpenPayload", "PreviewRestartProgressPayload", "ProfileSessionsChangePayload",
+    "ProjectsChangedPayload", "ReactionPayload", "ResumePhaseStatus",
     "ReviewSummaryPayload", "SessionControlSnapshot", "SessionControlUpdatePayload",
-    "SessionReclaimedPayload", "SessionResumeProgressPayload", "SessionTitlePayload", "SessionUsagePayload",
+    "SessionReclaimedPayload", "SessionResumeProgressPayload", "SessionTitlePayload",
+    "SessionUsagePayload", "SessionsChangedPayload",
     "SetupReadyPayload", "SideAgentCompletePayload", "SkinPayload", "StatusUpdatePayload",
     "StreamDeltaPayload", "SubagentEventPayload", "SubagentOutputTailEntry", "TerminalClosePayload",
     "TerminalOutputPayload", "TipShowPayload", "TodoUpdatedPayload", "ToolCompletePayload",

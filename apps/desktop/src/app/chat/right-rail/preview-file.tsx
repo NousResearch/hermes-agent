@@ -1271,6 +1271,9 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
             onCancel={cancelEdit}
             onChange={handleEditorChange}
             onSave={() => void saveEdit()}
+            // Markdown / prose files routinely run off the right edge in the
+            // right-rail file pane. Wrap instead of horizontal scroll. See #136344.
+            wrap
           />
         </div>
       </div>

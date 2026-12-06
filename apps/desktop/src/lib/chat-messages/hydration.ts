@@ -18,6 +18,7 @@ import {
   textPart
 } from './parts'
 import { parsePluginCard } from './plugin-card'
+import { scheduledReportField } from './scheduled-report'
 import {
   applyStoredToolResult,
   applyStoredToolResultToParts,
@@ -796,6 +797,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         ? { asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)) }
         : {}),
       ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {}),
+      ...scheduledReportField(message),
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),

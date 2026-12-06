@@ -78,34 +78,36 @@ def _label(machine: dict, team: str, taken: set[str]) -> str:
 _LINK = ("cloudAccountId", "cloudMachineId")
 
 
-def _place(connections: list[dict], listing: Listing, machine: dict) -> Optional[str]:
-    """Save *machine* into *connections*; the id of an auto row it no longer needs (to remove)."""
+def _place(connections: list[dict], listing: Listing, machine: dict, released: set[str]) -> None:
+    """Save *machine* into *connections*, recording any auto row it no longer needs in *released*."""
     url = url_key(machine["dashboardUrl"])
-    at_url = next((c for c in connections if c.get("kind") in ("cloud", "remote") and url_key(c.get("url")) == url),
-                  None)
+    at_url = next((c for c in connections if c["id"] not in released and c.get("kind") in ("cloud", "remote")
+                   and url_key(c.get("url")) == url), None)
     own = next((c for c in connections
                 if c.get("cloudAccountId") == listing.account_id and c.get("cloudMachineId") == machine["id"]), None)
     if own is not None:
         if url_key(own.get("url")) == url or (at_url is not None and at_url.get("cloudMachineId")):
-            return None
+            return
         if at_url is None:
             own["url"] = url
-            return None
+            return
         # Moved onto an address a hand-saved row holds: that row is adopted (its fields kept) and the
         # old one lets go of the machine; an auto row has nothing of the user's, so it goes.
         for key in _LINK:
             own.pop(key, None)
         at_url.update(cloudAccountId=listing.account_id, cloudMachineId=machine["id"])
-        return own["id"] if own.get("autoDiscovered") else None
+        if own.get("autoDiscovered"):
+            released.add(own["id"])
+        return
     if at_url is not None:
         if not at_url.get("cloudMachineId"):
             at_url.update(cloudAccountId=listing.account_id, cloudMachineId=machine["id"])
-        return None
-    label = _label(machine, listing.team_name, {label_key(c["label"]) for c in connections})
+        return
+    live = [c for c in connections if c["id"] not in released]
+    label = _label(machine, listing.team_name, {label_key(c["label"]) for c in live})
     connections.append({"id": connection_id_for_label(label, [c["id"] for c in connections]), "kind": "cloud",
                         "label": label, "url": url, "authMode": "oauth", "name": machine.get("name") or machine["id"],
                         "cloudAccountId": listing.account_id, "cloudMachineId": machine["id"], "autoDiscovered": True})
-    return None
 
 
 def _without(registry: dict, drop: Callable[[dict], bool]) -> dict:
@@ -124,8 +126,10 @@ def reconcile(listing: Listing, is_self: Callable[[dict], bool], held: Callable[
         registry = _without(registry, lambda c: bool(c.get("autoDiscovered")) and c.get("cloudAccountId")
                             == listing.account_id and c.get("cloudMachineId") in self_ids)
         connections = [dict(c) for c in registry["connections"]]
-        released = {_place(connections, listing, machine) for machine in listing.machines
-                    if connectable(machine) and machine["id"] not in self_ids}
+        released: set[str] = set()
+        for machine in listing.machines:
+            if connectable(machine) and machine["id"] not in self_ids:
+                _place(connections, listing, machine, released)
         return _without({**registry, "connections": connections}, lambda c: c["id"] in released), None
 
     return store.mutate_registry(change)

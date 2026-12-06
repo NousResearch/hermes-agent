@@ -61,9 +61,15 @@ interface ListedMachine {
   isSleeping: boolean | null
 }
 
+interface ListedAccount {
+  machines: ListedMachine[]
+  current: boolean
+}
+
 interface Listing {
   /** accountId → machines of its last successful listing; absent = never listed. */
-  accounts: Map<string, ListedMachine[]>
+  accounts: Map<string, ListedAccount>
+  fetchedAt: number
 }
 
 export const LISTING_MAX_AGE_MS = 60_000
@@ -93,6 +99,8 @@ const MINT_REFUSALS: Record<string, (cause: unknown) => Error> = {
   portal_signin_required: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
   exchange_unsupported: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
   insufficient_scope: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
+  cloud_scope_required: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
+  org_selection_required: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
   invalid_grant: cause => cloudAgentAccessLostError(cause),
   invalid_target: cause => cloudAgentAccessLostError(cause),
   unknown_account: cause => cloudAgentAccessLostError(cause)
@@ -119,22 +127,22 @@ function classifyGatewayMintError(error: unknown): unknown {
 }
 
 /** The CloudMachinesSnapshot fields this module reads; an account never listed is left out. */
-export function parseListing(body: any): Listing {
-  const accounts = new Map<string, ListedMachine[]>()
+export function parseListing(body: any, fetchedAt = 0): Listing {
+  const accounts = new Map<string, ListedAccount>()
 
   for (const entry of Array.isArray(body?.accounts) ? body.accounts : []) {
     const id = entry?.account?.id
 
     if (typeof id === 'string' && id && typeof entry?.listedAt === 'number') {
       const machines = Array.isArray(entry.machines) ? entry.machines : []
-      accounts.set(
-        id,
-        machines.map(parseMachine).filter((m: ListedMachine | null): m is ListedMachine => m !== null)
-      )
+      accounts.set(id, {
+        machines: machines.map(parseMachine).filter((m: ListedMachine | null): m is ListedMachine => m !== null),
+        current: !entry.error && entry.state !== 'error' && entry.state !== 'loading'
+      })
     }
   }
 
-  return { accounts }
+  return { accounts, fetchedAt }
 }
 
 const awake = (machine: ListedMachine) => machine.isSleeping !== true && machine.status === 'RUNNING'
@@ -148,7 +156,7 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
   function relist(call: LocalGatewayCall): Promise<Listing | null> {
     attemptedAt = now()
     flight ??= call('/api/cloud/machines', { method: 'GET', timeoutMs: 5_000 })
-      .then(body => (listing = parseListing(body)))
+      .then(body => (listing = parseListing(body, now())))
       .catch(error => {
         deps.log?.(
           `[cloud] local gateway machine listing failed: ${error instanceof Error ? error.message : String(error)}`
@@ -176,7 +184,7 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
 
   /** undefined = that account has no listing yet; null = listed, but not at this URL. */
   function listedAt(found: Listing | null, ids: CloudRowIds, baseUrl: string): ListedMachine | null | undefined {
-    const machines = found?.accounts.get(ids.accountId)
+    const machines = found?.accounts.get(ids.accountId)?.machines
 
     return machines && (machines.find(m => m.id === ids.machineId && sameUrl(m.dashboardUrl, baseUrl)) ?? null)
   }
@@ -250,9 +258,14 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       new Promise<null>(resolve => setTimeout(() => resolve(null), ROSTER_LISTING_WAIT_MS))
     ])
 
-    const machine = (waited ?? listing)?.accounts
-      .get(connection.cloudAccountId)
-      ?.find(m => m.id === connection.cloudMachineId)
+    const active = waited ?? listing
+
+    if (!active || now() - active.fetchedAt >= LISTING_MAX_AGE_MS) {
+      return true
+    }
+
+    const account = active.accounts.get(connection.cloudAccountId)
+    const machine = account?.current ? account.machines.find(m => m.id === connection.cloudMachineId) : undefined
 
     return !machine || !awake(machine)
   }

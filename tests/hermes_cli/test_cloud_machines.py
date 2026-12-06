@@ -836,3 +836,25 @@ def test_a_machine_that_moves_onto_a_hand_saved_address_is_adopted_there(gateway
     assert rows[mine["id"]]["label"] == "Mine" and rows[mine["id"]]["cloudMachineId"] == "m1"
     url, headers = reach.resolve_target(mine["id"])
     assert url == "https://two.example.test" and headers["Authorization"].startswith("Bearer pass-agent:m1-")
+
+
+def test_a_second_machine_taking_a_released_auto_rows_url_is_not_deleted(gateway, portal):
+    """When m1 moves onto a hand-saved row (releasing its old auto row) and m2 takes m1's vacated
+    URL in the same listing, m2 is saved instead of adopting and losing the released auto row."""
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    mine = store.save_connection({"kind": "remote", "label": "Mine", "url": "https://two.example.test",
+                                  "authMode": "oauth"})[0]
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://two.example.test"),
+        _machine("m2", "https://one.example.test"),
+    ]})
+    _refresh(http)
+    rows = _rows(home)
+    by_machine = {r.get("cloudMachineId"): r for r in rows.values()}
+    assert set(by_machine) == {"m1", "m2"}
+    assert by_machine["m1"]["id"] == mine["id"]
+    assert by_machine["m2"]["url"] == "https://one.example.test"

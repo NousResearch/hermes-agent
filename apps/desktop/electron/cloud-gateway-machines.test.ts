@@ -48,11 +48,17 @@ function harness(
     gateway?: boolean
     passCache?: boolean
     tokenError?: () => Error | null
+    listingError?: () => Error | null
+    listingMeta?: { state?: string; error?: string | null }
   } = {}
 ) {
   const clock = { ms: 1_000_000 }
   const calls: Array<{ path: string; request: LocalGatewayRequest }> = []
-  const listing = { machines: options.machines ?? [machine()] }
+  const listing = {
+    machines: options.machines ?? [machine()],
+    state: options.listingMeta?.state ?? 'ready',
+    error: options.listingMeta?.error ?? null
+  }
   const rows = new Map(Object.entries(options.rows ?? { [URL_A]: ROW_A }))
   const portalExchanges: string[] = []
   let gatewayUp = options.gateway ?? true
@@ -62,8 +68,22 @@ function harness(
     calls.push({ path, request })
 
     if (path === '/api/cloud/machines') {
+      const listErr = options.listingError?.()
+
+      if (listErr) {
+        throw listErr
+      }
+
       return {
-        accounts: [{ account: { id: ROW_A.accountId }, machines: listing.machines, state: 'ready', listedAt: clock.ms }]
+        accounts: [
+          {
+            account: { id: ROW_A.accountId },
+            machines: listing.machines,
+            state: listing.state,
+            error: listing.error,
+            listedAt: clock.ms
+          }
+        ]
       }
     }
 
@@ -256,6 +276,8 @@ test.each([
   ['portal_signin_required', 409, isCloudLoginRequired],
   ['exchange_unsupported', 409, isCloudLoginRequired],
   ['insufficient_scope', 403, isCloudLoginRequired],
+  ['cloud_scope_required', 502, isCloudLoginRequired],
+  ['org_selection_required', 502, isCloudLoginRequired],
   ['invalid_target', 404, isCloudAgentAccessLost],
   ['invalid_grant', 403, isCloudAgentAccessLost],
   ['unknown_account', 404, isCloudAgentAccessLost]
@@ -292,4 +314,32 @@ test('a local gateway slow_down (429) token refusal stays transient with the gat
   expect(isCloudRateLimited(error)).toBe(true)
   expect(isCloudLoginRequired(error) || isCloudAgentAccessLost(error)).toBe(false)
   expect((error as { retryAfterSeconds?: number }).retryAfterSeconds).toBe(7)
+})
+
+test('the roster defers when the gateway listing is errored or stale after a failed re-list, while user confirmation still works', async () => {
+  let failListing = false
+  const h = harness({
+    listingError: () => (failListing ? new Error('local gateway busy') : null)
+  })
+  const row = { cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' }
+
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(false)
+
+  // Gateway reports a failed portal re-list while keeping the previous awake machines.
+  h.listing.state = 'error'
+  h.listing.error = 'Nous Portal answered 502.'
+  h.clock.ms += 60_000
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(true)
+  await expect(h.machines.confirmedMachineId(URL_A)).resolves.toBe('m1')
+
+  // Local gateway recovers, then later fails /api/cloud/machines once the cached listing ages out.
+  h.listing.state = 'ready'
+  h.listing.error = null
+  h.clock.ms += 60_000
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(false)
+
+  failListing = true
+  h.clock.ms += 60_000
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(true)
+  await expect(h.machines.confirmedMachineId(URL_A)).resolves.toBe('m1')
 })

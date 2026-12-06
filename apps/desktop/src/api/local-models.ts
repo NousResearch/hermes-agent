@@ -1,4 +1,12 @@
-import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
+import type {
+  LocalCatalogModel,
+  LocalEngineForm,
+  LocalEngineModel,
+  LocalEngineView,
+  LocalHardware,
+  LocalModelsStatus,
+  LocalRuntimeJob
+} from '@/types/hermes'
 
 import { hermesApi, profileScoped } from './client'
 
@@ -204,5 +212,104 @@ export function sideloadLocalModel(
     body: { path },
     method: 'POST',
     path: '/api/local-models/sideload'
+  })
+}
+
+// ── Local engines (llama.cpp + plugin engines) ──────────────────
+// Engine names and model ids travel in URL paths: ids may hold `/` and `:`
+// (`<engine>:<model>`), so each segment is encoded on its own.
+
+function enginePath(name: string): string {
+  return `/api/local-models/engines/${encodeURIComponent(name)}`
+}
+
+function engineModelPath(name: string, modelId: string): string {
+  return `${enginePath(name)}/models/${encodeURIComponent(modelId)}`
+}
+
+export function listLocalEngines(scope?: LocalModelsScope): Promise<{ engines: LocalEngineView[] }> {
+  return hermesApi<{ engines: LocalEngineView[] }>({
+    ...(scope ?? profileScoped()),
+    path: '/api/local-models/engines'
+  })
+}
+
+export function localEngineServer(
+  name: string,
+  action: 'start' | 'stop',
+  scope?: LocalModelsScope
+): Promise<{ job_id: string }> {
+  return hermesApi<{ job_id: string }>({
+    ...(scope ?? profileScoped()),
+    body: { action },
+    method: 'POST',
+    path: `${enginePath(name)}/server`
+  })
+}
+
+export function loadEngineModel(name: string, modelId: string, scope?: LocalModelsScope): Promise<{ job_id: string }> {
+  return hermesApi<{ job_id: string }>({
+    ...(scope ?? profileScoped()),
+    method: 'POST',
+    path: `${engineModelPath(name, modelId)}/load`
+  })
+}
+
+export function ejectEngineModel(
+  name: string,
+  modelId: string,
+  scope?: LocalModelsScope
+): Promise<{ message: null | string; ok: boolean }> {
+  return hermesApi<{ message: null | string; ok: boolean }>({
+    ...(scope ?? profileScoped()),
+    method: 'POST',
+    path: `${engineModelPath(name, modelId)}/eject`
+  })
+}
+
+export function activateEngineModel(
+  name: string,
+  modelId: string,
+  scope?: LocalModelsScope
+): Promise<{ job_id: string }> {
+  return hermesApi<{ job_id: string }>({
+    ...(scope ?? profileScoped()),
+    method: 'POST',
+    path: `${engineModelPath(name, modelId)}/activate`
+  })
+}
+
+export function getEngineAddModelForm(
+  name: string,
+  scope?: LocalModelsScope
+): Promise<{ form: LocalEngineForm | null }> {
+  return hermesApi<{ form: LocalEngineForm | null }>({
+    ...(scope ?? profileScoped()),
+    path: `${enginePath(name)}/add-model-form`
+  })
+}
+
+export function addEngineModel(
+  name: string,
+  values: Record<string, unknown>,
+  scope?: LocalModelsScope
+): Promise<{ model: LocalEngineModel }> {
+  return hermesApi<{ model: LocalEngineModel }>({
+    ...(scope ?? profileScoped()),
+    body: { values },
+    method: 'POST',
+    path: `${enginePath(name)}/models`
+  })
+}
+
+export function removeEngineModel(
+  name: string,
+  modelId: string,
+  scope?: LocalModelsScope
+): Promise<{ message: null | string; ok: boolean }> {
+  return hermesApi<{ message: null | string; ok: boolean }>({
+    ...(scope ?? profileScoped()),
+    method: 'DELETE',
+    path: engineModelPath(name, modelId)
   })
 }

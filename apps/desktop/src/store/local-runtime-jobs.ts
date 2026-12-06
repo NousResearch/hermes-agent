@@ -21,14 +21,21 @@ import {
   getLocalHardware,
   getLocalModelsJobs,
   getLocalModelsStatus,
-  installLocalRuntime
+  installLocalRuntime,
+  listLocalEngines
 } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
-import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
+import type {
+  LocalCatalogModel,
+  LocalEngineView,
+  LocalHardware,
+  LocalModelsStatus,
+  LocalRuntimeJob
+} from '@/types/hermes'
 
 export interface LocalModelsOwner extends LocalModelsScope {
   // Legacy primary routes have no registry pin. Fence them by endpoint instead.
@@ -101,6 +108,42 @@ export function localModelsStatusOptions(owner: LocalModelsOwner): UseQueryOptio
       assertLocalModelsOwnerLive(owner)
 
       return status
+    },
+    retry: false
+  })
+}
+
+const ENGINES_POLL_MS = 5_000
+
+// Every engine row (llama.cpp included) in one read. It polls only while an
+// engine reports a model loading or an engine-action job of this owner is in
+// flight; settled jobs re-read through refreshLocalModels, which invalidates
+// every non-jobs query under the owner's key, this one included.
+export function localEnginesQueryOptions(owner: LocalModelsOwner): UseQueryOptions<LocalEngineView[]> {
+  return queryOptions({
+    queryKey: localModelsKey(owner, 'engines'),
+    queryFn: async (): Promise<LocalEngineView[]> => {
+      const { engines } = await listLocalEngines(localModelsRequestScope(owner))
+      assertLocalModelsOwnerLive(owner)
+
+      return engines
+    },
+    refetchInterval: (query: Query<LocalEngineView[]>): number | false => {
+      if (!isLocalModelsOwnerLive(owner)) {
+        return false
+      }
+
+      const loading: boolean = (query.state.data ?? []).some((engine: LocalEngineView): boolean =>
+        engine.models.some((model): boolean => model.state === 'loading')
+      )
+
+      const jobs: readonly LocalRuntimeJob[] = queryClient.getQueryData(localModelsKey(owner, 'jobs')) ?? EMPTY_JOBS
+
+      const acting: boolean = jobs.some(
+        (job: LocalRuntimeJob): boolean => job.kind === 'engine-action' && isActive(job.status)
+      )
+
+      return loading || acting ? ENGINES_POLL_MS : false
     },
     retry: false
   })
@@ -378,6 +421,23 @@ export function useLocalRuntimeJobs<T>(
 }
 
 function notifySettled(owner: LocalModelsOwner, job: LocalRuntimeJob): void {
+  // Engine actions carry the engine's own user-facing message (or failure),
+  // so none of the llama.cpp-specific toasts below fit them.
+  if (job.kind === 'engine-action') {
+    if (job.status === 'done') {
+      notify({
+        durationMs: 6_000,
+        kind: 'success',
+        title: localModelsNotificationTitle(owner),
+        message: job.detail || job.target
+      })
+    } else {
+      notifyError(new Error(job.error ?? job.detail ?? 'failed'), localModelsNotificationTitle(owner))
+    }
+
+    return
+  }
+
   if (job.status === 'done') {
     notify({
       durationMs: 6_000,

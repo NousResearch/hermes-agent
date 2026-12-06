@@ -1363,7 +1363,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
                 size = int(fields.get("size", ""))
                 parsed = urlsplit(url)
                 parsed_hostname = parsed.hostname
-                parsed.port  # access validates malformed/non-numeric ports
+                _ = parsed.port  # access validates malformed/non-numeric ports
             except (TypeError, ValueError):
                 rejected += 1
                 continue

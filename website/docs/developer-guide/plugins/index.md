@@ -2542,7 +2542,7 @@ callback_url = cfg_get(load_root_config(), "myplugin", "callback_url", default="
 
 ### Schedule a job once and read where cron delivers it
 
-`cron.plugin_api` is for plugin code that works with cron jobs directly, including code with no `ctx` (a dashboard route, a standalone process). Both functions call the code cron itself runs.
+`cron.plugin_api` is for plugin code that works with cron jobs directly, including code with no `ctx` (a dashboard route, a standalone process). Its functions call the code cron itself runs.
 
 `ensure_named_job(name, *, prompt, schedule, repeat=None, deliver=None, enabled_toolsets=None, home=None)` returns the stored job named exactly `name` (a job dict, as `hermes cron list` stores it) and creates it when no job has that name:
 
@@ -2554,7 +2554,9 @@ callback_url = cfg_get(load_root_config(), "myplugin", "callback_url", default="
 
 `ctx.cron_delivery_platforms(job_id=None)` and `delivery_platforms(job_id=None, *, home=None)` return the platforms cron would deliver the job's output to right now, as a tuple of lower-cased names in cron's order, each once. `()` means the job delivers nowhere (`local`). They answer for the job's normal delivery (`deliver`); a `failure_deliver` override, which routes failure notices, is not consulted. With `job_id=None`, they answer for the firing cron run using the settings that run started with — edits or deletions saved to the job store mid-run do not change the answer — and return `None` outside a cron run (or in a delegated child). Passing an explicit `job_id` previews the saved job currently in the store (returning `None` when no stored job has that id). Under `plugins.isolation: host`, a hook runs in the plugin host process where no cron run is bound, so hooks call `ctx.cron_delivery_platforms()` — which runs in the gateway in the calling hook's context and works in both isolation modes. Use `delivery_platforms(job_id, home=...)` when code has no `ctx` or targets another profile. They use cron's own resolver, so `all`, the `origin` fallback to a home channel and `bot-chat` follow cron's rules. They return no chat ids, thread ids or tokens. Use them to skip a notification of your own when cron already delivers the output to your platform. They do the work cron does when it delivers: for `all`, that reads the gateway config once for each platform whose home channel is not set in the environment. Call once per run and keep the answer.
 
-Both `cron.plugin_api` functions take `home`: a profile's Hermes home, with `~` and environment variables expanded once. `delivery_platforms` requires an explicit `job_id` whenever `home` is not `None` and raises `ValueError` otherwise. To look up the firing job's delivery, omit both arguments; the lookup stays in the firing profile. With an explicit `home`, the call runs with that profile's home, cron store, secrets (its `.env`, so its home channels too) and settings (its time zone for a schedule), and yours are restored afterwards, also when it raises. The secrets are read from that profile's own files, also when you name the profile that is already active. For a profile other than the process's own that configures an external secret source, the first call runs that source, as Hermes does when it starts work for that profile. For the process's own profile the call runs no source: it reads the profile's `.env` and the external values this process has already loaded, so a standalone process that has not loaded them does not see them. A `home` that is not an existing directory is never created: `ensure_named_job` raises `FileNotFoundError` and `delivery_platforms` returns `None`. A hosted activity cannot act for a profile, so a call that has to bind `home` raises there. `home=None` uses the active profile.
+`ensure_named_job` and `delivery_platforms` take `home`: a profile's Hermes home, with `~` and environment variables expanded once. `delivery_platforms` requires an explicit `job_id` whenever `home` is not `None` and raises `ValueError` otherwise. To look up the firing job's delivery, omit both arguments; the lookup stays in the firing profile. With an explicit `home`, the call runs with that profile's home, cron store, secrets (its `.env`, so its home channels too) and settings (its time zone for a schedule), and yours are restored afterwards, also when it raises. The secrets are read from that profile's own files, also when you name the profile that is already active. For a profile other than the process's own that configures an external secret source, the first call runs that source, as Hermes does when it starts work for that profile. For the process's own profile the call runs no source: it reads the profile's `.env` and the external values this process has already loaded, so a standalone process that has not loaded them does not see them. A `home` that is not an existing directory is never created: `ensure_named_job` raises `FileNotFoundError` and `delivery_platforms` returns `None`. A hosted activity cannot act for a profile, so a call that has to bind `home` raises there. `home=None` uses the active profile. `agent_scheduling_allowed` takes the same `home` but never raises for it: a `home` that is not an existing directory, or that cannot be bound (including in a hosted activity), returns `False`.
+
+`ctx.cron_agent_scheduling_allowed()` and `agent_scheduling_allowed(*, home=None)` return `True` only when the profile sets `cron.allow_agent_scheduling: true`, the setting cron reads when it decides whether a cron run gets the `cronjob` toolset. They return `False` when the setting is unset or off, and also when the profile's config cannot be read or parsed (no last-known-good copy stands in) or its `cron` section is not a mapping. Check it before a tool or hook running inside a cron run defers a follow-up job with `ensure_named_job`, so a profile that keeps agent scheduling off cannot chain cron jobs through your plugin. They read only the target profile's own config: `home=None` reads the active profile's, an explicit `home` reads that profile's, and `ctx.cron_agent_scheduling_allowed()` reads the profile that owns your plugin, whichever profile is active in the calling thread. A `home` that is not an existing directory, or a profile with no `config.yaml`, returns `False`. Under `plugins.isolation: host`, `ctx.cron_agent_scheduling_allowed()` runs in the gateway.
 
 ```python
 from cron.plugin_api import AmbiguousJobReference, ensure_named_job
@@ -2563,12 +2565,26 @@ def register(ctx):
     def on_post_llm_call(**kwargs):
         if "push" in (ctx.cron_delivery_platforms() or ()):
             return  # cron delivers this run's output through push already
+        if ctx.current_cron_execution() is not None and not ctx.cron_agent_scheduling_allowed():
+            return  # this profile does not let cron runs schedule more cron jobs
         try:
             ensure_named_job("follow-up", prompt="Check on the deploy.", schedule="in 30m")
         except AmbiguousJobReference:
             pass  # the user has two jobs with that name; leave them alone
 
     ctx.register_hook("post_llm_call", on_post_llm_call)
+```
+
+### Reconcile a profile's platforms in a running gateway
+
+After your plugin changes a profile's platform setup (a dashboard route that pairs or unpairs a device, for example), `hermes_cli.gateway_platform_live.reconcile_running_gateway_platforms(profile_name, home, *, timeout=15.0)` asks the running gateway that serves the profile to start, restart or stop that profile's adapters now instead of at its next restart. It is what the dashboard's messaging save and `hermes config set` call. `profile_name` is the profile's name (`"default"` for the default profile) and `home` its Hermes home, as a `str` or `Path` (`~` and environment variables are expanded and a relative path is made absolute). A profile that a multiplexing gateway serves is reconciled through that gateway, whichever profile hosts it; any other profile through its own. It returns the gateway's answer as a dict (`changed`, `started`, `restarted`, `stopped`, `pending`, `platforms` and related keys), or `None` when no gateway answered or the gateway is too old to know the request. It never raises for an absent gateway. `timeout` is the socket timeout for each operation on the control socket, not a total wall-clock cap: a gateway that answers slowly in pieces, plus the lookup of a multiplexing gateway before the request, can take longer. Call it from a worker thread in async code.
+
+```python
+from hermes_cli.gateway_platform_live import reconcile_running_gateway_platforms
+
+def after_pairing(profile_name: str, home: str) -> bool:
+    answer = reconcile_running_gateway_platforms(profile_name, home, timeout=5.0)
+    return bool(answer and answer.get("changed"))
 ```
 
 ### Add Automation Blueprints

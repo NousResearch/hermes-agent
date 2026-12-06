@@ -346,6 +346,9 @@ def restore_native(payload, runner=None):
                         **deepcopy(envelope['event']))
     from gateway.session_moa_turn import restore_moa_turn
     restore_moa_turn(envelope, event)
+    if 'webhook_delivery' in envelope:
+        # Only the validated target names the committed destination carries, never its extras.
+        event.set_webhook_delivery_platforms((envelope.get('webhook_delivery') or {}).get('deliver'))
     if 'automation' in envelope:
         event.internal = True
         if envelope['automation'].get('heartbeat'):

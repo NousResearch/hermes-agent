@@ -1378,14 +1378,22 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     def run_sync(self):
         from contextlib import ExitStack
-        from gateway.session_policy import bind_turn_workspace, policy_for_source, policy_scope, refused_turn_result
+        from gateway.session_policy import (bind_turn_workspace, policy_for_source, policy_scope,
+                                            recover_workspace, refused_turn_result)
         from gateway.session_api_turn import api_policy_scope
         from gateway.session_authorities import active_authority
         from persistence.core.errors import AuthorityRefusal
         policy = policy_for_source(self._runner, self._ctx.source)
         with ExitStack() as scope:
             try:
-                scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
+                try:
+                    scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
+                except AuthorityRefusal as exc:
+                    # A removed worktree is recreated in place (and its viewers warned), then entered again.
+                    if exc.reason != 'workspace_unavailable' or recover_workspace(
+                            active_authority(self._runner), self._ctx.session_id, policy) is None:
+                        raise
+                    scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
             except AuthorityRefusal as exc:
                 result = refused_turn_result(policy, exc)
                 if result is None:

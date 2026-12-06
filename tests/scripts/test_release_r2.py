@@ -28,9 +28,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
-from xml.etree import ElementTree as ET
 
 import pytest
+from defusedxml import ElementTree as SafeET
 
 from scripts.releases import r2
 from scripts.releases.r2 import (
@@ -504,7 +504,7 @@ class _R2StubHandler(BaseHTTPRequestHandler):
             return
         if self.headers.get("If-None-Match") == "*" and key in server.store:
             return self._send(412, b"")
-        parts = ET.fromstring(body).findall("{*}Part")
+        parts = SafeET.fromstring(body).findall("{*}Part")
         numbers = [int(part.findtext("{*}PartNumber", "0")) for part in parts]
         assert numbers == sorted(state.parts)
         assert [part.findtext("{*}ETag") for part in parts] == [state.parts[n][1] for n in numbers]

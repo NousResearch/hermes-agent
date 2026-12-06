@@ -493,11 +493,12 @@ def verify_windows_task(xml: str | bytes, home: Path, account: str, sid: str, *,
                         task_name: str | None = None) -> None:
     """``task_name``: the task queried. With it, this home's pre-wscript registration raises
     ``LogonOnlyTask`` once its principal and enabled state have passed, instead of being refused."""
-    import xml.etree.ElementTree as ET
+    from defusedxml import ElementTree as SafeET  # call-time: an old process's env may predate the dependency
+    from defusedxml.common import DefusedXmlException
 
     try:
-        task = ET.fromstring(xml)
-    except ET.ParseError:
+        task = SafeET.fromstring(xml)
+    except (SafeET.ParseError, DefusedXmlException):
         _unverified("the task XML does not parse")
     ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
     principals = task.findall("t:Principals/t:Principal", ns)

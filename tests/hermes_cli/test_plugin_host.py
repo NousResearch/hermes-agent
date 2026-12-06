@@ -264,6 +264,126 @@ def test_hosted_memory_provider_stays_live_across_a_host_crash(tmp_path, monkeyp
         host.shutdown()
 
 
+NOTICE_PLUGIN = '''
+from agent.memory_provider import MemoryProvider
+from agent.credits_tracker import AgentNotice
+
+def _notice(text):
+    return AgentNotice(text=text, level="info", kind="sticky", key="probe", id="probe")
+
+class Probe(MemoryProvider):
+    @property
+    def name(self): return "noticetest"
+    def is_available(self): return True
+    def initialize(self, session_id, **kw):
+        self.stale = getattr(self, "fresh", None)
+        self.fresh = kw.get("notice_callback")
+        if callable(self.fresh):
+            self.fresh(_notice("init"))
+    def get_tool_schemas(self): return []
+    def emit(self, text):
+        self.fresh(_notice(text))
+    def emit_stale(self, text):
+        self.stale(_notice(text))
+
+def register(ctx):
+    ctx.register_memory_provider(Probe())
+'''
+
+
+@pytest.mark.platforms("any")
+def test_a_hosted_memory_provider_can_call_its_notice_callback(tmp_path, monkeypatch):
+    """With ``plugins.isolation: host`` the ``notice_callback`` kwarg crosses as a callable ref the
+    child can invoke (host_invoke), not an ``Opaque``: a provider that calls it — during
+    ``initialize`` or later, from its stored reference — reaches the host's sink as a real
+    ``AgentNotice``. A callback whose receiver is collected no-ops (released ref), like a
+    notice sink that is gone."""
+    import gc
+
+    from agent.credits_tracker import AgentNotice
+    from agent.memory_manager import MemoryManager
+    from plugins.memory import load_memory_provider
+
+    home = _home_with_plugins(tmp_path, monkeypatch, {})
+    provider_dir = home / "plugins" / "noticetest"
+    provider_dir.mkdir(parents=True)
+    (provider_dir / "__init__.py").write_text(NOTICE_PLUGIN, encoding="utf-8")
+    host = plugins_mod.get_plugin_manager()._plugin_host()
+    try:
+        provider = load_memory_provider("noticetest")
+        assert provider is not None
+        manager = MemoryManager()
+        manager.add_provider(provider)
+
+        class Sink:
+            def __init__(self):
+                self.seen: list[AgentNotice] = []
+
+            def notice(self, notice: AgentNotice) -> None:  # annotated: the wire Record is restored
+                self.seen.append(notice)
+
+        first = Sink()
+        sink2 = Sink()
+        manager.initialize_all("sess-notice", notice_callback=first.notice, hermes_home=str(home))
+        assert [n.text for n in first.seen] == ["init"]
+        assert isinstance(first.seen[0], AgentNotice)  # restored from the wire Record, not a plain dict
+
+        provider.emit("later")  # the stored reference still reaches the same sink
+        assert [n.text for n in first.seen] == ["init", "later"]
+
+        manager.initialize_all("sess-notice-2", notice_callback=sink2.notice, hermes_home=str(home))
+        assert [n.text for n in sink2.seen] == ["init"]  # the new callback, not the released one
+        provider.emit("third")
+        assert [n.text for n in sink2.seen] == ["init", "third"]
+
+        del first  # the old callback's receiver is gone, like a superseded turn's agent
+        gc.collect()
+        provider.emit_stale("old")  # released ref → the child no-ops instead of raising
+        assert [n.text for n in sink2.seen] == ["init", "third"]
+    finally:
+        host.shutdown()
+
+
+@pytest.mark.platforms("any")
+def test_a_dead_receiver_releases_its_host_callable_and_an_async_one_still_fires(tmp_path, monkeypatch):
+    """A host-side callable is held weakly: once its receiver is collected the ref reads released
+    (the child no-ops that), and an async callback fires through the gateway-loop fallback."""
+    import gc
+
+    from agent.credits_tracker import AgentNotice
+    from hermes_cli import plugin_host as host_mod
+    from hermes_cli.plugin_host_wire import encode
+
+    _home_with_plugins(tmp_path, monkeypatch, {})
+    host = plugins_mod.get_plugin_manager()._plugin_host()
+    try:
+        class Receiver:
+            def __init__(self):
+                self.seen: list[str] = []
+
+            async def notice(self, notice: AgentNotice) -> None:
+                self.seen.append(notice.text)
+
+        receiver = Receiver()
+        encoded = encode({"cb": receiver.notice}, host._callable_refs())
+        ref_id = encoded["cb"]["__callable__"]
+        notice = AgentNotice(text="async", level="info", kind="sticky", key="k", id="k")
+        host._serve_host_invoke({"ref": str(ref_id), "args": encode([notice]), "kwargs": {}})
+        assert receiver.seen == ["async"]
+
+        dead = Receiver()
+        dead_encoded = encode({"cb": dead.notice}, host._callable_refs())
+        dead_ref = dead_encoded["cb"]["__callable__"]
+        host._serve_host_invoke({"ref": str(dead_ref), "args": encode([notice]), "kwargs": {}})
+        assert dead.seen == ["async"]
+        del dead
+        gc.collect()
+        with pytest.raises(host_mod.HostCallableReleased):
+            host._serve_host_invoke({"ref": str(dead_ref), "args": encode([notice]), "kwargs": {}})
+    finally:
+        host.shutdown()
+
+
 @pytest.mark.platforms("any")
 def test_host_plugin_can_launch_status_and_steer_subagent(tmp_path, monkeypatch):
     import threading

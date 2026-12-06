@@ -708,7 +708,7 @@ class MatrixAdapter(BasePlatformAdapter):
         # clients). 5s is empirically safe; if it must be tunable, use config.yaml not env.
         self._reaction_redaction_delay_seconds = 5.0
         self._reaction_redaction_tasks: set[asyncio.Task] = set()
-        self._proxy_url: str | None = resolve_proxy_url(platform_env_var="MATRIX_PROXY")
+        self._proxy_url: str | None = resolve_proxy_url(platform_env_var="MATRIX_PROXY", target_hosts=self._homeserver)
         if self._proxy_url:
             logger.info("Matrix: proxy configured — %s", safe_proxy_url_for_log(self._proxy_url))
         self._max_media_bytes = _env_number("MATRIX_MAX_MEDIA_BYTES", 100 * 1024 * 1024, int)

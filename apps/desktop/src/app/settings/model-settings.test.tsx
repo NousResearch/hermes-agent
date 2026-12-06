@@ -199,7 +199,9 @@ describe('ModelSettings', () => {
 
     expect(await screen.findByRole('combobox', { name: 'Provider' })).toBeTruthy()
     expect(screen.getByRole('combobox', { name: 'Model' })).toBeTruthy()
-    expect(await screen.findByRole('combobox', { name: 'Reasoning' })).toBeTruthy()
+    const reasoning = await screen.findByRole('combobox', { name: 'Reasoning' })
+    const apply = screen.getByRole('button', { name: 'Apply' })
+    expect(reasoning.compareDocumentPosition(apply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByText('Provider', { exact: true })).toBeTruthy()
     expect(screen.getByText('Model', { exact: true })).toBeTruthy()
     expect(setModelAssignment).not.toHaveBeenCalled()
@@ -386,7 +388,7 @@ describe('ModelSettings', () => {
     )
   })
 
-  it('writes the profile default speed (service_tier) as a sparse patch, never the cached snapshot', async () => {
+  it('applies the profile default speed (service_tier) as a sparse patch, never the cached snapshot', async () => {
     // The cached record is a default-expanded snapshot; a CLI pin made after it
     // loaded is not in it. Echoing the whole record back would reset that
     // auxiliary slot to auto/'' (#95460) — only the edited key may be sent.
@@ -399,8 +401,80 @@ describe('ModelSettings', () => {
 
     const fastSwitch = await screen.findByRole('switch')
     fireEvent.click(fastSwitch)
+    expect(fastSwitch.getAttribute('aria-checked')).toBe('true')
+    expect(saveHermesConfig).not.toHaveBeenCalled()
 
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
     await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ agent: { service_tier: 'fast' } }))
+    expect(setModelAssignment).not.toHaveBeenCalled()
+  })
+
+  async function chooseMain(combobox: string, option: string) {
+    fireEvent.click(await screen.findByRole('combobox', { name: combobox }))
+    fireEvent.click(await screen.findByRole('option', { name: option }))
+  }
+
+  it('stages reasoning until Apply and saves defaults without reassigning an unchanged model', async () => {
+    renderModelSettings()
+    await chooseMain('Reasoning', 'High')
+    expect(screen.getByRole('combobox', { name: 'Reasoning' }).textContent).toBe('High')
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(saveHermesConfig.mock.calls).toEqual([[{ agent: { reasoning_effort: 'high' } }]]))
+    expect(setModelAssignment).not.toHaveBeenCalled()
+  })
+
+  it('uses the selected model capabilities and writes both staged defaults together after the model assignment', async () => {
+    const reply = Promise.withResolvers<unknown>()
+    setModelAssignment.mockReturnValueOnce(reply.promise)
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [{
+        name: 'Nous', slug: 'nous', models: ['hermes-4', 'hermes-4-mini'], authenticated: true,
+        capabilities: { 'hermes-4': { reasoning: false, fast: false }, 'hermes-4-mini': { reasoning: true, fast: true } }
+      }]
+    })
+    renderModelSettings()
+    await chooseMain('Model', 'hermes-4-mini')
+    await chooseMain('Reasoning', 'High')
+    fireEvent.click(screen.getByRole('switch'))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(setModelAssignment).toHaveBeenCalledWith({ model: 'hermes-4-mini', provider: 'nous', scope: 'main' }))
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+    expect(screen.getByRole('combobox', { name: 'Reasoning' }).matches(':disabled')).toBe(true)
+    expect(screen.getByRole('switch').matches(':disabled')).toBe(true)
+
+    await act(async () => reply.resolve({ ok: true, model: 'hermes-4-mini', provider: 'nous' }))
+    expect(saveHermesConfig.mock.calls).toEqual([[{ agent: { reasoning_effort: 'high', service_tier: 'fast' } }]])
+  })
+
+  it('keeps reasoning staged when the expensive model confirmation is declined', async () => {
+    setModelAssignment.mockResolvedValueOnce({ confirm_message: 'Pricey model', confirm_required: true, ok: false })
+    renderModelSettings()
+    await chooseMain('Model', 'hermes-4-mini')
+    await chooseMain('Reasoning', 'High')
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    const confirmation = () => $notifications.get().find(item => item.kind === 'warning' && item.action)
+    await waitFor(() => expect(confirmation()).toBeTruthy())
+    await act(async () => confirmation()?.onDismiss?.())
+
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+    expect(screen.getByRole('combobox', { name: 'Reasoning' }).textContent).toBe('High')
+    expect(screen.getByRole('button', { name: 'Apply' }).matches(':disabled')).toBe(false)
+  })
+
+  it('keeps defaults staged after a failed write so Apply can retry them', async () => {
+    saveHermesConfig.mockRejectedValueOnce(new Error('Config write failed'))
+    renderModelSettings()
+    await chooseMain('Reasoning', 'High')
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect($notifications.get()).toContainEqual(expect.objectContaining({ kind: 'error' })))
+    expect(screen.getByRole('combobox', { name: 'Reasoning' }).textContent).toBe('High')
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(2))
+    expect(saveHermesConfig).toHaveBeenLastCalledWith({ agent: { reasoning_effort: 'high' } })
+    expect(setModelAssignment).not.toHaveBeenCalled()
   })
 
   it('hides the reasoning/speed defaults when the main model reports no capabilities', async () => {
@@ -1395,6 +1469,24 @@ describe('ModelSettings stale-aux banner dismissal', () => {
 })
 
 describe('ModelSettings agent layout', () => {
+  it('saves reasoning immediately from Advanced, without applying the main model', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ModelSettings advancedOpen agentLayout />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    const reasoning = await screen.findByRole('combobox', { name: 'Reasoning' })
+    expect(reasoning.closest('details')?.open).toBe(true)
+    fireEvent.click(reasoning)
+    fireEvent.click(await screen.findByRole('option', { name: 'High' }))
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ agent: { reasoning_effort: 'high' } }))
+    expect(setModelAssignment).not.toHaveBeenCalled()
+    client.clear()
+  })
   it('shows a load failure without opening the closed model picker', async () => {
     getGlobalModelOptions.mockRejectedValueOnce(new Error('catalog unreachable'))
 

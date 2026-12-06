@@ -18,6 +18,7 @@ from approval.detection.patterns import (
     _is_shell_comment_start, _read_shell_word)
 from approval.detection.parser_budget import _scan_shell
 
+# Mirrors current git_options.GIT_GLOBAL_OPTIONS_WITH_VALUE (9 options; pinned in tests) for v0.23.6 caches.
 _DEFAULT_GIT_GLOBAL_OPTIONS_WITH_VALUE = (
     "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
     "--super-prefix", "--config-env", "--attr-source",

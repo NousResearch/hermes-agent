@@ -158,3 +158,66 @@ async def test_cli_surface_counts_kanban_skills_like_main_cli_without_leaking(tm
     tui = (await call('session.create', request_id='tui', source='tui', cwd=str(repo)))['info']
     assert tui['skills']['devops'] == ['arxiv'], tui['skills']
     assert [s['name'] for s in find_all_skills()] == ['arxiv']
+
+
+@pytest.mark.asyncio
+async def test_slow_inventory_does_not_hold_session_create_and_follows_as_session_info(tmp_path, monkeypatch):
+    """A loaded host's serial check_fn probes made the inventory outlast the client's 30 s RPC budget:
+    the session was created but the client saw "Gateway did not answer session.create". The reply must
+    come within the inventory budget, and the inventory must still reach viewers as ``session.info``."""
+    import asyncio
+    import threading
+    import time
+    from gateway import run, session_local_inventory as inv
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_events import SessionEvents
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    (home / 'config.yaml').write_text(
+        'model: {default: gpt-5.4, provider: custom, base_url: "http://127.0.0.1:9/v1"}\n'
+        'platform_toolsets: {cli: [terminal]}\n')
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    monkeypatch.setattr(run, '_hermes_home', home)
+    release = threading.Event()
+
+    def slow_inventory(authority, policy, agent, cwd):
+        release.wait(10)  # stands in for check_fn probes timing out one after another
+        return {'tools': {'terminal': ['terminal']}, 'skills': {'research': ['arxiv']}}
+
+    monkeypatch.setattr(inv, 'session_inventory', slow_inventory)
+    monkeypatch.setattr(inv, '_INVENTORY_BUDGET_S', 0.2, raising=False)
+    published = []
+    original = SessionEvents.publish
+
+    def spy(self, session_id, payload, *, event_type='message.complete', execution=None):
+        published.append((event_type, session_id, payload))
+        return original(self, session_id, payload, event_type=event_type, execution=execution)
+
+    monkeypatch.setattr(SessionEvents, 'publish', spy)
+    store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
+                             _cached_agent_for=lambda route: None)
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    authority = await initialize_session_authority(runner, profile_id=str(home), instance_id='first')
+    connection = AuthorityConnection(authority, object(), {'user_id': 'human'})
+
+    started = time.monotonic()
+    reply = await connection.dispatch({'id': 1, 'method': 'session.create',
+                                       'params': {'request_id': 'slow', 'source': 'cli', 'title': 'work:slow'}})
+    elapsed = time.monotonic() - started
+    assert 'result' in reply, reply
+    assert elapsed < 5, elapsed  # answered within the budget, not after the inventory
+    sid = reply['result']['session_id']
+    assert 'tools' not in reply['result']['info']  # the bare reply: no inventory yet
+    release.set()
+    for _ in range(100):
+        late = [p for kind, s, p in published if kind == 'session.info' and s == sid and 'skills' in p]
+        if late:
+            break
+        await asyncio.sleep(0.05)
+    assert late and late[-1]['skills'] == {'research': ['arxiv']}, published
+    assert late[-1]['tool_count'] == 1

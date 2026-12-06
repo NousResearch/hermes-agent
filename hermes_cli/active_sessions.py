@@ -727,6 +727,22 @@ def transfer_active_session(
         return True
 
 
+# The messaging gateway's leases (``GatewayRunner._claim_active_session_slot``). The unified
+# gateway process also hosts the TUI/Desktop lane, whose ``own_live_lease_ids`` covers only its
+# own session records; this lane releases its leases per turn and never vouches, so a same-pid
+# sweep cannot judge them and must leave them alone. See #164745.
+_MESSAGING_LANE_SURFACE_PREFIX = "gateway:"
+
+
+def messaging_lane_surface(platform: str) -> str:
+    """The lease surface the messaging gateway records for a turn on ``platform``."""
+    return f"{_MESSAGING_LANE_SURFACE_PREFIX}{platform}"
+
+
+def _is_messaging_lane_lease(entry: dict[str, Any]) -> bool:
+    return str(entry.get("surface") or "").startswith(_MESSAGING_LANE_SURFACE_PREFIX)
+
+
 # A lease this process wrote in the last few seconds may not be in the caller's
 # ``own_live_lease_ids`` yet: ``try_acquire_active_session`` writes the registry entry under
 # the file lock and the server attaches the lease to its session record only after that
@@ -739,7 +755,10 @@ _SELF_ORPHAN_GRACE_SECONDS = 30.0
 def _drop_self_orphans(
     entries: list[dict[str, Any]], own_live_lease_ids: set[str] | None
 ) -> list[dict[str, Any]]:
-    """Drop this process's leases only when its caller can vouch for owners."""
+    """Drop this process's leases only when its caller can vouch for owners.
+
+    The caller is the TUI/Desktop lane, so the messaging lane's same-pid leases are not its to
+    judge."""
     if own_live_lease_ids is None:
         return entries
     pid = os.getpid()
@@ -747,6 +766,7 @@ def _drop_self_orphans(
     return [
         entry for entry in entries
         if entry.get("pid") != pid
+        or _is_messaging_lane_lease(entry)
         or str(entry.get("lease_id") or "") in own_live_lease_ids
         or (_optional_float(entry.get("started_at")) or 0.0) > cutoff
     ]
@@ -778,7 +798,7 @@ def release_orphaned_leases(live_lease_ids: set[str]) -> int:
     """Drop this process's registry entries that no live session owns.
 
     ``_prune_dead`` only reclaims leases of dead processes, so on a days-long server a
-    lease whose session skipped teardown is held until restart. The owning process is the
+    lease whose session skipped teardown is held until restart. The owning lane is the
     only authority on its own leases — exact, no heartbeat on the turn path, no threshold.
     Sweeps the root home and every profile home (a multiplexed server leases across them).
     """

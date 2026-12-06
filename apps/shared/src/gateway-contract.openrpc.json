@@ -11417,6 +11417,18 @@
             ],
             "default": null,
             "title": "Open Requests"
+          },
+          "created": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created"
           }
         },
         "required": [

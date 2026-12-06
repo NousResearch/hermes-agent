@@ -73,7 +73,8 @@ rejects.
 `--ignore-rules`, `--ignore-user-config` and `--safe-mode` (both need an explicit
 `--model`; safe mode runs the turn in an isolated worker that never reads the
 profile). Also accepted: `--source <label>`, `--resume <id-or-title>`, `-c <title>`,
-`-c <title> --create-if-missing`, `--in <dir>`, `--query-file`, `--format
+`-c <title> --create-if-missing` (the policy flags typed with it ride the create; a title that already names a
+session must match its frozen policy, else exit 2; `--tui` refuses them), `--in <dir>`, `--query-file`, `--format
 stream-json`, `-z ... --usage-file`, bare `-c` (this terminal's breadcrumb session,
 else the most recent CLI session), `--resume latest` (most recent CLI session, this
 workspace first; both resolved by the owner, `session.resume latest='cli'`) and

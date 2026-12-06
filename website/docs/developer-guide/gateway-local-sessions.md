@@ -28,6 +28,15 @@ lost-ACK retry protection must retain it. A failed transaction publishes no live
 
 ### Naming the client
 
+A `session.create` with a `title` resolves or creates the session under one owner lock and answers
+`created`: `true` when it minted the session, `false` when the title already named one (it was reused,
+and nothing was written). The answer is the owner's, never inferred from the transcript, which a
+reused session may not have yet. A client that sent policy flags must hold a reused session to its
+frozen policy (the same strict comparison as `session.resume`; `hermes chat -c <title>
+--create-if-missing` exits 2 on a divergence, before any prompt). Owners advertise this as
+`titled-create-outcome-v1` in `runtime.describe.capabilities`; a client that meets a gateway without
+it refuses typed policy flags before `session.create` ("update the gateway") and sends nothing.
+
 A client may say who it is with an optional `client` object on `session.create`, for example
 `"client": {"name": "my-client", "version": "1.2.0", "kind": "desktop"}`. `name` is 1-64 characters
 of `a-z`, `0-9`, `.`, `_` and `-`, starting with a letter or digit; `version` is optional, 1-64

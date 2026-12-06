@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import uuid
+from typing import NamedTuple
 
 from hermes_cli.gateway_client import GatewayClientError
 from hermes_cli.gateway_connection import RESUME_REFUSALS, GatewayConnection
@@ -74,7 +75,7 @@ class GatewaySessionStore:
         self._reader = None
         self.persistence = None  # the storage interface reader ``_reader`` reads through
         self._handles = None
-        self._create_parameters = None
+        self._described = None
 
     def __bool__(self):
         return not self.connection.final
@@ -220,14 +221,17 @@ class GatewaySessionStore:
         params["request_id"] = uuid.uuid4().hex
         return params
 
-    def client_env(self):
-        """This shell's ``client_env`` when the gateway takes it (one ``runtime.describe`` per store)."""
-        from hermes_cli.gateway_chat import client_env_policy
-        if self._create_parameters is None:
+    def describe(self):
+        """The gateway's ``runtime.describe`` (one call per store)."""
+        if self._described is None:
             described = self.call("runtime.describe")
-            contract = described.get("session_create") if isinstance(described, dict) else None
-            self._create_parameters = list((contract or {}).get("parameters") or [])
-        return client_env_policy(self._create_parameters)
+            self._described = described if isinstance(described, dict) else {}
+        return self._described
+
+    def client_env(self):
+        """This shell's ``client_env`` when the gateway takes it."""
+        from hermes_cli.gateway_chat import client_env_policy
+        return client_env_policy(list((self.describe().get("session_create") or {}).get("parameters") or []))
 
     def branch(self, session_id, title=None):
         """``session.mutate branch``: the gateway forks the whole active transcript into a child it
@@ -717,21 +721,35 @@ def session_store():
     return GatewaySessionStore()
 
 
-def create_titled_session(title):
+class TitledSession(NamedTuple):
+    session_id: str
+    created: bool | None  # None: a gateway that predates the answer (only reachable with no flags typed)
+
+
+def create_titled_session(title, launch=None, *, creation=None):
     """``chat -c <title> --create-if-missing`` for the classic CLI: the gateway's ``session.create``
-    with ``title`` (it resolves-or-creates under one owner lock), so this process writes no row.
-    Main's ``_create_titled_session`` minted the id and wrote the row itself, with no cwd stamp
-    (``row_cwd`` ""). Returns the id, or None when the gateway refused (the caller prints main's
-    "could not be created" copy)."""
-    params = _creation_policy({})
+    with ``title`` and the typed ``launch`` flags (it resolves-or-creates under one owner lock), so
+    this process writes no row. The TUI's ``titled_continue.create_titled_for_tui`` minted the id and wrote the row
+    itself, with no cwd stamp (``row_cwd`` "").
+
+    Returns a :class:`TitledSession`, ``created`` being the owner's own answer. A title that already
+    named a session is a resume: the flags must repeat its frozen policy, else ``GatewayClientError``
+    refuses after the owner's read-only resolve (no session, no message). ``creation`` is the policy a
+    new session is frozen with when it is more than what was typed (``launch_flags.creation_launch``:
+    the route of a ``model.default`` alias); only ``launch`` is ever compared. A gateway that cannot say
+    which happened is asked nothing it could not check: typed flags are refused before the create.
+    Any refusal (the owner's too) raises; the caller owns the user-facing message."""
+    from hermes_cli.gateway_chat import titled_created, titled_outcome_reported
+    launch = launch or {}
+    params = _creation_policy({**launch, **(creation or {})})
     params["cwd"] = _launch_cwd()
-    params["source"] = "cli"  # main's titled row is `cli` (hermes_cli.main._create_titled_session)
+    params["source"] = "cli"  # main's titled row is `cli` (hermes_cli.titled_continue)
     params["row_cwd"] = ""
-    try:
-        store = session_store()
-        params.update(store.client_env())
-        snapshot = store.call("session.create", request_id=uuid.uuid4().hex, title=title, **params)
-    except GatewayClientError as exc:
-        logger.warning("Failed to create titled session %r on the gateway: %s", title, exc)
-        return None
-    return snapshot["stored_session_id"]
+    store = session_store()
+    reports_outcome = titled_outcome_reported(store.describe(), set(launch) - {"api_key"})
+    params.update(store.client_env())
+    snapshot = store.call("session.create", request_id=uuid.uuid4().hex, title=title, **params)
+    created = titled_created(snapshot) if reports_outcome else None
+    if created is False:
+        _check_resume_launch(launch, snapshot)
+    return TitledSession(snapshot["stored_session_id"], created)

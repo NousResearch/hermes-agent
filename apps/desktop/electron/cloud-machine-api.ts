@@ -116,9 +116,17 @@ export function trimEligibility(body: any): CloudMachineEligibility {
   }
 }
 
+/** A refusal body: the local gateway nests it under FastAPI's `detail`; the portal sends it flat. */
+function refusalBody(error: unknown): any {
+  const body = readJsonErrorBody(error)
+  const detail = body?.detail
+
+  return detail && typeof detail === 'object' && !Array.isArray(detail) ? detail : body
+}
+
 /** The refusal code an error carries: the gateway's `code`, else the portal's `error`. */
 export function cloudErrorCode(error: unknown): null | string {
-  const body = readJsonErrorBody(error)
+  const body = refusalBody(error)
   const code = body?.code ?? body?.error
 
   return typeof code === 'string' && code ? code : null
@@ -126,7 +134,7 @@ export function cloudErrorCode(error: unknown): null | string {
 
 /** A refused machine verb → the contract error the renderer explains. */
 export function machineActionError(error: unknown): CloudMachineActionError {
-  const body = readJsonErrorBody(error)
+  const body = refusalBody(error)
   const status = readStatusCode(error)
   const code = cloudErrorCode(error) ?? (status >= 500 ? 'temporarily_unavailable' : Number.isFinite(status) ? 'create_refused' : 'internal_error')
   const rawMessage = body?.message ?? body?.error_description

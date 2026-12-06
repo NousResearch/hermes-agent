@@ -27,6 +27,7 @@ from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
+from agent.redact import redact_sensitive_text
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
@@ -297,16 +298,64 @@ def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
         return None
 
 
-def _find_screenshot(stdout: str, since: float) -> Optional[str]:
-    """Last screenshot path printed during this exec that exists and was written after
-    the exec started, or None."""
-    for path in reversed(_IMAGE_PATH_RE.findall(stdout or "")):
+def _find_screenshot(stdout: str, since: float, *, stderr: str = "",
+                     workspace: Optional[str] = None, scan_workspace: bool = False) -> Optional[str]:
+    """Find the last fresh screenshot mentioned by output or saved in this task workspace."""
+    for text in (stdout or "", stderr or ""):
+        for path in reversed(_IMAGE_PATH_RE.findall(text)):
+            try:
+                if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
+                    return path
+            except OSError:
+                continue
+    if workspace and scan_workspace:
         try:
-            if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
-                return path
+            paths = Path(workspace).rglob("*")
+            fresh = sorted((p for p in paths if p.is_file() and p.suffix.lower() in
+                            {".png", ".jpg", ".jpeg", ".webp", ".gif"} and
+                            p.stat().st_mtime >= since - 1),
+                           key=lambda p: p.stat().st_mtime, reverse=True)
+            if fresh:
+                return str(fresh[0])
         except OSError:
-            continue
+            pass
     return None
+
+
+def _workspace_failure_diagnostic(workspace: Optional[str], since: float) -> str:
+    """Read a bounded tail from the newest recent stderr/log in this task workspace."""
+    if not workspace:
+        return ""
+    try:
+        candidates = sorted((p for p in Path(workspace).rglob("*") if p.is_file() and
+                             ("stderr" in p.name.lower() or p.suffix.lower() == ".log") and
+                             p.stat().st_mtime >= since - 1),
+                            key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in candidates:
+            try:
+                with path.open("rb") as stream:
+                    stream.seek(0, os.SEEK_END)
+                    stream.seek(max(0, stream.tell() - _STDERR_CAP_CHARS * 4))
+                    text = stream.read().decode("utf-8", errors="replace")[-_STDERR_CAP_CHARS:]
+                if text.strip():
+                    return redact_sensitive_text(text.strip(), force=True)
+            except OSError:
+                continue
+    except OSError:
+        return ""
+    return ""
+
+
+def _apply_failure_diagnostic(result: dict[str, Any], proc: subprocess.CompletedProcess,
+                              workspace: Optional[str], started: float) -> None:
+    """Attach recent workspace context only when a failed CLI returned no text."""
+    if proc.returncode == 0 or proc.stdout.strip() or (proc.stderr or "").strip():
+        return
+    diagnostic = _workspace_failure_diagnostic(workspace, started)
+    if diagnostic:
+        result["stderr"] = diagnostic
+    else:
+        result["diagnostic"] = "browser-use CLI failed without stdout or stderr; no recent workspace log was found."
 
 
 def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dict[str, Any]]:
@@ -914,12 +963,15 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
     if stderr:
         result["stderr"] = stderr
-    screenshot = _find_screenshot(proc.stdout, started)
+    screenshot = _find_screenshot(proc.stdout, started, stderr=proc.stderr or "",
+                                 workspace=workspace,
+                                 scan_workspace=proc.returncode != 0 and not proc.stdout.strip())
     if screenshot:
         result["screenshot_path"] = screenshot
         native = _native_screenshot_result(result, screenshot)
         if native is not None:
             return native
+    _apply_failure_diagnostic(result, proc, workspace, started)
     return tool_result(result)
 
 

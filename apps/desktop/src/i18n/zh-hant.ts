@@ -17,12 +17,25 @@ import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  githubPrLink: {
+    stateMerged: '已合併',
+    stateOpen: '開放',
+    stateDraft: '草稿',
+    stateClosed: '已關閉',
+    branch: '分支',
+    privateRepo: '私有儲存庫'
+  },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
   keybinds: { actions: { 'agents.new': '新增設定檔（設定檔頁面）', 'nav.back': '上一頁', 'nav.forward': '下一頁' } },
   gatewayGroupOpen: {
     opening: '正在開啟群組聊天…',
     lookupFailed: "無法在閘道上查找此群組，請重試。",
     missing: '此群組聊天已不存在。'
+  },
+
+  chatAgentChip: {
+    hideAgentName: '隱藏代理名稱',
+    showAgentName: '顯示代理名稱'
   },
 
   catalog: {

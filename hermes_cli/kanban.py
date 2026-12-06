@@ -61,7 +61,7 @@ def _run_state_kwargs(args: argparse.Namespace, cmd: str) -> tuple[Optional[dict
     sn = getattr(args, "state_name", None)
     if (st is None) != (sn is None):
         return None, _err(f"kanban {cmd}: pass both --state-type and --state-name, or omit both", 2)
-    return ({} if st is None else {"state_type": st, "state_name": sn}), 0
+    return ({} if st is None else {"state_type": str(st), "state_name": str(sn)}), 0
 
 
 def _parse_workspace_flag(value: Optional[str]) -> tuple[Optional[str], Optional[str]]:

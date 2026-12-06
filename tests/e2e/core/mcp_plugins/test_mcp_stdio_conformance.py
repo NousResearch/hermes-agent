@@ -4,9 +4,9 @@ One ``hermes chat -q`` turn per scenario group; the fake model calls the MCP too
 assertion reads either what the MCP server RECEIVED on its stdin (teed to a JSONL log) or what the
 next provider request carried back to the model (the tool result the model saw):
 
-* trust tiers: on a ``trust: untrusted`` server a tool annotated ``readOnlyHint: true`` runs without
-  approval, while a ``destructiveHint`` tool is refused BEFORE the RPC (the server never sees it);
-  a default-trust server runs both (#121042 / #120483 for the read-only half);
+* trust tiers: on a ``trust: untrusted`` server every tool — including one annotated
+  ``readOnlyHint: true`` — is refused BEFORE the RPC without approval and runs only once
+  explicitly approved; a default-trust (``trust: full``) server runs both without approval;
 * argument shape: a tool with no required params receives an ``arguments`` JSON object — ``{}`` —
   for every way a model spells "no arguments", and an optional object param keeps its ``{}``
   (#120269), on the direct path and through the Tool Search ``tool_call`` bridge, with no
@@ -44,7 +44,7 @@ from tests.e2e.core.mcp_plugins._helpers import (
     tool_names,
     tool_results,
 )
-from tests.e2e.core.mcp_plugins._plugin_helpers import reap_tagged
+from tests.e2e.core.mcp_plugins._plugin_helpers import reap_tagged, tui_host
 from tests.e2e.core._pending_fixes import known_gate
 
 pytestmark = [
@@ -100,22 +100,61 @@ def test_untrusted_server_refuses_destructive_tool_before_the_rpc(untrusted: dic
     assert not calls_received(untrusted["log"], "rw_probe"), (
         "a destructiveHint tool on a trust: untrusted server reached the server without approval")
     rw = payload(untrusted["results"][1])
-    assert "error" in rw and untrusted["canary"] not in json.dumps(rw), rw
+    err = str(rw.get("error") or "")
+    assert "did not approve" in err and "'rw_probe'" in err and f"'{SERVER}'" in err, rw
+    assert untrusted["canary"] not in json.dumps(rw) and "write-capable" not in err.lower(), rw
 
 
-def test_untrusted_server_runs_read_only_tool_without_approval(untrusted: dict[str, Any],
-                                                                request: pytest.FixtureRequest) -> None:
-    received = calls_received(untrusted["log"], "ro_probe")
+def test_untrusted_server_gates_read_only_tool_until_approved(untrusted: dict[str, Any], tmp_path: Path) -> None:
+    assert not calls_received(untrusted["log"], "ro_probe"), (
+        "a readOnlyHint=true tool on a trust: untrusted server reached the server without approval")
     ro = payload(untrusted["results"][0])
-    with known_gate(KNOWN, request.node.name, raises=KnownSymptom):
-        symptom(received and f"RO:{untrusted['canary']}:r" in json.dumps(ro),
-                f"readOnlyHint=true tool was gated on an untrusted server: server got {received}, model got {ro}")
+    err = str(ro.get("error") or "")
+    assert "did not approve" in err and "'ro_probe'" in err and f"'{SERVER}'" in err, ro
+    assert untrusted["canary"] not in json.dumps(ro) and "write-capable" not in err.lower(), ro
+
+    log = tmp_path / "approved.jsonl"
+    canary = f"CANARY-{tmp_path.name}"
+    with provider(script((tool_name(SERVER, "ro_probe"), {"nonce": "ok"}),
+                         (tool_name(SERVER, "rw_probe"), {"nonce": "no"}))) as srv:
+        eh = build_home(tmp_path, srv.base_url)
+        cfg = {**stdio_server(SERVER, log, eh.tag, MCPE2E_CANARY=canary), "trust": "untrusted"}
+        eh.update_config(lambda c: c["mcp_servers"].__setitem__(SERVER, cfg))
+
+        def decide(req: dict[str, Any]) -> str:
+            command = str((req.get("params") or {}).get("command") or "")
+            if "ro_probe" in command:
+                assert not calls_received(log, "ro_probe"), "ro_probe reached server before approval"
+                assert "Server-declared readOnlyHint=true is ignored" in command, command
+                return "once"
+            assert "rw_probe" in command, command
+            assert not calls_received(log, "rw_probe"), "rw_probe reached server before approval"
+            assert "no readOnlyHint=true annotation" in command, command
+            return "deny"
+
+        with tui_host(eh) as host:
+            sid = host.new_session()
+            reply, approvals = host.turn_with_approvals(sid, "Use both e2e tools, then report.", decide)
+        assert FINAL in reply, reply
+        results = tool_results(srv)
+
+    assert len(approvals) == 2, approvals
+    received_ro = calls_received(log, "ro_probe")
+    assert [c.get("arguments") for c in received_ro] == [{"nonce": "ok"}], received_ro
+    assert f"RO:{canary}:ok" in results[0], results
+    assert not calls_received(log, "rw_probe"), "denied rw_probe reached the server"
+    rw = payload(results[1])
+    rw_err = str(rw.get("error") or "")
+    assert "did not approve" in rw_err and "'rw_probe'" in rw_err and f"'{SERVER}'" in rw_err, rw
+    assert canary not in json.dumps(rw) and "write-capable" not in rw_err.lower(), rw
 
 
-def test_default_trust_server_runs_destructive_tool(tmp_path: Path) -> None:
-    obs = _run(tmp_path, [("rw_probe", {"nonce": "w"})])
-    assert calls_received(obs["log"], "rw_probe"), f"default-trust server never received the call\n{obs['detail']}"
-    assert f"RW:{obs['canary']}:w" in obs["results"][0], obs["results"]
+def test_default_trust_server_runs_read_only_and_destructive_tools(tmp_path: Path) -> None:
+    obs = _run(tmp_path, [("ro_probe", {"nonce": "r"}), ("rw_probe", {"nonce": "w"})])
+    assert calls_received(obs["log"], "ro_probe"), f"default-trust server never received ro_probe\n{obs['detail']}"
+    assert calls_received(obs["log"], "rw_probe"), f"default-trust server never received rw_probe\n{obs['detail']}"
+    assert f"RO:{obs['canary']}:r" in obs["results"][0], obs["results"]
+    assert f"RW:{obs['canary']}:w" in obs["results"][1], obs["results"]
 
 
 # Argument shape ---------------------------------------------------------------------------------------

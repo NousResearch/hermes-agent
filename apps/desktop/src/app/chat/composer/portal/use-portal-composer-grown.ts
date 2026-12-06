@@ -4,9 +4,24 @@ import { type RefObject, useEffect, useRef, useState } from 'react'
  *  this margin a draft sitting exactly at the track's edge flips 1-row ⇄ 2-row every frame. */
 const COLLAPSE_HYSTERESIS_PX = 24
 
-/** Below this the editor is one line tall; a wrap crosses it. 1.85 leaves ~0.35lh of headroom
- *  above the 1.5lh min-height, so sub-pixel rounding can never trigger it. */
-const WRAP_LINE_FACTOR = 1.85
+/** Midpoint between one and two wrapped lines of content, measured inside vertical padding. */
+const WRAP_LINE_FACTOR = 1.5
+/** Sub-pixel / DPI rounding headroom above the editor's CSS min-height floor. */
+const MIN_HEIGHT_HEADROOM_PX = 2
+
+/** Scroll height above which the editor holds wrapped lines rather than a single-row floor. */
+function wrapThresholdPx(style: CSSStyleDeclaration, lineHeight: number): number {
+  const paddingY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+  const borderY = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+  const minHeight = parseFloat(style.minHeight) || 0
+  const minScrollHeight =
+    style.boxSizing === 'content-box' ? minHeight + paddingY : Math.max(0, minHeight - borderY)
+
+  return Math.max(
+    paddingY + lineHeight * WRAP_LINE_FACTOR,
+    minScrollHeight > 0 ? minScrollHeight + MIN_HEIGHT_HEADROOM_PX : 0
+  )
+}
 
 /** The editor's single-line width for a string, measured with its own type styles. */
 function unwrappedWidth(editor: HTMLElement, text: string): number {
@@ -79,7 +94,8 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
         return
       }
 
-      const lineHeight = parseFloat(getComputedStyle(editor).lineHeight) || 0
+      const style = getComputedStyle(editor)
+      const lineHeight = parseFloat(style.lineHeight) || 0
       const text = editor.textContent ?? ''
 
       if (!grownRef.current) {
@@ -87,7 +103,11 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
           singleRowWidthRef.current = editor.clientWidth
         }
 
-        if (lineHeight > 0 && editor.scrollHeight > lineHeight * WRAP_LINE_FACTOR) {
+        if (!text.trim()) {
+          return
+        }
+
+        if (lineHeight > 0 && editor.scrollHeight > wrapThresholdPx(style, lineHeight)) {
           applyGrown(true)
         }
 

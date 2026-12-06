@@ -291,7 +291,7 @@ import { downloadViaOauthSessionToFile, downloadViaTokenToFile } from './gateway
 import { stopGatewayBeforeUpdate } from './gateway-stop-before-update'
 import { resolveGatewayVersion } from './gateway-version'
 import { probeGatewayWebSocket } from './gateway-ws-probe'
-import { windowsGitCandidates } from './git-binary-candidates'
+import { windowsGitCandidates, windowsGitEnv } from './git-binary-candidates'
 import { registerGitIpc } from './git-ipc'
 import {
   assertExistingPathForOpen,
@@ -429,6 +429,7 @@ import { requestWithSessionCookieRecovery, type SessionCookieOwner } from './oau
 import { wireOauthSessionResponse } from './oauth-session-response'
 import { listWindowsProcesses, reapPackageRootedProcesses } from './package-process-reap'
 import {
+  bundledPayload,
   installIdForRoot,
   type PayloadInfo,
   payloadPythonPath,
@@ -496,7 +497,8 @@ import {
   shouldIncludeLocalRegistrySessionSource,
   tagPrimaryAggregateRows,
   tagRegistrySessionResponse,
-  tagRemoteSessionRows
+  tagRemoteSessionRows,
+  uncoveredRegistryConnections, withUncoveredConnections
 } from './profile-session-routing'
 import {
   createQuickEntryShortcut,
@@ -590,7 +592,7 @@ import { resolveSshBinary, windowsSshEnv } from './ssh-binary'
 import { createBootstrapCoordinator, sshConfigFingerprint } from './ssh-bootstrap-coordinator'
 import { collectSshConfigHosts, parseSshGOutput } from './ssh-config'
 import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
-import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor } from './ssh-gateway-attach'
+import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayAttachErrorKind, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor, withSshGatewayAttachKind } from './ssh-gateway-attach'
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
@@ -639,7 +641,7 @@ import {
   writeUpdateMarker
 } from './update-marker'
 import { heldWaitMessage, holdTicker } from './update-marker-gate'
-import { updateConnectionsBeforeLocal } from './update-order'
+import { updateAllConnections } from './update-order'
 import {
   resolveUpdaterMechanism,
   type UpdaterApplyResultWire,
@@ -1999,6 +2001,7 @@ let nativeThemeListenerInstalled = false
 
 let bootProgressState = {
   error: null,
+  errorKind: null as null | string,
   fakeMode: BOOT_FAKE_MODE,
   isCloudBackendDown: false,
   message: 'Waiting to start Hermes backend',
@@ -2665,14 +2668,12 @@ function updateBootProgress(update, options: { allowDecrease?: boolean } = {}) {
     ...bootProgressState,
     ...update,
     error: update.error === undefined ? bootProgressState.error : update.error,
+    errorKind: update.errorKind === undefined ? (update.error === undefined ? bootProgressState.errorKind : null) : update.errorKind,
     fakeMode: BOOT_FAKE_MODE || Boolean(update.fakeMode),
     progress: nextProgress,
     // `retryable` rides with `error`: it survives updates that preserve the
     // error and resets alongside a new/cleared error unless explicitly set.
-    retryable:
-      update.retryable === undefined
-        ? update.error === undefined && Boolean(bootProgressState.retryable)
-        : Boolean(update.retryable),
+    retryable: update.retryable === undefined ? update.error === undefined && Boolean(bootProgressState.retryable) : Boolean(update.retryable),
     timestamp: Date.now()
   }
 
@@ -3158,7 +3159,7 @@ function getVenvPython(venvRoot) {
 // resolveGitBinary — locate git.exe on Windows. A fresh installer-driven
 // install only has PortableGit under %LOCALAPPDATA%\hermes\git (never on
 // PATH), so a bare spawn('git') ENOENTs and self-update checks fail with
-// "Couldn't check for updates". PortableGit first, then UGit's bundled copy
+// "Couldn't check for updates". Bundled payload and PortableGit first, then UGit
 // (see ./git-binary-candidates), then standard Git-for-Windows locations,
 // then PATH. Cached after first probe.
 let _gitBinaryCache: string | null = null
@@ -3218,20 +3219,15 @@ function resolveGitBinary(): string | null {
     return selected
   }
 
-  const localAppData = process.env.LOCALAPPDATA || ''
-
-  // Fixed candidates + the UGit-bundled glob (a UGit install moves with every
-  // app-* version, so it can only be found by enumerating the dir). UGit's
-  // git.exe is usually on PATH, but an Explorer-launched Electron inherits the
+  // The bundled payload's Git (a Store/MSIX install has no other), fixed
+  // candidates + the UGit-bundled glob (a UGit install moves with every app-*
+  // version, so it can only be found by enumerating the dir). UGit's git.exe
+  // is usually on PATH, but an Explorer-launched Electron inherits the
   // login-time environment block and can miss it (#61494).
-  const candidates = windowsGitCandidates(
-    {
-      localAppData,
-      programFiles: process.env['ProgramFiles'] || 'C:\\Program Files',
-      programFilesX86: process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
-    },
-    { existsSync: fileExists, readdirSync: dir => fs.readdirSync(dir) }
-  )
+  const candidates = windowsGitCandidates(windowsGitEnv(process.env, bundledPayload(process.resourcesPath)?.toolsDir), {
+    existsSync: fileExists,
+    readdirSync: dir => fs.readdirSync(dir)
+  })
 
   _gitBinaryCache = candidates.find(fileExists) || findOnPath('git') || 'git'
 
@@ -9113,9 +9109,9 @@ async function rollbackSshBootstrapResult(ssh, result, profile, sshConfig, bound
 async function connectSshRemote(ssh, profile, sshConfig, reuseToken, lease) {
   const platform = await detectRemotePlatform(ssh, sshConfig.remoteHermesPath || '')
 
-  // `--ssh-gateway-attach`: a Linux/macOS host whose Hermes has `gateway tickets` is reached
-  // through its own gateway; any other host (and every host with the switch off) keeps the
-  // private serve below. Windows hosts stay on it until their ticket relay is proven there.
+  // A Linux/macOS host whose Hermes has `gateway tickets` is reached through its own gateway
+  // (`--no-ssh-gateway-attach` opts out); any other host, and every host with the switch off,
+  // keeps the private serve below. Windows hosts stay on it until their ticket relay is proven there.
   const attached =
     SSH_GATEWAY_ATTACH && platform.os !== 'Windows'
       ? await connectPosixSshGateway({
@@ -11438,6 +11434,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
     updateBootProgress(
       {
         error: message,
+        errorKind: sshGatewayAttachErrorKind(error),
         isCloudBackendDown: isCloudBackendDown || undefined,
         message: `Desktop boot failed: ${message}`,
         phase: 'backend.error',
@@ -13387,13 +13384,13 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
   })
 }
 
-ipcMain.handle('hermes:connection', async (event, profile) => {
+ipcMain.handle('hermes:connection', withSshGatewayAttachKind(async (event, profile) => {
   const source = windowConnectionRoutes.get(event.sender.id) ?? null
   const route = resolveDesktopConnectionRequest(profile, source, primaryProfileKey())
 
   // A profile-less request follows the primary even though the route carries its name.
   return connectDesktopProfileRoute(route, event.sender, desktopConnectionRequestInheritsPrimary(profile, source))
-})
+}))
 
 async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: Electron.WebContents, inherits = false) {
   // Coalesce concurrent renderer dials for one profile scope (#90812): the
@@ -13440,13 +13437,13 @@ async function connectDesktopProfileRoute(route: DesktopProfileRoute, sender?: E
 // ensureBackend when the v1 route is local, and attaches to this machine's
 // canonical gateway when the v1 global mode is remote (the registry 'local'
 // entry always means this machine) unless the profile is remote-only.
-ipcMain.handle('hermes:connection:for', async (event, payload) => {
+ipcMain.handle('hermes:connection:for', withSshGatewayAttachKind(async (event, payload) => {
   const { connectionId, profile } = payload && typeof payload === 'object' ? (payload as any) : ({} as any)
   const registry = readDesktopConnectionsRegistry()
   const id = registryDialConnectionId(connectionId, registry.primary)
 
   return connectDesktopProfileRoute({ connectionId: id, profile: String(profile ?? '').trim() || 'default' }, event.sender)
-})
+}))
 
 const windowConnectionRoutes = new WindowConnectionRouteRegistry()
 const windowConnectionRouteOwners = new Set<number>()
@@ -14476,22 +14473,9 @@ ipcMain.handle('hermes:connections:update-managed', async (_event, rawId) => req
 // app's own update pipeline; Desktop-managed SSH uses the transactional
 // drain/update/restore lifecycle; URL remotes POST their backend updater.
 ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
-  const registry = readDesktopConnectionsRegistry()
-
-  // Optional renderer-side exclusions: the everything-update flow dispatches
-  // the ACTIVE backend through its own detailed-progress path and chains the
-  // local client apply LAST (it relaunches the app), so it excludes those ids
-  // here to avoid double-dispatch. No payload keeps the Settings button's
-  // original all-rows behavior byte-identical.
-  const excludeIds = new Set<string>(
-    Array.isArray((payload as any)?.excludeIds) ? (payload as any).excludeIds.map((id: unknown) => String(id)) : []
-  )
-
-  // Remote entries settle before the local handoff runs: the local updater
-  // waits on the window PID exiting, so a still-running managed SSH update
-  // would eat into (or outlive) that deadline. Order of results is preserved.
-  const results = await updateConnectionsBeforeLocal(
-    registry.connections.filter(connection => !excludeIds.has(connection.id)),
+  const results = await updateAllConnections(
+    readDesktopConnectionsRegistry().connections,
+    payload,
     async (connection: RegistryConnection) => {
       const base = { connectionId: connection.id, label: connection.label, kind: connection.kind }
       const eligibility = updateEligibility(connection)
@@ -15192,9 +15176,9 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
     aggregate: globalRemoteSessions.fetchOptions()
   })) as any
 
-  if (pinned) {
-    await tagPrimaryAggregateRows(base, globalRemoteSessions.aggregateBackend, pinned)
-  }
+  // The gateway the primary aggregate read. A URL/cloud registry primary is served by the primary backend
+  // (reuseMatchingPrimaryRemoteBackend), never as a pooled registry source: answered here unless the read failed.
+  const primaryOwner = pinned ? await tagPrimaryAggregateRows(base, globalRemoteSessions.aggregateBackend, pinned) : null
 
   // Over-fetch each remote from offset 0 (limit+offset rows) so the merged window
   // is correct for this page — mirrors the primary's per-profile over-fetch.
@@ -15234,20 +15218,19 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   // trap). Reads omit include_hidden, so Bot Mode's hidden canonical chats
   // stay out of the global list, same as local sessions.
   const registrySources = registrySourcesOverride || (await pooledRegistrySessionSources())
-
+  const answered = new Set<string>(primaryOwner && !base?.errors?.length ? [primaryOwner] : [])
   if (registrySources.length) {
     const getRegistryJson = (descriptor, path) => fetchJsonForBackend(descriptor, path, { timeoutMs: 10_000 })
     // RT-42: count each backend (install_id) once; remote-override profiles are another backend.
     const identity = { primaryBackendId: await primaryBackendInstallId(), unknownPrimaryProfiles: remoteProfiles }
-    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity)
+    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity, answered)
   }
 
   const recency = s => s?.[order] ?? s?.started_at ?? 0
   merged.sort((a, b) => recency(b) - recency(a))
-
   const archivedOnly = searchParams.get('archived') === 'only'
 
-  return composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly })
+  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered) }
 }
 
 // Every CONNECTED registry gateway as a session source (see the module); never dials.
@@ -15372,7 +15355,7 @@ async function handleHermesApiRequest(request) {
           kind: () => registryConnectionKind(registryConnectionId)
         }
       : undefined,
-    () => forwardHermesApiRequest(request, registryConnectionId)
+    async () => withUncoveredConnections(request, await forwardHermesApiRequest(request, registryConnectionId), isAllProfilesSessionListRequest(request?.method, request?.path) ? readDesktopConnectionsRegistry().connections : undefined, registryConnectionId)
   )
 }
 

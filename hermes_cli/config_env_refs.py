@@ -18,7 +18,7 @@ import re
 import sys
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any, Callable, Literal, Optional, TypeVar
+from typing import Any, Callable, Literal, Optional, TypeVar, cast
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -114,4 +114,4 @@ def one_override_scope_per_read(read: _F) -> _F:
         with ss.override_scope_read() if ss is not None else nullcontext():
             return read(*args, **kwargs)
 
-    return wrapper  # type: ignore[return-value]
+    return cast(_F, wrapper)

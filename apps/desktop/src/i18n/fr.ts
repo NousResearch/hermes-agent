@@ -20,6 +20,7 @@ import { frModelSettings } from './fr_model_settings'
 import { frNotices } from './fr_notices'
 import { frNotifications } from './fr_notifications'
 import { frOnboarding } from './fr_onboarding'
+import { frPersonalities } from './fr_personalities'
 import { frPluginPreviewAccess } from './fr_plugin_preview_access'
 import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
@@ -28,11 +29,20 @@ import { frProjects } from './fr_projects'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
+import { frUpdateWait } from './fr_update_wait'
 import { introFr } from './intro-fr'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
+  githubPrLink: {
+    stateMerged: 'Fusionnée',
+    stateOpen: 'Ouverte',
+    stateDraft: 'Brouillon',
+    stateClosed: 'Fermée',
+    branch: 'Branche',
+    privateRepo: 'Dépôt privé'
+  },
   simplifiedAgents: simplifiedAgentsCopy['fr'],
   gatewayGroupOpen: {
     opening: 'Ouverture de la discussion de groupe…',
@@ -381,6 +391,11 @@ export const frOverrides = {
     on: 'Activé',
     off: 'Désactivé'
   },
+  chatAgentChip: {
+    hideAgentName: 'Masquer le nom de l’agent',
+    showAgentName: 'Afficher le nom de l’agent'
+  },
+
   fileMenu: {
     revealFinder: 'Afficher dans le Finder',
     revealExplorer: "Afficher dans l'Explorateur de fichiers",
@@ -702,6 +717,7 @@ export const frOverrides = {
   },
   settings: {
     memoryLayers: frMemoryLayers,
+    personalities: frPersonalities,
     subpages: {
       appearanceTheme: 'Thème',
       appearanceTypography: 'Typographie',
@@ -806,6 +822,7 @@ export const frOverrides = {
         runtime: "à l'exécution"
       },
       installModal: {
+        runInBackground: 'Exécuter en arrière-plan',
         installFromGit: 'Installer depuis Git',
         reviewRepository: 'Examiner le dépôt',
         repoPlaceholder: 'https://github.com/proprietaire/depot',
@@ -1685,7 +1702,11 @@ export const frOverrides = {
       updateAllRunning: 'Mise à jour de toutes les instances…',
       updateAllDone: 'Mises à jour envoyées',
       updateAllFailed: "L'envoi groupé des mises à jour a échoué",
+      updateAllConfirmTitle: 'Mettre à jour Hermes partout ?',
+      updateAllConfirmDesc:
+        'Hermes est mis à jour et redémarré sur chacun d’eux. Les tours en cours s’arrêtent jusqu’à son retour.',
       updateSkippedCloud: 'Gérée par Hermes Cloud',
+      updateSkippedTargetChanged: 'Non mise à jour : elle pointe désormais vers une autre adresse que celle confirmée',
       kindLocal: 'Locale',
       kindRemote: 'Gateway distante',
       kindCloud: 'Hermes Cloud',
@@ -2339,6 +2360,10 @@ export const frOverrides = {
       updateDirFailed: 'Impossible de mettre à jour le répertoire par défaut',
       clearDirFailed: 'Impossible de vider le répertoire par défaut'
     },
+    backup: {
+      unavailableHere:
+        'Indisponible pour cet agent : ses réglages sont stockés dans une configuration distante plutôt que dans un fichier de réglages sur sa machine, et la sauvegarde comme le transfert copient ce fichier.'
+    },
     toolsets: {
       loadingConfig: 'Chargement de la configuration',
       savedTitle: 'Identifiant enregistré',
@@ -2438,6 +2463,10 @@ export const frOverrides = {
           "Les commandes de terminal s'exécutent maintenant localement. S'applique aux nouvelles sessions."
       },
       browserRealProfile: {
+        unavailable:
+          "Indisponible : la machine qui exécute Hermes n'a ni Chrome, ni Edge, ni Brave, ni Chromium comme navigateur par défaut, il n'y a donc aucun profil à copier. Les agents cloud n'en ont jamais.",
+        unavailableNoProfile:
+          "Pas encore disponible : le navigateur par défaut de la machine qui exécute Hermes n'a jamais été ouvert, il n'a donc aucun profil à copier. Ouvrez-le une fois pour en créer un, puis revenez.",
         label: 'Utiliser mon profil de navigateur réel',
         description:
           "Copie les identifiants de connexion et les cookies de votre navigateur par défaut dans un instantané géré que l'agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n'est jamais ouvert directement. S'applique aux nouvelles sessions.",
@@ -2570,6 +2599,13 @@ export const frOverrides = {
       emptyHint: 'Parcourez le catalogue ci-dessous pour installer un plugin vérifié en un clic.',
       loadFailed: "Impossible de charger les plugins de l'agent",
       toggleFailed: name => `Impossible de modifier l'état de ${name}`,
+      restartRequired: 'Redémarrage requis',
+      restartRequiredTip: 'Redémarrez Hermes pour que ce plugin prenne effet.',
+      restartRequiredToast: (name: string) => `${name} est activé. Redémarrez Hermes pour qu’il prenne effet.`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} nécessite un redémarrage de Hermes pour prendre effet.`
+          : `${count} plugins nécessitent un redémarrage de Hermes pour prendre effet : ${names}.`,
       toolsetOn: (name: string, profile: string) => `Outils agent de ${name} activés pour ${profile}`,
       toolsetOff: (name: string, profile: string) => `Outils agent de ${name} désactivés pour ${profile}`,
       toolsetToggleFailed: (name: string) =>
@@ -2979,6 +3015,18 @@ export const frOverrides = {
     }
   },
   messaging: {
+    sections: { setUp: 'Configuré', notSetUp: 'Non configuré' },
+    manage: 'Gérer',
+    setUp: 'Configurer',
+    filter: 'Filtrer',
+    filterShow: 'Afficher',
+    clearSearch: 'Effacer la recherche',
+    waitingChip: count => `${count} en attente`,
+    turnOn: name => `Activer ${name}`,
+    noChanges: 'Aucune modification à enregistrer',
+    emptyTitle: 'Aucune plateforme de messagerie trouvée',
+    emptyQuery: query => `Aucune plateforme ne correspond à « ${query} ».`,
+    emptyBody: 'Essayez une autre recherche ou un autre filtre.',
     catalog: {
       sectionTitle: 'Disponibles à installer',
       badges: { official: 'Officiel', verified: 'Vérifié' },
@@ -3037,6 +3085,8 @@ export const frOverrides = {
     replaceValue: 'Remplacer la valeur actuelle',
     openDocs: 'Ouvrir la documentation',
     clearField: key => `Effacer ${key}`,
+    clearConfirmTitle: key => `Effacer ${key} ?`,
+    clearConfirmDesc: platform => `${platform} perd cette valeur enregistrée. Collez-la à nouveau pour la restaurer.`,
     addListEntry: 'Ajouter',
     removeListEntry: 'Retirer',
     listEntryPlaceholder: 'Saisir un identifiant',
@@ -3091,6 +3141,9 @@ export const frOverrides = {
       linkedAccounts: 'Comptes associés',
       unlink: 'Dissocier',
       unlinkFailed: 'Impossible de dissocier ce compte',
+      unlinkConfirmTitle: 'Dissocier ce compte ?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} ne pourra plus écrire à Hermes sur ${platform} tant qu’il n’est pas de nouveau associé.`,
       stepOpen: (platform: string) => `1. Scannez le code avec votre téléphone ou ouvrez le bot dans ${platform}.`,
       stepSend: '2. Envoyez ce message au bot depuis le compte à associer :',
       open: (platform: string) => `Ouvrir ${platform}`,
@@ -3794,6 +3847,7 @@ export const frOverrides = {
     showMoreIn: (count, label) => `Afficher ${count} de plus dans ${label}`,
     loading: 'Chargement…',
     loadMore: 'Charger plus',
+    loadOlder: 'Charger plus anciens',
     loadCount: step => `Charger ${step} de plus`,
     messageCount: count => `${count} ${count === 1 ? 'message' : 'messages'}`,
     toolCallCount: count => `${count} ${count === 1 ? "appel d'outil" : "appels d'outil"}`,
@@ -4112,6 +4166,8 @@ export const frOverrides = {
     showStack: 'Afficher la pile d’état',
     agents: 'Agents',
     background: count => `${count} arrière-plan`,
+    backgroundTask: 'Tâche en arrière-plan',
+    subagent: 'Sous-agent',
     goalActive: 'Objectif actif',
     goalBlocked: 'Objectif bloqué',
     goalDone: 'Objectif terminé',
@@ -4260,6 +4316,10 @@ export const frOverrides = {
       branchOffFrom: base => `Nouvelle branche à partir de ${base}`,
       switchTo: branch => `Basculer vers ${branch}`,
       switchFailed: branch => `Impossible de basculer vers ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}, extraite dans ${folder}`,
+      sessionBranches: count => (count === 1 ? '1 branche' : `${count} branches`),
+      sessionBranchesTitle: 'Branches sur lesquelles travaille ce chat',
+      mainLane: 'Ce chat',
       worktrees: 'Worktrees'
     }
   },
@@ -4422,6 +4482,7 @@ export const frOverrides = {
     changeLogOther: 'Autres améliorations',
     changeLogFallbackLabel: 'Dans cette mise à jour',
     changeLogFallbackItem: 'Améliorations et corrections',
+    wait: frUpdateWait,
     applyStatus: {
       preparing: 'Mise à jour du backend…',
       pulling: 'Mise à jour du backend…',
@@ -4681,7 +4742,8 @@ export const frOverrides = {
       updateFailed: "Échec de la mise à jour de l'option du modèle",
       fastFailed: 'Échec de la mise à jour du mode rapide',
       daybreak: 'Daybreak',
-      daybreakFailed: 'Échec de la mise à jour de Daybreak'
+      daybreakFailed: 'Échec de la mise à jour de Daybreak',
+      extendedContext: (size: string) => `Contexte ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'Connexion',
@@ -4701,6 +4763,16 @@ export const frOverrides = {
       viewAllLogs: 'Voir tous les journaux →',
       messagingPlatforms: 'Plateformes de messagerie',
       machineStatus: (machine, status) => `État de ${machine} : ${status}`,
+
+      address: 'Adresse',
+      deviceActions: device => `Détails et actions de l’appareil : ${device}`,
+      expandAgentsFor: device => `Développer les agents de ${device}`,
+      collapseAgentsFor: device => `Réduire les agents de ${device}`,
+      openInSettings: 'Ouvrir dans les réglages',
+      ordering: 'Ordre',
+      troubleshootConnection: 'Résoudre les problèmes de connexion',
+      viewActivity: 'Voir l’activité',
+      reconnectDevice: 'Reconnecter cet appareil',
       checkAgain: 'Vérifier à nouveau',
       switchToMachine: 'Passer à cette passerelle',
       machineSettings: 'Passerelles',
@@ -5281,6 +5353,8 @@ export const frOverrides = {
       contentRefusedNotice: 'Ce message a été refusé par le filtre de sécurité du modèle — essayez une autre requête.',
       editMessage: 'Modifier le message',
       expandMessage: 'Développer le message',
+      pinPrompts: 'Épingler les messages',
+      unpinPrompts: 'Désépingler les messages',
       scrollToBottom: 'Défiler vers le bas',
       stop: 'Arrêter',
       restorePrevious: 'Restaurer le point de contrôle précédent',
@@ -5362,6 +5436,7 @@ export const frOverrides = {
       copyFile: 'Copier le fichier',
       copyPath: 'Copier le chemin',
       failedCalls: count => `${count} appel${count === 1 ? '' : 's'} d'outil en échec`,
+      notRecordedCalls: (count: number) => `${count} autre${count === 1 ? '' : 's'} appel${count === 1 ? '' : 's'} d'outil non enregistré${count === 1 ? '' : 's'}`,
       skillActivity: {
         loading: 'Chargement du skill',
         loaded: 'Skill chargé',
@@ -5388,6 +5463,12 @@ export const frOverrides = {
       resultUnavailable: 'Résultat indisponible',
       resultInterrupted: 'Interrompu',
       memoryWriteNoted: 'Écriture en mémoire enregistrée',
+      previewSummary: size => `Aperçu (${size} au total)`,
+      previewSummaryUnknown: 'Aperçu affiché',
+      showAllOutput: 'Tout afficher',
+      loadingFullOutput: 'Chargement…',
+      loadFullOutputFailed: 'Impossible de charger la sortie complète',
+      retryLoadFullOutput: 'Réessayer',
       actions: {
         read: 'Lu',
         reading: 'Lecture en cours',
@@ -5605,6 +5686,7 @@ export const frOverrides = {
     setProfileFailed: 'Échec de la définition du profil',
     sttDisabled: 'La reconnaissance vocale est désactivée dans les paramètres.',
     stopFailed: "Échec de l'arrêt",
+    stopRetry: 'Réessayer',
     regenerateFailed: 'Échec de la régénération',
     editFailed: 'Échec de la modification',
     editTurnUnavailable:

@@ -1,8 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
-import { getToolsets, setToolsetEnabled } from '@/api/toolsets'
 import { settingsOwnerElsewhere } from '@/app/settings/profile-scope'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -22,12 +22,17 @@ import { discoverRuntimePlugins, uninstallDiskPlugin } from '@/contrib/runtime-l
 import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settings-pages'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { DESKTOP_PLUGIN_TOOLSETS } from '@/lib/desktop-toolsets'
 import { triggerHaptic } from '@/lib/haptics'
-import { CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw } from '@/lib/icons'
+import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw } from '@/lib/icons'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
+import {
+  $agentPluginsPendingRestart,
+  agentPluginRestartNotificationId,
+  isAgentPluginRestartRequired,
+  pendingRestartKeysInScope
+} from '@/store/agent-plugin-restart'
 import { removeDesktopPluginHalf } from '@/store/agent-plugins'
 import {
   $agentPluginBusy,
@@ -38,6 +43,7 @@ import {
   $agentPluginsStatus,
   type AgentPluginRow,
   type AgentPluginServerState,
+  type AgentPluginToggleResult,
   type GatewayRequest,
   isCurrentAgentPluginRequest,
   isDesktopRelevantPlugin,
@@ -60,6 +66,7 @@ import {
 import { $connection, $gatewayState } from '@/store/session'
 import { $capabilitiesManagedPerAgent } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
+import { $gatewayRestarting, runGatewayRestart } from '@/store/system-actions'
 
 import { Pill } from '../../settings/primitives'
 import { useSettingsOwner } from '../../settings/profile-scope'
@@ -69,8 +76,8 @@ import { CatalogAlert } from '../catalog/catalog-alert'
 import { CatalogBrowser } from '../catalog/catalog-browser'
 import { type CatalogEntry, parseCatalog } from '../catalog/catalog-data'
 import { CatalogSwitch } from '../catalog/catalog-switch'
-import { TOOLSETS_QUERY_KEY } from '../toolsets/toolsets-data'
 
+import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
@@ -356,6 +363,79 @@ function PackageSettingsButton({ pkg, scope }: PackageSettingsButtonProps) {
   )
 }
 
+function PluginRestartBadge() {
+  const { t } = useI18n()
+  const p = t.skills.plugins
+
+  return (
+    <Tip label={p.restartRequiredTip}>
+      <span className="inline-flex shrink-0">
+        <Pill data-slot="plugin-restart-badge" tone="warn">
+          <AlertTriangle aria-hidden className="size-3" />
+          {p.restartRequired}
+        </Pill>
+      </span>
+    </Tip>
+  )
+}
+
+function PluginRestartBanner({
+  agentLayout,
+  names,
+  onRestart,
+  restarting
+}: {
+  agentLayout: boolean
+  names: string[]
+  onRestart: () => void
+  restarting: boolean
+}) {
+  const { t } = useI18n()
+  const p = t.skills.plugins
+
+  return (
+    <Alert
+      className={cn(
+        'items-center border-amber-500/40 bg-amber-500/10 text-foreground [&>svg]:mt-0 [&>svg]:text-amber-600 dark:[&>svg]:text-amber-300',
+        !agentLayout && 'mx-6 mt-3 w-auto shrink-0'
+      )}
+      data-slot="plugin-restart-banner"
+      variant="warning"
+    >
+      <AlertTriangle />
+      <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-2 text-foreground">
+        <span>{p.restartRequiredBanner(names.length, names.join(', '))}</span>
+        <Button disabled={restarting} onClick={onRestart} size="sm" variant="secondary">
+          <RefreshCw className={restarting ? 'animate-spin' : undefined} />
+          {restarting ? t.messaging.restarting : t.commandCenter.restartGateway}
+        </Button>
+      </AlertDescription>
+    </Alert>
+  )
+}
+
+function PluginRestartInlineNotice({ onRestart, restarting }: { onRestart: () => void; restarting: boolean }) {
+  const { t } = useI18n()
+  const p = t.skills.plugins
+
+  return (
+    <div
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground"
+      data-slot="plugin-restart-notice"
+      role="status"
+    >
+      <span className="inline-flex min-w-0 items-center gap-2">
+        <AlertTriangle aria-hidden className="size-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
+        <span>{p.restartRequiredTip}</span>
+      </span>
+      <Button disabled={restarting} onClick={onRestart} size="xs" variant="secondary">
+        <RefreshCw className={restarting ? 'animate-spin' : undefined} />
+        {restarting ? t.messaging.restarting : t.commandCenter.restartGateway}
+      </Button>
+    </div>
+  )
+}
+
 function PackageRow({
   pkg,
   scope,
@@ -367,7 +447,8 @@ function PackageRow({
   onAgentUpdate,
   onAgentRemove,
   onDesktopRemove,
-  agentControls
+  agentControls,
+  restartNotice
 }: {
   pkg: PluginPackage
   scope: null | string
@@ -380,6 +461,7 @@ function PackageRow({
   onAgentRemove: (row: AgentPluginRow, desktop: null | PluginRecord) => void
   onDesktopRemove: (record: PluginRecord) => void
   agentControls: boolean
+  restartNotice?: ReactNode
 }) {
   const { t } = useI18n()
   const owner = useSettingsOwner()
@@ -398,59 +480,10 @@ function PackageRow({
   // no agent package behind it) is deleted by Electron. A unified package's
   // desktop half is not offered here: uninstalling the agent half prunes it.
   const desktopRemovable = desktop?.kind === 'disk' && !desktop.packageName && !agent
+  const toggleDesktop = useDesktopPluginToggle()
   // Electron's desktop-half reconcile only walks THIS machine's homes, so a
   // package installed on a remote backend can never materialize here (#114079).
   const remoteBackend = useStore($connection)?.mode === 'remote'
-
-  // #96969: when the feature's agent-side tools live in a toolset (the
-  // built-in Kanban board has no agent-plugin half), the Desktop switch flips
-  // that per-profile opt-in with the panel, through the same
-  // PUT /api/tools/toolsets/{name} the Toolsets tab uses. The backend write
-  // goes first and the panel follows what the backend actually holds, so a
-  // failed write can't leave the two halves disagreeing. A rejected PUT may
-  // still have committed (a timeout leaves it unknown), so re-read instead of
-  // assuming a rollback; if even that fails the panel stays put and the
-  // switch is live again for a retry. Both shells: an agent's own Tools page
-  // still overrides the toolset per agent.
-  const toggleDesktop = async (id: string, on: boolean) => {
-    const toolset = DESKTOP_PLUGIN_TOOLSETS[id]
-
-    if (!toolset) {
-      return setPluginEnabled(id, on)
-    }
-
-    setDesktopBusy(true)
-
-    try {
-      let toolsetOn: boolean | undefined
-
-      try {
-        await setToolsetEnabled(toolset, on, profile)
-        toolsetOn = on
-      } catch (err) {
-        toolsetOn = await getToolsets(profile).then(
-          list => list.find(row => row.name === toolset)?.enabled,
-          () => undefined
-        )
-
-        if (toolsetOn !== on) {
-          notifyError(err, p.toolsetToggleFailed(pkg.name))
-        }
-      }
-
-      void queryClient.invalidateQueries({ queryKey: TOOLSETS_QUERY_KEY })
-
-      if (toolsetOn === on) {
-        await setPluginEnabled(id, on)
-        notify({
-          kind: 'success',
-          message: on ? p.toolsetOn(pkg.name, scopeLabel) : p.toolsetOff(pkg.name, scopeLabel)
-        })
-      }
-    } finally {
-      setDesktopBusy(false)
-    }
-  }
 
   return (
     <>
@@ -516,7 +549,9 @@ function PackageRow({
         {/* The two halves. Desktop is app-level and reads the same whichever
           profile is selected; Agent follows the selector. A half the package
           lacks shows a dash; a half it has but which is missing on this side
-          shows the install affordance. */}
+          shows the install affordance. An agent's own page switches a
+          desktop-only package from its row instead (app-wide, like the row's
+          Uninstall). */}
         {!owner && (
           <HalfCell label={p.halfDesktop}>
             {desktop ? (
@@ -526,7 +561,8 @@ function PackageRow({
                 disabled={desktopBusy}
                 onCheckedChange={on => {
                   triggerHaptic('selection')
-                  void toggleDesktop(desktop.id, on)
+                  setDesktopBusy(true)
+                  void toggleDesktop(desktop, on, profile, scopeLabel).finally(() => setDesktopBusy(false))
                 }}
               />
             ) : pkg.desktopMissing ? (
@@ -590,6 +626,8 @@ function PackageRow({
             <Dash />
           )}
         </HalfCell>
+
+        {restartNotice}
 
         {/* Uninstall lives here, not on the card: the card only installs (+)
           and switches. Bundled and pip plugins have no row. */}
@@ -797,7 +835,9 @@ export const PluginsTab = memo(function PluginsTab({
   onQueryChange,
   agentControls = true,
   agentLayout = false,
-  installedOnly = false
+  installedOnly = false,
+  drilldownActive = false,
+  onDrilldownChange
 }: {
   profile: ProfileScope
   query?: string
@@ -811,12 +851,17 @@ export const PluginsTab = memo(function PluginsTab({
   /** The agent's own settings page: what it has installed, nothing to install. A dialog that embeds
    *  the agent layout (creating or editing a bot) keeps the library and its ways in. */
   installedOnly?: boolean
+  /** A category drill-down owns the page header while open. */
+  drilldownActive?: boolean
+  onDrilldownChange?: (active: boolean) => void
 }) {
   const { t } = useI18n()
   const owner = useSettingsOwner()
   const redesigned = useStore($capabilitiesManagedPerAgent)
   const p = t.skills.plugins
   const requestGateway = useSettingsGatewayRequest()
+  const toggleDesktopPlugin = useDesktopPluginToggle()
+  const [desktopBusyId, setDesktopBusyId] = useState<string | null>(null)
 
   const desktopRecords = useStore($pluginRecords)
   const loadedRows = useStore($agentPlugins)
@@ -828,9 +873,45 @@ export const PluginsTab = memo(function PluginsTab({
   const error = useStore($agentPluginsError)
   const gatewayState = useStore($gatewayState)
   const busyKey = useStore($agentPluginBusy)
+  const pendingRestart = useStore($agentPluginsPendingRestart)
+  const restarting = useStore($gatewayRestarting)
 
   const scope = profileParam(profile)
   const label = scopeLabel ?? scope ?? t.skills.plugins.defaultProfile
+
+  // Restart the gateway these toggles reached: an embedded owner's, on its connection; otherwise the
+  // active socket's, for the profile the requests named (unset → the active one). A classic scope
+  // selector's connection is not where `requestGateway` sent them.
+  const triggerRestart = useCallback(() => {
+    void runGatewayRestart(owner ?? scope ?? undefined)
+  }, [owner, scope])
+
+  const notifyIfRestartRequired = useCallback(
+    (key: string, name: string, result: AgentPluginToggleResult, enable: boolean) => {
+      // Only a reply that marked the entry raises its toast: one the store dropped (it predates a teardown) does not.
+      const pending = isAgentPluginRestartRequired(
+        $agentPluginsPendingRestart.get(),
+        key,
+        scope,
+        requestGateway.ownerKey
+      )
+
+      if (!enable || !result.ok || !result.restartPending || !pending) {
+        return
+      }
+
+      notify({
+        id: agentPluginRestartNotificationId(key, scope, requestGateway.ownerKey),
+        kind: 'warning',
+        message: p.restartRequiredToast(name),
+        action: {
+          label: t.commandCenter.restartGateway,
+          onClick: triggerRestart
+        }
+      })
+    },
+    [p, requestGateway.ownerKey, scope, t.commandCenter.restartGateway, triggerRestart]
+  )
 
   useEffect(() => {
     if (gatewayState === 'open') {
@@ -838,9 +919,14 @@ export const PluginsTab = memo(function PluginsTab({
     }
   }, [requestGateway, scope, gatewayState])
 
+  // An agent's Plugins page splits the app's desktop plugins into their own
+  // "Runs in the app" section (agent-catalog-sections.ts): they are app-wide,
+  // user-toggleable, and never agent-owned copies. This is the same inventory
+  // the classic page lists — a unified package's desktop half joins its agent
+  // package, and a standalone desktop plugin keeps its own row.
   const packages = useMemo(
-    () => mergePluginPackages(owner ? [] : Object.values(desktopRecords), agentRows.filter(isDesktopRelevantPlugin)),
-    [agentRows, desktopRecords, owner]
+    () => mergePluginPackages(Object.values(desktopRecords), agentRows.filter(isDesktopRelevantPlugin)),
+    [agentRows, desktopRecords]
   )
 
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null)
@@ -1005,13 +1091,31 @@ export const PluginsTab = memo(function PluginsTab({
   // override on top of what the inventory set.
   const perAgent = redesigned && agentControls
 
+  const toggleListedDesktop = useCallback(
+    (record: PluginRecord, on: boolean) => {
+      setDesktopBusyId(record.id)
+      void toggleDesktopPlugin(record, on, profile, label).finally(() => setDesktopBusyId(null))
+    },
+    [label, profile, toggleDesktopPlugin]
+  )
+
   const packageSwitch = useCallback(
     (pkg: PluginPackage) => {
       const { agent, desktop } = pkg
+      // A desktop-only package has no agent half, so its switch is the desktop
+      // plugin's own — plus the toolset it gates on THIS agent's backend.
+      const desktopOnly = Boolean(owner && !agent && desktop)
 
       const setEnabled = (enable: boolean) => {
         if (agent?.key) {
-          void toggleAgentPlugin(requestGateway, agent.key, enable, p.toggleFailed(agent.name), scope)
+          const agentKey = agent.key
+          void toggleAgentPlugin(requestGateway, agentKey, enable, p.toggleFailed(agent.name), scope).then(result =>
+            notifyIfRestartRequired(agentKey, pkg.name, result, enable)
+          )
+        } else if (desktopOnly && desktop) {
+          toggleListedDesktop(desktop, enable)
+
+          return
         }
 
         if (!perAgent && desktop) {
@@ -1022,24 +1126,58 @@ export const PluginsTab = memo(function PluginsTab({
       // On only when every half it actuates is on: a package whose desktop half
       // is off (pane missing) must not read On just because its agent half is.
       const on = perAgent
-        ? agent?.status === 'enabled'
+        ? agent
+          ? agent.status === 'enabled'
+          : desktop?.status !== 'disabled'
         : (!agent || agent.status === 'enabled') && (!desktop || desktop.status !== 'disabled')
 
-      if (perAgent && !agent) {
+      if (perAgent && !agent && !desktopOnly) {
         return null
       }
 
-      return (
+      // The badge follows the agent half, as the banner and the detail notice do: a desktop half the user
+      // left off keeps the package switch off, but the agent half still waits on the restart.
+      const needsRestart = Boolean(
+        agent?.status === 'enabled' &&
+        agent.key &&
+        isAgentPluginRestartRequired(pendingRestart, agent.key, scope, requestGateway.ownerKey)
+      )
+
+      const control = (
         <CatalogSwitch
           aria-label={pkg.name}
           checked={on}
-          disabled={agent ? !agent.key || busyKey === (agent.key ?? agent.name) || busyKey === agent.name : false}
+          disabled={
+            agent
+              ? !agent.key || busyKey === (agent.key ?? agent.name) || busyKey === agent.name
+              : Boolean(desktop && desktopBusyId === desktop.id)
+          }
           onCheckedChange={setEnabled}
           size="xs"
         />
       )
+
+      return needsRestart ? (
+        <span className="inline-flex shrink-0 items-center gap-2">
+          <PluginRestartBadge />
+          {control}
+        </span>
+      ) : (
+        control
+      )
     },
-    [busyKey, p, perAgent, requestGateway, scope]
+    [
+      busyKey,
+      desktopBusyId,
+      notifyIfRestartRequired,
+      owner,
+      p,
+      pendingRestart,
+      perAgent,
+      requestGateway,
+      scope,
+      toggleListedDesktop
+    ]
   )
 
   const handleInstall = useCallback(
@@ -1057,37 +1195,73 @@ export const PluginsTab = memo(function PluginsTab({
 
       const { agent, desktop } = pkg
       // The agent's own page is its control surface: update and uninstall live on the row, not only
-      // in the detail pane (which keeps them too).
+      // in the detail pane (which keeps them too). A standalone desktop plugin's own Uninstall is the
+      // app-wide one — uninstalling its agent half would leave this row's folder behind.
       const canUpdate = Boolean(installedOnly && agent?.update_available)
       const canUninstall = Boolean(installedOnly && agent && removableAgentPlugin(agent))
-      const busy = agent ? busyKey === (agent.key ?? agent.name) || busyKey === agent.name : false
+      const desktopRemovable = Boolean(
+        installedOnly && desktop && desktop.kind === 'disk' && !desktop.packageName && !agent
+      )
+      const busy = agent
+        ? busyKey === (agent.key ?? agent.name) || busyKey === agent.name
+        : Boolean(desktop && desktopBusyId === desktop.id)
 
-      return agent && (canUpdate || canUninstall) ? (
-        <>
-          {canUpdate && (
-            <Button disabled={busy} onClick={() => handleAgentUpdate(agent)} size="xs" variant="textStrong">
-              {p.updateToPin(updateTargetLabel(agent))}
-            </Button>
-          )}
-          {canUninstall && (
+      if (agent && (canUpdate || canUninstall)) {
+        return (
+          <>
+            {canUpdate && (
+              <Button disabled={busy} onClick={() => handleAgentUpdate(agent)} size="xs" variant="textStrong">
+                {p.updateToPin(updateTargetLabel(agent))}
+              </Button>
+            )}
+            {canUninstall && (
+              <Button
+                aria-label={`${p.uninstall}: ${pkg.name}`}
+                className="text-destructive hover:text-destructive"
+                disabled={busy}
+                onClick={() => handleAgentRemove(agent, desktop ?? null)}
+                size="xs"
+                variant="text"
+              >
+                {p.uninstall}
+              </Button>
+            )}
+            {packageSwitch(pkg)}
+          </>
+        )
+      }
+
+      if (desktopRemovable && desktop) {
+        return (
+          <>
             <Button
               aria-label={`${p.uninstall}: ${pkg.name}`}
               className="text-destructive hover:text-destructive"
               disabled={busy}
-              onClick={() => handleAgentRemove(agent, desktop ?? null)}
+              onClick={() => handleDesktopRemove(desktop)}
               size="xs"
               variant="text"
             >
               {p.uninstall}
             </Button>
-          )}
-          {packageSwitch(pkg)}
-        </>
-      ) : (
-        packageSwitch(pkg)
-      )
+            {packageSwitch(pkg)}
+          </>
+        )
+      }
+
+      return packageSwitch(pkg)
     },
-    [busyKey, handleAgentRemove, handleAgentUpdate, installedOnly, p, packageById, packageSwitch]
+    [
+      busyKey,
+      desktopBusyId,
+      handleAgentRemove,
+      handleAgentUpdate,
+      handleDesktopRemove,
+      installedOnly,
+      p,
+      packageById,
+      packageSwitch
+    ]
   )
 
   const renderInstalledDetail = useCallback(
@@ -1099,6 +1273,11 @@ export const PluginsTab = memo(function PluginsTab({
       }
 
       const busy = pkg.agent ? busyKey === (pkg.agent.key ?? pkg.agent.name) || busyKey === pkg.agent.name : false
+      const needsRestart = Boolean(
+        pkg.agent?.status === 'enabled' &&
+          pkg.agent.key &&
+          isAgentPluginRestartRequired(pendingRestart, pkg.agent.key, scope, requestGateway.ownerKey)
+      )
 
       return (
         <PackageRow
@@ -1111,10 +1290,13 @@ export const PluginsTab = memo(function PluginsTab({
               return
             }
 
-            void toggleAgentPlugin(requestGateway, row.key, enable, p.toggleFailed(row.name), scope).then(ok => {
+            const rowKey = row.key
+            void toggleAgentPlugin(requestGateway, rowKey, enable, p.toggleFailed(row.name), scope).then(result => {
+              notifyIfRestartRequired(rowKey, pkg.name, result, enable)
+
               const half = pkg.desktop?.packageName
 
-              if (!perAgent && ok && enable && half) {
+              if (!perAgent && result.ok && enable && half) {
                 void enablePackageDesktopHalf(half, { keepUserChoice: true })
               }
             })
@@ -1123,6 +1305,9 @@ export const PluginsTab = memo(function PluginsTab({
           onDesktopRemove={handleDesktopRemove}
           pkg={pkg}
           profile={profile}
+          restartNotice={
+            needsRestart ? <PluginRestartInlineNotice onRestart={triggerRestart} restarting={restarting} /> : null
+          }
           scope={scope}
           scopeLabel={label}
           scopeSelector={scopeSelector}
@@ -1136,13 +1321,17 @@ export const PluginsTab = memo(function PluginsTab({
       handleAgentUpdate,
       handleDesktopRemove,
       label,
+      notifyIfRestartRequired,
       p,
       packageById,
+      pendingRestart,
       perAgent,
       profile,
       requestGateway,
+      restarting,
       scope,
-      scopeSelector
+      scopeSelector,
+      triggerRestart
     ]
   )
 
@@ -1157,8 +1346,22 @@ export const PluginsTab = memo(function PluginsTab({
     [installedOnly, owner, profile]
   )
 
-  const notice = useMemo(
-    () =>
+  const pendingRestartNames = useMemo(() => {
+    const keys = pendingRestartKeysInScope(pendingRestart, scope, requestGateway.ownerKey)
+
+    if (keys.length === 0) {
+      return []
+    }
+
+    const keySet = new Set(keys)
+
+    return packages
+      .filter(pkg => pkg.agent?.status === 'enabled' && pkg.agent.key && keySet.has(pkg.agent.key))
+      .map(pkg => pkg.name)
+  }, [packages, pendingRestart, requestGateway.ownerKey, scope])
+
+  const notice = useMemo(() => {
+    const loadAlert =
       status === 'error' ? (
         <CatalogAlert
           onRetry={() => void loadAgentPlugins(requestGateway, scope)}
@@ -1167,17 +1370,39 @@ export const PluginsTab = memo(function PluginsTab({
         >
           {error}
         </CatalogAlert>
-      ) : null,
-    [error, p.loadFailed, requestGateway, scope, status, t.catalog.retry]
-  )
+      ) : null
+
+    const restartAlert =
+      pendingRestartNames.length > 0 ? (
+        <PluginRestartBanner
+          agentLayout={agentLayout}
+          names={pendingRestartNames}
+          onRestart={triggerRestart}
+          restarting={restarting}
+        />
+      ) : null
+
+    if (!loadAlert && !restartAlert) {
+      return null
+    }
+
+    return (
+      <>
+        {loadAlert}
+        {restartAlert}
+      </>
+    )
+  }, [agentLayout, error, p.loadFailed, pendingRestartNames, requestGateway, restarting, scope, status, t.catalog.retry, triggerRestart])
 
   return (
     <CatalogBrowser
       agentLayout={agentLayout}
+      drilldownActive={drilldownActive}
       // Installing is the Capabilities page's, which reaches only the open machine's agents: an agent
       // on another machine keeps its one way in here.
       headerActions={headerActions}
       installedEntries={installedEntries}
+      installedFailed={status === 'error'}
       // An agent's own Plugins page is its installed plugins and nothing else, like a phone's list
       // of installed apps: switch one, or uninstall it. Installing is the Capabilities page's.
       installedOnly={installedOnly}
@@ -1186,6 +1411,7 @@ export const PluginsTab = memo(function PluginsTab({
       kind="plugins"
       matchInstalled={matchInstalled}
       notice={notice}
+      onDrilldownChange={onDrilldownChange}
       // A plugin row's `source` IS its catalog tier (catalog-data.ts::catalogEntry);
       // CatalogEntry has no `tier` field, so don't "fix" this to entry.tier.
       onInstall={handleInstall}

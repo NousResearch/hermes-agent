@@ -11,11 +11,18 @@ import { Codicon } from '@/components/ui/codicon'
 import { ErrorState } from '@/components/ui/error-state'
 import { SearchField } from '@/components/ui/search-field'
 import { useI18n } from '@/i18n'
+import { ChevronDown } from '@/lib/icons'
+import { useBots } from '@/plugins/hermes-bots/i18n'
+import { createBotSection } from '@/plugins/hermes-bots/user-sections'
+import { SectionNameDialog } from '@/plugins/hermes-bots/user-sections-ui'
+import { $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { $profiles, refreshProfiles } from '@/store/profile'
 
+import { type AgentSectionBlock, useAgentSections } from '../chat/sidebar/agent-sections'
+import { useBotModeLoaded } from '../chat/sidebar/simplified-bot-chat-row'
 import { useFleetRoster } from '../chat/sidebar/use-fleet-roster'
 import { type SimplifiedAgent, useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
 import { usePageFrameCopy } from '../overlays/page-frame-copy'
@@ -23,7 +30,7 @@ import { AgentsFrameFallback } from '../overlays/page-frame-fallback'
 import { PageSidebarCaption, PageSidebarList, PageSidebarPanel, PageSidebarRow } from '../overlays/page-sidebar'
 import { Panel, PanelEmpty } from '../overlays/panel'
 import { PageHeader } from '../redesign/page-header'
-import { PageCard, PageSection } from '../redesign/page-section'
+import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 import { SETTINGS_ROUTE } from '../routes'
 
 import { isDefaultAgent } from './default-agent'
@@ -200,6 +207,80 @@ function AgentDirectoryGrid({ agents, isDefault }: Omit<AgentRowsProps, 'selecte
   )
 }
 
+interface AgentDirectorySectionsProps extends Omit<AgentRowsProps, 'agents' | 'selected'> {
+  blocks: AgentSectionBlock[]
+  /** A search holds every section open and drops the ones it emptied. */
+  searching: boolean
+}
+
+/** The grid split into Bot Mode's roster sections, in their stored order with unfiled agents last,
+ *  each a disclosure whose state persists with the sidebar's own. An empty section keeps its heading
+ *  (it is somewhere the user made); an empty Unassigned does not. */
+function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectorySectionsProps) {
+  const b = useBots()
+  const { t } = useI18n()
+  const expanded = useStore($sidebarAgentExpanded)
+
+  return blocks
+    .filter(block => block.rows.length > 0 || (block.id && !searching))
+    .map(block => {
+      const id = JSON.stringify(['agents-page-section', block.id])
+      const open = searching || (expanded[id] ?? true)
+      const name = block.name || b.sections.unassigned
+
+      return (
+        <div aria-label={name} className="agent-directory-group" key={block.key} role="group">
+          <PageSectionHeader
+            heading="h3"
+            meta={block.rows.length}
+            title={
+              <button
+                aria-expanded={open}
+                aria-label={`${open ? t.common.collapse : t.common.expand}: ${name}`}
+                className="agent-directory-group-toggle"
+                disabled={searching}
+                onClick={() => $sidebarAgentExpanded.set({ ...$sidebarAgentExpanded.get(), [id]: !open })}
+                type="button"
+              >
+                <span className="agent-directory-group-name">{name}</span>
+                <ChevronDown aria-hidden className="agent-directory-group-chevron" />
+              </button>
+            }
+          />
+          {open && block.rows.length > 0 && <AgentDirectoryGrid agents={block.rows} isDefault={isDefault} />}
+        </div>
+      )
+    })
+}
+
+/** Bot Mode's New section, from the Bots pane's own dialog and action: an empty section the agents'
+ *  menus then file into. Offered only while Bot Mode is loaded. */
+function NewSectionButton() {
+  const b = useBots()
+  const botMode = useBotModeLoaded()
+  const [open, setOpen] = useState(false)
+
+  if (!botMode) {
+    return null
+  }
+
+  return (
+    <>
+      <Button onClick={() => setOpen(true)} variant="secondary">
+        <Codicon name="new-folder" />
+        {b.sections.newSection}
+      </Button>
+      <SectionNameDialog
+        initialName=""
+        mode="create"
+        onOpenChange={setOpen}
+        onSubmit={name => createBotSection(name)}
+        open={open}
+      />
+    </>
+  )
+}
+
 /** The Agents destination (HADESK-265 §6 / Figma 2663:15013): lands directly on the full-page
  *  2-column Agents surface; selecting an agent opens its full-page view with an Agents / breadcrumb. */
 export function AgentDirectory({ onClose }: { onClose: () => void }) {
@@ -208,9 +289,11 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
   const { agents, isDefault, failed, retry } = useAgentRoster()
+  const sectionsOf = useAgentSections()
 
   const headerActions = (
     <div className="flex items-center gap-3">
+      <NewSectionButton />
       <Button
         onClick={() => void import('@/store/profile-share').then(mod => mod.runImportProfileFlow())}
         variant="secondary"
@@ -257,6 +340,8 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
           <PageSection meta={visible.length} title="Your agents">
             {visible.length === 0 ? (
               <PanelEmpty title={t.commandCenter.noResults} />
+            ) : sectionsOf ? (
+              <AgentDirectorySections blocks={sectionsOf(visible)} isDefault={isDefault} searching={Boolean(needle)} />
             ) : (
               <AgentDirectoryGrid agents={visible} isDefault={isDefault} />
             )}

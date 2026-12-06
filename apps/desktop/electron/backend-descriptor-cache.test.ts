@@ -94,7 +94,9 @@ describe('retiring the descriptor a redial found stale', () => {
 })
 
 describe('retiring a named profile that rides an SSH connection\'s default backend', () => {
-  const endpoint = { instance_id: 'gw-1', transport: 'ssh' }
+  // A default attached to the host's gateway (`transport: 'ssh'`) is not shared any more
+  // (ssh-gateway-named-profile.test.ts); the retire rule still holds for a shared default.
+  const endpoint = { instance_id: 'gw-1' }
   const scope = (profile: string) => backendScopeKey('box', profile)
 
   async function pooledDefault() {

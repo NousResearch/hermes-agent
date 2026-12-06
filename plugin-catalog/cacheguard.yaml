@@ -1,8 +1,8 @@
 name: cacheguard
 title: Cacheguard
 repo: https://github.com/AIverflow/hermes-cacheguard
-sha: 2b251216b8aded651135355de9b4074f9323bbaa
-version: "0.8.0"
+sha: cd10b3d5ec35b6c9adc5598cc3e00ba9ddab2937
+version: "0.8.1"
 description: >-
   After a reply that lost the provider's prompt cache, shows how many tokens were rebilled and why: a pause,
   changed tools, system prompt, reasoning or messages, Hermes compacted the chat, a model change, or no visible
@@ -25,10 +25,10 @@ description: >-
   blocked.json (hashes of provider-change BLOCKED replies) and two marker files. /cacheguard reset deletes them.
   Unattended runs (cron, kanban, subagents, curator, API server, webhooks) pass through untouched; one-shot runs
   (-Q, -z, --oneshot) and runs with no screen (chat -q) are never blocked. Private Hermes names:
-  agent.usage_pricing.normalize_usage (cache token counts), tools.approval_context._is_single_query_approval_context
-  (no-screen check), the provider and model normalizers and fallback chain reader in hermes_cli, and the /model
-  switch note. If one is missing, the plugin says so in /cacheguard and does less: no result lines, or that change
-  is not blocked.
+  agent.usage_pricing.normalize_usage (cache token counts), approval.context._is_single_query_approval_context
+  (no-screen check; tools.approval_context before Hermes 0.23.6), the provider and model normalizers and fallback
+  chain reader in hermes_cli, and the /model switch note. If one is missing, the plugin says so in /cacheguard and
+  does less: no result lines, or that change is not blocked.
 maintainer: AIverflow
 tier: community
 category: tools

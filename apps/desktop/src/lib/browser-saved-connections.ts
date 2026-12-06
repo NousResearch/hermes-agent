@@ -8,7 +8,7 @@ import type {
   HermesConnection
 } from '@/global'
 import { createServedProfiles, SERVED_SET_READ_TIMEOUT_MS, type ServedProfiles } from '@/lib/browser-served-profiles'
-import { browserApi, type BrowserBootstrap, websocketUrl } from '@/lib/browser-transport'
+import { browserApi, BrowserApiError, type BrowserBootstrap, websocketUrl } from '@/lib/browser-transport'
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
 /**
@@ -37,7 +37,10 @@ const ROUTE = '/api/gateway-connections'
 
 /** The sockets a relayed connection opens; each is admitted here by this gateway's relay ticket. */
 export type RelayedSocketPath =
-  '/api/audio/speak-stream' | '/api/audio/transcribe-stream' | '/api/host-terminal' | '/api/ws'
+  | '/api/audio/speak-stream'
+  | '/api/audio/transcribe-stream'
+  | '/api/host-terminal'
+  | '/api/ws'
 
 export function relayBasePath(bootstrap: BrowserBootstrap, connectionId: string): string {
   return `${bootstrap.basePath}/api/relay/${encodeURIComponent(connectionId)}`
@@ -50,7 +53,60 @@ export function relayBootstrap(bootstrap: BrowserBootstrap, connectionId: string
 
 // What makes a saved connection dial somewhere else: a change here disposes and re-dials its sockets.
 const dialKey = (row: DesktopRegistryConnection) =>
-  JSON.stringify([row.kind, row.url, row.authMode, row.tokenPreview, row.headerNames ?? [], row.host, row.port])
+  JSON.stringify([
+    row.kind,
+    row.url,
+    row.authMode,
+    row.tokenPreview,
+    row.headerNames ?? [],
+    row.host,
+    row.user,
+    row.port,
+    row.keyPath,
+    row.remoteHermesPath,
+    row.remoteProfile
+  ])
+
+function sshRemoteHost(row: DesktopRegistryConnection): string {
+  if (!row.host) {
+    return row.id
+  }
+
+  const host = row.port && row.host.includes(':') && !row.host.startsWith('[') ? `[${row.host}]` : row.host
+
+  return `${row.user ? `${row.user}@` : ''}${host}${row.port ? `:${row.port}` : ''}`
+}
+
+function relayRefusalDetail(error: unknown): null | string {
+  if (!(error instanceof BrowserApiError)) {
+    return null
+  }
+
+  try {
+    const body = JSON.parse(error.body) as { detail?: unknown; message?: unknown }
+    const detail = body?.detail
+
+    if (typeof detail === 'string' && detail.trim()) {
+      return detail.trim()
+    }
+
+    if (detail && typeof detail === 'object') {
+      const message = (detail as { message?: unknown }).message
+
+      if (typeof message === 'string' && message.trim()) {
+        return message.trim()
+      }
+    }
+
+    if (typeof body?.message === 'string' && body.message.trim()) {
+      return body.message.trim()
+    }
+  } catch {
+    return null
+  }
+
+  return null
+}
 
 /** Which connections changed between two snapshots, and how (the native `connections:changed` reasons). */
 export function registryChanges(
@@ -118,8 +174,8 @@ export interface BrowserSavedConnections {
  */
 export const RELAYED_ROSTER_TIMEOUT_MS = 8_000
 
-/** The connection kinds the serving gateway reaches for this page (SSH needs a tunnel it does not hold yet). */
-const REACHED_KINDS = new Set(['remote', 'cloud'])
+/** Cold SSH tunnels wait out OpenSSH's 15 s connect timeout and bring up the remote serve. */
+export const SSH_RELAYED_ROSTER_TIMEOUT_MS = 30_000
 
 export function createBrowserSavedConnections({
   api,
@@ -227,8 +283,8 @@ export function createBrowserSavedConnections({
       nativeOverlayWidth: 0,
       profile: profile || undefined,
       registryScoped: true,
-      remoteHost: row?.url ? new URL(row.url).host : connectionId,
-      remoteKind: row?.kind === 'cloud' ? 'cloud' : 'url',
+      remoteHost: row?.kind === 'ssh' ? sshRemoteHost(row) : row?.url ? new URL(row.url).host : connectionId,
+      remoteKind: row?.kind === 'cloud' ? 'cloud' : row?.kind === 'ssh' ? 'ssh' : 'url',
       sharedPrimary: false,
       sharedRemote: Boolean(profile),
       source: 'settings',
@@ -307,16 +363,24 @@ export function createBrowserSavedConnections({
 
   const rosterAgents = async (connectionId: string): Promise<DesktopRosterAgent[]> => {
     const row = gateway(connectionId)
+    const timeoutMs = row?.kind === 'ssh' ? SSH_RELAYED_ROSTER_TIMEOUT_MS : RELAYED_ROSTER_TIMEOUT_MS
+    let names: string[]
 
-    if (row && !REACHED_KINDS.has(row.kind)) {
-      throw new Error(`${row.label} is an SSH connection, which the Webapp does not reach yet`)
+    try {
+      names = await withTimeout(
+        installedProfiles(connectionId, timeoutMs),
+        timeoutMs,
+        `${row?.label ?? connectionId} did not answer`
+      )
+    } catch (error) {
+      const detail = relayRefusalDetail(error)
+
+      if (detail) {
+        throw new Error(detail, { cause: error })
+      }
+
+      throw error
     }
-
-    const names = await withTimeout(
-      installedProfiles(connectionId, RELAYED_ROSTER_TIMEOUT_MS),
-      RELAYED_ROSTER_TIMEOUT_MS,
-      `${row?.label ?? connectionId} did not answer`
-    )
 
     return names.map(profile => ({
       connectionId,

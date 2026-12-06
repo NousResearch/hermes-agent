@@ -1085,7 +1085,7 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
 
       <SettingsOverview>
         {state.envOverride ? (
-          <div className={cn('flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-[length:var(--conversation-caption-font-size)] text-destructive', !redesign && 'mb-5')}>
+          <div className={cn('flex items-start gap-2 bg-destructive/10 px-3 py-2.5 text-[length:var(--conversation-caption-font-size)] text-destructive', redesign ? 'rounded-ds-card' : 'mb-5 rounded-xl border border-destructive/30')} data-slot="alert">
             <AlertCircle className="mt-0.5 size-4 shrink-0" />
             <div>
               <div className="font-medium">{g.envOverrideTitle}</div>

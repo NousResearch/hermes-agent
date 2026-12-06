@@ -2,7 +2,6 @@
  *  kept out of `portal-projects.ts` so steady-state S5 deltas stay separate from
  *  project CRUD and paging state. */
 import type { SessionInfo } from '@/hermes'
-import { cleanPath, isUnderPath } from '@/lib/path-compare'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
   $portalAgentProjects,
@@ -24,27 +23,83 @@ function isPortalEntryTruncated(entry: PortalProjectBackendSessions): boolean {
   )
 }
 
-function matchedFolderDepth(project: PortalProject | undefined, target: null | string | undefined): number {
-  const trimmed = target?.trim()
+function comparisonSegments(rawPath: null | string | undefined): string[] {
+  const trimmed = (rawPath ?? '').trim().replace(/[/\\]+$/, '')
 
-  if (!project || !trimmed) {
-    return -1
+  if (!trimmed) {
+    return []
   }
 
-  const roots = project.folders?.length ? project.folders : project.path ? [project.path] : []
-  let best = -1
+  const segs = trimmed
+    .split(/[/\\]/)
+    .filter(Boolean)
+    .map(segment => segment.normalize('NFC'))
+  const isWindows = /^[A-Za-z]:[/\\]/.test(trimmed) || trimmed.startsWith('\\') || trimmed.startsWith('//')
 
-  for (const root of roots) {
-    if (root && isUnderPath(root, trimmed)) {
-      const length = cleanPath(root).length
+  return isWindows ? segs.map(segment => segment.toLowerCase()) : segs
+}
 
-      if (length > best) {
-        best = length
+function segmentsUnder(folderSegs: readonly string[], targetSegs: readonly string[]): boolean {
+  if (!folderSegs.length || targetSegs.length < folderSegs.length) {
+    return false
+  }
+
+  return folderSegs.every((segment, index) => targetSegs[index] === segment)
+}
+
+function bestFolderMatchForTarget(
+  projects: readonly PortalProject[],
+  targetSegs: readonly string[]
+): { depth: number; projectId: null | string } {
+  let projectId: null | string = null
+  let depth = -1
+
+  for (const project of projects) {
+    if (project.archived) {
+      continue
+    }
+
+    const roots = project.folders?.length ? project.folders : project.path ? [project.path] : []
+
+    for (const root of roots) {
+      const rootSegs = comparisonSegments(root)
+
+      if (rootSegs.length > depth && segmentsUnder(rootSegs, targetSegs)) {
+        projectId = project.id
+        depth = rootSegs.length
       }
     }
   }
 
-  return best
+  return { depth, projectId }
+}
+
+/** Resolve the single active folder owner across ordered targets (`[cwd, git_repo_root]`)
+ *  using NFC-normalized path-segment depth with ties keeping the earlier target (`cwd`),
+ *  matching `tui_gateway/project_tree.py:_FolderIndex` and `_project_for_session`. */
+function matchActiveFolderOwner(
+  projects: readonly PortalProject[],
+  targets: readonly (null | string | undefined)[]
+): null | string {
+  let bestId: null | string = null
+  let bestDepth = -1
+
+  for (const target of targets) {
+    const targetSegs = comparisonSegments(target)
+
+    if (!targetSegs.length) {
+      continue
+    }
+
+    const hit = bestFolderMatchForTarget(projects, targetSegs)
+
+    if (hit.projectId && hit.depth > bestDepth) {
+      bestId = hit.projectId
+      bestDepth = hit.depth
+    }
+  }
+
+  return bestId
 }
 
 function resolveStalePortalProjectIds(
@@ -57,36 +112,23 @@ function resolveStalePortalProjectIds(
   }
 
   const agentProjects = $portalAgentProjects.get()[agentSidebarKey(owner)]
-  const hasDirectoryAnchor = Boolean(updated.cwd?.trim() || updated.git_repo_root?.trim())
 
   if (!agentProjects?.projects.length) {
-    return updated.project_id == null && hasDirectoryAnchor ? [...truncatedProjectIds] : []
+    return []
   }
 
-  const projectById = new Map(agentProjects.projects.map(project => [project.id, project]))
-  const byCwd = resolvePortalProjectForSession(agentProjects, updated)
-  const repoRoot = updated.git_repo_root?.trim()
-  const byRepo =
-    repoRoot && repoRoot !== updated.cwd?.trim()
-      ? resolvePortalProjectForSession(agentProjects, { ...updated, cwd: repoRoot })
-      : null
-
-  let resolvedOwner = byCwd ?? byRepo
-
-  if (byCwd && byRepo && byCwd !== byRepo) {
-    // Parity with backend `_project_for_session`: longest folder prefix wins; ties keep `cwd`.
-    const cwdDepth = matchedFolderDepth(projectById.get(byCwd), updated.cwd)
-    const repoDepth = matchedFolderDepth(projectById.get(byRepo), repoRoot)
-    resolvedOwner = repoDepth > cwdDepth ? byRepo : byCwd
+  if (
+    updated.project_id === '' ||
+    (!Object.hasOwn(updated, 'project_id') && agentProjects.sessionProject[updated.id] === '')
+  ) {
+    return []
   }
 
-  return truncatedProjectIds.filter(projectId => {
-    if (projectById.has(projectId)) {
-      return resolvedOwner === projectId
-    }
+  const explicitOwner = resolvePortalProjectForSession(agentProjects, { ...updated, cwd: null })
+  const resolvedOwner =
+    explicitOwner ?? matchActiveFolderOwner(agentProjects.projects, [updated.cwd, updated.git_repo_root])
 
-    return updated.project_id == null && hasDirectoryAnchor
-  })
+  return resolvedOwner && truncatedProjectIds.includes(resolvedOwner) ? [resolvedOwner] : []
 }
 
 function mergePatchedRow(existing: SessionInfo, updated: SessionInfo): SessionInfo {

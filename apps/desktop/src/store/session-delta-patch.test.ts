@@ -1374,6 +1374,10 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     const keyOther = portalProjectCacheKey(owner, 'proj-other')
     const keyParent = portalProjectCacheKey(owner, 'proj-parent')
     const keyFolderless = portalProjectCacheKey(owner, 'proj-folderless')
+    const keyWt = portalProjectCacheKey(owner, 'proj-wt')
+    const keyCanon = portalProjectCacheKey(owner, 'proj-canon')
+    const keyCafe = portalProjectCacheKey(owner, 'proj-cafe')
+    const keyUncatalogued = portalProjectCacheKey(owner, 'proj-uncatalogued')
 
     $portalAgentProjects.set({
       [ownerKey]: {
@@ -1384,7 +1388,10 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
           { backend: true, createdAt: 4, id: 'proj-nested', name: 'Nested', path: '/mono/sub' },
           { backend: true, createdAt: 5, id: 'proj-collapsed', name: 'Collapsed', path: '/collapsed' },
           { archived: true, backend: true, createdAt: 6, id: 'proj-archived', name: 'Old', path: '/old' },
-          { backend: true, createdAt: 7, id: 'proj-folderless', name: 'Notes', path: null }
+          { backend: true, createdAt: 7, id: 'proj-folderless', name: 'Notes', path: null },
+          { backend: true, createdAt: 8, id: 'proj-wt', name: 'Short WT', path: '/wt/x' },
+          { backend: true, createdAt: 9, id: 'proj-canon', name: 'Canonical', path: '/canonical/repository' },
+          { backend: true, createdAt: 10, id: 'proj-cafe', name: 'Café', path: '/caf\u00e9' }
         ],
         sessionProject: {}
       }
@@ -1400,10 +1407,14 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       sessions: [page1Row]
     }
     $portalProjectSessions.set({
+      [keyCafe]: truncatedEntry,
+      [keyCanon]: truncatedEntry,
       [keyFolderless]: truncatedEntry,
       [keyOther]: truncatedEntry,
       [keyPaged]: truncatedEntry,
-      [keyParent]: truncatedEntry
+      [keyParent]: truncatedEntry,
+      [keyUncatalogued]: truncatedEntry,
+      [keyWt]: truncatedEntry
     })
 
     const runDelta = (row: SessionInfo) => {
@@ -1497,5 +1508,42 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect(archivedFallback.stalePortalProjects).toEqual([
       { connectionId: 'local', profile: 'default', projectId: 'proj-paged' }
     ])
+
+    // 8. Equal segment-depth tie between cwd (`/wt/x`, 2 segs) and git_repo_root (`/canonical/repository`, 2 segs)
+    //    keeps `cwd` regardless of character length (A1, parity with backend `_project_for_session`).
+    const equalDepthTie = await runDelta(
+      makeSession({
+        cwd: '/wt/x/chat',
+        git_repo_root: '/canonical/repository',
+        id: 's-tie',
+        last_active: 9000,
+        project_id: null,
+        title: 'Equal depth tie'
+      })
+    )
+    expect(equalDepthTie.stalePortalProjects).toEqual([
+      { connectionId: 'local', profile: 'default', projectId: 'proj-wt' }
+    ])
+
+    // 9. Mixed Unicode normalization: NFC project folder (`/caf\u00e9`) matches NFD cwd (`/cafe\u0301/notes`) (A3).
+    const unicodeNormalized = await runDelta(
+      makeSession({
+        cwd: '/cafe\u0301/notes',
+        id: 's-nfd',
+        last_active: 10000,
+        project_id: null,
+        title: 'NFD cwd'
+      })
+    )
+    expect(unicodeNormalized.stalePortalProjects).toEqual([
+      { connectionId: 'local', profile: 'default', projectId: 'proj-cafe' }
+    ])
+
+    // 10. Empty catalog does not fan out to truncated cached entries on a loose chat (A2).
+    $portalAgentProjects.set({})
+    const emptyCatalogLoose = await runDelta(
+      makeSession({ cwd: '/tmp/scratch', id: 's-loose-empty', last_active: 11000, project_id: null, title: 'Loose 2' })
+    )
+    expect(emptyCatalogLoose.stalePortalProjects).toEqual([])
   })
 })

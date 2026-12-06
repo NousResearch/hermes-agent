@@ -113,7 +113,7 @@ class LlamaCppEngine(LocalEngine):
         routed: dict[str, str] = {}
         if running:
             try:
-                routed = sup.models() if sup is not None else self._external_router_states()
+                routed = sup.models(timeout_s=3) if sup is not None else self._external_router_states()
             except Exception:  # health: allow BLE001 -- a router read failing must not hide the staged list
                 logger.warning("llama.cpp router model states unavailable", exc_info=True)
                 routed = {}

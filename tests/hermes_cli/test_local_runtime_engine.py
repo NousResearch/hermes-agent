@@ -52,9 +52,10 @@ class FakeEngine(LocalEngine):
 
 class FakeSupervisor:
     def __init__(self, states):
-        self._states, self.calls = states, []
+        self._states, self.calls, self.models_timeouts = states, [], []
 
-    def models(self):
+    def models(self, timeout_s=30):
+        self.models_timeouts.append(timeout_s)
         return self._states
 
     def load_model(self, model_id):
@@ -115,7 +116,7 @@ def test_list_models_state_when_server_down(monkeypatch, config, staged):
 
 def test_list_models_survives_router_read_failure(monkeypatch, config, staged):
     class Broken(FakeSupervisor):
-        def models(self):
+        def models(self, timeout_s=30):
             raise OSError("router gone")
 
     _patch_server(monkeypatch, Broken({}))
@@ -286,3 +287,107 @@ def test_local_model_ids_skips_unavailable_and_broken_engines(monkeypatch):
     monkeypatch.setattr(LlamaCppEngine, "is_available", lambda self: True)
     monkeypatch.setattr(LlamaCppEngine, "list_models", lambda self: [EngineModel(id="a", display_name="a")])
     assert reg.local_model_ids() == ["a", "fine:z"]
+
+
+def test_list_models_reads_router_with_short_timeout(monkeypatch, config, staged):
+    sup = FakeSupervisor({"a": "loaded"})
+    _patch_server(monkeypatch, sup)
+    LlamaCppEngine().list_models()
+    assert sup.models_timeouts == [3]
+
+
+def test_list_models_reads_external_router_states(monkeypatch, config, staged):
+    _patch_server(monkeypatch, state={"base_url": "http://127.0.0.1:1/v1", "api_key": "k"})
+    monkeypatch.setattr(endpoint, "managed_root", lambda: ("http://127.0.0.1:1", "k"))
+    calls = []
+
+    def get_json(base, api_key, route, timeout_s):
+        calls.append((base, api_key, route, timeout_s))
+        return {"data": [{"id": "a", "status": {"value": "loaded"}}, {"id": "b", "status": {"value": "loading"}}]}
+
+    monkeypatch.setattr(endpoint, "managed_get_json", get_json)
+    assert {m.id: m.state for m in LlamaCppEngine().list_models()} == {"a": "loaded", "b": "loading"}
+    assert calls == [("http://127.0.0.1:1", "k", "/models", 3)]
+
+
+def test_list_models_external_router_without_managed_root(monkeypatch, config, staged):
+    _patch_server(monkeypatch, state={"base_url": "http://127.0.0.1:1/v1", "api_key": "k"})
+    monkeypatch.setattr(endpoint, "managed_root", lambda: None)
+    assert {m.state for m in LlamaCppEngine().list_models()} == {"unloaded"}
+
+
+def test_list_models_external_router_read_failure_degrades(monkeypatch, config, staged):
+    _patch_server(monkeypatch, state={"base_url": "http://127.0.0.1:1/v1", "api_key": "k"})
+    monkeypatch.setattr(endpoint, "managed_root", lambda: ("http://127.0.0.1:1", "k"))
+
+    def boom(*a, **kw):
+        raise OSError("timed out")
+
+    monkeypatch.setattr(endpoint, "managed_get_json", boom)
+    assert {m.state for m in LlamaCppEngine().list_models()} == {"unloaded"}
+
+
+def test_list_models_size_is_none_when_stat_fails(monkeypatch, config, tmp_path):
+    gone = tmp_path / "gone.gguf"  # never created: stat raises FileNotFoundError (an OSError)
+    monkeypatch.setattr(bootstrap, "staged_models", lambda: [gone])
+    _patch_server(monkeypatch)
+    [model] = LlamaCppEngine().list_models()
+    assert (model.id, model.size_bytes) == ("gone", None)
+
+
+def _stop_harness(monkeypatch, *, supervisor, state):
+    order = []
+    cfg = {"local_runtime": {"enabled": True}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
+    monkeypatch.setattr("hermes_cli.config.save_config",
+                        lambda c: order.append(("save", c["local_runtime"]["enabled"])))
+    monkeypatch.setattr(bootstrap, "shutdown_local_runtime", lambda: order.append("shutdown"))
+    _patch_server(monkeypatch, supervisor, state)
+    return order
+
+
+def test_stop_foreign_server_stops_recorded_orphan_then_disables(monkeypatch):
+    from hermes_cli.local_runtime import recovery
+
+    order = _stop_harness(monkeypatch, supervisor=None, state={"base_url": "u", "api_key": "k"})
+    monkeypatch.setattr(recovery, "stop_recorded_orphan", lambda: order.append("orphan") or True)
+    LlamaCppEngine().stop()
+    assert order == ["orphan", ("save", False)]
+
+
+def test_stop_foreign_server_refusal_raises_and_keeps_enabled(monkeypatch):
+    from hermes_cli.local_runtime import recovery
+
+    order = _stop_harness(monkeypatch, supervisor=None, state={"base_url": "u", "api_key": "k"})
+    monkeypatch.setattr(recovery, "stop_recorded_orphan", lambda: order.append("orphan") or False)
+    with pytest.raises(EngineUnavailable, match="Another Hermes process owns this server"):
+        LlamaCppEngine().stop()
+    assert order == ["orphan"]
+
+
+def test_stop_with_nothing_running_only_disables(monkeypatch):
+    order = _stop_harness(monkeypatch, supervisor=None, state=None)
+    LlamaCppEngine().stop()
+    assert order == [("save", False)]
+
+
+def test_start_accepts_server_owned_by_another_process(monkeypatch):
+    saved = []
+    cfg = {"local_runtime": {}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
+    monkeypatch.setattr("hermes_cli.config.save_config", lambda c: saved.append(c["local_runtime"]["enabled"]))
+    monkeypatch.setattr(bootstrap, "ensure_local_runtime", lambda c, force=False: None)
+    _patch_server(monkeypatch, state={"base_url": "u", "api_key": "k"})
+    assert LlamaCppEngine().start()
+    assert saved == [True]
+
+
+def test_availability_update_false_when_pin_missing(monkeypatch, config):
+    eng = binaries.Engine(backend="cuda", tag="b100", binary=Path("llama-server"))
+    monkeypatch.setattr(binaries, "installed_engine", lambda backend="auto", allow_outdated=True: eng)
+
+    def no_pin(backend):
+        raise binaries.BinaryResolutionError("no PM version pin")
+
+    monkeypatch.setattr(binaries, "pinned_tag", no_pin)
+    assert LlamaCppEngine().availability() == EngineAvailability(installed=True, version="b100", update_available=False)

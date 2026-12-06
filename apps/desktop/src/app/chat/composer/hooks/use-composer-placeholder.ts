@@ -11,7 +11,7 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 import { $landingMoment, $starterIdeas } from '@/store/starter-ideas'
 
-import { pickPlaceholder } from '../composer-utils'
+import { pickPlaceholderIndex } from '../composer-utils'
 
 interface UseComposerPlaceholderOptions {
   disabled: boolean
@@ -99,9 +99,11 @@ export function useComposerPlaceholder({
         : newcomerCopy.placeholderRetired
       : null
 
-  const [restingPlaceholder, setRestingPlaceholder] = useState(() =>
-    pickPlaceholder(inConversation(identity, redesign) ? followUpPlaceholders : newSessionPlaceholders)
-  )
+  const followUp = inConversation(identity, redesign)
+  const [restingPick, setRestingPick] = useState(() => ({
+    followUp,
+    index: pickPlaceholderIndex((followUp ? followUpPlaceholders : newSessionPlaceholders).length)
+  }))
 
   const prevIdentityRef = useRef(identity)
   const prevSessionIdRef = useRef(sessionId)
@@ -128,10 +130,14 @@ export function useComposerPlaceholder({
 
     createdScopeRef.current = null
 
-    setRestingPlaceholder(
-      pickPlaceholder(inConversation(identity, redesign) ? followUpPlaceholders : newSessionPlaceholders)
-    )
-  }, [followUpPlaceholders, newSessionPlaceholders, identity, redesign])
+    setRestingPick({
+      followUp,
+      index: pickPlaceholderIndex((followUp ? followUpPlaceholders : newSessionPlaceholders).length)
+    })
+  }, [followUp, followUpPlaceholders, newSessionPlaceholders, identity, redesign])
+
+  const restingPool = restingPick.followUp ? followUpPlaceholders : newSessionPlaceholders
+  const restingPlaceholder = restingPool[restingPick.index % restingPool.length]
 
   // When the transport is disabled it's because the gateway isn't open.
   // Distinguish a cold start ("Starting Hermes...") from a dropped connection

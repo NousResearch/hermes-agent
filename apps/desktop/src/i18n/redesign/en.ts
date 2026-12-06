@@ -42,7 +42,20 @@ export const enRedesign: RedesignOverlay = {
     namedAccount: (app: string, alias: string) => `The agent named this ${app} account ${alias}.`,
     unavailable: 'Connectors are unavailable for this chat.'
   },
+  quickEntry: {
+    targetLabel: 'Target chat',
+    wrongSession: 'A different chat accepted the prompt.',
+    acceptanceUnknown: 'The prompt was sent. Hermes could not confirm whether the selected chat accepted it.',
+    submitUnavailable: 'This chat is unavailable for sending prompts.'
+  },
   catalog: {
+    pluginCategories: { automation: { blurb: 'Hooks, wake triggers and chat automation' } },
+    builtinToolsets: {
+      stt: { description: 'Transcribe voice messages and voice conversations' },
+      memory: { description: 'Remember information across chats' },
+      session_search: { label: 'Chat search' },
+      cronjob: { label: 'Routines' }
+    },
     toolsets: {
       mostUsedBlurb: 'The toolsets this agent uses most.',
       essentialsBlurb: 'Tools for everyday agent tasks.',
@@ -160,6 +173,8 @@ export const enRedesign: RedesignOverlay = {
       'nav.profiles': 'Open agents',
       'nav.cron': 'Open routines',
       'view.toggleProfileRail': 'Toggle agent rail',
+      'profile.export': 'Export agent…',
+      'profile.import': 'Import agent…',
       'profile.default': 'Switch to default agent',
       'profile.switch.1': 'Switch to agent 1',
       'profile.switch.2': 'Switch to agent 2',
@@ -437,6 +452,7 @@ export const enRedesign: RedesignOverlay = {
       }
     },
     fieldDescriptions: {
+      'voice.clientDirect': 'The app sends audio directly to your speech providers. Local Whisper, Edge TTS and command providers always use the machine running Hermes.',
       'display.personality': 'Default assistant style for new chats.',
       'memory.memoryEnabled': 'Save durable memories that can help future chats.'
     },

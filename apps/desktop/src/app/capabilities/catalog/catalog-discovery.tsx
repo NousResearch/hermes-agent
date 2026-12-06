@@ -217,10 +217,10 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
                     size="inline"
                     variant="text"
                   >
-                    {catalogLabel(label)}
+                    {kind === 'plugins' ? t.catalog.pluginCategories[category]?.label ?? catalogLabel(label) : catalogLabel(label)}
                   </Button>
                 </h2>
-                <p>{kind === 'plugins' ? PLUGIN_CATEGORIES[category]?.blurb : t.catalog.skillsFor(catalogLabel(label))}</p>
+                <p>{kind === 'plugins' ? t.catalog.pluginCategories[category]?.blurb ?? PLUGIN_CATEGORIES[category]?.blurb : t.catalog.skillsFor(catalogLabel(label))}</p>
               </div>
               {items.length > packed.length && (
                 <Button onClick={() => onCategory(category)} size="inline" variant="text">

@@ -211,7 +211,11 @@ def test_an_ssh_unsupported_platform_refusal_relays_its_reason_as_409(tmp_path, 
     def refuse_platform():
         raise SshReachError("unsupported-platform", reason)
 
+    def fail_if_control_dir_computed(_root):
+        raise AttributeError("module 'os' has no attribute 'getuid'")
+
     monkeypatch.setattr(ssh, "resolve_ssh_binary", refuse_platform)
+    monkeypatch.setattr(ssh, "default_control_dir", fail_if_control_dir_computed)
     browser = TestClient(served.server.app, base_url="http://localhost", headers=_SESSION)
     refused = browser.get(f"/api/relay/{cid}/api/profiles")
     assert refused.status_code == 409, refused.text

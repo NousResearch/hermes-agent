@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_platform import declaration
-from tools.registry import invalidate_check_fn_cache, registry, tool_error
+from tools.registry import invalidate_check_fn_cache, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
@@ -1058,6 +1058,10 @@ def _remove_server_scope(key, scope: Optional[str]) -> None:
                 _store.adopted_identities.pop(key, None)
         _store.trust_levels.pop(_server_key(server_name, scope, current=False), None)
         _store.cost_policies.pop(_server_key(server_name, scope, current=False), None)
+        srv = _store.servers.get(key)
+        adopter_tools = getattr(srv, "_adopter_tool_names", None)
+        if isinstance(adopter_tools, dict) and scope is not None:
+            adopter_tools.pop(scope, None)
     _restore_server_toolset_alias(key)
 
 
@@ -1403,47 +1407,89 @@ def _same_server_route(server: Any, config: dict, *, cross_profile: bool = False
             and resolved_identity is not None and recorded == resolved_identity)
 
 
-def adopter_static_route_matches(server: Any, config: dict) -> bool:
-    """Pre-wake check: enabled, non-OAuth, and matching static connection identity."""
-    return (
-        mcp_server_enabled(config)
-        and _auth_type(config) != "oauth"
-        and _same_server_route(server, config, cross_profile=False)
-    )
+def adopter_pre_wake_grant_valid(key: Any, name: str, server: Any, config: dict, scope: str) -> bool:
+    """Pre-wake check: enabled, non-OAuth, matching static route, and current resolved digest
+    still equal to the adopter's recorded admission."""
+    if not mcp_server_enabled(config) or _auth_type(config) == "oauth":
+        return False
+    if not _same_server_route(server, config, cross_profile=False):
+        return False
+    with _store.lock:
+        recorded = _store.adopted_identities.get(key, {}).get(scope)
+    if recorded is None:
+        return False
+    from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
+    with _owner_secret_scope():
+        current_digest = _adopter_identity_digest(name, config)
+    return current_digest is not None and current_digest == recorded
 
 
-def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, config: dict, scope: str) -> bool:
-    """Revalidate and restore a single adopted server's overlay for *scope* without touching
-    any other server's scope membership."""
+def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: str) -> bool:
+    """Re-read current adopter config under the scope lock, revalidate against the live session,
+    and publish *name*'s overlay atomically on the MCP loop without touching other servers."""
     from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
 
     with _SCOPE_REFRESH_LOCKS[hash(scope) % len(_SCOPE_REFRESH_LOCKS)]:
-        if not mcp_server_enabled(config) or getattr(server, "session", None) is None:
+        with _store.lock:
+            if _store.servers.get(key) is not server or scope not in _store.tool_scopes.get(key, ()):
+                return False
+        with _owner_secret_scope():
+            config = _transport._load_mcp_config().get(name)
+        if config is None or not mcp_server_enabled(config):
             _remove_server_scope(key, scope)
             return False
+        expected_session = getattr(server, "session", None)
+        if expected_session is None or not _loop._server_is_ready(server):
+            return False
+        expected_gen = getattr(server, "_lifecycle_gen", None)
         with _owner_secret_scope():
             resolved_id = _adopter_identity_digest(name, config)
         if not _same_server_route(server, config, cross_profile=True, resolved_identity=resolved_id):
-            _remove_server_scope(key, scope)
+            if (
+                getattr(server, "session", None) is expected_session
+                and getattr(server, "_lifecycle_gen", None) == expected_gen
+            ):
+                _remove_server_scope(key, scope)
             return False
-        with _store.lock:
-            _store.tool_scopes.setdefault(key, set()).add(scope)
-            _store.adopted_identities.setdefault(key, {})[scope] = resolved_id
-        _record_scope_trust(name, config, scope)
-        if registry.get_tool_names_for_toolset(f"mcp-{name}"):
-            return True
         candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)
         candidates += _utility_candidates(
             name, _select_utility_schemas(name, server, config), server.tool_timeout)
-        names = _register_candidates(
-            name, _resolve_name_collisions(name, candidates),
-            check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
-            execution_timeout=config.get("timeout"))
-        if names:
-            with _store.lock:
-                server._registered_tool_names = sorted(
-                    set(getattr(server, "_registered_tool_names", []) or ()) | set(names))
-        return bool(names)
+        resolved_candidates = _resolve_name_collisions(name, candidates)
+        loop = _store.loop
+        if loop is None or not loop.is_running():
+            return False
+        caller_ctx = contextvars.copy_context()
+
+        async def _publish_if_live() -> bool:
+            def _do_publish() -> bool:
+                with _store.lock:
+                    if _store.servers.get(key) is not server or scope not in _store.tool_scopes.get(key, ()):
+                        return False
+                if (
+                    getattr(server, "session", None) is not expected_session
+                    or not _loop._server_is_ready(server)
+                    or getattr(server, "_lifecycle_gen", None) != expected_gen
+                    or not _same_server_route(server, config, cross_profile=True, resolved_identity=resolved_id)
+                ):
+                    return False
+                _record_scope_trust(name, config, scope)
+                names = _register_candidates(
+                    name, resolved_candidates,
+                    check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
+                    execution_timeout=config.get("timeout"))
+                with _store.lock:
+                    _store.adopted_identities.setdefault(key, {})[scope] = resolved_id
+                    if names:
+                        adopter_tools = getattr(server, "_adopter_tool_names", None)
+                        if isinstance(adopter_tools, dict):
+                            adopter_tools[scope] = set(names)
+                        server._registered_tool_names = sorted(
+                            set(getattr(server, "_registered_tool_names", []) or ()) | set(names))
+                return bool(names)
+
+            return caller_ctx.run(_do_publish)
+
+        return bool(_loop._run_on_mcp_loop(_publish_if_live, timeout=5.0))
 
 
 def register_connected_into_current_scope(servers: dict) -> int:
@@ -1532,6 +1578,9 @@ def _register_connected_into_current_scope(servers: dict) -> int:
         if names:
             registered_servers += 1
             with _store.lock:
+                adopter_tools = getattr(server, "_adopter_tool_names", None)
+                if isinstance(adopter_tools, dict):
+                    adopter_tools[scope] = set(names)
                 server._registered_tool_names = sorted(
                     set(getattr(server, "_registered_tool_names", []) or ()) | set(names))
     return registered_servers

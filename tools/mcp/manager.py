@@ -887,16 +887,16 @@ def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[Any, str, _conn.MC
             if not _models._server_visible_in_scope(key, current_scope):
                 continue
             parked_names = getattr(srv, "_parked_tool_names", None)
-            if isinstance(parked_names, (set, frozenset)) and tool_name in parked_names:
-                return key, _key_name(key), srv
-            if (
-                missing_in_registry
-                and current_scope is not None
-                and _store.scope_keys.get(key) != current_scope
-                and current_scope in _store.tool_scopes.get(key, ())
-                and tool_name in (getattr(srv, "_registered_tool_names", None) or ())
-            ):
-                return key, _key_name(key), srv
+            in_parked = isinstance(parked_names, (set, frozenset)) and tool_name in parked_names
+            if current_scope is None or _store.scope_keys.get(key) == current_scope:
+                if in_parked:
+                    return key, _key_name(key), srv
+                continue
+            if missing_in_registry and current_scope in _store.tool_scopes.get(key, ()):
+                adopter_tools = getattr(srv, "_adopter_tool_names", None)
+                in_adopter = isinstance(adopter_tools, dict) and tool_name in adopter_tools.get(current_scope, ())
+                if in_adopter or in_parked:
+                    return key, _key_name(key), srv
     return None
 
 
@@ -921,11 +921,12 @@ def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[
     with _store.lock:
         owner_scope = _store.scope_keys.get(key)
     is_adopter = current_scope is not None and owner_scope != current_scope
-    adopter_cfg: Optional[dict] = None
     if is_adopter:
         with _owner_secret_scope():
             adopter_cfg = _config._load_mcp_config().get(server_name)
-        if adopter_cfg is None or not _registration.adopter_static_route_matches(server, adopter_cfg):
+        if adopter_cfg is None or not _registration.adopter_pre_wake_grant_valid(
+            key, server_name, server, adopter_cfg, current_scope
+        ):
             _registration._remove_server_scope(key, current_scope)
             return f"MCP server '{server_name}' is not enabled or configured for this session."
     already_live = getattr(server, "session", None) is not None and _loop._server_is_ready(server)
@@ -954,8 +955,8 @@ def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[
             )
         _models._reset_server_error(server_name)
     from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
-    if registry.get_entry(tool_name) is None and is_adopter and adopter_cfg is not None and current_scope is not None:
-        _registration.restore_adopter_overlay_for_server(key, server_name, server, adopter_cfg, current_scope)
+    if registry.get_entry(tool_name) is None and is_adopter and current_scope is not None:
+        _registration.restore_adopter_overlay_for_server(key, server_name, server, current_scope)
     if registry.get_entry(tool_name) is None:
         return (
             f"MCP server '{server_name}' reconnected, but tool '{tool_name}' is not registered in this session."

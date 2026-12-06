@@ -263,11 +263,13 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
     _flag(sessions_repair_profiles, "--json", help="Machine-readable report")
     _flag(sessions_repair_profiles, "--yes", "-y", default=False, help="Skip the confirmation prompt")
     sessions_repair_profiles.add_argument(
-        "--legacy-main", choices=("report", "rekey", "move"), default="report",
-        help="What to do with agent:main rows found inside a named profile's store: 'rekey' them "
-            "to that profile (a standalone gateway's own history, e.g. after multiplexing was "
-            "switched on), 'move' them to the default store (a default chat that leaked in), or "
-            "'report' (default) — the rows themselves cannot tell the two cases apart")
+        "--legacy-main", choices=("report", "rekey", "move", "ask"), default="report",
+        help="How to settle agent:main rows inside a named profile's store: 'rekey' to that "
+            "profile (its own pre-multiplex history), 'move' to the default store (a leaked "
+            "default chat), 'ask' (per-row prompt, shows key/title/first message), or 'report' "
+            "(default) - the rows cannot tell the two cases apart")
+    _flag(sessions_repair_profiles, "--include-standalone",
+        help="With rekey: also rekey standalone profiles' routed agent:main rows unprompted")
 
     sessions_repair_prompts = sessions_subparsers.add_parser(
         "repair-prompts", help="Report or clear stored system prompts degraded to a reduced-toolset build",

@@ -20,7 +20,10 @@ Legacy ``agent:main:`` rows inside a named profile's store are reported but NOT 
 ``--legacy-main`` says how: they are either a standalone (pre-multiplex) gateway's own history that
 must be rekeyed to ``agent:<p>:`` (the #113884 incident), or a default-profile chat that leaked in
 under a scoped write (#102157) and must move to the root store. The row carries no evidence that
-tells the two apart, and guessing wrong hands a conversation to the other bot.
+tells the two apart, and guessing wrong hands a conversation to the other bot. ``--legacy-main ask``
+turns the decision into a per-row prompt (key, title, first-message preview) for the two cases the
+plain report refuses, standalone-profile islands included — the operator decides from the row's own
+content instead of being locked out.
 
 Report-only by default. ``--apply`` refuses while a gateway owning any touched store is live (it
 holds the routing index in memory and writes it back), takes a quick snapshot of every store it
@@ -36,7 +39,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
-_LEGACY_MAIN_CHOICES = ("report", "rekey", "move")
+_LEGACY_MAIN_CHOICES = ("report", "rekey", "move", "ask")
 _VOICE_MODE_FILE = "gateway_voice_mode.json"
 
 
@@ -165,7 +168,8 @@ def live_gateway_homes(stores: Iterable[Store]) -> list[tuple[str, int]]:
 # ── scan ──────────────────────────────────────────────────────────────────────
 
 class RepairPlan:
-    def __init__(self, stores: list[Store], *, legacy_main: str = "report") -> None:
+    def __init__(self, stores: list[Store], *, legacy_main: str = "report",
+                 include_standalone: bool = False) -> None:
         if legacy_main not in _LEGACY_MAIN_CHOICES:
             raise ValueError(f"legacy_main must be one of {_LEGACY_MAIN_CHOICES}")
         self.stores = stores
@@ -173,14 +177,18 @@ class RepairPlan:
         self.claimed: set[str] = set(self.by_profile)
         self.routing_store = next((s for s in stores if s.routing), None)
         self.legacy_main = legacy_main
+        self.include_standalone = include_standalone
         self.multiplexes = _gateway_multiplexes(self.routing_store.home) if self.routing_store else False
         from hermes_cli.profiles import profile_is_standalone
         # A profile that still opts out of the host multiplexer is an island: its agent:main rows
         # and routing index are its own live gateway's state, never strays for this command.
+        # `include_standalone` is the operator's explicit claim that a rekey run may open the
+        # island's own rows (evidence-gated; see _plan_legacy_main_row).
         self.standalone_profiles = {
             s.profile: s.profile != "default" and profile_is_standalone(s.home) for s in stores}
         self.findings: list[Finding] = []
         self._moves: dict[tuple[Path, Path], _MoveBatch] = {}
+        self._routing_rows: dict[str, list[dict[str, Any]]] = {}
 
     # -- helpers --
     def _add(self, finding: Finding) -> None:
@@ -215,7 +223,7 @@ class RepairPlan:
                     f"key {row['session_key']!r} ({row['message_count']} messages) sits in the "
                     f"{store.profile} store", reason=held[row["id"]]))
                 continue
-            self._plan_foreign_row(store, row, moving)
+            self._plan_foreign_row(session, store, row, moving)
         self._plan_stale_receipts(db, store)
         for row in crossed["mislabelled"]:
             if row["id"] in moving:
@@ -247,11 +255,11 @@ class RepairPlan:
             return self.legacy_main == "move" and self.routing_store is not None
         return row["key_profile"] in self.claimed
 
-    def _plan_foreign_row(self, store: Store, row: dict[str, Any], moving: set[str]) -> None:
+    def _plan_foreign_row(self, session, store: Store, row: dict[str, Any], moving: set[str]) -> None:
         key_profile, sid = row["key_profile"], row["id"]
         detail = f"key {row['session_key']!r} ({row['message_count']} messages) sits in the {store.profile} store"
         if key_profile == "default" and store.profile != "default":
-            self._plan_legacy_main_row(store, row, moving)
+            self._plan_legacy_main_row(session, store, row, moving)
             return
         if key_profile not in self.claimed:
             self._add(Finding(
@@ -277,10 +285,58 @@ class RepairPlan:
                 action=f"rekey the receipt to agent:{store.profile}:",
                 _fix=lambda s, st=store, i=sid: _rekey_stale_receipt(s.db(st), i, st.profile)))
 
-    def _plan_legacy_main_row(self, store: Store, row: dict[str, Any], moving: set[str]) -> None:
+    def _routing_evidence(self, session, store: Store, row: dict[str, Any]) -> bool:
+        """Does the store's own routing index route this legacy row? One routing entry naming the
+        row (by key or by the entry's session id) says the standalone gateway itself sent traffic
+        here: the profile's own history, not a leaked default chat. Rows read once per store."""
+        if store.profile not in self._routing_rows:
+            try:
+                self._routing_rows[store.profile] = session.db(store).list_gateway_routing_rows()
+            except Exception:
+                # A store that cannot answer keeps its rows report-only; the traceback names it.
+                logger.exception("repair-profiles: could not read routing rows for %s", store.profile)
+                self._routing_rows[store.profile] = []
+        for entry in self._routing_rows[store.profile]:
+            if entry.get("session_key") == row["session_key"]:
+                return True
+            try:
+                if json.loads(entry.get("entry_json") or "{}").get("session_id") == row["id"]:
+                    return True
+            except (TypeError, ValueError):
+                continue
+        return False
+
+    def _plan_legacy_main_row(self, session, store: Store, row: dict[str, Any], moving: set[str]) -> None:
         if self.standalone_profiles.get(store.profile, False):
             # The store belongs to a profile that still runs its own gateway: agent:main is the
-            # namespace its own standalone launcher minted, not a default-profile leak.
+            # namespace its own standalone launcher minted, not a default-profile leak. The
+            # operator opens it explicitly: per-row via `--legacy-main ask`, or in bulk via
+            # `--legacy-main rekey --include-standalone` — the latter only for rows the store's
+            # own routing index routes (its own history, never a stray).
+            if self.legacy_main == "ask":
+                self._add(Finding(
+                    "legacy_main", store.profile, row["id"],
+                    f"legacy agent:main key {row['session_key']!r} ({row['message_count']} messages) "
+                    f"in the standalone {store.profile} store",
+                    reason="standalone profile: pass --legacy-main ask to decide per row "
+                           "(rekey to this profile, move to the default store, or keep)"))
+            elif self.legacy_main == "rekey" and self.include_standalone:
+                if not self._routing_evidence(session, store, row):
+                    self._add(Finding(
+                        "legacy_main", store.profile, row["id"],
+                        f"legacy agent:main key {row['session_key']!r} ({row['message_count']} messages) "
+                        f"in the standalone {store.profile} store",
+                        reason="no routing row in this store names this session: --include-standalone "
+                               "rekeys only rows the standalone gateway's own index routes"))
+                    return
+                sid = row["id"]
+                self._add(Finding(
+                    "legacy_main", store.profile, sid,
+                    f"legacy agent:main key {row['session_key']!r} ({row['message_count']} messages) "
+                    f"in the standalone {store.profile} store, routed by this store's own index",
+                    action=f"rekey to agent:{store.profile}:",
+                    _fix=lambda s, st=store, i=sid: {
+                        "rekeyed": s.db(st).rekey_legacy_main_sessions([i], st.profile)}))
             return
         sid = row["id"]
         detail = (f"legacy default-namespace key {row['session_key']!r} ({row['message_count']} messages) "
@@ -567,15 +623,84 @@ def _drop_sessions_json_entry(path: Path, key: str) -> dict[str, int]:
     return {"sessions_json_dropped": 1}
 
 
+def resolve_ask_decisions(plan: RepairPlan, session: _Session,
+                          *, prompt: Optional[Callable[[str], str]] = None) -> None:
+    """``--legacy-main ask``: ask the operator per reported legacy_main row.
+
+    Each row is shown with its key, session id, title and first user message (read live through the
+    store handle); the answer is rekey (adopt as this profile's own), move (a default chat that
+    leaked in), or keep (report only). ``prompt`` (default: stdin ``input()``) receives one
+    formatted question per row and returns ``"r"``/``"m"``/``"k"``; empty input keeps. Unreadable
+    input (EOF/closed TTY) keeps everything: a repair that cannot be asked about must not guess.
+
+    Rows repaired here become ``repairable`` in place: the shared ``--apply`` path (snapshot,
+    confirmation, idempotency) runs unchanged afterwards.
+    """
+    rows = [f for f in plan.findings if f.kind == "legacy_main" and not f.repairable]
+    if not rows:
+        return
+    briefs: dict[str, dict[str, Any]] = {}
+    by_store: dict[str, Store] = {}
+    for finding in rows:
+        store = plan.by_profile.get(finding.store)
+        if store is None or finding.store in by_store:
+            continue
+        by_store[finding.store] = store
+    for name, store in by_store.items():
+        ids = [f.subject for f in rows if f.store == name]
+        try:
+            briefs.update(session.db(store).legacy_main_session_briefs(ids))
+        except Exception:
+            # A store that cannot answer keeps its rows report-only; the traceback names the store.
+            logger.exception("repair-profiles: could not read ask briefs for %s", name)
+    ask = prompt if prompt is not None else input
+    for finding in rows:
+        brief = briefs.get(finding.subject) or {}
+        store = by_store.get(finding.store)
+        if store is None:
+            continue
+        title = (brief.get("title") or brief.get("display_name") or "(no title)")
+        preview = (brief.get("first_user_message") or "").replace("\n", " ")[:160] or "(no user message)"
+        question = (
+            f"\n[{finding.store}] {finding.subject}\n"
+            f"  key: {brief.get('session_key') or '(unreadable)'}\n"
+            f"  title: {title}\n"
+            f"  first user message: {preview}\n"
+            "  Rekey to agent:%s: (r) / move to the default store (m) / keep (k)? [K] " % store.profile)
+        try:
+            answer = (ask(question) or "").strip().lower()[:1]
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer == "r":
+            sid, st = finding.subject, store
+            finding.action = f"rekey to agent:{st.profile}:"
+            finding.reason = None
+            finding._fix = lambda s, st=store, i=sid: {
+                "rekeyed": s.db(st).rekey_legacy_main_sessions([i], st.profile)}
+        elif answer == "m":
+            if plan.routing_store is None:
+                # Nowhere to move the row to (no multiplexer store in this scan): say so instead
+                # of reading as if the operator had chosen "keep".
+                finding.reason = "move refused: no default store in this scan"
+                continue
+            sid, st = finding.subject, store
+            finding.action = "move to the default store"
+            finding.reason = None
+            finding._fix = plan._move_batch(st, plan.routing_store).fix_for(sid)
+        else:
+            finding.reason = "kept by the operator (--legacy-main ask)"
+
+
 # ── entry points ──────────────────────────────────────────────────────────────
 
 def scan_stores(stores: Optional[list[Store]] = None, *, legacy_main: str = "report",
-                read_only: bool = True) -> tuple[RepairPlan, _Session]:
+                read_only: bool = True, include_standalone: bool = False) -> tuple[RepairPlan, _Session]:
     """Open every store and build the plan. The caller owns the returned session (close it)."""
     stores = enumerate_stores() if stores is None else stores
     session = _Session(read_only=read_only)
     try:
-        plan = RepairPlan(stores, legacy_main=legacy_main).scan(session)
+        plan = RepairPlan(stores, legacy_main=legacy_main,
+                          include_standalone=include_standalone).scan(session)
     except Exception:
         session.close()
         raise

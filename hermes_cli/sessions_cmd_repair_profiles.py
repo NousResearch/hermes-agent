@@ -10,7 +10,7 @@ import sys
 from typing import Dict, List
 
 from hermes_cli.sessions_repair_profiles import (
-    Finding, default_snapshot, enumerate_stores, live_gateway_homes, scan_stores,
+    Finding, default_snapshot, enumerate_stores, live_gateway_homes, resolve_ask_decisions, scan_stores,
 )
 
 _KIND_LABELS = {
@@ -51,6 +51,13 @@ def cmd_repair_profiles(args) -> int:
     apply = bool(getattr(args, "apply", False))
     as_json = bool(getattr(args, "json", False))
     legacy_main = getattr(args, "legacy_main", None) or "report"
+    include_standalone = bool(getattr(args, "include_standalone", False))
+    if include_standalone and legacy_main != "rekey":
+        # The claim only changes what rekey does to standalone stores; with any other mode it
+        # would silently mean nothing (ask already opens them per-row), so say so instead.
+        print("--include-standalone only matters with --legacy-main rekey; ignoring it.",
+              file=sys.stderr)
+        include_standalone = False
 
     if apply:
         # Before any store is opened for write: a writable open runs schema init, and a live
@@ -63,8 +70,14 @@ def cmd_repair_profiles(args) -> int:
                   file=sys.stderr)
             return 1
 
-    plan, session = scan_stores(stores, legacy_main=legacy_main, read_only=not apply)
+    plan, session = scan_stores(stores, legacy_main=legacy_main, read_only=not apply,
+                                include_standalone=include_standalone)
     try:
+        if legacy_main == "ask" and not as_json:
+            # Interactive decisions land BEFORE the report/apply gate: a chosen repair becomes
+            # repairable and flows through the same snapshot + confirmation as every other fix.
+            # --json skips the prompts entirely: automation reads the report, it does not answer it.
+            resolve_ask_decisions(plan, session)
         findings = plan.findings
         repairable = plan.repairable
         if as_json and not apply:

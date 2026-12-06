@@ -64,6 +64,8 @@ interface MountFixtureOptions {
 function mountBootWithRequesters(options: MountFixtureOptions = {}) {
   let mintCalls = 0
 
+  let onConnectionAppliedCallback: (() => void) | null = null
+
   const desktop = {
     getConnection: vi.fn(async () => oauthConn),
     getGatewayWsUrl: vi.fn(() => {
@@ -83,7 +85,13 @@ function mountBootWithRequesters(options: MountFixtureOptions = {}) {
     })),
     onBootProgress: vi.fn(() => () => undefined),
     onBackendExit: vi.fn(() => () => undefined),
-    onConnectionApplied: vi.fn(() => () => undefined),
+    onConnectionApplied: vi.fn((callback: () => void) => {
+      onConnectionAppliedCallback = callback
+
+      return () => {
+        onConnectionAppliedCallback = null
+      }
+    }),
     onPowerResume: vi.fn(() => () => undefined),
     revalidateConnection: vi.fn(async () => ({ ok: true, rebuilt: false })),
     onWindowStateChanged: vi.fn(() => () => undefined),
@@ -133,6 +141,7 @@ function mountBootWithRequesters(options: MountFixtureOptions = {}) {
 
   return {
     desktop,
+    emitConnectionApplied: () => onConnectionAppliedCallback?.(),
     getMintCalls: () => mintCalls,
     requestA: (...args: Parameters<typeof requestA>) => requestA(...args),
     requestB: (...args: Parameters<typeof requestB>) => requestB(...args)
@@ -566,5 +575,63 @@ describe('useGatewayBoot primary request recovery', () => {
     } finally {
       offBoot()
     }
+  })
+
+  it('discards a stale-route reauth error that settles after a soft switch opened a newer gateway', async () => {
+    const staleMintA = deferred<string>()
+    const heldRefreshB = deferred<void>()
+    let configCalls = 0
+
+    const fixture = mountBootWithRequesters({
+      onMint: callNumber => (callNumber === 2 ? staleMintA.promise : Promise.resolve(oauthConn.wsUrl)),
+      refreshHermesConfig: async () => {
+        configCalls += 1
+
+        if (configCalls === 2) {
+          await heldRefreshB.promise
+        }
+      }
+    })
+
+    await flushAsync()
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect($desktopBoot.get().visible).toBe(false)
+
+    act(() => FakeWebSocket.instances[0].drop())
+
+    const failedRequestA = fixture.requestA('session.active_list').catch(err => err)
+    await flushAsync()
+    expect(fixture.getMintCalls()).toBe(2)
+
+    fixture.desktop.getConnection.mockResolvedValue({
+      ...oauthConn,
+      baseUrl: 'https://gateway-b.example.com',
+      connectionId: 'gateway-b',
+      wsUrl: 'wss://gateway-b.example.com/api/ws?token=b'
+    })
+
+    act(() => fixture.emitConnectionApplied())
+    await flushAsync()
+    await flushAsync()
+
+    await expect(failedRequestA).resolves.toBeInstanceOf(Error)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    expect($gatewayState.get()).toBe('open')
+    expect(configCalls).toBe(2)
+
+    await act(async () => {
+      staleMintA.reject(new GatewayReauthRequiredError(WEBAPP_LAUNCH_REQUIRED))
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    await act(async () => {
+      heldRefreshB.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect($desktopBoot.get().visible).toBe(false)
+    expect($desktopBoot.get().phase).toBe('renderer.ready')
+    expect($desktopBoot.get().error).toBeNull()
+    expect($webappSignedOut.get()).toBe(false)
   })
 })

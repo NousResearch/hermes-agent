@@ -20,8 +20,8 @@ Such a login's cookies also hold the sign-in provider's access and refresh token
 (``Authorization: Bearer``, a socket's ``?token=``, ``/auth/native/refresh``) they would skip the
 binding, and a list of tokens to refuse cannot catch them: a provider may accept many spellings of one
 token (the bundled password provider decodes base64 leniently, so the quoted cookie value verifies too).
-So on the gateway's Webapp behind the gate a provider token works on its own only when this listener
-gave it to a native app's sign-in (RFC 8252: ``/auth/native/token``, then ``/auth/native/refresh``). The
+So on the gateway's Webapp behind the gate a provider token works on its own only where no browser login
+on it can hold the token. First, when this listener gave it to a native app's sign-in (RFC 8252: ``/auth/native/token``, then ``/auth/native/refresh``). The
 listener keeps a digest of each such token until it expires, in ``RECORD_PATH`` under the gateway home
 (``app.state.webapp_home``), so native apps stay signed in across a restart and a sign-out. A browser
 login's tokens therefore work only as that login's cookies and end with it. The deployment session
@@ -29,8 +29,9 @@ token (``HERMES_DASHBOARD_SESSION_TOKEN``) also works as a bearer or ``?token=``
 session-token provider is registered (:func:`access_token_works_alone`): no browser login holds it,
 and it has no refresh. So does an access token a registered provider says its IdP issued straight to a
 native app, never through a browser login (``DashboardAuthProvider.issued_to_native_app``; the Nous
-Portal's token exchange for Hermes Desktop and the mobile apps): no browser login on this listener
-holds it either, and the refresh route still refuses it.
+Portal's token exchange for Hermes Desktop and the mobile apps), as long as that same provider verifies
+it (``dashboard_auth.middleware.verify_bearer``): no browser login on this listener holds it either, and
+the refresh route still refuses it.
 """
 from __future__ import annotations
 
@@ -129,33 +130,12 @@ def token_works_alone(request: Request, token: str) -> bool:
 
 def access_token_works_alone(request: Request, token: str) -> bool:
     """Whether *token* may be used on its own as an access token (a bearer header, a socket's
-    ``?token=``): as :func:`token_works_alone` (looked up at call time, so a patch of it applies),
-    when it is the deployment session token the registered session-token provider holds, or when a
-    registered provider says its IdP issued it straight to a native app. The refresh route keeps
-    :func:`token_works_alone`: neither of those has a refresh token."""
-    return token_works_alone(request, token) or _is_deployment_token(token) or _issued_to_native_app(token)
-
-
-def _issued_to_native_app(token: str) -> bool:
-    """Whether a registered session provider says its IdP issued *token* to a native app, outside
-    any browser login (``DashboardAuthProvider.issued_to_native_app``), AND that same provider
-    verifies it: the admission is the admitting provider's own, never one provider vouching for a
-    token another provider then accepts. A hook that raises answers no for its provider; a
-    ``ProviderError`` (IdP unreachable) propagates like every other verify, so callers answer 503."""
-    from hermes_cli.dashboard_auth import list_session_providers
-    from hermes_cli.dashboard_auth.base import ProviderError
-
-    if not token:
-        return False
-    for provider in list_session_providers():
-        try:
-            if provider.issued_to_native_app(token=token) and provider.verify_session(access_token=token) is not None:
-                return True
-        except ProviderError:
-            raise
-        except Exception:  # health: allow BLE001 -- a third-party hook must not turn a 401 into a 500
-            _log.warning("dashboard auth provider %s failed its native-app check", provider.name, exc_info=True)
-    return False
+    ``?token=``) by any provider that verifies it: as :func:`token_works_alone` (looked up at call
+    time, so a patch of it applies), or when it is the deployment session token the registered
+    session-token provider holds. The refresh route keeps :func:`token_works_alone`: the deployment
+    session token has no refresh. A Portal machine pass is admitted by its own provider only
+    (``dashboard_auth.middleware.verify_bearer``)."""
+    return token_works_alone(request, token) or _is_deployment_token(token)
 
 
 def _is_deployment_token(token: str) -> bool:

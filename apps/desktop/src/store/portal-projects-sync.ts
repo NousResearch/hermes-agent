@@ -10,6 +10,11 @@ import type { SidebarProjectTree } from '@/app/chat/sidebar/projects/workspace-g
 import type { ProjectMembershipEdit, SessionInfo } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
+  deltaSessionExclusionKey,
+  nextDeltaFenceTick,
+  recordDeltaRefreshCommit
+} from '@/store/delta-refresh-watermarks'
+import {
   activeGatewayConnectionId,
   gatewayRouteState,
   requestGatewayForAgent
@@ -113,6 +118,69 @@ const landedMemberships = new Map<
 >()
 
 type MembershipWriteIdentity = NonNullable<Parameters<typeof setSessionProjectMembershipRemote>[3]>['identity']
+
+type RowIdentityShape = {
+  _lineage_ids?: null | string[]
+  _lineage_root_id?: null | string
+  id: string
+}
+
+function carriedPortalProjectSessionKeys(
+  owner: AgentSidebarOwner,
+  projectId: string,
+  freshRows: readonly RowIdentityShape[],
+  freshShelfRows: readonly RowIdentityShape[]
+): string[] {
+  const committed = $portalProjectSessions.get()[portalProjectCacheKey(owner, projectId)]?.sessions
+
+  if (!committed?.length) {
+    return []
+  }
+
+  const freshIds = new Set<string>()
+
+  for (const row of [...freshRows, ...freshShelfRows]) {
+    for (const id of tombstoneRowIds(row)) {
+      if (id) {
+        freshIds.add(id)
+      }
+    }
+  }
+
+  const excluded = new Set<string>()
+
+  for (const row of committed) {
+    const ids = tombstoneRowIds(row).filter(Boolean)
+
+    if (ids.length === 0 || ids.some(id => freshIds.has(id))) {
+      continue
+    }
+
+    for (const id of ids) {
+      excluded.add(deltaSessionExclusionKey(owner, id))
+    }
+  }
+
+  return [...excluded]
+}
+
+function recordPortalProjectHeadCommit(
+  owner: AgentSidebarOwner,
+  projectId: string,
+  startedAt: number,
+  freshRows: readonly RowIdentityShape[],
+  freshShelfRows: readonly RowIdentityShape[]
+): void {
+  recordDeltaRefreshCommit({
+    connectionId: owner.connectionId,
+    excludedSessionKeys: carriedPortalProjectSessionKeys(owner, projectId, freshRows, freshShelfRows),
+    kind: 'owner',
+    profile: owner.profile,
+    projectId,
+    startedAt,
+    target: 'portalProjects'
+  })
+}
 
 function isActiveOwner(owner: AgentSidebarOwner): boolean {
   const activeConn = activeGatewayConnectionId()
@@ -667,6 +735,7 @@ export function fetchPortalProjectSessions(
           ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
         }
       : { profile: owner.profile, project_id: projectId }
+    const fetchStartedAt = nextDeltaFenceTick()
 
     const payload = await requestGatewayForAgent<{ project?: SidebarProjectTree | null }>(
       owner.connectionId,
@@ -709,6 +778,7 @@ export function fetchPortalProjectSessions(
           }
         : undefined
     )
+    recordPortalProjectHeadCommit(owner, projectId, fetchStartedAt, rows, shelfRows)
     reconcilePortalCarriedSessions(owner, [...rows, ...shelfRows], requestedAt)
   })()
     .catch(() => {
@@ -833,6 +903,7 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
           ...(pinnedIds.length ? { pinned_ids: pinnedIds } : {})
         }
       : { preview_limit: 3, profile: owner.profile }
+    const treeFetchStartedAt = nextDeltaFenceTick()
 
     const [listResult, treeResult] = await Promise.allSettled([
       requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
@@ -869,7 +940,27 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
         removalSnapshot
       )
       setPortalNonExplicitShelfSessions(owner, nonExplicitShelf)
+      recordDeltaRefreshCommit({
+        connectionId: owner.connectionId,
+        kind: 'owner',
+        profile: owner.profile,
+        projectId: '__no_project__',
+        startedAt: treeFetchStartedAt,
+        target: 'portalProjects'
+      })
       const changedHydratedIds = applyBackendProjectTreeCounts(owner, explicit, removalSnapshot)
+
+      for (const node of explicit) {
+        if (node.id && typeof node.hasMore === 'boolean') {
+          recordPortalProjectHeadCommit(
+            owner,
+            node.id,
+            treeFetchStartedAt,
+            node.previewSessions ?? [],
+            node.shelfSessions ?? []
+          )
+        }
+      }
       const expanded = $portalProjectExpanded.get()
 
       for (const projectId of changedHydratedIds) {

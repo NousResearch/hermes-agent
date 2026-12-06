@@ -308,6 +308,11 @@ _MEMORY_CEILING_PATTERNS = (
     "memory guard", "memory limit exceeded", "memory_guard_tier", "dynamic ceiling",
     "memory ceiling", "available memory", "out of memory", "insufficient memory",
     "prefill would require", "predicted peak would", "prefill safety cap", "metal_cap",
+    # mlx-serve's prefill admission refusal (error code PrefillDoesNotFit): "This prompt (18389
+    # tokens) does not fit in GPU memory even after freeing the prefix cache ... Reduce the prompt
+    # length, lower --ctx-size, or free memory". Free memory decides it, not the context window,
+    # so compressing cannot help: a short session would be compressed into a reset.
+    "does not fit in gpu memory", "prefilldoesnotfit",
 )
 
 # Structured codes identifying the same rejection at the source, before an

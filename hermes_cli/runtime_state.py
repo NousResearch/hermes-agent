@@ -122,6 +122,8 @@ def recover_publication(project: Path) -> None:
                     raise ValueError("config changed after publication began; preserve it for manual recovery")
             # No selection was published. Roll back before any plugin is loaded.
             for config, previous, _after in configs:
+                if _bytes(config) == previous:
+                    continue  # Already the prior bytes (e.g. a read-only bind-mounted file): nothing to restore.
                 if previous is None:
                     config.unlink(missing_ok=True)
                 else:
@@ -134,7 +136,10 @@ def recover_publication(project: Path) -> None:
 def finish_publication(project: Path) -> None:
     """Persist a commit even when code/config changed without a new generation."""
     journal = install_state_dir(project) / "publication.json"
-    row = json.loads(journal.read_bytes())
+    data = _bytes(journal)
+    if data is None:
+        return  # The change was already in place: publish wrote nothing, so nothing to commit.
+    row = json.loads(data)
     row["committed"] = True
     _atomic_bytes(journal, json.dumps(row).encode())
     recover_publication(project)

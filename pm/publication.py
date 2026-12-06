@@ -89,6 +89,40 @@ def _project(data: bytes) -> bytes:
                       sort_keys=True, default=repr).encode()
 
 
+def _normalized(data: bytes):
+    """*data* parsed, with the plugin lists a publication writes sorted (it always writes them sorted,
+    so their order carries no choice); None when it does not parse as a mapping."""
+    from hermes_yaml import safe_load
+    from ruamel.yaml.error import YAMLError
+
+    try:
+        config = safe_load(data.decode("utf-8-sig"))
+    except (UnicodeError, YAMLError):
+        return None
+    if config is None:
+        config = {}
+    if not isinstance(config, dict):
+        return None
+    plugins = config.get("plugins")
+    if isinstance(plugins, dict):
+        plugins = dict(plugins)
+        for key in ("enabled", "disabled"):
+            value = plugins.get(key)
+            if isinstance(value, list) and all(isinstance(item, str) for item in value):
+                plugins[key] = sorted(value)
+        config = {**config, "plugins": plugins}
+    return config
+
+
+def _same_document(current: bytes, proposed: bytes) -> bool:
+    """Whether writing *proposed* over *current* would change nothing a reader of config.yaml sees:
+    only formatting, comments' placement or the order of the plugin lists differ."""
+    if current == proposed:
+        return True
+    ours = _normalized(current)
+    return ours is not None and ours == _normalized(proposed)
+
+
 def selection_snapshot() -> dict[Path, bytes | None]:
     """Every dependency home's plugin selection: a change to anything else in a config.yaml is not a
     change to what a publication decided from."""
@@ -172,12 +206,24 @@ class PluginSelection:
             # Only keys outside the selection moved meanwhile: keep them, and journal them as the
             # bytes a crash restores.
             self.previous, self.proposed = current, self._render(current)
+        if current is not None and _same_document(current, self.proposed):
+            # The selection is already what the file says; the render would only re-sort lists and
+            # re-indent. Writing anyway journals a rewrite a read-only (config-as-code) config.yaml
+            # refuses, and every later boot then fails to restore bytes the file already holds.
+            return
         row = {"config": str(self.path),
                "previous": base64.b64encode(self.previous).decode() if self.previous is not None else None,
                "facts_before": file_digest(runtime_facts_path(project)),
                "config_after": hashlib.sha256(self.proposed).hexdigest()}
         durable_write_bytes(install_state_dir(project) / "publication.json", json.dumps(row).encode())
-        durable_write_bytes(self.path, self.proposed)
+        try:
+            durable_write_bytes(self.path, self.proposed)
+        except OSError:
+            # An unwritable config.yaml (read-only bind mount, EACCES) that is still untouched
+            # needs no recovery: do not strand a journal that would fail every later start.
+            if read_bytes_or_none(self.path) == self.previous:  # config-reader: ok — pm publication: byte-level compare
+                (install_state_dir(project) / "publication.json").unlink(missing_ok=True)
+            raise
 
 
 def _warn_acl_not_inherited(target: Path) -> None:

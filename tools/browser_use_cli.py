@@ -100,7 +100,17 @@ _STDERR_CAP_CHARS = 4000
 
 _TASK_ID_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")  # filesystem-safe task ids
 # Screenshot paths printed by capture_screenshot(): POSIX or Windows drive-letter absolute.
-_IMAGE_PATH_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
+# The start is anchored to a whitespace boundary (or string start): allowing a start mid-token
+# tried a scan at EVERY slash, which is O(n^2) on slash-dense dumps (minified JS/DOM) and pinned
+# the GIL for hours on one thread, starving the whole process (2026-12-06 gateway freeze).
+_IMAGE_PATH_RE = re.compile(
+    r"(?:(?<=\s)|\A)((?:[A-Za-z]:[\\/]|/)[^\s\"']+?\.(?:png|jpe?g|webp))", re.IGNORECASE)
+# Extension prefilter for the glued-prefix fallback (key=/x.png) in _find_screenshot.
+_IMAGE_EXT_RE = re.compile(r"\.(?:png|jpe?g|webp)$", re.IGNORECASE)
+_IMAGE_PATH_START_RE = re.compile(r"[A-Za-z]:[\\/]")
+# How much of a long stdout the screenshot scan looks at: the path is printed LAST, and this
+# bounds a megabyte-scale dump's cost.
+_IMAGE_PATH_MAX_SCAN = 1_000_000
 # http(s) URL literals in exec code, checked against the browser URL policy
 _URL_RE = re.compile(r"https?://[^\s'\"\\)]+", re.IGNORECASE)
 
@@ -284,14 +294,45 @@ def _workspace_dir(task_id: Optional[str]) -> Optional[str]:
 
 def _find_screenshot(stdout: str, since: float) -> Optional[str]:
     """Last screenshot path printed during this exec that exists and was written after
-    the exec started, or None."""
-    for path in reversed(_IMAGE_PATH_RE.findall(stdout or "")):
-        try:
-            if os.path.isfile(path) and os.path.getmtime(path) >= since - 1:
-                return path
-        except OSError:
-            continue
+    the exec started, or None.
+
+    Linear scan: whitespace tokens are matched with the boundary-anchored
+    ``_IMAGE_PATH_RE`` (at most one start per token), with one glued-prefix fallback
+    (the rightmost path-start suffix, for ``key=/x.png``). The old whole-string findall
+    tried a start at every slash and was O(n^2) on slash-dense dumps; on a multi-MB
+    stdout it pinned the GIL for hours on one thread, starving the rest of the process
+    and freezing the gateway (2026-12-06)."""
+    if not stdout:
+        return None
+    text = stdout if len(stdout) <= _IMAGE_PATH_MAX_SCAN else stdout[-_IMAGE_PATH_MAX_SCAN:]
+    for token in reversed(text.split()):
+        token = token.strip("\"'")
+        for cand in _screenshot_candidates(token):
+            try:
+                if os.path.isfile(cand) and os.path.getmtime(cand) >= since - 1:
+                    return cand
+            except OSError:
+                continue
     return None
+
+
+def _screenshot_candidates(token: str) -> list[str]:
+    """Path candidates for one whitespace token (the boundary-anchored match, else the
+    glued-prefix suffix: a ``key=/x.png`` token's path starts at its LEFTMOST path-start)."""
+    match = _IMAGE_PATH_RE.search(token)
+    if match:
+        return [match.group(1)]
+    starts = []
+    i = token.find("/")
+    if i >= 0:
+        starts.append(i)
+    for m in _IMAGE_PATH_START_RE.finditer(token):
+        starts.append(m.start())
+    if starts:
+        i = min(starts)  # leftmost start wins, matching the old leftmost-scan semantics
+        if i > 0 and _IMAGE_EXT_RE.search(token[i:]):
+            return [token[i:]]
+    return []
 
 
 def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dict[str, Any]]:

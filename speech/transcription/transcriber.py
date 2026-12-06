@@ -415,6 +415,34 @@ def _transcribe_local(
         idle_timeout = _get_idle_unload_seconds(local_cfg)
         if idle_timeout > 0:
             _start_idle_unload_watcher(idle_timeout)
+        # Silence is reported as "the mic is broken", and it is otherwise invisible: faster-whisper
+        # only notes the VAD drop at INFO, and the empty result reaches callers as a plain success.
+        # Name the real cause loudly, and use the same no_speech envelope the cloud providers use
+        # (cloud.py) so downstream callers treat it as "heard no words", not as a failure.
+        if not transcript.strip():
+            # Silence is reported as "the mic is broken", and it is otherwise invisible: faster-whisper
+            # only notes the VAD drop at INFO, and the empty result reaches callers as a plain success.
+            # Name the real cause — but rate-limit it: silence is routine in a continuous voice loop,
+            # and a WARNING per quiet turn would flood the very log it is meant to make useful.
+            _now = time.time()
+            _last = getattr(_transcribe_local, "_no_speech_warned_at", 0.0)
+            if _now - _last >= 300.0:
+                _transcribe_local._no_speech_warned_at = _now
+                logger.warning(
+                    "Local STT heard no speech in %s (%.1fs clip, model=%s, lang=%s): the audio is "
+                    "silent — the VAD removed all of it. Usual cause is the OS default capture device "
+                    "being a loopback/output-monitor endpoint (e.g. 'Stereo Mix' / 'What U Hear' on "
+                    "Windows) or a muted/asleep mic, NOT the STT engine. Check the default input "
+                    "device before touching STT config. (Repeats within 300s log at DEBUG.)",
+                    Path(file_path).name, float(getattr(info, "duration", 0.0) or 0.0), model_name,
+                    getattr(info, "language", "?"))
+            else:
+                logger.debug("Local STT heard no speech in %s again (%.0fs after the last warning)",
+                             Path(file_path).name, _now - _last)
+            _touch_transcription_time()
+            return _error_result(
+                "Local whisper returned an empty transcript (silent audio)", no_speech=True,
+                provider="local")
         return _ok_result(transcript, "local")
     except Exception as e:
         logger.error("Local transcription failed: %s", e, exc_info=True)

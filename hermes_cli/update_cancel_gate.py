@@ -241,25 +241,29 @@ def clear_gate(action_id: Optional[str] = None, *, log_dir: Optional[Path] = Non
 
 _CANCELLED_ACTIONS_LIMIT = 64
 _CANCELLED_ACTION_STATES = frozenset({"cancelling", "cancelled"})
+_CANCEL_OUTCOME_PREFIX = ".update-cancel-outcome-"
 
 
-def cancelled_actions_path(*, log_dir: Optional[Path] = None) -> Path:
-    """Bounded registry of action IDs whose cancellation won the pre-commit gate."""
-    return _gate_base(log_dir) / ".update-cancelled-actions.json"
+def cancelled_action_path(action_id: Optional[str], *, log_dir: Optional[Path] = None) -> Optional[Path]:
+    """Independent per-action durable cancel outcome file (atomic tmp+replace, lock-free)."""
+    aid = _resolve_action_id(action_id)
+    if not aid:
+        return None
+    return _gate_base(log_dir) / f"{_CANCEL_OUTCOME_PREFIX}{aid}.json"
 
 
-def _read_cancelled_actions_map(path: Path) -> dict[str, str]:
+def _prune_cancelled_action_files(base: Path) -> None:
+    """Best-effort cap on per-action cancel outcome files so logs/ stays bounded."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    return {
-        str(k): str(v)
-        for k, v in raw.items()
-        if isinstance(k, str) and _ACTION_ID_RE.fullmatch(k) and v in _CANCELLED_ACTION_STATES
-    }
+        entries = list(base.glob(f"{_CANCEL_OUTCOME_PREFIX}*.json"))
+        if len(entries) <= _CANCELLED_ACTIONS_LIMIT:
+            return
+        entries.sort(key=lambda p: p.stat().st_mtime_ns if p.exists() else 0)
+        for stale in entries[: len(entries) - _CANCELLED_ACTIONS_LIMIT]:
+            with contextlib.suppress(OSError):
+                stale.unlink()
+    except OSError:
+        return
 
 
 def record_cancelled_action(
@@ -267,100 +271,47 @@ def record_cancelled_action(
     *,
     finished: bool = False,
     log_dir: Optional[Path] = None,
-) -> None:
-    """Durably record a winning cancellation keyed by *action_id* (never evicted by log tails)."""
+) -> bool:
+    """Durably record a winning cancellation keyed by *action_id* without shared locks.
+
+    Returns ``True`` when the outcome is durably on disk, ``False`` on invalid ID or I/O failure.
+    Never downgrades a terminal ``"cancelled"`` record back to ``"cancelling"``.
+    """
     aid = _resolve_action_id(action_id)
-    if not aid:
-        return
-    path = cancelled_actions_path(log_dir=log_dir)
-    lock_dir = path.parent / f"{path.name}.lock"
+    path = cancelled_action_path(aid, log_dir=log_dir)
+    if not aid or path is None:
+        return False
     target_state = "cancelled" if finished else "cancelling"
-    with contextlib.suppress(OSError):
+    if target_state == "cancelling" and read_cancelled_action_state(aid, log_dir=log_dir) == "cancelled":
+        return True
+    try:
         path.parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + 2.0
-    acquired = False
-    while not acquired:
-        try:
-            os.mkdir(str(lock_dir), 0o700)
-            acquired = True
-        except FileExistsError:
-            if time.monotonic() >= deadline:
-                return
-            time.sleep(0.005)
-        except OSError:
-            return
-    try:
-        data = _read_cancelled_actions_map(path)
-        prev = data.get(aid)
-        if prev == "cancelled" and target_state == "cancelling":
-            return
-        data.pop(aid, None)
-        data[aid] = target_state
-        while len(data) > _CANCELLED_ACTIONS_LIMIT:
-            oldest = next(iter(data))
-            data.pop(oldest, None)
-        tmp = path.parent / f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
-        try:
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            os.replace(str(tmp), str(path))
-        finally:
-            with contextlib.suppress(OSError):
-                tmp.unlink()
     except OSError:
-        return
+        return False
+    tmp = path.parent / f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    try:
+        tmp.write_text(json.dumps({"action_id": aid, "state": target_state}), encoding="utf-8")
+        os.replace(str(tmp), str(path))
+    except OSError:
+        return False
     finally:
         with contextlib.suppress(OSError):
-            os.rmdir(str(lock_dir))
-
-
-def mark_prior_cancelling_finished(
-    *,
-    except_action_id: Optional[str] = None,
-    log_dir: Optional[Path] = None,
-) -> None:
-    """Promote earlier ``"cancelling"`` entries to ``"cancelled"`` once a newer update spawns."""
-    path = cancelled_actions_path(log_dir=log_dir)
-    if not path.is_file():
-        return
-    lock_dir = path.parent / f"{path.name}.lock"
-    deadline = time.monotonic() + 2.0
-    acquired = False
-    while not acquired:
-        try:
-            os.mkdir(str(lock_dir), 0o700)
-            acquired = True
-        except FileExistsError:
-            if time.monotonic() >= deadline:
-                return
-            time.sleep(0.005)
-        except OSError:
-            return
-    try:
-        data = _read_cancelled_actions_map(path)
-        changed = False
-        for aid, state in list(data.items()):
-            if aid != except_action_id and state == "cancelling":
-                data[aid] = "cancelled"
-                changed = True
-        if not changed:
-            return
-        tmp = path.parent / f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
-        try:
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            os.replace(str(tmp), str(path))
-        finally:
-            with contextlib.suppress(OSError):
-                tmp.unlink()
-    except OSError:
-        return
-    finally:
-        with contextlib.suppress(OSError):
-            os.rmdir(str(lock_dir))
+            tmp.unlink()
+    _prune_cancelled_action_files(path.parent)
+    return True
 
 
 def read_cancelled_action_state(action_id: Optional[str], *, log_dir: Optional[Path] = None) -> Optional[str]:
     """Return ``"cancelling"``, ``"cancelled"``, or ``None`` for *action_id*."""
     aid = _resolve_action_id(action_id)
-    if not aid:
+    path = cancelled_action_path(aid, log_dir=log_dir)
+    if not aid or path is None:
         return None
-    return _read_cancelled_actions_map(cancelled_actions_path(log_dir=log_dir)).get(aid)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("action_id") != aid:
+        return None
+    state = raw.get("state")
+    return state if state in _CANCELLED_ACTION_STATES else None

@@ -500,27 +500,34 @@ def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
 
 
 def _current_run_has_cancel_log(lines: list[str], *, action_id: Optional[str] = None) -> bool:
-    """True when the current run in *lines* ended with a cancel log marker (and no completion)."""
+    """True when the current run in *lines* ended with a cancel log marker (and no completion).
+
+    Untagged cancel text (``Update cancelled before modifying files``) only attributes to
+    *action_id* when the current run's start header explicitly names *action_id* (or *action_id*
+    is ``None``), so historical queries cannot inherit a replacement run's untagged cancel output
+    after the replacement's start header scrolls out of the log tail.
+    """
     run_lines = _current_run_lines(lines)
     if not run_lines:
         return False
-    if action_id:
-        hdr = _UPDATE_START_RE.match(run_lines[0].strip())
-        if hdr and hdr.group(1) and hdr.group(1) != action_id:
-            return False
+    hdr = _UPDATE_START_RE.match(run_lines[0].strip())
+    hdr_id = hdr.group(1) if hdr else None
+    if action_id and hdr_id and hdr_id != action_id:
+        return False
+    allow_untagged = action_id is None or hdr_id == action_id
 
     cancelled = False
     for raw in run_lines:
         stripped = raw.strip()
-        if stripped.startswith("=== hermes-update completed "):
+        if stripped.startswith("=== hermes-update completed ") and allow_untagged:
             return False
         m = _UPDATE_CANCELLED_RE.match(stripped)
         if m:
             line_id = m.group(1)
-            if not action_id or not line_id or line_id == action_id:
+            if (not action_id) or (line_id == action_id) or (not line_id and allow_untagged):
                 cancelled = True
             continue
-        if "Update cancelled before modifying files" in stripped:
+        if allow_untagged and "Update cancelled before modifying files" in stripped:
             cancelled = True
     return cancelled
 
@@ -531,17 +538,19 @@ def resolve_update_cancel_status(
     running: bool,
     target_action_id: Optional[str],
     active_action_id: Optional[str],
-    spawned_action_id: Optional[str],
     verified_done_id: Optional[str],
     receipt_summary: Optional[dict[str, Any]],
     log_dir: Optional[Path] = None,
 ) -> tuple[bool, bool]:
     """Return ``(cancelling, cancelled)`` for *target_action_id* without reporting terminal cancel early.
 
-    - ``cancelled=True`` ONLY once *target_action_id*'s exit is verified (local exit, terminal
-      receipt, finished cancel record, log marker, or a newer action spawned/running in its place).
-    - ``cancelling=True, cancelled=False`` while a winning cancel is still rolling back (including
-      after a dashboard restart when ``proc`` is absent but the action's receipt is still ``running``).
+    Precedence:
+    1. If the local live process IS *target_action_id*, it is still running → ``(True, False)``.
+    2. Positive exit evidence for *target_action_id* (durable ``"cancelled"`` record, terminal
+       receipt for *target_action_id*, observed local exit, or ID-attributed cancel log marker)
+       wins immediately — even over a stale unfinalized ``running`` receipt.
+    3. Otherwise (no positive exit proof yet — including a post-restart detached rollback where a
+       replacement update has since spawned) keep ``(True, False)`` until exit is verified.
     """
     from hermes_cli.update_cancel_gate import (
         read_cancelled_action_state,
@@ -554,33 +563,26 @@ def resolve_update_cancel_status(
 
     rec_state = read_cancelled_action_state(target_action_id, log_dir=log_dir)
     gate_is_cancel = read_gate_state(target_action_id, log_dir=log_dir) == "cancel"
-    log_is_cancel = _current_run_has_cancel_log(lines, action_id=target_action_id) or has_cancel_marker_for_action(
-        lines, target_action_id
-    )
-    if rec_state is None and not gate_is_cancel and not log_is_cancel:
+    id_tagged_log = has_cancel_marker_for_action(lines, target_action_id)
+    run_log_cancel = _current_run_has_cancel_log(lines, action_id=target_action_id)
+    if rec_state is None and not gate_is_cancel and not id_tagged_log and not run_log_cancel:
         return False, False
 
-    receipt_running = (
-        isinstance(receipt_summary, dict)
-        and receipt_summary.get("action_id") == target_action_id
-        and receipt_summary.get("outcome") == "running"
-        and not receipt_summary.get("finished_at")
-    )
-    replaced = bool(
-        (active_action_id and active_action_id != target_action_id)
-        or (spawned_action_id and spawned_action_id != target_action_id)
-    )
-    still_live_target = (running and (not active_action_id or active_action_id == target_action_id)) or (
-        not running and not replaced and receipt_running
-    )
-    if still_live_target:
+    if running and (not active_action_id or active_action_id == target_action_id):
         return True, False
 
+    target_terminal_receipt = (
+        isinstance(receipt_summary, dict)
+        and receipt_summary.get("action_id") == target_action_id
+        and bool(receipt_summary.get("finished_at"))
+        and receipt_summary.get("outcome") not in (None, "", "running")
+    )
     exit_verified = bool(
         rec_state == "cancelled"
-        or replaced
+        or target_terminal_receipt
         or (not running and verified_done_id == target_action_id)
-        or (not running and log_is_cancel)
+        or id_tagged_log
+        or (not running and run_log_cancel)
     )
     if exit_verified:
         if rec_state == "cancelling":

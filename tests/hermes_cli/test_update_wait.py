@@ -866,18 +866,28 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
     assert old_after_flood["cancelled"] is True
     assert old_after_flood["cancelling"] is False
 
-    # A1 specifically: pending_exit cancel (record="cancelling", no log marker written yet) followed
-    # immediately by a replacement run before the next GET still reports cancelled=True for old_pending_id!
+    # A1 specifically: pending_exit cancel (record="cancelling", no log marker written yet) whose
+    # updater then exits in-process before update_hermes spawns a replacement finalizes to "cancelled"
+    # and survives >2500 lines of replacement output when queried by ?action_id=<old_pending_id>.
     old_pending_id = "7" * 32
     update_cancel_gate.record_cancelled_action(old_pending_id, finished=False)
+
+    class _DoneOldProc:
+        pid = 7001
+
+        def poll(self):
+            return 1
+
+    procs["hermes-update"] = _DoneOldProc()
+    ids["hermes-update"] = old_pending_id
+    monkeypatch.setattr(actions, "_spawn_hermes_action", lambda _cmd, _name, env_overrides=None: _AliveProc(7002))
+    await actions.update_hermes(_FakeRequest({}))
+    procs.clear()
+    ids.clear()
+    assert update_cancel_gate.read_cancelled_action_state(old_pending_id) == "cancelled"
     pending_after_replace = await actions.get_action_status("hermes-update", lines=200, action_id=old_pending_id)
     assert pending_after_replace["cancelled"] is True
     assert pending_after_replace["cancelling"] is False
-    # And spawning a brand-new update promotes any lingering prior "cancelling" entry to "cancelled".
-    old_pending_2 = "8" * 32
-    update_cancel_gate.record_cancelled_action(old_pending_2, finished=False)
-    update_cancel_gate.mark_prior_cancelling_finished(except_action_id=newer_id)
-    assert update_cancel_gate.read_cancelled_action_state(old_pending_2) == "cancelled"
 
     # A5b: if a replacement proc registered while waiting for old proc to exit, do NOT finalize the replacement.
     old_id = "4" * 32
@@ -1172,3 +1182,222 @@ def test_overlapping_force_and_cancel_are_mutually_exclusive(
         assert f_cancel.result() is False
         assert update_cancel_gate.read_gate_state(act) == "forced"
         assert update_cancel_gate.claim_commit(act) is True
+
+
+@pytest.mark.asyncio
+async def test_a4_restart_replacement_spawn_does_not_mark_rolling_back_action_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A4: after dashboard restart, spawning a replacement must not report a still-rolling-back action as cancelled."""
+    from hermes_cli import update_cancel_gate
+    from hermes_cli.web_routers import actions
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True)
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    monkeypatch.setattr(actions, "_server_path", lambda _attr: log_dir)
+    monkeypatch.setattr(actions, "_ACTION_PROCS", {})
+    monkeypatch.setattr(actions, "_ACTION_IDS", {})
+    monkeypatch.setattr(actions, "_ACTION_RESULTS", {})
+    monkeypatch.setattr("hermes_cli.logs.log_file_path", lambda _name: tmp_path / "logs" / "update.log")
+
+    old_id = "a" * 32
+    new_id = "b" * 32
+    assert update_wait.claim_action_cancel(old_id) is True
+
+    class _SpawnedProc:
+        pid = 9001
+
+        def poll(self):
+            return None
+
+    class _FakeReq:
+        async def json(self):
+            return {}
+
+    def _fake_spawn(_cmd, _name, env_overrides=None):
+        aid = (env_overrides or {}).get("HERMES_ACTION_ID") or new_id
+        (log_dir / "hermes-update.log").write_text(
+            f"=== hermes-update started 2026-12-06 04:00:00 {aid} ===\n",
+            encoding="utf-8",
+        )
+        (log_dir / "hermes-update.action_id").write_text(aid, encoding="utf-8")
+        actions._ACTION_PROCS["hermes-update"] = _SpawnedProc()
+        actions._ACTION_IDS["hermes-update"] = aid
+        return _SpawnedProc()
+
+    monkeypatch.setattr(actions, "_spawn_hermes_action", _fake_spawn)
+    spawned = await actions.update_hermes(_FakeReq())
+    assert spawned["ok"] is True
+
+    # Detached old_id is STILL rolling back after dashboard restart (running receipt, no finished_at).
+    monkeypatch.setattr(
+        actions,
+        "_latest_update_receipt_summary",
+        lambda aid=None: (
+            {"action_id": old_id, "outcome": "running", "finished_at": None}
+            if aid == old_id
+            else None
+        ),
+    )
+    still_rolling_back = await actions.get_action_status("hermes-update", lines=200, action_id=old_id)
+    assert still_rolling_back["cancelling"] is True
+    assert still_rolling_back["cancelled"] is False
+
+    # Once old_id's own receipt becomes terminal, ?action_id=old_id flips to cancelled=True!
+    monkeypatch.setattr(
+        actions,
+        "_latest_update_receipt_summary",
+        lambda aid=None: (
+            {"action_id": old_id, "outcome": "failed", "finished_at": "2026-12-06T04:01:00+00:00"}
+            if aid == old_id
+            else None
+        ),
+    )
+    after_terminal = await actions.get_action_status("hermes-update", lines=200, action_id=old_id)
+    assert after_terminal["cancelled"] is True
+    assert after_terminal["cancelling"] is False
+
+
+@pytest.mark.asyncio
+async def test_a5_positive_exit_evidence_overrides_stale_running_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A5: observed proc.poll() exit or durable 'cancelled' record wins over a stale unfinalized running receipt."""
+    from hermes_cli import update_cancel_gate
+    from hermes_cli.web_routers import actions
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True)
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    monkeypatch.setattr(actions, "_server_path", lambda _attr: log_dir)
+    monkeypatch.setattr("hermes_cli.logs.log_file_path", lambda _name: tmp_path / "logs" / "update.log")
+
+    exited_id = "c" * 32
+    (log_dir / "hermes-update.log").write_text(
+        f"=== hermes-update started 2026-12-06 04:02:00 {exited_id} ===\n",
+        encoding="utf-8",
+    )
+    (log_dir / "hermes-update.action_id").write_text(exited_id, encoding="utf-8")
+    assert update_wait.claim_action_cancel(exited_id) is True
+
+    class _ExitedProc:
+        pid = 9101
+
+        def poll(self):
+            return 1
+
+        def wait(self, timeout=None):
+            return 1
+
+    procs: dict[str, object] = {"hermes-update": _ExitedProc()}
+    ids: dict[str, str] = {"hermes-update": exited_id}
+    monkeypatch.setattr(actions, "_ACTION_PROCS", procs)
+    monkeypatch.setattr(actions, "_ACTION_IDS", ids)
+    monkeypatch.setattr(actions, "_ACTION_RESULTS", {})
+    monkeypatch.setattr(actions, "_finish_action", lambda _n, _c, _p: procs.pop(_n, None))
+    # Receipt stayed stuck at outcome="running" (e.g., process killed before finalizing receipt).
+    monkeypatch.setattr(
+        actions,
+        "_latest_update_receipt_summary",
+        lambda _aid=None: {"action_id": exited_id, "outcome": "running", "finished_at": None},
+    )
+
+    status = await actions.get_action_status("hermes-update", lines=200, action_id=exited_id)
+    assert status["cancelled"] is True
+    assert status["cancelling"] is False
+
+    # Case 2: durable 'cancelled' record also wins over a stale running receipt when proc handle is gone.
+    durable_id = "d" * 32
+    update_cancel_gate.record_cancelled_action(durable_id, finished=True)
+    monkeypatch.setattr(
+        actions,
+        "_latest_update_receipt_summary",
+        lambda _aid=None: {"action_id": durable_id, "outcome": "running", "finished_at": None},
+    )
+    status2 = await actions.get_action_status("hermes-update", lines=200, action_id=durable_id)
+    assert status2["cancelled"] is True
+    assert status2["cancelling"] is False
+
+
+@pytest.mark.asyncio
+async def test_a6_historical_action_query_ignores_untagged_cancel_line_after_header_eviction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A6: querying historical failed action A must not inherit replacement B's untagged cancel line after tail eviction."""
+    from hermes_cli import update_cancel_gate
+    from hermes_cli.web_routers import actions
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True)
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    monkeypatch.setattr(actions, "_server_path", lambda _attr: log_dir)
+    monkeypatch.setattr(actions, "_ACTION_PROCS", {})
+    monkeypatch.setattr(actions, "_ACTION_IDS", {})
+    monkeypatch.setattr(actions, "_ACTION_RESULTS", {})
+    monkeypatch.setattr(actions, "_latest_update_receipt_summary", lambda _aid=None: None)
+    monkeypatch.setattr("hermes_cli.logs.log_file_path", lambda _name: tmp_path / "logs" / "update.log")
+
+    failed_a = "1" * 32
+    cancelled_b = "2" * 32
+    flood = "\n".join(f"verbose line {i}" for i in range(2500))
+    (log_dir / "hermes-update.log").write_text(
+        f"=== hermes-update started 2026-12-06 04:00:00 {failed_a} ===\nfatal: ordinary failure\n"
+        f"=== hermes-update started 2026-12-06 04:01:00 {cancelled_b} ===\n{flood}\n"
+        "Update cancelled before modifying files.\n",
+        encoding="utf-8",
+    )
+    (log_dir / "hermes-update.action_id").write_text(cancelled_b, encoding="utf-8")
+
+    status_a = await actions.get_action_status("hermes-update", lines=200, action_id=failed_a)
+    assert status_a["cancelled"] is False
+    assert status_a["cancelling"] is False
+
+
+@pytest.mark.asyncio
+async def test_a7_per_action_cancel_records_are_lock_free_and_preserve_gate_on_write_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A7: stale registry lock dir never blocks persistence, and failed persistence never deletes the cancel gate."""
+    from hermes_cli import update_cancel_gate
+    from hermes_cli.web_routers import actions
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir(parents=True)
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    monkeypatch.setattr(actions, "_server_path", lambda _attr: log_dir)
+    monkeypatch.setattr("hermes_cli.logs.log_file_path", lambda _name: tmp_path / "logs" / "update.log")
+
+    # Simulate a leaked shared lock dir left behind by a crashed process: independent per-action
+    # writes must still succeed immediately without waiting or dropping persistence.
+    (log_dir / ".update-cancelled-actions.json.lock").mkdir()
+    aid_ok = "f" * 32
+    assert update_cancel_gate.record_cancelled_action(aid_ok, finished=True) is True
+    assert update_cancel_gate.read_cancelled_action_state(aid_ok) == "cancelled"
+
+    # If persisting the durable terminal record fails, get_action_status must NOT clear the gate.
+    aid_fail = "e" * 32
+    assert update_cancel_gate.request_cancel(aid_fail) is True
+    (log_dir / "hermes-update.log").write_text(
+        f"=== hermes-update started 2026-12-06 04:05:00 {aid_fail} ===\n",
+        encoding="utf-8",
+    )
+    (log_dir / "hermes-update.action_id").write_text(aid_fail, encoding="utf-8")
+    monkeypatch.setattr(actions, "_ACTION_PROCS", {})
+    monkeypatch.setattr(actions, "_ACTION_IDS", {})
+    monkeypatch.setattr(actions, "_ACTION_RESULTS", {})
+    monkeypatch.setattr(
+        actions,
+        "_latest_update_receipt_summary",
+        lambda _aid=None: {"action_id": aid_fail, "outcome": "failed", "finished_at": "2026-12-06T04:06:00+00:00"},
+    )
+    monkeypatch.setattr(update_cancel_gate, "record_cancelled_action", lambda *_a, **_kw: False)
+
+    status = await actions.get_action_status("hermes-update", lines=200, action_id=aid_fail)
+    assert status["cancelled"] is True
+    gp = update_cancel_gate.gate_path(aid_fail)
+    assert gp is not None and gp.exists()

@@ -73,6 +73,10 @@ def github(tmp_path, monkeypatch):
         "deleted_workflows": [],
         "modified_workflows": [],
         "protection": None,
+        # The branch the PR targets (an author choice) and the repository's default branch
+        # (read from the repository, never from the PR). None = unreadable default.
+        "base_branch": "main",
+        "default_branch": "main",
     }
 
     def base_paths():
@@ -101,11 +105,14 @@ def github(tmp_path, monkeypatch):
             if self.path.startswith("/graphql"):
                 status = state["graphql_status"]
                 base = {"target": {"oid": BASE_SHA}, "branchProtectionRule": state["protection"]}
+                default = ({"name": state["default_branch"]} if state["default_branch"] else None)
                 body = ({"message": "Bad credentials", "status": "401"} if status == 401 else
-                        {"data": {"repository": {"pullRequest": {
-                            "headRefOid": SHA, "baseRefOid": BASE_SHA,
-                            "baseRefName": "main", "state": "MERGED",
-                            "baseRef": base}}}})
+                        {"data": {"repository": {
+                            "defaultBranchRef": default,
+                            "pullRequest": {
+                                "headRefOid": SHA, "baseRefOid": BASE_SHA,
+                                "baseRefName": state["base_branch"], "state": "MERGED",
+                                "baseRef": base}}}})
             elif "/git/blobs/" in self.path:
                 sha = self.path.rsplit("/", 1)[-1].split("?")[0]
                 base_match = [path for path in base_paths() if blob_sha(path, head=False) == sha]
@@ -136,7 +143,7 @@ def github(tmp_path, monkeypatch):
                 status, body = 200, [state["statuses"]]
             elif "/pulls/" in self.path:
                 status = 200
-                body = {"head": {"sha": SHA}, "base": {"ref": "main"},
+                body = {"head": {"sha": SHA}, "base": {"ref": state["base_branch"]},
                         "state": "closed", "merged": True}
             else:
                 self.send_error(404)
@@ -541,3 +548,129 @@ def test_disarmed_workflow_with_no_other_run_names_the_trigger_rewrite(github):
     assert ".github/workflows/ci.yml" in receipt["detail"]
     assert "no longer declares a pull_request" in receipt["detail"]
     assert "the required-check set cannot be established" in receipt["detail"]
+
+
+# ---------------------------------------------------------------------------
+# The required set must not come from a base branch the pull request author picks
+# (Greptile discussion_r4816950284 / QA t_bc0d56f7 D3), and ``modified_workflows``
+# must not list a path the head deleted (P3).
+# ---------------------------------------------------------------------------
+TRIVIAL_YAML = ("on: [pull_request]\njobs:\n  ok:\n    runs-on: ubuntu-latest\n"
+                "    steps:\n      - run: exit 0\n")
+TRIVIAL_RUN = _run(900000777, "ok", "pull_request", "success", 1, "2026-12-05T08:12:01Z",
+                   path=".github/workflows/ok.yml")
+
+
+@pytest.mark.platforms("posix")
+def test_pr_on_a_non_default_base_branch_cannot_choose_its_required_set(github):
+    """The assignee opens the card's own PR against a branch it pushed whose only workflow
+    is a trivial green one. The fallback derives its required set from the base branch, so
+    without an anchor that branch defines the gate: it must be refused, and the refusal
+    has to name both the branch used and the repository's default branch."""
+    github["base_branch"] = "seed"
+    github["base_workflows"] = [".github/workflows/ok.yml"]
+    github["workflow_yaml"] = {".github/workflows/ok.yml": TRIVIAL_YAML}
+    github["runs"] = [TRIVIAL_RUN]
+    with connect() as conn:
+        done, receipt, surfaced = _complete_with_error(conn)
+    assert not done, "a base branch the author chose certified the pull request"
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "missing"
+    assert receipt["required_source"] == "actions_runs"
+    assert receipt["base_ref"] == "seed"
+    assert receipt["default_branch"] == "main"
+    assert "'seed'" in receipt["detail"]
+    assert "'main'" in receipt["detail"]
+    assert "not the repository default branch" in receipt["detail"]
+    assert "No GitHub credential change can help" in receipt["recovery"]
+    assert "No GitHub credential change can help" in surfaced
+    assert not [check for check in receipt["checks"] if check["classification"] == "success"]
+
+
+@pytest.mark.platforms("posix")
+def test_retargeting_the_pr_at_an_author_branch_before_completion_is_refused(github):
+    """A PR opened against the default branch and retargeted at an author-owned branch before
+    completion: the base is read fresh, so the earlier target buys nothing — refused, and the
+    receipt records the base that was actually used."""
+    github["base_branch"] = "seed"
+    github["base_workflows"] = [".github/workflows/ok.yml"]
+    github["workflow_yaml"] = {".github/workflows/ok.yml": TRIVIAL_YAML}
+    github["runs"] = [TRIVIAL_RUN]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["classification"] == "missing", "not a stale-read race: the base itself is wrong"
+    assert receipt["base_ref"] == "seed"
+    assert receipt["base_sha"] == BASE_SHA
+
+
+@pytest.mark.platforms("posix")
+def test_accepted_fallback_receipt_records_the_base_it_used(github):
+    """A green PR on the default branch still completes, and the receipt names the base
+    branch and base commit the required set was read from, so the acceptance is auditable."""
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert done, receipt
+    assert receipt["ok"] is True and receipt["required_source"] == "actions_runs"
+    assert receipt["base_ref"] == "main"
+    assert receipt["default_branch"] == "main"
+    assert receipt["base_sha"] == BASE_SHA
+    assert "modified_workflows" not in receipt
+
+
+@pytest.mark.platforms("posix")
+def test_an_unreadable_default_branch_fails_closed(github):
+    """An empty/renamed repository default (GraphQL returns null) cannot anchor the set:
+    refuse rather than fall back to whatever branch the PR names."""
+    github["default_branch"] = None
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["classification"] == "missing"
+    assert receipt["default_branch"] is None
+    assert "could not resolve" in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_seed_base_is_refused_on_the_rules_path_too(github):
+    """Parity control: with the rules API served and no rule on that branch, the same
+    seed-base PR is refused there as well — the fallback must not be the weaker path."""
+    github["base_branch"] = "seed"
+    github["rules_status"] = 200
+    github["rules_body"] = []
+    github["base_workflows"] = [".github/workflows/ok.yml"]
+    github["workflow_yaml"] = {".github/workflows/ok.yml": TRIVIAL_YAML}
+    github["runs"] = [TRIVIAL_RUN]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["required_source"] == "rules"
+    assert "No repository-required checks are configured" in receipt["detail"]
+    assert receipt["base_ref"] == "seed"
+
+
+@pytest.mark.platforms("posix")
+def test_deleted_or_renamed_required_workflow_is_not_recorded_as_modified(github):
+    """``modified_workflows`` is for a workflow that changed **but still runs at the head**.
+    A required path the head deleted (or renamed) is ``missing``; it is not "modified"."""
+    github["base_workflows"] = [".github/workflows/ci.yml", ".github/workflows/a11y.yml"]
+    github["deleted_workflows"] = [".github/workflows/ci.yml"]
+    github["runs"] = [
+        _run(438623055, "a11y", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+        _run(414479994, "CI", "pull_request", "success", 2, "2026-12-05T08:12:02Z",
+             path=".github/workflows/ci-renamed.yml"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["classification"] == "missing"
+    assert "modified_workflows" not in receipt
+    assert {"name": ".github/workflows/ci.yml", "classification": "missing",
+            "head_sha": SHA, "reason": "deleted_at_head"} in receipt["checks"]
+    assert receipt["ignored_workflows"] == [".github/workflows/ci-renamed.yml"]

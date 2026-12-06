@@ -76,7 +76,16 @@ where the required set is the PR-gating workflows **of the PR's base commit**:
 every workflow file there that declares `pull_request`, `pull_request_target` or
 `merge_group` is required, one entry per workflow, green when a run at that SHA
 succeeded and none completed in failure (a cancelled attempt is superseded
-evidence, not red). Reading the set from the base commit is what keeps the receipt
+evidence, not red). That set is only taken from the **repository's default
+branch**: the default is read from the repository over GraphQL (never from the
+pull request, whose base the author chooses), and a PR whose base is any other
+branch — including one retargeted before completion, since the base is read at
+completion time — is refused as `missing`, with a detail naming the branch used
+and the default branch. The rules path refuses the same shape, because no rule is
+configured on a branch the author invented; a gate must not be weaker for it.
+Every receipt from this path records `base_ref`, `base_sha` and
+`default_branch`, so the base the set and the evidence were read against can be
+audited. Reading the set from the base commit is what keeps the receipt
 honest: a workflow the pull request adds cannot certify it, and one it deletes or
 renames cannot remove a requirement — that fails closed as `missing`, naming the
 path. Neither can one whose `on:` block the pull request rewrites to an event that
@@ -87,7 +96,9 @@ path with the reason it gave none, and named in the refusal. A PR-gating workflo
 whose content the pull request changed but which still runs at the head is recorded
 in `modified_workflows`; that run still counts, because GitHub runs the head version
 of the file for the required context on the rules path too, and the gate never
-trusts its own set of "whatever ran". Only workflows at the top of
+trusts its own set of "whatever ran". A path the head deleted or renamed is not
+recorded in `modified_workflows` — it never runs at the head, so it is `missing`.
+Only workflows at the top of
 `.github/workflows` count (GitHub runs no others), reusable `workflow_call`-only
 workflows are never their own requirement, and branch-protection contexts read over
 GraphQL stay required on this path. A refusal taken on this path names the

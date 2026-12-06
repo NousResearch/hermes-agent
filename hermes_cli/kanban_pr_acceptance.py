@@ -225,14 +225,25 @@ def collect_acceptance(contract: str, published_pr: str | None,
         repo, number = match[1], int(match[2])
         receipt["pr_url"] = url
         owner, name = repo.split("/")
-        query = f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{pullRequest(number:{number:d}){{headRefOid baseRefOid baseRefName state\n            baseRef{{target{{oid}} branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}}}}}}}'
+        query = (f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{'
+                 f'defaultBranchRef{{name target{{oid}}}}'
+                 f'pullRequest(number:{number:d}){{headRefOid baseRefOid baseRefName state\n            '
+                 f'baseRef{{target{{oid}} branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}'
+                 f'}}}}}}')
         repository = _api("graphql", query=query, profile_home=profile_home)["data"]["repository"]
         if repository is None:
             # A private repo the login cannot read resolves to null, not an error.
             raise _GateAuthError(f"HTTP 404 on graphql {repo}", kind="access")
         pr = repository["pullRequest"]
+        # The default branch is read from the repository, never from the pull request:
+        # the author picks the base, so it cannot also define what the gate requires.
+        default_branch = (repository.get("defaultBranchRef") or {}).get("name")
         sha, branch = pr["headRefOid"], pr["baseRefName"]
         receipt["head_sha"] = sha
+        # Recorded on every receipt (accepted or refused) so an operator can audit which
+        # base the required set and the evidence were read against.
+        receipt["base_ref"] = branch
+        receipt["default_branch"] = default_branch
         if not re.fullmatch(r"[0-9a-f]{40}", sha) or pr["state"] not in {"OPEN", "MERGED"}:
             raise ValueError("PR is closed or current head is unavailable")
         protection = (pr.get("baseRef") or {}).get("branchProtectionRule") or {}
@@ -262,6 +273,32 @@ def collect_acceptance(contract: str, published_pr: str | None,
             base_sha = pr.get("baseRefOid") or ((pr.get("baseRef") or {}).get("target") or {}).get("oid")
             if not isinstance(base_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", base_sha):
                 raise ValueError("PR base commit is unavailable")
+            receipt["base_sha"] = base_sha
+            if branch != default_branch:
+                # The required set of this path *is* the base branch's workflow files, and
+                # the pull request's author chooses that branch. A gate whose requirement
+                # list the gated actor can write is not a gate: the rules path cannot be
+                # fed a hand-made set either, so refuse rather than certify a base branch
+                # the repository never nominated.
+                receipt.update(
+                    classification="missing",
+                    detail=(
+                        f"The rules endpoint returned {receipt['unavailable_endpoint']}, so the "
+                        f"required-check set could only come from the workflows of the pull "
+                        f"request's own base branch; "
+                        + (f"this pull request targets {branch!r}, not the repository default "
+                           f"branch {default_branch!r}"
+                           if default_branch else
+                           f"this pull request targets {branch!r}, and the acceptance read could "
+                           f"not resolve the repository's default branch, so that branch cannot "
+                           f"be shown to be it")
+                        + ". A branch the author chooses cannot define the checks it must pass."),
+                    recovery=("Retarget the pull request at "
+                              + (f"{default_branch} (the repository default branch)"
+                                 if default_branch else
+                                 "the repository default branch (the acceptance read could not resolve it)")
+                              + ", then retry completion. " + _PLAN_NO_CREDENTIALS))
+                return receipt
             action_outcomes = _actions_run_outcomes(receipt, repo, sha, base_sha, profile_home)
             if action_outcomes is None:
                 # Nothing gated the head; _actions_run_outcomes already wrote the detail.
@@ -360,8 +397,10 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
 
     Without the rules API nothing names the required contexts, so the requirement comes
     from the **base commit**: every workflow file there that declares a PR-triggering
-    event (``pull_request``, ``pull_request_target``, ``merge_group``) is required. Four
-    rules keep that set honest:
+    event (``pull_request``, ``pull_request_target``, ``merge_group``) is required. The
+    caller has already refused a base branch that is not the repository default branch —
+    the author picks the base, so it cannot define its own gate. Four rules keep the set
+    honest:
 
     * the set is read from the base tree, never from whatever ran at the head, so a
       workflow the pull request adds cannot certify it — that fails closed as ``missing``;
@@ -387,7 +426,10 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
     required = {path for path, blob in base.items()
                 if _pr_triggering(_blob_text(repo, blob, profile_home))}
     head = _workflow_blobs(repo, sha, profile_home)
-    modified = sorted(path for path in required if head.get(path) != base[path])
+    # ``modified_workflows`` is only for a workflow that changed **and still runs at the
+    # head**: a path the head deleted or renamed is not modified, it is missing, and the
+    # gaps loop below says so.
+    modified = sorted(path for path in required if head.get(path) not in (None, base[path]))
     if modified:
         # Auditable, not a veto: the head version of the file is what GitHub runs.
         receipt["modified_workflows"] = modified

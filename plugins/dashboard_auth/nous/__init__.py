@@ -56,6 +56,7 @@ class NousDashboardAuthProvider(JwtOAuthProvider):
     display_name = "Nous Research"
     supports_peer_pass = True
     single_account = True  # Portal admits only the account that registered this agent client
+    _warned_foreign_pass = False  # issued_to_native_app's one WARNING per provider
 
     def __init__(self, *, client_id: str, portal_url: str, token_leeway: float = DEFAULT_TOKEN_LEEWAY_SECONDS) -> None:
         # Defense-in-depth: register() filters too, but a malformed id must never construct a provider.
@@ -136,7 +137,17 @@ class NousDashboardAuthProvider(JwtOAuthProvider):
         # with a look-alike sid or ``act`` must not be admitted here and then verified elsewhere.
         audience = claims.get("aud")
         audiences = audience if isinstance(audience, list) else [audience]
-        return claims.get("iss") == self._portal_url and self._client_id in audiences
+        if claims.get("iss") == self._portal_url and self._client_id in audiences:
+            return True
+        # Refused before verify_jwt, whose "Audience doesn't match" would otherwise say why: a
+        # mis-set client_id or portal URL refuses every pass, so say so (once, no token content).
+        if not self._warned_foreign_pass:
+            self._warned_foreign_pass = True
+            logger.warning(
+                "%s: refused a Portal machine pass issued for another portal or machine; this "
+                "listener accepts iss=%s aud=%s (check the Nous provider's portal_url/client_id)",
+                _TAG, self._portal_url, self._client_id)
+        return False
 
     def verify_peer_pass(self, *, token: str) -> Optional[TokenPrincipal]:
         try:

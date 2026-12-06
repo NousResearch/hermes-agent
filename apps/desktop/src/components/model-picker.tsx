@@ -110,8 +110,9 @@ export function ModelPickerDialog({
   // over the router's SSE stream). Polled only while the picker is open —
   // 2s idle cadence is enough for a bar under a ~40s load. Errors read as
   // "nothing loading" (remote-only installs have no local-models routes).
-  // Every local-models read here sits behind the --local launch flag (strict:
-  // the llamacpp provider group hides even with staged models on disk).
+  // Local-runtime management (status polling, download rows) stays behind the
+  // --local launch flag; browser-hosted model selection is governed by
+  // localModelsSelectable() in ModelResults below.
   const localModelsEnabled = $localModelsEnabled.get()
 
   const owner: LocalModelsOwner = useLocalModelsOwner(profile, ownerConnectionId)

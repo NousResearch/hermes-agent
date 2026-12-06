@@ -304,10 +304,11 @@ export function ModelCatalogMenu({
 
   const loading = modelOptions.isPending && !modelOptions.data
 
-  // Every local-models read in this menu sits behind the --local launch
-  // flag: no status polling, no download rows, and the llamacpp provider
-  // group hides even when models are staged (the flag is strict).
+  // Local-runtime management (status polling, download rows) stays behind the
+  // --local launch flag; selecting already-advertised models uses
+  // localModelsSelectable() below.
   const localModelsEnabled = $localModelsEnabled.get()
+  const localModelsShown = localModelsSelectable()
 
   // Live load state for the managed local server: which model is loading
   // into memory right now, with a REAL percent (per-tensor callback relayed
@@ -349,11 +350,11 @@ export function ModelCatalogMenu({
             // Strict --local gate on native Desktop: staged local models exist
             // on disk, but without the flag the GUI doesn't offer them. The
             // Webapp has no flag and offers what the backend advertises.
-            (localModelsSelectable() || provider.slug !== LOCAL_PROVIDER_SLUG)
+            (localModelsShown || provider.slug !== LOCAL_PROVIDER_SLUG)
         ) ?? [],
         customModels
       ),
-    [providers, customModels]
+    [providers, localModelsShown, customModels]
   )
 
   const current = controller.current

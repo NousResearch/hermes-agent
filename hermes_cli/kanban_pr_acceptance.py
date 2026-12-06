@@ -360,16 +360,22 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
 
     Without the rules API nothing names the required contexts, so the requirement comes
     from the **base commit**: every workflow file there that declares a PR-triggering
-    event (``pull_request``, ``pull_request_target``, ``merge_group``) is required. Three
+    event (``pull_request``, ``pull_request_target``, ``merge_group``) is required. Four
     rules keep that set honest:
 
     * the set is read from the base tree, never from whatever ran at the head, so a
-      workflow the pull request adds cannot certify it and a workflow it deletes or
-      renames cannot remove a requirement — that fails closed as ``missing``;
-    * a PR-triggering workflow whose content the pull request changed is recorded in
-      ``modified_workflows``. Its run still counts: for a same-repository branch GitHub
-      runs the head version of the file for the required context anyway, which is the
-      evidence the rules path accepts too; only the *set* must not shrink;
+      workflow the pull request adds cannot certify it — that fails closed as ``missing``;
+    * a required path that produced no PR-gating run at the head is ``missing`` too, and
+      is named by path. Deleting or renaming it never removes the requirement, and
+      neither does rewriting its ``on:`` block to an event that no longer gates a pull
+      request (a head version without a PR trigger is a definite disarm, and a head
+      version that still declares one but was filtered out by path is refused exactly as
+      the rules path refuses a required context that never reported);
+    * a PR-triggering workflow whose content the pull request changed, but which still
+      runs at the head, is recorded in ``modified_workflows``. Its run still counts: for
+      a same-repository branch GitHub runs the head version of the file for the required
+      context anyway, which is the evidence the rules path accepts too; only the *set*
+      must not shrink;
     * one entry per workflow, not per job, and only PR-triggering events — a head SHA
       also carries runs that never gate a merge (a ``workflow_dispatch`` nightly, a
       preview teardown), and a workflow is green when a run at this SHA succeeded and
@@ -381,16 +387,7 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
     required = {path for path, blob in base.items()
                 if _pr_triggering(_blob_text(repo, blob, profile_home))}
     head = _workflow_blobs(repo, sha, profile_home)
-    deleted = sorted(required - set(head))
-    if deleted:
-        receipt["detail"] = (
-            f"PR-gating workflows on base commit {base_sha[:12]} are missing at head "
-            f"{sha[:12]}: {', '.join(deleted)}. Deleting or renaming a required workflow "
-            f"cannot remove it from the required set. The rules endpoint returned "
-            f"{receipt['unavailable_endpoint']}, so required-check evidence came from "
-            f"{receipt['evidence_endpoint']}.")
-        return None
-    modified = sorted(path for path in required if head[path] != base[path])
+    modified = sorted(path for path in required if head.get(path) != base[path])
     if modified:
         # Auditable, not a veto: the head version of the file is what GitHub runs.
         receipt["modified_workflows"] = modified
@@ -409,11 +406,27 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
     if untrusted:
         # Auditable: these ran for the head but are not evidence for it.
         receipt["ignored_workflows"] = sorted(untrusted)
+    # Every required path the head gave no PR-gating run for. A path missing from the
+    # head tree was deleted or renamed; a path present without a PR trigger was
+    # disarmed; a path that still declares one was filtered out (or has not started).
+    # All three are ``missing``: the requirement cannot be satisfied by silence.
+    covered = {run.get("path") for runs in grouped.values() for run in runs}
+    gaps: dict[str, str] = {}
+    for path in sorted(required - covered):
+        if path not in head:
+            gaps[path] = "deleted_at_head"
+        elif not _pr_triggering(_blob_text(repo, head[path], profile_home)):
+            gaps[path] = "trigger_removed"
+        else:
+            gaps[path] = "no_run"
     if not grouped:
         receipt["detail"] = (
             f"The rules endpoint returned {receipt['unavailable_endpoint']} "
             f"and {receipt['evidence_endpoint']} returned no PR-gating run at "
             f"head {sha[:12]}: the required-check set cannot be established."
+            + (f" Required by base commit {base_sha[:12]} but not evidence at this head — "
+               + "; ".join(f"{path}: {_EVIDENCE_GAPS[reason]}" for path, reason in sorted(gaps.items())) + "."
+               if gaps else "")
             + (f" Only workflows missing from base commit {base_sha[:12]} ran for this head "
                f"({', '.join(sorted(untrusted))}); they cannot certify this pull request."
                if untrusted else ""))
@@ -431,6 +444,12 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
             "conclusion": newest.get("conclusion"), "workflow_id": workflow_id,
             "run_number": newest.get("run_number"),
             "run_ids": sorted(r["id"] for r in runs)})
+    for path, reason in sorted(gaps.items()):
+        # Named by the workflow *path*: with no rules API there is no context name to
+        # quote, and the path is what the worker has to restore.
+        outcomes.append("missing")
+        receipt["checks"].append({"name": path, "classification": "missing",
+                                  "head_sha": sha, "reason": reason})
     return outcomes
 
 
@@ -450,6 +469,17 @@ _FALLBACK_RECOVERY = {
 # How each refusing classification reads in the detail sentence.
 _FALLBACK_PROBLEMS = (("failure", "failed"), ("pending", "has not finished"), ("missing", "is missing"))
 _FALLBACK_PROBLEM_CLASSES = frozenset(key for key, _ in _FALLBACK_PROBLEMS)
+# Why a required workflow gave no evidence at the head, as a clause that follows the
+# workflow path. Each names what the tree shows, so the worker knows whether to restore a
+# deleted file, put a pull_request trigger back, or fix a path filter.
+_EVIDENCE_GAPS = {
+    "deleted_at_head": ("not present at the head commit (deleted or renamed), and deleting or "
+                        "renaming a required workflow cannot remove it from the required set"),
+    "trigger_removed": ("present, but its head version no longer declares a pull_request, "
+                        "pull_request_target or merge_group event, so it cannot gate this merge"),
+    "no_run": ("no pull_request, pull_request_target or merge_group run at this head SHA "
+               "(a path filter, a missing trigger at the head, or the run has not started)"),
+}
 
 
 def _fallback_refusal_detail(receipt: dict, sha: str) -> str:
@@ -458,6 +488,9 @@ def _fallback_refusal_detail(receipt: dict, sha: str) -> str:
     Names the endpoint and HTTP status that forced the fallback and the endpoint the
     evidence actually came from, so the worker (and the next session reading
     ``last_failure_error``) sees a plan limitation rather than an unexplained refusal.
+    A required workflow that produced no evidence is named by path, with what the head
+    tree shows — a workflow that stopped running because its trigger was rewritten is
+    otherwise invisible in a message that only lists runs.
     """
     names: dict[str, list[str]] = {}
     for check in receipt["checks"]:
@@ -467,9 +500,12 @@ def _fallback_refusal_detail(receipt: dict, sha: str) -> str:
                          for key, word in _FALLBACK_PROBLEMS if key in names)
     note = (f"The rules endpoint returned {receipt['unavailable_endpoint']}, so required-check "
             f"evidence came from {receipt['evidence_endpoint']}.")
+    gaps = [f"{check['name']}: {_EVIDENCE_GAPS[check['reason']]}"
+            for check in receipt["checks"] if check.get("reason") in _EVIDENCE_GAPS]
     if not problems:
         return f"Required evidence at head {sha[:12]} is incomplete. {note}"
-    return f"Required evidence at head {sha[:12]}: {problems}. {note}"
+    detail = f"Required evidence at head {sha[:12]}: {problems}. {note}"
+    return detail + (" " + "; ".join(gaps) + "." if gaps else "")
 
 
 _WORKFLOW_FILE = re.compile(r"\.github/workflows/[^/]+\.ya?ml")

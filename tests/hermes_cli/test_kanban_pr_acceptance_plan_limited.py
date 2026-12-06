@@ -67,6 +67,9 @@ def github(tmp_path, monkeypatch):
         "base_workflows": None,
         # Per-path file text (defaults to a pull_request trigger) and head-side changes.
         "workflow_yaml": {},
+        # Per-path file text at the head (defaults to the base text): this is how a pull
+        # request rewrites an ``on:`` block without moving or deleting the file.
+        "head_workflow_yaml": {},
         "deleted_workflows": [],
         "modified_workflows": [],
         "protection": None,
@@ -89,6 +92,9 @@ def github(tmp_path, monkeypatch):
     def workflow_yaml(path):
         return state["workflow_yaml"].get(path, GATING_YAML)
 
+    def head_yaml(path):
+        return state["head_workflow_yaml"].get(path, workflow_yaml(path))
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             state["requests"].append(self.path)
@@ -102,13 +108,15 @@ def github(tmp_path, monkeypatch):
                             "baseRef": base}}}})
             elif "/git/blobs/" in self.path:
                 sha = self.path.rsplit("/", 1)[-1].split("?")[0]
-                match = [path for path in base_paths() if blob_sha(path, head=False) == sha]
-                if not match:
+                base_match = [path for path in base_paths() if blob_sha(path, head=False) == sha]
+                head_match = [path for path in head_paths() if blob_sha(path, head=True) == sha]
+                if not base_match and not head_match:
                     self.send_error(404)
                     return
                 status = 200
+                text = workflow_yaml(base_match[0]) if base_match else head_yaml(head_match[0])
                 body = {"encoding": "base64",
-                        "content": base64.b64encode(workflow_yaml(match[0]).encode()).decode()}
+                        "content": base64.b64encode(text.encode()).decode()}
             elif "/git/trees/" in self.path:
                 paths = base_paths() if BASE_SHA in self.path else head_paths()
                 status = 200
@@ -177,11 +185,25 @@ def _complete(conn):
     return done, receipt
 
 
+def _complete_with_error(conn):
+    """``_complete`` plus the ``last_failure_error`` the next worker reads."""
+    tid = kb.create_task(conn, title="Publish", completion_contract=REPO)
+    done = kb.complete_task(conn, tid, result="done", metadata={"published_pr": PR_URL})
+    receipt = json.loads(conn.execute(
+        "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'",
+        (tid,)).fetchone()[0])
+    task = kb.get_task(conn, tid)
+    return done, receipt, (task.last_failure_error if task else "") or ""
+
+
 @pytest.mark.platforms("posix")
 def test_plan_limited_rules_falls_back_to_actions_runs_at_the_head(github):
     """A green head closes even though the runs at it include a cancelled preview
     teardown and a failed nightly dispatched on the same branch: only PR-gating
     events count, and a cancelled attempt is superseded evidence, not red."""
+    # The nightly's base file declares only workflow_dispatch — that is why its failed
+    # run on the same branch is not required evidence.
+    github["workflow_yaml"] = {".github/workflows/nightly.yml": NIGHTLY_YAML}
     github["runs"] = [
         _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
         _run(419087030, "landing preview", "pull_request", "success", 2, "2026-12-05T08:12:01Z"),
@@ -429,3 +451,93 @@ def test_branch_protection_context_satisfied_alongside_the_fallback(github):
     assert done, receipt
     assert receipt["required_source"] == "actions_runs"
     assert {check["name"] for check in receipt["checks"]} == {"required", "CI"}
+
+
+@pytest.mark.platforms("posix")
+def test_disarming_a_pr_gating_workflow_cannot_remove_the_requirement(github):
+    """A workflow kept at its path but rewritten to run only on ``workflow_dispatch``
+    stops being evidence without ever being *deleted*: the path is still in the head
+    tree, so a deletion check alone let the remaining green workflow complete the card.
+    A required path with no PR-gating run at the head is ``missing`` — named by path,
+    with the reason, in the receipt, the detail and the ``last_failure_error``."""
+    github["base_workflows"] = [".github/workflows/ci.yml", ".github/workflows/a11y.yml"]
+    github["modified_workflows"] = [".github/workflows/ci.yml"]
+    github["head_workflow_yaml"] = {".github/workflows/ci.yml": NIGHTLY_YAML}
+    github["runs"] = [
+        _run(438623055, "a11y", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt, surfaced = _complete_with_error(conn)
+    assert not done
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "missing"
+    assert receipt["required_source"] == "actions_runs"
+    # The disarm is auditable, and the workflow it hit is still a requirement.
+    assert receipt["modified_workflows"] == [".github/workflows/ci.yml"]
+    assert {"name": ".github/workflows/ci.yml", "classification": "missing", "head_sha": SHA,
+            "reason": "trigger_removed"} in receipt["checks"]
+    assert [check["name"] for check in receipt["checks"]
+            if check["classification"] == "missing"] == [".github/workflows/ci.yml"]
+    assert ".github/workflows/ci.yml" in receipt["detail"]
+    assert "no longer declares a pull_request" in receipt["detail"]
+    assert f"HTTP 403 on repos/{REPO}/rules/branches/main" in receipt["detail"]
+    assert f"repos/{REPO}/actions/runs?head_sha={SHA}" in receipt["detail"]
+    assert ".github/workflows/ci.yml" in surfaced
+    assert "No GitHub credential change can help" in receipt["recovery"]
+
+
+@pytest.mark.platforms("posix")
+def test_required_workflow_with_no_run_at_the_head_is_named_and_refused(github):
+    """A required workflow whose head version still declares a pull_request trigger but
+    produced no run at this head (a path filter, or a run that never started) is
+    refused, not quietly dropped: the refusal names the path so the worker can act."""
+    github["base_workflows"] = [".github/workflows/ci.yml", ".github/workflows/a11y.yml"]
+    github["runs"] = [
+        _run(438623055, "a11y", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt, surfaced = _complete_with_error(conn)
+    assert not done
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "missing"
+    assert {"name": ".github/workflows/ci.yml", "classification": "missing", "head_sha": SHA,
+            "reason": "no_run"} in receipt["checks"]
+    assert ".github/workflows/ci.yml" in receipt["detail"]
+    assert "no pull_request, pull_request_target or merge_group run" in receipt["detail"]
+    assert ".github/workflows/ci.yml" in surfaced
+
+
+@pytest.mark.platforms("posix")
+def test_no_gating_run_refusal_names_the_required_workflow(github):
+    """Nothing ran at the head while the base commit required ``ci.yml``: the refusal
+    has to name that workflow, not just the endpoints — silence is not evidence."""
+    github["base_workflows"] = [".github/workflows/ci.yml"]
+    github["runs"] = []
+    with connect() as conn:
+        done, receipt, surfaced = _complete_with_error(conn)
+    assert not done
+    assert receipt["classification"] == "missing"
+    assert "the required-check set cannot be established" in receipt["detail"]
+    assert f"head {SHA[:12]}" in receipt["detail"]
+    assert f"HTTP 403 on repos/{REPO}/rules/branches/main" in receipt["detail"]
+    assert f"repos/{REPO}/actions/runs?head_sha={SHA}" in receipt["detail"]
+    assert ".github/workflows/ci.yml" in receipt["detail"]
+    assert ".github/workflows/ci.yml" in surfaced
+
+
+@pytest.mark.platforms("posix")
+def test_disarmed_workflow_with_no_other_run_names_the_trigger_rewrite(github):
+    """The same disarm with nothing else running at the head: the refusal names the path
+    *and* says the head version declares no PR trigger, so "no run" is not misreported as
+    "not started"."""
+    github["base_workflows"] = [".github/workflows/ci.yml"]
+    github["modified_workflows"] = [".github/workflows/ci.yml"]
+    github["head_workflow_yaml"] = {".github/workflows/ci.yml": NIGHTLY_YAML}
+    github["runs"] = []
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["classification"] == "missing"
+    assert ".github/workflows/ci.yml" in receipt["detail"]
+    assert "no longer declares a pull_request" in receipt["detail"]
+    assert "the required-check set cannot be established" in receipt["detail"]

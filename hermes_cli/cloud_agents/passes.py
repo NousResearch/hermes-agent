@@ -56,8 +56,7 @@ def _mint(session: portal.Session, account_id: str, machine_id: str, rejected: s
     try:
         minted = portal.mint_agent_token(session, machine_id)
     except CloudAgentsError as exc:
-        if exc.code == "exchange_unsupported":
-            machines.no_exchange.add(account_id)
+        machines.note_refusal(account_id, exc)
         raise PassRefused(str(exc)) from None
     ttl = minted.get("expires_in")
     with _lock:

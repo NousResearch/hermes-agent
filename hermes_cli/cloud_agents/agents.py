@@ -27,12 +27,21 @@ def get_agent(agent_id: str, account: Optional[str] = None) -> dict[str, Any]:
 
 
 def start_agent(agent_id: str, account: Optional[str] = None) -> tuple[int, dict[str, Any]]:
-    return portal.start_agent(accounts.session_for(account)[1], agent_id)
+    owner, session = accounts.session_for(account)
+    try:
+        return portal.start_agent(session, agent_id)
+    except CloudAgentsError as exc:
+        machines.note_refusal(owner.id, exc)
+        raise
 
 
 def create_agent(request: CreateRequest, account: Optional[str] = None) -> dict[str, Any]:
     owner, session = accounts.session_for(account)
-    created = portal.create_agent(session, request)
+    try:
+        created = portal.create_agent(session, request)
+    except CloudAgentsError as exc:
+        machines.note_refusal(owner.id, exc)
+        raise
     machines.relist(owner, session, own_identity())
     return created
 
@@ -42,8 +51,7 @@ def mint_agent_token(agent_id: str, account: Optional[str] = None) -> dict[str, 
     try:
         return portal.mint_agent_token(session, agent_id)
     except CloudAgentsError as exc:
-        if exc.code == "exchange_unsupported":
-            machines.no_exchange.add(owner.id)
+        machines.note_refusal(owner.id, exc)
         raise
 
 

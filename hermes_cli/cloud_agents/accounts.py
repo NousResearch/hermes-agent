@@ -9,7 +9,8 @@
 
 An account is one person in one team: key ``{sub}:{org id}``. A second sign-in to the same key
 replaces that account's tokens. An added account whose key is the install account's is shown once,
-as the install account. Each added account refreshes its rotating refresh token single-flight.
+as the install account, whose calls then carry the added sign-in's bearer (it may hold the Cloud scope the
+install login lacks). Each added account refreshes its rotating refresh token single-flight.
 """
 
 from __future__ import annotations
@@ -161,12 +162,18 @@ def _lock_for(account_id: str) -> threading.Lock:
 
 def _refresh(record: dict) -> dict:
     from hermes_cli.auth import AuthError
-    from hermes_cli.auth_nous import _refresh_access_token
+    from hermes_cli.auth_constants import DEFAULT_NOUS_SCOPE, NOUS_CLOUD_AGENTS_MANAGE_SCOPE
+    from hermes_cli.auth_nous import _refresh_access_token, _scope_values
 
+    # An added account is an explicit sign-in to manage machines: its refresh asks for the Cloud scope
+    # when the last grant lacked it, on any host (the install login's rule is auth_nous.nous_refresh_scope).
+    granted = record.get("scope")
+    scope = (None if NOUS_CLOUD_AGENTS_MANAGE_SCOPE in _scope_values(granted)
+             else f"{granted or DEFAULT_NOUS_SCOPE} {NOUS_CLOUD_AGENTS_MANAGE_SCOPE}")
     try:
         with httpx.Client(timeout=_TIMEOUT_S) as client:
             token = _refresh_access_token(client=client, portal_base_url=record["portal"], client_id=CLIENT_ID,
-                                          refresh_token=record["refreshToken"])
+                                          refresh_token=record["refreshToken"], scope=scope)
     except (AuthError, httpx.HTTPError) as exc:
         if getattr(exc, "retryable", False) or isinstance(exc, httpx.HTTPError):
             raise CloudAgentsError(f"Could not reach Nous Portal: {exc}", 502, "portal_unreachable") from None
@@ -174,7 +181,7 @@ def _refresh(record: dict) -> dict:
                               "Sign in again.") from None
     return {**record, "accessToken": token["access_token"],
             "refreshToken": token.get("refresh_token") or record["refreshToken"],
-            "expiresAt": time.time() + float(token.get("expires_in") or 900)}
+            "scope": token.get("scope") or granted, "expiresAt": time.time() + float(token.get("expires_in") or 900)}
 
 
 def added_session(account_id: str) -> Session:
@@ -193,6 +200,8 @@ def sessions() -> list[tuple[Account, Optional[Session]]]:
     """Every account: the install one (with its bearer) first, then the added ones not equal to it
     (bearer resolved later, :func:`added_session`)."""
     install = install_session()
+    if install and install[0].id in _read():
+        install = (install[0], None)  # resolved later to the added sign-in's bearer, as in session_for
     out: list[tuple[Account, Optional[Session]]] = [install] if install else []
     seen = {install[0].id} if install else set()
     out.extend((a, None) for a in added_accounts() if a.id not in seen)
@@ -205,7 +214,9 @@ def session_for(account_id: Optional[str]) -> tuple[Account, Session]:
     if not account_id or (install and install[0].id == account_id):
         if install is None:
             raise signin_required("Sign in to Nous Portal first.")
-        return install
+        # A Machines-page sign-in to the install's own account (Connect) is the one that may hold the
+        # Cloud scope (a Hermes Cloud machine's install login never asks for it): it carries the calls.
+        return (install[0], added_session(install[0].id)) if install[0].id in _read() else install
     account = next((a for a in added_accounts() if a.id == account_id), None)
     if account is None:
         raise CloudAgentsError("No such Nous account here.", 404, "unknown_account")

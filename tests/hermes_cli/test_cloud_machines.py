@@ -60,6 +60,9 @@ def portal():
                              "expires_in": 600, "interval": 1}
             if path == "/api/oauth/token" and form.get("grant_type", "").endswith("device_code"):
                 return server.device_answers.pop(0)
+            if path == "/api/oauth/token" and form.get("grant_type") == "refresh_token":
+                return 200, {"access_token": INSTALL, "refresh_token": f"rt-{len(server.seen)}", "expires_in": 1,
+                             "scope": "inference:invoke"}
             if path == "/api/oauth/token":
                 return 200, {"access_token": f"pass-{form['audience']}-{len(server.seen)}", "expires_in": 600}
             bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
@@ -92,12 +95,12 @@ def gateway(tmp_path, monkeypatch, portal):
     from hermes_cli.web_routers import cloud
 
     # Process-lifetime caches of the gateway: each test is a fresh gateway.
-    for cache in (machines._listings, machines._relisting, machines.no_exchange, accounts._install_orgs,
-                  passes._passes, signin._flows):
+    for cache in (machines._listings, machines._relisting, machines.no_exchange, machines.no_scope,
+                  accounts._install_orgs, passes._passes, signin._flows):
         cache.clear()
     home = tmp_path / "hermes"
     home.mkdir()
-    for name in ("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "HERMES_DASHBOARD_PUBLIC_URL"):
+    for name in ("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "HERMES_DASHBOARD_PUBLIC_URL", "HERMES_HOSTING"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
@@ -260,3 +263,69 @@ def test_relay_dials_an_auto_cloud_row_with_a_pass_from_its_accounts_listing(gat
     with pytest.raises(relay.Unreachable, match="not in"):
         asyncio.run(relay.resolve_target("forged"))
     assert len([s for s in server.seen if s["form"].get("audience")]) == minted
+
+
+def _expire_install_login(home):
+    from hermes_cli import auth
+
+    auth._RESOLVE_TOKEN_CACHE.clear()  # the 5 s same-process memo would answer without reading the store
+    doc = json.loads((home / "auth.json").read_text())
+    doc["providers"]["nous"]["expires_at"] = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+    (home / "auth.json").write_text(json.dumps(doc))
+
+
+def _refresh_scopes(server):
+    return [s["form"].get("scope") for s in server.seen if s["form"].get("grant_type") == "refresh_token"]
+
+
+def test_install_login_asks_for_the_cloud_scope_except_on_a_cloud_machine_and_added_accounts_always_do(
+        gateway, portal, monkeypatch):
+    from hermes_cli.auth import resolve_nous_access_token
+    from hermes_cli.auth_nous import nous_install_scope
+
+    (http, home), (server, _url) = gateway, portal
+    assert nous_install_scope() == "inference:invoke cloud_agents:manage"
+    # An existing login gains the scope by asking on its next refresh; a Portal that answers without
+    # it is stored as granted-without, and the next refresh simply asks again (no error, no re-login).
+    for _ in range(2):
+        _expire_install_login(home)
+        assert resolve_nous_access_token() == INSTALL
+        assert json.loads((home / "auth.json").read_text())["providers"]["nous"]["scope"] == "inference:invoke"
+    assert _refresh_scopes(server) == ["inference:invoke cloud_agents:manage"] * 2
+
+    for marker, value in (("HERMES_HOSTING", "nous_cloud"), ("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")):
+        with monkeypatch.context() as on_cloud:
+            on_cloud.setenv(marker, value)
+            assert nous_install_scope() == "inference:invoke"
+            _expire_install_login(home)
+            assert resolve_nous_access_token() == INSTALL
+            assert _refresh_scopes(server)[-1] is None  # refreshes exactly as before: no scope asked
+            http.post("/api/cloud/accounts/sign-in")
+            device = [s for s in server.seen if s["path"] == "/api/oauth/device/code"][-1]
+            assert device["form"]["scope"] == "inference:invoke cloud_agents:manage"
+
+
+def test_an_install_login_without_the_cloud_scope_shows_scope_required_until_signed_in_again(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    old = _jwt({"sub": "user-1", "org_id": "o1", "email": "me@example.test"})
+    doc = json.loads((home / "auth.json").read_text())
+    doc["providers"]["nous"].update(access_token=old, agent_key=old)
+    (home / "auth.json").write_text(json.dumps(doc))
+    server.listings[old] = (403, {"error": "insufficient_scope", "message": "cloud_agents:manage required"})
+    first = http.get("/api/cloud/machines").json()["accounts"][0]
+    assert first["state"] == "error" and first["errorCode"] == "cloud_scope_required"
+    assert first["account"]["canConnect"] is False and first["account"]["canCreate"] is False
+    lists = sum(s["path"].startswith("/api/agents") for s in server.seen)
+    assert http.get("/api/cloud/machines").json()["accounts"][0]["errorCode"] == "cloud_scope_required"
+    assert sum(s["path"].startswith("/api/agents") for s in server.seen) == lists  # no re-list loop
+
+    # The Machines-page sign-in to the same person and team consents to the scope; its bearer then
+    # carries the install account (shown once), and the model login in auth.json is untouched.
+    fresh = _jwt({"sub": "user-1", "org_id": "o1", "email": "me@example.test", "v": 2})
+    server.listings[fresh] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    assert _sign_in(http, server, fresh)["account"]["id"] == "user-1:o1"
+    [entry] = http.post("/api/cloud/machines/refresh", json={}).json()["accounts"]
+    assert entry["account"]["source"] == "install" and entry["state"] == "ready" and entry["errorCode"] is None
+    assert entry["account"]["canConnect"] is True and entry["account"]["canCreate"] is True
+    assert server.seen[-1]["auth"] == f"Bearer {fresh}"
+    assert json.loads((home / "auth.json").read_text())["providers"]["nous"]["access_token"] == old

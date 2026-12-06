@@ -32,6 +32,7 @@ class AccountListing:
     org: Optional[dict] = None
     listed_at: Optional[float] = None
     error: Optional[str] = None
+    error_code: Optional[str] = None
     loading: bool = False
 
 
@@ -40,6 +41,24 @@ _relisting: dict[str, threading.Thread] = {}
 _lock = threading.Lock()
 #: Accounts whose portal refused the machine-pass exchange (``exchange_unsupported``).
 no_exchange: set[str] = set()
+#: Accounts whose token lacks ``cloud_agents:manage`` (the portal's 403 ``insufficient_scope``; a
+#: login made before the scope existed), with when the portal said so. The account shows
+#: ``errorCode: cloud_scope_required`` (``canConnect``/``canCreate`` false) and re-lists on the normal
+#: schedule, not on every snapshot, until a listing succeeds. The portal adds the scope only at a
+#: consented sign-in, never on refresh: the Machines-page sign-in to the same account (its bearer then
+#: carries the install account, ``accounts.session_for``) or ``hermes auth login nous`` clears it.
+no_scope: dict[str, float] = {}
+SCOPE_REFUSED = "insufficient_scope"
+SCOPE_REQUIRED = "cloud_scope_required"
+_SCOPE_MESSAGE = "Sign in again to open and create machines from this account."
+
+
+def note_refusal(account_id: str, exc: CloudAgentsError) -> None:
+    """Remember what a portal refusal says about *account_id* (no exchange, or no Cloud scope)."""
+    if exc.code == "exchange_unsupported":
+        no_exchange.add(account_id)
+    elif exc.code == SCOPE_REFUSED:
+        no_scope[account_id] = time.time()
 
 
 def listing(account_id: str) -> AccountListing:
@@ -64,6 +83,7 @@ def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity) -> Acc
     """Record one successful ``discover`` answer and sync its machines; the (re-keyed) account."""
     account = _rekeyed(account, body.get("org"))
     machines = tuple(body.get("agents") or ())
+    no_scope.pop(account.id, None)
     _store(account.id, AccountListing(machines=machines, org=body.get("org") or account.org, listed_at=time.time()))
     team = ((body.get("org") or account.org or {}).get("name")) or ""
     sync.reconcile(sync.Listing(account.id, team, machines), is_self.matches)
@@ -84,8 +104,14 @@ def relist(account: Account, session: Optional[Session], is_self: SelfIdentity) 
             raise CloudAgentsError("This sign-in is not pinned to one team. Sign in again.", 409,
                                    "org_selection_required")
         return ingest(account, body, is_self)
-    except (CloudAgentsError, store.ConnectionStoreError, store.ConnectionStoreBusy) as exc:
-        _store(account.id, replace(previous, loading=False, error=str(exc)))
+    except CloudAgentsError as exc:
+        note_refusal(account.id, exc)
+        scope = exc.code == SCOPE_REFUSED
+        _store(account.id, replace(previous, loading=False, error=_SCOPE_MESSAGE if scope else str(exc),
+                                   error_code=SCOPE_REQUIRED if scope else exc.code))
+        return account
+    except (store.ConnectionStoreError, store.ConnectionStoreBusy) as exc:
+        _store(account.id, replace(previous, loading=False, error=str(exc), error_code=None))
         return account
 
 
@@ -102,6 +128,9 @@ def _start_relist(account: Account, session: Optional[Session], is_self: SelfIde
 
 
 def _stale(account_id: str, now: float) -> bool:
+    refused = no_scope.get(account_id)
+    if refused is not None and now - refused <= STALE_AFTER_S:
+        return False
     listed = listing(account_id).listed_at
     return listed is None or now - listed > STALE_AFTER_S
 
@@ -159,9 +188,10 @@ def _account_snapshot(account: Account, rows: list[dict], is_self: SelfIdentity)
     if entry.listed_at is not None:
         machines += [_missing(r, account.id) for r in sync.missing_rows({"connections": rows}, account.id,
                                                                         (m["id"] for m in entry.machines))]
-    return {"account": {**account.public(), "org": entry.org or account.org, "canCreate": True,
-                        "canConnect": account.id not in no_exchange},
-            "machines": machines, "state": _state(entry), "error": entry.error,
+    scoped = account.id not in no_scope
+    return {"account": {**account.public(), "org": entry.org or account.org, "canCreate": scoped,
+                        "canConnect": scoped and account.id not in no_exchange},
+            "machines": machines, "state": _state(entry), "error": entry.error, "errorCode": entry.error_code,
             "listedAt": int(entry.listed_at * 1000) if entry.listed_at else None}
 
 
@@ -177,3 +207,4 @@ def forget(account_id: str) -> None:
     with _lock:
         _listings.pop(account_id, None)
     no_exchange.discard(account_id)
+    no_scope.pop(account_id, None)

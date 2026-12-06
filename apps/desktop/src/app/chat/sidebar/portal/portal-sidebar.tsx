@@ -570,6 +570,12 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       sectionsEl.querySelector<HTMLElement>('[data-slot="agent-section"] .portal-section-scroll')
 
     const update = () => {
+      // A disclosure is moving: keep the measured budget frozen so rows never mount/unmount or
+      // change their chat caps mid-flight. The observer fires again once the flag clears.
+      if (sectionsEl.closest('[data-portal-motion]')) {
+        return
+      }
+
       const agentsScroll = findAgentsScroll()
       let screenPx = 0
 

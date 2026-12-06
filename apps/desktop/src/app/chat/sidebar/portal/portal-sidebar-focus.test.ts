@@ -30,13 +30,17 @@ describe('HADESK-436 row keyboard walk', () => {
       row.type = 'button'
     }
 
+    const motionRoot = window.document.createElement('div')
+    motionRoot.setAttribute('data-portal-motion', '')
     const inert = window.document.createElement('div')
+    inert.setAttribute('data-portal-disclosure', '')
     inert.setAttribute('inert', '')
     inert.append(inertRow)
     const hidden = window.document.createElement('div')
     hidden.hidden = true
     hidden.append(hiddenRow)
-    root.append(target, inert, hidden, next)
+    motionRoot.append(inert)
+    root.append(target, motionRoot, hidden, next)
     window.document.body.append(root)
     target.focus()
 

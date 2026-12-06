@@ -1034,11 +1034,11 @@ button.portal-section-title:hover {
   stroke-width: 1.5;
 }
 
-/* HADESK-436: the caret flattens and flips vertically; it never rotates, spins or leaves its slot. */
+/* HADESK-436: the caret flattens and flips vertically; it never rotates, spins or leaves its slot.
+   The flip promotes it for its own lifetime only; a permanent will-change promoted every row. */
 .portal-caret-flip {
   display: inline-flex;
   transform-origin: center;
-  will-change: transform;
 }
 
 .portal-sidebar .portal-machine-row:focus-visible {
@@ -1192,8 +1192,11 @@ button.portal-section-title:hover {
 
 /* The open machine's header stays at the top of the list while its agents scroll under it, until
    its card ends, and takes only the card's top corners. Painted with the sidebar's flattened
-   opaque surface + noise (no background-attachment: fixed) so the scroller stays compositor-driven. */
-.portal-sidebar [data-slot='gateway-group'][data-open='true'] > [data-slot='gateway-heading'] {
+   opaque surface + noise (no background-attachment: fixed) so the scroller stays compositor-driven.
+   A folding card keeps the same header until the collapse settles, so it never jumps at frame 0. */
+.portal-sidebar
+  [data-slot='gateway-group']:is([data-open='true'], [data-portal-open-visual='true'])
+  > [data-slot='gateway-heading'] {
   --portal-machine-head-state: transparent;
 
   position: sticky;
@@ -1206,7 +1209,9 @@ button.portal-section-title:hover {
     var(--artwork-panel-noise), var(--portal-sidebar-background);
 }
 
-.portal-sidebar [data-slot='gateway-group'][data-open='true'] > [data-slot='gateway-heading']:is(
+.portal-sidebar
+  [data-slot='gateway-group']:is([data-open='true'], [data-portal-open-visual='true'])
+  > [data-slot='gateway-heading']:is(
     :hover,
     :has(:focus-visible),
     :has(.portal-machine-status[data-state='open'])
@@ -1215,7 +1220,7 @@ button.portal-section-title:hover {
 }
 
 .portal-sidebar
-  [data-slot='gateway-group'][data-open='true']
+  [data-slot='gateway-group']:is([data-open='true'], [data-portal-open-visual='true'])
   > [data-slot='gateway-heading']:has(> :is(.portal-machine-row, .portal-machine-status):active) {
   --portal-machine-head-state: var(--portal-sidebar-press);
 }
@@ -1269,10 +1274,26 @@ button.portal-section-title:hover {
   box-shadow: var(--portal-sidebar-agent-shadow);
 }
 
-/* The open card clears this inline pair when it settles; the animation itself owns them. */
+/* A resting, non-none clip gives the wrapper a PaintLayer, so Chromium composites the disclosure's
+   clip-path animation. Layout/style containment keeps the body out of the outer layout work; the
+   motion itself toggles `will-change: clip-path` for its lifetime only. */
 .portal-agent-body-clip,
 .portal-machine-agents-clip {
-  will-change: auto;
+  clip-path: inset(0);
+  contain: layout style;
+}
+
+/* While any disclosure moves, the scroller's scroll-linked mask stands down: its timeline range
+   depends on scrollHeight, so it would re-resolve every frame. Scroll anchoring is off too, so the
+   boundary snap at the fold's end cannot shift the list. The agent texture's dodge blend flattens
+   for the same window: a per-card blend readback is the only paint in the moving band. */
+[data-portal-motion] .portal-section-scroll {
+  animation: none;
+  overflow-anchor: none;
+}
+
+[data-portal-motion] [data-slot='agent-heading']::before {
+  mix-blend-mode: normal;
 }
 
 /* ── Agent cards (item 16292:15592): the colour tile, name over a mono second line, the caret ──── */

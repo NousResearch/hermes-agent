@@ -1847,7 +1847,11 @@ export {
 export { cn } from '@/lib/utils'
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
 export {
-  defaultAvatarIndexFor, formatOrbShape, parseOrbShape, type PortalAgentAvatarConfig, setPortalAgentAvatar
+  defaultAvatarIndexFor,
+  formatOrbShape,
+  parseOrbShape,
+  type PortalAgentAvatarConfig,
+  setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
 export { setProfileColor } from '@/store/profile'
 /** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
@@ -1875,6 +1879,14 @@ export { usePortalShell } from '@/store/shell-variant'
  *  contribution, not a `host.sidebar` verb, so it is attributed and dropped
  *  on disable. */
 export { SIDEBAR_NAV_PREFS_AREA, type SidebarNavPrefsContribution } from '@/store/sidebar-nav'
+/** `sidebarNav.organizer`: the first contribution controls a collapsible More
+ *  group and drag/keyboard ordering. Persist `state` in your plugin and update
+ *  the contribution when `onChange(nextState)` fires. */
+export {
+  SIDEBAR_NAV_ORGANIZER_AREA,
+  type SidebarNavOrganizerContribution,
+  type SidebarNavOrganizerState
+} from '@/store/sidebar-nav'
 /** Live accent override — set a hex and the ACTIVE theme repaints with its
  *  accent family re-seeded from it (see `retintTheme`); `null` restores the
  *  authored palette. Deliberately not persisted: it is an authoring knob, not

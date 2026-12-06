@@ -32,7 +32,7 @@ import {
   $workspaceCwdOwner
 } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
-import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
+import { SIDEBAR_NAV_ORGANIZER_AREA, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { type AppView, ROUTES_AREA, SIDEBAR_NAV_AREA } from '../../routes'
@@ -50,7 +50,12 @@ const sessionRows = [
   makeSessionInfo({ id: 'tile-two', last_active: 2, profile: 'default', started_at: 1, title: 'Tile two' })
 ]
 
-const renderSidebar = (pathname: string, currentView: AppView, onRetrySessions: () => Promise<void> = noopAsync) =>
+const renderSidebar = (
+  pathname: string,
+  currentView: AppView,
+  onRetrySessions: () => Promise<void> = noopAsync,
+  onNavigate = noop
+) =>
   render(
     <MemoryRouter initialEntries={[pathname]}>
       <SidebarProvider>
@@ -61,7 +66,7 @@ const renderSidebar = (pathname: string, currentView: AppView, onRetrySessions: 
           onDeleteSession={noop}
           onLoadMoreSessions={noop}
           onManageCronJob={noop}
-          onNavigate={noop}
+          onNavigate={onNavigate}
           onNewSessionInWorkspace={noop}
           onNewSessionSplit={noop}
           onResumeSession={noop}
@@ -206,6 +211,150 @@ describe('ChatSidebar navigation activity', () => {
 
     act(() => dispose())
     expect(screen.getByRole('button', { name: 'Kanban' })).toBeTruthy()
+  })
+
+  it('collapses grouped rows and restores default rows on dispose', () => {
+    let state = {
+      order: ['new-session', 'capabilities', 'messaging', 'kanban-nav', 'reports-nav'],
+      grouped: ['kanban-nav'],
+      expanded: false
+    }
+
+    const onChange = vi.fn(next => {
+      state = next
+    })
+
+    let dispose = () => {}
+    act(() => {
+      dispose = registry.register({ area: SIDEBAR_NAV_ORGANIZER_AREA, id: 'organizer', data: { state, onChange } })
+    })
+    renderSidebar('/kanban', 'extension')
+    expect(screen.getByRole('button', { name: /More.*1/ }).getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('button', { name: 'Kanban' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /More.*1/ }))
+    expect(onChange).toHaveBeenCalledWith({ ...state, expanded: true })
+
+    act(() => {
+      dispose()
+    })
+    expect(screen.getByRole('button', { name: 'Kanban' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /More.*1/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Reorder Kanban' })).toBeNull()
+  })
+
+  it('keeps grouped route rows navigable with their original button', () => {
+    const navigate = vi.fn()
+
+    const dispose = registry.register({
+      area: SIDEBAR_NAV_ORGANIZER_AREA,
+      id: 'organizer',
+      data: { state: { order: ['kanban-nav'], grouped: ['kanban-nav'], expanded: true }, onChange: noop }
+    })
+
+    renderSidebar('/kanban', 'extension', noopAsync, navigate)
+    fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ id: 'kanban-nav', route: '/kanban' }))
+    act(() => dispose())
+  })
+
+  it('drags and keyboard-moves nav rows between the main list and More without navigating', () => {
+    const onChange = vi.fn()
+    const navigate = vi.fn()
+
+    const state = {
+      order: ['new-session', 'capabilities', 'messaging', 'kanban-nav', 'reports-nav'],
+      grouped: [],
+      expanded: true
+    }
+
+    const dispose = registry.register({ area: SIDEBAR_NAV_ORGANIZER_AREA, id: 'organizer', data: { state, onChange } })
+    renderSidebar('/kanban', 'extension', noopAsync, navigate)
+
+    const grip = screen.getByRole('button', { name: 'Reorder Kanban' })
+    const transfer = { setData: vi.fn(), effectAllowed: 'none' }
+    fireEvent.dragStart(grip, { dataTransfer: transfer })
+    fireEvent.drop(screen.getByRole('button', { name: /More.*0/ }), { dataTransfer: transfer })
+    fireEvent.click(screen.getByRole('button', { name: 'Kanban' }))
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ grouped: ['kanban-nav'] }))
+    expect(navigate).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Reorder Reports' }), { key: 'ArrowRight' })
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ grouped: ['reports-nav'] }))
+    act(() => dispose())
+  })
+
+  it('offers an end-of-main drop zone while dragging, before the More header', () => {
+    const onChange = vi.fn()
+
+    const state = {
+      order: ['new-session', 'capabilities', 'messaging', 'kanban-nav', 'reports-nav'],
+      grouped: [],
+      expanded: true
+    }
+
+    const dispose = registry.register({ area: SIDEBAR_NAV_ORGANIZER_AREA, id: 'organizer', data: { state, onChange } })
+
+    try {
+      renderSidebar('/kanban', 'extension')
+      expect(screen.queryByRole('region', { name: 'Drop at end of main list' })).toBeNull()
+      const transfer = { setData: vi.fn(), effectAllowed: 'none' }
+      fireEvent.dragStart(screen.getByRole('button', { name: 'Reorder Kanban' }), { dataTransfer: transfer })
+      const target = screen.getByRole('region', { name: 'Drop at end of main list' })
+      expect(
+        target.compareDocumentPosition(screen.getByRole('button', { name: /More.*0/ })) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+      fireEvent.drop(target, { dataTransfer: transfer })
+      expect(onChange).toHaveBeenCalledWith({
+        order: ['new-session', 'capabilities', 'messaging', 'reports-nav', 'artifacts', 'cron', 'kanban-nav'],
+        grouped: [],
+        expanded: true
+      })
+      expect(screen.queryByRole('region', { name: 'Drop at end of main list' })).toBeNull()
+    } finally {
+      act(() => dispose())
+    }
+  })
+
+  it('uses an activatable reorder button to move a row to More without navigating', () => {
+    const onChange = vi.fn()
+    const navigate = vi.fn()
+    const state = { order: ['kanban-nav'], grouped: [], expanded: true }
+    const dispose = registry.register({ area: SIDEBAR_NAV_ORGANIZER_AREA, id: 'organizer', data: { state, onChange } })
+
+    try {
+      renderSidebar('/kanban', 'extension', noopAsync, navigate)
+      const grip = screen.getByRole('button', { name: 'Reorder Kanban' })
+      expect(grip.tagName).toBe('BUTTON')
+      expect(grip.getAttribute('type')).toBe('button')
+      fireEvent.click(grip)
+      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ grouped: ['kanban-nav'] }))
+      expect(navigate).not.toHaveBeenCalled()
+    } finally {
+      act(() => dispose())
+    }
+  })
+
+  it('does not activate the reorder button after finishing a drag', () => {
+    const onChange = vi.fn()
+
+    const dispose = registry.register({
+      area: SIDEBAR_NAV_ORGANIZER_AREA,
+      id: 'organizer',
+      data: { state: { order: ['kanban-nav'], grouped: [], expanded: true }, onChange }
+    })
+
+    try {
+      renderSidebar('/kanban', 'extension')
+      const grip = screen.getByRole('button', { name: 'Reorder Kanban' })
+      const transfer = { setData: vi.fn(), effectAllowed: 'none' }
+      fireEvent.dragStart(grip, { dataTransfer: transfer })
+      fireEvent.dragEnd(grip, { dataTransfer: transfer })
+      fireEvent.click(grip)
+      expect(onChange).not.toHaveBeenCalled()
+    } finally {
+      act(() => dispose())
+    }
   })
 })
 

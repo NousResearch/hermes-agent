@@ -16,6 +16,94 @@ import type { Contribution } from '@/contrib/types'
 // re-contributes them on register.
 
 export const SIDEBAR_NAV_PREFS_AREA = 'sidebarNav.prefs'
+export const SIDEBAR_NAV_ORGANIZER_AREA = 'sidebarNav.organizer'
+
+export interface SidebarNavOrganizerState {
+  order: string[]
+  grouped: string[]
+  expanded: boolean
+}
+
+/** The lowest order, then lexicographically first id owns this interactive layout.
+ *  Its callback persists a complete replacement state in the contributing plugin. */
+export interface SidebarNavOrganizerContribution {
+  state: SidebarNavOrganizerState
+  onChange: (nextState: SidebarNavOrganizerState) => void
+}
+
+/** Registry ties use registration sequence, which changes whenever a plugin
+ * republishes its state. Resolve ownership independently of that sequence. */
+export function resolveSidebarNavOrganizer(contributions: readonly Contribution[]): Contribution | undefined {
+  return [...contributions].sort(
+    (a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  )[0]
+}
+
+export function applySidebarNavOrganizer<T extends { id: string }>(
+  items: readonly T[],
+  contributions: readonly Contribution[]
+): { main: T[]; group: T[]; expanded: boolean } | null {
+  if (!contributions.length) {
+    return null
+  }
+
+  const state = (resolveSidebarNavOrganizer(contributions)?.data as SidebarNavOrganizerContribution | undefined)?.state
+  const byId = new Map(items.map(item => [item.id, item]))
+  const grouped = new Set(cleanIds(state?.grouped))
+  const ordered: T[] = []
+  const seen = new Set<string>()
+
+  for (const id of [...cleanIds(state?.order), ...items.map(item => item.id)]) {
+    const item = byId.get(id)
+
+    if (item && !seen.has(id)) {
+      ordered.push(item)
+      seen.add(id)
+    }
+  }
+
+  return {
+    main: ordered.filter(item => !grouped.has(item.id)),
+    group: ordered.filter(item => grouped.has(item.id)),
+    expanded: state?.expanded ?? true
+  }
+}
+
+/** Move before a target row (or append to a lane); keep non-visible ids in
+ *  the plugin's state so mode switches and flat hides do not erase choices. */
+export function moveSidebarNavItem(
+  state: SidebarNavOrganizerState,
+  visibleIds: readonly string[],
+  id: string,
+  lane: 'main' | 'group',
+  beforeId?: string
+): SidebarNavOrganizerState {
+  if (!visibleIds.includes(id) || id === beforeId) {
+    return state
+  }
+
+  const grouped = new Set(cleanIds(state.grouped))
+
+  if (lane === 'group') {
+    grouped.add(id)
+  } else {
+    grouped.delete(id)
+  }
+
+  const all = [...new Set([...cleanIds(state.order), ...visibleIds])].filter(entry => entry !== id)
+  const destination = all.findIndex(entry => entry === beforeId)
+
+  if (destination >= 0) {
+    all.splice(destination, 0, id)
+  } else {
+    const laneIds = all.filter(entry => visibleIds.includes(entry) && grouped.has(entry) === (lane === 'group'))
+    const last = laneIds.at(-1)
+    const after = last ? all.indexOf(last) + 1 : all.length
+    all.splice(after, 0, id)
+  }
+
+  return { order: all, grouped: all.filter(entry => grouped.has(entry)), expanded: state.expanded }
+}
 
 /** Payload (`data`) of a `sidebarNav.prefs` contribution. Ids are the nav rows'
  *  own ids: the core rows `'new-session' | 'capabilities' | 'messaging' |

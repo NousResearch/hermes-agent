@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
 import re
 import sqlite3
+import subprocess
 import sys
 import threading
 from contextlib import closing
@@ -839,7 +841,7 @@ def test_signal_ws_reuses_one_query_only_connection_per_socket(signal_client, mo
 
     assert len(opened) == 1
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-        _ = opened[0].in_transaction  # the property raises once the connection is closed
+        opened[0].in_transaction  # the property raises once the connection is closed
     assert not has_live_connection(db_path)
 
 
@@ -1036,7 +1038,7 @@ def test_signal_active_socket_invalidates_changed_board(real_dashboard, monkeypa
             assert exc.value.code == 1008
         assert len(opened) == 1
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-            _ = opened[0].in_transaction
+            opened[0].in_transaction
         if expected_http == 200:
             reconnect = f"{query}&since={initial['cursor']}&generation={initial['generation']}"
             with client.websocket_connect(f"/api/plugins/kanban/events?{reconnect}") as ws:
@@ -1141,3 +1143,209 @@ def test_signal_cancelled_cleanup_does_not_block_event_loop(signal_home, monkeyp
     asyncio.run(probe())
     assert not has_live_connection(kb.kanban_db_path(board="default"))
     assert not any(t.name.startswith("kanban-signal") for t in threading.enumerate())
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle fence: official owner operations publish a new epoch per slug
+# ---------------------------------------------------------------------------
+
+
+def _signal_events_endpoint_poll(monkeypatch, seconds):
+    from hermes_cli import web_server
+
+    endpoint = next(r.endpoint for r in web_server.app.routes
+                    if isinstance(r, WebSocketRoute) and r.path == "/api/plugins/kanban/events")
+    monkeypatch.setitem(endpoint.__globals__, "_EVENT_POLL_SECONDS", seconds)
+
+
+def _lifecycle_dir() -> Path:
+    return kb.kanban_home() / "kanban" / "lifecycle"
+
+
+def _assert_signal_unavailable(client, board, ws_query_suffix="&token=test"):
+    for method in ("GET", "HEAD"):
+        response = client.request(method, f"/api/plugins/kanban/read-model/signal?board={board}")
+        assert response.status_code == 503, response.text
+        assert response.headers["cache-control"] == "private, no-store"
+    assert _ws_close_code(client, f"?view=signal&board={board}&since=0{ws_query_suffix}") == 1011
+
+
+def test_signal_socket_closes_after_official_in_place_restore(
+    real_dashboard, signal_home, monkeypatch,
+):
+    """T-A1: a snapshot restore pages the backup into the live file, keeping its
+    inode, so the path looks unchanged. The restore publishes a new lifecycle
+    epoch first; the admitted socket sends no further frame and closes 1008."""
+    from hermes_cli.backup import create_quick_snapshot, restore_quick_snapshot
+
+    client, token = real_dashboard
+    _signal_events_endpoint_poll(monkeypatch, 30)
+    board = "restored-observed"
+    kb.create_board(board)
+    path = kb.kanban_db_path(board=board)
+    with closing(kbc.connect(board=board)) as writer:
+        kb.create_task(writer, title="in the snapshot", assignee="qa")
+    snapshot = create_quick_snapshot(label="lifecycle", hermes_home=signal_home)
+    assert snapshot
+    with closing(kbc.connect(board=board)) as writer:
+        for title in ("after one", "after two"):
+            kb.create_task(writer, title=title, assignee="qa")
+    inode = path.stat().st_ino
+    url = f"/api/plugins/kanban/events?view=signal&board={board}&since=0&profile=default&token={token}"
+    with client.websocket_connect(url) as ws:
+        assert ws.receive_json()["initial"] is True
+        assert restore_quick_snapshot(snapshot, hermes_home=signal_home) is True
+        assert path.stat().st_ino == inode
+        ws.send_text("next-poll")
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_json()
+        assert exc.value.code == 1008
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows refuses to delete an open SQLite file, so this interleaving cannot happen there",
+)
+def test_signal_official_aba_around_open_sends_no_frame(real_dashboard, monkeypatch):
+    """T-A2: official owners run A -> B (opened) -> A around the socket's open:
+    hard-delete + create, the socket opens B, hard-delete + create again. Even
+    when the recreated file reuses the inode number (simulated: the path check
+    sees one identity throughout), the socket must not serve B."""
+    from plugins.kanban.dashboard import signal_read_model as signal
+
+    client, token = real_dashboard
+    _signal_events_endpoint_poll(monkeypatch, 30)
+    board = "aba-observed"
+    kb.create_board(board)
+    db = kb.kanban_db_path(board=board).resolve()
+    real_stat = Path.stat
+    pinned_ino = real_stat(db).st_ino
+
+    def reused_inode(self, *args, **kwargs):
+        st = real_stat(self, *args, **kwargs)
+        if self == db:
+            return os.stat_result((st.st_mode, pinned_ino, *tuple(st)[2:10]))
+        return st
+
+    real_open = signal._open_signal_connection
+    opened = []
+
+    def aba_open(slug):
+        kb.remove_board(slug, archive=False)
+        kb.create_board(slug)
+        with closing(kbc.connect(board=slug)) as writer:
+            kb.create_task(writer, title="incarnation B", assignee="qa")
+        conn = real_open(slug)
+        opened.append(conn)
+        kb.remove_board(slug, archive=False)
+        kb.create_board(slug)
+        return conn
+
+    monkeypatch.setattr(Path, "stat", reused_inode)
+    monkeypatch.setattr(signal, "_open_signal_connection", aba_open)
+    url = f"/api/plugins/kanban/events?view=signal&board={board}&since=0&profile=default&token={token}"
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with client.websocket_connect(url) as ws:
+            ws.receive_json()
+    assert exc.value.code == 1008
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        _ = opened[0].in_transaction
+
+
+def test_signal_unavailable_while_owner_transition_is_unfinished(signal_client):
+    """T-A3: an owner killed between publishing ``transition`` and ``stable``
+    leaves the slug unavailable (503 no-store, close 1011 without a frame)
+    until the next owner operation on that slug recovers it."""
+    board = "crashed-owner"
+    kb.create_board(board)
+    repo_root = Path(__file__).resolve().parents[2]
+    script = (
+        "import os, sys\n"
+        "from hermes_cli import kanban_lifecycle\n"
+        "with kanban_lifecycle.owner_transition(sys.argv[1]):\n"
+        "    os._exit(9)\n"
+    )
+    env = {
+        **os.environ,
+        "HERMES_KANBAN_HOME": str(kb.kanban_home()),
+        "PYTHONPATH": str(repo_root),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", script, board],
+        cwd=repo_root, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False,
+    )
+    assert proc.returncode == 9, proc.stderr.decode(errors="replace")
+
+    _assert_signal_unavailable(signal_client, board)
+
+    kb.create_board(board)
+    response = signal_client.get(f"/api/plugins/kanban/read-model/signal?board={board}")
+    assert response.status_code == 200, response.text
+    with signal_client.websocket_connect(
+        f"/api/plugins/kanban/events?view=signal&board={board}&since=0&token=test"
+    ) as ws:
+        assert ws.receive_json()["initial"] is True
+
+
+@pytest.mark.parametrize("record", [
+    b"{not json",
+    json.dumps({"epoch": "1", "state": "stable"}).encode(),
+    json.dumps({"epoch": 2, "state": "settled"}).encode(),
+    json.dumps([2, "stable"]).encode(),
+    None,
+], ids=["malformed-json", "epoch-not-int", "unknown-state", "not-an-object", "unreadable"])
+def test_signal_unavailable_when_lifecycle_record_is_corrupt(signal_client, record):
+    """T-A4: a record that cannot be read or parsed never means "stable"."""
+    board = "corrupt-record"
+    kb.create_board(board)
+    path = _lifecycle_dir() / f"{board}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    if record is None:
+        path.mkdir()  # reading it fails with an OSError
+    else:
+        path.write_bytes(record)
+
+    _assert_signal_unavailable(signal_client, board)
+
+
+def test_signal_readers_never_create_or_modify_lifecycle_state(signal_client, monkeypatch):
+    """T-A5: GET/HEAD/WS read the lifecycle record, never write it: no record,
+    lock or directory appears for a slug no owner touched, and an existing
+    record is byte- and mtime-identical after reads and polls."""
+    module = sys.modules["hermes_dashboard_plugin_kanban_signal_test"]
+    monkeypatch.setattr(module, "_EVENT_POLL_SECONDS", 0.01)
+    lifecycle = _lifecycle_dir()
+
+    def fingerprint():
+        if not lifecycle.exists():
+            return None
+        return sorted(
+            (str(p.relative_to(lifecycle)), p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else b"")
+            for p in lifecycle.rglob("*")
+        )
+
+    def read_everything(board):
+        for method in ("GET", "HEAD"):
+            response = signal_client.request(method, f"/api/plugins/kanban/read-model/signal?board={board}")
+            assert response.status_code == 200, response.text
+        with signal_client.websocket_connect(
+            f"/api/plugins/kanban/events?view=signal&board={board}&since=0&token=test"
+        ) as ws:
+            cursor = ws.receive_json()["cursor"]
+            with closing(kbc.connect(board=board)) as writer:
+                kb.create_task(writer, title="append", assignee="qa")
+            frame = ws.receive_json()
+            assert frame["reset"] is False and frame["cursor"] > cursor
+
+    assert fingerprint() is None
+    read_everything("default")
+    assert fingerprint() is None
+
+    kb.create_board("watched")
+    before = fingerprint()
+    assert before and [name for name, _mtime, _data in before] == ["watched.json", "watched.lock"]
+    read_everything("watched")
+    assert fingerprint() == before

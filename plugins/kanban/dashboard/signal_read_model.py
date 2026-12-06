@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, WebSocket, status
 from fastapi.responses import JSONResponse, Response
 
-from hermes_cli import kanban_db, kanban_db_connect as kbc
+from hermes_cli import kanban_db, kanban_db_connect as kbc, kanban_lifecycle
 
 router = APIRouter()
 
@@ -35,7 +35,8 @@ _SIGNAL_SCOPE_QUERY_KEYS = frozenset({"profile"})
 
 class SignalUnavailable(RuntimeError):
     """The board exists but its signal state cannot be served: a legacy schema
-    without the persisted event generation, or a database not readable now."""
+    without the persisted event generation, a database not readable now, or a
+    lifecycle operation in progress / an unreadable lifecycle record."""
 
 
 def supports_signal_view() -> bool:
@@ -123,6 +124,15 @@ def _open_signal_connection(board: str) -> sqlite3.Connection:
         raise
 
 
+def _signal_epoch(board: str) -> int:
+    """The board's lifecycle epoch: read only, never created here. An owner
+    operation in progress or an unreadable record is unavailable, not stable."""
+    try:
+        return kanban_lifecycle.read_epoch(board)
+    except kanban_lifecycle.LifecycleUnavailable as exc:
+        raise SignalUnavailable(f"board {board!r} lifecycle state is unavailable") from exc
+
+
 def _signal_generation(conn: sqlite3.Connection) -> str:
     try:
         return kanban_db.event_generation(conn)
@@ -176,6 +186,16 @@ def _signal_task(row: sqlite3.Row) -> dict:
 
 
 def _build_signal_read_model(board: str) -> dict:
+    # Lifecycle seqlock: the snapshot belongs to the incarnation admitted here
+    # only if no owner operation published a new epoch while it was read.
+    epoch = _signal_epoch(board)
+    model = _read_signal_model(board)
+    if _signal_epoch(board) != epoch:
+        raise FileNotFoundError(f"board {board!r} changed while it was read")
+    return model
+
+
+def _read_signal_model(board: str) -> dict:
     conn = _open_signal_connection(board)
     try:
         # Keep generation, cursor, tasks, links, and runs on one WAL snapshot.
@@ -410,11 +430,19 @@ class _SignalEventReader:
         self._board = board
         self._conn: sqlite3.Connection | None = None
         self._identity: tuple[Path, int, int] | None = None
+        self._epoch: int | None = None
         self._executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="kanban-signal"
         )
 
     def _check_board(self) -> None:
+        # The lifecycle epoch is read first: every Hermes owner operation
+        # publishes a new one before touching the board's files, so an epoch
+        # equal to the admission epoch, read after the open/read, proves the
+        # connection still serves the admitted incarnation even if a recreated
+        # file reused the inode number. The pathname identity below stays a
+        # best-effort detection for replacements made outside Hermes.
+        epoch = _signal_epoch(self._board)
         # Ending a WAL transaction does not unpin an unlinked/replaced SQLite file.
         # Resolve tombstones and paths through the same owners as the HTTP view.
         _resolve_signal_board(self._board)
@@ -427,8 +455,8 @@ class _SignalEventReader:
             raise SignalUnavailable("board identity is unavailable") from exc
         identity = (path, st.st_dev, st.st_ino)
         if self._identity is None:
-            self._identity = identity
-        elif identity != self._identity:
+            self._identity, self._epoch = identity, epoch
+        elif identity != self._identity or epoch != self._epoch:
             raise FileNotFoundError("board database changed; reconnect required")
 
     def _frame(

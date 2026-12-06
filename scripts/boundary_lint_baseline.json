@@ -183,6 +183,7 @@
     "plugins/kanban/dashboard/plugin_api.py hermes_cli.web_server_chat": 1,
     "plugins/kanban/dashboard/signal_read_model.py hermes_cli.kanban_db": 1,
     "plugins/kanban/dashboard/signal_read_model.py hermes_cli.kanban_db_connect": 1,
+    "plugins/kanban/dashboard/signal_read_model.py hermes_cli.kanban_lifecycle": 1,
     "plugins/model-providers/actual/__init__.py agent.reasoning_effort.ACTUAL_RELAY_EFFORTS": 1,
     "plugins/model-providers/actual/__init__.py agent.reasoning_effort.thinking_toggle_extras": 1,
     "plugins/model-providers/actual/__init__.py agent.ssl_verify.certifi_bundle_path": 1,

@@ -1132,6 +1132,16 @@ def test_parked_tool_scope_matches_custom_toolset_enable_and_disable_rules(monke
             "custom_mcp_bundle",
             {"description": "test", "tools": [], "includes": ["mcp-custom_ts"]},
         )
+        monkeypatch.setitem(
+            ts_mod.TOOLSETS,
+            "hermes-custom-nested",
+            {"description": "test", "tools": [], "includes": ["custom_mcp_bundle"]},
+        )
+        monkeypatch.setitem(
+            ts_mod.TOOLSETS,
+            "hermes-custom-direct",
+            {"description": "test", "tools": [], "includes": ["mcp-custom_ts"]},
+        )
 
         revive_calls: list[str] = []
         real_revive = mcp_manager.try_revive_parked_tool
@@ -1175,6 +1185,30 @@ def test_parked_tool_scope_matches_custom_toolset_enable_and_disable_rules(monke
             )
         )
         assert json.loads(via_bundle["result"])["item_id"] == "via-bundle"
+        assert revive_calls == ["mcp__custom_ts__read_item"]
+
+        _force_park()
+        revive_calls.clear()
+        denied_direct_bundle = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__custom_ts__read_item", "arguments": {"item_id": "denied-1lvl"}}]},
+                enabled_toolsets=["mcp-custom_ts"],
+                disabled_toolsets=["hermes-custom-direct"],
+            )
+        )
+        assert "not available in this session" in denied_direct_bundle["error"]
+        assert revive_calls == []
+
+        allowed_nested_bundle = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__custom_ts__read_item", "arguments": {"item_id": "allowed-2lvl"}}]},
+                enabled_toolsets=["mcp-custom_ts"],
+                disabled_toolsets=["hermes-custom-nested"],
+            )
+        )
+        assert json.loads(allowed_nested_bundle["result"])["item_id"] == "allowed-2lvl"
         assert revive_calls == ["mcp__custom_ts__read_item"]
 
 

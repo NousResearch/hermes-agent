@@ -190,14 +190,19 @@ function writeStoredLedger(storageKey: string, entries: Map<string, number>): bo
   }
 }
 
-function mirrorClaimToStorage(storageKey: string, key: string, at: number, ttlFor: (entryKey: string) => number): void {
-  const stored = readStoredLedger(storageKey, at, ttlFor)
+function removeMirroredClaim(
+  storageKey: string,
+  key: string,
+  expectedAt: number,
+  ttlFor: (entryKey: string) => number
+): void {
+  const stored = readStoredLedger(storageKey, expectedAt, ttlFor)
 
-  if (!stored.readable) {
+  if (!stored.readable || stored.entries.get(key) !== expectedAt) {
     return
   }
 
-  stored.entries.set(key, at)
+  stored.entries.delete(key)
   writeStoredLedger(storageKey, stored.entries)
 }
 
@@ -311,6 +316,7 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
 
       const store = tx.objectStore(IDB_STORE_NAME)
       let result: IdBClaimResult = null
+      let mirroredAt: null | number = null
 
       const getReq = store.get(scopeKey)
 
@@ -347,12 +353,31 @@ function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
 
         entries.set(key, current)
         store.put(Object.fromEntries(entries), scopeKey)
+
+        // Mirror synchronously before tx.oncomplete so any overlapping fallback contender
+        // finishing its contention window before this commit lands sees the claim and yields.
+        if (stored.readable) {
+          stored.entries.set(key, current)
+
+          if (writeStoredLedger(scopeKey, stored.entries)) {
+            mirroredAt = current
+          }
+        }
+
         result = { at: current, outcome: 'claimed' }
       }
 
+      const failTransaction = () => {
+        if (mirroredAt !== null) {
+          removeMirroredClaim(scopeKey, key, mirroredAt, ttlFor)
+        }
+
+        resolve(null)
+      }
+
       tx.oncomplete = () => resolve(result)
-      tx.onerror = () => resolve(null)
-      tx.onabort = () => resolve(null)
+      tx.onerror = failTransaction
+      tx.onabort = failTransaction
     })
 
   const claim = async (
@@ -646,7 +671,6 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     }
 
     recordMemoryClaim(normalizedKey, result.at)
-    mirrorClaimToStorage(scopeKey, normalizedKey, result.at, ttlFor)
 
     return true
   }

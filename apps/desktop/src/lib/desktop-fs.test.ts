@@ -468,14 +468,23 @@ describe('desktop filesystem facade', () => {
     await expect(renameDesktopPath('/srv/missing.txt', 'b.txt')).rejects.toThrow('Path not found')
     expect(canRenameDesktopFiles()).toBe(true)
 
-    // A per-filesystem 501 (e.g. FUSE mount lacking atomic directory rename) keeps gateway rename enabled.
+    // Per-filesystem atomic rename refusal carries structured code "atomic_rename_unsupported"
+    // and keeps gateway rename enabled.
     api.mockRejectedValueOnce(
-      Object.assign(new Error('501: {"detail":"Atomic directory rename is not supported on this filesystem"}'), {
-        status: 501
-      })
+      Object.assign(
+        new Error('501: {"code":"atomic_rename_unsupported","detail":"Atomic rename is not supported on this filesystem"}'),
+        { status: 501 }
+      )
     )
-    await expect(renameDesktopPath('/mnt/fuse/dir', 'dir2')).rejects.toThrow('this filesystem')
+    await expect(renameDesktopPath('/mnt/fuse/dir', 'dir2')).rejects.toThrow('atomic_rename_unsupported')
     expect(canRenameDesktopFiles()).toBe(true)
+
+    // Backend-level 501 (no atomic_rename_unsupported code) DOES downgrade gateway capability.
+    api.mockRejectedValueOnce(
+      Object.assign(new Error('501: {"code":"rename_backend_unsupported","detail":"Not supported"}'), { status: 501 })
+    )
+    await expect(renameDesktopPath('/mnt/fuse/dir', 'dir2')).rejects.toThrow('Rename is not supported by this gateway')
+    expect(canRenameDesktopFiles()).toBe(false)
   })
 
   it('retries after a transient status probe failure and refreshes stale false results after TTL', async () => {

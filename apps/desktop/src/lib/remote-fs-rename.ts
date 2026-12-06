@@ -63,7 +63,7 @@ export function resetRemoteFsRenameSupport(): void {
 /** True when a `POST /api/fs/rename` failure indicates the target gateway lacks the route
  *  (405 Method Not Allowed, gateway/backend-level 501 Not Implemented, or route-missing
  *  404 "Not Found") rather than a missing source file (`404: {"detail":"Path not found"}`)
- *  or a per-filesystem refusal (`501: Atomic directory rename is not supported on this filesystem`). */
+ *  or a per-filesystem atomic-rename refusal (`501` with `code: "atomic_rename_unsupported"`). */
 export function isUnsupportedRenameRouteError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
   const body =
@@ -87,7 +87,7 @@ export function isUnsupportedRenameRouteError(error: unknown): boolean {
   }
 
   if (status === 501) {
-    return !/this filesystem/i.test(body)
+    return !/"code"\s*:\s*"atomic_rename_unsupported"/i.test(body)
   }
 
   if (status === 404) {
@@ -97,13 +97,10 @@ export function isUnsupportedRenameRouteError(error: unknown): boolean {
   return false
 }
 
-export function probeRemoteFsRenameSupport(
-  target: RemoteFsRenameTarget,
-  options: { force?: boolean } = {}
-): Promise<boolean> {
+export function probeRemoteFsRenameSupport(target: RemoteFsRenameTarget): Promise<boolean> {
   const current = $remoteFsRenameByKey.get()
 
-  if (!options.force && target.cacheKey in current) {
+  if (target.cacheKey in current) {
     if (current[target.cacheKey] === true) {
       return Promise.resolve(true)
     }

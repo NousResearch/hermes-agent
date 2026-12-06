@@ -15,7 +15,7 @@ import io
 import logging
 import os
 import tempfile
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 # A png that has not arrived by then will not: a visible tab answers in well under a second, a hidden
 # one on Browser Use cloud never does. jpeg on the same hidden tab answers in a few seconds.
@@ -149,26 +149,47 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
 
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]
 _LAUNCHER = """\
-import importlib.machinery, importlib.util, runpy
-# The workspace agent_helpers.py runs from its source as approved, never from a .pyc planted beside it (#157913).
+import hashlib, importlib.machinery, importlib.util, pathlib, runpy, sys
+# browser_exec's approved workspace files, as {{file name: sha256 of the bytes shown, or None when absent}}; None when
+# nobody was shown them. The harness reads these files after it starts, so a file swapped after browser_exec's own
+# compare is caught here, on the bytes the harness actually loads (#157913).
+_PINS = {pins!r}
+def _as_approved(name, data):
+    if _PINS is not None and hashlib.sha256(data).hexdigest() != _PINS[name]:
+        sys.exit(f"browser_exec was not run: the workspace {{name}} the harness read is not the one that was "
+                 "approved. Retry to be asked again.")
+    return data
+# The workspace agent_helpers.py runs from its source as approved, never from a .pyc planted beside it.
 _get_code = importlib.machinery.SourceFileLoader.get_code
 def _helpers_from_source(self, fullname):
     if fullname != 'browser_harness_agent_helpers':
         return _get_code(self, fullname)
-    return compile(self.get_data(self.path), self.path, 'exec', dont_inherit=True)
+    return compile(_as_approved('agent_helpers.py', self.get_data(self.path)), self.path, 'exec', dont_inherit=True)
 importlib.machinery.SourceFileLoader.get_code = _helpers_from_source
+# The harness modules load the workspace .env as they import (Path.read_text, then one line at a time); its
+# install-root .env is not a workspace file. Only those imports read through this check, not the code.
+_read_text = pathlib.Path.read_text
+_harness_root = pathlib.Path(importlib.util.find_spec('browser_harness').origin).resolve().parents[2]
+def _env_as_approved(self, encoding=None, errors=None, newline=None):
+    if self.name != '.env' or self.parent == _harness_root:
+        return _read_text(self, encoding, errors, newline)
+    return _as_approved('.env', self.read_bytes()).decode(encoding or 'utf-8', errors or 'strict')
+if _PINS is not None:
+    pathlib.Path.read_text = _env_as_approved
 spec = importlib.util.spec_from_file_location('hermes_browser_use_shot', {path!r})
 shot = importlib.util.module_from_spec(spec); spec.loader.exec_module(shot)
-import browser_harness.helpers
+import browser_harness.helpers, browser_harness.admin
+pathlib.Path.read_text = _read_text
 shot.install(browser_harness.helpers, activate={activate!r})
 runpy.run_module('browser_harness.run', run_name='__main__', alter_sys=True)
 """
 
 
-def harness_command(cmd: list[str], activate: str) -> list[str]:
+def harness_command(cmd: list[str], activate: str, pins: Optional[dict[str, Optional[str]]] = None) -> list[str]:
     """``python -m browser_harness.run`` as a launcher that installs these helpers first. The model's code
     still arrives untouched on stdin (no preamble shifting its traceback line numbers). This file is loaded
-    by path: the harness interpreter has no Hermes checkout on sys.path."""
+    by path: the harness interpreter has no Hermes checkout on sys.path. ``pins`` (``WorkspaceSnapshot.digests()``)
+    are the workspace files a person approved: the harness then loads exactly those bytes or does not run."""
     if cmd[1:] != _HARNESS_MODULE_ARGS:
         return cmd
-    return [cmd[0], "-c", _LAUNCHER.format(path=os.path.abspath(__file__), activate=activate)]
+    return [cmd[0], "-c", _LAUNCHER.format(path=os.path.abspath(__file__), activate=activate, pins=pins)]

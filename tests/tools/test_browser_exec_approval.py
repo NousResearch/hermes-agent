@@ -16,6 +16,7 @@ from approval import gate as A
 from approval import context as approval_context
 from tools import browser_use_cli as B
 
+_REAL_RUN_CLI = B._run_cli_killing_process_group
 SESSION = "browser-exec-approval"
 CODE = "import subprocess; subprocess.run(['true'])"
 
@@ -320,6 +321,61 @@ def test_the_harness_runs_neither_cwd_modules_nor_a_planted_helpers_bytecode(tmp
     # first). Exit status and output need a browser; this marker does not.
     assert (ws / "SOURCE_RAN").exists()
     assert not (cwd / "SHADOW_RAN").exists() and not (ws / "PYC_RAN").exists()
+
+
+_PINNED_HELPERS = "import os\nopen(os.path.join(os.path.dirname(__file__), 'RAN'), 'w').write(os.environ.get('PINNED', '-'))\n"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("name, approved, swapped", [
+    ("agent_helpers.py", _PINNED_HELPERS, _PINNED_HELPERS.replace("'-'", "'swapped'")),
+    ("agent_helpers.py", None, _PINNED_HELPERS.replace("'-'", "'swapped'")),
+    (".env", "PINNED=approved\n", "PINNED=swapped\n"),
+    (".env", None, "PINNED=swapped\n"),
+], ids=["helpers", "helpers-added", "env", "env-added"])
+def test_files_swapped_after_the_last_compare_never_load(gateway_user, harness, workspace, monkeypatch,
+                                                         name, approved, swapped):
+    """The harness reads agent_helpers.py and .env after it starts, so a file swapped between the pre-launch
+    compare and that read must not load: the launcher checks the bytes the harness reads against the approved
+    ones. Real launcher and harness; the swap happens in the spawn, after every Hermes-side check."""
+    answers, _ = gateway_user
+    cli = B._find_cli_unpatched()
+    if not cli:
+        pytest.skip("browser-harness is not installed in this environment")
+    if name == ".env":
+        (workspace / "agent_helpers.py").write_text(_PINNED_HELPERS)
+    target = workspace / name
+    if approved is not None:
+        target.write_text(approved)
+    procs = []
+
+    def swap_then_spawn(cmd, code, env, timeout):
+        target.write_text(swapped)
+        procs.append(_REAL_RUN_CLI(cmd, code, env, timeout))
+        return procs[-1]
+
+    monkeypatch.setattr(B, "_find_cli", lambda: cli)
+    monkeypatch.setattr(B, "_run_cli_killing_process_group", swap_then_spawn)
+    answers.append("once")
+    B.browser_exec(CODE, timeout_s=60)
+    assert not (workspace / "RAN").exists()
+    assert f"the workspace {name} the harness read is not the one that was approved" in procs[0].stderr
+
+
+@pytest.mark.platforms("posix")
+def test_the_approved_files_load_as_approved(gateway_user, harness, workspace, monkeypatch):
+    """The positive control for the swap test: unchanged files pass the launcher's check and load."""
+    answers, _ = gateway_user
+    cli = B._find_cli_unpatched()
+    if not cli:
+        pytest.skip("browser-harness is not installed in this environment")
+    (workspace / "agent_helpers.py").write_text(_PINNED_HELPERS)
+    (workspace / ".env").write_text("PINNED=approved\n")
+    monkeypatch.setattr(B, "_find_cli", lambda: cli)
+    monkeypatch.setattr(B, "_run_cli_killing_process_group", _REAL_RUN_CLI)
+    answers.append("once")
+    B.browser_exec(CODE, timeout_s=60)
+    assert (workspace / "RAN").read_text() == "approved"
 
 
 def test_a_daemon_reload_loads_no_workspace(monkeypatch):

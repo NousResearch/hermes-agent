@@ -830,7 +830,8 @@ def _launch_refusal(code: str, session: str,
 def _workspace_changed_refusal(task_id: Optional[str], approved: WorkspaceSnapshot) -> Optional[str]:
     """Refusal when the workspace files differ, byte for byte, from the ones that were approved. Another call (a
     delegated child, a background job) can rewrite them while the prompt waits or the route is set up; checked
-    just before the harness starts, so what runs is what was shown."""
+    just before the harness starts, and again by its launcher on the bytes the harness reads (``harness_command``
+    pins), so what runs is what was shown."""
     try:
         unchanged = approved.unchanged_in(_workspace_dir(task_id))
     except UnshowableWorkspaceFile as exc:
@@ -890,7 +891,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
     # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
     from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
-    cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER)
+    cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER,
+                          pins=approved_files.digests() if approved_files is not None else None)
 
     workspace = _workspace_dir(task_id)
     if workspace:

@@ -7,6 +7,7 @@ them as the approval shows them, and tells whether the workspace still holds exa
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import re
@@ -69,6 +70,12 @@ class WorkspaceSnapshot:
     def listing(self) -> str:
         """The workspace files, as the harness will read them, for the approval to show."""
         return "".join(file.listing() for file in self.files)
+
+    def digests(self) -> dict[str, Optional[str]]:
+        """The sha256 of each file's approved bytes by file name (None when absent): the harness launcher checks
+        the bytes the harness reads against them (``tools/browser_use_shot.harness_command``)."""
+        return {file.path.name: None if file.raw is None else hashlib.sha256(file.raw).hexdigest()
+                for file in self.files}
 
     def unchanged_in(self, workspace: Optional[str]) -> bool:
         """Whether ``workspace`` still holds these files byte for byte (absent ones still absent)."""

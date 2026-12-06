@@ -1,0 +1,19 @@
+name: hermes-meetings
+title: Hermes Meetings
+repo: https://github.com/kvnloo/hermes-meetings
+sha: a008114291f157890968a5d9a81816ee37089a17
+version: "0.1.1"
+description: >-
+  Host a private LiveKit room with optional local transcription, owner-only notes and recall, and isolated guest chat. GPL-3.0-only, except the bundled Apache-2.0 LiveKit JS SDK.
+  Disclosure: spawns operator-installed LiveKit Server (loopback or private Tailscale interfaces), lsof, and tailscale in tailnet mode. The optional bot starts a separately provisioned Python interpreter and talks to the room and explicitly configured loopback STT, guest model, or z0live voice endpoints. The guest lane has no tools or owner context. A separately started browser service uses operator-supplied TLS keys for tailnet mode. The plugin stores generated per-room signing material and logs locally, and can store transcripts, notes and explicitly approved local exports. It does not save audio. An independently configured voice bridge may send the owner's voice to its provider. Cloud hosting requires a separate embedding integration and is off in the plugin tools and standalone CLI.
+maintainer: kvnloo
+tier: community
+category: voice
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/kvnloo/hermes-meetings/blob/a008114291f157890968a5d9a81816ee37089a17/README.md
+platforms: [linux, macos]
+capabilities:
+  provides_tools: [meetings_start, meetings_invite, meetings_status, meetings_leave, meetings_notes, meetings_recall]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [MEETINGS_VOICE_TOKEN]

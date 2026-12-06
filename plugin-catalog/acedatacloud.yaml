@@ -1,17 +1,18 @@
 name: acedatacloud
 title: Ace Data Cloud
 repo: https://github.com/AceDataCloud/AceDataCloudModelProviderHermes
-sha: 5e019277ff45ff14097a6d18d40abace46919719
-image: https://raw.githubusercontent.com/AceDataCloud/AceDataCloudModelProviderHermes/5e019277ff45ff14097a6d18d40abace46919719/assets/catalog.png
-description: Ace Data Cloud GPT and Gemini models with streaming and tool calling.
+sha: 10d87168b5a6546f32a4f4585118c1ad29a1c5b8
+image: https://raw.githubusercontent.com/AceDataCloud/AceDataCloudModelProviderHermes/10d87168b5a6546f32a4f4585118c1ad29a1c5b8/assets/catalog.png
+description: Chat with GPT, Claude, Gemini, GLM, DeepSeek, Grok, Kimi and MiMo models using your Ace Data Cloud application key. Requests use your Ace Data Cloud balance.
 maintainer: AceDataCloud
 tier: community
 category: models
 requires_hermes: ">=0.21.5"
-version: "1.0.3"
-docs_url: https://github.com/AceDataCloud/AceDataCloudModelProviderHermes/blob/5e019277ff45ff14097a6d18d40abace46919719/README.md
+version: "1.1.0"
+docs_url: https://github.com/AceDataCloud/AceDataCloudModelProviderHermes/blob/10d87168b5a6546f32a4f4585118c1ad29a1c5b8/README.md
 known_issues:
-  - The model picker offers gpt-4.1-mini, gpt-4.1 and gemini-4-neon.
+  - The 103 Chat Completions models use the normal provider setup. The Messages-only Claude Sonnet 5.5 model requires a Hermes release with per-model transport selection, the Anthropic SDK and the endpoint-scoped header described in the README.
+  - Catalog presence does not guarantee account access or current model availability.
 capabilities:
   provides_tools: []
   provides_hooks: []

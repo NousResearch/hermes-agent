@@ -1356,23 +1356,53 @@ def _resume_windows_services(token: dict) -> None:
 def _relaunch_paused_gateways(profiles: dict, unmapped: list) -> tuple[dict, list]:
     """Spawn the restart watcher for each paused profile gateway and unmapped argv; ``(launched
     profiles, launched unmapped entries)``. Nothing leaves the token here: a watcher only proves a
-    relaunch was scheduled, so every entry stays owed until ITS gateway is verified ready."""
+    relaunch was scheduled, so every entry stays owed until ITS gateway is verified ready.
+
+    A replacement already live on the runtime's home skips the spawn but stays in the returned set:
+    the watcher respawns with ``--replace``, so arming it over a gateway the fleet restart stage (or
+    a concurrent autostart) already spawned kills that replacement mid-boot — a false owed
+    ``gateway_restart`` and a Desktop that cannot mint its WebSocket URL (#142117). The skip is the
+    liveness guard ``_cold_start_attested_profiles`` applies before a cold-start spawn, and each
+    probe is the verifier's own: only a gateway ``_verify_relaunched_gateways_alive`` would credit
+    can retire the debt, so a skipped spawn never strands it."""
     with _abort_on_error("Could not load Windows gateway restart helper"):
-        from hermes_cli.gateway import launch_detached_gateway_restart_by_cmdline, launch_detached_profile_gateway_restart
+        from hermes_cli import gateway_windows
+        from hermes_cli.gateway import find_gateway_pids, launch_detached_gateway_restart_by_cmdline, launch_detached_profile_gateway_restart
+        from hermes_cli.profiles import get_profile_dir
 
     # An exception from a launch (incl. bad pid/argv coercion) logs at debug and reads as a failed relaunch.
+    # A probe that raises reads as "no replacement seen" (_try_call's None default), so the watcher is
+    # still armed: a liveness error must never drop the relaunch obligation.
     launched = {}
     for profile, old_pid in sorted(profiles.items()):
-        if _try_call(lambda p=profile, o=old_pid: launch_detached_profile_gateway_restart(str(p), int(o)),
-                     "Could not restart Windows gateway profile %s after update: %s", profile):
-            launched[str(profile)] = int(old_pid)
+        old_pid = int(old_pid)
+        replacement_live = _try_call(
+            lambda h=Path(get_profile_dir(str(profile))), o=old_pid: gateway_windows._live_gateway_pids(
+                home=h, pid_filter=lambda ps: [p for p in ps if int(p) != o]),
+            "Could not probe live Windows gateway for profile %s after update: %s", profile)
+        if replacement_live or _try_call(lambda p=profile, o=old_pid: launch_detached_profile_gateway_restart(str(p), o),
+                                         "Could not restart Windows gateway profile %s after update: %s", profile):
+            launched[str(profile)] = old_pid
     launched_unmapped = []
+    fleet: list = []
+
+    def scan() -> list:
+        if not fleet:
+            fleet.append(list(find_gateway_pids(all_profiles=True)))
+        return fleet[0]
+
     for entry in unmapped:
         argv, old_pid = entry.get("argv"), entry.get("pid")
+        if not (argv and old_pid):
+            continue
+        # The verifier's own ready-filter is the identity a replay would claim: a live match means
+        # the replacement already runs this argv on this home, so replaying would double it.
+        replacement_live = _try_call(lambda e=entry: bool(_unmapped_ready_filter(e, set())(scan())),
+                                     "Could not probe live Windows gateway for unmapped pid %s after update: %s", old_pid)
         # On the paused runtime's home (None on a pre-home record: the updater's own home, as before).
-        if argv and old_pid and _try_call(lambda o=old_pid, a=argv, h=entry.get("home"): launch_detached_gateway_restart_by_cmdline(
+        if replacement_live or _try_call(lambda o=old_pid, a=argv, h=entry.get("home"): launch_detached_gateway_restart_by_cmdline(
                 int(o), list(a), home=h),
-                                          "Could not restart unmapped Windows gateway (pid %s) after update: %s", old_pid):
+                                         "Could not restart unmapped Windows gateway (pid %s) after update: %s", old_pid):
             launched_unmapped.append(entry)
     return launched, launched_unmapped
 

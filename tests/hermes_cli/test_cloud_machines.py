@@ -253,6 +253,16 @@ def test_relay_dials_an_auto_cloud_row_with_a_pass_from_its_accounts_listing(gat
     assert asyncio.run(relay.resolve_target(row["id"])).bearer == target.bearer  # cached
     assert asyncio.run(relay.resolve_target(row["id"], rejected=target)).bearer != target.bearer
 
+    asleep = _machine("m2", "https://two.example.test", isSleeping=True)
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test"), asleep]})
+    http.post("/api/cloud/machines/refresh", json={})
+    sleeper = next(r for r in _rows(home).values() if r["cloudMachineId"] == "m2")
+    minted = len([s for s in server.seen if s["form"].get("audience")])
+    # A sleeping machine is never dialled (any request would wake it), so not even a pass is minted.
+    with pytest.raises(relay.Unreachable, match="sleeping"):
+        asyncio.run(relay.resolve_target(sleeper["id"]))
+    assert len([s for s in server.seen if s["form"].get("audience")]) == minted
+
     forged = {"id": "forged", "kind": "cloud", "label": "Forged", "url": "https://evil.example.test",
               "authMode": "oauth", "cloudAccountId": "user-1:o1", "cloudMachineId": "m7"}
     store.mutate_registry(lambda reg: ({**reg, "connections": [*reg["connections"], forged]}, None))

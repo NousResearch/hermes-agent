@@ -27,7 +27,11 @@ def get_agent(agent_id: str, account: Optional[str] = None) -> dict[str, Any]:
 
 
 def start_agent(agent_id: str, account: Optional[str] = None) -> tuple[int, dict[str, Any]]:
-    return portal.start_agent(accounts.session_for(account)[1], agent_id)
+    """Start a machine, then re-list its account so the relay dials it again once it is awake."""
+    owner, session = accounts.session_for(account)
+    started = portal.start_agent(session, agent_id)
+    machines.relist(owner, session, own_identity())
+    return started
 
 
 def create_agent(request: CreateRequest, account: Optional[str] = None) -> dict[str, Any]:

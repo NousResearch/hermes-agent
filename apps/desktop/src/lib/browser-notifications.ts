@@ -43,7 +43,12 @@ export async function requestBrowserNotificationPermission(): Promise<BrowserNot
   return browserNotificationPermission()
 }
 
-type FocusSessionListener = (sessionId: string) => void
+export interface BrowserFocusSessionOwner {
+  connectionId?: null | string
+  profile?: null | string
+}
+
+type FocusSessionListener = (sessionId: string, owner?: BrowserFocusSessionOwner) => void
 
 const focusSessionListeners = new Set<FocusSessionListener>()
 
@@ -80,10 +85,14 @@ export function showBrowserNotification(payload: BrowserNotifyPayload): boolean 
   const ownerConnectionId = owner && typeof owner === 'object' ? owner.connectionId : null
   const ownerProfile = owner && typeof owner === 'object' ? owner.profile : owner
   const connection = $connection.get()
+  const notificationConnectionId =
+    payload.connectionId ?? ownerConnectionId ?? connection?.connectionId ?? windowConnectionOverride() ?? null
+  const notificationProfile =
+    payload.profile ?? ownerProfile ?? connection?.profile ?? windowProfileOverride() ?? null
   const scopeTag = focusSessionId
     ? sessionWindowKey({
-        connectionId: payload.connectionId ?? ownerConnectionId ?? connection?.connectionId ?? windowConnectionOverride(),
-        profile: payload.profile ?? ownerProfile ?? connection?.profile ?? windowProfileOverride(),
+        connectionId: notificationConnectionId,
+        profile: notificationProfile,
         sessionId: focusSessionId
       })
     : (payload.tag ?? '')
@@ -101,7 +110,12 @@ export function showBrowserNotification(payload: BrowserNotifyPayload): boolean 
     notification.close()
 
     if (focusSessionId) {
-      focusSessionListeners.forEach(listener => listener(focusSessionId))
+      const focusOwner =
+        notificationConnectionId || notificationProfile
+          ? { connectionId: notificationConnectionId, profile: notificationProfile }
+          : undefined
+
+      focusSessionListeners.forEach(listener => listener(focusSessionId, focusOwner))
     }
   }
 

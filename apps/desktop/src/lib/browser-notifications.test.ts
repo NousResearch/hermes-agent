@@ -90,4 +90,25 @@ describe('showBrowserNotification', () => {
     expect(new Set(tags.slice(0, 3)).size).toBe(3)
     expect(tags[2]).toBe(tags[3])
   })
+
+  it('passes captured (connectionId, profile) through onBrowserFocusSession on click', () => {
+    FakeNotification.permission = 'granted'
+    const events: { id: string; owner?: { connectionId?: null | string; profile?: null | string } }[] = []
+    const off = onBrowserFocusSession((id, owner) => {
+      events.push({ id, owner })
+    })
+    vi.spyOn(window, 'focus').mockImplementation(() => undefined)
+
+    showBrowserNotification({
+      connectionId: 'mini',
+      focusSessionId: 'same-id',
+      kind: 'turnDone',
+      profile: 'research',
+      title: 'Mini done'
+    })
+    created[0].onclick?.()
+
+    expect(events).toEqual([{ id: 'same-id', owner: { connectionId: 'mini', profile: 'research' } }])
+    off()
+  })
 })

@@ -24,6 +24,7 @@ from typing import Any
 
 from hermes_cli.sqlite_safe_read import UntrackableConnectionError, connect_tracked
 from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
+from sqlite_support import read_only_db_uri
 
 MAX_TRACKED_ROWS = 10_000
 MAX_DELTA_SESSION_IDS = 64
@@ -78,7 +79,7 @@ def read_session_fingerprints(
     if db_path is None or not db_path.is_file():
         return {}
     try:
-        uri = f"file:{db_path}?mode=ro"
+        uri = read_only_db_uri(db_path)
         with closing(connect_tracked(uri, uri=True, timeout=busy_timeout_s, tracking_path=db_path)) as conn:
             conn.execute("PRAGMA query_only = ON")
             conn.execute(f"PRAGMA busy_timeout = {max(1, int(busy_timeout_s * 1000))}")

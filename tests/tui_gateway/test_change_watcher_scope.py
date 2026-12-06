@@ -441,3 +441,16 @@ def test_read_session_fingerprints_handles_untrackable_connection_error(tmp_path
 
     monkeypatch.setattr(change_notice_log, "connect_tracked", raise_untrackable)
     assert change_notice_log.read_session_fingerprints(db) is None
+
+
+def test_read_session_fingerprints_percent_encodes_hash_in_db_path(tmp_path):
+    from tui_gateway import change_notice_log
+
+    profile_dir = tmp_path / "profile#1"
+    profile_dir.mkdir()
+    db = profile_dir / "state.db"
+    _init_minimal_sessions_db(db, [("s1", "Initial", 1, "/repo", None)])
+    fingerprints = change_notice_log.read_session_fingerprints(db)
+    assert fingerprints is not None
+    assert list(fingerprints.keys()) == ["s1"]
+

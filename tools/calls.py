@@ -30,6 +30,7 @@ def _legacy_parked_mcp_tool_selected(
     _enabled_toolsets: Optional[list[str]],
     _disabled_toolsets: Optional[list[str]],
 ) -> bool:
+    """Fail closed: parked-MCP revival stays disabled in a v0.23.6 process until restart."""
     return False
 
 

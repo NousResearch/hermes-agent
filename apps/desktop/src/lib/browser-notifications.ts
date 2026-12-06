@@ -35,12 +35,17 @@ const FOCUS_SESSION_MESSAGE = 'hermes:focus-session'
 /** The worker's question, when a click has several tabs to choose from: which id does this tab put in its
  *  notifications. */
 const TAB_QUERY = 'hermes:tab-query'
+/** Asks the active worker for this tab's WindowClient.id so clicks identify it even while suspended. */
+const CLIENT_ID_QUERY = 'hermes:client-id'
+const CLIENT_ID_TIMEOUT_MS = 250
 
 let basePath = ''
 let workerRegistration: null | Promise<null | ServiceWorkerRegistration> = null
 /** The profile this tab is on now, from the browser bridge; null when it can't name one. */
 let currentProfile: () => null | string = () => null
 let tabId: null | string = null
+let cachedClientId: null | string = null
+let clientIdPromise: null | Promise<null | string> = null
 let messageListenerTarget: EventTarget | null = null
 
 /** This tab's id in its notifications, so the worker can bring a click back to the tab that showed it. */
@@ -203,6 +208,47 @@ function notificationWorker(): Promise<null | ServiceWorkerRegistration> {
   return workerRegistration
 }
 
+/** This tab's browser-assigned WindowClient.id from the active worker, cached for the document lifetime. */
+function resolveClientId(registration: ServiceWorkerRegistration): Promise<null | string> {
+  if (cachedClientId) {
+    return Promise.resolve(cachedClientId)
+  }
+
+  const active = registration.active
+
+  if (typeof active?.postMessage !== 'function' || typeof MessageChannel === 'undefined') {
+    return Promise.resolve(null)
+  }
+
+  clientIdPromise ??= new Promise<null | string>(resolve => {
+    const { port1, port2 } = new MessageChannel()
+
+    const finish = (id: unknown) => {
+      clearTimeout(timer)
+      port1.close()
+      clientIdPromise = null
+      const resolved = typeof id === 'string' && id ? id : null
+
+      if (resolved) {
+        cachedClientId = resolved
+      }
+
+      resolve(resolved)
+    }
+
+    const timer = setTimeout(() => finish(null), CLIENT_ID_TIMEOUT_MS)
+    port1.onmessage = event => finish(event.data)
+
+    try {
+      active.postMessage({ type: CLIENT_ID_QUERY }, [port2])
+    } catch {
+      finish(null)
+    }
+  })
+
+  return clientIdPromise
+}
+
 /** Wire this tab to the notification worker at *base* (the Webapp's base path): a click it routes here
  *  opens its session, and a tab already allowed to notify registers it now, before any event. *profile*
  *  names the profile the tab is on now, for a click that finds no Webapp tab open. */
@@ -328,7 +374,9 @@ export async function showBrowserNotification(payload: BrowserNotifyPayload): Pr
 
   try {
     if (registration) {
-      await registration.showNotification(title, options)
+      const clientId = await resolveClientId(registration)
+      const data = clientId ? { ...(options.data as Record<string, unknown>), clientId } : options.data
+      await registration.showNotification(title, { ...options, data })
     } else {
       showWithConstructor(title, options, focusSessionId, focusOwner)
     }

@@ -20,7 +20,8 @@ class FakeWindowClient {
   /** *id*: what the tab answers when the worker asks for the id its notifications carry; null never answers. */
   constructor(
     public url: string,
-    public id: null | string = null
+    public id: null | string = null,
+    public clientId: string = ''
   ) {}
 
   async focus() {
@@ -58,6 +59,7 @@ async function startWorker(windows: FakeWindowClient[]) {
   const listeners = new Map<string, Listener>()
 
   const clients = {
+    get: vi.fn(async (id: string) => windows.find(w => w.clientId === id)),
     matchAll: vi.fn(async () => windows),
     openWindow: vi.fn(async (_url: string) => null)
   }
@@ -83,7 +85,12 @@ async function startWorker(windows: FakeWindowClient[]) {
     return notification
   }
 
-  return { clients, click }
+  /** A page-to-worker postMessage with *source* as ExtendableMessageEvent.source. */
+  const postFrom = (source: { id?: string } | null, data: unknown, ports: readonly MessagePort[] = []) => {
+    listeners.get('message')?.({ data, ports, source })
+  }
+
+  return { clients, click, postFrom }
 }
 
 afterEach(() => {
@@ -344,6 +351,98 @@ describe('notification worker', () => {
     await worker.click(shown[0].data)
 
     expect(events).toEqual([{ id: 'same-id', owner: { connectionId: 'mini', profile: 'research' } }])
+    off()
+  })
+
+  it('finds the exact suspended tab by captured WindowClient.id even when neither tab answers JS queries', async () => {
+    // Both tabs are suspended on mobile (id === null: never answer TAB_QUERY); other was used more recently.
+    const other = new FakeWindowClient(SCOPE, null, 'client-other')
+    const notifier = new FakeWindowClient(SCOPE, null, 'client-origin')
+    const worker = await startWorker([other, notifier])
+
+    await worker.click({
+      clientId: 'client-origin',
+      focusSessionId: 'stored-1',
+      profile: 'research',
+      tab: 'tab-origin'
+    })
+
+    expect(worker.clients.get).toHaveBeenCalledWith('client-origin')
+    expect([notifier.focused, notifier.queries, notifier.messages]).toEqual([
+      1,
+      0,
+      [{ sessionId: 'stored-1', type: 'hermes:focus-session' }]
+    ])
+    expect([other.focused, other.queries, other.messages]).toEqual([0, 0, []])
+    expect(worker.clients.openWindow).not.toHaveBeenCalled()
+  })
+
+  it('opens the captured owner URL directly from notificationclick when the notifying tab closed and another tab remains', async () => {
+    // Remaining tab is open on the local hub (e.g. viewing the same session id on local); the
+    // notifying tab that showed the relayed mini alert closed before the click.
+    const remainingLocal = new FakeWindowClient(SCOPE, 'tab-local', 'client-local')
+    const worker = await startWorker([remainingLocal])
+
+    await worker.click({
+      clientId: 'client-closed-mini',
+      connectionId: 'mini',
+      focusOwner: { connectionId: 'mini', profile: 'research' },
+      focusSessionId: 'same-id',
+      profile: 'research',
+      tab: 'tab-closed-mini'
+    })
+
+    expect(worker.clients.openWindow).toHaveBeenCalledWith(
+      `${SCOPE}?win=secondary&connectionId=mini&profile=research#/same-id`
+    )
+    expect([remainingLocal.focused, remainingLocal.messages]).toEqual([0, []])
+  })
+
+  it('still focuses a remaining Webapp tab for a session-less notification after the notifying tab closed', async () => {
+    const remaining = new FakeWindowClient(SCOPE, 'tab-b', 'client-b')
+    const worker = await startWorker([remaining])
+
+    await worker.click({ clientId: 'client-closed', profile: 'default', tab: 'tab-a' })
+
+    expect(remaining.focused).toBe(1)
+    expect(remaining.messages).toEqual([])
+    expect(worker.clients.openWindow).not.toHaveBeenCalled()
+  })
+
+  it('captures WindowClient.id from the worker during showBrowserNotification and routes clicks to a suspended tab', async () => {
+    vi.stubGlobal('Notification', { permission: 'granted' })
+    vi.stubGlobal('isSecureContext', true)
+    const shown: NotificationOptions[] = []
+    const other = new FakeWindowClient(SCOPE, null, 'client-other')
+    const origin = new FakeWindowClient(SCOPE, null, 'client-origin')
+    const worker = await startWorker([other, origin])
+
+    const active = {
+      postMessage: (data: unknown, ports: readonly MessagePort[] = []) =>
+        worker.postFrom({ id: origin.clientId }, data, ports)
+    }
+    const registration = {
+      active,
+      showNotification: async (_title: string, options: NotificationOptions) => void shown.push(options)
+    }
+    const container = Object.assign(new EventTarget(), { register: vi.fn(async () => registration) })
+    Object.defineProperty(window.navigator, 'serviceWorker', { configurable: true, value: container })
+    origin.postMessage = (message, ports = []) => container.dispatchEvent(workerMessage(message, ports))
+
+    const page = await import('./browser-notifications')
+    const opened: string[] = []
+    const off = page.onBrowserFocusSession(id => opened.push(id))
+    page.installBrowserNotifications('/hermes', () => 'research')
+
+    expect(
+      await page.showBrowserNotification({ focusSessionId: 'stored-suspended', kind: 'approval', title: 'Approval' })
+    ).toBe(true)
+    expect((shown[0].data as { clientId?: string } | undefined)?.clientId).toBe('client-origin')
+
+    await worker.click(shown[0].data)
+
+    expect(opened).toEqual(['stored-suspended'])
+    expect([origin.focused, other.focused, other.messages]).toEqual([1, 0, []])
     off()
   })
 })

@@ -11,12 +11,20 @@
 const FOCUS_SESSION_MESSAGE = 'hermes:focus-session'
 /** Asks a tab for the id it puts in the notifications it shows; it answers on the port sent with it. */
 const TAB_QUERY = 'hermes:tab-query'
+/** Asks the worker for the calling tab's browser-assigned WindowClient.id so clicks find suspended tabs. */
+const CLIENT_ID_QUERY = 'hermes:client-id'
 /** How long a tab gets to answer. Firefox lets a click focus a window for one second only, and a tab that
  *  is awake answers within milliseconds. */
 const TAB_ANSWER_MS = 250
 
 // An update takes over at once: there is no page state to hand over.
 self.addEventListener('install', () => self.skipWaiting())
+
+self.addEventListener('message', event => {
+  if (event.data?.type === CLIENT_ID_QUERY && event.ports?.[0]) {
+    event.ports[0].postMessage(event.source?.id ?? null)
+  }
+})
 
 self.addEventListener('notificationclick', event => {
   event.notification.close()
@@ -58,47 +66,26 @@ async function notifyingTab(tabs, id) {
   return tabs.find((_, i) => answers[i] === id) ?? tabs.find((_, i) => answers[i] === null) ?? tabs[0]
 }
 
-/** Bring forward the Webapp tab that showed the notification, else the one used last, and have it open the
- *  notification's session; with no Webapp tab open, open the Webapp at the session on the notifying tab's
- *  gateway and profile. */
-async function openHermes({ connectionId, focusOwner, focusSessionId, profile, tab: notifier }) {
-  const session = typeof focusSessionId === 'string' && focusSessionId ? focusSessionId : ''
-  const conn = typeof connectionId === 'string' ? connectionId.trim() : ''
-  const owner = typeof profile === 'string' ? profile.trim() : ''
-  // Focused first, then by most recent focus. A tab opened before this worker registered is not
-  // controlled by it, and still counts.
-  const windows = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' })
-  const tabs = windows.filter(client => isWebappPage(client.url))
+/** The chat URL for cold opens (matching sessionRoute() and secondaryWindowOwnerRoute()). */
+function ownerUrl(conn, owner, session) {
+  const params = new URLSearchParams()
 
-  // Only a choice between tabs asks: a lone tab takes the click, as the constructor's onclick did. A
-  // client's URL can't tell the tabs apart: it is the one its document was created with, from before
-  // any profile switch.
-  const tab = typeof notifier === 'string' && notifier && tabs.length > 1 ? await notifyingTab(tabs, notifier) : tabs[0]
-
-  if (!tab) {
-    // The chat's route, as sessionRoute() in src/app/routes.ts builds it, on the notifying tab's gateway
-    // and profile. Relayed gateways boot through the secondary-window owner route (`win=secondary&connectionId=...`,
-    // matching sessionWindowTarget() in src/lib/browser-window.ts and secondaryWindowOwnerRoute() in
-    // src/store/windows.ts); local clicks open a regular Webapp tab on the serving gateway.
-    const params = new URLSearchParams()
-
-    if (conn && conn !== 'local') {
-      params.set('win', 'secondary')
-      params.set('connectionId', conn)
-    }
-
-    if (owner) {
-      params.set('profile', owner)
-    }
-
-    const query = params.toString() ? `?${params.toString()}` : ''
-    await self.clients.openWindow(
-      `${self.registration.scope}${query}${session ? `#/${encodeURIComponent(session)}` : ''}`
-    )
-
-    return
+  if (conn && conn !== 'local') {
+    params.set('win', 'secondary')
+    params.set('connectionId', conn)
   }
 
+  if (owner) {
+    params.set('profile', owner)
+  }
+
+  const query = params.toString() ? `?${params.toString()}` : ''
+
+  return `${self.registration.scope}${query}${session ? `#/${encodeURIComponent(session)}` : ''}`
+}
+
+/** Post the focus request (when the notification names a session) and bring *tab* forward. */
+async function focusTab(tab, session, focusOwner) {
   // The message goes first: the tab opens the session while the browser brings it forward.
   if (session) {
     const message = { sessionId: session, type: FOCUS_SESSION_MESSAGE }
@@ -111,4 +98,64 @@ async function openHermes({ connectionId, focusOwner, focusSessionId, profile, t
   }
 
   await tab.focus()
+}
+
+/** Bring forward the Webapp tab that showed the notification, else open the notification's captured
+ *  owner URL directly from notificationclick when the notifying tab closed (preserving user activation
+ *  so cross-gateway clicks never rely on popup-blocked window.open from another tab's message handler). */
+async function openHermes({ clientId, connectionId, focusOwner, focusSessionId, profile, tab: notifier }) {
+  const session = typeof focusSessionId === 'string' && focusSessionId ? focusSessionId : ''
+  const conn = typeof connectionId === 'string' ? connectionId.trim() : ''
+  const owner = typeof profile === 'string' ? profile.trim() : ''
+  const knownClientId = typeof clientId === 'string' ? clientId.trim() : ''
+
+  // Prefer the browser-assigned WindowClient.id captured when the notification was shown: clients.get()
+  // resolves a suspended mobile tab without running JS, and returns undefined once that tab has closed.
+  if (knownClientId && typeof self.clients.get === 'function') {
+    const originTab = await self.clients.get(knownClientId)
+
+    if (originTab && isWebappPage(originTab.url)) {
+      await focusTab(originTab, session, focusOwner)
+
+      return
+    }
+
+    if (session) {
+      await self.clients.openWindow(ownerUrl(conn, owner, session))
+
+      return
+    }
+  }
+
+  // Focused first, then by most recent focus. A tab opened before this worker registered is not
+  // controlled by it, and still counts.
+  const windows = await self.clients.matchAll({ includeUncontrolled: true, type: 'window' })
+  const tabs = windows.filter(client => isWebappPage(client.url))
+
+  const hasNotifier = typeof notifier === 'string' && Boolean(notifier)
+  let tab = tabs[0]
+
+  if (hasNotifier && conn && conn !== 'local' && session && tabs.length > 0) {
+    const answers = await Promise.all(tabs.map(tabIdOf))
+    const matched = tabs.find((_, i) => answers[i] === notifier) ?? tabs.find((_, i) => answers[i] === null)
+
+    if (!matched) {
+      await self.clients.openWindow(ownerUrl(conn, owner, session))
+
+      return
+    }
+
+    tab = matched
+  } else if (hasNotifier && tabs.length > 1) {
+    // Only a choice between tabs asks: a lone local tab takes the click, as the constructor's onclick did.
+    tab = await notifyingTab(tabs, notifier)
+  }
+
+  if (!tab) {
+    await self.clients.openWindow(ownerUrl(conn, owner, session))
+
+    return
+  }
+
+  await focusTab(tab, session, focusOwner)
 }

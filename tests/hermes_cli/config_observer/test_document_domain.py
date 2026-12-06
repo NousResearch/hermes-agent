@@ -13,8 +13,8 @@ import pytest
 import hermes_yaml
 from hermes_cli.config_observer.evaluate import Evaluated, Parsed, evaluate, measure, parse_layer
 from hermes_cli.config_observer.inputs import capture_env
-from hermes_cli.config_observer.model import (
-    Budget, Code, FrozenList, Layer, ObserverConfigUnavailable, Reason, Unavailable, freeze, require, thaw)
+from hermes_cli.config_observer.errors import ObserverConfigUnavailable, require
+from hermes_cli.config_observer.model import Budget, Code, FrozenList, Layer, Reason, Unavailable, freeze, thaw
 from tests.hermes_cli.config_observer.support import TEST_BUDGET
 
 NO_ENV = capture_env({}, {})

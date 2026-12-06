@@ -56,6 +56,7 @@ class Code(str, Enum):
     ENV_REF_UNSET = "env_ref_unset"
     ENV_REF_NON_ENV_SOURCE = "env_ref_non_env_source"
     MODEL_KEY_DISCARDED = "model_key_discarded"
+    READER_OPTION_IGNORED = "reader_option_ignored"  # an optional reader tuning value outside the allowlist
 
 
 class Reason(str, Enum):
@@ -75,6 +76,7 @@ class Reason(str, Enum):
     PUBLISHED_EXPIRED = "published_expired"
     PUBLISH_FAILED = "publish_failed"
     FOREIGN_PROCESS = "foreign_process"
+    PROVIDER_UNSUPPORTED = "provider_unsupported"
 
 
 @dataclass(frozen=True)
@@ -159,22 +161,6 @@ class Unavailable:
 
 
 SnapshotOutcome = Ready | Unavailable
-
-
-class ObserverConfigUnavailable(Exception):
-    """No valid config snapshot. Catchable on purpose (never a ``SystemExit``). Provisional: where it
-    sits in the persistence/HTTP error taxonomy is still the owners' decision."""
-
-    def __init__(self, reason: Reason) -> None:
-        super().__init__(reason.value)
-        self.reason = reason
-
-
-def require(outcome: SnapshotOutcome) -> ConfigSnapshot:
-    """The snapshot of a ``Ready`` outcome, else :class:`ObserverConfigUnavailable`."""
-    if isinstance(outcome, Ready):
-        return outcome.snapshot
-    raise ObserverConfigUnavailable(outcome.reason)
 
 
 _SERIALS = itertools.count(1)

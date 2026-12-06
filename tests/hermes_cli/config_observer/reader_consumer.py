@@ -10,7 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
-from hermes_cli.config_observer.model import SnapshotOutcome, SnapshotToken, require
+from hermes_cli.config_observer.errors import require
+from hermes_cli.config_observer.model import SnapshotOutcome, SnapshotToken
 
 KNOWN_PROVIDERS = ("sqlite",)
 READER_OPTIONS = ("cache_size", "mmap_size", "temp_store")  # test allowlist, pending the SQLite owner

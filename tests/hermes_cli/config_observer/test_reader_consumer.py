@@ -8,7 +8,8 @@ from __future__ import annotations
 import pytest
 
 from hermes_cli.config_observer.file import acquire_file
-from hermes_cli.config_observer.model import DeploymentDescriptor, ObserverConfigUnavailable, Reason
+from hermes_cli.config_observer.errors import ObserverConfigUnavailable
+from hermes_cli.config_observer.model import DeploymentDescriptor, Reason
 from hermes_cli.config_observer.published import LayerPublisher, PublishedLayers, peek_published
 from tests.hermes_cli.config_observer.effects import EffectTrap, tree_fingerprint
 from tests.hermes_cli.config_observer.reader_consumer import ReaderDatabaseOptions, UnknownProvider, bind_reader

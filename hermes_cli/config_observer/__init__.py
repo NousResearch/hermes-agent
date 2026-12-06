@@ -11,14 +11,17 @@ runs no logger, backup, credential, network, thread, bootstrap or config lock. T
 - ``evaluate``: parse (shared YAML 1.1 policy), measure (domain, cycles, budget), effective document.
 - ``file``: the file deployment's source (``acquire_file``).
 - ``published``: writer-published slots (``LayerPublisher``) and ``peek_published``.
+- ``errors``: ``ObserverConfigUnavailable`` (the canonical error) and ``require``.
+- ``reader``: ``bind_reader``, a persistence reader's provider and SQLite options from one snapshot.
 
 No module here is wired into an existing reader yet (candidate S1 of #88701).
 """
+from hermes_cli.config_observer.errors import ObserverConfigUnavailable, require
 from hermes_cli.config_observer.file import acquire_file
 from hermes_cli.config_observer.inputs import EnvInputs, ObserverContext, ObserverPolicy, capture_env, capture_policy
 from hermes_cli.config_observer.model import (
-    Budget, Code, ConfigSnapshot, DeploymentDescriptor, Diagnostic, Layer, ObserverConfigUnavailable, Ready, Reason,
-    ScopeIdentity, SnapshotOutcome, SnapshotToken, Unavailable, require, thaw)
+    Budget, Code, ConfigSnapshot, DeploymentDescriptor, Diagnostic, Layer, Ready, Reason, ScopeIdentity,
+    SnapshotOutcome, SnapshotToken, Unavailable, thaw)
 from hermes_cli.config_observer.published import LayerPublisher, PublishedLayers, peek_published
 
 __all__ = [

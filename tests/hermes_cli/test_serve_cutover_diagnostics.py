@@ -157,15 +157,64 @@ def _stopped_user_unit(**kw):
                        state=kw.pop("state", "enabled"), **kw)
 
 
+def _unit_environment(monkeypatch, env):
+    """What systemd would give the stopped unit: ``Environment=`` and every ``EnvironmentFile=`` merged."""
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    monkeypatch.setattr(SystemHost, "unit_environment", lambda self, unit, scope: (dict(env), None))
+    monkeypatch.setattr(SystemHost, "unit_props",
+                        lambda self, unit, scope: {"ExecStart": "{ argv[]=/usr/bin/hermes dashboard ; }"})
+
+
 def test_stopped_default_home_unit_without_hermes_home_counts(host, monkeypatch, tmp_path):
-    """An enabled user unit naming no HERMES_HOME runs the default home (the update notice's rule)."""
-    import hermes_constants
+    """An enabled user unit naming no HERMES_HOME runs its own default home (the update notice's check)."""
+    default = tmp_path / ".hermes"
+    default.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(default))
     host.backends = [_stopped_user_unit()]
-    monkeypatch.setattr(hermes_constants, "_get_platform_default_hermes_home", lambda: tmp_path)
+    _unit_environment(monkeypatch, {"HOME": str(tmp_path)})
     facts = serve_cutover.collect()
     assert facts.verdict == "standalone" and facts.backends[0]["running"] is False
-    monkeypatch.setattr(hermes_constants, "_get_platform_default_hermes_home", lambda: tmp_path / "elsewhere")
+    _unit_environment(monkeypatch, {"HOME": str(tmp_path / "someone-else")})
     assert serve_cutover.collect().verdict == "clean"
+
+
+def test_stopped_unit_whose_environment_file_names_another_home_is_not_ours(host, monkeypatch, tmp_path):
+    """Greptile P2: an EnvironmentFile= HERMES_HOME (which the report's Environment= read misses) wins."""
+    default = tmp_path / ".hermes"
+    default.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(default))
+    host.backends = [_stopped_user_unit()]  # hermes_home None, this_home None: Environment= named no home
+    _unit_environment(monkeypatch, {"HOME": str(tmp_path), "HERMES_HOME": str(tmp_path / "other")})
+    assert serve_cutover.collect().verdict == "clean"
+    _unit_environment(monkeypatch, {"HOME": str(tmp_path), "HERMES_HOME": str(default)})
+    assert serve_cutover.collect().verdict == "standalone"
+
+
+def test_stopped_unit_that_picks_a_profile_is_not_attributed(host, monkeypatch, tmp_path):
+    from hermes_cli.gateway_migrate_backends_host import SystemHost
+    default = tmp_path / ".hermes"
+    default.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(default))
+    host.backends = [_stopped_user_unit()]
+    _unit_environment(monkeypatch, {"HOME": str(tmp_path)})
+    monkeypatch.setattr(SystemHost, "unit_props",
+                        lambda self, unit, scope: {"ExecStart": "{ argv[]=/usr/bin/hermes -p work dashboard ; }"})
+    assert serve_cutover.collect().verdict == "clean"
+
+
+def test_unavailable_remote_config_reads_as_unknown(host, monkeypatch, capsys):
+    """Greptile P1: ConfigBackendUnavailable is a SystemExit; it must not end doctor or status."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def unavailable():
+        raise ConfigBackendUnavailable("remote config unreachable")
+    monkeypatch.setattr(serve_cutover, "_webapp_enabled", unavailable)
+    monkeypatch.setattr(serve_cutover, "_sessions_mode", unavailable)
+    facts = serve_cutover.collect()
+    assert (facts.verdict, facts.webapp_enabled, facts.sessions_mode) == ("clean", None, None)
+    out, finding = _doctor(capsys)
+    assert "gateway owns sessions" in out and not finding.issues
+    assert _status_row(capsys) == ""
 
 
 def test_unit_a_migration_retired_is_not_standalone(host, tmp_path):

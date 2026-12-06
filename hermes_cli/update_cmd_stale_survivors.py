@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import os
 import shlex
+from collections.abc import Collection, Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -86,17 +87,32 @@ def warn_stale_system_unit_left_running(svc_name: str, unit_home: str) -> None:
     )
 
 
-def _in_left_running_unit(pid: int, units) -> bool:
-    """Whether *pid* runs in the cgroup of a system unit left on its old command. The cgroup, not
-    a MainPID, so a respawn cannot hide it; an unreadable cgroup counts as inside."""
-    if not units:
-        return False
-    from hermes_cli.update_cmd_posix_pause import _pid_cgroup
+def exclude_left_running_unit_pids(
+    pids: Iterable[int], units: Collection[str], reported: set[int],
+) -> list[int]:
+    """Do not drain gateways whose protected system unit would respawn stale code.
 
-    cgroup = _pid_cgroup(pid)
-    if cgroup is None:
-        return True
-    return "/user@" not in cgroup and any(f"{unit}.service" in cgroup.split("/") for unit in units)
+    Match the exact system-scope ControlGroup and its descendants, not a MainPID or
+    a same-named path segment. An unknown membership leaves a restart owed.
+    """
+    candidates = list(pids)
+    if not units or not candidates:
+        return candidates
+    from hermes_cli.update_cmd_posix_pause import _inside, _pid_cgroup, _unit_cgroup
+
+    groups = [_unit_cgroup(["systemctl"], unit) for unit in sorted(units)]
+    eligible = []
+    for pid in candidates:
+        cgroup = _pid_cgroup(pid)
+        if any(_inside(cgroup, group) for group in groups):
+            continue
+        if cgroup is None or None in groups:
+            if pid not in reported:
+                print(f"  ⚠ Gateway PID {pid}: could not verify its systemd cgroup; restart is still owed")
+                reported.add(pid)
+            continue
+        eligible.append(pid)
+    return eligible
 
 
 def stale_fleet_survivor_pids(fleet: list, already_signalled: set) -> list[int]:
@@ -119,9 +135,10 @@ def signal_stale_fleet_survivors(fleet: list, restart, drain_budget: float) -> l
     """
     from hermes_cli.update_cmd_fleet import _drain_or_signal_gateway_for_update, _restart_left_pending, _signalled_identity
 
-    left_running = restart.left_running_units
-    pids = [pid for pid in stale_fleet_survivor_pids(fleet, set(restart.killed_pids))
-            if not _in_left_running_unit(pid, left_running)]
+    pids = exclude_left_running_unit_pids(
+        stale_fleet_survivor_pids(fleet, set(restart.killed_pids)),
+        restart.left_running_units, restart.unknown_left_running_pids,
+    )
     if not pids:
         return []
     try:

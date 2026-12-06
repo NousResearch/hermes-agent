@@ -14,11 +14,16 @@ import subprocess
 import time
 import unicodedata
 from pathlib import Path
+from typing import Any
 from typing import Optional
 from typing import TYPE_CHECKING
 import contextlib
 
+from agent.runtime_scope import bind_profile_scope
+from hermes_cli.config import load_config
+from hermes_cli.profiles import normalize_profile_name, resolve_profile_env
 from hermes_cli.worktree_ops import release_lsp_clients
+from terminal_backends.terminal_scope import terminal_env
 from utils.git import run_git
 
 if TYPE_CHECKING:
@@ -829,6 +834,126 @@ def set_workspace_path(conn: sqlite3.Connection, task_id: str, path: Path | str)
 
 def set_branch_name(conn: sqlite3.Connection, task_id: str, branch_name: str) -> None:
     _set_task_column(conn, task_id, "branch_name", str(branch_name))
+
+
+def prepare_claimed_workspace(
+    conn: sqlite3.Connection, claimed: Task, *, board: Optional[str] = None,
+) -> Path:
+    """Resolve and persist ``claimed``'s workspace directory and branch metadata."""
+    resolved_branch_name = None
+    if claimed.workspace_kind == "worktree":
+        workspace, resolved_branch_name = _resolve_worktree_workspace(claimed, board=board)
+    else:
+        workspace = resolve_workspace(claimed, board=board)
+    set_workspace_path(conn, claimed.id, str(workspace))
+    if claimed.workspace_kind == "worktree":
+        set_branch_name(
+            conn, claimed.id,
+            resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}",
+        )
+    _maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
+    return workspace
+
+
+def _assignee_terminal_backend(assignee: str) -> str:
+    """Return an assignee profile's effective terminal backend.
+
+    Use the same profile home, secret scope, environment expansion and
+    ``TERMINAL_ENV`` precedence as the worker process. An unreadable profile is
+    ``unknown`` rather than local: the persistent-workspace rail must fail
+    closed when it cannot prove where files will be written.
+    """
+    try:
+        home = Path(resolve_profile_env(normalize_profile_name(assignee)))
+        with bind_profile_scope(str(home), hydrate_secrets=False):
+            data = load_config() or {}
+            terminal = data.get("terminal") if isinstance(data, dict) else None
+            configured = terminal.get("backend") if isinstance(terminal, dict) else None
+            backend = terminal_env("TERMINAL_ENV") or configured or "local"
+        return str(backend).strip().lower() or "local"
+    except Exception as exc:  # health: allow BLE001 -- fail-closed boundary: unreadable profile config returns 'unknown' instead of aborting dispatch
+        _kb._log.warning(
+            "kanban dispatch: cannot resolve terminal backend for assignee %r: %s",
+            assignee, exc, exc_info=True,
+        )
+        return "unknown"
+
+
+def _row_field(row: Any, name: str, default: Any = None) -> Any:
+    if hasattr(row, name):
+        return getattr(row, name)
+    try:
+        return row[name]
+    except (KeyError, IndexError, TypeError):
+        return default
+
+
+def _ssh_workspace_guard_reason(
+    row: Any, assignee: str, *, board: Optional[str],
+) -> Optional[str]:
+    """Reject host-local persistent workspaces for SSH-backed profiles.
+
+    SSH environments synchronize ``~/.hermes`` only. A host path such as
+    ``/home/hermes/workspace/foo`` is independently created on the remote VM:
+    inputs are absent and outputs never return to the board host. Scratch
+    workspaces already live below the board's shared workspaces root; explicit
+    dir/worktree paths are safe only when they stay below that same root.
+    """
+    backend = _assignee_terminal_backend(assignee)
+    if backend not in {"ssh", "unknown"}:
+        return None
+    kind = str(_row_field(row, "workspace_kind", "scratch") or "scratch").strip().lower()
+    raw_path = str(_row_field(row, "workspace_path", "") or "").strip()
+    if kind == "scratch" and not raw_path:
+        return None
+    if raw_path:
+        try:
+            path = Path(raw_path).expanduser().resolve(strict=False)
+            shared_root = Path(_kb.workspaces_root(board=board)).expanduser().resolve(strict=False)
+            if path == shared_root or path.is_relative_to(shared_root):
+                return None
+        except (OSError, RuntimeError, ValueError):
+            pass
+    return (
+        f"workspace incompatible with {'SSH' if backend == 'ssh' else backend} assignee "
+        f"{assignee!r}: {kind} workspace "
+        f"{raw_path or '<unset>'!r} is host-local. Use workspace_kind='scratch' or an "
+        f"explicit path below {_kb.workspaces_root(board=board)!s}; SSH file sync covers "
+        "~/.hermes only, so other inputs are absent remotely and outputs cannot return."
+    )
+
+
+def guard_dispatch_workspace(
+    conn: sqlite3.Connection,
+    task_id: str,
+    row: Any,
+    assignee: str,
+    auto_blocked: list[str],
+    *,
+    board: Optional[str],
+    dry_run: bool = False,
+    expected_run_id: Optional[int] = None,
+) -> bool:
+    """Block ``task_id`` when its persistent workspace is unreachable by ``assignee``."""
+    target = row if expected_run_id is not None else (_kb.get_task(conn, task_id) or row)
+    reason = _ssh_workspace_guard_reason(target, assignee, board=board)
+    if reason is None:
+        return False
+    auto_blocked.append(task_id)
+    if not dry_run:
+        _kb.block_task(
+            conn, task_id, reason=reason, kind="capability",
+            expected_run_id=expected_run_id,
+        )
+    return True
+
+
+def is_review_workspace_blocked(
+    conn: sqlite3.Connection, task_id: str, assignee: str, *, board: Optional[str],
+) -> bool:
+    """Return True when ``task_id`` would be rejected by :func:`_ssh_workspace_guard_reason`."""
+    review_task = _kb.get_task(conn, task_id)
+    return review_task is not None and _ssh_workspace_guard_reason(review_task, assignee, board=board) is not None
 
 
 # Late-bound origin namespace (see module docstring); imported LAST so this

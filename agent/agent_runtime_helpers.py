@@ -728,18 +728,6 @@ def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
         agent.client = agent._create_openai_client(dict(rt["client_kwargs"]), reason=reason, shared=True)
 
 
-def _socket_never_opened(exc: Optional[BaseException]) -> bool:
-    """httpx ``ConnectError``/``ConnectTimeout`` anywhere in the cause chain. The SDK wrapper
-    (``APIConnectionError``/``APITimeoutError``) is shared with read-side failures; the cause is not."""
-    seen: set[int] = set()
-    while exc is not None and id(exc) not in seen:
-        if type(exc).__name__ in ("ConnectError", "ConnectTimeout"):
-            return True
-        seen.add(id(exc))
-        exc = exc.__cause__ or exc.__context__
-    return False
-
-
 def try_recover_primary_transport(
     agent, api_error: Exception, *, retry_count: int, max_retries: int,
 ) -> bool:
@@ -754,11 +742,6 @@ def try_recover_primary_transport(
         (agent.provider or "").strip().lower() in {"nous", "nous-portal", "nousresearch"}
         and getattr(agent, "api_mode", None) != "anthropic_messages"
     ):
-        return False
-    # The socket never opened, so a rebuilt client aimed at the same endpoint repeats the failure
-    # after the rebuild sleep below; with a fallback pending, let the caller enter the chain now.
-    # No chain pending: the rebuild is the only recovery left, keep it (#165075).
-    if _socket_never_opened(api_error) and agent._has_pending_fallback():
         return False
     try:
         # Never hard-close the shared client here: stale streaming workers may still be unwinding on

@@ -256,6 +256,21 @@ def _is_local_validation_error(api_error: Any) -> bool:
     return not (isinstance(api_error, TypeError) and "nonetype" in _text and "not iterable" in _text)
 
 
+def rebuild_primary_before_fallback(agent: Any, api_error: BaseException) -> bool:
+    """False when the socket never opened (httpx ``ConnectError``/``ConnectTimeout`` in the cause
+    chain; the SDK wrapper is shared with read-side failures) and a fallback is pending: a rebuilt
+    client on the same dead endpoint repeats the failure after a 3-8 s sleep, so the chain goes
+    first (#165075). With no chain pending, the rebuild is the only recovery left."""
+    seen: set[int] = set()
+    exc: Optional[BaseException] = api_error
+    while exc is not None and id(exc) not in seen:
+        if type(exc).__name__ in ("ConnectError", "ConnectTimeout"):
+            return not agent._has_pending_fallback()
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return True
+
+
 @dataclass
 class UnrecoveredErrorVerdict:
     """``action``: ``"continue"`` (retry), ``"break"`` (fallback armed / redirect pending) or
@@ -386,7 +401,9 @@ def settle_unrecovered_error(
     if retry_count >= max_retries:
         # Before fallback, rebuild the primary client once per API call block for
         # transient transport errors (stale pool, TCP reset).
-        if not _retry.primary_recovery_attempted and agent._try_recover_primary_transport(
+        if not _retry.primary_recovery_attempted and rebuild_primary_before_fallback(
+            agent, api_error,
+        ) and agent._try_recover_primary_transport(
             api_error, retry_count=retry_count, max_retries=max_retries,
         ):
             _retry.primary_recovery_attempted = True

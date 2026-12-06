@@ -48,11 +48,8 @@ def ready_engine_for_turn(agent: Any) -> None:
 
     try:
         runtime = _resolve_engine_runtime(_rp(), *served, agent.requested_provider, None)
-    except LocalRuntimeUnavailableError as exc:
+    except LocalRuntimeUnavailableError as exc:  # any other plugin error propagates, as from the resolver
         raise EngineTurnUnavailable(str(exc), retryable=exc.retryable) from exc
-    except Exception:  # health: allow BLE001 -- an engine plugin bug must not break the turn; the request reports it
-        logger.warning("local engine %s readiness check failed", served[0], exc_info=True)
-        return
     base_url, api_key = str(runtime["base_url"]).rstrip("/"), runtime["api_key"]
     if base_url != str(agent.base_url or "").rstrip("/") or api_key != agent.api_key:
         # Same adoption path as a refreshed credential: kwargs + shared client rebuilt together.

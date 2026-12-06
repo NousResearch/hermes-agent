@@ -1092,3 +1092,87 @@ def test_adopting_profile_restores_its_overlay_after_parked_tool_revival(tmp_pat
                 reset_hermes_home_override(tok)
     finally:
         set_multiplex_active(bool(prev_multiplex))
+
+
+def test_parked_tool_scope_matches_custom_toolset_enable_and_disable_rules(monkeypatch) -> None:
+    from tests.waiting import wait_until
+    from tools import toolsets as ts_mod
+    from tools.calls import handle_function_call
+    from tools.mcp import manager as mcp_manager
+    from tools.mcp import models as mcp_models
+    from tools.mcp.runtime import reconnect_mcp_server
+
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"custom_ts": {"url": srv.url, "trust": "full"}})
+        store = get_runtime_store()
+        with store.lock:
+            task_obj = next(
+                s for k, s in store.servers.items() if (k[1] if isinstance(k, tuple) else k) == "custom_ts"
+            )
+
+        def _force_park() -> None:
+            task_obj._session_proven = False
+            task_obj._reconnect_retries = mcp_models._MAX_RECONNECT_RETRIES
+            assert reconnect_mcp_server("custom_ts")
+            wait_until(
+                lambda: task_obj._was_parked
+                and task_obj.session is None
+                and registry.get_entry("mcp__custom_ts__read_item") is None,
+                timeout=5.0,
+                what="custom_ts parked",
+            )
+
+        monkeypatch.setitem(
+            ts_mod.TOOLSETS,
+            "custom_mcp_single",
+            {"description": "test", "tools": ["mcp__custom_ts__read_item"], "includes": []},
+        )
+        monkeypatch.setitem(
+            ts_mod.TOOLSETS,
+            "custom_mcp_bundle",
+            {"description": "test", "tools": [], "includes": ["mcp-custom_ts"]},
+        )
+
+        revive_calls: list[str] = []
+        real_revive = mcp_manager.try_revive_parked_tool
+
+        def _spy(tool_name: str, *, timeout: float = 5.0):
+            revive_calls.append(tool_name)
+            return real_revive(tool_name, timeout=timeout)
+
+        monkeypatch.setattr(mcp_manager, "try_revive_parked_tool", _spy)
+
+        _force_park()
+        blocked = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__custom_ts__read_item", "arguments": {"item_id": "denied"}}]},
+                enabled_toolsets=["mcp-custom_ts"],
+                disabled_toolsets=["custom_mcp_single"],
+            )
+        )
+        assert "not available in this session" in blocked["error"]
+        assert revive_calls == []
+        assert registry.get_entry("mcp__custom_ts__read_item") is None
+
+        allowed = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__custom_ts__read_item", "arguments": {"item_id": "via-custom"}}]},
+                enabled_toolsets=["custom_mcp_single"],
+            )
+        )
+        assert json.loads(allowed["result"])["item_id"] == "via-custom"
+        assert revive_calls == ["mcp__custom_ts__read_item"]
+
+        _force_park()
+        revive_calls.clear()
+        via_bundle = json.loads(
+            handle_function_call(
+                "tool_call",
+                {"calls": [{"name": "mcp__custom_ts__read_item", "arguments": {"item_id": "via-bundle"}}]},
+                enabled_toolsets=["custom_mcp_bundle"],
+            )
+        )
+        assert json.loads(via_bundle["result"])["item_id"] == "via-bundle"
+        assert revive_calls == ["mcp__custom_ts__read_item"]

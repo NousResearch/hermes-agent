@@ -20,7 +20,7 @@ from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
-from tools.toolsets import _select_tool_names
+from tools.toolsets import _apply_toolset_selection, _select_tool_names, get_toolset
 
 logger = logging.getLogger(__name__)
 
@@ -114,17 +114,42 @@ def _execute_code_tool_names(enabled_tools: list[str], enabled_toolsets: Optiona
     return sorted(set(enabled_tools) | reachable)
 
 
-def _mcp_server_allowed_in_session(
+def _expand_toolset_names(names: list[str]) -> set[str]:
+    seen: set[str] = set()
+    stack = list(names)
+    while stack:
+        ts_name = stack.pop()
+        if ts_name in seen:
+            continue
+        seen.add(ts_name)
+        ts_def = get_toolset(ts_name, include_registry=True)
+        if ts_def:
+            stack.extend(ts_def.get("includes", ()))
+    return seen
+
+
+def _parked_mcp_tool_allowed_in_session(
+    tool_name: str,
     server_name: str,
     enabled_toolsets: Optional[list[str]],
     disabled_toolsets: Optional[list[str]],
 ) -> bool:
-    names = {server_name, f"mcp-{server_name}"}
-    if disabled_toolsets and (names & set(disabled_toolsets) or "all" in disabled_toolsets or "*" in disabled_toolsets):
-        return False
+    mcp_names = {server_name, f"mcp-{server_name}", "all", "*"}
     if enabled_toolsets is None:
-        return True
-    return bool(set(enabled_toolsets) & (names | {"all", "*"}))
+        allowed = True
+    else:
+        enabled_tools = _select_tool_names(enabled_toolsets, None, quiet_mode=True)
+        allowed = tool_name in enabled_tools or bool(_expand_toolset_names(enabled_toolsets) & mcp_names)
+    if not allowed:
+        return False
+    if disabled_toolsets:
+        if _expand_toolset_names(disabled_toolsets) & mcp_names:
+            return False
+        probe = {tool_name}
+        _apply_toolset_selection(probe, disabled_toolsets, quiet_mode=True, disable=True)
+        if tool_name not in probe:
+            return False
+    return True
 
 
 def _resolve_parked_bridge_call(
@@ -151,7 +176,7 @@ def _resolve_parked_bridge_call(
         return None
     if refusal := tool_context.hosted_tool_refusal(name):
         return tool_error(refusal), None
-    if not _mcp_server_allowed_in_session(server_name, enabled_toolsets, disabled_toolsets):
+    if not _parked_mcp_tool_allowed_in_session(name, server_name, enabled_toolsets, disabled_toolsets):
         return tool_error(ts.scope_block_reason(name)), None
     return None, (name, entries[0]["arguments"])
 
@@ -308,10 +333,14 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
             from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
             if parked_server := lookup_parked_mcp_tool(function_name):
-                if not _mcp_server_allowed_in_session(parked_server, enabled_toolsets, disabled_toolsets):
+                if not _parked_mcp_tool_allowed_in_session(function_name, parked_server, enabled_toolsets, disabled_toolsets):
                     return tool_error(f"'{function_name}' is not available in this session.")
                 if revival_err := try_revive_parked_tool(function_name):
                     return tool_error(revival_err)
+                if (enabled_toolsets is not None or disabled_toolsets) and function_name not in _select_tool_names(
+                    enabled_toolsets, disabled_toolsets, quiet_mode=True
+                ):
+                    return tool_error(f"'{function_name}' is not available in this session.")
                 if validate_deferred_after_revival:
                     from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
                     if probe_err := ts.validate_deferred_call_args(function_name, next_args):

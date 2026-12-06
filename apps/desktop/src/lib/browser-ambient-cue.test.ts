@@ -236,7 +236,7 @@ afterEach(() => {
 
 describe('browser ambient cue deduplication', () => {
   describe('with IndexedDB primary ledger (secure and plain-HTTP LAN origins)', () => {
-    it('lets exactly one concurrent tab win a shared key directly via IndexedDB without calling Web Locks or BroadcastChannel', async () => {
+    it('lets exactly one concurrent tab win a shared key without calling Web Locks and closes BroadcastChannel once persisted', async () => {
       const { request } = spyOnWebLocks()
       installMockIndexedDb()
       const channels = stubBroadcastChannels()
@@ -325,8 +325,8 @@ describe('browser ambient cue deduplication', () => {
       const idb = installMockIndexedDb()
       let clock = 1_000
       const storageKey = ambientCueStorageKey('/hermes')
-      const tabA = createArbiter({ basePath: '/hermes', now: () => clock })
-      const tabB = createArbiter({ basePath: '/hermes', now: () => clock })
+      const tabA = createArbiter({ basePath: '/hermes', contentionWindowMs: 0, now: () => clock })
+      const tabB = createArbiter({ basePath: '/hermes', contentionWindowMs: 0, now: () => clock })
 
       expect(await tabA.claim('sound:old')).toBe(true)
       expect(idb.readLedger(storageKey)).toEqual({ 'sound:old': 1_000 })
@@ -428,8 +428,10 @@ describe('browser ambient cue deduplication', () => {
       clock += 5_000
       expect(await tabB.claim('speak:turn:from-fallback')).toBe(false)
 
-      // 3. Reverse direction: Tab B wins a fresh speech key via IndexedDB, then Tab A hits an IDB failure and falls back.
-      expect(await tabB.claim('speak:turn:from-idb')).toBe(true)
+      // 3. Reverse direction: Tab B wins a fresh speech key via IndexedDB, then Tab C hits an IDB failure and falls back.
+      const idbWin = tabB.claim('speak:turn:from-idb')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await idbWin).toBe(true)
 
       Object.defineProperty(window, 'indexedDB', {
         configurable: true,
@@ -446,12 +448,19 @@ describe('browser ambient cue deduplication', () => {
       expect(await fallbackAfterIdb).toBe(false)
     })
 
-    it('arbitrates overlapping fallback contention and in-flight IndexedDB commit to a single winner and rolls back on abort', async () => {
+    it('arbitrates mixed-backend claims even when both reads see empty localStorage before either write, and never publishes uncommitted claims on tab close', async () => {
       vi.useFakeTimers()
       stubBroadcastChannels()
       const clock = 45_000
+      const scopeKey = ambientCueStorageKey('/mixed-atomic')
 
-      // 1. Tab A fails IndexedDB open and enters its 25 ms BroadcastChannel contention window.
+      // Part 1 (A3): Both tabs read empty localStorage before either write propagates (modeling
+      // two separate Chromium renderer processes with async localStorage replication):
+      // Tab A hits transient IndexedDB failure; Tab B uses working IndexedDB.
+      let freezeStorageReads = true
+      const rawGetItem = window.localStorage.getItem.bind(window.localStorage)
+      vi.spyOn(window.localStorage, 'getItem').mockImplementation(key => (freezeStorageReads ? null : rawGetItem(key)))
+
       Object.defineProperty(window, 'indexedDB', {
         configurable: true,
         value: {
@@ -460,23 +469,89 @@ describe('browser ambient cue deduplication', () => {
           })
         }
       })
-      const tabA = createArbiter({ basePath: '/overlap', contentionWindowMs: 25, now: () => clock, tabId: 'tab-a' })
-      const claimA = tabA.claim('speak:turn:overlap')
+      const tabA = createArbiter({
+        basePath: '/mixed-atomic',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'tab-a'
+      })
+      const claimA = tabA.claim('speak:turn:both-read-first')
 
-      // 2. While Tab A is still contending, Tab B starts an IndexedDB transaction paused before tx.oncomplete.
-      const idbStores = new Map<string, Map<string, unknown>>([['ledgers', new Map()]])
-      let releaseCommit!: () => void
-      let abortTx!: () => void
-      let holdNextCommit = true
+      installMockIndexedDb()
+      const tabB = createArbiter({
+        basePath: '/mixed-atomic',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'tab-b'
+      })
+      const claimB = tabB.claim('speak:turn:both-read-first')
 
-      const pausedDb = {
+      await vi.advanceTimersByTimeAsync(35)
+      freezeStorageReads = false
+
+      const [aWon, bWon] = await Promise.all([claimA, claimB])
+      expect(Number(aWon) + Number(bWon)).toBe(1)
+
+      // Part 2 (A3 staggered): Tab A finishes contention and is mid-commit (slow failing IDB open)
+      // while Tab B (working IDB) arrives before Tab A has written localStorage.
+      let rejectSlowOpen!: () => void
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        value: {
+          open: vi.fn(() => {
+            const req: Record<string, unknown> = {
+              error: new DOMException('Slow transient IDB failure', 'AbortError'),
+              onblocked: null,
+              onerror: null,
+              onsuccess: null,
+              onupgradeneeded: null,
+              result: null
+            }
+            rejectSlowOpen = () => (req.onerror as (() => void) | null)?.()
+
+            return req
+          })
+        }
+      })
+      const staggerA = createArbiter({
+        basePath: '/mixed-stagger',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'tab-z'
+      })
+      const staggerClaimA = staggerA.claim('speak:turn:stagger-commit')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(rejectSlowOpen).toBeTypeOf('function')
+
+      // Tab A is now in its commit phase awaiting slow IDB failure; Tab B arrives with a better tabId.
+      installMockIndexedDb()
+      const staggerB = createArbiter({
+        basePath: '/mixed-stagger',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'tab-a'
+      })
+      const staggerClaimB = staggerB.claim('speak:turn:stagger-commit')
+      await vi.advanceTimersByTimeAsync(30)
+      rejectSlowOpen()
+
+      expect(await Promise.all([staggerClaimA, staggerClaimB])).toEqual([true, false])
+
+      // Part 3 (A8): If a tab closes after IndexedDB getReq.onsuccess but before tx.oncomplete
+      // (rollback handler never runs), no uncommitted reservation is published to localStorage and
+      // a surviving peer takes over cleanly instead of staying silent for 10 minutes.
+      const uncommittedStores = new Map<string, Map<string, unknown>>([['ledgers', new Map()]])
+      let stagedWrite: { key: string; value: unknown } | null = null
+      let holdCommit = true
+
+      const crashableDb = {
         close: vi.fn(),
         createObjectStore: (name: string) => {
-          idbStores.set(name, new Map())
+          uncommittedStores.set(name, new Map())
 
           return {}
         },
-        objectStoreNames: { contains: (name: string) => idbStores.has(name) },
+        objectStoreNames: { contains: (name: string) => uncommittedStores.has(name) },
         onclose: null as (() => void) | null,
         onversionchange: null as (() => void) | null,
         transaction: (storeName: string) => {
@@ -484,7 +559,7 @@ describe('browser ambient cue deduplication', () => {
           const getQueue: Array<{ key: string; req: Record<string, unknown> }> = []
           const store = {
             delete: (k: string) => {
-              idbStores.get(storeName)?.delete(k)
+              uncommittedStores.get(storeName)?.delete(k)
 
               return {}
             },
@@ -495,7 +570,7 @@ describe('browser ambient cue deduplication', () => {
               return req
             },
             put: (v: unknown, k: string) => {
-              idbStores.get(storeName)?.set(k, structuredClone(v))
+              stagedWrite = { key: k, value: structuredClone(v) }
 
               return {}
             }
@@ -504,16 +579,18 @@ describe('browser ambient cue deduplication', () => {
 
           queueMicrotask(() => {
             for (const item of getQueue) {
-              const existing = idbStores.get(storeName)?.get(item.key)
+              const existing = uncommittedStores.get(storeName)?.get(item.key)
               item.req.result = existing === undefined ? undefined : structuredClone(existing)
               ;(item.req.onsuccess as (() => void) | null)?.()
             }
 
-            if (holdNextCommit) {
-              releaseCommit = () => (tx.oncomplete as (() => void) | null)?.()
-              abortTx = () => (tx.onabort as (() => void) | null)?.()
-            } else {
-              ;(tx.onabort as (() => void) | null)?.()
+            if (!holdCommit) {
+              if (stagedWrite) {
+                uncommittedStores.get(storeName)?.set(stagedWrite.key, stagedWrite.value)
+                stagedWrite = null
+              }
+
+              ;(tx.oncomplete as (() => void) | null)?.()
             }
           })
 
@@ -531,7 +608,7 @@ describe('browser ambient cue deduplication', () => {
               onerror: null,
               onsuccess: null,
               onupgradeneeded: null,
-              result: pausedDb
+              result: crashableDb
             }
             queueMicrotask(() => (req.onsuccess as (() => void) | null)?.())
 
@@ -540,26 +617,37 @@ describe('browser ambient cue deduplication', () => {
         }
       })
 
-      const tabB = createArbiter({ basePath: '/overlap', contentionWindowMs: 25, now: () => clock, tabId: 'tab-b' })
-      const claimB = tabB.claim('speak:turn:overlap')
-
-      // Flush microtasks so Tab B runs getReq.onsuccess, then let Tab A's contention timer finish before tx.oncomplete.
-      await Promise.resolve()
-      await Promise.resolve()
-      await Promise.resolve()
+      const crashScopeKey = ambientCueStorageKey('/crash-before-commit')
+      const crashingTab = createArbiter({
+        basePath: '/crash-before-commit',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'tab-crash'
+      })
+      void crashingTab.claim('speak:turn:crashed-before-commit')
       await vi.advanceTimersByTimeAsync(30)
-      releaseCommit()
+      await Promise.resolve()
+      await Promise.resolve()
 
-      const [aWon, bWon] = await Promise.all([claimA, claimB])
-      expect(Number(aWon) + Number(bWon)).toBe(1)
+      // Simulate abrupt tab close before tx.oncomplete or tx.onabort runs: browser drops the
+      // uncommitted IndexedDB write and closes the tab's BroadcastChannel.
+      stagedWrite = null
+      crashingTab.dispose()
 
-      // 3. If an IndexedDB transaction aborts after getReq.onsuccess, its speculative storage mirror is rolled back
-      // so the caller's fallback path still wins rather than poisoning itself.
-      holdNextCommit = false
-      const abortedClaim = tabB.claim('speak:turn:aborted-tx')
-      await vi.advanceTimersByTimeAsync(35)
-      expect(await abortedClaim).toBe(true)
-      expect(abortTx).toBeTypeOf('function')
+      expect(window.localStorage.getItem(crashScopeKey)).toBeNull()
+
+      // Surviving peer (with normal committing IDB) must take over cleanly.
+      holdCommit = false
+      const survivor = createArbiter({
+        basePath: '/crash-before-commit',
+        contentionWindowMs: 25,
+        now: () => clock,
+        tabId: 'tab-survivor'
+      })
+      const survivorClaim = survivor.claim('speak:turn:crashed-before-commit')
+      await vi.advanceTimersByTimeAsync(30)
+      expect(await survivorClaim).toBe(true)
+      expect(window.localStorage.getItem(scopeKey)).not.toBeNull()
     })
   })
 

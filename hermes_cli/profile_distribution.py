@@ -317,6 +317,16 @@ def _has_cron_jobs(staged: Path) -> bool:
 
 def plan_install(source: str, workdir: Path, override_name: Optional[str] = None) -> InstallPlan:
     """Stage *source* and produce a plan describing what install would do."""
+    plan = _plan_distribution(source, workdir, override_name)
+    if plan.manifest.name == "default":
+        raise DistributionError(
+            "Cannot install a distribution as 'default' — that is the built-in "
+            "root profile (~/.hermes).  Pass --name <name> to install under a new profile."
+        )
+    return plan
+
+
+def _plan_distribution(source: str, workdir: Path, override_name: Optional[str]) -> InstallPlan:
     from hermes_cli.profiles import _canon_valid, get_profile_dir
     from hermes_cli.version_info import get_version_info
     staged, provenance = _stage_source(source, workdir)
@@ -328,11 +338,6 @@ def plan_install(source: str, workdir: Path, override_name: Optional[str] = None
         )
     check_hermes_requires(manifest.hermes_requires, get_version_info().base_version)  # fail fast
     canon = _canon_valid(override_name or manifest.name)
-    if canon == "default":
-        raise DistributionError(
-            "Cannot install a distribution as 'default' — that is the built-in "
-            "root profile (~/.hermes).  Pass --name <name> to install under a new profile."
-        )
     manifest.name = canon
     manifest.source = provenance
     # Stamped once here so both fresh install and update propagate a fresh timestamp.
@@ -657,12 +662,19 @@ def update_distribution(profile_name: str, force_config: bool = False) -> Instal
             "Only profiles installed via `hermes profile install` can be updated."
         )
     if not existing_manifest.source:
+        if canon == "default":
+            raise DistributionError(
+                f"The default profile has no recorded source. Set 'source' in {target / MANIFEST_FILENAME} "
+                "to the distribution directory or git URL before updating."
+            )
         raise DistributionError(
             f"Profile '{canon}' has no recorded source.  Re-install with "
             "`hermes profile install <source> --name {canon} --force`."
         )
     with tempfile.TemporaryDirectory(prefix="hermes_dist_update_") as tmp:
-        plan = plan_install(existing_manifest.source, Path(tmp), override_name=canon)
+        plan = _plan_distribution(existing_manifest.source, Path(tmp), override_name=canon)
+        if plan.staged_dir.samefile(target):
+            raise DistributionError("The distribution source must be separate from the installed profile.")
         plan.preserves_config = not force_config
         _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=plan.preserves_config)
         return plan

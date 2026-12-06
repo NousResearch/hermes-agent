@@ -20,6 +20,9 @@ PASSWORDS = ['p{a}ss|w0rd^9"<>', "pässwörd99", "pa ss wo rd", "abc", "socks5",
 SHAPES = ["bob:{pw}@127.0.0.1:1", "http://bob:{pw}#x@127.0.0.1:1"]
 CASES = [pytest.param(shape.format(pw=pw), pw, id=f"{pw}|{shape.split(':')[0]}")
          for pw in PASSWORDS for shape in SHAPES]
+# Sites that build their client from the resolved proxy: a scheme-less value resolves to
+# ``http://...`` there (as curl and httpx read it), so only the '#' shape still fails to build.
+UNBUILDABLE_CASES = [case for case in CASES if "://" in case.values[0]]
 
 
 def _aiohttp_error(proxy, *, as_url=False):
@@ -86,7 +89,7 @@ def _telegram_adapter(monkeypatch, proxy):
     return tg, tg.TelegramAdapter(PlatformConfig(enabled=True, token="123456:TOKEN"))
 
 
-@pytest.mark.parametrize("proxy, password", CASES)
+@pytest.mark.parametrize("proxy, password", UNBUILDABLE_CASES)
 def test_telegram_connect_error(monkeypatch, caplog, proxy, password):
     tg, adapter = _telegram_adapter(monkeypatch, proxy)
     with caplog.at_level(logging.DEBUG), \
@@ -115,7 +118,7 @@ def test_telegram_polling_error_after_retries(monkeypatch, caplog, proxy, passwo
     _assert_safe(_logs(caplog), password, exc)
 
 
-@pytest.mark.parametrize("proxy, password", CASES)
+@pytest.mark.parametrize("proxy, password", UNBUILDABLE_CASES)
 def test_standalone_telegram_sender_proxy_fallback(monkeypatch, caplog, proxy, password):
     import sys
 

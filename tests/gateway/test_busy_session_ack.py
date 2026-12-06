@@ -469,9 +469,10 @@ class TestLongRunningNotificationOwnership:
         ) is False
 
     @pytest.mark.asyncio
-    async def test_restart_during_heartbeat_edit_sends_no_fallback_bubble(self, monkeypatch):
-        """The guard is rechecked after the awaited edit: a restart that begins while the edit is
-        in flight must not be followed by a fresh "Working" send when that edit fails (#10990)."""
+    async def test_drain_during_heartbeat_edit_sends_no_fallback_bubble(self, monkeypatch):
+        """The guard is rechecked after the awaited edit: once the drain notice is out, a heartbeat
+        whose edit was already in flight must not be followed by a fresh "Working" send when that
+        edit fails (#10990)."""
         import asyncio
         from types import SimpleNamespace
         from gateway.run import GatewayRunner
@@ -485,11 +486,11 @@ class TestLongRunningNotificationOwnership:
         first_send = AsyncMock(return_value=SimpleNamespace(success=True, message_id="hb-1"))
         adapter.send = first_send
 
-        async def _edit_then_restart(*a, **k):
-            runner._restart_requested = True  # restart notice goes out while the edit is awaited
+        async def _edit_then_drain(*a, **k):
+            runner._draining = True  # the drain notice goes out while the edit is awaited
             return SimpleNamespace(success=False)
 
-        adapter.edit_message = AsyncMock(side_effect=_edit_then_restart)
+        adapter.edit_message = AsyncMock(side_effect=_edit_then_drain)
         runner._delivery_adapter_for = lambda source: adapter
         runner._agent_activity_summary = staticmethod(lambda agent: None)
         agent = MagicMock()
@@ -505,9 +506,52 @@ class TestLongRunningNotificationOwnership:
         assert first_send.await_count == 1  # the original heartbeat only
         adapter.edit_message.assert_awaited_once()
 
-    @pytest.mark.parametrize("flag", ["_draining", "_restart_requested"])
-    def test_notification_stops_once_shutdown_or_restart_begins(self, flag):
-        """After the restart/shutdown notice a heartbeat would contradict it (#10990)."""
+    @pytest.mark.asyncio
+    async def test_restart_request_during_heartbeat_edit_still_serves_the_user(self, monkeypatch):
+        """A restart REQUEST is not the drain notice: it waits for the running turn, so the user is
+        still waiting on that very turn and a failed heartbeat edit is replaced by a fresh
+        "Working" rather than by silence."""
+        import asyncio
+        from types import SimpleNamespace
+        from gateway.run import GatewayRunner
+        from gateway.turn_context import TurnContext
+
+        monkeypatch.setenv("HERMES_AGENT_NOTIFY_INTERVAL", "0.01")
+        runner = object.__new__(GatewayRunner)
+        runner._running_agents = {}
+        runner._draining = runner._restart_requested = False
+        adapter = MagicMock()
+        first_send = AsyncMock(return_value=SimpleNamespace(success=True, message_id="hb-1"))
+        adapter.send = first_send
+        edits: list[int] = []
+
+        async def _edit_then_restart(*a, **k):
+            edits.append(1)
+            runner._restart_requested = True  # a restart was requested while the edit was awaited
+            if len(edits) > 1:
+                runner._draining = True  # the teardown begins, the drain notice goes out
+            return SimpleNamespace(success=False)
+
+        adapter.edit_message = AsyncMock(side_effect=_edit_then_restart)
+        runner._delivery_adapter_for = lambda source: adapter
+        runner._agent_activity_summary = staticmethod(lambda agent: None)
+        agent = MagicMock()
+        runner._running_agents["sess"] = agent
+        disp = MagicMock()
+        disp._display_surface_mode.return_value = "on"
+        disp.resolve_display_setting.return_value = False
+        ctx = TurnContext(source=SimpleNamespace(chat_id="c", platform="telegram"), session_key="sess")
+        ctx.agent_holder[0] = agent
+
+        await asyncio.wait_for(runner._run_agent_notify_long_running(disp, ctx, [None]), 5)
+
+        # The original heartbeat plus the fresh "Working" its failed edit was replaced by: no drain
+        # notice has gone out yet, so the fresh send contradicts nothing.
+        assert first_send.await_count == 2
+        assert adapter.edit_message.await_count == 2
+
+    def test_notification_stops_once_the_drain_notice_is_out(self):
+        """After the drain/restart notice a heartbeat would contradict it (#10990)."""
         from gateway.run import GatewayRunner
 
         runner = object.__new__(GatewayRunner)
@@ -515,7 +559,20 @@ class TestLongRunningNotificationOwnership:
         agent = MagicMock()
         runner._running_agents["sess"] = agent
         assert runner._should_emit_long_running_notification("sess", agent, executor_task=None) is True
-        setattr(runner, flag, True)
+        runner._draining = True
         assert runner._should_emit_long_running_notification("sess", agent, executor_task=None) is False
 
+    def test_notification_keeps_running_while_a_restart_is_only_requested(self):
+        """A restart REQUEST waits for the running turn while still serving normally.
 
+        The drain notice goes out when the teardown starts (``_draining``), so a pending restart
+        must not silence the progress notice: the user is still waiting on that very turn."""
+        from gateway.run import GatewayRunner
+
+        runner = object.__new__(GatewayRunner)
+        runner._running_agents = {}
+        agent = MagicMock()
+        runner._running_agents["sess"] = agent
+        runner._restart_requested = True
+        runner._draining = False
+        assert runner._should_emit_long_running_notification("sess", agent, executor_task=None) is True

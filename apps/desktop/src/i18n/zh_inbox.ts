@@ -14,5 +14,8 @@ export const zhInbox: InboxCopy = {
   refreshing: '正在刷新…',
   markReadFailed: '无法将结果标记为已读',
   newResultsTitle: (count: number) => `${count} 条新的定时任务结果`,
-  newResultsBody: '打开收件箱查看。'
+  newResultsBody: '打开收件箱查看。',
+  markAll: '全部标为已读',
+  markedAllTitle: '已全部标为已读',
+  markedAllBody: '此文件夹中的结果都已标为已读。'
 }

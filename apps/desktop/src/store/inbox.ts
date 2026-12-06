@@ -54,6 +54,11 @@ interface InboxReadResponse {
   unread: boolean
 }
 
+interface InboxReadAllResponse {
+  session_ids: string[]
+  unread_count: number
+}
+
 // The whole server window: `inbox.list` reads only the newest 200
 // runs (`LIST_MAX`, gateway/session_inbox.py) and counts `unread_count` over that same
 // window, so asking for all of it keeps every counted unread run listed.
@@ -279,6 +284,47 @@ export async function markInboxItemRead(sessionId: string, read = true): Promise
 
     state.pendingWrites.delete(sessionId)
     paintUnread(sessionId, read)
+    throw error
+  }
+}
+
+/** Mark every unread item read — the whole Inbox, or one job's folder when `jobId` is given.
+ *  One `inbox.read_all` call, not an `inbox.read` per row: the page would stall for a round-trip
+ *  per item on a long inbox. Optimistic like `markInboxItemRead`, rolled back on refusal. */
+export async function markAllInboxRead(jobId?: string): Promise<void> {
+  const { connectionId, profile, scope } = currentScope()
+
+  if (state.scope !== scope) {
+    return
+  }
+
+  const target = (item: InboxItem): boolean =>
+    item.unread && (jobId === undefined || item.job_id === jobId)
+
+  const painted = $inboxItems.get().filter(target).map(item => item.session_id)
+
+  if (!painted.length) {
+    return
+  }
+
+  for (const sessionId of painted) {
+    paintUnread(sessionId, false)
+  }
+
+  try {
+    await requestGatewayForAgent<InboxReadAllResponse>(connectionId, profile, 'inbox.read_all', {
+      read: true,
+      ...(jobId === undefined ? {} : { job_id: jobId })
+    })
+  } catch (error) {
+    if (!isLive(scope)) {
+      return
+    }
+
+    for (const sessionId of painted) {
+      paintUnread(sessionId, true)
+    }
+
     throw error
   }
 }

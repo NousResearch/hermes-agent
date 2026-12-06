@@ -146,14 +146,20 @@ def access_token_works_alone(request: Request, token: str) -> bool:
 _PORTAL_NATIVE_APP_SID_PREFIXES = ("hdk_", "hmb_")
 #: The scope every agent dashboard token carries.
 _AGENT_DASHBOARD_SCOPE = "agent_dashboard:access"
+#: The portal's agent OAuth contract version that pins that ``sid`` naming (its "token exchange from a
+#: native client" section: an exchanged token's ``sid`` is the native session's, ``hdk_``/``hmb_``).
+#: The portal stamps ``oauth_contract_version`` on every token; a token on any other version, or
+#: without the claim, keeps main's rule, so a contract bump closes this path until it is revisited.
+_PORTAL_CONTRACT_VERSION = 1
 
 
 def _is_portal_native_app_token(token: str) -> bool:
     """Whether *token* reads as an agent dashboard token the Nous Portal minted for a native app's
-    session (a JWT whose ``sid`` has a native-app prefix and whose ``scope`` holds
-    ``agent_dashboard:access``). The portal hands those straight to the app, so no browser login holds
-    one and letting it work alone skips no binding. Read without verifying: this only lets the token
-    reach the provider stack, which still checks its signature, issuer, audience and scope."""
+    session (a JWT on contract version ``_PORTAL_CONTRACT_VERSION`` whose ``sid`` has a native-app prefix
+    and whose ``scope`` holds ``agent_dashboard:access``). The portal hands those straight to the app,
+    so no browser login holds one and letting it work alone skips no binding. Read without verifying:
+    this only lets the token reach the provider stack, which still checks its signature, issuer,
+    audience and scope."""
     parts = token.split(".")
     if len(parts) != 3 or not parts[1]:
         return False
@@ -162,6 +168,8 @@ def _is_portal_native_app_token(token: str) -> bool:
     except (ValueError, binascii.Error):
         return False
     if not isinstance(claims, dict):
+        return False
+    if claims.get("oauth_contract_version") != _PORTAL_CONTRACT_VERSION:
         return False
     sid, scope = claims.get("sid"), claims.get("scope")
     return (isinstance(sid, str) and sid.startswith(_PORTAL_NATIVE_APP_SID_PREFIXES)

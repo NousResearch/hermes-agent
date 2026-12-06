@@ -30,12 +30,18 @@ def _b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
+_UNSET = object()
+
+
 def _portal_token(*, sid: str, scope: str = "agent_dashboard:access", aud: str = _AGENT,
-                  key: bytes = _KEY) -> str:
+                  key: bytes = _KEY, contract=1) -> str:
     """A JWT shaped like a portal agent token, signed with *key* (the stand-in for the portal's key)."""
     header = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
-    payload = _b64(json.dumps({"sub": "user-1", "aud": aud, "sid": sid, "scope": scope,
-                               "org_id": "org-1", "exp": int(time.time()) + 900}).encode())
+    claims = {"sub": "user-1", "aud": aud, "sid": sid, "scope": scope, "org_id": "org-1",
+              "exp": int(time.time()) + 900}
+    if contract is not _UNSET:
+        claims["oauth_contract_version"] = contract
+    payload = _b64(json.dumps(claims).encode())
     signature = _b64(hmac.new(key, f"{header}.{payload}".encode(), hashlib.sha256).digest())
     return f"{header}.{payload}.{signature}"
 
@@ -105,6 +111,14 @@ def test_the_provider_still_verifies_the_token(portal):
 
 def test_a_token_without_the_dashboard_scope_is_refused(portal):
     token = _portal_token(sid="hdk_desktop-session", scope="agents:read")
+    _refused(portal.browser().get("/api/auth/me", headers=_bearer(token)))
+
+
+@pytest.mark.parametrize("contract", [2, _UNSET], ids=["another-version", "missing"])
+def test_only_the_contract_version_that_pins_the_sid_naming_works_alone(portal, contract):
+    """The ``hdk_``/``hmb_`` naming is part of the portal's agent OAuth contract version 1: a token on
+    another version, or without the claim, keeps main's rule."""
+    token = _portal_token(sid="hdk_desktop-session", contract=contract)
     _refused(portal.browser().get("/api/auth/me", headers=_bearer(token)))
 
 

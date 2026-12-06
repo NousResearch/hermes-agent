@@ -884,5 +884,43 @@ describe('portal-projects store', () => {
         sessionId: 's-pinned-tail'
       })
     ).toBe(true)
+
+    // When a rotated compressed tip is the ONLY overlap with the previous tail, exact-ID
+    // contiguity does NOT hold -> reset to page 1 + fresh cursor rather than skipping unseen rows.
+    requestGatewayForAgent.mockResolvedValueOnce({
+      project: {
+        hasMore: true,
+        id: 'proj-paged',
+        name: 'Paged',
+        nextCursor: 'cur-fresh-gap',
+        repos: [
+          {
+            groups: [
+              {
+                sessions: [
+                  makeSessionInfo({ id: 's-burst-new', last_active: 700, title: 'Burst new chat' }),
+                  makeSessionInfo({
+                    _lineage_ids: ['s-tail-root', 's-tail-tip', 's-tail-tip-v2', 's-tail-tip-v3'],
+                    _lineage_root_id: 's-tail-root',
+                    id: 's-tail-tip-v3',
+                    last_active: 650,
+                    title: 'Compressed chat rotated again'
+                  })
+                ]
+              }
+            ],
+            name: 'repo'
+          }
+        ],
+        sessionCount: 35,
+        sessionIds: ['s-burst-new', 's-tail-tip-v3'],
+        shelfSessions: []
+      }
+    })
+    await fetchPortalProjectSessions(owner, 'proj-paged', { force: true })
+
+    const afterGap = $portalProjectSessions.get()[portalProjectCacheKey(owner, 'proj-paged')]
+    expect(afterGap?.nextCursor).toBe('cur-fresh-gap')
+    expect((afterGap?.sessions ?? []).map(row => row.id)).toEqual(['s-burst-new', 's-tail-tip-v3'])
   })
 })

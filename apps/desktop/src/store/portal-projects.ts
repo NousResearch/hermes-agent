@@ -747,8 +747,8 @@ function mergePagedPortalProjectHead(
     ? prevRows.filter(row => !isCachedPortalRowRemoved(row, removedNow, prevSnapshot))
     : []
   const locallyRemovedCount = hadLoadedTail ? prevRows.length - survivingPrev.length : 0
-  const prevIds = collectRowIdentityIds(survivingPrev)
-  const overlapsPrev = freshRows.some(row => rowSharesIdentity(row, prevIds))
+  const prevIds = new Set(survivingPrev.map(row => row.id))
+  const overlapsPrev = freshRows.some(row => prevIds.has(row.id))
   const contiguous = !input.hasMore || overlapsPrev
   const unexpectedShrink =
     prev !== undefined && input.freshSessionCount < Math.max(0, prev.sessionCount - locallyRemovedCount)

@@ -2041,7 +2041,7 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
 
 
 def _finalize_cron_session(session_db, agent, job_id: str, job_name: str, cron_session_id: str,
-                           workdir: Optional[str] = None) -> None:
+                           workdir: Optional[str] = None, *, failed: bool = False) -> None:
     """Title, classify, end and release the cron session after the agent turn has returned. ``session_db`` is
     the run's storage interface handle; the row writes go through its repositories."""
     # Bound every DB op so storage failure cannot hold the dispatch guard.
@@ -2096,7 +2096,7 @@ def _finalize_cron_session(session_db, agent, job_id: str, job_name: str, cron_s
     # One owner ends the row and releases the handle. Behind a timed-out write that is the deferred
     # finish, never the agent's own close(): its agent_close end raced the outstanding write.
     def _finish(sessions, store):
-        end_and_release_cron_session(sessions, store, agent, job_id, _final_cron_session_id, workdir)
+        end_and_release_cron_session(sessions, store, agent, job_id, _final_cron_session_id, workdir, failed=failed)
     if _session_db.defer_until_settled(lambda: _finish(getattr(session_db, "sessions", None), session_db)):
         if agent is not None:
             agent._end_session_on_close = False
@@ -2431,7 +2431,6 @@ class _FireAudit:
             "error": error})
 
 
-
 def run_job(
     job: dict, *, defer_agent_teardown: Optional[list] = None, extra_prompt: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, execution_id: Optional[str] = None,
@@ -2465,7 +2464,7 @@ def run_job(
     _cron_session_id = (owner_execution[1] if owner_execution is not None else
                         f"cron_{job_id}_{_hermes_now().strftime('%Y%m%d_%H%M%S')}")
     agent = None
-    model, result = "", None
+    model, _run_failed = "", True
     _session_db = None
     _audit: Optional[_FireAudit] = None
     result, _worker_state = {}, {}  # result outlives the try: a turn failed after it returned keeps its usage
@@ -2521,6 +2520,7 @@ def run_job(
         )
         logger.info("Job '%s' completed successfully", job_name)
         _audit.write(dict(result, response_silent=_is_cron_silence_response(final_response or "")), None)
+        _run_failed = False
         return True, output, final_response, None
 
     except (Exception, ConfigBackendUnavailable) as e:  # the plane being down fails THIS fire only
@@ -2558,7 +2558,7 @@ def run_job(
     finally:
         from cron.scheduler_session_cleanup import finish_cron_run
         finish_cron_run(job, job_name, _cron_session_id, owner_execution, scope, _session_db,
-                        agent, _worker_state.get("future"), defer_agent_teardown)
+                        agent, _worker_state.get("future"), defer_agent_teardown, failed=_run_failed)
 
 
 def _teardown_cron_agent(

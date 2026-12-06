@@ -230,25 +230,27 @@ class _BoundedCronSessionDB:
         return _bounded
 
 
-def end_and_release_cron_session(sessions, store, agent, job_id, session_id, workdir) -> None:
+def end_and_release_cron_session(sessions, store, agent, job_id, session_id, workdir, *,
+                                 failed: bool = False) -> None:
     """Classify, stamp, end and close one finalized cron session row (the scheduler is its owner)."""
     from cron import scheduler
     logger = scheduler.logger
-    # Book cron_complete only when the last row is a real assistant reply ([SILENT] counts). Only a
-    # POSITIVELY recognized bad status downgrades (keep tuple in sync with
+    # Book cron_complete only when the run succeeded and the last row is a real assistant reply
+    # ([SILENT] counts). Only a POSITIVELY recognized bad status downgrades (keep tuple in sync with
     # lifecycle_statuses); unknown values / probe failures fail OPEN (#93820).
-    end_reason = "cron_complete"
-    try:
-        status = sessions.lifecycle_statuses([session_id]).get(session_id)
-        lifecycle = status.value if status is not None else None
-        if lifecycle in ("interrupted", "error", "empty"):
-            end_reason = "cron_incomplete_no_output"
-            logger.warning(
-                "Job '%s': session ended without a final assistant "
-                "message (lifecycle=%s) — booking run as %s",
-                job_id, lifecycle, end_reason)
-    except (Exception, KeyboardInterrupt) as e:
-        logger.debug("Job '%s': session lifecycle classification failed: %s", job_id, e, exc_info=True)
+    end_reason = "cron_incomplete_no_output" if failed else "cron_complete"
+    if not failed:
+        try:
+            status = sessions.lifecycle_statuses([session_id]).get(session_id)
+            lifecycle = status.value if status is not None else None
+            if lifecycle in ("interrupted", "error", "empty"):
+                end_reason = "cron_incomplete_no_output"
+                logger.warning(
+                    "Job '%s': session ended without a final assistant "
+                    "message (lifecycle=%s) — booking run as %s",
+                    job_id, lifecycle, end_reason)
+        except (Exception, KeyboardInterrupt) as e:
+            logger.debug("Job '%s': session lifecycle classification failed: %s", job_id, e, exc_info=True)
     # Stamp the job's workdir on the row BEFORE end_session (title-write ordering, #50536): the
     # sidebar groups by cwd prefix and nothing else writes a cron row's cwd (#108205).
     if workdir:

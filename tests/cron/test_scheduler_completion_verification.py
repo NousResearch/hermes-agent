@@ -22,6 +22,8 @@ import pytest
 import cron.scheduler as cron_scheduler
 from gateway.session_context import reset_session_vars
 from persistence.conversation.sessions import SessionLifecycleStatus
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 class _FakeCronAgent:
@@ -38,6 +40,16 @@ class _FakeCronAgent:
 
     def close(self):
         pass
+
+
+class _FailingCronAgent(_FakeCronAgent):
+    def run_conversation(self, prompt, *, task_id):
+        return {
+            "completed": False,
+            "failed": True,
+            "final_response": "⚠️ API error",
+            "turn_exit_reason": "api_error",
+        }
 
 
 class _RecordingStore:
@@ -68,15 +80,11 @@ class _RecordingStore:
         pass
 
 
-def _run_booked_job(monkeypatch, tmp_path):
+def _patch_cron_runtime(monkeypatch, tmp_path, *, agent_cls=_FakeCronAgent):
     import run_agent
 
-    from persistence_assembly import profile_scope
-
-    db = _RecordingStore()
-    owner = SimpleNamespace(persistence=SimpleNamespace(scope=profile_scope(home=tmp_path), serves_same_store=lambda _store: True))
-    monkeypatch.setattr("persistence_assembly.open_persistence", lambda _scope, eager=False: db)
-    monkeypatch.setattr(run_agent, "AIAgent", _FakeCronAgent)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(run_agent, "AIAgent", agent_cls)
     monkeypatch.setattr(
         "hermes_constants.resolve_reasoning_config", lambda *_a, **_k: None
     )
@@ -103,6 +111,15 @@ def _run_booked_job(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cron_scheduler, "_guard_job_credential_exfil", lambda _job: None
     )
+
+
+def _run_booked_job(monkeypatch, tmp_path, *, agent_cls=_FakeCronAgent, expect_success=True):
+    from persistence_assembly import profile_scope
+
+    db = _RecordingStore()
+    owner = SimpleNamespace(persistence=SimpleNamespace(scope=profile_scope(home=tmp_path), serves_same_store=lambda _store: True))
+    monkeypatch.setattr("persistence_assembly.open_persistence", lambda _scope, eager=False: db)
+    _patch_cron_runtime(monkeypatch, tmp_path, agent_cls=agent_cls)
     token = session_cron._execution.set((owner, "verify-session", "verify-complete", "verify-fire"))
     try:
         result = cron_scheduler.run_job(
@@ -110,7 +127,10 @@ def _run_booked_job(monkeypatch, tmp_path):
              "schedule_display": "manual"}, execution_id="verify-fire")
     finally:
         session_cron._execution.reset(token)
-    assert result[0] and result[2] == "done", result
+    if expect_success:
+        assert result[0] and result[2] == "done", result
+    else:
+        assert result[0] is False, result
     assert db.ended[0][0] == "verify-session"
     return [db]
 
@@ -152,3 +172,72 @@ def test_classification_probe_failure_keeps_historical_reason(monkeypatch, tmp_p
 
     reasons = [reason for _sid, reason in instances[0].ended]
     assert reasons == ["cron_complete"]
+
+
+def test_failed_run_with_assistant_text_row_books_incomplete(monkeypatch, tmp_path):
+    """#164927: a failed run ending in a synthetic assistant-text row (lifecycle
+    'complete') must still book cron_incomplete_no_output."""
+    _RecordingStore.next_lifecycle = "complete"
+
+    instances = _run_booked_job(
+        monkeypatch, tmp_path, agent_cls=_FailingCronAgent, expect_success=False
+    )
+
+    assert instances[0].ended == [("verify-session", "cron_incomplete_no_output")]
+
+
+def test_failed_run_with_failing_lifecycle_probe_books_incomplete(monkeypatch, tmp_path):
+    """#164927: run failure outranks lifecycle probe failure; failed runs never
+    fall open to cron_complete."""
+    _RecordingStore.next_lifecycle = RuntimeError("db busy")
+
+    instances = _run_booked_job(
+        monkeypatch, tmp_path, agent_cls=_FailingCronAgent, expect_success=False
+    )
+
+    assert instances[0].ended == [("verify-session", "cron_incomplete_no_output")]
+
+
+def _run_sqlite_booked_job(monkeypatch, tmp_path, sid, *, agent_cls, assistant_text):
+    store = storage_handle(tmp_path)
+    seed_session(store, sid, "cron")
+    seed_messages(
+        store, sid,
+        {"role": "user", "content": "Do the thing"},
+        {"role": "assistant", "content": assistant_text},
+    )
+    assert store.sessions.lifecycle_statuses([sid])[sid] == SessionLifecycleStatus.COMPLETE
+
+    owner = SimpleNamespace(persistence=store)
+    _patch_cron_runtime(monkeypatch, tmp_path, agent_cls=agent_cls)
+    token = session_cron._execution.set((owner, sid, "verify-sqlite", "verify-sqlite-fire"))
+    try:
+        return cron_scheduler.run_job(
+            {"id": "verify-sqlite", "name": "Verification", "prompt": "Do the thing",
+             "schedule_display": "manual"},
+            execution_id="verify-sqlite-fire",
+        )
+    finally:
+        session_cron._execution.reset(token)
+
+
+def test_real_sqlite_failed_run_with_assistant_text_books_incomplete(monkeypatch, tmp_path):
+    """#164927 E2E: real state.db with assistant failure row books cron_incomplete_no_output."""
+    sid = "verify-sqlite-failed"
+    result = _run_sqlite_booked_job(
+        monkeypatch, tmp_path, sid, agent_cls=_FailingCronAgent, assistant_text="⚠️ API error"
+    )
+
+    assert result[0] is False, result
+    assert storage_handle(tmp_path).sessions.get(sid).end_reason == "cron_incomplete_no_output"
+
+
+def test_real_sqlite_healthy_run_with_assistant_reply_books_complete(monkeypatch, tmp_path):
+    """Positive control: real state.db healthy run with assistant reply books cron_complete."""
+    sid = "verify-sqlite-complete"
+    result = _run_sqlite_booked_job(
+        monkeypatch, tmp_path, sid, agent_cls=_FakeCronAgent, assistant_text="done"
+    )
+
+    assert result[0] is True and result[2] == "done", result
+    assert storage_handle(tmp_path).sessions.get(sid).end_reason == "cron_complete"

@@ -19,6 +19,7 @@ Every other platform and ``notify``-only subscriptions keep their per-card deliv
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Iterable, Optional
 
 from agent.i18n import t
@@ -177,21 +178,44 @@ async def _deliver_batch(members: list[_KanbanNotification]) -> None:
             await member.finish(payloads)
         return
     lead = ready[0][0]
-    async def send() -> None:
-        # Built inside run_wakes: every member is already claimed, so a routing change at this
-        # scope entry or a failure composing the text must rewind/count them, never strand them.
+    wakes: list[_BatchWake] = []
+
+    async def compose() -> None:
         async with lead._owner_scope():
-            wakes = _combined_wakes(ready)
-        for text, diagnostic, display_text in wakes:
-            await lead.wake_text(text, diagnostic=diagnostic, display_text=display_text)
-    woken = [member for member, _payloads in ready]
-    if await run_wakes(woken, send):
-        for member in woken:
-            await member.settle()
+            wakes.extend(_combined_wakes(ready))
+
+    # Composed inside run_wakes: every member is already claimed, so a routing change at this
+    # scope entry or a failure composing the text must rewind/count them, never strand them.
+    if not await run_wakes([member for member, _payloads in ready], compose):
+        return
+    owed = {member: 0 for member, _payloads in ready}
+    for wake in wakes:
+        for member in wake.members:
+            owed[member] += 1
+    for wake in wakes:
+        send = partial(lead.wake_text, wake.text, diagnostic=wake.diagnostic, display_text=wake.display_text)
+        # The FIFO can admit the diagnostic wake and refuse the result one: rewind only the
+        # subscriptions still owed a wake, so a retry never replays an admitted card. A member in
+        # both wakes keeps its single cursor until both land, like a lone split subscription.
+        if not await run_wakes(list(owed), send):
+            return
+        for member in wake.members:
+            owed[member] -= 1
+            if not owed[member]:
+                del owed[member]
+                await member.settle()
 
 
-def _combined_wakes(ready: list[tuple[_KanbanNotification, list[_WakePayload]]]) -> list[tuple[str, bool, str]]:
-    """``(text, diagnostic, display_text)`` per wake: diagnostic entries first when split."""
+@dataclass(frozen=True)
+class _BatchWake:
+    text: str
+    diagnostic: bool
+    display_text: str
+    members: tuple[_KanbanNotification, ...]
+
+
+def _combined_wakes(ready: list[tuple[_KanbanNotification, list[_WakePayload]]]) -> list[_BatchWake]:
+    """One wake per group (diagnostic entries first when split) with the members it carries."""
     groups: dict[Optional[bool], list] = {}
     for member, payloads in ready:
         for payload in payloads:
@@ -200,12 +224,13 @@ def _combined_wakes(ready: list[tuple[_KanbanNotification, list[_WakePayload]]])
     for key in sorted(groups, key=lambda k: k is not True):
         entries = groups[key]
         diagnostic = all(payload.diagnostic for _member, payload in entries)
+        members = tuple(dict.fromkeys(member for member, _payload in entries))
         if len(entries) == 1:
             synth = entries[0][1].synth
-            wakes.append((synth, diagnostic, synth.partition("\n")[0]))
+            wakes.append(_BatchWake(synth, diagnostic, synth.partition("\n")[0], members))
             continue
         lines = sorted((_BatchLine.of(member, payload) for member, payload in entries), key=lambda line: line.order)
-        wakes.append((_batch_text(lines), diagnostic, _batch_receipt(lines)))
+        wakes.append(_BatchWake(_batch_text(lines), diagnostic, _batch_receipt(lines), members))
     return wakes
 
 

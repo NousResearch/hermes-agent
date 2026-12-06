@@ -1272,7 +1272,9 @@ process's own session between turns). The same sweep deletes the **ended**
 empty rows of those sources too — a run that finished without a single
 persisted message, whatever its title — so a high-frequency cron install does
 not accumulate zero-content rows until `retention_days` finally ages them
-out.
+out. One asymmetry to know when you set `retention_days: 0` to turn pruning
+off: the retention prune goes inert, but these empty-row sweeps keep reaping,
+because a message-less row of a fire-driven source holds nothing to resume.
 
 **Local sessions nobody closed.** A CLI, TUI or Desktop session whose last
 viewer disappeared without closing it (a killed terminal, a dropped connection,

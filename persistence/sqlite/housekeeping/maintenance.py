@@ -515,6 +515,13 @@ class SQLiteSessionMaintenance(SessionPortability):
                         # now; retire_prunable then skips any row whose ledger holds work (one busy row
                         # cannot abort the sweep) and fences reset/compression conversations whole.
                         ids = [sid for sid in still_stale if not _write_guards_reject(holder, conn, sid)]
+                        # Deliberately NO filter_quiet here (unlike prune_sessions, the ghost sweep and
+                        # prune_stale_closed_empty_sessions): an OPEN untitled empty root is a dead fire's
+                        # residue, and a surviving continuation child is detached, not spared — sparing it
+                        # would keep the empty root a permanent candidate this sweep can never reap
+                        # (test_stale_open_empty_prune_detaches_a_child pins the detach). The closed-empty
+                        # sweep below needs filter_quiet because there the row is END: a surviving
+                        # continuation can only mean the conversation is still in use.
                         retired = retire_prunable(conn, ids, media_root=media_root)
                         if not retired:
                             return []

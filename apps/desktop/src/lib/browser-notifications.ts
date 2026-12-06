@@ -237,43 +237,42 @@ function showWithConstructor(
   }
 }
 
-/** Flash the tab, then show a browser notification when the user allowed it. True when the browser
- *  took the notification; never rejects. */
-export async function showBrowserNotification(payload: BrowserNotifyPayload): Promise<boolean> {
-  const title = payload.title || 'Hermes'
-
-  flagTabAttention(title)
-
-  if (!browserNotificationsAllowed()) {
-    return false
-  }
-
-  const focusSessionId = payload.focusSessionId || payload.sessionId
+function resolveNotificationOwner(payload: BrowserNotifyPayload): {
+  connectionId: null | string
+  profile: null | string
+} {
   const owner = payload.sessionId ? runtimeSessionOwner(payload.sessionId) : null
   const ownerConnectionId = owner && typeof owner === 'object' ? owner.connectionId : null
   const ownerProfile = owner && typeof owner === 'object' ? owner.profile : owner
   const connection = $connection.get()
-  const notificationConnectionId =
-    payload.connectionId ?? ownerConnectionId ?? connection?.connectionId ?? windowConnectionOverride() ?? null
-  const notificationProfile =
-    payload.profile ?? ownerProfile ?? connection?.profile ?? windowProfileOverride() ?? null
+
+  return {
+    connectionId:
+      payload.connectionId ?? ownerConnectionId ?? connection?.connectionId ?? windowConnectionOverride() ?? null,
+    profile: payload.profile ?? ownerProfile ?? connection?.profile ?? windowProfileOverride() ?? null
+  }
+}
+
+function buildNotificationOptions(
+  payload: BrowserNotifyPayload,
+  focusSessionId: string | undefined,
+  owner: { connectionId: null | string; profile: null | string }
+): { focusOwner: BrowserFocusSessionOwner | undefined; options: NotificationOptions } {
   const scopeTag = focusSessionId
     ? sessionWindowKey({
-        connectionId: notificationConnectionId,
-        profile: notificationProfile,
+        connectionId: owner.connectionId,
+        profile: owner.profile,
         sessionId: focusSessionId
       })
     : (payload.tag ?? '')
 
   const focusOwner =
-    notificationConnectionId || notificationProfile
-      ? { connectionId: notificationConnectionId, profile: notificationProfile }
-      : undefined
-  const trimmedConnectionId = notificationConnectionId?.trim() || ''
+    owner.connectionId || owner.profile ? { connectionId: owner.connectionId, profile: owner.profile } : undefined
+  const trimmedConnectionId = owner.connectionId?.trim() || ''
   const isRelayed = Boolean(trimmedConnectionId && trimmedConnectionId !== LOCAL_CONNECTION_ID)
   const openProfile = isRelayed
-    ? notificationProfile?.trim() || undefined
-    : notificationProfile?.trim() || currentProfile()?.trim() || browserLaunchProfileOrDefault()
+    ? owner.profile?.trim() || undefined
+    : owner.profile?.trim() || currentProfile()?.trim() || browserLaunchProfileOrDefault()
 
   const options: NotificationOptions = {
     body: payload.body,
@@ -290,6 +289,23 @@ export async function showBrowserNotification(payload: BrowserNotifyPayload): Pr
     // replaces, never stacks, while local and relayed sessions never collide.
     tag: `hermes:${payload.kind ?? ''}:${scopeTag}`
   }
+
+  return { focusOwner, options }
+}
+
+/** Flash the tab, then show a browser notification when the user allowed it. True when the browser
+ *  took the notification; never rejects. */
+export async function showBrowserNotification(payload: BrowserNotifyPayload): Promise<boolean> {
+  const title = payload.title || 'Hermes'
+
+  flagTabAttention(title)
+
+  if (!browserNotificationsAllowed()) {
+    return false
+  }
+
+  const focusSessionId = payload.focusSessionId || payload.sessionId
+  const { focusOwner, options } = buildNotificationOptions(payload, focusSessionId, resolveNotificationOwner(payload))
 
   // With no worker to wait for, show it in this turn: the notification is up when the dispatch
   // returns, as it was before the worker.

@@ -62,7 +62,7 @@ RECOVERY_DELAYS_SECONDS: tuple[float, ...] = (15.0, 45.0, 90.0)
 #: blocks need the dispatcher's cooldown/breaker accounting, not another call.
 #: Aligned with the exit side of main's ``cli._TRANSIENT_PROVIDER_REASONS``
 #: (which also releases ``timeout`` / ``overloaded`` / ``server_error`` runs as
-#: neutral 75s AFTER in-place recovery has been exhausted). The two sets answer
+#: neutral 76s AFTER in-place recovery has been exhausted). The two sets answer
 #: different questions: this one says who may re-enter the model here; main's
 #: says how the process exit is booked.
 _NON_RECOVERABLE_REASONS = frozenset({

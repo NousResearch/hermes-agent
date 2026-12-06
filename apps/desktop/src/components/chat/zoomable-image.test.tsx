@@ -155,6 +155,10 @@ describe('ZoomableImage lightbox', () => {
       fireEvent.click(zoomIn)
     })
     expect(percentageText()).toBe('125%')
+    // Zooming from the button must stay about the centre: a translate here
+    // means the image jumped toward a corner instead of growing around the
+    // point the user is looking at.
+    expect(translateX(lightboxImg())).toBe(0)
 
     await act(async () => {
       fireEvent.click(reset)

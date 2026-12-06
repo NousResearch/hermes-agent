@@ -1,20 +1,17 @@
 """Machine passes: the agent-audience token a relayed request to a Cloud row carries.
 
-A saved ``cloud`` row with ``cloudAccountId`` / ``cloudMachineId`` naming an account this gateway
-holds is dialled with a pass minted for that account (RFC 8693, ``audience=agent:<machine id>``).
-The audience comes only from the account's own listing: the row's machine id must be in that
-account's latest listing (re-listed once when it is not), and the row must still name the listed
-dashboard URL, so a pass is never handed to an address the row alone claims. A machine the listing
-calls sleeping (or not RUNNING) is never dialled: any request would wake it, and background polls
+A saved ``cloud`` row with ``cloudAccountId`` / ``cloudMachineId`` naming this install's account is
+dialled with a pass minted for that account (RFC 8693, ``audience=agent:<machine id>``). The
+audience comes only from the account's own listing: the row's machine id must be in that account's
+latest listing (re-listed once when it is not), and the row must still name the listed dashboard
+URL, so a pass is never handed to an address the row alone claims. A machine the listing calls
+sleeping (or not RUNNING) is never dialled: any request would wake it, and background polls
 (roster, sockets) must not; a listing older than ``machines.STALE_AFTER_S`` is re-listed before it
-is trusted to say a machine is awake. Only the user wakes one: Use machine on a sleeping row starts it
-through the portal first (``POST /api/cloud/agents/{id}/start``), which re-lists, so it is dialled. An added
-account another dashboard principal added is not this request's to use (``accounts.session_for``
-does not find it), and the row reads as one no account here owns; that person's own auto rows never
-reach here (``gateway_connections_reach`` finds only rows the request may see,
-:mod:`hermes_cli.cloud_agents.owner`). A pass is cached until
-~60 s before expiry; the one a remote just rejected (401) is re-minted. The machine this gateway IS
-is never relayed to.
+is trusted to say a machine is awake. Only the user wakes one: Use machine on a sleeping row starts
+it through the portal first (``POST /api/cloud/agents/{id}/start``), which re-lists, so it is
+dialled. A row whose account is not this install's (a previous login) reads as one no account here
+owns. A pass is cached until ~60 s before expiry; the one a remote just rejected (401) is
+re-minted. The machine this gateway IS is never relayed to.
 """
 
 from __future__ import annotations
@@ -111,9 +108,3 @@ def target(entry: dict, rejected_token: str = "") -> Optional[tuple[str, dict[st
         raise PassRefused(f'"{entry.get("label")}" moved; refresh Cloud machines and try again.')
     headers = store.connection_secret(entry["id"])["headers"]
     return url, {**headers, "Authorization": f"Bearer {_mint(session, account.id, machine_id, rejected_token)}"}
-
-
-def forget(account_id: str) -> None:
-    with _lock:
-        for key in [k for k in _passes if k[0] == account_id]:
-            del _passes[key]

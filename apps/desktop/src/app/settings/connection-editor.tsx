@@ -5,11 +5,8 @@ import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
 
-import type { CloudMachinesBridge, CloudMachinesSnapshot } from '../../../electron/cloud-machines-types'
-
 import { useCloudMachinesCopy } from './cloud-machines-copy'
 import type { CloudMachinesLoad } from './cloud-machines-state'
-import { CloudSignInDialog, useCloudSignIn } from './cloud-sign-in-dialog'
 import type { ConnectionKindMeta } from './connection-row'
 import type { EditorState } from './connections-registry'
 import { ListRow, Pill } from './primitives'
@@ -27,13 +24,11 @@ interface ConnectionEditorFieldsProps {
   onSave: () => void
   /** Offer only the editor's own kind (the Webapp's Remote and SSH cards add one kind in place). */
   kindLocked?: boolean
-  /** The Hermes Cloud machines bridge and its listing; present, the Cloud tab is a sign-in
-   *  instead of a URL form, and an auto-saved machine's row edits only its name. */
+  /** The Hermes Cloud listing; present, the Cloud tab says how machines are saved instead of
+   *  showing a URL form, and an auto-saved machine's row edits only its name. */
   cloud?: {
     autoSaved: boolean
-    bridge: CloudMachinesBridge
     load: CloudMachinesLoad
-    publish: (snapshot: CloudMachinesSnapshot) => void
   }
 }
 
@@ -54,8 +49,8 @@ export function ConnectionEditorFields({
 }: ConnectionEditorFieldsProps) {
   const { t } = useI18n()
   const s = t.settings.connections
-  // Hermes Cloud machines are discovered and saved by the main process: a new Cloud entry is a
-  // sign-in, and an auto-saved one keeps only its name editable (its address is the portal's).
+  // Hermes Cloud machines are discovered and saved by the gateway: a new Cloud entry explains that,
+  // and an auto-saved one keeps only its name editable (its address is the portal's).
   const cloudSignIn = Boolean(cloud) && editor.kind === 'cloud' && !editor.id
   const cloudAuto = Boolean(cloud?.autoSaved) && editor.kind === 'cloud'
   const urlForm = (editor.kind === 'remote' || editor.kind === 'cloud') && !cloudSignIn && !cloudAuto
@@ -96,7 +91,7 @@ export function ConnectionEditorFields({
       ) : null}
 
       {cloudSignIn && cloud ? (
-        <CloudEditorSignIn bridge={cloud.bridge} load={cloud.load} onCancel={onCancel} publish={cloud.publish} />
+        <CloudEditorNotice load={cloud.load} onCancel={onCancel} />
       ) : (
         <ConnectionEditorForm
           dupeError={dupeError}
@@ -207,58 +202,21 @@ function ConnectionEditorForm({
   )
 }
 
-/** The Cloud tab of the add editor: sign in (every machine is then saved automatically), or, once
- *  signed in, a pointer to the Hermes Cloud section and a way to add another account. */
-function CloudEditorSignIn({
-  bridge,
-  load,
-  onCancel,
-  publish
-}: {
-  bridge: CloudMachinesBridge
-  load: CloudMachinesLoad
-  onCancel: () => void
-  publish: (snapshot: CloudMachinesSnapshot) => void
-}) {
+/** The Cloud tab of the add editor: machines of this Hermes's Nous sign-in are saved by the
+ *  gateway itself, so there is nothing to enter; it says where they are, or how to sign in. */
+function CloudEditorNotice({ load, onCancel }: { load: CloudMachinesLoad; onCancel: () => void }) {
   const { t } = useI18n()
   const copy = useCloudMachinesCopy()
-  const signIn = useCloudSignIn(bridge, publish)
-  const signingIn = signIn.state.phase !== 'closed'
   const signedIn = load.state === 'ready' && load.snapshot.accounts.length > 0
-
-  // A landed sign-in closes the editor with its dialog: the account and its machines are listed.
-  const closeSignIn = () => {
-    const landed = signIn.state.phase === 'done'
-    signIn.close()
-
-    if (landed) {
-      onCancel()
-    }
-  }
 
   return (
     <>
-      <ListRow
-        action={
-          <Button
-            disabled={signingIn || load.state === 'loading'}
-            onClick={() => void signIn.begin()}
-            size="sm"
-            variant={signedIn ? 'outline' : 'default'}
-          >
-            {signingIn ? <Loader2 className="animate-spin" /> : null}
-            {signedIn ? copy.addAccount : copy.signIn}
-          </Button>
-        }
-        description={signedIn ? copy.editorSignedIn : copy.signInHint}
-        title={copy.title}
-      />
+      <ListRow description={signedIn ? copy.editorSignedIn : copy.page.signInDesc} title={copy.title} />
       <div className="flex justify-end gap-2">
         <Button onClick={onCancel} size="sm" variant="ghost">
           {t.settings.connections.cancel}
         </Button>
       </div>
-      <CloudSignInDialog onClose={closeSignIn} onRetry={() => void signIn.begin()} state={signIn.state} />
     </>
   )
 }

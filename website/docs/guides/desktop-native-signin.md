@@ -104,64 +104,40 @@ sign-in click opens at most one window.
 Hermes Cloud machines live on **Settings → Machines → Hermes Cloud**. That page
 looks and works the same in the Desktop app and in the
 [Webapp](../user-guide/features/web-dashboard.md) (the same app served by a
-Hermes gateway to a browser on another computer), because the Nous accounts are
+Hermes gateway to a browser on another computer), because the Nous account is
 held by **Hermes itself**, not by the app window:
 
-- In the Desktop app, the accounts belong to this computer's Hermes (the local
-  gateway). With no local gateway running, the page uses the gateway of the
+- In the Desktop app, it is the Nous sign-in of this computer's Hermes (the
+  local gateway). With no local gateway running, the page uses the gateway of the
   connection the window is on, and says so plainly when neither answers.
-- In the Webapp, the accounts belong to the Hermes serving the page.
+- In the Webapp, it is the Nous sign-in of the Hermes serving the page.
 
-### Accounts
+### Your account
 
 - **This Hermes's own Nous sign-in.** When Hermes is signed in to Nous in any
   way (`hermes auth login nous`, the setup wizard, or the Providers page), every
-  machine on that account is listed without any extra step. That account is
-  removed only with `hermes auth logout nous`. To open, create and start
-  machines, that login needs the `cloud_agents:manage` permission, which Hermes
-  asks for when you sign in (the Nous Connect screen names it). A login made
-  before that permission existed shows **Sign in again** on its account: that
-  runs the code sign-in below for the same account and leaves your model login
-  untouched (or run `hermes auth login nous`). Hermes running **on** a Hermes
-  Cloud machine never asks for it, so a Cloud machine does not reach its
-  teammates' machines by default.
-- **Add another account** signs in an extra person or team with a code on
-  screen: the app shows a short code and an **Open sign-in page** link; approve
-  the code in any browser, on any device. This works the same in the Webapp,
-  where a browser tab has no way to receive a sign-in redirect. Each added
-  sign-in is pinned to one team; signing in again to the same person and team
-  replaces that account's sign-in. Added accounts are kept in
-  `cloud_accounts.json` in the root Hermes home (owner-only) and never change the
-  model provider login. They always ask for `cloud_agents:manage`, even on a
-  Hermes Cloud machine, because adding one is you asking to manage machines.
-- **Added accounts belong to the person who added them.** When the Webapp is
-  behind a sign-in (a Hermes Cloud machine's Webapp shared with teammates), an
-  added account is listed, used, relayed to and signed out only for the
-  signed-in person who added it; everyone else does not see it at all. The
-  connections Hermes saves for that account's machines are that person's too:
-  they are absent from everyone else's connections list, and opening one by its
-  address answers like a connection that does not exist. A person has at most
-  three account sign-ins open at a time; a sign-in is forgotten once it has
-  finished or its code has expired. Without
-  a dashboard sign-in (the Desktop app's own gateway, a loopback Webapp) there is
-  one user and every added account is theirs. This Hermes's own Nous sign-in is
-  the install's, shared by everyone who can use this Hermes.
-- **Sign out** on an added account forgets it and removes the connections Hermes
-  saved for it automatically; connections you saved by hand stay. Signing this
-  Hermes out of Nous, or into another account, does the same for its own
-  account, and a machine the next account can see is linked to it again.
+  machine on that account is listed without any extra step. Signing out is
+  `hermes auth logout nous`. To open and start machines, that login needs the
+  `cloud_agents:manage` permission, which Hermes asks for when you sign in (the
+  Nous Connect screen names it). A login made before that permission existed
+  shows **Sign in again** on its account: sign in to Nous again (the Providers
+  page, or `hermes auth login nous`). Hermes running **on** a Hermes Cloud
+  machine never asks for it, so a Cloud machine does not reach its teammates'
+  machines by default.
+- Signing this Hermes out of Nous, or into another account, removes the
+  connections Hermes saved automatically for the previous account; connections
+  you saved by hand stay, and a machine the next account can see is linked to
+  it again.
 
 ### Machines
 
-- **Saved automatically.** Every machine on a signed-in account that has a
-  dashboard is saved as a connection, so its agents appear in the sidebar. A
-  machine that is no longer listed is shown as missing, never deleted for you.
+- **Saved automatically.** Every machine on the account that has a dashboard is
+  saved as a connection, so its agents appear in the sidebar. A machine that is
+  no longer listed is shown as missing, never deleted for you.
 - **Sleeping machines** are shown as **Sleeping**. Hermes never wakes one in the
   background: it does not poll a sleeping machine's agents, and shows the last
   agents it knew. **Use machine** on a sleeping machine starts it first, then
   switches to it.
-- **Create machine** picks a size (with its price) and a model, then shows setup
-  progress until the machine is running and saved.
 - **This device.** When the Webapp is served by a Hermes Cloud machine, that
   machine is shown as **This device** and is never saved as a second connection
   to itself.

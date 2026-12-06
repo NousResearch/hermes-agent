@@ -612,16 +612,6 @@ class _PluginAutoUpdateBody(BaseModel):
 
 
 
-class CloudAgentCreate(BaseModel):
-    """``POST /api/cloud/agents``: only what the portal's create takes, nothing to forward blindly."""
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    name: str = Field(min_length=1, max_length=64)
-    size: Optional[str] = Field(None, min_length=1, max_length=64)
-    model: Optional[str] = Field(None, min_length=1, max_length=256)
-    # The renderer transport sends no custom headers, so the Idempotency-Key may ride in the body.
-    idempotencyKey: Optional[str] = Field(None, min_length=1, max_length=256)
-
-
 class CloudMachinesRefresh(BaseModel):
     """``POST /api/cloud/machines/refresh``: one account, or every account when omitted."""
     model_config = ConfigDict(extra="forbid", frozen=True)

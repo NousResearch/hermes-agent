@@ -1,6 +1,6 @@
 """Nous Portal's agent API, called with one account's bearer (:class:`Session`).
 
-List (``GET /api/agents``, plus the 409 team picker), one agent, eligibility, create, start, and the
+List (``GET /api/agents``, plus the 409 team picker), start, and the
 RFC 8693 exchange that mints the agent-audience token (a "machine pass") a client connects with.
 
 Portal refusals keep the portal's status and its ``error`` string as ``code`` (402 keeps
@@ -21,11 +21,8 @@ from typing import Any, Optional
 import httpx
 
 _TIMEOUT_S = 15.0
-# The portal provisions the machine before it answers a create.
-_CREATE_TIMEOUT_S = 150.0
 CLIENT_ID = "hermes-cli"
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
-_IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,255}")
 _PASSTHROUGH_STATUSES = frozenset({400, 402, 403, 404, 409, 422, 429, 503})
 # Exchange refusals by OAuth ``error``: (status, code). A portal without the hermes-cli exchange
 # answers ``unauthorized_client``; Desktop then offers its own sign-in to connect.
@@ -53,15 +50,6 @@ class CloudAgentsError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class CreateRequest:
-    """A validated ``POST /api/cloud/agents``: only what the portal's create takes."""
-    name: str
-    idempotency_key: str
-    size: Optional[str] = None
-    model: Optional[str] = None
-
-
-@dataclass(frozen=True)
 class Session:
     """One account's portal bearer and the portal it was issued by."""
     token: str
@@ -79,20 +67,11 @@ def checked_agent_id(agent_id: str) -> str:
     return agent_id
 
 
-def checked_idempotency_key(key: Optional[str]) -> str:
-    if key is None or not _IDEMPOTENCY_KEY.fullmatch(key):
-        raise CloudAgentsError("Creating a machine needs an Idempotency-Key header.", 400,
-                               "idempotency_key_required")
-    return key
-
-
-def _send(session: Session, method: str, path: str, *, timeout: float = _TIMEOUT_S,
-          headers: Optional[dict[str, str]] = None, **kwargs: Any) -> httpx.Response:
+def _send(session: Session, method: str, path: str, **kwargs: Any) -> httpx.Response:
     try:
-        with httpx.Client(timeout=timeout) as client:
+        with httpx.Client(timeout=_TIMEOUT_S) as client:
             return client.request(method, f"{session.portal}{path}",
-                                  headers={"Authorization": f"Bearer {session.token}", **(headers or {})},
-                                  **kwargs)
+                                  headers={"Authorization": f"Bearer {session.token}"}, **kwargs)
     except httpx.HTTPError as exc:
         raise CloudAgentsError(f"Could not reach Nous Portal: {exc}", 502, "portal_unreachable") from None
 
@@ -221,27 +200,6 @@ def mint_agent_token(session: Session, agent_id: str) -> dict[str, Any]:
         raise CloudAgentsError("Nous Portal answered without a token.", 502, "portal_error")
     return {"access_token": body["access_token"], "expires_in": body.get("expires_in"),
             "scope": _text(body, "scope", ""), "token_type": "Bearer"}
-
-
-def eligibility(session: Session) -> dict[str, Any]:
-    _response, body = _call(session, "GET", "/api/agents/eligibility")
-    if not isinstance(body.get("eligibility"), dict):
-        raise CloudAgentsError("Nous Portal answered without eligibility.", 502, "portal_error")
-    return {"eligibility": body["eligibility"]}
-
-
-def get_agent(session: Session, agent_id: str) -> dict[str, Any]:
-    agent_id = checked_agent_id(agent_id)
-    _response, body = _call(session, "GET", f"/api/agents/{agent_id}")
-    return {"agent": _agent_detail(body)}
-
-
-def create_agent(session: Session, request: CreateRequest) -> dict[str, Any]:
-    """``{agent, location}``: the portal answers 202 once the machine is provisioned."""
-    payload = {k: v for k, v in (("name", request.name), ("size", request.size), ("model", request.model)) if v}
-    response, body = _call(session, "POST", "/api/agents", json=payload, timeout=_CREATE_TIMEOUT_S,
-                           headers={"Idempotency-Key": request.idempotency_key})
-    return {"agent": _agent_detail(body), "location": response.headers.get("Location")}
 
 
 def start_agent(session: Session, agent_id: str) -> tuple[int, dict[str, Any]]:

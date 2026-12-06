@@ -316,8 +316,7 @@ def _scope_values(raw_scope: Any) -> set[str]:
 def nous_install_scope(base: Any = None) -> str:
     """The scope the install's own Nous login asks for: *base* (default ``inference:invoke``) plus
     ``cloud_agents:manage``, except on a Hermes Cloud machine (``hosting.on_hermes_cloud_machine``),
-    which never asks for it so it does not hold its teammates' machines by default. Machines-page
-    added accounts ask for it themselves (``cloud_agents.signin``)."""
+    which never asks for it so it does not hold its teammates' machines by default."""
     from hermes_cli.hosting import on_hermes_cloud_machine
 
     parts = base.split() if isinstance(base, str) and base.strip() else DEFAULT_NOUS_SCOPE.split()

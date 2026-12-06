@@ -19,7 +19,7 @@ function answered(error: unknown): boolean {
 
 /**
  * Native Desktop's Hermes Cloud transport: the local gateway when it answers (it holds the
- * install's accounts), else the window's active connection's gateway (a Remote-only window), and a
+ * install's Nous login), else the window's active connection's gateway (a Remote-only window), and a
  * `no_gateway` refusal when neither answers. The gateway that answered last is tried first next time.
  * The local gateway is only ever asked passively: Hermes Cloud never starts or installs a local runtime.
  */

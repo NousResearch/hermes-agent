@@ -33,7 +33,6 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from hermes_cli import webapp_relay_target as reach
-from hermes_cli.cloud_agents import owner as cloud_owner
 
 _log = logging.getLogger(__name__)
 router = APIRouter()
@@ -126,8 +125,6 @@ def _signed_in(request: Request) -> None:
     GET here with the saved credential. A client without Fetch Metadata is not judged."""
     if getattr(request.app.state, "auth_required", False) and getattr(request.state, "session", None) is None:
         raise HTTPException(401, "Unauthorized")
-    # Another signed-in person's added-account rows read as no such row (``cloud_agents.owner``).
-    cloud_owner.bind(cloud_owner.of_request(request.app.state, request.state))
     if any(value.strip().lower() != "same-origin" for value in request.headers.getlist("sec-fetch-site")):
         raise HTTPException(403, "Relayed requests must come from this Webapp's own page.")
 
@@ -303,7 +300,6 @@ async def relay_ws(ws: WebSocket, connection_id: str, path: str) -> None:
     from hermes_cli.web_host_terminal_ssh import serve_ssh_terminal
 
     admitted = _admit_browser(ws)
-    cloud_owner.bind(cloud_owner.of_request(ws.app.state, ws.state, getattr(ws, "_hermes_auth_identity", None)))
     try:
         if admitted is not None and path == "api/host-terminal":
             if await serve_ssh_terminal(ws, connection_id, admitted):

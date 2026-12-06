@@ -12,9 +12,8 @@ import sqlite3
 import time
 from typing import Any, Callable, Dict, Optional
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException
 
-from hermes_cli.cloud_agents import owner
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigLockedError, ConfigValueError, ConfigWriteError
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _profile_cli_args
@@ -25,13 +24,6 @@ log = logging.getLogger("hermes_cli.web_server")
 _profile_scope = late("_profile_scope", "hermes_cli.web_server_profiles")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 _spawn_hermes_action = late("_spawn_hermes_action", "hermes_cli.web_server_gateway")
-
-
-async def act_as_dashboard_principal(request: Request) -> None:
-    """Router dependency: the request acts as its dashboard principal (:mod:`hermes_cli.cloud_agents.owner`),
-    which the accounts and the gateway-connections store apply to every read and write. Async, so
-    the bind lands in the request's own context, which sync routes and worker threads copy."""
-    owner.bind(owner.of_request(request.app.state, request.state))
 
 
 def client_error(text: Any) -> str:

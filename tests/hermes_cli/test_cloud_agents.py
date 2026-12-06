@@ -1,5 +1,5 @@
-"""``/api/cloud/agents*``: the Webapp and Desktop's provider account list, connect to, start and
-create the signed-in account's Hermes Cloud machines through this install's own Nous sign-in.
+"""``/api/cloud/agents*``: the Webapp and Desktop's provider account list, connect to and start
+the signed-in account's Hermes Cloud machines through this install's own Nous sign-in.
 
 A real HTTP server stands in for Nous Portal; the routes, the token resolution and the HTTP client
 are the production ones.
@@ -136,7 +136,7 @@ def test_signed_out_install_is_told_to_sign_in_not_a_server_error(client, portal
     http, _token = client
     (tmp_path / "hermes" / "auth.json").unlink()
     for method, path in (("GET", "/api/cloud/agents"), ("POST", "/api/cloud/agents/ag1/token"),
-                         ("GET", "/api/cloud/agents/eligibility"), ("POST", "/api/cloud/agents/ag1/start")):
+                         ("POST", "/api/cloud/agents/ag1/start")):
         response = http.request(method, path)
         # Not 401: that status means "your dashboard session was refused" to every dashboard client.
         assert response.status_code == 409, (path, response.text)
@@ -177,61 +177,30 @@ def test_a_portal_without_the_hermes_cli_exchange_answers_exchange_unsupported(c
 
 def test_a_malformed_agent_id_is_refused_before_any_portal_call(client, portal):
     http, _token = client
-    for method, path in (("POST", "/api/cloud/agents/a.b/token"), ("GET", "/api/cloud/agents/ag%201"),
-                         ("POST", "/api/cloud/agents/%2E%2E/start"), ("GET", f"/api/cloud/agents/{'x' * 129}")):
+    for method, path in (("POST", "/api/cloud/agents/a.b/token"), ("POST", "/api/cloud/agents/ag%201/start"),
+                         ("POST", "/api/cloud/agents/%2E%2E/start"), ("POST", f"/api/cloud/agents/{'x' * 129}/token")):
         response = http.request(method, path)
         assert response.status_code == 400, (path, response.text)
         assert response.json()["detail"]["code"] == "invalid_agent_id"
     assert portal[1] == []
 
 
-def test_create_forwards_only_the_idempotency_key_and_echoes_the_location(client, portal):
-    http, _token = client
-    portal[0].answers[("POST", "/api/agents")] = (202, DETAIL, {"Location": "/api/agents/ag3"})
-    refused = http.post("/api/cloud/agents", json={"name": "fresh"})
-    assert refused.status_code == 400
-    assert refused.json()["detail"]["code"] == "idempotency_key_required"
-    assert portal[1] == []
-
-    response = http.post("/api/cloud/agents", json={"name": "fresh", "size": "small"},
-                         headers={"Idempotency-Key": "key-1", "X-Forwarded-For": "evil", "Cookie": "c=1"})
-    assert response.status_code == 202, response.text
-    assert response.json() == {"agent": DETAIL["agent"], "location": "/api/agents/ag3"}
-    sent = next(r for r in portal[1] if r["method"] == "POST")
-    assert sent["headers"]["Idempotency-Key"] == "key-1"
-    assert "X-Forwarded-For" not in sent["headers"] and "Cookie" not in sent["headers"]
-    assert json.loads(sent["body"]) == {"name": "fresh", "size": "small"}
-    assert http.post("/api/cloud/agents", json={"name": "x", "region": "mars"},
-                     headers={"Idempotency-Key": "key-2"}).status_code == 422
-
-    # The Desktop/Webapp renderer can't set headers: the key in the body is forwarded the same way.
-    assert http.post("/api/cloud/agents", json={"name": "fresh", "idempotencyKey": "key-3"}).status_code == 202
-    sent = [r for r in portal[1] if r["method"] == "POST"][-1]
-    assert sent["headers"]["Idempotency-Key"] == "key-3" and json.loads(sent["body"]) == {"name": "fresh"}
-
-
 def test_portal_refusals_keep_their_status_code_and_balance(client, portal):
     http, _token = client
-    portal[0].answers[("POST", "/api/agents")] = (402, {
+    portal[0].answers[("POST", "/api/agents/ag2/start")] = (402, {
         "error": "insufficient_balance", "error_description": "Top up first.", "minBalanceUsd": 5}, None)
     portal[0].answers[("POST", "/api/agents/ag1/start")] = (403, {"error": "insufficient_scope"}, None)
-    created = http.post("/api/cloud/agents", json={"name": "fresh"}, headers={"Idempotency-Key": "k"})
-    assert created.status_code == 402
-    assert created.json()["detail"] == {"code": "insufficient_balance", "message": "Top up first.",
+    refused = http.post("/api/cloud/agents/ag2/start")
+    assert refused.status_code == 402
+    assert refused.json()["detail"] == {"code": "insufficient_balance", "message": "Top up first.",
                                         "minBalanceUsd": 5}
     started = http.post("/api/cloud/agents/ag1/start")
     assert started.status_code == 403
     assert started.json()["detail"]["code"] == "insufficient_scope"
 
 
-def test_eligibility_get_and_start_relay_the_portal_answer(client, portal):
+def test_start_relays_the_portal_answer(client, portal):
     http, _token = client
-    eligibility = {"canCreate": True, "blockedReason": None, "minBalanceUsd": None, "waitlisted": False,
-                   "capacityReached": False, "options": None}
-    portal[0].answers[("GET", "/api/agents/eligibility")] = (200, {"eligibility": eligibility}, None)
-    portal[0].answers[("GET", "/api/agents/ag3")] = (200, DETAIL, None)
     portal[0].answers[("POST", "/api/agents/ag3/start")] = (202, DETAIL, None)
-    assert http.get("/api/cloud/agents/eligibility").json() == {"eligibility": eligibility}
-    assert http.get("/api/cloud/agents/ag3").json() == DETAIL
     started = http.post("/api/cloud/agents/ag3/start")
     assert (started.status_code, started.json()) == (202, DETAIL)

@@ -49,9 +49,8 @@ export function handSavedCloudRows(
 
 /**
  * The Machines page's Hermes Cloud view, one implementation for native Desktop and the Webapp:
- * Saved Cloud machines (rows saved by hand), then every Nous account the gateway holds with its
- * machines (status, Use machine, Start, This device, Create machine), then Add another account,
- * or a single Sign in to Hermes Cloud row with no account yet.
+ * Saved Cloud machines (rows saved by hand), then this Hermes's own Nous account with its machines
+ * (status, Use machine, Start, This device), or how to sign in with no account yet.
  */
 export function CloudModePanel({ activeConnectionId, connectingId, connections, onUse, pending }: CloudModePanelProps) {
   const copy = useCloudMachinesCopy()

@@ -90,9 +90,6 @@ export interface RegistryConnection {
   /** True for a row the gateway's machine sync saved itself (removed with its account); a
    *  row the user saved by hand and the sync adopted keeps this unset. */
   autoDiscovered?: boolean
-  /** The dashboard principal whose added account saved this row (hermes_cli/cloud_agents/owner.py):
-   *  a gateway behind dashboard auth serves the row to that person only. Kept verbatim. */
-  cloudOwner?: string
 }
 
 const SSH_OWNERSHIP_ID_RE = /^[0-9a-f]{32}$/
@@ -1323,7 +1320,7 @@ function localEntry(label = 'This device'): RegistryConnection {
 /** The machine-sync fields a remote/cloud row carries (absent when malformed). */
 export function cloudMachineFields(
   entry: Record<string, unknown>
-): Pick<RegistryConnection, 'autoDiscovered' | 'cloudAccountId' | 'cloudMachineId' | 'cloudOwner'> {
+): Pick<RegistryConnection, 'autoDiscovered' | 'cloudAccountId' | 'cloudMachineId'> {
   const accountId = typeof entry.cloudAccountId === 'string' ? entry.cloudAccountId.trim() : ''
   const machineId = typeof entry.cloudMachineId === 'string' ? entry.cloudMachineId.trim() : ''
 
@@ -1331,13 +1328,10 @@ export function cloudMachineFields(
     return {}
   }
 
-  const owner = typeof entry.cloudOwner === 'string' && entry.cloudOwner ? { cloudOwner: entry.cloudOwner } : {}
-
   return {
     cloudAccountId: accountId,
     cloudMachineId: machineId,
-    ...(entry.autoDiscovered === true ? { autoDiscovered: true } : {}),
-    ...owner
+    ...(entry.autoDiscovered === true ? { autoDiscovered: true } : {})
   }
 }
 

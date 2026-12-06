@@ -503,8 +503,8 @@ describe('GatewaySettings', () => {
         expect(await screen.findByRole('button', { name: 'Sign out' })).toBeTruthy()
         expect(screen.getAllByText(window.location.origin)).toHaveLength(1)
         fireEvent.click(screen.getByRole('button', { name: new RegExp(en.settings.gateway.cloudDesc) }))
-        // The serving gateway holds the Nous accounts: Cloud is a sign-in, never a URL and headers form.
-        expect(await screen.findByRole('button', { name: cloudCopy.signIn })).toBeTruthy()
+        // The serving gateway holds the Nous sign-in: Cloud says how to sign in, never a URL and headers form.
+        expect(await screen.findByText(cloudCopy.page.signInDesc)).toBeTruthy()
         expect(screen.queryByRole('textbox')).toBeNull()
         expect(fetchedPaths(fetchMock)).toContain('/api/cloud/machines')
         fireEvent.click(screen.getByRole('button', { name: new RegExp(en.settings.gateway.localDesc) }))

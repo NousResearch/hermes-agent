@@ -23,7 +23,7 @@ let native: null | { api: Window['hermesDesktop']['api']; bridge: CloudMachinesB
  * The one Hermes Cloud machines bridge: the renderer's REST client over the attached gateway.
  * The Webapp's browser bridge builds it over the serving gateway (`cloud.machines`); native
  * Desktop builds it here over its api transport: the local gateway (it holds the install's
- * accounts) when it answers, else the window's active connection's gateway (never the preload's
+ * Nous login) when it answers, else the window's active connection's gateway (never the preload's
  * own machines bridge).
  */
 export function cloudMachinesBridge(): CloudMachinesBridge | undefined {
@@ -54,7 +54,7 @@ export type CloudMachinesLoad =
   | { snapshot: CloudMachinesSnapshot; state: 'ready' }
 
 /**
- * Every signed-in Hermes Cloud account and its machines. The first read is the main process's
+ * The signed-in Hermes Cloud account and its machines. The first read is the main process's
  * snapshot (never the network); after that `onChanged` replaces it in place, without a spinner.
  */
 export function useCloudMachines(bridge: CloudMachinesBridge | undefined) {
@@ -134,26 +134,9 @@ export function machineHealthLabel(machine: Pick<CloudMachine, 'health'>, copy: 
   return health === 'DEGRADED' ? copy.health.degraded : health === 'UNHEALTHY' ? copy.health.unhealthy : null
 }
 
-/** A ready machine: provisioned dashboard and RUNNING (the mobile app's "addable" rule). */
-export function machineReady(machine: Pick<CloudMachine, 'dashboardUrl' | 'status'>): boolean {
-  return machine.status.toUpperCase() === 'RUNNING' && Boolean(machine.dashboardUrl)
-}
-
 /** The team an account belongs to, as its header names it. */
 export function accountTeamName(account: CloudAccountSnapshot['account']): string {
   return account.org.name || account.org.slug || account.org.id
-}
-
-/** "Hermes n" for the next machine: one past the count, then the first number nobody uses. */
-export function suggestedMachineName(machines: Pick<CloudMachine, 'name'>[], copy: CloudMachinesCopy): string {
-  const taken = new Set(machines.map(machine => machine.name.trim().toLowerCase()))
-  let n = machines.length + 1
-
-  while (taken.has(copy.create.defaultName(n).toLowerCase())) {
-    n += 1
-  }
-
-  return copy.create.defaultName(n)
 }
 
 /** The machine this gateway runs on ("This device"), by the listing's flag or the snapshot's id. */
@@ -218,38 +201,22 @@ export function cloudConnectionOrigins(snapshot: CloudMachinesSnapshot | null): 
   return origins
 }
 
-export function formatUsd(amount: number, locale: string): string {
-  return new Intl.NumberFormat(locale, { currency: 'USD', style: 'currency' }).format(amount)
-}
-
 function isActionError(error: unknown): error is CloudMachineActionError {
   return typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string'
 }
 
-/** Plain copy for a refused create/start, by the portal's code. IPC rejections arrive as an Error
- *  whose message may carry the JSON payload, so both shapes are read. */
-/** The portal's refusal code a failed machine verb carried, or null when it carried none. */
+/** The portal's refusal code a failed machine verb carried, or null when it carried none. IPC
+ *  rejections arrive as an Error whose message may carry the JSON payload, so both shapes are read. */
 export function actionErrorCode(error: unknown): null | string {
   return (isActionError(error) ? error : parseActionError(error))?.code ?? null
 }
 
-export function actionErrorMessage(error: unknown, copy: CloudMachinesCopy, locale: string): string {
-  const parsed = isActionError(error) ? error : parseActionError(error)
+/** Plain copy for a refused start, by the portal's code. */
+export function actionErrorMessage(error: unknown, copy: CloudMachinesCopy): string {
+  const code = actionErrorCode(error)
+  const known = code ? copy.errors[code as keyof CloudMachinesCopy['errors']] : undefined
 
-  if (!parsed) {
-    return copy.create.errors.unknown
-  }
-
-  const errors = copy.create.errors
-  const min = parsed.minBalanceUsd == null ? null : formatUsd(parsed.minBalanceUsd, locale)
-
-  if (parsed.code === 'insufficient_balance') {
-    return errors.insufficient_balance(min)
-  }
-
-  const known = errors[parsed.code as Exclude<keyof typeof errors, 'insufficient_balance'>]
-
-  return typeof known === 'string' ? known : errors.unknown
+  return known ?? copy.errors.unknown
 }
 
 function parseActionError(error: unknown): CloudMachineActionError | null {

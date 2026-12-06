@@ -135,3 +135,18 @@ it('reserves nothing where the platform paints no native caption buttons (macOS 
   // max(--portal-space-tight, 0px) leaves the close exactly where it is today.
   expect(surface.style.getPropertyValue('--window-controls-right')).toBe('0px')
 })
+
+it('marks the classic titlebar as drag chrome and carves its floating badge out', () => {
+  $shellChoice.set(false)
+  const { container } = render(
+    <OverlayView edgeBadge={<button type="button">Search settings</button>} onClose={() => undefined}>
+      Settings
+    </OverlayView>
+  )
+  const band = container.querySelector<HTMLElement>('[data-window-drag]')
+  const badge = screen.getByRole('button', { name: 'Search settings' }).parentElement!
+
+  expect(band).not.toBeNull()
+  expect(badge.className).toContain('[-webkit-app-region:no-drag]')
+  expect(band!.contains(badge)).toBe(false)
+})

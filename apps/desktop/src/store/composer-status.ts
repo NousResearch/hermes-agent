@@ -6,9 +6,18 @@ import { type TodoItem, type TodoStatus, todoTree } from '@/lib/todos'
 
 import { $gateway } from './gateway'
 import { $goalsBySession, type GoalStatus } from './goals'
-import { $liveWorkRoster, noteEventFed, rosterLiveIds, rosterSaysIdle } from './live-work-roster'
+import {
+  $liveWorkRoster,
+  $liveWorkRosterRoutes,
+  hasAmbiguousRosterRoute,
+  noteEventFed,
+  rosterLiveIds,
+  rosterSaysIdle,
+  sessionsWithHydratedProjects
+} from './live-work-roster'
 import { dispatchNativeNotification } from './native-notifications'
 import { notifyError } from './notifications'
+import { $portalProjectSessions } from './portal-projects'
 import {
   isSessionGone,
   isSessionGoneForBackgroundPolling,
@@ -72,10 +81,18 @@ const backgroundWrittenAt = new WeakMap<readonly ComposerStatusItem[], number>()
 // reference when unchanged so rows reading this don't re-render per token.
 let backgroundRunningIds: readonly string[] = []
 export const $backgroundRunningSessionIds = computed(
-  [$backgroundStatusBySession, $sessionStates, $sessions, $liveWorkRoster],
-  (bg, states, sessions, roster) => {
+  [
+    $backgroundStatusBySession,
+    $sessionStates,
+    $sessions,
+    $portalProjectSessions,
+    $liveWorkRoster,
+    $liveWorkRosterRoutes
+  ],
+  (bg, states, sessions, projectSessions, roster, routes) => {
     const ids = new Set<string>()
     const eventFedAt = new Map<string, number>()
+    const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
 
     for (const [runtimeId, items] of Object.entries(bg)) {
       if (items.length === 0) {
@@ -84,11 +101,16 @@ export const $backgroundRunningSessionIds = computed(
 
       // Same fresh-chat fallback as the working/attention projections: before a
       // conversation is persisted its runtime id is the id surfaces key on.
-      const aliases = lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, sessions)
+      const aliases = lineageAliases(states[runtimeId]?.storedSessionId ?? runtimeId, lineageRows)
+
+      if (hasAmbiguousRosterRoute(aliases, routes)) {
+        continue
+      }
+
       const writtenAt = backgroundWrittenAt.get(items) ?? -Infinity
       noteEventFed(eventFedAt, aliases, writtenAt)
 
-      if (items.some(i => i.state === 'running') && !rosterSaysIdle(roster, 'background', aliases, writtenAt)) {
+      if (items.some(i => i.state === 'running') && !rosterSaysIdle(roster, 'background', aliases, writtenAt, routes)) {
         for (const alias of aliases) {
           ids.add(alias)
         }
@@ -96,7 +118,7 @@ export const $backgroundRunningSessionIds = computed(
     }
 
     // Rows no current event feed speaks for (off screen, every row after a reload).
-    for (const alias of rosterLiveIds(roster, 'background', eventFedAt, sessions)) {
+    for (const alias of rosterLiveIds(roster, 'background', eventFedAt, lineageRows, routes)) {
       ids.add(alias)
     }
 

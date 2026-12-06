@@ -43,6 +43,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Tip, TipHintLabel } from '@/components/ui/tooltip'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { contextBudgetLabel } from '@/lib/context-variant'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
@@ -52,7 +53,7 @@ import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { foldIncludes, normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { $customModels, addCustomModel, customModelCandidate, withCustomModels } from '@/store/custom-models'
-import { $favoriteModels, favoriteModelKey, toggleFavoriteModel } from '@/store/favorite-models'
+import { $favoriteModels, favoriteModelKey, foldFavoriteKeys, toggleFavoriteModel } from '@/store/favorite-models'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import {
   type LocalModelsOwner,
@@ -67,6 +68,7 @@ import {
   collapseModelFamilies,
   DEFAULT_VISIBLE_PER_PROVIDER,
   effectiveVisibleKeys,
+  familyModelIds,
   type ModelFamily,
   modelVisibilityKey,
   seedKnownModels,
@@ -76,7 +78,13 @@ import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-c
 import { $defaultReasoningEffort } from '@/store/session'
 import type { LocalModelLoadProgress, LocalRuntimeJob } from '@/types/hermes'
 
-import { type DaybreakControl, type FastControl, ModelEditSubmenu, resolveFastControl } from './model-edit-submenu'
+import {
+  type DaybreakControl,
+  type FastControl,
+  ModelEditSubmenu,
+  resolveContextControl,
+  resolveFastControl
+} from './model-edit-submenu'
 import { ModelMenuRowIcon, useModelMenuRowDecoration } from './model-menu-row-decorations'
 
 // Lets the host dropdown (model-pill, a kanban field trigger, …) hand the panel
@@ -283,10 +291,6 @@ export function ModelCatalogMenu({
   // and the composer would end up disagreeing about what "my models" means.
   const visibleModels = useStore($visibleModels)
   const customModels = useStore($customModels)
-  // Favorite models, same reasoning as the shortlist above: one global
-  // preference owned by the catalog, so the composer pill, session tiles and
-  // the kanban override all show the same Favorites section.
-  const favoriteKeys = useStore($favoriteModels)
 
   const modelOptions = useQuery({
     queryKey: modelOptionsQueryKey(profile, sessionId, ownerConnectionId),
@@ -378,6 +382,10 @@ export function ModelCatalogMenu({
   // Favorites ignore the Edit Models shortlist on purpose: a star IS an
   // explicit "always show me this one". A search turns the section off — a
   // query means "show me every match", listed in their provider's place.
+  // Favorite models, same reasoning as the shortlist above: one global preference owned by the catalog,
+  // so the composer pill, session tiles and the kanban override all show the same Favorites section.
+  const favoriteKeys = useFavoriteKeys(pickerProviders)
+
   const favoriteRows = useMemo(
     () => (q ? [] : resolveFavoriteRows(pickerProviders, favoriteKeys)),
     [pickerProviders, favoriteKeys, q]
@@ -550,7 +558,7 @@ export function ModelCatalogMenu({
       : row.kind === 'custom'
         ? false
         : catalogProviderMatches(row.provider, current.provider) &&
-          (row.family.id === current.model || row.family.fastId === current.model)
+          familyModelIds(row.family).includes(current.model)
 
   const autoIndex = q ? (kbRows.length > 0 ? 0 : -1) : kbRows.findIndex(row => rowIsCurrent(row))
 
@@ -606,7 +614,7 @@ export function ModelCatalogMenu({
 
     setKbOverride(row.key)
     triggerHaptic('selection')
-    toggleFavoriteModel(row.provider.slug, row.family.id)
+    toggleFavoriteModel(row.provider.slug, row.family.id, row.family.contextId ? [row.family.contextId] : [])
   }
 
   // ── Keyboard path into a row's edit submenu (#86966) ─────────────────────
@@ -1076,11 +1084,10 @@ function ModelFamilyRow({
 
   const rowKey = `${provider.slug}:${family.id}`
 
-  // The active id may be the base or its -fast sibling; either way this one
-  // family row represents both.
+  // The active id may be the base or its -fast / -900k sibling; either way this
+  // one family row represents them all.
   const activeId =
-    catalogProviderMatches(provider, current.provider) &&
-    (current.model === family.id || current.model === family.fastId)
+    catalogProviderMatches(provider, current.provider) && familyModelIds(family).includes(current.model)
       ? current.model
       : null
 
@@ -1117,6 +1124,7 @@ function ModelFamilyRow({
       : resolveFastControl(activeId ?? family.id, provider.models ?? [], caps?.fast ?? false, effFast)
 
   const daybreak = caps?.daybreak ? controller.daybreak : undefined
+  const contextControl = resolveContextControl(family, activeId, provider.capabilities)
 
   // Identity on the left, settings on the right. The name and its variant tag
   // (`…-flash`, `…-preview`: WHICH model) lead; fast and effort are how this
@@ -1131,10 +1139,22 @@ function ModelFamilyRow({
       ultrafast: t.shell.modelOptions.ultrafast
     }),
     daybreak?.on ? t.shell.modelOptions.daybreak : null,
+    contextControl?.on ? contextBudgetLabel(contextControl.tokens) : null,
     (caps?.reasoning ?? true) && (isCurrent ? !current.effortPending : Boolean(effEffort))
       ? reasoningEffortLabel(effEffort || defaultEffort, isCurrent ? current.effortWire : undefined)
       : null
   ].filter((setting): setting is string => Boolean(setting))
+
+  // `ModelPrice` paints nothing for a payload with no rates: treat that as an
+  // absent fact so the right-hand column does not reserve an empty gap.
+  const priceShown =
+    showPricing && Boolean(pricing) && !windowPlan && Boolean(pricing?.free || pricing?.input || pricing?.output)
+
+  // The row's right-hand column exists only when it has something to say:
+  // otherwise its `gap-2` would leave a spacer between the name and the
+  // checkmark/chevron.
+  const hasSecondaryFacts =
+    limit.reset !== null || Boolean(loadProgress) || priceShown || Boolean(windowPlan && chip) || settings.length > 0
 
   // Clicking the row commits the model and closes; the edit submenu
   // (reasoning/fast) is reached by HOVER, so you can tweak those without
@@ -1151,7 +1171,7 @@ function ModelFamilyRow({
 
   const toggleFavorite = () => {
     triggerHaptic('selection')
-    toggleFavoriteModel(provider.slug, family.id)
+    toggleFavoriteModel(provider.slug, family.id, family.contextId ? [family.contextId] : [])
   }
 
   const favoriteLabel = favorite ? copy.removeFavorite : copy.addFavorite
@@ -1191,7 +1211,7 @@ function ModelFamilyRow({
             className={cn(
               '-mx-0.5 grid size-4 shrink-0 place-items-center rounded-sm transition-colors duration-100 hover:text-foreground hover:transition-none',
               favorite
-                ? 'text-(--ui-text-secondary)'
+                ? 'text-(--ui-text-primary)'
                 : 'text-(--ui-text-quaternary) group-hover/model:text-(--ui-text-tertiary) group-hover/model:transition-none group-data-[kb-active]/model:text-(--ui-text-tertiary)'
             )}
             onClick={event => {
@@ -1205,7 +1225,7 @@ function ModelFamilyRow({
             <Codicon name={favorite ? 'star-full' : 'star-empty'} size="0.75rem" />
           </button>
         </Tip>
-        <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', limit.tone)}>
+        <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)}>
           {decoration.icon !== undefined ? <ModelMenuRowIcon icon={decoration.icon} /> : null}
           <span className="min-w-0 truncate">
             <HighlightMatches foldSeparators query={search} text={name} />
@@ -1217,29 +1237,38 @@ function ModelFamilyRow({
             </Badge>
           ) : null}
         </span>
-        <ModelResetBadge time={limit.reset} />
-        {loadProgress ? (
-          <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
-            <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
-              <span
-                className="block h-full rounded-full bg-primary transition-[width] duration-500"
-                style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
-              />
-            </span>
-            <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
+        {/* Secondary facts (reset, price, effort…) may wrap inside this column
+            while the name above keeps its floor: a wide price or sale tag must
+            never squeeze the model name to a stub (#163445). The column is
+            absent when empty so it cannot push the name off the checkmark. */}
+        {hasSecondaryFacts ? (
+          <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+            <ModelResetBadge time={limit.reset} />
+            {loadProgress ? (
+              <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>
+                <span className="h-1 w-14 overflow-hidden rounded-full bg-(--ui-bg-tertiary)">
+                  <span
+                    className="block h-full rounded-full bg-primary transition-[width] duration-500"
+                    style={{ width: `${Math.max(2, loadProgress.percent)}%` }}
+                  />
+                </span>
+                <span className="text-[0.62rem] tabular-nums text-(--ui-text-tertiary)">{loadProgress.percent}%</span>
+              </span>
+            ) : null}
+            {priceShown && pricing ? <ModelPrice pricing={pricing} /> : null}
+            {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
+            {settings.map((setting) => (
+              <ModelChip key={setting} setting>
+                {setting}
+              </ModelChip>
+            ))}
           </span>
         ) : null}
-        {showPricing && pricing && !windowPlan ? <ModelPrice pricing={pricing} /> : null}
-        {windowPlan ? <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={chip} /> : null}
-        {settings.map(setting => (
-          <ModelChip key={setting} setting>
-            {setting}
-          </ModelChip>
-        ))}
         {isCurrent ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
       </DropdownMenuSubTrigger>
       <ModelEditSubmenu
         canDisableReasoning={caps?.can_disable_reasoning ?? undefined}
+        contextControl={contextControl}
         daybreak={daybreak}
         defaultEffort={defaultEffort}
         effort={effEffort}
@@ -1413,7 +1442,7 @@ function groupModels(
       (provider.slug !== 'openai-codex' || provider.is_user_defined) &&
       catalogProviderMatches(provider, current.provider) &&
       current.model &&
-      !allFamilies.some(family => family.id === current.model || family.fastId === current.model)
+      !allFamilies.some(family => familyModelIds(family).includes(current.model))
     ) {
       allFamilies = recommendedFirst(provider, [{ fastId: null, id: current.model }, ...allFamilies])
     }
@@ -1424,7 +1453,7 @@ function groupModels(
 
     const matches = (family: ModelFamily) =>
       foldIncludes(
-        `${family.id} ${family.fastId ?? ''} ${provider.name} ${provider.slug} ${displayModelName(family.id)}`,
+        `${familyModelIds(family).join(' ')} ${provider.name} ${provider.slug} ${displayModelName(family.id)}`,
         q
       )
 
@@ -1447,7 +1476,7 @@ function groupModels(
     // SEARCHING the pin is skipped: a query means "show me matches".
     const activeId =
       !q && catalogProviderMatches(provider, current.provider) && current.model
-        ? allFamilies.find(family => family.id === current.model || family.fastId === current.model)?.id
+        ? allFamilies.find(family => familyModelIds(family).includes(current.model))?.id
         : undefined
 
     // Favorites already paint in the Favorites section, so drop them here:
@@ -1533,6 +1562,13 @@ function sectionTitle(
 }
 
 // Small hooks kept at the bottom so the component reads top-down.
+// A star saved on a `…-900k` row before it folded into its base row is that row's star.
+function useFavoriteKeys(providers: readonly ModelOptionProvider[]): string[] {
+  const stored = useStore($favoriteModels)
+
+  return useMemo(() => foldFavoriteKeys(stored, providers), [stored, providers])
+}
+
 function useStoreCollapsed(): string[] {
   return useStore($collapsedProviders)
 }

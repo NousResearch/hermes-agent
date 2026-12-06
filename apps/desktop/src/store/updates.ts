@@ -597,6 +597,8 @@ export function mapBackendCheck(res: BackendUpdateCheckResponse): DesktopUpdateS
   // renders the unsupported copy first — those must not become failures.
   const checkFailed = res.can_apply && res.behind === null
 
+  const sourceVersion = res.rollback_to || res.source_version || undefined
+
   return {
     supported: res.can_apply,
     error: checkFailed ? 'check-failed' : undefined,
@@ -604,12 +606,13 @@ export function mapBackendCheck(res: BackendUpdateCheckResponse): DesktopUpdateS
     updateAvailable: res.update_available,
     rollback: Boolean(res.rollback_to),
     held: res.held ?? undefined,
-    sourceVersion: res.rollback_to ?? (res.held ? res.source_version : undefined) ?? undefined,
+    sourceVersion,
+    aheadOfRelease: typeof res.ahead_of_release === 'boolean' ? res.ahead_of_release : undefined,
     behind: behind === null || behind < 0 ? null : behind,
     currentVersion: res.current_version,
-    channel: res.channel,
-    branch: res.branch ?? undefined,
-    latestTag: res.source_version && !res.rollback_to ? `v${res.source_version}` : undefined,
+    channel: res.channel?.trim() || undefined,
+    branch: res.branch?.trim() || undefined,
+    latestTag: res.update_available && res.source_version && !res.rollback_to ? `v${res.source_version}` : undefined,
     targetSha: res.update_available ? `backend:${res.current_version}` : undefined,
     commits: res.commits,
     fetchedAt: Date.now()
@@ -1421,8 +1424,8 @@ let lastVersionScopeKey: string | undefined
 // remote profile A to remote profile B leaves mode === 'remote' both times.
 // Key on the actual backend target so a target change re-checks even when
 // the mode doesn't. Pooled profiles share a baseUrl, so the profile joins
-// the key: the update check is profile-scoped (per-profile overrides can
-// pin a different channel/branch).
+// the key: backend requests carry the active profile for gateway routing
+// and its own update-check cache.
 function connectionKey(conn: HermesConnection | null): string {
   if (conn?.mode !== 'remote') {
     return String(conn?.mode)

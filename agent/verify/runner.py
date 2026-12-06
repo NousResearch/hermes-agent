@@ -144,7 +144,7 @@ def _terminate_process_group(proc: subprocess.Popen) -> None:
         pgid = None
 
     def stop(sig: int, fallback: Callable[[], None]) -> None:
-        if pgid is not None:
+        if pgid is not None and callable(killpg):
             killpg(pgid, sig)  # windows-footgun: ok — POSIX-only branch (pgid only set when killpg exists)
         else:
             fallback()

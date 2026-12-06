@@ -143,8 +143,9 @@ write-capable call instead of relying on the skill's instructions alone:
 ```
 
 The server name must match an `mcp.json` entry. With `untrusted`, every tool
-call to that server that is not annotated `readOnlyHint: true` asks the user
-first (Once, Session or Always, per tool), and fails closed where nobody can answer (cron, unattended runs). The
+call to that server asks the user first (Once, Session or Always, per tool) —
+server-declared `readOnlyHint: true` annotations are not trusted on untrusted
+servers — and fails closed where nobody can answer (cron, unattended runs). The
 only other accepted value is `full`, the default, so a package can narrow
 access but never widen it. A `config.yaml` server with the same name (such as
 the entry `hermes mcp add` or an OAuth sign-in writes) replaces the package's
@@ -423,13 +424,13 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.file_tools_paths` | `terminal_backends.workspace_paths` |
 | `tools.hook_output_spill` | `agent.hook_output_spill` |
 | `tools.interrupt` | `tools.context` |
-| `tools.mcp_oauth_manager` | `tools.mcp.oauth_manager` |
-| `tools.mcp_tool` | `tools.mcp.client` |
-| `tools.mcp_tool_common` | `tools.mcp.common` |
-| `tools.mcp_tool_config` | `tools.mcp.config` |
+| `tools.mcp_oauth_manager` | `tools.mcp.auth.coordinator` |
+| `tools.mcp_tool` | `tools.mcp.connection` |
+| `tools.mcp_tool_common` | `tools.mcp.models` |
+| `tools.mcp_tool_config` | `tools.mcp.transport` |
 | `tools.mcp_tool_handlers` | `tools.mcp.handlers` |
 | `tools.mcp_tool_schema` | `tools.mcp.schema` |
-| `tools.mcp_tool_scope` | `tools.mcp.scope` |
+| `tools.mcp_tool_scope` | `tools.mcp.models` |
 | `tools.path_security` | `utils.path_safety` |
 | `tools.process_registry` | `terminal_backends.process_registry` |
 | `tools.process_registry_awaiting` | `agent.completion_notices.awaiting` |

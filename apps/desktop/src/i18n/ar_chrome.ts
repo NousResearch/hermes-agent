@@ -429,7 +429,8 @@ export const arChrome = {
       updateFailed: 'فشل تحديث خيار النموذج',
       fastFailed: 'فشل تحديث الوضع السريع',
       daybreak: 'Daybreak',
-      daybreakFailed: 'فشل تحديث Daybreak'
+      daybreakFailed: 'فشل تحديث Daybreak',
+      extendedContext: (size: string) => `سياق ${size}`
     },
     gatewayMenu: {
       connectionLabel: 'الاتصال',

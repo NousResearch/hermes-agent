@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
@@ -84,21 +85,19 @@ describe('desktop version follows the request scope', () => {
     setApiRequestProfile(null)
     $desktopVersion.set(null)
     getVersion = vi.fn().mockResolvedValue(info('1.0.0'))
-    // Same minimal window the startUpdatePoller suite installs (siblings delete it).
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
         getVersion,
         updates: { check: vi.fn().mockResolvedValue({ supported: false }), onProgress: vi.fn(() => () => {}) }
       },
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn()
-    }
+      writable: true
+    })
     stopUpdatePoller()
   })
 
   afterEach(() => {
     stopUpdatePoller()
-    delete (globalThis as unknown as { window?: unknown }).window
     setApiRequestConnection(null)
     setApiRequestProfile(null)
     $desktopVersion.set(null)

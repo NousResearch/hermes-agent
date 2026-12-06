@@ -85,9 +85,14 @@ export function goBack(navigate: NavigateFunction): void {
   }
 }
 
+const isHistoryButton = (event: MouseEvent) => event.button === 3 || event.button === 4
+
 /** A mouse's back/forward buttons (3/4) walk this history in an app window (a browser tab's own
  *  buttons already do). The preview pane claims them first for its page (it prevents the default),
- *  so they never move the app while the pointer is over a preview. */
+ *  so they never move the app while the pointer is over a preview.
+ *
+ *  The press acts on mousedown; Chromium's own traversal comes on the RELEASE, unless that mouseup
+ *  is cancelled too. Left alone, one click walks the window two entries. */
 export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunction) {
   useEffect(() => {
     if (!enabled || !hostHas('appMouseHistoryButtons')) {
@@ -95,7 +100,7 @@ export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunct
     }
 
     const onMouseDown = (event: MouseEvent) => {
-      if ((event.button !== 3 && event.button !== 4) || event.defaultPrevented) {
+      if (!isHistoryButton(event) || event.defaultPrevented) {
         return
       }
 
@@ -108,8 +113,19 @@ export function useMouseHistoryButtons(enabled: boolean, navigate: NavigateFunct
       }
     }
 
-    window.addEventListener('mousedown', onMouseDown)
+    // Whoever took the press (this window or the preview pane), the release must not walk it again.
+    const onMouseUp = (event: MouseEvent) => {
+      if (isHistoryButton(event)) {
+        event.preventDefault()
+      }
+    }
 
-    return () => window.removeEventListener('mousedown', onMouseDown)
+    window.addEventListener('mousedown', onMouseDown)
+    window.addEventListener('mouseup', onMouseUp)
+
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown)
+      window.removeEventListener('mouseup', onMouseUp)
+    }
   }, [enabled, navigate])
 }

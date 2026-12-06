@@ -12,6 +12,11 @@ import subprocess
 import sys
 from typing import Dict
 
+from agent.runtime_cwd import process_cwd, scope_terminal_cwd
+from agent.turn_lineage import mark_turn_child_env
+from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
+from tools.terminal_tool import tool_session_cwd
+
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
 
@@ -127,6 +132,8 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     # A local session's client toolchain replaces the daemon's PATH / venv, then the whole scrub (secret
     # names, delegated-child restrictions) runs over the merged environment.
     child_env = _scrub_child_env(toolchain_environ(), toolchain=frozenset(tool_env()))
+    # Its subprocesses are this turn's, like a terminal command's (agent.turn_lineage).
+    mark_turn_child_env(child_env)
     child_env["HERMES_RPC_SOCKET"] = rpc_endpoint
     child_env["HERMES_RPC_TOKEN"] = rpc_token
     child_env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -219,7 +226,7 @@ def _probe_python(python_path: str, code: str, *, text: bool = False):
         from agent.delegation_context import delegated_child_subprocess_env
         return subprocess.run(
             [python_path, "-c", code], timeout=5, capture_output=True, text=text,
-            creationflags=subprocess.CREATE_NO_WINDOW if _IS_WINDOWS else 0,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             stdin=subprocess.DEVNULL, env=delegated_child_subprocess_env(),
             check=False,
         )
@@ -284,33 +291,48 @@ def _resolve_child_python(mode: str) -> str:
     return sys.executable
 
 
-def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:
-    """Child cwd. Strict: the staging dir. Project mirrors the terminal/file-tool ladder so every
-    file-writing path agrees: session cwd record (`cd` state) → registered ``session.cwd.set``
-    override → TERMINAL_CWD → os.getcwd() → staging dir (never Popen on a missing cwd).
+# What the fallback notice calls the launch directory when nothing names it (getcwd() cannot).
+_LAUNCH_DIR_LABEL = "of the Hermes process (the directory it was started in)"
+
+
+def _child_cwd_ladder(mode: str, staging_dir: str, task_id: str = "") -> tuple[str, str]:
+    """``(child cwd, wanted-but-gone directory)``. Strict: the staging dir. Project mirrors the
+    terminal/file-tool ladder so every file-writing path agrees: session cwd record (`cd` state) →
+    registered ``session.cwd.set`` override → TERMINAL_CWD → process cwd → staging dir (never
+    Popen on a missing cwd).
+
+    The second item is ``""`` when the script runs where the session expects. Otherwise it is
+    the first rung that names a directory which no longer exists (the session's record, its
+    override, TERMINAL_CWD), or the launch directory when only that is gone, so the result can
+    tell the model its relative paths resolved somewhere else.
 
     (#56047)
     """
     if mode != "project":
-        return staging_dir
+        return staging_dir, ""
+    missing = ""  # the first rung that names a directory which is gone
     if task_id:
-        try:
-            from tools.terminal_tool import get_session_cwd
-            recorded = get_session_cwd(task_id)
-        except Exception:
-            recorded = None
+        recorded = tool_session_cwd(task_id)
         if recorded and os.path.isdir(recorded):
-            return recorded
-        try:
-            from terminal_backends.workspace_paths import _registered_task_cwd_override
-            session_cwd = _registered_task_cwd_override(task_id)
-        except Exception:
-            session_cwd = None
+            return recorded, ""
+        missing = str(recorded or "")
+        session_cwd = _registered_task_cwd_override(task_id)
         if session_cwd and os.path.isdir(session_cwd):
-            return session_cwd
-    from agent.runtime_cwd import scope_terminal_cwd
+            return session_cwd, missing
+        missing = missing or str(session_cwd or "")
     raw = scope_terminal_cwd().strip()
-    for candidate in (os.path.expanduser(raw) if raw else "", os.getcwd()):
-        if candidate and os.path.isdir(candidate):
-            return candidate
-    return staging_dir
+    # "auto", "cwd" and "." mean "not configured": no directory to look for, or to report as gone.
+    configured = "" if raw.lower() in _TERMINAL_CWD_SENTINELS else os.path.expanduser(raw)
+    if configured and os.path.isdir(configured):
+        return configured, missing
+    missing = missing or configured
+    # process_cwd(): a deleted process cwd (removed worktree) is skipped, not raised.
+    launch = process_cwd()
+    if launch and os.path.isdir(launch):
+        return launch, missing
+    return staging_dir, missing or _LAUNCH_DIR_LABEL
+
+
+def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:
+    """The directory half of :func:`_child_cwd_ladder`."""
+    return _child_cwd_ladder(mode, staging_dir, task_id)[0]

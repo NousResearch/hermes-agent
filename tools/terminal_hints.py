@@ -23,7 +23,7 @@ def _regex_hint(pattern: str, message: str | Callable[[str], str], flags: int = 
     def hint(command: str, output: str) -> Optional[str]:
         m = rx.search(output)
         if m:
-            return message(m.group(1)) if callable(message) else message.format(*m.groups())
+            return message.format(*m.groups()) if isinstance(message, str) else message(m.group(1))
         return None
 
     return hint

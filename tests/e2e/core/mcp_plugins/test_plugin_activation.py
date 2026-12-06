@@ -125,6 +125,26 @@ def _canon(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
+_HANDSHAKE = {"initialize", "notifications/initialized", "server/discover"}
+
+
+def _handshake_completed(wire: list[dict[str, Any]]) -> bool:
+    """The client finished an MCP handshake with the server that logged this inbound ``wire``.
+
+    v1: the client sends ``notifications/initialized`` only after the ``initialize`` reply. v2's
+    ``server/discover`` has no acknowledgement and the fixture logs it before answering, so it also
+    needs a later request (an ``id`` and a non-handshake method): the client sends ``tools/list``
+    only once negotiation returned, while an unanswered discover leaves at most the fallback
+    ``initialize`` or a retried discover behind it."""
+    methods = [m.get("method") for m in wire]
+    if "initialize" in methods and "notifications/initialized" in methods:
+        return True
+    if "server/discover" not in methods:
+        return False
+    later = wire[methods.index("server/discover") + 1:]
+    return any("id" in m and m.get("method") not in (None, *_HANDSHAKE) for m in later)
+
+
 def _toggle_on(host, key: str) -> list[dict[str, Any]]:
     result = host.rpc.call("plugins.manage", {"action": "toggle", "key": key, "enable": True}, timeout=180)
     assert result.get("ok") and not result.get("unchanged"), result
@@ -196,9 +216,9 @@ def test_resource_only_plugin_activated_live_is_reported_connected(tmp_path: Pat
         with tui_host(eh) as host:
             host.new_session()
             rows = _toggle_on(host, PLUGIN)
-            methods = [m.get("method") for m in inbound(log) if isinstance(m, dict)]
+            wire = [m for m in inbound(log) if isinstance(m, dict)]
             # Guard: the server really completed the MCP handshake with this host.
-            assert "initialize" in methods and "notifications/initialized" in methods, methods
+            assert _handshake_completed(wire), [m.get("method") for m in wire]
             assert [r["name"] for r in rows] == [SERVER], rows
             with known_gate(KNOWN, request.node.name, raises=KnownSymptom):
                 symptom(rows[0]["connected"] is True and not rows[0].get("error"),

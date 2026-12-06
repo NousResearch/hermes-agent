@@ -48,7 +48,7 @@ import {
 } from '@/lib/preview-markdown-links'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
-import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
+import { fileMutationScopeKey, getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
 import {
   isPreviewTargetRetargeted,
   isRenamedPreviewTarget,
@@ -768,7 +768,8 @@ async function runCoordinatedFileSave(options: {
 }): Promise<{ kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
   const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId } =
     options
-  const saveCacheKey = desktopFsCacheKey()
+  const activeConnection = $connection.get()
+  const saveMutationKey = fileMutationScopeKey(desktopFsCacheKey(activeConnection), activeConnection?.profile || undefined)
   const startFileRenameSeq = getFileRenameSeq()
 
   const requireEditorOwner = () => {
@@ -781,13 +782,13 @@ async function runCoordinatedFileSave(options: {
     if (
       filePathRef.current !== filePath ||
       isPreviewTargetRetargeted(saveTarget) ||
-      wasFilePathRenamedSince(startFileRenameSeq, saveCacheKey, filePath)
+      wasFilePathRenamedSince(startFileRenameSeq, saveMutationKey, filePath)
     ) {
       throw new FileRenamedDuringSaveError()
     }
   }
 
-  return withFileSaveLock(saveCacheKey, filePath, async () => {
+  return withFileSaveLock(saveMutationKey, filePath, async () => {
     requireEditorOwner()
     requirePathUnchanged()
 

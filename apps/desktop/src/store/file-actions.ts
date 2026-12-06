@@ -18,7 +18,7 @@ import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import { notify, notifyError } from '@/store/notifications'
 import {
   applyPreparedPreviewTarget,
-  findPreviewTabIdsForRename,
+  findPreviewTargetsForRename,
   getPreviewScope,
   retargetPreviewTabsForRename
 } from '@/store/preview'
@@ -284,6 +284,12 @@ async function withFileMutationLock<T>(
   }
 }
 
+export function fileMutationScopeKey(cacheKey: string, profileKey?: string): string {
+  const effectiveProfile = profileKey ? normalizeProfileKey(profileKey) || 'default' : getPreviewScope()
+
+  return `${cacheKey}\0${effectiveProfile}`
+}
+
 /** Serialize spot-editor saves with in-flight file/folder renames for the same
  *  connection/profile scope so a pending save cannot write to a renamed-away
  *  path and recreate the old file. */
@@ -300,27 +306,31 @@ export async function executeFileRename(
 ): Promise<string> {
   const resolvedScope = scope ?? captureDesktopFsOperationScope()
   // Capture the preview profile bucket before queuing so a primary connection
-  // without an explicit `profile` still retargets its original bucket if the
-  // user switches profiles while the rename is in flight.
+  // without an explicit `profile` still retargets its original bucket and uses
+  // a profile-qualified mutation key if the user switches profiles mid-flight.
   const originProfileKey = resolvedScope.profile
     ? normalizeProfileKey(resolvedScope.profile) || 'default'
     : getPreviewScope()
+  const mutationScopeKey = fileMutationScopeKey(resolvedScope.cacheKey, originProfileKey)
   const targetHint = siblingRenameTarget(path, newName)
   const lockPaths = targetHint ? [path, targetHint] : [path]
 
   const { activeKey, isActiveScope, pendingHtmlTabs, remote, renamedPath } = await withFileMutationLock(
-    resolvedScope.cacheKey,
+    mutationScopeKey,
     lockPaths,
     async () => {
-      // Snapshot the origin scope's matching tab ids right before issuing the
-      // request (and pass `resolvedScope` so a queued rename rejects cleanly if
-      // the user already switched connections/profiles while waiting behind a save).
-      const originTabIds = findPreviewTabIdsForRename(path, {
-        connectionId: resolvedScope.connectionId,
-        profile: originProfileKey
-      })
+      // Snapshot exact target instances for ambiguous legacy connections (no
+      // connectionId) right before issuing the request, and pass `resolvedScope`
+      // so a queued rename rejects cleanly if the connection switched while
+      // waiting behind a save.
+      const originTargets = resolvedScope.connectionId
+        ? undefined
+        : findPreviewTargetsForRename(path, {
+            connectionId: resolvedScope.connectionId,
+            profile: originProfileKey
+          })
       const nextPath = await renameDesktopPath(path, newName, resolvedScope)
-      recordCommittedFileRename(resolvedScope.cacheKey, path)
+      recordCommittedFileRename(mutationScopeKey, path)
 
       const activeConnection = $connection.get()
       const currentActiveKey = desktopFsCacheKey(activeConnection)
@@ -333,7 +343,7 @@ export async function executeFileRename(
       // pre-rename paths. Only foreground refresh and HTML preparation depend on
       // the currently active connection/profile.
       const pending = retargetPreviewTabsForRename(path, nextPath, {
-        allowedTabIds: originTabIds,
+        allowedTargets: originTargets,
         connectionId: resolvedScope.connectionId,
         isActiveScope: activeScope,
         profile: originProfileKey,

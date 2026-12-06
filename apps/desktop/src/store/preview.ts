@@ -961,11 +961,11 @@ export function setPreviewRenderMode(tabId: string, renderMode: PreviewRenderMod
 }
 
 export interface PreviewRenameOwnerScope {
-  /** Exact tab ids captured for the origin scope before the rename request was
-   *  sent. Used when the user switched away mid-flight so background retargeting
-   *  never touches tabs opened on another connection (including legacy
-   *  connections that have no `connectionId`). */
-  allowedTabIds?: ReadonlySet<RightRailTabId>
+  /** Exact `PreviewTarget` object instances captured for an ambiguous legacy
+   *  origin scope (no `connectionId`) before the rename request was sent. Used
+   *  only when a legacy connection switched away mid-flight so a closed tab's
+   *  reused `file:${url}` id on another connection is never retargeted. */
+  allowedTargets?: WeakSet<PreviewTarget>
   connectionId?: string
   /** True only when the renamed connection/profile is still the window's active
    *  foreground scope. When false (the user switched away while the rename was
@@ -1048,71 +1048,71 @@ function tabMatchesRenameConnection(
   tab: PreviewTab,
   targetConnectionId: string | undefined,
   allowUnownedForeground: boolean,
-  allowedTabIds?: ReadonlySet<RightRailTabId>
+  allowedTargets?: WeakSet<PreviewTarget>
 ): boolean {
-  if (!allowUnownedForeground && allowedTabIds && !allowedTabIds.has(tab.id)) {
-    return false
-  }
-
   const ownerConnection = sessionConnectionId(tab.sessionId)
   const stamped = tab.connectionId?.trim()
 
-  if (!targetConnectionId) {
-    if (allowUnownedForeground) {
-      return true
+  if (targetConnectionId) {
+    // Authoritative owner always decides first — even when a child tab was
+    // opened while a folder rename was in flight and before switching away.
+    if (ownerConnection) {
+      return ownerConnection === targetConnectionId
     }
 
-    // Legacy connection without an id switched away before completion: never
-    // treat missing connectionId as a wildcard over another connection's tabs.
-    return Boolean(allowedTabIds?.has(tab.id)) && !ownerConnection && !stamped
+    if (stamped) {
+      return stamped === targetConnectionId
+    }
+
+    // Switched-away rename: fail closed on unstamped tabs so a background
+    // gateway's completion never retargets the new foreground connection's tabs.
+    if (!allowUnownedForeground) {
+      return false
+    }
+
+    // Unresolved background session or pending background runtime tab: fail closed so
+    // a foreground gateway's rename never retargets another gateway's unowned tab.
+    if (tab.sessionId && currentSessionId(tab.sessionId) !== currentSessionId($focusedStoredSessionId.get())) {
+      return false
+    }
+
+    const pendingRuntime = $pendingRuntimeByTab.get().get(tab.id)
+
+    if (pendingRuntime && pendingRuntime !== $activeSessionId.get()) {
+      return false
+    }
+
+    return true
   }
 
-  if (ownerConnection) {
-    return ownerConnection === targetConnectionId
+  if (allowUnownedForeground) {
+    return true
   }
 
-  if (stamped) {
-    return stamped === targetConnectionId
-  }
-
-  // Switched-away rename: fail closed on unstamped tabs so a background
-  // gateway's completion never retargets the new foreground connection's tabs.
-  if (!allowUnownedForeground) {
-    return false
-  }
-
-  // Unresolved background session or pending background runtime tab: fail closed so
-  // a foreground gateway's rename never retargets another gateway's unowned tab.
-  if (tab.sessionId && currentSessionId(tab.sessionId) !== currentSessionId($focusedStoredSessionId.get())) {
-    return false
-  }
-
-  const pendingRuntime = $pendingRuntimeByTab.get().get(tab.id)
-
-  if (pendingRuntime && pendingRuntime !== $activeSessionId.get()) {
-    return false
-  }
-
-  return true
+  // Switched-away legacy connection (no connectionId): match only the exact
+  // captured PreviewTarget instances so a closed tab's reused `file:${url}` id
+  // on a different connection is never retargeted.
+  return Boolean(allowedTargets?.has(tab.target)) && !ownerConnection && !stamped
 }
 
-/** Snapshot the ids of preview tabs currently matching `oldPath` (or its
- *  descendants) for `ownerScope` before issuing an async rename request. */
-export function findPreviewTabIdsForRename(
+/** Snapshot the exact `PreviewTarget` instances currently matching `oldPath`
+ *  (or its descendants) for an un-identified legacy origin scope before issuing
+ *  an async rename request. */
+export function findPreviewTargetsForRename(
   oldPath: string,
   ownerScope?: Pick<PreviewRenameOwnerScope, 'connectionId' | 'profile'>
-): ReadonlySet<RightRailTabId> {
+): WeakSet<PreviewTarget> {
+  const targets = new WeakSet<PreviewTarget>()
   const oldNorm = stripTrailingRenameSeparator(oldPath)
 
   if (!oldNorm) {
-    return new Set()
+    return targets
   }
 
   const targetProfileKey = ownerScope?.profile ? normalizeProfileKey(ownerScope.profile) || 'default' : viewKey
   const isViewBucket = targetProfileKey === viewKey
   const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
   const tabs = isViewBucket ? $previewTabs.get() : (tabsByProfile[targetProfileKey] ?? [])
-  const ids = new Set<RightRailTabId>()
 
   for (const tab of tabs) {
     if (tab.target.kind !== 'file') {
@@ -1130,11 +1130,11 @@ export function findPreviewTabIdsForRename(
     const key = canonicalFileKey(tab.target)
 
     if (key === oldNorm || isRenamedDescendantPath(key, oldNorm)) {
-      ids.add(tab.id)
+      targets.add(tab.target)
     }
   }
 
-  return ids
+  return targets
 }
 
 /** Apply asynchronously prepared metadata (such as a remote HTML `dataUrl` fetched
@@ -1294,7 +1294,7 @@ export function retargetPreviewTabsForRename(
   const next = current.map(tab => {
     if (
       tab.target.kind !== 'file' ||
-      !tabMatchesRenameConnection(tab, targetConnectionId, allowUnownedForeground, ownerScope?.allowedTabIds)
+      !tabMatchesRenameConnection(tab, targetConnectionId, allowUnownedForeground, ownerScope?.allowedTargets)
     ) {
       return tab
     }

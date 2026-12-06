@@ -650,9 +650,35 @@ it('coordinates concurrent save and rename so neither recreates the old file nor
       expect(files.has('/workspace/direct.txt')).toBe(false)
       expect(editor.dom.isConnected).toBe(true)
       expect(editor.state.doc.toString()).toBe('direct draft')
-      cleanup()
     }
+  } finally {
+    cleanup()
+    $previewTabs.set([])
+    vi.unstubAllGlobals()
+    $connection.set(null)
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
 
+    for (const key of ['getClientRects', 'getBoundingClientRect']) {
+      if (rangeDescriptors[key]) {
+        Object.defineProperty(Range.prototype, key, rangeDescriptors[key])
+      } else {
+        Reflect.deleteProperty(Range.prototype, key)
+      }
+    }
+  }
+})
+
+it('isolates same-path saves across gateways/profiles during background renames and preserves live draft edits', async () => {
+  const origin = { connectionId: 'gateway-a', mode: 'remote', profile: 'default' } as HermesConnection
+  const rangeDescriptors = Object.getOwnPropertyDescriptors(Range.prototype)
+
+  Object.defineProperties(Range.prototype, {
+    getClientRects: { configurable: true, value: () => [] },
+    getBoundingClientRect: { configurable: true, value: () => new DOMRect() }
+  })
+
+  try {
     // Scenario 4 (A3): Gateway A's switched-away rename completing while Gateway B saves its own
     // same-path file must NOT falsely abort Gateway B's save.
     {
@@ -761,6 +787,113 @@ it('coordinates concurrent save and rename so neither recreates the old file nor
       await screen.findByRole('button', { name: 'Edit' })
       expect(writesB).toEqual([{ content: 'updated-b', path: '/workspace/shared.txt' }])
       cleanup()
+    }
+
+    // Scenario 4b (A3): Primary connection without an explicit `profile` on `$connection` switches
+    // preview profiles (`work` -> `personal`) while `work`'s rename is in flight — `personal`'s save
+    // of the same path must neither queue behind `work`'s rename nor abort when `work` completes.
+    {
+      const { setPreviewScope } = await import('@/store/preview')
+      const writesPersonal: Array<{ content: string; path: string }> = []
+      let releaseWorkRename!: () => void
+      let readCountPersonal = 0
+      let releaseReadPersonal!: () => void
+
+      vi.stubGlobal('hermesDesktop', {
+        api: async (request: HermesApiRequest) => {
+          if (request.path === '/api/fs/rename') {
+            await new Promise<void>(resolve => {
+              releaseWorkRename = resolve
+            })
+
+            return { ok: true, path: '/workspace/shared-work-v2.txt' }
+          }
+
+          if (request.path.startsWith('/api/fs/read-text?')) {
+            readCountPersonal += 1
+
+            if (readCountPersonal === 2) {
+              await new Promise<void>(resolve => {
+                releaseReadPersonal = resolve
+              })
+            }
+
+            return { binary: false, path: '/workspace/shared.txt', text: 'initial-personal', truncated: false }
+          }
+
+          if (request.path === '/api/fs/write-text') {
+            const body = request.body as { content: string; path: string }
+            writesPersonal.push(body)
+
+            return { path: body.path }
+          }
+
+          if (request.path.startsWith('/api/fs/git-root?')) {
+            return { root: null }
+          }
+
+          throw new Error(`Unexpected request: ${request.path}`)
+        }
+      })
+
+      try {
+        setPreviewScope('work')
+        $previewTabs.set([])
+        $connection.set({ connectionId: 'gateway-a', mode: 'remote' } as HermesConnection)
+        setApiRequestConnection('gateway-a')
+        setApiRequestProfile(null)
+        openPreview({
+          kind: 'file',
+          label: 'shared.txt',
+          language: 'text',
+          path: '/workspace/shared.txt',
+          previewKind: 'text',
+          source: '/workspace/shared.txt',
+          url: 'file:///workspace/shared.txt'
+        })
+        const workRename = executeFileRename('/workspace/shared.txt', 'shared-work-v2.txt')
+        await vi.waitFor(() => expect(releaseWorkRename).toBeTypeOf('function'))
+
+        setPreviewScope('personal')
+        $previewTabs.set([])
+        openPreview({
+          kind: 'file',
+          label: 'shared.txt',
+          language: 'text',
+          path: '/workspace/shared.txt',
+          previewKind: 'text',
+          source: '/workspace/shared.txt',
+          url: 'file:///workspace/shared.txt'
+        })
+        const tabPersonal = $previewTabs.get()[0]!
+        const renderedPersonal = render(<LocalFilePreview reloadKey={0} target={tabPersonal.target} />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+        const editorPersonal = EditorView.findFromDOM(renderedPersonal.container.querySelector('.cm-content')!)!
+        act(() =>
+          editorPersonal.dispatch({ changes: { from: 0, to: editorPersonal.state.doc.length, insert: 'saved-personal' } })
+        )
+
+        // Personal's save must enter read-text immediately without blocking on work's rename.
+        fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+        await vi.waitFor(() => expect(releaseReadPersonal).toBeTypeOf('function'))
+
+        // Work's rename completes while personal's save is awaiting read-text.
+        releaseWorkRename()
+        await expect(workRename).resolves.toBe('/workspace/shared-work-v2.txt')
+
+        // Personal's save must still write cleanly.
+        releaseReadPersonal()
+        await screen.findByRole('button', { name: 'Edit' })
+        expect(writesPersonal).toEqual([{ content: 'saved-personal', path: '/workspace/shared.txt' }])
+      } finally {
+        setPreviewScope('work')
+        $previewTabs.set([])
+        setPreviewScope('personal')
+        $previewTabs.set([])
+        setPreviewScope('default')
+        $previewTabs.set([])
+        cleanup()
+      }
     }
 
     // Scenario 5 (A4): Keystrokes typed during a slow conflict read are included in the write,

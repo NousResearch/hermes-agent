@@ -5386,6 +5386,7 @@ export interface CanonicalSnapshot {
   revision: number
   execution_generation: number
   pending: CanonicalPendingAdmission[]
+  queue_held?: boolean | null
   prompts: CanonicalPendingPrompt[]
   info: CanonicalSnapshotInfo
   pending_connection?: ConnectionRequestPayload | null
@@ -5511,10 +5512,11 @@ export interface CanonicalSessionListRow {
   last_active_at?: number | null
   pinned?: boolean | null
 }
-export interface CanonicalControlParams {
+export interface CanonicalInterruptParams {
   profile?: string | null
   session_id: string
   execution_generation: number
+  hold_queue?: boolean | null
 }
 export interface CanonicalSessionHandle {
   ref: CanonicalSessionRef
@@ -5621,6 +5623,10 @@ export interface CanonicalSteerQueuedParams {
   profile?: string | null
   session_id: string
   admission_id: string
+}
+export interface CanonicalSessionParams {
+  profile?: string | null
+  session_id: string
 }
 /** The edited prompt: admitted as a NEW admission (``submission_id``) at the FIFO tail. */
 export interface CanonicalReplaceQueuedParams {
@@ -7422,6 +7428,8 @@ export interface CanonicalRpcMethods {
   'prompt.replace_queued': { params: CanonicalReplaceQueuedParams; result: AdmissionStatus }
   /** Acknowledge a turn lost across an owner restart; the FIFO behind it resumes. Never requeues the lost input. */
   'prompt.resolve_unknown': { params: PromptResolveUnknownParams; result: AdmissionStatus }
+  /** Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held. */
+  'prompt.resume_queue': { params: CanonicalSessionParams; result: CanonicalSessionHandle }
   /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: AdmissionStatus }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
@@ -7441,7 +7449,7 @@ export interface CanonicalRpcMethods {
   'session.export': { params: SessionExportParams; result: SessionExportResult }
   /** Frozen launch policy projection of one local session. */
   'session.info': { params: CanonicalSessionInfoParams; result: CanonicalSessionInfo }
-  'session.interrupt': { params: CanonicalControlParams; result: CanonicalSessionHandle }
+  'session.interrupt': { params: CanonicalInterruptParams; result: CanonicalSessionHandle }
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
@@ -7499,6 +7507,7 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.receipt',
   'prompt.replace_queued',
   'prompt.resolve_unknown',
+  'prompt.resume_queue',
   'prompt.steer_queued',
   'prompt.submit',
   'rollback.session_diff',

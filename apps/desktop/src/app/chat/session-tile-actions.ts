@@ -19,13 +19,11 @@ import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
-import { clearClarifyRequest } from '@/store/clarify'
 import type { ComposerAttachment } from '@/store/composer'
 import { resetSessionBackground } from '@/store/composer-status'
 import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 import { clearPreviewArtifacts } from '@/store/preview-status'
-import { clearAllPrompts } from '@/store/prompts'
 import { $sessions, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
 import {
   requestForSessionProfile,
@@ -42,9 +40,7 @@ import {
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { flushStreamDeltas } from '@/store/stream-delta-flush'
-import { clearSessionSubagents } from '@/store/subagents'
 import { clearSessionTodos } from '@/store/todos'
-import { setSessionDraftingTool } from '@/store/tool-drafting'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { GatewayRequester } from '../contrib/types'
@@ -56,7 +52,6 @@ import {
   applyRewindOptimistic,
   deepCutConfirmRequest,
   durableRowIdsForRebind,
-  finalizeStoppedMessages,
   planConfirmedEdit,
   planConfirmedReload,
   planRestore,
@@ -66,6 +61,12 @@ import {
   sealAcceptedCorrection,
   type SurvivorUserRowIds
 } from '../session/hooks/use-prompt-actions/rewind'
+import {
+  clearStoppedTurnPanels,
+  revertStoppedTurn,
+  stopInterruptParams,
+  stoppedTurnState
+} from '../session/hooks/use-prompt-actions/stop-turn'
 import { useSubmitPrompt } from '../session/hooks/use-prompt-actions/submit'
 import {
   isDeepTruncateRefusal,
@@ -364,38 +365,46 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
     markSessionRecentlyInterrupted(sessionId)
     flushStreamDeltas(sessionId)
 
-    update(state => ({
-      ...state,
-      messages: finalizeStoppedMessages(state.messages, state.streamId),
-      busy: false,
-      awaitingResponse: false,
-      streamId: null,
-      pendingBranchGroup: null,
-      needsInput: false,
-      interrupted: true
-    }))
+    // The main chat's Stop, exactly (stop-turn.ts): the turn ends, its background processes and
+    // subagents do not.
+    const stop: { before?: ClientSessionState; stopped?: ClientSessionState } = {}
 
-    clearSessionTodos(sessionId)
-    clearSessionSubagents(sessionId)
-    resetSessionBackground(sessionId)
-    setSessionDraftingTool(sessionId, '')
-    clearAllPrompts(sessionId)
-    clearClarifyRequest(undefined, sessionId)
+    update(state => {
+      stop.before = state
+      stop.stopped = stoppedTurnState(state)
+
+      return stop.stopped
+    })
+
+    const storedSessionId = storedIdRef.current
 
     try {
       await withSessionNotFoundResume(
         sessionId,
-        storedIdRef.current,
-        liveId => requestSessionGateway('session.interrupt', { session_id: liveId }),
+        storedSessionId,
+        liveId => requestSessionGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId])),
         {
           requestGateway: requestSessionGateway,
           onRecovered: bindRecoveredRuntime
         }
       )
+      clearStoppedTurnPanels(sessionId)
     } catch (err) {
-      notifyError(err, copy.stopFailed)
+      const { before, stopped } = stop
+
+      // The agent is still working: the tile reads running again, with a Retry.
+      if (before && stopped) {
+        update(current => revertStoppedTurn(current, before, stopped))
+      }
+
+      notifyError(err, copy.stopFailed, {
+        action: { label: copy.stopRetry, onClick: () => void cancelRunRef.current() }
+      })
     }
-  }, [bindRecoveredRuntime, copy.stopFailed, requestSessionGateway, update])
+  }, [bindRecoveredRuntime, copy.stopFailed, copy.stopRetry, requestSessionGateway, update])
+
+  const cancelRunRef = useRef(cancelRun)
+  cancelRunRef.current = cancelRun
 
   // A hidden note mid-turn rides session.steer into the model's next tool
   // result: no optimistic bubble, no user turn. The main composer has the same

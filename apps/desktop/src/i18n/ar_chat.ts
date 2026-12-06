@@ -419,6 +419,7 @@ export const arChat = {
     setProfileFailed: 'فشل ضبط الملف الشخصي',
     sttDisabled: 'تحويل الكلام إلى نص معطل',
     stopFailed: 'فشل الإيقاف',
+    stopRetry: 'إعادة المحاولة',
     regenerateFailed: 'فشلت إعادة التوليد',
     editFailed: 'فشل التحرير',
     editTurnUnavailable: 'هذه الجولة لم تعد في سجل الخادم (ربما أزيلت بالضغط).',

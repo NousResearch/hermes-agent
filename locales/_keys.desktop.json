@@ -1670,6 +1670,7 @@
     "desktop.slashCommandIgnoredTitle",
     "desktop.steerAttachmentsIgnoredBody",
     "desktop.stopFailed",
+    "desktop.stopRetry",
     "desktop.sttDisabled",
     "desktop.unarchiveFailed",
     "desktop.unknownProfile",

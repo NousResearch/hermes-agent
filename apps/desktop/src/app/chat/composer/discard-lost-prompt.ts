@@ -17,6 +17,18 @@ export async function discardLostPrompt(
   })
 }
 
+/** Release the queued rows a Stop held on the owner (`session.interrupt` `hold_queue`): the FIFO
+ *  runs again. Its pending fanout repaints every window's panel as not paused. */
+export async function resumeHeldQueue(
+  sessionId: string | null | undefined,
+  queueSessionKey: string,
+  request: GatewayRequest
+): Promise<unknown> {
+  return requestForOwnedSession(queueSessionKey, request, 'prompt.resume_queue', {
+    session_id: sessionId ?? queueSessionKey
+  })
+}
+
 /** Withdraw a server-queued admission. The authority settles every waiter and its pending fanout
  *  retires the card; a row that started meanwhile is stopped in the same RPC (no follow-up
  *  session.interrupt needed). Same owner routing as discardLostPrompt. */

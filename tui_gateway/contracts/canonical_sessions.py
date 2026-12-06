@@ -167,6 +167,9 @@ class CanonicalSnapshot(Result):
     revision: int
     execution_generation: int
     pending: list[CanonicalPendingAdmission]
+    # A person's Stop holds the queued rows (``session.interrupt hold_queue``). Absent from an owner
+    # that predates the hold, whose clients must not send ``hold_queue``.
+    queue_held: bool | None = None
     prompts: list[CanonicalPendingPrompt]
     info: CanonicalSnapshotInfo
     # The open ``manage_connections`` card, so a resume restores it while the tool waits.
@@ -310,6 +313,12 @@ class CanonicalControlParams(CanonicalSessionParams):
     execution_generation: int
 
 
+class CanonicalInterruptParams(CanonicalControlParams):
+    # A person's Stop: the input queued now stays queued until ``prompt.resume_queue`` or their next
+    # ``prompt.submit`` (an interrupt that exists to reach the queue, like send-now, omits it).
+    hold_queue: bool | None = None
+
+
 class CanonicalCorrectionParams(CanonicalControlParams):
     text: str
 
@@ -369,7 +378,7 @@ for _name, _params, _result in (
     ('session.create', CanonicalCreateParams, CanonicalSnapshot),
     ('session.resume', CanonicalResumeParams, CanonicalSnapshot),
     ('session.list', CanonicalListParams, CanonicalListResult),
-    ('session.interrupt', CanonicalControlParams, CanonicalSessionHandle),
+    ('session.interrupt', CanonicalInterruptParams, CanonicalSessionHandle),
     ('session.steer', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.redirect', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.events.since', CanonicalEventsParams, CanonicalEventsResult),
@@ -387,6 +396,9 @@ canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, resul
                      "goes back to its queue place. "
                      "Refusals: admission_started, session_idle, steer_unavailable (no agent to take "
                      "it: the admission stays queued), unsupported_control, not_found.")
+canonical_method('prompt.resume_queue', params=CanonicalSessionParams, result=CanonicalSessionHandle,
+                 doc="Release the queued input a Stop held (session.interrupt hold_queue) and let the "
+                     "FIFO run. A no-op when nothing is held.")
 canonical_method('prompt.replace_queued', params=CanonicalReplaceQueuedParams, result=AdmissionStatus,
                  doc="Cancel a still-queued admission and admit the edited prompt as a new admission "
                      "at the back of the FIFO, in one write bound to the replaced admission. "

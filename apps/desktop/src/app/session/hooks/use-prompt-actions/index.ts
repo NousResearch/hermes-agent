@@ -15,8 +15,6 @@ import { triggerHaptic } from '@/lib/haptics'
 import { setMutableRef } from '@/lib/mutable-ref'
 import { normalize } from '@/lib/text'
 import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
-import { clearClarifyRequest } from '@/store/clarify'
-import { setSessionCompacting } from '@/store/compaction'
 import {
   $composerAttachments,
   type ComposerAttachment,
@@ -30,7 +28,6 @@ import { confirm } from '@/store/confirm'
 import { holdPrompt } from '@/store/held-prompt'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { clearPreviewArtifacts } from '@/store/preview-status'
-import { clearAllPrompts } from '@/store/prompts'
 import {
   $busy,
   $currentCwd,
@@ -44,10 +41,8 @@ import {
 } from '@/store/session'
 import { $sessionStates, isLiveTurnAwaitingEvents, isSessionRemote } from '@/store/session-states'
 import { flushStreamDeltas } from '@/store/stream-delta-flush'
-import { pruneFinishedSessionSubagents } from '@/store/subagents'
 import { runGatewayRestart } from '@/store/system-actions'
 import { clearSessionTodos } from '@/store/todos'
-import { setSessionDraftingTool } from '@/store/tool-drafting'
 import { $signUpRequired } from '@/store/visitor-access'
 
 import type {
@@ -82,6 +77,7 @@ import {
 } from './rewind'
 import { useSlashCommand } from './slash'
 import { captureSteeringSession } from './steering-session'
+import { clearStoppedTurnPanels, revertStoppedTurn, stopInterruptParams, stoppedTurnState } from './stop-turn'
 import { captureSubmissionDestination } from './submission-destination'
 import { useSubmitPrompt } from './submit'
 import { uploadServerOwnedImage } from './upload-server-image'
@@ -803,51 +799,24 @@ export function usePromptActions({
     // Preserve delivered bytes before the interrupted gate rejects later deltas.
     flushStreamDeltas(sessionId)
 
-    updateSessionState(sessionId, state => {
-      const streamId = state.streamId
-      const messages = finalizeStoppedMessages(state.messages, streamId)
+    // Shared with the tiles (stop-turn.ts): Stop ends the turn, never its background processes or
+    // subagents (no resetSessionBackground() here; only the rewinds reap them).
+    const stop: { before?: ClientSessionState; stopped?: ClientSessionState } = {}
 
-      return {
-        ...state,
-        messages,
-        busy: false,
-        awaitingResponse: false,
-        streamId: null,
-        pendingBranchGroup: null,
-        needsInput: false,
-        interrupted: true,
-        turnStartedAt: null,
-        turnLive: false
-      }
+    updateSessionState(sessionId, state => {
+      stop.before = state
+      stop.stopped = stoppedTurnState(state)
+
+      return stop.stopped
     })
 
-    clearSessionTodos(sessionId)
-    // Stop ends this turn only: background subagents keep running and keep their rows; the
-    // stopped turn's own children drop out of the next roster snapshot.
-    pruneFinishedSessionSubagents(sessionId)
-    // No resetSessionBackground() here. A plain interrupt (Stop, or "send now"
-    // on a queued message while busy) keeps the timeline, and the gateway's
-    // session.interrupt deliberately leaves terminal(background=true) processes
-    // running. Killing them belongs only to the rewind paths (reload / restore /
-    // edit), where the spawning turns are discarded.
-    setSessionDraftingTool(sessionId, '')
-    // Auto-compaction sets a per-session flag that only clears on message.start
-    // / message.complete / error. A hung compaction emits none of those, so the
-    // "Summarizing thread" overlay sticks and Stop is the user's only recourse —
-    // clear it here too so cancelling actually dismisses the panel.
-    setSessionCompacting(sessionId, false)
-    // Stop ends the turn, so the gateway is no longer blocked on any prompt it
-    // raised. Drop this session's pending clarify / approval / sudo / secret so
-    // a dead panel (and the sidebar "needs input" dot) can't linger and accept
-    // an answer the backend will reject.
-    clearAllPrompts(sessionId)
-    clearClarifyRequest(undefined, sessionId)
+    const storedSessionId = selectedStoredSessionIdRef.current
 
     try {
       await withSessionNotFoundResume(
         sessionId,
-        selectedStoredSessionIdRef.current,
-        liveId => requestGateway('session.interrupt', { session_id: liveId }),
+        storedSessionId,
+        liveId => requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId])),
         {
           requestGateway,
           onRecovered: recoveredId => {
@@ -856,12 +825,29 @@ export function usePromptActions({
           }
         }
       )
+      clearStoppedTurnPanels(sessionId)
       releaseBusy()
     } catch (err) {
-      releaseBusy()
-      notifyError(err, copy.stopFailed)
+      // The agent is still working: the turn reads running again, with a Retry.
+      const { before, stopped } = stop
+
+      if (before && stopped) {
+        const reverted = updateSessionState(sessionId, current => revertStoppedTurn(current, before, stopped))
+
+        setMutableRef(busyRef, reverted.busy)
+        setBusy(reverted.busy)
+      } else {
+        releaseBusy()
+      }
+
+      notifyError(err, copy.stopFailed, {
+        action: { label: copy.stopRetry, onClick: () => void cancelRunRef.current() }
+      })
     }
-  }, [activeSessionIdRef, busyRef, copy.stopFailed, requestGateway, selectedStoredSessionIdRef, updateSessionState])
+  }, [activeSessionIdRef, busyRef, copy.stopFailed, copy.stopRetry, requestGateway, selectedStoredSessionIdRef, updateSessionState])
+
+  const cancelRunRef = useRef(cancelRun)
+  cancelRunRef.current = cancelRun
 
   // The desktop steering action is an immediate correction: the core cancels
   // model generation and rebuilds the live turn with displayed reasoning and

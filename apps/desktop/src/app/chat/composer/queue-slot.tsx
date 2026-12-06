@@ -3,13 +3,18 @@ import type { ReactNode } from 'react'
 import type { HermesGateway } from '@/hermes'
 import type { Translations } from '@/i18n'
 import { useStoresSelector } from '@/lib/use-session-slice'
-import { type QueuedPromptEntry, removeQueuedPrompt, unparkQueuedPrompts } from '@/store/composer-queue'
+import {
+  ownerHoldsQueueOf,
+  type QueuedPromptEntry,
+  removeQueuedPrompt,
+  unparkQueuedPrompts
+} from '@/store/composer-queue'
 import { notifyError } from '@/store/notifications'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
 
 import type { QueueEditState } from './composer-utils'
-import { cancelQueuedPrompt, discardLostPrompt, steerQueuedPrompt } from './discard-lost-prompt'
+import { cancelQueuedPrompt, discardLostPrompt, resumeHeldQueue, steerQueuedPrompt } from './discard-lost-prompt'
 import { QueuePanel } from './queue-panel'
 
 export interface ComposerQueueSlotInputs {
@@ -124,6 +129,13 @@ export function renderComposerQueueSlot({
       onEdit={beginQueuedEdit}
       onResume={() => {
         unparkQueuedPrompts(activeQueueSessionKey)
+
+        // The owner holds its own queue after a Stop: release it there, or it never runs.
+        if (gateway && ownerHoldsQueueOf(activeQueueSessionKey)) {
+          resumeHeldQueue(sessionId, activeQueueSessionKey, gateway.request.bind(gateway)).catch((error: unknown) =>
+            notifyError(error, t.composer.queueStuckTitle)
+          )
+        }
 
         // Idle → kick the head immediately; busy → the settle drain
         // takes over now that the park is lifted.

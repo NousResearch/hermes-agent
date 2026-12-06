@@ -9,7 +9,8 @@ from persistence.sqlite.conversation._store.sql_common import _id_chunks, _place
 
 
 def project_compression_tips(
-    db, sessions: list[dict[str, Any]], compact_rows: bool, *, include_preview: bool = True,
+    db, sessions: list[dict[str, Any]], compact_rows: bool,
+    *, include_preview: bool = True, wait_for_usage: bool = True,
 ) -> list[dict[str, Any]]:
     """Replace each compression root's surfaced fields with its live tip's (root ``started_at`` kept
     for stable ordering), one batched query. ``_lineage_ids`` carries every chain id (a tile may
@@ -23,7 +24,7 @@ def project_compression_tips(
     tip_rows = (
         _get_session_rich_rows_batch(db,
             {chain[-1] for chain in chain_by_root.values()}, compact_rows=compact_rows,
-            include_preview=include_preview,
+            include_preview=include_preview, wait_for_usage=wait_for_usage,
         ) if chain_by_root else {}
     )
     # An untitled tip inherits the nearest titled segment's name, not only the root's: a lineage

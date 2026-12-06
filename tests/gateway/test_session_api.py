@@ -88,6 +88,48 @@ async def test_capabilities_advertises_session_control_surface(adapter):
 
 
 @pytest.mark.asyncio
+async def test_list_sessions_waits_for_pending_usage(adapter, session_db):
+    """Unlike the navigation RPC, this API returns token and cost totals."""
+    from aiohttp.test_utils import make_mocked_request
+    from persistence.conversation.usage import TokenCounts, UsageDelta
+
+    sid = seed_session(session_db, "pending-usage", "api_server")
+    holder = raw_holder(session_db)
+    applying, release = threading.Event(), threading.Event()
+    apply = holder._apply_token_batch
+    wait = holder._token_queue_cond.wait
+
+    def gated_apply(batch):
+        applying.set()
+        assert release.wait(10)
+        return apply(batch)
+
+    def release_on_read_wait(timeout=None):
+        # The writer is in gated_apply, so the first waiter here is the reader.
+        # Release only once the reader reaches the real usage barrier, not on a timer.
+        release.set()
+        return wait(timeout)
+
+    with patch.object(holder, "_apply_token_batch", gated_apply):
+        try:
+            session_db.usage.queue_usage(sid, UsageDelta(
+                tokens=TokenCounts(input_tokens=19, output_tokens=7), estimated_cost_usd=0.125,
+                api_call_count=1, source="api_server",
+            ))
+            assert await asyncio.to_thread(applying.wait, 3)
+            with patch.object(holder._token_queue_cond, "wait", release_on_read_wait):
+                response = await adapter._handle_list_sessions(make_mocked_request("GET", "/api/sessions"))
+            assert response.status == 200
+            [row] = json.loads(response.body)["data"]
+            assert row["id"] == sid
+            totals = tuple(row[key] for key in ("input_tokens", "output_tokens", "estimated_cost_usd", "api_call_count"))
+            assert totals == (19, 7, 0.125, 1), totals
+        finally:
+            release.set()
+            await asyncio.to_thread(session_db.usage.flush_usage)
+
+
+@pytest.mark.asyncio
 async def test_get_session_projects_delegate_provenance_without_model_config(
     adapter, session_db
 ):

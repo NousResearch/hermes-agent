@@ -80,6 +80,29 @@ export interface Secondary {
   activationLeaseUntil: number
 }
 
+export function requestOnSecondary<T>(
+  entry: Secondary,
+  method: string,
+  params: Record<string, unknown>,
+  timeoutMs?: number,
+  signal?: AbortSignal
+): Promise<T> {
+  const connection = entry.connection
+  // A shared token-authenticated remote falls back to its launch profile
+  // for unscoped catalog reads, even if the socket URL names the owner.
+  const routedParams =
+    method === 'model.options' &&
+    params.profile === undefined &&
+    connection?.sharedRemote &&
+    connection.authMode === 'token'
+      ? { ...params, profile: connection.profile ?? entry.profile }
+      : params
+
+  return timeoutMs === undefined && signal === undefined
+    ? entry.gateway.request<T>(method, routedParams)
+    : entry.gateway.request<T>(method, routedParams, timeoutMs, signal)
+}
+
 export function clearTimer(entry: Secondary): void {
   if (entry.reconnectTimer !== null) {
     clearTimeout(entry.reconnectTimer)

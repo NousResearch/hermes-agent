@@ -666,21 +666,39 @@ def _open_public_response(request_or_url, *, timeout: float):
         raise _RetryableTransferError(f"{type(exc).__name__}: {exc}") from exc
 
 
-def _retry_public_read(label: str, action: Callable[[], None], *, attempts: int = _DOWNLOAD_MAX_ATTEMPTS) -> None:
+def _read_public_response(response, size: int = -1, *, bytes_read: int = 0) -> bytes:
+    try:
+        return response.read() if size < 0 else response.read(size)
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        if isinstance(exc, urllib.error.HTTPError) or _is_tls_verification_error(exc):
+            raise
+        where = f" after {bytes_read} bytes" if bytes_read else ""
+        raise _RetryableTransferError(f"{type(exc).__name__}{where}: {exc}") from exc
+
+
+def _retry_public_read(
+    label: str,
+    action: Callable[[], None],
+    *,
+    attempts: int = _DOWNLOAD_MAX_ATTEMPTS,
+    complete_mismatch_attempts: int = _DIGEST_MISMATCH_MAX_ATTEMPTS,
+) -> None:
     from scripts.releases.progress import log
 
+    complete_mismatches = 0
     for attempt in range(1, attempts + 1):
         try:
             action()
             return
+        except _CompleteMismatchError as exc:
+            complete_mismatches += 1
+            if complete_mismatches >= complete_mismatch_attempts or attempt == attempts:
+                raise ValueError(str(exc)) from None
+            reason = str(exc)
         except _RetryableTransferError as exc:
             if attempt == attempts:
                 raise (exc.final_error or exc.__cause__ or exc) from None
             reason = str(exc)
-        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
-            if isinstance(exc, urllib.error.HTTPError) or _is_tls_verification_error(exc) or attempt == attempts:
-                raise
-            reason = f"{type(exc).__name__}: {exc}"
         delay = float(2 ** (attempt - 1))
         log(f"  ! attempt {attempt}/{attempts} failed for {label}: {reason}; retrying in {delay:.0f}s")
         time.sleep(delay)
@@ -703,16 +721,40 @@ def _format_mismatch_detail(
     return f"Artifact digest mismatch: {relative} ({size_desc}, sha256 {actual_sha}, expected {expected_sha})"
 
 
-def _stream_attempt_to_file(
+def _stream_response_to_file(
+    response,
+    output,
+    relative: Path,
+    *,
+    expected_size: int | None,
+) -> tuple[int, str]:
+    digest = hashlib.sha256()
+    bytes_read = 0
+    while chunk := _read_public_response(response, _DOWNLOAD_CHUNK_SIZE, bytes_read=bytes_read):
+        bytes_read += len(chunk)
+        if expected_size is not None and bytes_read > expected_size:
+            raise _RetryableTransferError(
+                f"stream exceeded expected {expected_size} bytes (read {bytes_read} bytes)",
+                final_error=ValueError(
+                    f"Artifact digest mismatch: {relative} "
+                    f"(exceeded expected {expected_size} bytes after reading {bytes_read} bytes)"
+                ),
+            )
+        digest.update(chunk)
+        output.write(chunk)
+    return bytes_read, digest.hexdigest()
+
+
+def _download_verified_artifact_once(
     url: str,
     target: Path,
     relative: Path,
     *,
+    expected_sha256: str,
     expected_size: int | None,
     timeout: float,
-) -> tuple[Path, int, int | None, str]:
+) -> None:
     temporary: Path | None = None
-    succeeded = False
     try:
         with _open_public_response(url, timeout=timeout) as response:
             _require_https_response(response, "Artifact")
@@ -722,32 +764,36 @@ def _stream_attempt_to_file(
                     f"Artifact digest mismatch: {relative} "
                     f"(Content-Length {content_length} exceeds expected {expected_size} bytes)"
                 )
-            digest = hashlib.sha256()
-            bytes_read = 0
             with tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.", delete=False) as output:
                 temporary = Path(output.name)
-                while True:
-                    try:
-                        chunk = response.read(_DOWNLOAD_CHUNK_SIZE)
-                    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
-                        raise _RetryableTransferError(f"{type(exc).__name__} after {bytes_read} bytes: {exc}") from exc
-                    if not chunk:
-                        break
-                    bytes_read += len(chunk)
-                    if expected_size is not None and bytes_read > expected_size:
-                        raise _RetryableTransferError(
-                            f"stream exceeded expected {expected_size} bytes (read {bytes_read} bytes)",
-                            final_error=ValueError(
-                                f"Artifact digest mismatch: {relative} "
-                                f"(exceeded expected {expected_size} bytes after reading {bytes_read} bytes)"
-                            ),
-                        )
-                    digest.update(chunk)
-                    output.write(chunk)
-        succeeded = True
-        return temporary, bytes_read, content_length, digest.hexdigest()
+                bytes_read, actual_sha = _stream_response_to_file(
+                    response, output, relative, expected_size=expected_size,
+                )
+        truncated_vs_header = content_length is not None and bytes_read < content_length
+        size_mismatch = expected_size is not None and bytes_read != expected_size
+        if not (truncated_vs_header or size_mismatch or actual_sha != expected_sha256):
+            temporary.replace(target)
+            temporary = None
+            return
+        detail = _format_mismatch_detail(
+            relative,
+            bytes_read=bytes_read,
+            expected_size=expected_size,
+            content_length=content_length,
+            actual_sha=actual_sha,
+            expected_sha=expected_sha256,
+        )
+        # Premature EOF (below Content-Length, or wrong size when Content-Length is absent)
+        # indicates a dropped stream; a complete body mismatch retries once then fails fast.
+        if truncated_vs_header or (size_mismatch and content_length is None):
+            expected_total = expected_size if expected_size is not None else content_length
+            raise _RetryableTransferError(
+                f"truncated read ({bytes_read}/{expected_total} bytes)",
+                final_error=ValueError(detail),
+            )
+        raise _CompleteMismatchError(detail)
     finally:
-        if not succeeded and temporary is not None:
+        if temporary is not None:
             temporary.unlink(missing_ok=True)
 
 
@@ -761,57 +807,14 @@ def _download_verified_artifact(
     attempts: int = _DOWNLOAD_MAX_ATTEMPTS,
     timeout: float = _DOWNLOAD_READ_TIMEOUT,
 ) -> None:
-    from scripts.releases.progress import log
-
     target.parent.mkdir(parents=True, exist_ok=True)
-    complete_mismatches = 0
-    for attempt in range(1, attempts + 1):
-        temporary: Path | None = None
-        try:
-            temporary, bytes_read, content_length, actual_sha = _stream_attempt_to_file(
-                url, target, relative, expected_size=expected_size, timeout=timeout,
-            )
-            truncated_vs_header = content_length is not None and bytes_read < content_length
-            size_mismatch = expected_size is not None and bytes_read != expected_size
-            if not (truncated_vs_header or size_mismatch or actual_sha != expected_sha256):
-                temporary.replace(target)
-                temporary = None
-                return
-            temporary.unlink(missing_ok=True)
-            temporary = None
-            detail = _format_mismatch_detail(
-                relative,
-                bytes_read=bytes_read,
-                expected_size=expected_size,
-                content_length=content_length,
-                actual_sha=actual_sha,
-                expected_sha=expected_sha256,
-            )
-            # Premature EOF (below Content-Length, or wrong size when Content-Length is absent)
-            # indicates a dropped stream; a complete body mismatch retries once then fails fast.
-            if truncated_vs_header or (size_mismatch and content_length is None):
-                expected_total = expected_size if expected_size is not None else content_length
-                raise _RetryableTransferError(
-                    f"truncated read ({bytes_read}/{expected_total} bytes)",
-                    final_error=ValueError(detail),
-                )
-            raise _CompleteMismatchError(detail)
-        except _CompleteMismatchError as exc:
-            complete_mismatches += 1
-            if complete_mismatches >= _DIGEST_MISMATCH_MAX_ATTEMPTS or attempt == attempts:
-                raise ValueError(str(exc)) from None
-            delay = float(2 ** (attempt - 1))
-            log(f"  ! attempt {attempt}/{attempts} mismatch for {relative}: {exc}; retrying in {delay:.0f}s")
-            time.sleep(delay)
-        except _RetryableTransferError as exc:
-            if attempt == attempts:
-                raise (exc.final_error or exc.__cause__ or exc) from None
-            delay = float(2 ** (attempt - 1))
-            log(f"  ! attempt {attempt}/{attempts} failed for {relative}: {exc}; retrying in {delay:.0f}s")
-            time.sleep(delay)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+    _retry_public_read(
+        str(relative),
+        lambda: _download_verified_artifact_once(
+            url, target, relative, expected_sha256=expected_sha256, expected_size=expected_size, timeout=timeout,
+        ),
+        attempts=attempts,
+    )
 
 
 def materialize(manifest: dict, root: Path, *, public_base: str, store_only: bool = False,
@@ -1214,9 +1217,12 @@ def _verify_public_bytes(public_base: str, key: str, expected_bytes: bytes) -> N
         with _open_public_response(url, timeout=_DOWNLOAD_READ_TIMEOUT) as response:
             _require_https_response(response, "Channel read-back")
             content_length = _parse_content_length(response.headers)
-            body = response.read()
+            body = _read_public_response(response)
         if content_length is not None and len(body) < content_length:
-            raise http.client.IncompleteRead(body, content_length - len(body))
+            raise _RetryableTransferError(
+                f"truncated read ({len(body)}/{content_length} bytes)",
+                final_error=http.client.IncompleteRead(body, content_length - len(body)),
+            )
         if body != expected_bytes:
             raise ValueError(f"Channel read-back differs: {key}")
 
@@ -1373,11 +1379,14 @@ def _pointer_publisher(tag: str, public_base: str):
             with _open_public_response(url, timeout=_DOWNLOAD_READ_TIMEOUT) as response:
                 _require_https_response(response, "Channel read-back")
                 content_length = _parse_content_length(response.headers)
-                while chunk := response.read(_DOWNLOAD_CHUNK_SIZE):
+                while chunk := _read_public_response(response, _DOWNLOAD_CHUNK_SIZE, bytes_read=bytes_read):
                     digest.update(chunk)
                     bytes_read += len(chunk)
             if content_length is not None and bytes_read < content_length:
-                raise http.client.IncompleteRead(b"", content_length - bytes_read)
+                raise _RetryableTransferError(
+                    f"truncated read ({bytes_read}/{content_length} bytes)",
+                    final_error=http.client.IncompleteRead(b"", content_length - bytes_read),
+                )
             if digest.hexdigest() != expected_digest:
                 raise ValueError(f"Channel read-back differs: {key}")
 

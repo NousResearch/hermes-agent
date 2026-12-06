@@ -52,7 +52,9 @@ export interface GithubPrPreview {
 }
 
 export type GithubPrPreviewEntry =
-  | { status: 'error' }
+  /** `retryable`: the failure says nothing about the PR (network, rate limit, 5xx), so a hover or
+   *  focus asks again before the error's TTL runs out. */
+  | { retryable: boolean; status: 'error' }
   | { status: 'loading' }
   | { data: GithubPrPreview; status: 'ready' }
 
@@ -144,7 +146,8 @@ const TTL_SETTLED_MS = 30 * 60_000
 const TTL_ERROR_MS = 2 * 60_000
 const QUERY_ROOT = 'github-pr'
 const LOADING: GithubPrPreviewEntry = { status: 'loading' }
-const ERROR: GithubPrPreviewEntry = { status: 'error' }
+const ERROR: GithubPrPreviewEntry = { retryable: false, status: 'error' }
+const RETRYABLE_ERROR: GithubPrPreviewEntry = { retryable: true, status: 'error' }
 
 /** The gateway + profile a preview is asked of. A profile belongs to one gateway, so both halves key
  *  the answer: another gateway or profile may see a private repository this one cannot. */
@@ -254,7 +257,9 @@ async function fetchPreview(
   } catch (error) {
     const text = error instanceof Error ? error.message : String(error ?? '')
 
-    return { entry: ERROR, transient: !DEFINITIVE_STATUS_RE.test(text) }
+    const transient = !DEFINITIVE_STATUS_RE.test(text)
+
+    return { entry: transient ? RETRYABLE_ERROR : ERROR, transient }
   }
 }
 
@@ -275,6 +280,10 @@ function previewQuery(owner: GithubPrOwner, ref: Pick<GithubPrRef, 'number' | 'o
     // Outlives every TTL so a failed refresh still finds the last good answer to keep.
     gcTime: TTL_SETTLED_MS * 2,
     queryKey,
+    // Each lookup may spend the user's GitHub quota: nothing re-asks in the background. A link asks
+    // when it first nears the viewport, on a remount once stale, and on hover / focus (`recheck`).
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
     retry: false,
     staleTime: query => ttlFor(query.state.data)
   })
@@ -299,34 +308,44 @@ export function loadGithubPrPreview(
 
 export interface GithubPrPreviewHandle {
   entry: GithubPrPreviewEntry | null
-  /** Re-ask the backend when the entry is stale (hover / focus on the link). */
+  /** Re-ask the backend when the entry is stale or a retryable error (the link's card is opening). */
   recheck: () => void
 }
 
 const IDLE_REF = { number: 0, owner: '', repo: '' }
 
 /** Live preview entry for a PR link under the current (connection, profile), or the surface's own
- *  `scope` owner (a session tile) when it has one. Starts (or joins) the
- *  lookup on mount, re-asks on its TTL while the link stays mounted (so a PR that merges while the
- *  chat is open changes its glyph, and a failed lookup retries), and `recheck` re-asks stale data. */
-export function useGithubPrPreview(ref: GithubPrRef | null, scope?: GithubPrScopeOwner): GithubPrPreviewHandle {
+ *  `scope` owner (a session tile) when it has one. Starts (or joins) the lookup once `visible` (the
+ *  link has neared the viewport; a cached answer shows either way). Nothing re-asks in the
+ *  background: `recheck` re-asks stale data or a retryable failure when the user looks at the PR,
+ *  so a PR that merged since changes its glyph then. */
+export function useGithubPrPreview(
+  ref: GithubPrRef | null,
+  scope?: GithubPrScopeOwner,
+  visible = true
+): GithubPrPreviewHandle {
   const owner = useGithubPrOwner(scope)
   const options = previewQuery(owner, ref ?? IDLE_REF)
+  const { queryKey } = options
 
-  const { data, isStale, refetch } = useQuery(
-    {
-      ...options,
-      enabled: Boolean(ref),
-      refetchInterval: query => ttlFor(query.state.data)
-    },
-    queryClient
-  )
+  const { data, refetch } = useQuery({ ...options, enabled: Boolean(ref) && visible }, queryClient)
 
+  // Reads the query when called, not when rendered: a hover that opens the card later still sees
+  // an answer that arrived in between, and never restarts a lookup already in flight.
   const recheck = useCallback(() => {
-    if (ref && isStale) {
-      void refetch()
+    const query = ref ? queryClient.getQueryCache().find<GithubPrPreviewEntry>({ exact: true, queryKey }) : undefined
+
+    if (!query || query.state.fetchStatus === 'fetching') {
+      return
     }
-  }, [isStale, ref, refetch])
+
+    const entry = query.state.data
+    const stale = entry === undefined || query.isStaleByTime(ttlFor(entry))
+
+    if (stale || (entry.status === 'error' && entry.retryable)) {
+      void refetch({ cancelRefetch: false })
+    }
+  }, [queryKey, ref, refetch])
 
   return { entry: ref ? (data ?? LOADING) : null, recheck }
 }

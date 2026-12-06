@@ -16,7 +16,6 @@ from hermes_cli.web_routers import sessions as sessions_router
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession, SessionId
 from persistence_assembly import open_persistence, profile_scope
-from tui_gateway import git_probe
 
 
 def test_get_session_detail_returns_unread_last_active_and_preview(tmp_path: Path, monkeypatch):
@@ -61,7 +60,6 @@ def test_get_session_detail_resolves_linked_worktree_common_repo_root(tmp_path: 
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    git_probe.invalidate()
 
     main_repo = tmp_path / "main-repo"
     main_repo.mkdir()

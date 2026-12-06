@@ -6,7 +6,7 @@ import { queryClient } from '@/lib/query-client'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { localModelsKey, localModelsOwner } from '@/store/local-runtime-jobs'
 import { $activeSessionId, $currentModel, $currentProvider, $turnStartedAt } from '@/store/session'
-import type { LocalEngineModel, LocalEngineView } from '@/types/hermes'
+import type { LocalEngineModel, LocalEngineView } from '@/types/local-engines'
 
 import { ResponseLoadingIndicator } from './status'
 

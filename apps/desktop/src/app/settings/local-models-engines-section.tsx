@@ -3,7 +3,8 @@ import type { ReactElement } from 'react'
 import { Button } from '@/components/ui/button'
 import { Cpu, Loader2, StopFilled, Zap } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import type { LocalEngineView, LocalRuntimeJob } from '@/types/hermes'
+import type { LocalRuntimeJob } from '@/types/hermes'
+import type { LocalEngineView } from '@/types/local-engines'
 
 import {
   engineJobRunning,

@@ -25,7 +25,8 @@ import {
   watchLocalRuntimeJobs
 } from '@/store/local-runtime-jobs'
 import { notify, notifyError } from '@/store/notifications'
-import type { LocalCatalogModel, LocalEngineModel, LocalRuntimeJob } from '@/types/hermes'
+import type { LocalCatalogModel, LocalRuntimeJob } from '@/types/hermes'
+import type { LocalEngineModel } from '@/types/local-engines'
 
 import { useScopedLocalModelsOwner } from './local-models-owner'
 

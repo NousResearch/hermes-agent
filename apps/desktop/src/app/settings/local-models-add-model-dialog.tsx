@@ -23,7 +23,7 @@ import {
   refreshLocalModels
 } from '@/store/local-runtime-jobs'
 import { notify, readableError } from '@/store/notifications'
-import type { LocalEngineField, LocalEngineForm, LocalEngineView } from '@/types/hermes'
+import type { LocalEngineField, LocalEngineForm, LocalEngineView } from '@/types/local-engines'
 
 import { type LocalModelsActionScope, useLocalModelsActionScope } from './local-models-actions'
 import { LOCAL_MODEL_BROWSE_ID } from './local-models-browse'

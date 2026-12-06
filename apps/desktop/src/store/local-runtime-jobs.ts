@@ -29,13 +29,8 @@ import { queryClient } from '@/lib/query-client'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
-import type {
-  LocalCatalogModel,
-  LocalEngineView,
-  LocalHardware,
-  LocalModelsStatus,
-  LocalRuntimeJob
-} from '@/types/hermes'
+import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
+import type { LocalEngineView } from '@/types/local-engines'
 
 export interface LocalModelsOwner extends LocalModelsScope {
   // Legacy primary routes have no registry pin. Fence them by endpoint instead.

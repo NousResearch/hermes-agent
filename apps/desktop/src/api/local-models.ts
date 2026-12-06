@@ -1,12 +1,5 @@
-import type {
-  LocalCatalogModel,
-  LocalEngineForm,
-  LocalEngineModel,
-  LocalEngineView,
-  LocalHardware,
-  LocalModelsStatus,
-  LocalRuntimeJob
-} from '@/types/hermes'
+import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
+import type { LocalEngineForm, LocalEngineModel, LocalEngineView } from '@/types/local-engines'
 
 import { hermesApi, profileScoped } from './client'
 

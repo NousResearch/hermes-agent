@@ -21,15 +21,8 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { localModelsKey, localModelsOwner, watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
-import type {
-  LocalCatalogModel,
-  LocalEngineForm,
-  LocalEngineModel,
-  LocalEngineView,
-  LocalHardware,
-  LocalModelsStatus,
-  LocalRuntimeJob
-} from '@/types/hermes'
+import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
+import type { LocalEngineForm, LocalEngineModel, LocalEngineView } from '@/types/local-engines'
 
 import { LocalModelsSettings } from './local-models-settings'
 

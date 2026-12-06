@@ -4,7 +4,8 @@ import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
 import { Check, Download, Eject, Loader2, Trash2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import type { LocalEngineModel, LocalEngineView, LocalRuntimeJob } from '@/types/hermes'
+import type { LocalRuntimeJob } from '@/types/hermes'
+import type { LocalEngineModel, LocalEngineView } from '@/types/local-engines'
 
 import {
   ejectEngineModelNow,

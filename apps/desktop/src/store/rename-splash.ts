@@ -14,7 +14,7 @@ import { atom, computed } from 'nanostores'
 import type { ExistingUserVerdict } from '@/lib/existing-user'
 
 import { $guidanceLedger, guidanceMark, markGuidance } from './guidance-ledger'
-import { observeIaState, recordIaAction } from './ia-metrics'
+import { recordIaAction } from './ia-metrics'
 
 export type SplashDismissal = 'button' | 'escape' | 'nav'
 
@@ -33,16 +33,13 @@ function open(reason: 'reopened' | 'shown'): void {
   rowsNoted.clear()
   $renameSplash.set(reason)
 
-  // A reopen is a tray click, long after the consent answer; the boot showing is counted by
-  // observeRenameSplashShown, which also catches an answer that arrives while it is up.
+  // A reopen is a tray click, long after the consent answer. The boot showing is counted from the
+  // splash actually on screen (observeSplashesShown, app/discovery/splash-layer.tsx), which also
+  // catches an answer that arrives while it is up.
   if (reason === 'reopened') {
     recordIaAction('ia.splash.rename_reopened', 'state')
   }
 }
-
-/** Count the splash showing itself once collection is on while it is up; returns the unsubscribe. */
-export const observeRenameSplashShown = (): (() => void) =>
-  observeIaState('ia.splash.rename_shown', computed($renameSplash, reason => reason === 'shown'))
 
 /** Settle the splash on the latest verdict; repeated calls are no-ops once it is decided. */
 export function considerRenameSplash(verdict: ExistingUserVerdict): void {

@@ -39,8 +39,12 @@ def _serves_this_home(item, home: Path, host) -> bool:
             return False
     if item.this_home is not None:
         return bool(item.this_home)
-    # A user unit that is not running and names no HERMES_HOME would run this user's own default home; a
-    # system unit's user is not known here.
+    return unpinned_unit_serves_home(item, home)
+
+
+def unpinned_unit_serves_home(item, home: Path) -> bool:
+    """A user unit that is not running and names no HERMES_HOME would run this user's own default home; a
+    system unit's user is not known here."""
     if item.running or item.scope != "user":
         return False
     from hermes_cli.dashboard_procs import _normalized_home_for_compare

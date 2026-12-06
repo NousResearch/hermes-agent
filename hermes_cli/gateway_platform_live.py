@@ -7,8 +7,11 @@ hosts it), else the profile's own gateway. ``None`` = no gateway answered, or on
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 
 def reconcile_running_gateway_platforms(profile_name: str, home: str | Path, *,
@@ -17,11 +20,15 @@ def reconcile_running_gateway_platforms(profile_name: str, home: str | Path, *,
     a ``str`` or ``Path``, ``~`` and environment variables expanded and made absolute); ``None`` when
     no gateway answered. ``timeout`` is the per-operation socket timeout. Published for plugins."""
     from gateway.control_socket import query_gateway_control
-    from gateway.host_attach import launched_by_other_tenant
-    from hermes_cli.gateway import host_multiplexer_serving, named_profile_served_by_running_multiplexer
+    from gateway.host_attach import host_gateway_serving, launched_by_other_tenant
+    from hermes_cli.gateway import named_profile_served_by_running_multiplexer
     from hermes_constants import _expand_hermes_home, get_default_hermes_root
     resolved_home = _expand_hermes_home(str(home)).resolve()
-    host = host_multiplexer_serving(profile_name)
+    try:
+        host = host_gateway_serving(profile_name)
+    except Exception:
+        logger.debug("Host gateway probe failed for %r", profile_name, exc_info=True)
+        host = None
     if host is not None and getattr(host, "home", None) and not launched_by_other_tenant(host.home, resolved_home):
         gateway_home = Path(host.home)
     elif profile_name != "default" and named_profile_served_by_running_multiplexer(profile_name):

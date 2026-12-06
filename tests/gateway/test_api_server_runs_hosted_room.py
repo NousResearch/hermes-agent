@@ -760,11 +760,16 @@ class TestHostedRoomRuns:
         ["/v1/room-members/grants/refresh", "/v1/room-members/grants/revoke"],
     )
     async def test_grant_routes_authenticate_before_reading_the_body(
-        self, auth_adapter, path
+        self, auth_adapter, path, monkeypatch
     ):
         """A missing grant answers 401 even when the body is malformed or carries
         unexpected fields — like every sibling route, the grant is verified
         before the request body is parsed."""
+
+        async def _must_not_read(*_args, **_kwargs):
+            raise AssertionError("request body read before the grant was verified")
+
+        monkeypatch.setattr(auth_adapter, "_read_json_body", _must_not_read)
         app = _create_runs_app(auth_adapter)
         async with TestClient(TestServer(app)) as cli:
             malformed = await cli.post(

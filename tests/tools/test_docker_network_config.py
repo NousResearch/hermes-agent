@@ -181,8 +181,9 @@ def test_reuse_pulls_the_replacement_before_removing_the_old_container(monkeypat
     nothing."""
     commands = _reuse_guard_harness(monkeypatch, existing_mode="bridge", network=True,
                                     existing_image="old/image:1", image_pinned=True)
-    kinds = [tuple(c[1:3]) for c in commands]
-    assert kinds.index(("pull", "python:3.11")) < kinds.index(("rm", "existing-container-id"))
+    pulled = next(i for i, c in enumerate(commands) if c[1:3] == ["pull", "python:3.11"])
+    removed = next(i for i, c in enumerate(commands) if c[1] == "rm" and c[-1] == "existing-container-id")
+    assert pulled < removed
 
 
 def test_reuse_keeps_the_old_container_when_the_replacement_cannot_be_pulled(monkeypatch, caplog):

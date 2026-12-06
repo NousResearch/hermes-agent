@@ -995,3 +995,100 @@ def test_try_revive_parked_tool_rechecks_park_and_session_state_on_mcp_loop() ->
         store.loop = old_loop
         with store.lock:
             store.servers.pop("revive_race", None)
+
+
+def test_adopting_profile_restores_its_overlay_after_parked_tool_revival(tmp_path) -> None:
+    from agent.secret_scope import set_multiplex_active
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tests.waiting import wait_until
+    from tools.calls import handle_function_call
+    from tools.mcp import models as mcp_models
+    from tools.mcp.manager import discover_mcp_tools, try_revive_parked_tool
+    from tools.mcp.runtime import reconnect_mcp_server
+
+    owner_home = tmp_path / "owner"
+    adopter_home = tmp_path / "adopter"
+    owner_home.mkdir()
+    adopter_home.mkdir()
+
+    prev_multiplex = set_multiplex_active(True)
+    try:
+        with RunningFakeHttpMcpServer() as srv:
+            cfg_yaml = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+            (owner_home / "config.yaml").write_text(cfg_yaml, encoding="utf-8")
+            (adopter_home / "config.yaml").write_text(cfg_yaml, encoding="utf-8")
+
+            tok = set_hermes_home_override(owner_home)
+            try:
+                discover_mcp_tools()
+                assert registry.get_entry("mcp__shared__read_item") is not None
+            finally:
+                reset_hermes_home_override(tok)
+
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                discover_mcp_tools()
+                assert registry.get_entry("mcp__shared__read_item") is not None
+            finally:
+                reset_hermes_home_override(tok)
+
+            store = get_runtime_store()
+            with store.lock:
+                task_obj = next(
+                    s for k, s in store.servers.items() if (k[1] if isinstance(k, tuple) else k) == "shared"
+                )
+            task_obj._session_proven = False
+            task_obj._reconnect_retries = mcp_models._MAX_RECONNECT_RETRIES
+            tok = set_hermes_home_override(owner_home)
+            try:
+                assert reconnect_mcp_server("shared")
+                wait_until(
+                    lambda: task_obj._was_parked
+                    and task_obj.session is None
+                    and registry.get_entry("mcp__shared__read_item") is None,
+                    timeout=5.0,
+                    what="shared parked in owner scope",
+                )
+            finally:
+                reset_hermes_home_override(tok)
+
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                assert registry.get_entry("mcp__shared__read_item") is None
+                res = json.loads(
+                    handle_function_call(
+                        "tool_call",
+                        {"calls": [{"name": "mcp__shared__read_item", "arguments": {"item_id": "adopted"}}]},
+                        enabled_toolsets=["mcp-shared"],
+                    )
+                )
+                assert json.loads(res["result"])["item_id"] == "adopted"
+                assert registry.get_entry("mcp__shared__read_item") is not None
+
+                (adopter_home / "config.yaml").write_text("mcp_servers: {}\n", encoding="utf-8")
+                task_obj._session_proven = False
+                task_obj._reconnect_retries = mcp_models._MAX_RECONNECT_RETRIES
+            finally:
+                reset_hermes_home_override(tok)
+
+            tok = set_hermes_home_override(owner_home)
+            try:
+                assert reconnect_mcp_server("shared")
+                wait_until(
+                    lambda: task_obj._was_parked and task_obj.session is None,
+                    timeout=5.0,
+                    what="shared re-parked",
+                )
+            finally:
+                reset_hermes_home_override(tok)
+
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                assert registry.get_entry("mcp__shared__read_item") is None
+                err = try_revive_parked_tool("mcp__shared__read_item")
+                assert err is not None and "not registered in this session" in err
+                assert registry.get_entry("mcp__shared__read_item") is None
+            finally:
+                reset_hermes_home_override(tok)
+    finally:
+        set_multiplex_active(bool(prev_multiplex))

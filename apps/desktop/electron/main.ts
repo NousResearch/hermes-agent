@@ -291,7 +291,7 @@ import { downloadViaOauthSessionToFile, downloadViaTokenToFile } from './gateway
 import { stopGatewayBeforeUpdate } from './gateway-stop-before-update'
 import { resolveGatewayVersion } from './gateway-version'
 import { probeGatewayWebSocket } from './gateway-ws-probe'
-import { windowsGitCandidates } from './git-binary-candidates'
+import { windowsGitCandidates, windowsGitEnv } from './git-binary-candidates'
 import { registerGitIpc } from './git-ipc'
 import {
   assertExistingPathForOpen,
@@ -429,6 +429,7 @@ import { requestWithSessionCookieRecovery, type SessionCookieOwner } from './oau
 import { wireOauthSessionResponse } from './oauth-session-response'
 import { listWindowsProcesses, reapPackageRootedProcesses } from './package-process-reap'
 import {
+  bundledPayload,
   installIdForRoot,
   type PayloadInfo,
   payloadPythonPath,
@@ -3158,7 +3159,7 @@ function getVenvPython(venvRoot) {
 // resolveGitBinary — locate git.exe on Windows. A fresh installer-driven
 // install only has PortableGit under %LOCALAPPDATA%\hermes\git (never on
 // PATH), so a bare spawn('git') ENOENTs and self-update checks fail with
-// "Couldn't check for updates". PortableGit first, then UGit's bundled copy
+// "Couldn't check for updates". Bundled payload and PortableGit first, then UGit
 // (see ./git-binary-candidates), then standard Git-for-Windows locations,
 // then PATH. Cached after first probe.
 let _gitBinaryCache: string | null = null
@@ -3218,20 +3219,15 @@ function resolveGitBinary(): string | null {
     return selected
   }
 
-  const localAppData = process.env.LOCALAPPDATA || ''
-
-  // Fixed candidates + the UGit-bundled glob (a UGit install moves with every
-  // app-* version, so it can only be found by enumerating the dir). UGit's
-  // git.exe is usually on PATH, but an Explorer-launched Electron inherits the
+  // The bundled payload's Git (a Store/MSIX install has no other), fixed
+  // candidates + the UGit-bundled glob (a UGit install moves with every app-*
+  // version, so it can only be found by enumerating the dir). UGit's git.exe
+  // is usually on PATH, but an Explorer-launched Electron inherits the
   // login-time environment block and can miss it (#61494).
-  const candidates = windowsGitCandidates(
-    {
-      localAppData,
-      programFiles: process.env['ProgramFiles'] || 'C:\\Program Files',
-      programFilesX86: process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
-    },
-    { existsSync: fileExists, readdirSync: dir => fs.readdirSync(dir) }
-  )
+  const candidates = windowsGitCandidates(windowsGitEnv(process.env, bundledPayload(process.resourcesPath)?.toolsDir), {
+    existsSync: fileExists,
+    readdirSync: dir => fs.readdirSync(dir)
+  })
 
   _gitBinaryCache = candidates.find(fileExists) || findOnPath('git') || 'git'
 

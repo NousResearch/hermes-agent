@@ -42,6 +42,7 @@ export function latestChatActions(actions: ChatActions): ChatActions {
     onEdit: (...args) => actions.onEdit(...args),
     onPasteClipboardImage: (...args) => actions.onPasteClipboardImage(...args),
     onPickFiles: (...args) => actions.onPickFiles(...args),
+    onPickFilesOrPhotos: latestOptional(() => actions.onPickFilesOrPhotos),
     onPickFolders: (...args) => actions.onPickFolders(...args),
     onPickImages: (...args) => actions.onPickImages(...args),
     onReload: (...args) => actions.onReload(...args),

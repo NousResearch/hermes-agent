@@ -35,6 +35,14 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
+  githubPrLink: {
+    stateMerged: 'Gemergt',
+    stateOpen: 'Offen',
+    stateDraft: 'Entwurf',
+    stateClosed: 'Geschlossen',
+    branch: 'Branch',
+    privateRepo: 'Privates Repository'
+  },
   simplifiedAgents: simplifiedAgentsCopy['de'],
   gatewayGroupOpen: {
     opening: 'Gruppenchat wird geöffnet…',

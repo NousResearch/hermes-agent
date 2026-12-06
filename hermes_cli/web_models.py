@@ -210,6 +210,11 @@ class FsWriteText(BaseModel):
     #: The session the file was read for: its /workspace is that session's sandbox.
     session_id: Optional[str] = None
 
+
+class FsRename(BaseModel):
+    path: str
+    name: str
+
 class GitPathBody(BaseModel):
     path: str
 

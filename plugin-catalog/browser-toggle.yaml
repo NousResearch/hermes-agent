@@ -1,13 +1,13 @@
-# Browser Toggle — one left-rail button that opens and hides the built-in browser.
+# Browser Toggle — one globe button that opens and hides the built-in browser.
 name: browser-toggle
 repo: https://github.com/jcperdomoybarra/web-browser-button-plugin
-sha: 86be43add159b24a09fe6699fdaa4a4c1581c493
-description: "One globe button in the left icon rail that opens and hides the built-in browser: the same action as Ctrl+Shift+L, run through ctx.runAction('view.showBrowser'). Label follows the active UI language. Front-end only: no agent calls, no network, no API keys. Disclosure — the rail only takes page destinations, so the button opens an empty /browser-toggle page that immediately steps back in history and then toggles the browser; the layout flickers briefly on each click."
+sha: 5a689f95cd903f2ebefd20754b1a99f82f4deec2
+description: "One globe button that opens and hides the built-in browser: the same action as Ctrl+Shift+L (Cmd+Shift+L on macOS), run through ctx.runAction('view.showBrowser') with a shortcut fallback on older hosts. Classic shell: in the titlebar, as in v1. Redesigned shell: in the left icon rail. Label follows the active UI language. Front-end only: no agent calls, no network, no API keys. Disclosure — on the redesigned shell the rail only takes page destinations, so the button opens an empty /browser-toggle page that immediately steps back in history and then toggles the browser; the layout flickers briefly on each click and the current page's scroll position resets."
 maintainer: jcperdomoybarra
 tier: community
 category: desktop
-requires_hermes: ">=0.23.6"
-version: "2.0.0"
+requires_hermes: ">=0.21.6"
+version: "2.0.1"
 readme: true
 capabilities:
   provides_tools: []

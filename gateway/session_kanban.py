@@ -431,7 +431,7 @@ def _run_task_turns(agent, frame, history, context):
     # the honest exit path without re-entering the model under an unprovable claim.
     if not context['goal_mode'] or turn_exit_code(result, kanban_worker=True) != 0:
         return result
-    from hermes_cli.goals import run_kanban_goal_loop, DEFAULT_MAX_TURNS
+    from hermes_cli.goals import run_kanban_goal_loop, configured_kanban_max_turns
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect_closing
     def status():
@@ -446,6 +446,7 @@ def _run_task_turns(agent, frame, history, context):
                                         turn_author=KANBAN_TURN_AUTHOR)
         return result.get('final_response', '')
     run_kanban_goal_loop(task_id=context['task_id'], goal_text=context['goal_text'], run_turn=turn,
-        task_status_fn=status, block_fn=block, max_turns=context['goal_max_turns'] or DEFAULT_MAX_TURNS,
+        task_status_fn=status, block_fn=block,
+        max_turns=context['goal_max_turns'] or configured_kanban_max_turns(),
         first_response=result.get('final_response', ''))
     return result

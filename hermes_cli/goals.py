@@ -30,6 +30,29 @@ logger = logging.getLogger(__name__)
 # ── Constants & defaults ──────────────────────────────────────────────
 
 DEFAULT_MAX_TURNS = 20
+# Kanban goal-mode cards that do not carry their own ``goal_max_turns`` used to fall back to
+# DEFAULT_MAX_TURNS (20) even when ``goals.max_turns`` said otherwise. Resolve the fallback from
+# config instead, with this value when the key is absent/invalid.
+DEFAULT_KANBAN_MAX_TURNS = 40
+
+
+def configured_kanban_max_turns(default: int = DEFAULT_KANBAN_MAX_TURNS) -> int:
+    """``goals.max_turns`` from config.yaml, else *default* (40).
+
+    Only the kanban goal-loop fallback uses this: an interactive ``/goal`` already reads the same
+    key via ``GoalState``. Invalid/absent values fall back instead of raising, so a typo in the
+    config can never brick a worker.
+    """
+    try:
+        from hermes_cli.config import load_config
+
+        value = (load_config() or {}).get("goals") or {}
+        turns = int(value.get("max_turns") or 0)
+    except Exception:
+        return default
+    return turns if turns > 0 else default
+
+
 DEFAULT_JUDGE_TIMEOUT = 30.0
 # Judge output budget. Reasoning models burn hidden-reasoning tokens before the visible one-line
 # JSON verdict; 200 (the original) reliably truncated it and tripped the auto-pause. 4096 covers
@@ -1749,6 +1772,7 @@ __all__ = [
     "CONTINUATION_PROMPT_TEMPLATE",
     "CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE",
     "CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE",
+    "DEFAULT_KANBAN_MAX_TURNS",
     "DEFAULT_MAX_TURNS",
     "DRAFT_CONTRACT_SYSTEM_PROMPT",
     "JUDGE_USER_PROMPT_TEMPLATE",
@@ -1761,6 +1785,7 @@ __all__ = [
     "GoalManager",
     "GoalState",
     "clear_goal",
+    "configured_kanban_max_turns",
     "draft_contract",
     "judge_goal",
     "load_goal",

@@ -802,7 +802,7 @@ Local-first memory server shared with other coding agents. The provider recalls 
 |---|---|
 | **Best for** | Local, self-hosted memory shared by Hermes and other coding agents, with per-profile isolation |
 | **Requires** | `hermes plugins install agentmemory`; a running AgentMemory server (`npx -y @agentmemory/agentmemory`, Node.js 20+) |
-| **Data storage** | Local AgentMemory server (`~/.agentmemory`) or your own remote server |
+| **Data storage** | Local AgentMemory server (its data directory on your machine) or your own remote server over HTTPS |
 | **Cost** | Free (open-source, Apache-2.0) |
 
 **Tools:** `memory_save` (store a memory), `memory_recall` (keyword recall), `memory_search` (search that can also use vector and graph matches)

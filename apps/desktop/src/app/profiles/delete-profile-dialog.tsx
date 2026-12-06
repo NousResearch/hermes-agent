@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 import type { ProfileScope } from '@/api/client'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { PathText } from '@/components/ui/path-text'
@@ -25,6 +27,7 @@ type DeleteProfileOwnership = { owner: ProfileOwnerRoute; scope?: never } | { ow
 // Enter-to-confirm + busy/done/error from the shared dialog. The single choke
 // point for every delete entry point (rail + Profiles view).
 export function DeleteProfileDialog({
+  copy,
   gatewayLabel,
   profile,
   onClose,
@@ -40,6 +43,12 @@ export function DeleteProfileDialog({
   onClose: () => void
   onDeleted?: () => Promise<void> | void
   open: boolean
+  /** The agent page's own wording: names the agent and says what the folder takes with it. */
+  copy?: {
+    confirmLabel?: string
+    description?: ReactNode
+    title?: ReactNode
+  }
 } & DeleteProfileOwnership) {
   const { t } = useI18n()
   const p = t.profiles
@@ -48,9 +57,9 @@ export function DeleteProfileDialog({
   return (
     <ConfirmDialog
       busyLabel={p.deleting}
-      confirmLabel={t.common.delete}
+      confirmLabel={copy?.confirmLabel ?? t.common.delete}
       description={
-        profile ? (
+        copy?.description ?? (profile ? (
           <>
             {p.deleteDescPrefix}
             <span className={cn('font-medium text-foreground', redesign && 'break-words')}>{profile.name}</span>
@@ -63,7 +72,7 @@ export function DeleteProfileDialog({
             )}
             {p.deleteDescSuffix}
           </>
-        ) : null
+        ) : null)
       }
       destructive
       doneLabel={p.deleted}
@@ -120,7 +129,7 @@ export function DeleteProfileDialog({
         }
       }}
       open={open}
-      title={p.deleteTitle}
+      title={copy?.title ?? p.deleteTitle}
     />
   )
 }

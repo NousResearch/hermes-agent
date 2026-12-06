@@ -245,7 +245,13 @@ export function installBrowserDesktopBridge(): boolean {
         }
       }
     }),
-    ...createBrowserProfileBridge({ basePath: bootstrap.basePath, currentProfile, openWindow }),
+    ...createBrowserProfileBridge({
+      basePath: bootstrap.basePath,
+      bootstrap: activeBootstrap,
+      bootstrapFor: relays ? bootstrapFor : undefined,
+      currentProfile,
+      openWindow
+    }),
     uiPreferences: createBrowserUiPreferences(api),
     zoom: createBrowserZoom(bootstrap.basePath)
   }

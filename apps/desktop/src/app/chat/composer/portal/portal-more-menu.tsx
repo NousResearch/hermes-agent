@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useNavigate } from 'react-router'
 
-import { agentSettingsHref } from '@/app/agent-settings/settings-routes'
+import { agentSettingsFullHref } from '@/app/agent-settings/settings-routes'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -148,7 +148,7 @@ export function PortalMoreMenu({
           className={dropdownMenuRow}
           onSelect={() => {
             void navigate(
-              agentSettingsHref(
+              agentSettingsFullHref(
                 { connectionId, profile: (profile || activeProfile || 'default').trim() || 'default' },
                 'voice'
               )

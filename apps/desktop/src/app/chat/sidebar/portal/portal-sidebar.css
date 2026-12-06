@@ -805,7 +805,7 @@ button.portal-section-title:hover {
   color: var(--ui-text-tertiary);
 }
 
-/* The leading glyph slot: quiet 5px dot when settled, SVG spinner/dotted ring or static dot when live. */
+/* The leading glyph slot: empty when settled (HADESK-443), SVG spinner/dotted ring or static dot when live. */
 .portal-row-mark {
   display: inline-flex;
   flex-shrink: 0;

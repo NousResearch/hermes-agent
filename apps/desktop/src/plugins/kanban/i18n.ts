@@ -50,6 +50,37 @@ type KanbanMessages = {
   allTenants: string
   showArchived: string
   groupRunning: string
+  dependencyLinesOff: string
+  dependencyLinesHover: string
+  dependencyLinesAlways: string
+  dependencyLegendTitle: string
+  dependencyLegendUpstream: string
+  dependencyLegendDownstream: string
+  dependencyLegendLateral: string
+  dependencyLegendClamped: string
+  dependencyLegendNotHighlighted: string
+  dependencyScopeLabel: string
+  dependencyScopeOn: string
+  dependencyScopeOff: string
+  dependencyScopeShortcutLabel: string
+  dependencyScopeKeysHelp: (key: string) => string
+  dependencyPinLabel: string
+  dependencyUnpinLabel: string
+  dependencyPinnedLabel: string
+  dependencyPinShortcutLabel: string
+  dependencyPinKeysHelp: (pin: string) => string
+  dependencyReturnShortcutLabel: string
+  dependencyReturnKeysHelp: (key: string) => string
+  dependencyNavBackLabel: (source: string, pos: number, total: number) => string
+  dependencyNavAnnounce: (pos: number, total: number, title: string) => string
+  dependencyNavGroupLabel: () => string
+  dependencyNavPrevLabel: (pos: number, total: number) => string
+  dependencyNavNextLabel: (pos: number, total: number) => string
+  dependencyNavTotalTip: (total: number) => string
+  dependencyNavPositionTip: (pos: number, total: number) => string
+  dependencyStepKeysHelp: (prev: string, next: string) => string
+  dependencyPreviousShortcutLabel: string
+  dependencyNextShortcutLabel: string
   nSelected: (n: number) => string
   moveToShort: string
   assign: string
@@ -281,6 +312,38 @@ export const en: KanbanMessages = {
   allTenants: 'All tenants',
   showArchived: 'Show archived',
   groupRunning: 'Group Running by profile',
+  dependencyLinesOff: 'Dependency lines: off',
+  dependencyLinesHover: 'Dependency lines: on hover',
+  dependencyLinesAlways: 'Dependency lines: always',
+  dependencyLegendTitle: 'Dependency legend',
+  dependencyLegendUpstream: 'Upstream: blocks the hovered card (dashed: through another card)',
+  dependencyLegendDownstream: 'Downstream: depends on the hovered card (dashed: through another card)',
+  dependencyLegendLateral: 'Other link of the group',
+  dependencyLegendClamped: 'End out of view',
+  dependencyLegendNotHighlighted: 'Link not highlighted',
+  dependencyScopeLabel: 'Whole group',
+  dependencyScopeOn: 'on',
+  dependencyScopeOff: 'off',
+  dependencyScopeShortcutLabel: 'Show or hide the whole dependency group',
+  dependencyScopeKeysHelp: (key: string) => `${key}: show or hide the whole group`,
+  dependencyPinLabel: 'Pin the links of this card',
+  dependencyUnpinLabel: 'Unpin',
+  dependencyPinnedLabel: 'Pinned:',
+  dependencyPinShortcutLabel: "Pin or release the hovered card's dependency lines",
+  dependencyPinKeysHelp: (pin: string) => `${pin}: pin or unpin the hovered card, Esc: unpin`,
+  dependencyReturnShortcutLabel: 'Back to the source card of the linked cards',
+  dependencyReturnKeysHelp: (key: string) => `${key}: back to the source card`,
+  dependencyNavBackLabel: (source: string, pos: number, total: number) =>
+    `Back to the source card: ${source} (${pos} of ${total})`,
+  dependencyNavAnnounce: (pos: number, total: number, title: string) => `${pos} of ${total}: ${title}`,
+  dependencyNavGroupLabel: () => 'Linked cards off screen',
+  dependencyNavPrevLabel: (pos: number, total: number) => `Previous linked card (${pos} of ${total})`,
+  dependencyNavNextLabel: (pos: number, total: number) => `Next linked card (${pos} of ${total})`,
+  dependencyNavTotalTip: (total: number) => `${total} linked cards off screen`,
+  dependencyNavPositionTip: (pos: number, total: number) => `${pos} of ${total} linked cards off screen`,
+  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}: step through linked cards off screen`,
+  dependencyPreviousShortcutLabel: 'Previous linked card',
+  dependencyNextShortcutLabel: 'Next linked card',
   nSelected: n => `${n} selected`,
   moveToShort: 'Move to',
   assign: 'Assign',
@@ -513,6 +576,38 @@ const ja: KanbanMessages = {
   allTenants: 'すべてのテナント',
   showArchived: 'アーカイブを表示',
   groupRunning: '実行中をプロフィールでグループ化',
+  dependencyLinesOff: '依存線: オフ',
+  dependencyLinesHover: '依存線: ホバー時のみ',
+  dependencyLinesAlways: '依存線: 常に表示',
+  dependencyLegendTitle: '依存線の凡例',
+  dependencyLegendUpstream: '上流: ホバー中のカードをブロック (破線: 別のカード経由の間接)',
+  dependencyLegendDownstream: '下流: ホバー中のカードに依存 (破線: 別のカード経由の間接)',
+  dependencyLegendLateral: 'グループ内のその他の依存',
+  dependencyLegendClamped: '表示範囲外の端',
+  dependencyLegendNotHighlighted: '強調されていない依存',
+  dependencyScopeLabel: 'グループ全体',
+  dependencyScopeOn: 'オン',
+  dependencyScopeOff: 'オフ',
+  dependencyScopeShortcutLabel: 'ホバー中のカードの依存線グループ全体を表示／非表示',
+  dependencyScopeKeysHelp: (key: string) => `${key}: グループ全体を表示／非表示`,
+  dependencyPinLabel: 'このカードの依存線を固定',
+  dependencyUnpinLabel: '固定を解除',
+  dependencyPinnedLabel: '固定中:',
+  dependencyPinShortcutLabel: 'ホバー中のカードの依存線を固定／解除',
+  dependencyPinKeysHelp: (pin: string) => `${pin}: ホバー中のカードを固定／解除、Esc: 固定を解除`,
+  dependencyReturnShortcutLabel: '連結カードの移動元カードに戻る',
+  dependencyReturnKeysHelp: (key: string) => `${key}: 移動元カードに戻る`,
+  dependencyNavBackLabel: (source: string, pos: number, total: number) =>
+    `移動元カードに戻る: ${source}（${pos} / ${total}）`,
+  dependencyNavAnnounce: (pos: number, total: number, title: string) => `${pos} / ${total}: ${title}`,
+  dependencyNavGroupLabel: () => '画面外の連結カード',
+  dependencyNavPrevLabel: (pos: number, total: number) => `前の連結カード（${pos}/${total}）`,
+  dependencyNavNextLabel: (pos: number, total: number) => `次の連結カード（${pos}/${total}）`,
+  dependencyNavTotalTip: (total: number) => `画面外にある連結カード：${total}件`,
+  dependencyNavPositionTip: (pos: number, total: number) => `画面外にある連結カード：${total}件中${pos}件目`,
+  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}：画面外の連結カードを順にたどる`,
+  dependencyPreviousShortcutLabel: '前の連結カード',
+  dependencyNextShortcutLabel: '次の連結カード',
   nSelected: n => `${n} 件選択中`,
   moveToShort: '移動',
   assign: '割り当て',
@@ -743,6 +838,38 @@ const zh: KanbanMessages = {
   allTenants: '所有租户',
   showArchived: '显示已归档',
   groupRunning: '按配置档分组运行中',
+  dependencyLinesOff: '依赖线：关闭',
+  dependencyLinesHover: '依赖线：悬停时显示',
+  dependencyLinesAlways: '依赖线：始终显示',
+  dependencyLegendTitle: '依赖线图例',
+  dependencyLegendUpstream: '上游：阻塞悬停的卡片（虚线：经另一张卡片的间接）',
+  dependencyLegendDownstream: '下游：依赖悬停的卡片（虚线：经另一张卡片的间接）',
+  dependencyLegendLateral: '同组的其他依赖',
+  dependencyLegendClamped: '端点在可视区域外',
+  dependencyLegendNotHighlighted: '未高亮的依赖',
+  dependencyScopeLabel: '整个分组',
+  dependencyScopeOn: '开',
+  dependencyScopeOff: '关',
+  dependencyScopeShortcutLabel: '显示或隐藏悬停卡片的整个依赖组',
+  dependencyScopeKeysHelp: (key: string) => `${key}：显示或隐藏整个分组`,
+  dependencyPinLabel: '固定此卡片的依赖线',
+  dependencyUnpinLabel: '取消固定',
+  dependencyPinnedLabel: '已固定：',
+  dependencyPinShortcutLabel: '固定或取消悬停卡片的依赖线',
+  dependencyPinKeysHelp: (pin: string) => `${pin}：固定或取消悬停的卡片，Esc：取消固定`,
+  dependencyReturnShortcutLabel: '返回关联卡片的来源卡片',
+  dependencyReturnKeysHelp: (key: string) => `${key}：返回来源卡片`,
+  dependencyNavBackLabel: (source: string, pos: number, total: number) =>
+    `返回来源卡片：${source}（${pos} / ${total}）`,
+  dependencyNavAnnounce: (pos: number, total: number, title: string) => `${pos} / ${total}：${title}`,
+  dependencyNavGroupLabel: () => '屏幕外的关联卡片',
+  dependencyNavPrevLabel: (pos: number, total: number) => `上一张关联卡片（${pos}/${total}）`,
+  dependencyNavNextLabel: (pos: number, total: number) => `下一张关联卡片（${pos}/${total}）`,
+  dependencyNavTotalTip: (total: number) => `屏幕外有 ${total} 张关联卡片`,
+  dependencyNavPositionTip: (pos: number, total: number) => `屏幕外的关联卡片：第 ${pos} 张，共 ${total} 张`,
+  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}：依次切换屏幕外的关联卡片`,
+  dependencyPreviousShortcutLabel: '上一张关联卡片',
+  dependencyNextShortcutLabel: '下一张关联卡片',
   nSelected: n => `已选择 ${n} 个`,
   moveToShort: '移动到',
   assign: '分配',
@@ -971,6 +1098,38 @@ const zhHant: KanbanMessages = {
   allTenants: '所有租戶',
   showArchived: '顯示已封存',
   groupRunning: '依設定檔分組執行中',
+  dependencyLinesOff: '依賴線：關閉',
+  dependencyLinesHover: '依賴線：懸停時顯示',
+  dependencyLinesAlways: '依賴線：始終顯示',
+  dependencyLegendTitle: '依賴線圖例',
+  dependencyLegendUpstream: '上游：阻塞懸停的卡片（虛線：經另一張卡片的間接）',
+  dependencyLegendDownstream: '下游：依賴懸停的卡片（虛線：經另一張卡片的間接）',
+  dependencyLegendLateral: '同組的其他依賴',
+  dependencyLegendClamped: '端點在可視區域外',
+  dependencyLegendNotHighlighted: '未強調的依賴',
+  dependencyScopeLabel: '整個分組',
+  dependencyScopeOn: '開',
+  dependencyScopeOff: '關',
+  dependencyScopeShortcutLabel: '顯示或隱藏懸停卡片的整個依賴組',
+  dependencyScopeKeysHelp: (key: string) => `${key}：顯示或隱藏整個分組`,
+  dependencyPinLabel: '固定此卡片的依賴線',
+  dependencyUnpinLabel: '取消固定',
+  dependencyPinnedLabel: '已固定：',
+  dependencyPinShortcutLabel: '固定或取消懸停卡片的依賴線',
+  dependencyPinKeysHelp: (pin: string) => `${pin}：固定或取消懸停的卡片，Esc：取消固定`,
+  dependencyReturnShortcutLabel: '返回關聯卡片的來源卡片',
+  dependencyReturnKeysHelp: (key: string) => `${key}：返回來源卡片`,
+  dependencyNavBackLabel: (source: string, pos: number, total: number) =>
+    `返回來源卡片：${source}（${pos} / ${total}）`,
+  dependencyNavAnnounce: (pos: number, total: number, title: string) => `${pos} / ${total}：${title}`,
+  dependencyNavGroupLabel: () => '螢幕外的關聯卡片',
+  dependencyNavPrevLabel: (pos: number, total: number) => `上一張關聯卡片（${pos}/${total}）`,
+  dependencyNavNextLabel: (pos: number, total: number) => `下一張關聯卡片（${pos}/${total}）`,
+  dependencyNavTotalTip: (total: number) => `螢幕外有 ${total} 張關聯卡片`,
+  dependencyNavPositionTip: (pos: number, total: number) => `螢幕外的關聯卡片：第 ${pos} 張，共 ${total} 張`,
+  dependencyStepKeysHelp: (prev: string, next: string) => `${prev}/${next}：依序切換螢幕外的關聯卡片`,
+  dependencyPreviousShortcutLabel: '上一張關聯卡片',
+  dependencyNextShortcutLabel: '下一張關聯卡片',
   nSelected: n => `已選取 ${n} 個`,
   moveToShort: '移至',
   assign: '指派',

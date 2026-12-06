@@ -110,9 +110,9 @@ async def test_authority_route_refuses_a_wake_when_the_drain_starts_during_admis
     await start_human_turn(runner, adapter, authority, source, None)
     snapshot = automation.snapshot_automation
 
-    def snapshot_then_drain(*args, **kwargs):
+    async def snapshot_then_drain(*args, **kwargs):
         # admit_automation has passed its first admission check; /restart begins before the write.
-        result = snapshot(*args, **kwargs)
+        result = await snapshot(*args, **kwargs)
         runner._draining = True
         return result
 

@@ -3,6 +3,7 @@
 Reuse the private native route envelope and FIFO, retaining nonhuman turn semantics.
 A producer ACK means committed input, not successful inference or outbound delivery.
 """
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -64,6 +65,15 @@ def completion_admission(runner, event):
             from gateway.session_authority import admission_row
             return admission_row(row)
     return None
+
+
+async def committed_completion(runner, event):
+    """``completion_admission`` on a worker thread: it resolves the route through the store and decodes
+    the owner's whole admission history. On the loop thread a long history stalled the gateway past its
+    liveness watchdog, which exits 75 mid-turn, so the session's in-flight turn comes back fenced
+    ``unknown`` and everything queued behind it waits. The profile scope is context-local and rides the
+    hop, as for the tick's own lookup (``_process_completed``)."""
+    return await asyncio.to_thread(completion_admission, runner, event)
 
 
 async def deliver_heartbeat(runner, event):
@@ -527,7 +537,7 @@ def wake_route_envelope(authority, entry, requester_user_id=None):
     return None
 
 
-def snapshot_automation(authority, adapter, event, identity):
+async def snapshot_automation(authority, adapter, event, identity):
     runner = authority.runner
     if (not event.internal or event.message_type != MessageType.TEXT or event.is_command()
             or not isinstance(event.text, str) or not identity
@@ -542,7 +552,13 @@ def snapshot_automation(authority, adapter, event, identity):
         return snapshot_local_automation(authority, adapter, event, identity, entry)
     from gateway.session_envelope import restore_native
     owner = authority.logical_owner(entry.session_id)
-    envelope = wake_route_envelope(authority, entry, event.metadata.get('requester_user_id'))
+    # The envelope read decodes the route's whole admission history, for each reset ancestor it walks:
+    # off the loop, as ``completion_admission`` (``committed_completion``) and ``_process_completed`` are.
+    envelope = await asyncio.to_thread(wake_route_envelope, authority, entry, event.metadata.get('requester_user_id'))
+    # The read yielded: a /new that rotated the route meanwhile already moved its queued wakes
+    # (``move_route_wakes``) and this one was not among them. Refuse it (``admission_conflict``, which
+    # producers retry) rather than commit it to the conversation the chat left.
+    _owner(runner, event, authority)
     if envelope is None:
         raise AuthorityRefusal('not_found')
     # Persisted origins deliberately omit relay trust. Borrow only an exact
@@ -721,7 +737,7 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
     batch absorbs (``QueuedFold``), given the tick admission ids it may sit behind. ``replay``: an
     ``AdmissionReplay`` the write stamps with created-versus-existing."""
     authority._require_admission_open()
-    payload, entry = snapshot_automation(authority, adapter, event, identity)
+    payload, entry = await snapshot_automation(authority, adapter, event, identity)
     from gateway.session_authority import LiveSession
     sid = (payload.get('local_automation_v1') or payload['native_text_v1']['automation'])['owner']
     ref = SessionRef(authority.profile_id, sid)
@@ -991,7 +1007,8 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
         await authority.admit_automation(adapter, event, identity, replay=replay)
         return True
     from gateway.session_envelope import restore_native
-    envelope = committed_route_envelope(authority, entry)
+    # A whole-history read, and a forever loop's history grows by a row per tick: off the loop.
+    envelope = await asyncio.to_thread(committed_route_envelope, authority, entry)
     if envelope is None:
         return False
     # The route's committed source, which ``snapshot_automation`` re-derives and compares.

@@ -14,6 +14,7 @@ import { chatMessageText } from '@/lib/chat-messages'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { triggerHaptic } from '@/lib/haptics'
+import { useShortViewport } from '@/lib/short-viewport'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
@@ -80,6 +81,7 @@ import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
+import { useComposerModelMenuOpen } from './model-pill'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
 import { enterLocked, pausedReplyControls } from './paused-reply'
 import { ClassicComposerBody } from './portal/classic-composer-body'
@@ -98,6 +100,7 @@ import {
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
 import { SendTargetHint } from './send-target-hint'
+import { shortHeightCollapse } from './short-height'
 import { ComposerStatusStack } from './status-stack'
 import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
 import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
@@ -582,6 +585,10 @@ export function ChatBar({
     editorRef,
     poppedOut
   })
+
+  const shortViewport = useShortViewport()
+  // This composer's OWN menu, not "a" menu: a neighbour's open picker must not keep this row expanded.
+  const modelMenuOpen = useComposerModelMenuOpen(scope.target)
 
   const hasComposerPayload = hasText || attachments.length > 0
   const { cardWaiting } = useCardWaitingSubmit(sessionId ?? null, busy, hasComposerPayload)
@@ -1340,7 +1347,9 @@ export function ChatBar({
       foldVoice={foldVoice}
       hasComposerPayload={hasComposerPayload}
       hideModelPill={guidedChat}
-      minimal={minimal || chatOnboardingSolo}
+      // Fold the control row on short viewports when closed, but keep THIS composer's
+      // already-open model menu mounted so a raised keyboard does not unmount it mid-pick.
+      minimal={minimal || chatOnboardingSolo || shortHeightCollapse(shortViewport, modelMenuOpen)}
       onDictate={dictate}
       onQueue={() => {
         // Queueing clears the draft too, so the list over it closes with it.

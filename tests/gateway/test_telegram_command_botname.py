@@ -77,11 +77,49 @@ def test_prose_mention_cleanup_is_unchanged():
 
 
 @pytest.mark.parametrize("text, expected", [
+    ("@hermes_bot, summarize this", "summarize this"),
+    ("@hermes_bot @hermes_bot: summarize this", "summarize this"),
+    ("thanks @hermes_bot", "thanks"),
+    ("thanks @hermes_bot @hermes_bot", "thanks"),
+    ("Shazam rate-limits hard, but @hermes_bot copes", "Shazam rate-limits hard, but Hermes copes"),
+    ("ask @HERMES_BOT, she knows", "ask Hermes, she knows"),
+    ("@hermes_bot did @hermes_bot already answer?", "did Hermes already answer?"),
+    ("короче шазам рейтлимитит люто, но @hermes_bot вивозе", "короче шазам рейтлимитит люто, но Hermes вивозе"),
+    ("@hermes_bot", "@hermes_bot"),
+    ("😀 @hermes_bot 2", "😀 2"),
+    ("see /new@hermes_bot/log.txt now", "see /new/log.txt now"),
+])
+def test_mid_sentence_mention_becomes_the_display_name(text, expected):
+    adapter = _make_adapter(require_mention=True)
+    adapter._bot = SimpleNamespace(id=999, username="hermes_bot", first_name="Hermes")
+    assert adapter._clean_bot_trigger_text(text) == expected
+
+
+def test_mid_sentence_mention_without_a_display_name_keeps_the_handle():
+    adapter = _make_adapter(require_mention=True)
+    assert adapter._clean_bot_trigger_text("but @hermes_bot copes") == "but @hermes_bot copes"
+
+
+def test_display_name_that_raises_before_initialize_keeps_the_handle():
+    class _Uninitialized:
+        username = "hermes_bot"
+
+        @property
+        def first_name(self):
+            raise RuntimeError("Bot is not properly initialized")
+
+    adapter = _make_adapter(require_mention=True)
+    adapter._bot = _Uninitialized()
+    assert adapter._clean_bot_trigger_text("but @hermes_bot copes") == "but @hermes_bot copes"
+    assert adapter._clean_bot_trigger_text("thanks @hermes_bot") == "thanks"
+
+
+@pytest.mark.parametrize("text, expected", [
     ("@hermes_bot /new@hermes_bot/log.txt", "/new/log.txt"),
     ("/new@hermes_bot/log.txt", "/new /log.txt"),
     ("@hermes_bot /new@alice/log.txt is missing", "/new@alice/log.txt is missing"),
     ("/file.txt is missing", "/file.txt is missing"),
-    ("/file-name.txt mentions @hermes_bot here", "/file-name.txt mentions here"),
+    ("/file-name.txt mentions @hermes_bot here", "/file-name.txt mentions @hermes_bot here"),
     ("@hermes_bot , @ops_bot are you both listening?", "@hermes_bot , @ops_bot are you both listening?"),
     ("@hermes_bot", "@hermes_bot"),
     ("@hermes_bot, summarize this", "summarize this"),

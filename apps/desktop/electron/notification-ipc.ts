@@ -178,7 +178,9 @@ export function registerNativeNotifications({
   })
   // Read-only, so the renderer can tell ahead of time whether `hermes:notify` could show anything.
   // Linux asks the session bus for a notification service each time it is asked.
-  ipcMain.handle('hermes:notify:supported', () => (isLinux ? getLinuxNotifications().then(linux => linux.available()) : supported()))
+  ipcMain.handle('hermes:notify:supported', () =>
+    isLinux ? getLinuxNotifications().then(linux => linux.available()) : supported()
+  )
 
   return {
     dispose: () => {

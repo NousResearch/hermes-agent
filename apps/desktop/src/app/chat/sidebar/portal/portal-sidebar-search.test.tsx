@@ -15,9 +15,7 @@ function SearchHarness() {
   return (
     <>
       <PortalSidebarHead search={search} />
-      {search.open && (
-        <PortalSidebarSearchField onChange={setQuery} pending={false} query={query} search={search} />
-      )}
+      {search.open && <PortalSidebarSearchField onChange={setQuery} pending={false} query={query} search={search} />}
       <output data-testid="query">{query}</output>
     </>
   )

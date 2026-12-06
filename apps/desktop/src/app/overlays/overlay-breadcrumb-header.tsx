@@ -81,7 +81,9 @@ export function OverlayBreadcrumbHeader({
     // Classic only: this row rides up under the overlay card's titlebar drag
     // band and never scrolls, so its breadcrumb links and trailing controls
     // carve the band out.
-    <div className={cn('mb-3 flex shrink-0 items-start justify-between gap-3 [-webkit-app-region:no-drag]', PAGE_INSET_X)}>
+    <div
+      className={cn('mb-3 flex shrink-0 items-start justify-between gap-3 [-webkit-app-region:no-drag]', PAGE_INSET_X)}
+    >
       <nav aria-label={group.label} className="flex min-w-0 items-center gap-1.5 text-xs text-(--ui-text-tertiary)">
         <span className="shrink-0">{rootLabel}</span>
         <ChevronRight aria-hidden className="size-3 shrink-0" />

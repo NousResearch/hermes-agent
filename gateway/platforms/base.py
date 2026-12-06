@@ -198,25 +198,6 @@ def should_send_media_as_audio(platform, ext: str, is_voice: bool = False) -> bo
     return is_voice or normalized_ext in _TELEGRAM_AUDIO_ATTACHMENT_EXTS
 
 
-def build_auto_tts_output_path(platform) -> str:
-    """Unique temp output path for gateway auto-TTS: ``.ogg`` for ``OPUS_VOICE_PLATFORMS``
-    (the tool's ``_repair_ogg_container`` then guarantees real Opus bytes), else ``.mp3``.
-    Platform-awareness lives HERE because ``_clear_session_env`` wipes the TTS tool's
-    ``HERMES_SESSION_PLATFORM`` contextvar before the post-handler auto-TTS block runs.
-
-    Platforms whose native voice bubbles require Ogg/Opus (``tools.tts_tool.OPUS_VOICE_PLATFORMS`` — the
-    single source of truth) get an explicit ``.ogg`` path; the tool's central container repair
-    (``_repair_ogg_container``) then guarantees real Ogg/Opus bytes for every provider, including MP3-only
-    backends like Edge TTS. Everything else keeps the MP3 default. See #36685, #57049.
-    """
-    from tools.tts_tool import wants_opus_voice
-    ext = "ogg" if wants_opus_voice(_platform_name(platform)) else "mp3"
-    audio_path = os.path.join(
-        tempfile.gettempdir(), "hermes_voice", f"tts_reply_{uuid.uuid4().hex[:12]}.{ext}")
-    os.makedirs(os.path.dirname(audio_path), exist_ok=True)
-    return audio_path
-
-
 def utf16_len(s: str) -> int:
     """UTF-16 code units in *s* — Telegram's 4 096 limit counts those, so astral chars
     (emoji, CJK Ext B) cost **two** units although Python's ``len()`` counts one.
@@ -439,7 +420,9 @@ from gateway.platforms.base_exec_approval import (
     card_shows_whole_command, render_exec_approval)
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.platforms.base_auto_tts import (  # build_auto_tts_output_path re-exported: run_voice and tests import it from here
+    build_auto_tts_output_path, synthesize_auto_tts, tts_caption_for, wants_auto_tts)
+from gateway.platforms.event import FINAL_TEXT_DELIVERED_ATTR, MessageEvent, MessageType, ProcessingOutcome
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
@@ -4018,31 +4001,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         lo, hi = bounds
         return random.uniform(lo / 1000.0, hi / 1000.0)
 
-    async def _synthesize_auto_tts(self, text_content: str, source: Optional[SessionSource] = None,
-                                   ) -> tuple[list[str], Optional[str]]:
-        """``(existing_paths, requested_path)``, synthesized in ``source``'s profile scope (the turn's
-        scope is gone post-handler); platform-aware path built HERE (HERMES_SESSION_PLATFORM is cleared)."""
-        from gateway.platforms.base_auto_tts import synthesize_auto_tts
-        return await synthesize_auto_tts(self, text_content, source, build_auto_tts_output_path)
-
-    def _wants_auto_tts(self, event: MessageEvent, session_key: str, interrupt_event: asyncio.Event,
-                        text_content: str, media_files: list) -> bool:
-        """Auto-TTS on voice input (voice-first), gated by /voice or voice.auto_tts;
-        skipped when streaming TTS already delivered audio this turn."""
-        generation = getattr(interrupt_event, "_hermes_run_generation", None)
-        return bool(
-            self._should_auto_tts_for_chat(event.source.chat_id)
-            and event.message_type == MessageType.VOICE and text_content and not media_files
-            and not self._streaming_tts_turn_completed(session_key, generation, event=event))
-
     async def _play_tts_file(
         self, event: MessageEvent, text_content: str, tts_path: str, first: bool,
         metadata: dict[str, Any], record_delivery: Callable) -> bool:
         """Play one synthesized TTS file. Returns True when the ORIGINAL reply text rode
         along as a Telegram caption (first file, ≤1024 chars) so the text send is skipped."""
-        caption = None
-        if first and self.platform == Platform.TELEGRAM and text_content and text_content[:1024] == text_content:
-            caption = text_content
+        caption = tts_caption_for(self, text_content, first)
         tts_result = await self.play_tts(
             chat_id=event.source.chat_id, audio_path=tts_path, caption=caption, metadata=metadata)
         record_delivery(tts_result)
@@ -4331,6 +4295,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         _thread_metadata = _thread_metadata_for_event(event)
         _typing_metadata = typing_metadata_for_turn(self, event.source.chat_id, _reply_anchor_for_event(event), _thread_metadata)
         typing_task = self._start_typing_refresh(event, interrupt_event, _typing_metadata)
+        # The runner's detached voice reply (``_spawn_voice_reply_task``) parks on this gate so its
+        # synthesis starts only once the final text is on its way. Armed per pass (a re-queued
+        # event is processed again); the finally below releases it on every exit — nothing sent,
+        # send raised, cancelled — so the audio task is never stranded.
+        setattr(event, FINAL_TEXT_DELIVERED_ATTR, asyncio.Event())
         generation = None
         try:
             handler = self._message_handler
@@ -4355,45 +4324,69 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 response = None
             if not response:
                 logger.debug("[%s] Handler returned empty/None response for %s", self.name, event.source.chat_id)
+                # Streamed or silent turn: no text follows from here, the audio may start at once.
+                getattr(event, FINAL_TEXT_DELIVERED_ATTR).set()
             else:
                 extracted = await self._extract_response_content(
                     response, event, session_key, is_ephemeral_response=is_ephemeral_response)
                 text_content, media_files = extracted.text_content, extracted.media_files
                 # Final content gets notify=True; typing metadata stays unmarked (thread-strict).
                 _final_thread_metadata = _mark_notify_metadata(_thread_metadata)
+                _auto_tts = wants_auto_tts(self, event, session_key, interrupt_event, text_content, media_files)
+                # Telegram can carry the reply as the first audio file's caption (≤1024 chars): there
+                # the audio IS the text. Every other path ships the text BEFORE synthesizing —
+                # synthesis takes 25-80 s under voice.auto_tts, and a playback failure must never
+                # cost the user the reply. Generated files are removed afterwards.
+                _tts_caption_first = _auto_tts and tts_caption_for(self, text_content, first=True) is not None
+                _tts_text_sent = False
+                if text_content and not _tts_caption_first:
+                    # Suspend the typing refresh before the first delivery attempt, not just in
+                    # the turn's finally (#117300): if the final send stalls (platform accepted it
+                    # but the HTTP ack never returns), control never reaches the finally, and
+                    # _keep_typing keeps refreshing sendChatAction forever while the agent is
+                    # already idle and the user can read the answer. Reuse the existing
+                    # _typing_paused mechanism: _keep_typing skips paused chats each tick and
+                    # _stop_typing_refresh's finally discards it, so it cannot leak into the next
+                    # turn. No new await on the delivery path (a fire-and-forget stop task was
+                    # measured to have no effect).
+                    self.pause_typing_for_chat(event.source.chat_id)
+                    await self._send_final_text(
+                        event, session_key, text_content, _final_thread_metadata,
+                        is_ephemeral_response, _ephemeral_ttl, _record_delivery)
+                    _tts_text_sent = True
+                    getattr(event, FINAL_TEXT_DELIVERED_ATTR).set()
                 _tts_paths, _tts_requested_path = [], None
-                if self._wants_auto_tts(
-                        event, session_key, interrupt_event, text_content, media_files):
-                    _tts_paths, _tts_requested_path = await self._synthesize_auto_tts(text_content, event.source)
-                # TTS plays before text; generated files are removed afterwards.
+                if _auto_tts:
+                    _tts_paths, _tts_requested_path = await synthesize_auto_tts(
+                        self, text_content, event.source, build_auto_tts_output_path)
+                if not _tts_text_sent and (text_content or extracted.images or extracted.media_files
+                                           or extracted.local_files or _tts_paths):
+                    # Caption-first audio (or attachments only): the first delivery attempt is here.
+                    # Same #117300 contract as above.
+                    self.pause_typing_for_chat(event.source.chat_id)
                 _tts_caption_delivered = False
                 for _tts_index, _tts_path in enumerate(_tts_paths):
                     try:
                         _tts_caption_delivered |= await self._play_tts_file(
                             event, text_content, _tts_path, _tts_index == 0, _final_thread_metadata,
                             _record_delivery)
+                    except Exception as tts_err:
+                        # Audio is best-effort: an adapter upload/playback error must not fail the
+                        # turn (generic error notice instead of the reply) when the text is still owed.
+                        logger.warning("[%s] Auto-TTS playback failed: %s", self.name, tts_err, exc_info=True)
                     finally:
                         with contextlib.suppress(OSError):
                             os.remove(_tts_path)
                 if not _tts_paths and _tts_requested_path is not None:
                     with contextlib.suppress(OSError):
                         os.remove(_tts_requested_path)
-                # Suspend the typing refresh before the first delivery attempt, not just in
-                # the turn's finally (#117300): if the final send stalls (platform accepted it
-                # but the HTTP ack never returns), control never reaches the finally, and
-                # _keep_typing keeps refreshing sendChatAction forever while the agent is
-                # already idle and the user can read the answer. Reuse the existing
-                # _typing_paused mechanism: _keep_typing skips paused chats each tick and
-                # _stop_typing_refresh's finally discards it, so it cannot leak into the next
-                # turn. No new await on the delivery path (a fire-and-forget stop task was
-                # measured to have no effect).
-                if text_content or extracted.images or extracted.media_files or extracted.local_files \
-                        or _tts_paths or _tts_caption_delivered:
-                    self.pause_typing_for_chat(event.source.chat_id)
-                if text_content and not _tts_caption_delivered:
+                if text_content and not _tts_caption_delivered and not _tts_text_sent:
                     await self._send_final_text(
                         event, session_key, text_content, _final_thread_metadata,
                         is_ephemeral_response, _ephemeral_ttl, _record_delivery)
+                    _tts_text_sent = True
+                if _tts_text_sent or _tts_caption_delivered:
+                    getattr(event, FINAL_TEXT_DELIVERED_ATTR).set()
                 await self._deliver_attachments(
                     event, extracted, _final_thread_metadata,
                     anything_sent=delivery_attempted or _tts_caption_delivered,
@@ -4435,6 +4428,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if isinstance(e, (SystemExit, KeyboardInterrupt)) and not isinstance(e, _outage):  # rest contained
                 raise
         finally:
+            # Never strand a detached voice reply waiting on the text gate (send raised, cancel, …).
+            getattr(event, FINAL_TEXT_DELIVERED_ATTR).set()
             await self._release_turn_marker(event)
             event._turn_marker_handoff = False  # a later run of this object clears its own marker
             # Stop typing BEFORE the post-delivery callback: a stuck callback must not keep it alive.

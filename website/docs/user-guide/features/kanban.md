@@ -65,6 +65,50 @@ neutral **required** evidence cannot complete the card. Neither can zero-run
 acceptance, unreadable policy or GitHub API failures. A repository without required
 checks needs a local-only contract. `gh` must be authenticated with read access to
 the repository's checks and rules; no remote writes are performed by this gate.
+
+Repository rules are a paid feature for private repositories: when
+`repos/{owner}/{repo}/rules/branches/{branch}` answers 403 with GitHub's
+plan-upgrade notice, that is an availability limit, not an identity failure. The
+receipt records it as `unavailable_endpoint` and acceptance reads the evidence it
+can — the Actions runs at the exact head SHA (`required_source: actions_runs`,
+`evidence_endpoint` naming the runs URL it read),
+where the required set is the PR-gating workflows **of the PR's base commit**:
+every workflow file there that declares `pull_request`, `pull_request_target` or
+`merge_group` is required, one entry per workflow, green when a run at that SHA
+succeeded and none completed in failure (a cancelled attempt is superseded
+evidence, not red). That set is only taken from the **repository's default
+branch**: the default is read from the repository over GraphQL (never from the
+pull request, whose base the author chooses), and a PR whose base is any other
+branch — including one retargeted before completion, since the base is read at
+completion time — is refused as `missing`, with a detail naming the branch used
+and the default branch. The rules path refuses the same shape, because no rule is
+configured on a branch the author invented; a gate must not be weaker for it.
+Every receipt from this path records `base_ref`, `base_sha` and
+`default_branch`, so the base the set and the evidence were read against can be
+audited. Reading the set from the base commit is what keeps the receipt
+honest: a workflow the pull request adds cannot certify it, and one it deletes or
+renames cannot remove a requirement — that fails closed as `missing`, naming the
+path. Neither can one whose `on:` block the pull request rewrites to an event that
+no longer gates a merge (a `ci.yml` reduced to `workflow_dispatch`): a required
+path that produced no `pull_request`, `pull_request_target` or `merge_group` run at
+the head is `missing` too, recorded in the receipt's `checks` under the workflow
+path with the reason it gave none, and named in the refusal. A PR-gating workflow
+whose content the pull request changed but which still runs at the head is recorded
+in `modified_workflows`; that run still counts, because GitHub runs the head version
+of the file for the required context on the rules path too, and the gate never
+trusts its own set of "whatever ran". A path the head deleted or renamed is not
+recorded in `modified_workflows` — it never runs at the head, so it is `missing`.
+Only workflows at the top of
+`.github/workflows` count (GitHub runs no others), reusable `workflow_call`-only
+workflows are never their own requirement, and branch-protection contexts read over
+GraphQL stay required on this path. A refusal taken on this path names the
+endpoint and HTTP status that forced the fallback, the Actions-runs endpoint the
+evidence came from and the workflow that failed or never ran (by path, since no
+rules API names its contexts), and its recovery text
+says that no credential change can help: rotating a token cannot enable a paid
+endpoint. A 401 is still `auth` and names the login's own credentials; a 403/404
+without the upgrade notice stays `auth` too, but as an access problem — the
+credentials are valid and the login needs a grant.
 Acceptance reads run as the **assignee profile's** `gh` login — its `GH_TOKEN` /
 `GH_CONFIG_DIR` from the profile's own `.env`, never the ambient login of the
 process completing the card. On multi-profile hosts (one GitHub identity per

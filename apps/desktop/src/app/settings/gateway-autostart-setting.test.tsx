@@ -125,7 +125,7 @@ test('maps every unavailable reason to user-facing copy', () => {
 })
 
 test('copy names routines, never scheduled tasks', () => {
-  expect(copy.title).toBe('Keep Hermes running in the background')
-  expect(copy.description).toBe('Start at login so mobile, messaging, and routines stay connected.')
+  expect(copy.title).toBe('Start Hermes at login')
+  expect(copy.description).toBe('Keeps mobile, messaging, and routines connected.')
   expect(JSON.stringify(copy)).not.toMatch(/scheduled (tasks|jobs)/i)
 })

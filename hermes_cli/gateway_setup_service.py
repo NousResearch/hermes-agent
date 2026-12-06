@@ -6,11 +6,10 @@ import sys
 logger = logging.getLogger(__name__)
 
 SERVICE_INSTALL_QUESTION = (
-    "Install the gateway service so Hermes starts automatically at login "
-    "and keeps mobile, messaging, and routines connected?"
+    "Start Hermes at login so mobile, messaging, and routines stay connected in the background?"
 )
-SERVICE_LABEL = "Keep Hermes running in the background"
-SERVICE_DESCRIPTION = "Start at login so mobile, messaging, and routines stay connected."
+SERVICE_LABEL = "Start Hermes at login"
+SERVICE_DESCRIPTION = "Keeps mobile, messaging, and routines connected."
 _NO_SERVICE_NOTE = ("Without a service, mobile, messaging, and routines stop at logout/reboot; "
                     "routines cannot run while the host is off.")
 

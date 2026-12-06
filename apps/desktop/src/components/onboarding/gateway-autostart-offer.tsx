@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 
-import { Checkbox } from '@/components/ui/checkbox'
+import { Switch } from '@/components/ui/switch'
 import type { GatewayServiceStatus, HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -107,23 +107,31 @@ export function GatewayAutostartCheckbox({
   const id = useId()
 
   return (
-    <div className={cn('flex items-start gap-3 text-left', className)}>
-      <Checkbox
+    <label
+      className={cn(
+        'flex w-full cursor-pointer select-none items-center justify-between gap-4 rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-tertiary)/40 px-4 py-3 text-left transition-colors hover:border-(--ui-stroke-secondary)',
+        disabled && 'pointer-events-none opacity-60',
+        className
+      )}
+      htmlFor={id}
+    >
+      <span className="grid min-w-0 gap-0.5">
+        <span className="text-sm font-medium leading-snug text-foreground" id={`${id}-title`}>
+          {copy.title}
+        </span>
+        <span className="text-xs leading-snug text-muted-foreground" id={`${id}-description`}>
+          {copy.description}
+        </span>
+      </span>
+      <Switch
         aria-describedby={`${id}-description`}
+        aria-labelledby={`${id}-title`}
         checked={checked}
-        className="mt-0.5"
+        className="shrink-0"
         disabled={disabled}
         id={id}
         onCheckedChange={next => onChange(next === true)}
       />
-      <div className="grid gap-0.5">
-        <label className="text-sm font-medium" htmlFor={id}>
-          {copy.title}
-        </label>
-        <p className="text-xs text-muted-foreground" id={`${id}-description`}>
-          {copy.description}
-        </p>
-      </div>
-    </div>
+    </label>
   )
 }

@@ -327,6 +327,7 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
             {autostart.offered && (
               <GatewayAutostartCheckbox
                 checked={autostart.keepRunning}
+                className="mt-1"
                 disabled={busy}
                 onChange={autostart.setKeepRunning}
               />

@@ -11,7 +11,7 @@ import {
   persistDesktopMetricsForTests,
   resetDesktopMetricsForTests
 } from './desktop-metrics'
-import { immediateMetricsLocks, setMetricsGate } from './desktop-metrics-test-locks'
+import { immediateMetricsLocks, setMetricsGate, settleMetrics } from './desktop-metrics-test-locks'
 import { $guidanceLedger, GUIDANCE_LEDGER_KEY } from './guidance-ledger'
 import {
   $renameSplash,
@@ -19,6 +19,7 @@ import {
   considerRenameSplash,
   dismissRenameSplash,
   noteRenameSplashRow,
+  observeRenameSplashShown,
   reopenRenameSplash
 } from './rename-splash'
 import { $shellChoice } from './shell-variant'
@@ -126,5 +127,30 @@ describe('rename splash', () => {
     expect(state).toContain('ia.splash_row.rename_machines|state')
     expect(state).toContain('ia.splash.rename_dismissed_escape|shortcut')
     expect(state).not.toContain('"other')
+  })
+
+  it('counts a showing that came before the consent answer once the answer is on; one closed first never', async () => {
+    const stop = observeRenameSplashShown()
+
+    considerRenameSplash('existing')
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    await settleMetrics()
+    expect(recorded()).toContain('"ia.splash.rename_shown|state":1')
+    stop()
+
+    window.localStorage.clear()
+    resetDesktopMetricsForTests()
+    bindDesktopMetrics(null, 'gateway|default')
+    $guidanceLedger.set({})
+    $renameSplash.set(null)
+
+    const stopClosed = observeRenameSplashShown()
+
+    considerRenameSplash('existing')
+    dismissRenameSplash('nav')
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    await settleMetrics()
+    expect(recorded()).not.toContain('rename_shown')
+    stopClosed()
   })
 })

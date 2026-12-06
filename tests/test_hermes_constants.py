@@ -4,12 +4,14 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import hermes_constants
 from hermes_platform.host import runtime as host_runtime
 from hermes_constants import (
+    find_node_executable,
     get_default_hermes_root,
     get_hermes_dir,
     get_hermes_home,
@@ -161,6 +163,46 @@ class TestGetProcessHermesHome:
 
 
 
+
+
+def test_find_node_executable_falls_back_to_packaged_node(tmp_path, monkeypatch):
+    portable_node = tmp_path / "node"
+    portable_node.touch(mode=0o700)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "store"))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("HERMES_NODE", str(portable_node))
+
+    assert find_node_executable("node") == str(portable_node)
+    assert find_node_executable("npm") is None
+    assert find_node_executable("npx") is None
+
+    monkeypatch.delenv("HERMES_NODE")
+    assert find_node_executable("node") is None
+
+
+def test_find_node_executable_prefers_packaged_node_over_pm(tmp_path, monkeypatch):
+    import pm
+
+    bundled = tmp_path / "bundled"
+    bundled.touch(mode=0o700)
+    managed = tmp_path / "managed"
+    monkeypatch.setenv("HERMES_NODE", str(bundled))
+    monkeypatch.setattr(pm, "installed_package", lambda name: SimpleNamespace(binary=managed))
+
+    assert find_node_executable("node") == str(bundled)
+    assert find_node_executable("npm") == str(managed)
+
+
+@pytest.mark.parametrize("invalid_node", ["missing", "directory", "relative"])
+def test_find_node_executable_ignores_invalid_packaged_node(tmp_path, monkeypatch, invalid_node):
+    (tmp_path / "directory").mkdir()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "relative").touch(mode=0o700)
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "store"))
+    node_path = invalid_node if invalid_node == "relative" else str(tmp_path / invalid_node)
+    monkeypatch.setenv("HERMES_NODE", node_path)
+
+    assert find_node_executable("node") is None
 
 
 class TestNodeToolRunnable:

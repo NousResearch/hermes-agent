@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
+import types
 
 import pytest
 
@@ -260,3 +261,54 @@ def test_hermes_exported_scratch_tmp_is_not_the_test_temp_root(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
+
+
+def test_system_state_enumeration_may_stat_but_never_read(protected_home):
+    """psutil's ``open_files`` stats every path a process holds, and the holder scan built on it
+    resolves each candidate to compare inode identity. Refusing that metadata turns a live install
+    into a permanent "holder unknown" and defers every VACUUM; refusing nothing would let a test
+    read state through the same door. Metadata in, reads out.
+    """
+    from tests.home_io_guard import HomeIOGuard
+
+    guard = HomeIOGuard(lambda: [protected_home])
+    target = protected_home / "file.txt"
+    package = types.ModuleType("psutil")
+    # the frame's module name IS the thing under test
+    exec(compile(
+        "def stat_it(guard, path):\n    guard.check(path, metadata=True)\n"
+        "def read_it(guard, path):\n    guard.check(path)\n",
+        "<psutil>", "exec"), package.__dict__)
+    package.stat_it(guard, target)  # the enumeration psutil performs
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        package.read_it(guard, target)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(target, metadata=True)  # a test's own stat is still the test's own
+
+
+def test_worktree_git_admin_walk_is_metadata_only(tmp_path, monkeypatch):
+    """A git WORKTREE keeps its admin dir inside the MAIN checkout
+    (``<main>/.git/worktrees/<name>``), so resolving the worktree's own git dir
+    lstats components of ``<main>``. For the default install ``<main>`` is the real
+    Hermes home, which made every such resolve look like I/O against it.
+
+    Only the ancestor walk is exempt: a file INSIDE the main checkout, and any
+    non-metadata call on the checkout root itself, stay refused.
+    """
+    from tests import home_io_guard
+
+    main = tmp_path / "hermes-agent"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    monkeypatch.setattr(home_io_guard, "_GIT_ADMIN_MAIN_STRS", (str(main),))
+
+    guard = home_io_guard.HomeIOGuard(lambda: [tmp_path])
+
+    # The ancestor component walk realpath performs, and the git admin dir itself.
+    guard.check(str(main), metadata=True)
+    guard.check(str(main / ".git" / "worktrees" / "wt"), metadata=True)
+
+    # Negatives: contents of the main checkout are still Hermes state.
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(str(main / "config.yaml"), metadata=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(str(main))

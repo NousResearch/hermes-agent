@@ -956,11 +956,17 @@ def restore_interrupted_pull(project_root: Path | None = None, *, after_failure:
     """
     try:
         root = _project_root() if project_root is None else project_root
+        # Before the marker probe, not after: under pytest the owning checkout is never repaired
+        # anyway, and probing the marker is file I/O against the caller's git dir. In a GIT WORKTREE
+        # that git dir physically lives inside the MAIN checkout (``.git/worktrees/<name>``), so the
+        # probe reaches into the real Hermes home — ``tests/home_io_guard.py`` rightly refuses that
+        # as "file I/O against the REAL hermes home" and two unrelated compression tests failed with
+        # a guard error that looked like a code defect. Same decision, one probe earlier.
+        if _pytest_owns_live_checkout(root):
+            return False
         marker = interrupted_pull_marker(root)
         if not marker.is_file() and not (Path(root) / ZIP_SWAP_JOURNAL).is_file():
             return False  # fast path: nothing to repair, no lock taken
-        if _pytest_owns_live_checkout(root):
-            return False
         # A live `hermes update` (or its build/completion/git, after its updater died) owns the
         # checkout: its own transaction settles the tree, and repairing under it races its git.
         busy_note = "⚠ Not repairing the checkout now: {}. Launch again once it finishes."

@@ -64,6 +64,99 @@ def _contains(path: str, prefix: str) -> bool:
     return prefix.startswith(path) if path == os.sep else prefix.startswith(path + os.sep)
 
 
+def _interpreter_installation(path: str, *, metadata: bool) -> bool:
+    """True when *path* is inside the running interpreter's own installation.
+
+    Stdlib source reads (linecache, traceback) are not Hermes state, nor is the
+    ``realpath()`` walk up through its ancestors (``metadata`` only).
+    """
+    return any(
+        _within(path, prefix) or (metadata and _contains(path, prefix))
+        for prefix in _INTERPRETER_PREFIX_STRS
+    )
+
+
+# Packages that ENUMERATE system state: psutil's ``Process.open_files`` stats every path a
+# process holds before returning it, and the state.db holder scan built on it resolves each
+# candidate to compare inode identity. Their metadata probes are inspection, not the test
+# reaching into state; reads and writes stay refused regardless.
+_INSPECTION_MODULES = frozenset({"psutil", "persistence.sqlite._state.holders"})
+
+
+def _called_from_inspection_package() -> bool:
+    """True when the guarded call sits inside a package that enumerates system state."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        if str(frame.f_globals.get("__name__", "")) in _INSPECTION_MODULES:
+            return True
+        frame = frame.f_back
+    return False
+
+
+def _worktree_main_checkout() -> str | None:
+    """The MAIN checkout's root when this checkout is a git worktree, else ``None``.
+
+    A worktree keeps its git admin dir INSIDE the main checkout
+    (``<main>/.git/worktrees/<name>``), so resolving the worktree's own git dir
+    lstats its way up through ``<main>``. That is a component walk, not a read of
+    Hermes state - but for the default install (``INSTALL_DIR=$HERMES_HOME/hermes-agent``)
+    ``<main>`` IS the real home, and every such resolve trips this guard.
+    Ancestor probes only: files inside the main checkout stay guarded.
+    """
+    here = Path(__file__).resolve().parent.parent
+    try:
+        pointer = here / ".git"
+        if not pointer.is_file():
+            return None
+        text = pointer.read_text(encoding="utf-8", errors="replace").strip()
+        if not text.startswith("gitdir:"):
+            return None
+        admin = Path(text.split(":", 1)[1].strip())
+        # <main>/.git/worktrees/<name> -> <main>
+        if admin.parent.parent.name != ".git":
+            return None
+        return _normcase(os.path.abspath(os.fspath(admin.parent.parent.parent)))
+    except Exception:
+        return None
+
+
+_GIT_ADMIN_MAIN_STRS = tuple(
+    p for p in (_worktree_main_checkout(),) if p
+)
+
+
+def _git_admin_metadata_path(path: str) -> bool:
+    """True when a metadata-only probe of *path* is a git-admin component walk.
+
+    Covers the ancestors of the main checkout (the ``realpath`` walk upward), the
+    checkout root itself, and anything under its ``.git`` admin dir. A file that
+    is real Hermes state - ``<main>/config.yaml`` and friends - stays guarded.
+    """
+    return any(
+        _contains(path, main) or _git_admin_path(path) for main in _GIT_ADMIN_MAIN_STRS
+    )
+
+
+def _git_admin_path(path: str) -> bool:
+    """True for ANY access under the main checkout's git ADMIN dir.
+
+    ``<main>/.git/worktrees/<name>/commondir`` is read, not statted, when the update
+    channel resolves a worktree's common dir - and it is git metadata either way, never
+    Hermes state. The checkout's working tree stays guarded.
+    """
+    return any(_within(path, main + os.sep + ".git") for main in _GIT_ADMIN_MAIN_STRS)
+
+
+def _git_admin_exempt(path: str, *, metadata: bool) -> bool:
+    """True when *path* is the main checkout's git admin dir, or a component walk up to it.
+
+    Git metadata (``commondir``, ``gitdir``, refs) under the main checkout's admin dir is
+    read whenever a worktree resolves its common dir; it is never Hermes state either.
+    The upward ``realpath`` walk is metadata-only, so it needs ``metadata``.
+    """
+    return _git_admin_path(path) or (metadata and _git_admin_metadata_path(path))
+
+
 class HomeIOGuard:
     def __init__(self, roots, installed_apps=lambda: ()):
         self.roots = roots
@@ -98,28 +191,23 @@ class HomeIOGuard:
             # which is not I/O against the home.
             if metadata and (absolute == "/proc" or absolute.startswith("/proc" + os.sep)):
                 return
+            if metadata and _called_from_inspection_package():
+                return
             resolved = self._refuse_installed_app_change(value, absolute) if destructive else None
             roots = tuple(_normcase(os.fspath(r)) for r in self.roots())
             # Resolving the root itself (get_default_hermes_root's relative_to
             # probe) reads no state; only its contents are guarded.
             if metadata and absolute in roots:
                 return
-            # ``shutil.which`` stats/accesses ``<PATH entry>/<name>``, and command resolution
-            # realpath()s the entry itself (is it a Hermes-managed bin dir?), which lstats each of
-            # its ancestors. A developer shell puts PM's tool store (~/.hermes/tools/...) on PATH;
-            # probing there is command lookup, not reading Hermes state. CI has no such entries.
-            if metadata:
-                path = os.environ.get("PATH", "")
-                cwd = os.getcwd() if self._relative_path_entries(path) else None
-                entries = self._path_entries(path, cwd)
-                if os.path.dirname(absolute) in entries or any(_contains(absolute, entry) for entry in entries):
-                    return
+            if metadata and self._path_lookup_metadata(absolute):
+                return
             # The interpreter's own installation (a PM-managed python under ~/.hermes/tools):
             # stdlib source reads (linecache, traceback) are not Hermes state either, nor is
             # realpath() walking up through its ancestors.
-            for prefix in _INTERPRETER_PREFIX_STRS:
-                if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
-                    return
+            if _interpreter_installation(absolute, metadata=metadata):
+                return
+            if _git_admin_exempt(absolute, metadata=metadata):
+                return
             # Check the lexical path first: resolving must not probe a protected
             # tree merely to decide that the original path was forbidden.
             for root in roots:
@@ -130,10 +218,11 @@ class HomeIOGuard:
             if metadata and resolved in roots:
                 return
             # A fixture symlink to the running interpreter resolves into its installation.
-            for prefix in _INTERPRETER_PREFIX_STRS:
-                if _within(resolved, prefix):
-                    return
+            if _interpreter_installation(resolved, metadata=False):
+                return
             for root in roots:
+                if _git_admin_exempt(resolved, metadata=metadata):
+                    return
                 if _within(resolved, root):
                     self.refuse(value)
         finally:
@@ -160,6 +249,21 @@ class HomeIOGuard:
         raise AssertionError(
             f"TEST BUG: file I/O against the REAL hermes home: {value}\n"
             "Use the isolated HERMES_HOME or a temporary fixture instead."
+        )
+
+    def _path_lookup_metadata(self, absolute: str) -> bool:
+        """True when a metadata probe of *absolute* is ``shutil.which`` testing a PATH entry.
+
+        ``shutil.which`` stats/accesses ``<PATH entry>/<name>``, and command resolution
+        realpath()s the entry itself (is it a Hermes-managed bin dir?), which lstats each of
+        its ancestors. A developer shell puts PM's tool store (~/.hermes/tools/...) on PATH;
+        probing there is command lookup, not reading Hermes state. CI has no such entries.
+        """
+        path = os.environ.get("PATH", "")
+        cwd = os.getcwd() if self._relative_path_entries(path) else None
+        entries = self._path_entries(path, cwd)
+        return os.path.dirname(absolute) in entries or any(
+            _contains(absolute, entry) for entry in entries
         )
 
     @staticmethod

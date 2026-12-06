@@ -1214,7 +1214,7 @@ def plan_cache_sections_for_destination(
         direct_native_tool_cache=_direct_native_anthropic_tool_cache_capability(stub, **dest),
         # LiteLLM-style envelope routes forward part-level markers into tool_result.content[] →
         # non-retryable 400.
-        tool_part_markers=envelope_tool_part_cache_markers_supported(provider, base_url),
+        tool_part_markers=envelope_tool_part_cache_markers_supported(provider, base_url, model=model),
     )
     return plan.messages, plan.tools
 

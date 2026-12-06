@@ -410,7 +410,7 @@ def _maybe_apply_moa_cache_control(
             messages, cache_ttl=effective_cache_ttl(cache_ttl, provider=provider, model=model, base_url=base_url,
                                                      auto=cache_ttl_auto),
             native_anthropic=native_layout,
-            tool_part_markers=envelope_tool_part_cache_markers_supported(provider, base_url),
+            tool_part_markers=envelope_tool_part_cache_markers_supported(provider, base_url, model=model),
         )
     except Exception as exc:  # pragma: no cover - decoration must never break a call
         logger.debug("MoA cache_control decoration skipped: %s", exc)

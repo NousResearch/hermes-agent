@@ -5,9 +5,12 @@ import { fileURLToPath } from 'node:url'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
+import { setApiRequestConnection, setApiRequestLocalMode, setApiRequestProfile } from '@/api/client'
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
 import { isTopEscapeLayer } from '@/lib/escape-layers'
 import { __resetGithubPrPreviewCache } from '@/lib/github-pr-links'
 import { $findInPage } from '@/store/find-in-page'
+import { wipeSessionListsForGatewaySwitch } from '@/store/gateway-switch'
 
 import { closeGithubPrCard, placeGithubPrCard, PR_CARD_HIDE_GRACE_MS, PR_CARD_OPEN_DELAY_MS } from './github-pr-link'
 import { MarkdownTextContent } from './markdown-text'
@@ -417,5 +420,68 @@ describe('GitHub PR link wrapping', () => {
     const nowrapSelectors = [...prLinkCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{[^}]*white-space:\s*nowrap/g)].map(m => m[1].trim())
     const anchorRule = nowrapSelectors.filter(selector => selector.includes('.github-pr-link-anchor'))
     expect(anchorRule).toEqual([".github-pr-link[data-shortened='true'] .github-pr-link-anchor"])
+  })
+})
+
+describe('GitHub PR link owner', () => {
+  afterEach(() => {
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
+    setApiRequestLocalMode(false)
+  })
+
+  it("asks a session tile's own gateway and profile, not the foreground window's", async () => {
+    setApiRequestConnection('local')
+    setApiRequestProfile('default')
+
+    render(
+      <ComposerScopeProvider
+        value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'remote-1', profile: 'work', target: 'tile:session-1' }}
+      >
+        <MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />
+      </ComposerScopeProvider>
+    )
+    await settle()
+
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(api.mock.calls[0][0]).toMatchObject({ connectionId: 'remote-1', profile: 'work' })
+  })
+
+  it('re-keys and asks again when the primary flips between the local pool and a remote', async () => {
+    setApiRequestProfile('default')
+    setApiRequestLocalMode(true)
+    installApi(() => preview(164443, 'open'))
+
+    render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
+    await settle()
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('img', { name: 'Open' })).toBeTruthy()
+
+    api.mockRejectedValue(new Error('404 Not Found'))
+    act(() => setApiRequestLocalMode(false))
+    await settle()
+
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('img', { name: 'Open' })).toBeNull()
+  })
+
+  it("a gateway switch drops the previous gateway's private preview when the new one cannot see it", async () => {
+    installApi(() => preview(164443, 'open', { title: 'Gateway A private title' }))
+
+    const first = render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
+    await settle()
+    expect(screen.getByRole('img', { name: 'Open' })).toBeTruthy()
+    first.unmount()
+
+    api.mockRejectedValue(new Error('404 Not Found'))
+    act(() => wipeSessionListsForGatewaySwitch())
+
+    const second = render(<MarkdownTextContent isRunning={false} text={`See ${URL_164443}.`} />)
+    await settle()
+
+    const chip = screen.getByRole('link').closest('[data-slot="github-pr-link"]') as HTMLElement
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(chip.hasAttribute('data-pr-state')).toBe(false)
+    expect(second.baseElement.textContent).not.toContain('Gateway A private title')
   })
 })

@@ -1797,15 +1797,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max due jobs run in parallel per tick. None/0 = unbounded (thread count only); 1 = serial.
         # Env override: HERMES_CRON_MAX_PARALLEL.
         "max_parallel_jobs": None,
-        # save_job_output keeps the N most recent .md files per job; 0 or negative disables pruning
-        # (for externally managed cleanup).
+        # Keep the N newest .md files per job; 0 or negative leaves pruning to external cleanup.
         "output_retention": 50,
         # Timeout (seconds) for a no-agent cron script. Env: HERMES_CRON_SCRIPT_TIMEOUT. Keep in
         # sync with cron.scheduler._DEFAULT_SCRIPT_TIMEOUT.
         "script_timeout_seconds": 3600,
-        # Timeout (seconds) for SessionDB() init inside cron jobs: state.db open/migrate has no
-        # timeout of its own against a wedged sqlite3.connect, and an unbounded hang wedges the
-        # job's dispatch guard forever. Env: HERMES_CRON_SESSION_DB_TIMEOUT. 0 = unlimited.
+        "script_output_max_bytes": 256 * 1024,
+        "script_output_spool_max_bytes": 0,
+        # Seconds for cron state.db open/migrate; a stuck sqlite3.connect can block job dispatch.
+        # Env: HERMES_CRON_SESSION_DB_TIMEOUT. 0 = unlimited.
         "session_db_timeout_seconds": 10,
         # Timeout (seconds) per media attachment send during gateway delivery; large attachments
         # (long TTS audio, big exports) need more than 30s. Env: HERMES_CRON_MEDIA_SEND_TIMEOUT.

@@ -655,6 +655,16 @@ class TestNativeScreenshots:
         out = f"step one saved {a}\nthen saved {b}\n"
         assert bu_cli._find_screenshot(out, since=time.time() - 5) == b
 
+    def test_find_screenshot_in_stderr(self, tmp_path):
+        shot = self._shot(tmp_path)
+        assert bu_cli._find_screenshot("", since=time.time() - 5, stderr=shot) == shot
+
+    def test_find_screenshot_scans_only_fresh_workspace_files(self, tmp_path):
+        shot = self._shot(tmp_path)
+        assert bu_cli._find_screenshot("", since=time.time() - 5, workspace=str(tmp_path), scan_workspace=True) == shot
+        os.utime(shot, (time.time() - 900, time.time() - 900))
+        assert bu_cli._find_screenshot("", since=time.time(), workspace=str(tmp_path), scan_workspace=True) is None
+
     def test_find_screenshot_rejects_stale_and_missing(self, tmp_path):
         stale = self._shot(tmp_path)
         os.utime(stale, (time.time() - 900, time.time() - 900))
@@ -826,6 +836,31 @@ class TestBrowserExec:
         assert result["success"] is False
         assert result["exit_code"] == 3
         assert "boom" in result["stderr"]
+
+    def test_nonzero_empty_output_finds_workspace_screenshot_and_redacts_log(self, tmp_path, monkeypatch):
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        shot = workspace / "shot.png"
+        shot.write_bytes(b"\x89PNG fake")
+        secret = "sk-sensitive-workspace-value"
+        log = workspace / "stderr.log"
+        log.write_text(f"CLI failed with {secret}\n")
+        cli = _fake_cli(tmp_path, 'cat > /dev/null\nexit 1\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        monkeypatch.setattr(bu_cli, "_workspace_dir", lambda task_id: str(workspace))
+        monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", lambda *args: subprocess.CompletedProcess(args[0], 1, "", ""))
+        result = json.loads(bu_cli.browser_exec("print(1)"))
+        assert result["exit_code"] == 1
+        assert result["output"] == ""
+        assert result["screenshot_path"] == str(shot)
+        assert secret not in result.get("stderr", "")
+        assert result["stderr"]
+
+    def test_nonzero_with_normal_stderr_does_not_replace_it(self, tmp_path, monkeypatch):
+        cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "ordinary error" >&2\nexit 1\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        result = json.loads(bu_cli.browser_exec("print(1)"))
+        assert result["stderr"].strip() == "ordinary error"
 
 
 

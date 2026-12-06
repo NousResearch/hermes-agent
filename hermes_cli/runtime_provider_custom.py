@@ -794,12 +794,39 @@ class LocalRuntimeUnavailableError(ValueError):
         self.retryable = retryable
 
 
-def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str]) -> dict[str, Any]:
+def _resolve_engine_runtime(rp, engine_name: str, model_id: str, requested_provider: str,
+                            explicit_api_key: Optional[str]) -> dict[str, Any]:
+    """Runtime for a model served by a plugin local engine: the engine readies it and names the endpoint."""
+    from agent.local_engine import EngineBusy, EngineUnavailable
+    from agent.local_engine_registry import get_engine
+    engine = get_engine(engine_name)
+    if engine is None:
+        raise LocalRuntimeUnavailableError(f"The local engine '{engine_name}' isn't installed or enabled in this "
+                                           "profile. Pick another model with /model.")
+    try:
+        endpoint = engine.ensure_ready(model_id, budget_s=20.0)
+    except (EngineUnavailable, EngineBusy) as exc:
+        raise LocalRuntimeUnavailableError(str(exc), retryable=isinstance(exc, EngineBusy)) from exc
+    runtime = rp._runtime("custom", "chat_completions", endpoint.base_url,
+                          (explicit_api_key or "").strip() or endpoint.api_key or "no-key-required",
+                          source="local-runtime", requested_provider=requested_provider)
+    runtime["local_engine"] = engine.name
+    return runtime
+
+
+def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str],
+                              target_model: Optional[str] = None) -> dict[str, Any]:
     """Managed llama.cpp runtime: the supervised (or detected external) server, or a typed error.
     No server => say so and stop; falling through to the generic custom path would surface "local
     server is off" as OpenRouter's baffling "401 Invalid API key". The switch's state picks the
-    message (server off → point at the switch; else the setup pane)."""
+    message (server off → point at the switch; else the setup pane). A model qualified with a
+    registered plugin engine (``<engine>:<model>``) resolves through that engine instead."""
     rp = _rp()
+    from agent.local_engine_registry import split_model_id
+    engine_name, model_id = split_model_id(rp._effective_model(rp._get_model_config(), target_model))
+    if engine_name != "llamacpp":
+        return _resolve_engine_runtime(rp, engine_name, model_id, requested_provider, explicit_api_key)
+    from hermes_cli.local_runtime.engine import SERVER_OFF_MESSAGE, SERVER_STARTING_MESSAGE
     try:
         from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
         endpoint = resolve_llamacpp_endpoint(config=rp.load_config())
@@ -814,14 +841,10 @@ def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optiona
     except Exception:
         enabled = False
     if enabled:
-        raise LocalRuntimeUnavailableError("The local model server isn't running. It may still be "
-                                           "starting — try again in a moment, or switch to another "
-                                           "model with /model.", retryable=True)
+        raise LocalRuntimeUnavailableError(SERVER_STARTING_MESSAGE, retryable=True)
     # Every chat surface (messaging, TUI, Webapp) shows this sentence, so it names both places a
     # user can start the server and no Desktop-only pane; the Desktop client links its pane itself.
-    raise LocalRuntimeUnavailableError("The local model server is turned off. Start it from the Hermes "
-                                       "desktop app or `hermes model` → Local models, or switch to "
-                                       "another model with /model.")
+    raise LocalRuntimeUnavailableError(SERVER_OFF_MESSAGE)
 
 
 def _custom_runtime(rp, base_url: str, api_key: Any, api_mode: Optional[str], **extra: Any) -> dict[str, Any]:
@@ -914,7 +937,7 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
     if requested_norm in _LLAMACPP_ALIASES and not explicit_base_url:
         custom_provider = rp._get_named_custom_provider(requested_provider)
         if not custom_provider:
-            return _resolve_llamacpp_runtime(requested_provider, explicit_api_key)
+            return _resolve_llamacpp_runtime(requested_provider, explicit_api_key, target_model)
     if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
         requested_norm = "custom"
     if requested_norm == "custom" and explicit_base_url:

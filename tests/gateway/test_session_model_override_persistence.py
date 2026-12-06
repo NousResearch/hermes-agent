@@ -224,3 +224,27 @@ def test_sanitize_model_override():
         "provider": "openai",
         "base_url": "https://api.openai.example/v1",
     }
+
+
+def test_rehydrate_engine_model_follows_the_engines_live_endpoint(store_factory, hermes_home):
+    """A ``<engine>:<model>`` session re-resolves through its engine; the persisted loopback URL (an
+    earlier boot's port) is not kept, and the engine's key replaces any other."""
+    from agent import local_engine_registry as reg
+    from tests.hermes_cli.test_local_engine_resolver import FakeEngine
+
+    reg._reset_for_tests()
+    reg.register_provider(FakeEngine("strata"))
+    try:
+        store = store_factory()
+        session_key = store.get_or_create_session(_make_source()).session_key
+        store.set_model_override(session_key, {
+            "model": "strata:q", "provider": "llamacpp", "base_url": "http://127.0.0.1:51489/v1"})
+
+        runner = _make_runner(store_factory())
+        runner._rehydrate_session_model_override(session_key)
+    finally:
+        reg._reset_for_tests()
+
+    override = runner._session_model_overrides[session_key]
+    assert override["base_url"] == "http://127.0.0.1:9"
+    assert override["api_key"] == "k"

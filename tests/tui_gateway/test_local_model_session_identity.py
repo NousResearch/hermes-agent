@@ -219,3 +219,25 @@ def test_resume_never_sends_the_default_provider_to_an_endpoint_no_entry_serves(
     assert "provider_override" not in overrides
     assert overrides["model_override"]["base_url"] is None
     assert overrides["model_override"]["api_mode"] is None
+
+
+def test_resume_engine_model_follows_the_engines_endpoint_not_the_rows_url(local_route):
+    """A ``<engine>:<model>`` row stored an earlier boot's loopback URL and key; the engine owns the
+    live endpoint now, and resuming resolves through it."""
+    from agent import local_engine_registry as reg
+    from tests.hermes_cli.test_local_engine_resolver import FakeEngine
+
+    reg._reset_for_tests()
+    reg.register_provider(FakeEngine("strata"))
+    try:
+        row = {"model": "strata:q", "model_config": {
+            "model": "strata:q", "provider": "llamacpp", "base_url": "http://127.0.0.1:51489/v1",
+            "api_key": "stale-key", "api_mode": "chat_completions"}}
+        overrides = server._stored_session_runtime_overrides(row)
+        restored_model, restored = server._resolve_agent_model_runtime(
+            overrides["model_override"], overrides.get("provider_override"))
+    finally:
+        reg._reset_for_tests()
+    assert restored_model == "strata:q"
+    assert restored["base_url"] == "http://127.0.0.1:9" and restored["api_key"] == "k"
+    assert restored["local_engine"] == "strata"

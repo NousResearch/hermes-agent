@@ -569,3 +569,23 @@ def test_stored_session_route_heals_an_empty_provider_row_unless_the_main_slot_s
     assert stored_session_route(stamped, current_model="claude-opus-5-5", current_provider="anthropic")[:4] == (
         "GLM-5.3", "custom:glm", None, None)
     assert stored_session_route(_row(model="claude-opus-5-5"), current_model="x", current_provider="anthropic")[1] is None
+
+
+def test_restore_engine_model_session_follows_the_engines_endpoint(hermes_home):
+    """A ``<engine>:<model>`` session resolves through its engine on resume; last boot's loopback URL
+    stored in the row does not pin it."""
+    from agent import local_engine_registry as reg
+    from tests.hermes_cli.test_local_engine_resolver import FakeEngine
+
+    reg._reset_for_tests()
+    reg.register_provider(FakeEngine("strata"))
+    try:
+        stub = _make_stub()
+        stub._restore_session_model(_row(
+            model="strata:q",
+            model_config={"provider": "llamacpp", "base_url": "http://127.0.0.1:51489/v1",
+                          "api_mode": "chat_completions"}))
+    finally:
+        reg._reset_for_tests()
+    assert stub.provider == "llamacpp" and stub.model == "strata:q"
+    assert stub.base_url == "http://127.0.0.1:9" and stub.api_key == "k"

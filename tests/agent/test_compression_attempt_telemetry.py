@@ -229,6 +229,23 @@ def test_automatic_compaction_counts_once_in_shared_metrics(monkeypatch, fake_ll
     ]
 
 
+def test_rejected_compression_keeps_backoff_for_unchanged_history():
+    """A no-op at the session boundary must not lose the history length that armed backoff."""
+    compressor = ContextCompressor(
+        model="test/main-model", provider="test-provider", quiet_mode=True,
+        threshold_percent=0.50, config_context_length=100_000,
+    )
+    agent = _Agent(compressor)
+    messages = _messages()[:2]
+    pressure = 90_000
+
+    unchanged, _ = compress_context(agent, messages, "system prompt", approx_tokens=pressure, trigger="post_tool")
+    assert unchanged == messages
+    compressor.lift_structural_backoff_if_grown(len(unchanged))
+    allowed, reason = compressor.should_compress_info(pressure)
+    assert not allowed and reason and reason.startswith("structural_backoff:")
+
+
 def test_structural_no_op_is_counted_skipped_with_the_compressors_class(caplog, monkeypatch):
     """A transcript that fits inside the protected tail makes no summary call: the attempt log names
     ``no_compressible_window`` (not the caller's generic ``no_progress``) and the shared metric counts

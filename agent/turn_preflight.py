@@ -22,8 +22,8 @@ from agent.conversation_compression import (
 from agent.conversation_compression_feasibility import ensure_compression_feasibility_checked
 from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
 from agent.turn_context_compaction import (
-    _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
-    _reanchor, _reset_retry_state_after_compaction,
+    _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _lift_structural_backoff_if_grown,
+    _refund_api_call, _reanchor, _reset_retry_state_after_compaction,
 )
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -90,6 +90,7 @@ def run_preflight_compression(
         and v.compression_attempts < max_compression_attempts
     )
     if _eligible:
+        _lift_structural_backoff_if_grown(compressor, v.messages)
         # Aux clamp must land before the first compaction fires on the main-window threshold (#114707).
         # Before the cooldown read: a moved compression route clears the previous summariser's cooldown.
         ensure_compression_feasibility_checked(agent, request_pressure_tokens)
@@ -304,6 +305,7 @@ def compress_after_tool_results(
         )
 
     if agent.compression_enabled and compression_attempts < max_compression_attempts:
+        _lift_structural_backoff_if_grown(_compressor, messages)
         ensure_compression_feasibility_checked(agent, _real_tokens)
     if (
         agent.compression_enabled

@@ -3402,11 +3402,11 @@ def _candidate_rejected(
         logger.info(
             "Compression made no progress (session=%s) — skipping boundary rewrite.", agent.session_id or "none"
         )
-        # Unchanged output would fail identically next turn; arm structural backoff so
-        # auto-compress stops re-firing each turn (success lifts it, force overrides).
         with _swallow('no-progress backoff arm failed', exc_info=True):
             if callable(_recorder := getattr(agent.context_compressor, "_record_structural_no_op", None)):
-                _recorder("compaction returned the transcript unchanged (no_progress)")
+                has_count = accepts_keyword_argument(_recorder, "n_messages")
+                _recorder("compaction returned the transcript unchanged (no_progress)",
+                          **({"n_messages": len(messages_before_compression)} if has_count else {}))
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "no_progress", attempt.seed)
         return True
     if not compressed:

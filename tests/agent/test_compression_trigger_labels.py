@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.context_compressor import ContextCompressor
 from agent.turn_context_compaction import (
     CompactionOutcome, _engine_preflight_maintenance, _idle_compaction, _run_preflight_passes,
 )
@@ -49,6 +50,7 @@ def _agent(labels: list) -> SimpleNamespace:
         context_compressor=compressor, compression_enabled=True, model="m", session_id="s1",
         max_compression_attempts=3, _compression_feasibility_checked=True,
         _emit_status=lambda _msg: None, _safe_print=lambda *_a: None,
+        _warn_context_overflow_blocked=lambda *_a: None,
         _compress_context=_record_and_stop,
     )
 
@@ -77,8 +79,9 @@ def _drive_engine_preflight(agent: SimpleNamespace) -> None:
     )
 
 
-def _drive_pre_api(agent: SimpleNamespace) -> None:
-    messages = _messages()
+def _drive_pre_api(agent: SimpleNamespace, messages: list | None = None) -> None:
+    if messages is None:
+        messages = _messages()
     verdict = PreflightGateVerdict(
         action="fallthrough", pending_moa_prepared_request=None, messages=messages,
         active_system_prompt="sys", conversation_history=None, api_call_count=1,
@@ -94,8 +97,9 @@ def _drive_pre_api(agent: SimpleNamespace) -> None:
     )
 
 
-def _drive_post_tool(agent: SimpleNamespace) -> None:
-    messages = _messages()
+def _drive_post_tool(agent: SimpleNamespace, messages: list | None = None) -> None:
+    if messages is None:
+        messages = _messages()
     compress_after_tool_results(
         agent, messages=messages, system_message="sys", user_message="current ask",
         active_system_prompt="sys", conversation_history=None, compression_attempts=0,
@@ -137,3 +141,23 @@ def test_preflight_reads_the_cooldown_after_a_moved_route_clears_it(monkeypatch)
     with pytest.raises(_CompressionReached):
         _drive_pre_api(agent)
     assert labels == ["pre_api"]
+
+
+@pytest.mark.parametrize("drive", [_drive_pre_api, _drive_post_tool], ids=["pre-api", "post-tool"])
+def test_mid_turn_backoff_is_lifted_only_after_history_grows(drive):
+    compressor = ContextCompressor(
+        model="test/main-model", provider="test-provider", quiet_mode=True,
+        threshold_percent=0.5, config_context_length=4_000,
+    )
+    compressor.last_prompt_tokens = 5_000
+    agent = _agent([])
+    agent.context_compressor = compressor
+    short = _messages()[:2]
+    assert compressor.compress(short, current_tokens=5_000) == short
+
+    # The same pressure without a new message must still defer.
+    drive(agent, short)
+
+    grown = short + [{"role": "user", "content": "continue"}]
+    with pytest.raises(_CompressionReached):
+        drive(agent, grown)

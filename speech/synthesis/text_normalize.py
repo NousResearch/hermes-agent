@@ -29,12 +29,30 @@ _MD_BLOCKQUOTE_RE = re.compile(r"^\s*>\s?", flags=re.MULTILINE)
 _MD_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+", flags=re.MULTILINE)
 _MD_HR_RE = re.compile(r"^\s*[-*_]{3,}\s*$", flags=re.MULTILINE)
 _MD_TABLE_PIPE_RE = re.compile(r"\s*\|\s*")
-_URL_RE = re.compile(r"https?://\S+")
+# A bare URL is spoken as its host ("github.com"): the listener learns where the
+# link goes without the path being spelled out. Trailing sentence punctuation stays.
+# Credentials before an "@" ("user:secret@host") are skipped: the host is spoken.
+# The tail is a greedy ``\S*`` and the trailing punctuation is split off in Python:
+# a lazy tail with a punctuation lookahead rescans the run at every step, which is
+# quadratic and can stall the event loop on relayed text (a long "....." run).
+_URL_RE = re.compile(r"https?://(?:[^/\s?#@]*@)?([^/\s?#:@]+)(?::\d+)?(\S*)")
 # Local file links ("MEDIA:/Users/me/file.xlsx") are click targets on screen, not
 # speech: voices loop on the hyphenated slug ("eeeeee"). The token is silence; the
 # assistant's prose already says "the files are below". Trailing sentence
 # punctuation is left in place so "see MEDIA:/x.py. Then" keeps its full stop.
-_MEDIA_PATH_RE = re.compile(r"MEDIA:\S+?(?=[.,;:!?)\]]*(?:\s|$))")
+_MEDIA_PATH_RE = re.compile(r"MEDIA:\S(\S*)")
+_TRAILING_SENTENCE_PUNCT = ".,;:!?)]"
+
+
+def _trailing_sentence_punct(token_tail: str) -> str:
+    """The sentence punctuation that ends a URL or file token, kept in the speech."""
+    return token_tail[len(token_tail.rstrip(_TRAILING_SENTENCE_PUNCT)):]
+
+
+def _spoken_url(match: re.Match[str]) -> str:
+    host = re.sub(r"^www\.", "", match.group(1), flags=re.IGNORECASE)
+    return host + _trailing_sentence_punct(match.group(2))
+
 
 _DEGREE_UNITS = (("C", "Celsius"), ("F", "Fahrenheit"))
 # Unit suffix (regex, after a digit) -> spoken word; km/h variants before the bare "m".
@@ -56,16 +74,104 @@ _EMOJI_RE = re.compile(
 _VARIATION_SELECTOR_RE = re.compile("[︎️]")
 
 
+_TABLE_DELIMITER_CELL_RE = re.compile(r"^:?-+:?$")
+
+
+def _table_cells(line: str) -> list[str] | None:
+    """Cells of a Markdown table row, or None when the line is not a row."""
+    row = line.strip()
+    if "|" not in row:
+        return None
+    row = row.removeprefix("|")
+    if row.endswith("|") and not row.endswith("\\|"):
+        row = row[:-1]
+    cells = [cell.replace("\\|", "|").strip() for cell in re.split(r"(?<!\\)\|", row)]
+    return cells if len(cells) >= 2 else None
+
+
+def _spoken_table_row(cells: list[str], header: list[str]) -> str:
+    """``Streaming: running.`` for two columns; ``Streaming: Status running, Owner Sam.`` for more.
+
+    Only punctuation is added, never words, so the row reads in the reply's own language.
+    """
+    first, rest = cells[0], cells[1:]
+    if len(cells) > 2:
+        labels = header[1:] + [""] * len(rest)
+        rest = [f"{label} {cell}".strip() if cell else "" for label, cell in zip(labels, rest)]
+    rest = [cell for cell in rest if cell]
+    if not first:
+        spoken = ", ".join(rest)
+    elif rest:
+        spoken = f"{first}: " + ", ".join(rest)
+    else:
+        spoken = first
+    spoken = spoken.rstrip()
+    return spoken + ("" if not spoken or spoken[-1] in ".!?" else ".")
+
+
+def speak_markdown_tables(text: str) -> str:
+    """Read each Markdown table body row as one sentence instead of pipes and dashes."""
+    if not text or "|" not in text:
+        return text or ""
+    lines = text.split("\n")
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        header = _table_cells(lines[index])
+        delimiter = _table_cells(lines[index + 1]) if header and index + 1 < len(lines) else None
+        if not (header and delimiter and len(header) == len(delimiter)
+                and all(_TABLE_DELIMITER_CELL_RE.match(cell) for cell in delimiter)):
+            out.append(lines[index])
+            index += 1
+            continue
+        rows: list[str] = []
+        index += 2
+        while index < len(lines):
+            cells = _table_cells(lines[index])
+            if cells is None:
+                break
+            cells = (cells + [""] * len(header))[: max(len(header), len(cells))]
+            row = _spoken_table_row(cells, header)
+            if row:
+                rows.append(row)
+            index += 1
+        # A header with no body rows still tells the listener what the table compares.
+        out.extend(rows or [_spoken_table_row([", ".join(c for c in header if c)], header)])
+    return "\n".join(out)
+
+
+def _close_final_colon(text: str) -> str:
+    """Single-line text ("Here is the list:") skips the per-line pause pass, so close a
+    final colon here too -- never a digit-preceded one ("final score 3:2" is a ratio).
+
+    Same result as ``re.sub(r"([^0-9])(?:[:;]\\s*)+$", r"\\1.", text)`` in one backward
+    scan: that regex retries the whole ":;" run from every position inside it and is
+    quadratic on a long run that does not reach the end.
+    """
+    start = len(text)
+    while start and (text[start - 1] in ":;" or text[start - 1].isspace()):
+        start -= 1
+    for index in range(max(start, 1), len(text)):
+        if text[index] in ":;" and text[index - 1] not in "0123456789":
+            return text[:index] + "."
+    return text
+
+
 def strip_markdown_for_tts(text: str) -> str:
     """Strip Markdown/Telegram formatting while preserving readable words."""
     if not text:
         return ""
     text = html.unescape(str(text))
-    text = _MD_CODE_BLOCK_RE.sub(" ", text)
+    # A code block is a sentence break, never read out and never a placeholder word
+    # (#86602: the reply may be in any language).
+    # A fence inside a line ("Run ```ls``` then done") is only a word gap.
+    text = _MD_CODE_BLOCK_RE.sub(
+        lambda m: "\n" if "\n" in m.group(0) else " ", text)
+    text = speak_markdown_tables(text)
     text = _MD_IMAGE_RE.sub(lambda m: f" {m.group(1)} " if m.group(1) else " ", text)
     text = _MD_LINK_RE.sub(r"\1", text)
-    text = _URL_RE.sub("", text)
-    text = _MEDIA_PATH_RE.sub(" ", text)
+    text = _URL_RE.sub(_spoken_url, text)
+    text = _MEDIA_PATH_RE.sub(lambda m: " " + _trailing_sentence_punct(m.group(1)), text)
     text = _MD_INLINE_CODE_RE.sub(r"\1", text)
     text = _MD_BOLD_RE.sub(r"\1", text)
     text = _MD_UNDERSCORE_BOLD_RE.sub(r"\1", text)
@@ -115,7 +221,9 @@ def normalize_symbols_for_tts(text: str) -> str:
         text = re.sub(r"(?<=\d)\s*" + pattern + r"\b", " " + word, text, flags=re.IGNORECASE)
     # Numeric rates only ("5/month" -> "5 per month").  Requiring digit-then-letter
     # keeps "and/or", "N/A", "TCP/IP" and dates like "2026/06" intact.
-    text = re.sub(r"(?<=\d)\s*/\s*(?=[A-Za-z])", " per ", text)
+    # The number must be the start of its own token: inside a path
+    # ("/var/lib/v2/cache.db") the slash is a separator, not "per".
+    text = re.sub(r"(?<!\S)([^\s/]*\d)\s*/\s*(?=[A-Za-z])", r"\1 per ", text)
     # Money and percentages. The integer part must END in a digit so a trailing
     # comma ("A$50, ...") is not swallowed into the spoken amount. Prefixed
     # currencies run first so "$" doesn't eat "NZ$".
@@ -124,8 +232,10 @@ def normalize_symbols_for_tts(text: str) -> str:
     text = re.sub(r"(?<=\d)\s*%", " percent", text)
     # Operators and separators that commonly leak from formatted answers.
     text = re.sub("[•◦▪▫]", " ", text.replace("&", " and "))  # bullet glyphs
-    for symbol, word in (("→", " to "), ("⇒", " to "), ("≈", " about "), ("~", " about ")):
+    for symbol, word in (("→", " to "), ("⇒", " to "), ("≈", " about ")):
         text = text.replace(symbol, word)
+    # "~5 min" is "about 5 min"; a home path ("~/notes/plan.md") is not.
+    text = re.sub(r"~\s*(?=[-+]?\d)", " about ", text)
     return _EMOJI_RE.sub("", _VARIATION_SELECTOR_RE.sub("", text))
 
 
@@ -150,7 +260,15 @@ _HASH_PREFIX_HEX_RE = re.compile(
     r"\b(?:sha(?:-?256|-?512|-?1|3)?|blake2[ab]?|md5|crc32?)[:\s]+[0-9a-fA-F]{7,64}", re.IGNORECASE)
 _HEX_RUN_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{7,64}(?![0-9a-fA-F])")
 _IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z0-9_./~@-]+")
-_DATE_TOKEN_RE = re.compile(r"\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?")
+# ISO-ish dates ("2026-09-28", "2026/06/02") and short numeric dates ("5/12", "05/12/2026").
+_DATE_TOKEN_RE = re.compile(r"\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|\d{1,2}/\d{1,2}(?:/(?:\d{2}|\d{4}))?")
+_FILE_EXT_SUFFIX_RE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+# A path's last segment is spoken when it is plain words ("plan", "voice-sidecar");
+# anything carrying digits or more than four parts stays silence.
+_SPEAKABLE_NAME_RE = re.compile(r"[A-Za-z]{2,}(?:[-_ ][A-Za-z]+){0,3}")
+# Filesystem roots say nothing about where a file is; a path falls back past them.
+_PATH_ROOT_SEGMENTS = frozenset(
+    "opt var lib usr etc tmp bin sbin srv mnt proc sys dev home root users Users Library".split())
 
 
 def _is_dense_identifier(token: str) -> bool:
@@ -177,13 +295,51 @@ def _is_dense_identifier(token: str) -> bool:
     return "/" in token or (hyphens >= 1 and seps >= 1)
 
 
+def _speakable_path_name(token: str) -> str | None:
+    """``~/notes/plan.md`` -> ``plan``; ``/opt/voice-sidecar`` -> ``voice sidecar``; else None.
+
+    Only paths and plain filenames qualify: a dense model or version ID (digits,
+    hashes) has no speakable name and stays silence. The name comes from the
+    reply itself, so no placeholder word is ever added (#86602).
+    """
+    is_path = token.startswith(("~/", "./", "../", "/")) or (
+        "/" in token and _FILENAME_EXT_RE.search(token))
+    if not (is_path or _FILENAME_EXT_RE.fullmatch(token)):
+        return None
+    segments = token.rstrip("/").split("/")
+    name = segments[-1].lstrip(".")
+    if _FILENAME_EXT_RE.fullmatch(name):
+        name = _FILE_EXT_SUFFIX_RE.sub("", name)
+    if _SPEAKABLE_NAME_RE.fullmatch(name):
+        return re.sub(r"[-_]+", " ", name)
+    # "/opt/build-tools/scripts/x.py": the file has no speakable name, so the
+    # nearest plain-word folder ("scripts") is spoken rather than leaving the
+    # sentence hanging ("Fixed it in."). Only real paths walk back; a model ID
+    # such as "meta-llama/Llama-3.3-70B" stays silence.
+    if token.startswith(("~/", "./", "../", "/")):
+        for segment in reversed(segments[1:-1]):
+            if segment not in _PATH_ROOT_SEGMENTS and _SPEAKABLE_NAME_RE.fullmatch(segment):
+                return re.sub(r"[-_]+", " ", segment)
+    return None
+
+
+def _spoken_identifier(token: str) -> str:
+    # Sentence punctuation glued to a token ("in /opt/x." / "on 5/12.") is not
+    # part of it: judge the bare token, then put the full stop back.
+    bare = token.rstrip(".")
+    tail = token[len(bare):]
+    if not bare or not _is_dense_identifier(bare):
+        return token
+    name = _speakable_path_name(bare)
+    return f"{name}{tail}" if name else f" {tail}"
+
+
 def prune_identifier_tokens_for_tts(text: str) -> str:
-    """Silence identifier-dense tokens; keep ordinary prose verbatim."""
+    """Silence identifier-dense tokens (paths keep a plain-word name); keep prose verbatim."""
     if not text:
         return ""
     text = _HASH_PREFIX_HEX_RE.sub(" ", text)
-    return _IDENTIFIER_TOKEN_RE.sub(
-        lambda m: " " if _is_dense_identifier(m.group(0)) else m.group(0), text)
+    return _IDENTIFIER_TOKEN_RE.sub(lambda m: _spoken_identifier(m.group(0)), text)
 
 
 def smooth_whitespace_for_tts(text: str) -> str:
@@ -235,10 +391,7 @@ def smooth_whitespace_for_tts(text: str) -> str:
                           (r"(?<![A-Za-z0-9])[,.;:!?](?=[A-Za-z])", r"\g<0> "),
                           (r"\.{4,}", "...")):
         text = re.sub(pattern, repl, text)
-    # Single-line text ("Here is the list:") skips the per-line pause pass, so close a
-    # final colon here too -- never a digit-preceded one ("final score 3:2" is a ratio).
-    text = re.sub(r"([^0-9])(?:[:;]\s*)+$", r"\1.", text)
-    return text.strip()
+    return _close_final_colon(text).strip()
 
 
 # ``/reasoning show`` emits ``<think>...</think>`` in the final message: users want to
@@ -274,10 +427,7 @@ def flatten_newlines_for_payload(text: str) -> str:
     for pattern, repl in ((r"\n{2,}", ". "), (r"(?<=[.!?;:,])\n", " "), (r"\n", ". "), (r"\.\s*\.", "."),
                           (r"[ \t]{2,}", " ")):
         text = re.sub(pattern, repl, text)
-    # Single-line text ("Here is the list:") skips the per-line pause pass, so close a
-    # final colon here too -- never a digit-preceded one ("final score 3:2" is a ratio).
-    text = re.sub(r"([^0-9])(?:[:;]\s*)+$", r"\1.", text)
-    return text.strip()
+    return _close_final_colon(text).strip()
 
 
 def prepare_spoken_text(text: str, max_chars: int | None = 4000) -> str:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import os
+import ssl
 import sys
 import types
 from unittest.mock import MagicMock
@@ -36,6 +37,7 @@ _ORIG_IMPORTORSKIP = pytest.importorskip
 _VERSION_INFO_SEED: object | None = None
 _WEB_SERVER_INITIAL_SESSION_TOKEN: str | None = None
 _INITIAL_CWD = os.getcwd()
+_SESSION_SSL_CONTEXT = ssl.SSLContext
 
 _LEAKED_ENV_VARS_TO_CLEAR = (
     "HERMES_CONFIG_BACKEND",
@@ -388,6 +390,26 @@ def _reset_update_attempt() -> None:
         commit.begin_update_attempt()
 
 
+def _reset_truststore_injection() -> None:
+    """Undo a mid-run ``truststore.inject_into_ssl()`` so the next file starts on the
+    ``ssl.SSLContext`` the session started with, as it would solo.
+
+    Production injects once at process start (pm/launch.py, hermes_cli.main), before any HTTPS
+    library binds the class. Here the first test that builds a provider client reaches
+    ``agent.ssl_verify.install_truststore()`` mid-process, after ``botocore.httpsession`` bound
+    the stdlib class at import; ssl.py's ``options`` setter resolves ``SSLContext`` through the
+    module global, so every context botocore builds afterwards recurses into RecursionError.
+    """
+    api = sys.modules.get("truststore._api")
+    if api is None or ssl.SSLContext is _SESSION_SSL_CONTEXT or _SESSION_SSL_CONTEXT is not api._original_SSLContext:
+        return
+    api.extract_from_ssl()
+    ssl_verify = sys.modules.get("agent.ssl_verify")
+    if ssl_verify is not None:
+        ssl_verify._installed = None
+        ssl_verify._CA_CONTEXTS.clear()
+
+
 def _reset_contextvars() -> None:
     specs: tuple[tuple[str, tuple[tuple[str, object], ...]], ...] = (
         ("hermes_scope", (("_STATE", None),)),
@@ -435,3 +457,4 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         _reset_approval_state()
         _reset_retirement_and_receipts()
         _reset_contextvars()
+        _reset_truststore_injection()

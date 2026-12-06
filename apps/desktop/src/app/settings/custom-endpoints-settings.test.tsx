@@ -15,7 +15,7 @@ const triggerHaptic = vi.fn()
 
 vi.mock(import('@/store/profile'), async importOriginal => ({
   ...(await importOriginal()),
-  refreshProfiles: async () => {}
+  refreshProfiles: async () => []
 }))
 
 vi.mock('@/hermes', async importOriginal => ({

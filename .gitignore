@@ -161,6 +161,9 @@ website/static/api/skills-meta.json
 # website/scripts/extract-plugins.py during prebuild (Plugin Catalog page).
 website/static/api/plugins.json
 website/static/api/plugin-stars.json
+# plugin-readmes.json is the scheduled README-existence probe cache
+# (fetch-plugin-readmes.py --probe); deploys reuse it, exactly like plugin-stars.json.
+website/static/api/plugin-readmes.json
 website/static/api/plugin-catalog.json
 website/static/api/plugins-meta.json
 # automation-blueprints-index.json is a build artifact emitted by

@@ -9,6 +9,11 @@ The supply-chain half of the plugin-catalog admission gate. For every entry path
 * a repo that does not clone, or a pin that is not a reachable commit object;
 * a subdir or any symlink in the clone that resolves outside the pinned clone;
 * a subdir with no ``plugin.yaml``/``plugin.yml``/``plugin.json``;
+* a subdir entry whose README resolves nowhere at the pin: no non-empty ``README.md`` in the
+  subdir and none at the repo root (``readme: false`` exempt). Root-only is a ``::warning``,
+  not a refusal — the docs build falls back to the root README — but no README at all leaves
+  the Marketplace pane empty, so only that total miss fails the gate. Files, not HTTP: the
+  full clone at the pin is already on disk;
 * a failing ``hermes plugins validate --install-deps --catalog-entry <entry>``: the entry's
   maintainer-reviewed ``reviewed_scan_findings`` leave the scan verdict at this pin exactly as they
   do for a catalog install, each one printed with its reason; one that no longer occurs warns.
@@ -109,7 +114,7 @@ def _substituted(output: bytes) -> str:
     return os.fsdecode(output.replace(b"\0", b"")).rstrip("\n")
 
 
-_FIELDS = ("REPO", "SHA", "SUBDIR", "ATTESTED", "DEFAULT", "PLATFORMS", "REQUIRES_HERMES", "BAD")
+_FIELDS = ("REPO", "SHA", "SUBDIR", "ATTESTED", "README", "DEFAULT", "PLATFORMS", "REQUIRES_HERMES", "BAD")
 # Flip to True (or pass --fail-on-default-rebuild) to make default: true venv rebuilds a hard CI error.
 _FAIL_ON_DEFAULT_PLUGIN_REBUILD = False
 
@@ -181,6 +186,39 @@ def _check_confinement(clone_dir: str, plugin_dir: str, subdir: str) -> None:
         raise EntryRejected(f"subdir '{subdir}' resolves outside the pinned clone")
     if escaping_symlink(clone_dir) is not None:
         raise EntryRejected("a symlink in the repo resolves outside the pinned clone")
+
+
+def _readme_present(path: str) -> bool:
+    # A zero-byte README renders an empty pane — the same defect as a missing one.
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
+def _check_readme(entry: str, clone_dir: str, plugin_dir: str, subdir: str, *,
+                  readme_opt_out: bool = False, repo: str = "", sha: str = "") -> None:
+    # README REACHABILITY GATE, predicate: the URL the Marketplace pane will fetch exists at
+    # the pin. extract-plugins.py resolves <subdir>/README.md, falling back to the root
+    # README when its scheduled probe says the subdir one 404s — so a root-only README warns
+    # (the pane renders, truthfully; blocking a third party's re-pin over it would stall the
+    # catalog on upstream authors) and only a total miss fails. Files in the full clone, not
+    # HTTP: zero network, zero flakiness. Scoped to subdir entries, the class whose emitted
+    # URL can point at the wrong path; `readme: false` opts out entirely. Runs after
+    # confinement, so a README symlink here is already proven inside the clone.
+    if readme_opt_out or not subdir:
+        return
+    if _readme_present(f"{plugin_dir}/README.md"):
+        return
+    pin = f"{repo}@{sha}" if repo else f"subdir '{subdir}'"
+    if _readme_present(f"{clone_dir}/README.md"):
+        message = (f"no README.md in subdir '{subdir}' at {pin}: the Marketplace pane will "
+                   "use the repo-root README (build-time fallback)")
+        print(f"::warning file={_escape_gha_property(entry)}::{_escape_gha_data(message)}")
+        return
+    raise EntryRejected(
+        f"no README.md in subdir '{subdir}' or at the repo root of {pin}: the Marketplace "
+        "pane would render no README (add a README at one of those paths, or set readme: false)")
 
 
 def _check_attested(attested: str, plugin_dir: str, repo: str, sha: str) -> None:
@@ -406,6 +444,8 @@ def validate_entry(entry: str, workroot: str, *, core_version: str,
     # when both exist).
     if not any(os.path.isfile(f"{plugin_dir}/{name}") for name in _MANIFESTS):
         raise EntryRejected(f"no plugin.yaml or plugin.json at subdir '{subdir}' of {repo}@{sha}")
+    _check_readme(entry, clone_dir, plugin_dir, subdir,
+                  readme_opt_out=fields.get("README") == "false", repo=repo, sha=sha)
     # Manifest schema + declared-vs-registered capability check, on this core. An entry capped
     # below it (pinned code that needs core modules this release dropped) is installed only by the
     # older Hermes it names, so its import here may fail; every check that reads files still gates.

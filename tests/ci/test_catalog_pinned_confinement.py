@@ -77,3 +77,55 @@ def test_entry_fields_are_refused_before_use(entry, bad):
     verdict = fields.source_fields(entry)["BAD"]
     assert verdict.startswith(bad) if bad else verdict == ""
 
+
+ENTRY = "plugin-catalog/fixture.yaml"
+
+
+def _check(clone, **kwargs):
+    root = str(clone)
+    return gate._check_readme(ENTRY, root, f"{root}/plugin", "plugin",
+                              repo="https://github.com/o/r", sha="a" * 40, **kwargs)
+
+
+def test_subdir_readme_present_is_silent(clone, capsys):
+    (clone / "plugin" / "README.md").write_text("# fixture\n", encoding="utf-8")
+    _check(clone)
+    assert "::warning" not in capsys.readouterr().out
+
+
+def test_root_readme_only_warns(clone, capsys):
+    (clone / "README.md").write_text("# root\n", encoding="utf-8")
+    _check(clone)  # must not raise: the build-time fallback renders the root README
+    out = capsys.readouterr().out
+    assert out.count("::warning") == 1 and f"file={ENTRY}" in out and "repo-root" in out
+
+
+def test_no_readme_anywhere_is_rejected(clone):
+    with pytest.raises(gate.EntryRejected, match="no README.md in subdir 'plugin'"):
+        _check(clone)
+
+
+def test_zero_byte_readmes_count_as_absent(clone, capsys):
+    (clone / "plugin" / "README.md").write_bytes(b"")
+    (clone / "README.md").write_bytes(b"")
+    with pytest.raises(gate.EntryRejected, match="no README.md"):
+        _check(clone)
+    # ... but a zero-byte subdir README over a real root README is the warning branch.
+    (clone / "README.md").write_text("# root\n", encoding="utf-8")
+    _check(clone)
+    assert "::warning" in capsys.readouterr().out
+
+
+def test_readme_opt_out_and_root_entries_are_exempt(clone, capsys):
+    _check(clone, readme_opt_out=True)  # readme: false — silent even with no README at all
+    root = str(clone)
+    gate._check_readme(ENTRY, root, root, "", repo="https://github.com/o/r", sha="a" * 40)
+    assert "::warning" not in capsys.readouterr().out
+
+
+def test_readme_field_is_false_only_for_a_literal_opt_out():
+    assert fields.source_fields({"readme": False})["README"] == "false"
+    assert fields.source_fields({})["README"] == ""
+    assert fields.source_fields({"readme": True})["README"] == ""
+    assert fields.source_fields({"readme": "false"})["README"] == ""
+

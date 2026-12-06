@@ -34,6 +34,16 @@
             scheme = dark ? 'dark' : 'light'
           }
           document.documentElement.style.backgroundColor = bg
+          // Publish the boot colour as a custom property + marker attribute so
+          // styles.css can hold <body> on it: `body { background:
+          // var(--ui-chat-surface-background) }` in @layer base resolves from
+          // the LIGHT :root seeds until applyTheme() finishes the module graph
+          // — on a slow device the stylesheet lands and paints light over the
+          // dark pre-painted <html> (the "white flash" on every load, worst on
+          // phones). The unlayered boot rule reads this property instead and
+          // retires itself when applyTheme() sets data-hermes-mode.
+          document.documentElement.style.setProperty('--hermes-boot-background', bg)
+          document.documentElement.setAttribute('data-hermes-boot-paint', '')
           if (scheme === 'dark' || scheme === 'light') {
             document.documentElement.style.colorScheme = scheme
           }

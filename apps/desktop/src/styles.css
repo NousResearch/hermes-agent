@@ -10,6 +10,23 @@
   font-size: var(--titlebar-icon-size);
 }
 
+/* Hold <body> on the boot colour until the real theme lands. index.html's
+   pre-paint paints <html>, but the @layer base `body` rules below resolve from
+   the LIGHT :root seeds until applyTheme() finishes the module graph — on a
+   slow device the stylesheet lands and paints light over the dark <html>
+   (the "white flash" on every load, worst on phones; see upstream #156794).
+   Unlayered outranks @layer base without !important. Both rules retire the
+   moment applyTheme() sets data-hermes-mode. The glass variant keeps <body>
+   translucent — it stays the one translucent painter, tinted with the boot
+   colour instead of the light seeds. */
+html[data-hermes-boot-paint]:not([data-hermes-mode]) body {
+  background: var(--hermes-boot-background);
+}
+
+html[data-hermes-boot-paint][data-hermes-glass]:not([data-hermes-mode]) body {
+  background: color-mix(in srgb, var(--hermes-boot-background) var(--translucency-glass-keep, 100%), transparent);
+}
+
 /* v4 gates hover: on @media (hover: hover). Some Windows hosts with a
    digitizer answer false even with a mouse, so hover-reveal controls stay
    opacity-0 (clickable, invisible). Trust :hover itself. */

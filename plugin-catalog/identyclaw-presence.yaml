@@ -1,19 +1,21 @@
 name: identyclaw-presence
 title: IdentyClaw Presence
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 3a45ad1bcc11a2ac791f3cb7820eed41b8abbd1a
+sha: 1d1ff1de406b6b7cf185d2e7c8ef4e211d7ca094
 subdir: packages/presence
-version: "0.1.0"
+version: "0.1.1"
 description: >-
-  Optional LiveKit / Anam agent-face presence for Hermes. Thin HTTP client to
-  the worker control plane (IDENTYCLAW_PRESENCE_CONTROL_URL): status → GET
-  /status; start → POST /start; stop → POST /stop; speak → POST /speak. Face ≠
-  proof — QR/MFSK codecs stay in identyclaw-auth; core Passport does not require
-  this plugin. Install only when agent-face is wanted (e.g. Mateo). Disclosure —
-  never stores or reads ANAM_* or LiveKit API secrets (those stay on
-  livekitworker-idc); unset control URL returns the contract stub until worker
-  TODO item 14 + docs/PRESENCE-CONTROL-PLANE.md land real start|stop|speak|status;
-  no telemetry. Monorepo discernible-io/hermes-identyclaw subdir packages/presence.
+  Optional agent presence for Hermes: LiveKit/Anam agent-face and Recall.ai
+  Zoom/Teams/Google Meet join. Thin HTTP client to the worker control plane
+  (IDENTYCLAW_PRESENCE_CONTROL_URL): status → GET /status; start → POST /start
+  (channel=livekit|recall; meetingUrl required for recall); stop → POST /stop;
+  speak → POST /speak. Face ≠ proof — QR/MFSK codecs stay in identyclaw-auth;
+  core Passport does not require this plugin. Install only when agent-face or
+  meeting join is wanted. Disclosure — never stores or reads ANAM_*, LiveKit,
+  or RECALL_* secrets (those stay on livekitworker-idc); unset control URL
+  returns the contract stub (channels livekit+recall) until worker TODO item 14
+  + docs/PRESENCE-CONTROL-PLANE.md land real start|stop|speak|status; no
+  telemetry. Monorepo discernible-io/hermes-identyclaw subdir packages/presence.
 maintainer: discernible-io
 tier: community
 category: tools
@@ -21,8 +23,8 @@ docs_url: https://github.com/discernible-io/hermes-identyclaw/tree/main/packages
 readme: true
 platforms: []
 known_issues:
-  - Requires identyclaw-auth for Passport/QR/MFSK proof codecs; presence alone is presentation only.
-  - Real control-plane HTTP waits on livekitworker-idc TODO item 14; until then leave IDENTYCLAW_PRESENCE_CONTROL_URL unset (contract stub).
+  - Requires identyclaw-auth for Passport/QR/MFSK proof codecs; presence alone is presentation / meeting join only.
+  - Real control-plane HTTP (LiveKit and Recall) waits on livekitworker-idc TODO item 14; until then leave IDENTYCLAW_PRESENCE_CONTROL_URL unset (contract stub).
 optional_env:
   - IDENTYCLAW_PRESENCE_CONTROL_URL
 capabilities:

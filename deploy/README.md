@@ -23,7 +23,7 @@ tree **`../hermes-agents-app`** (not in this repo).
 | Profile shape | Install | Tools expected |
 |---------------|---------|----------------|
 | Passport-only | `identyclaw-auth` alone | enroll / HOLA / QR·MFSK / filesign / sidecar — **no** `presence_*` |
-| Face-enabled | **both** `identyclaw-auth` **and** `identyclaw-presence` | auth tools unchanged + `identyclaw_presence_{status,start,stop,speak}` |
+| Presence-enabled | **both** `identyclaw-auth` **and** `identyclaw-presence` | auth tools unchanged + `identyclaw_presence_{status,start,stop,speak}` (LiveKit/Anam and/or Recall Zoom·Teams·Meet) |
 
 ```bash
 hermes plugins install identyclaw-auth --enable
@@ -46,9 +46,10 @@ are recorded under `../hermes-agents-app` (see `IDENTYCLAW-PLUGINS.md` there).
 
 ## Secrets (invariant)
 
-- **Never** put `ANAM_*` / LiveKit API secrets in Hermes auth, presence, or agent
-  profiles. Those stay on [livekitworker-idc](https://github.com/discernible-io/livekitworker-idc).
-- Real `start|stop|speak|status` waits on worker **TODO item 14** +
+- **Never** put `ANAM_*` / LiveKit / `RECALL_*` secrets in Hermes auth, presence, or
+  agent profiles. Those stay on [livekitworker-idc](https://github.com/discernible-io/livekitworker-idc).
+- Real `start|stop|speak|status` (including `channel=recall`) waits on worker
+  **TODO item 14** +
   [`docs/PRESENCE-CONTROL-PLANE.md`](https://github.com/discernible-io/livekitworker-idc/blob/main/docs/PRESENCE-CONTROL-PLANE.md).
   Until then, leave the control URL unset (contract stub is correct).
 

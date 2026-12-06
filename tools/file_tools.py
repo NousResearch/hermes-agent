@@ -250,6 +250,10 @@ def _filter_read_blocked_search_results(result, task_id: str = "default") -> int
         result.files = [f for f in result.files if _allowed(f)]
     if getattr(result, "counts", None):
         result.counts = {f: c for f, c in result.counts.items() if _allowed(f)}
+    if getattr(result, "zero_match_hints", None):
+        # A hint is steering text, not a result row: a denied hit leaves it silently (no
+        # "_omitted" line), or a match count that tracks a guess would still be an oracle.
+        result.drop_hint_paths(lambda path: bool(get_read_block_error(_resolved_match_path(path, task_id))))
     return omitted
 
 

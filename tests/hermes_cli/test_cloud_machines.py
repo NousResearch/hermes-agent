@@ -324,6 +324,20 @@ def test_the_relay_re_lists_an_old_listing_before_trusting_that_a_machine_is_awa
         reach.resolve_target(row["id"])
 
 
+def test_machine_pass_refuses_a_row_whose_url_disagrees_with_the_listing(gateway, portal):
+    from hermes_cli.cloud_agents import passes
+    from hermes_cli.cloud_agents.passes import PassRefused
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    http.post("/api/cloud/machines/refresh", json={})
+    row = next(iter(_rows(home).values()))
+    before = len(server.seen)
+    with pytest.raises(PassRefused, match="moved"):
+        passes.target({**row, "url": "https://other.example.test"})
+    assert len(server.seen) == before
+
+
 def test_a_client_cannot_stamp_or_strip_the_fields_only_the_machine_sync_writes(gateway, portal):
     from hermes_cli.web_routers import gateway_connections
 

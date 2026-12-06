@@ -260,7 +260,7 @@ async def observer_host_lifespan(app: Any):
     try:
         await asyncio.to_thread(start_observer_host, app, profile_homes=_observer_profile_homes())
     except Exception:  # the activity endpoint then answers 503; the listener and its services still start
-        logger.warning("config observer host did not start; observed reads answer 503")
+        logger.warning("config observer host did not start; observed reads answer 503", exc_info=True)
     try:
         yield
     finally:

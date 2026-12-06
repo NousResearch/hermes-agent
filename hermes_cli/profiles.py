@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- #88701 S2 (D06): rename_profile is the canonical rename transaction, so the config observer's close-before-move and reopen-after-landing hooks live in it; the growth is those calls and their 5-line helper
 """Profile management for multiple isolated Hermes instances."""
 
 import contextlib

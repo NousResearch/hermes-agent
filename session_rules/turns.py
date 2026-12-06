@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- #88701: the untyped synthetic-row detectors (SYNTHETIC_PROMPT_RE, the system-note prefixes, is_display_hidden_marker) live here once, shared by every read projection instead of copied per store; merged with upstream's own growth this lands 6 lines over target
 """The pure turn policy the store applies inside its transactions, shared by the application and every backend.
 
 Which user rows are human turns (compaction carriers split into their handoff scaffold and live ask, synthetic nudges and display-only rows excluded), how a carrier projects for display, what /retry may resend, how content is sanitized and projected for the durable row, the alternation repair of a replayed transcript, tool-call identity across rows, and the skill-scaffold describer previews use. Standard library and the persistence contracts only.

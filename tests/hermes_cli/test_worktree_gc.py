@@ -9,7 +9,8 @@ the entire value of these tests is exercising actual git verdicts):
 - unique unpushed commits          → keep
 - patch-equivalent commits (rebase/squash-merge leak) → reap
 - live-locked tree                 → keep
-- kanban t_<hex> tree              → keep (owned by kanban gc)
+- kanban t_<hex> tree, active in board DB  → keep (owned by kanban)
+- kanban t_<hex> tree, terminal/orphan     → eligible for native sweep reclaim
 - branch GC: merged branch deleted, unique-commit branch kept,
   checked-out branch kept, protected names kept
 - reclaim operates ONLY on the frozen audit list (concurrent-session trap)
@@ -192,12 +193,142 @@ class TestAuditVerdicts:
         assert record.verdict == "keep"
         assert "in use" in record.reason
 
-    def test_kanban_tree_untouched(self, repo):
-        _add_worktree(repo, "t_deadbeef", branch="kanban/t_deadbeef")
+    def test_kanban_tree_active_in_board_db_kept(self, repo, tmp_path, monkeypatch):
+        """Active/non-terminal kanban task in board DB stays owned by kanban."""
+        hermes_home = tmp_path / "hermes-home"
+        hermes_home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(hermes_home))
+        monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+        db = hermes_home / "kanban.db"
+        import sqlite3
+
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+        conn.execute("INSERT INTO tasks (id, status) VALUES (?, ?)", ("t_deadbee1", "running"))
+        conn.commit()
+        conn.close()
+
+        _add_worktree(repo, "t_deadbee1", branch="kanban/t_deadbee1")
         records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)
-        record = _verdict(records, "t_deadbeef")
+        record = _verdict(records, "t_deadbee1")
         assert record.verdict == "keep"
-        assert "kanban" in record.reason
+        assert "running" in record.reason
+        assert "owned by kanban" in record.reason
+
+    def test_kanban_tree_terminal_in_board_db_eligible(self, repo, tmp_path, monkeypatch):
+        """Terminal kanban task in board DB is eligible for native sweep reclaim."""
+        hermes_home = tmp_path / "hermes-home"
+        hermes_home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(hermes_home))
+        monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+        db = hermes_home / "kanban.db"
+        import sqlite3
+
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+        conn.execute("INSERT INTO tasks (id, status) VALUES (?, ?)", ("t_deadbee1", "done"))
+        conn.commit()
+        conn.close()
+
+        _add_worktree(repo, "t_deadbee1", branch="kanban/t_deadbee1")
+        records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)
+        record = _verdict(records, "t_deadbee1")
+        assert record.verdict == "reap"
+
+    def test_kanban_tree_orphan_not_in_board_db_eligible(self, repo, tmp_path, monkeypatch):
+        """Orphan t_* not present in any board DB is eligible for native sweep."""
+        hermes_home = tmp_path / "hermes-home"
+        hermes_home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(hermes_home))
+        monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+        db = hermes_home / "kanban.db"
+        import sqlite3
+
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+        conn.commit()
+        conn.close()
+
+        _add_worktree(repo, "t_deadbee1", branch="kanban/t_deadbee1")
+        records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)
+        record = _verdict(records, "t_deadbee1")
+        assert record.verdict == "reap"
+
+    def test_kanban_tree_no_board_db_fail_safe_keep(self, repo, tmp_path, monkeypatch):
+        """No discoverable board DB -> fail-safe keep (cannot prove orphaned)."""
+        hermes_home = tmp_path / "hermes-home"
+        hermes_home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(hermes_home))
+        monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+
+        _add_worktree(repo, "t_deadbee1", branch="kanban/t_deadbee1")
+        records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)
+        record = _verdict(records, "t_deadbee1")
+        assert record.verdict == "keep"
+        assert "fail-safe" in record.reason
+
+    def test_kanban_wal_uncheckpointed_running_row_not_eligible(self, repo, tmp_path, monkeypatch):
+        """A running row committed only to WAL must be visible (no immutable=1)."""
+        import sqlite3
+
+        hermes_home = tmp_path / "hermes-home"
+        hermes_home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(hermes_home))
+        monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+        db = hermes_home / "kanban.db"
+
+        # Create a WAL-mode board DB with a checkpointed base row.
+        setup = sqlite3.connect(db)
+        setup.execute("PRAGMA journal_mode=WAL")
+        setup.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+        setup.execute("INSERT INTO tasks (id, status) VALUES (?, ?)", ("t_base0001", "done"))
+        setup.commit()
+        setup.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        setup.close()
+
+        # Writer keeps an uncheckpointed running row in the WAL.
+        writer = sqlite3.connect(db)
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute(
+            "INSERT INTO tasks (id, status) VALUES (?, ?)", ("t_11ae00a1", "running")
+        )
+        writer.commit()
+        try:
+            eligible, reason = worktree_gc.kanban_worktree_eligibility("t_11ae00a1")
+            assert eligible is False
+            assert "running" in reason
+            assert "owned by kanban" in reason
+        finally:
+            writer.close()
+
+    def test_kanban_discovery_uses_shared_kanban_home(self, repo, tmp_path, monkeypatch):
+        """Discovery honours HERMES_KANBAN_HOME/shared kanban root, not profile home."""
+        import sqlite3
+
+        profile_home = tmp_path / "profile-home"
+        shared_home = tmp_path / "shared-kanban-home"
+        profile_home.mkdir()
+        shared_home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(profile_home))
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(shared_home))
+        monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+
+        db = shared_home / "kanban.db"
+        conn = sqlite3.connect(db)
+        conn.execute("CREATE TABLE tasks (id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+        conn.execute("INSERT INTO tasks (id, status) VALUES (?, ?)", ("t_5a0ed001", "running"))
+        conn.commit()
+        conn.close()
+
+        eligible, reason = worktree_gc.kanban_worktree_eligibility("t_5a0ed001")
+        assert eligible is False
+        assert "running" in reason
 
 
 class TestReclaim:

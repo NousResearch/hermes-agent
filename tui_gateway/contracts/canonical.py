@@ -553,6 +553,22 @@ canonical_method("inbox.read", params=InboxReadParams, result=InboxReadResult,
                  doc="Mark one Inbox item read (or unread): the session's shared last_read_at watermark.")
 
 
+class InboxReadAllParams(ProfileParams):
+    """``job_id`` scopes the bulk ack to one job's folder; omitted means the whole Inbox."""
+
+    job_id: str | None = None
+    read: bool = True
+
+
+class InboxReadAllResult(Result):
+    session_ids: list[str]
+    unread_count: int
+
+
+canonical_method("inbox.read_all", params=InboxReadAllParams, result=InboxReadAllResult,
+                 doc="Mark every Inbox item read (or unread) in one call, optionally only one job's.")
+
+
 class KanbanRunParams(Params):
     board: str
     task_id: str

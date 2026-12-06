@@ -16,27 +16,30 @@ def _connection(owner, *, desktop_local=True, capabilities=('session:read', 'ses
     return SimpleNamespace(authority=owner, actor=actor, transport=SimpleNamespace(desktop_local=desktop_local))
 
 
-def _filed_run(owner, tmp_path, *, ended=True):
-    """A cron run session committed exactly as ``session_cron._create`` freezes it, then filed."""
+def _filed_run(owner, tmp_path, *, ended=True, fire='fire-1', job='job-1', name='standup', delivered=1.0,
+               preview='Remember standup'):
+    """A cron run session committed exactly as ``session_cron._create`` freezes it, then filed.
+    ``fire``/``job`` identify the run: two fires of one job are two items in the same folder."""
     from cron.inbox import INBOX_MARKER
     from gateway.session_local import commit_local_session
     from gateway.session_policy import build_policy
     from persistence.authority.bindings import local_session_id
-    sid = local_session_id(owner.profile_id, 'cron-owner', 'cron:job-1:fire-1')
-    policy = build_policy({'source': 'cli', 'request_id': 'cron:job-1:fire-1', 'toolsets': [], 'cwd': str(tmp_path)},
+    request_id = f'cron:{job}:{fire}'
+    sid = local_session_id(owner.profile_id, 'cron-owner', request_id)
+    policy = build_policy({'source': 'cli', 'request_id': request_id, 'toolsets': [], 'cwd': str(tmp_path)},
                           {})
     policy = replace(policy, source='cron', platform='cron', request_json=json.dumps(
-        {'cron_job': {'id': 'job-1'}, 'extra_prompt': None, 'request_id': 'cron:job-1:fire-1'}))
+        {'cron_job': {'id': job}, 'extra_prompt': None, 'request_id': request_id}))
     route = f'agent:main:local:dm:{sid}'
     origin = {'platform': 'local', 'chat_id': sid, 'user_id': 'cron-owner', 'chat_type': 'dm', 'profile': None}
     entry = {'session_key': route, 'session_id': sid, 'created_at': '2026-01-01T00:00:00',
              'updated_at': '2026-01-01T00:00:00', 'origin': origin, 'platform': 'local'}
     commit_local_session(owner.persistence, epoch=owner.epoch, receipt={
-        'profile_id': owner.profile_id, 'principal_id': 'cron-owner', 'request_id': 'cron:job-1:fire-1',
+        'profile_id': owner.profile_id, 'principal_id': 'cron-owner', 'request_id': request_id,
         'session_id': sid, 'route': route, 'entry': entry, 'policy': asdict(policy)})
     owner.persistence.sessions.update_system_prompt(sid, 'You are a cron job.\n\nPlatform: cron')
     owner.persistence.sessions.patch_model_config(sid, {INBOX_MARKER: {
-        'job_id': 'job-1', 'job_name': 'standup', 'delivered_at': 1.0, 'preview': 'Remember standup'}})
+        'job_id': job, 'job_name': name, 'delivered_at': delivered, 'preview': preview}})
     owner.persistence.sessions.set_read(sid, False)
     if ended:
         owner.persistence.sessions.end(sid, 'cron_complete')
@@ -56,6 +59,38 @@ async def test_inbox_lists_a_filed_run_unread_and_marks_it_read(owner, tmp_path)
 
     assert await mark_read(connection, None, {'session_id': sid}) == {'session_id': sid, 'unread': False}
     assert (await list_items(connection, None, {}))['unread_count'] == 0
+
+
+@pytest.mark.asyncio
+async def test_inbox_read_all_marks_every_item_in_one_call(owner, tmp_path):
+    """The bulk ack exists because the per-row loop is O(items) round-trips: one call must clear the
+    whole Inbox, and a job-scoped call must leave the other folders' unread items alone."""
+    from gateway.session_inbox import list_items, mark_all_read
+    first = _filed_run(owner, tmp_path, fire='fire-1')
+    second = _filed_run(owner, tmp_path, fire='fire-2', delivered=2.0)
+    # A second job's result: same filing, a different folder.
+    other = _filed_run(owner, tmp_path, fire='fire-1', job='job-2', name='digest', delivered=3.0)
+    connection = _connection(owner)
+    assert (await list_items(connection, None, {}))['unread_count'] == 3
+
+    scoped = await mark_all_read(connection, None, {'job_id': 'job-1'})
+    assert sorted(scoped['session_ids']) == sorted([first, second])
+    assert scoped['unread_count'] == 1  # the other folder is untouched
+    remaining = await list_items(connection, None, {})
+    assert [item['session_id'] for item in remaining['items'] if item['unread']] == [other]
+
+    whole = await mark_all_read(connection, None, {})
+    assert whole['session_ids'] == [other] and whole['unread_count'] == 0
+    assert (await list_items(connection, None, {}))['unread_count'] == 0
+
+
+@pytest.mark.asyncio
+async def test_inbox_read_all_refuses_an_unknown_caller_without_session_control(owner, tmp_path):
+    from gateway.session_inbox import mark_all_read
+    from persistence.core.errors import AuthorityRefusal
+    _filed_run(owner, tmp_path)
+    with pytest.raises(AuthorityRefusal):
+        await mark_all_read(_connection(owner, capabilities=('session:read',)), None, {})
 
 
 @pytest.mark.asyncio

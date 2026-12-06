@@ -36,7 +36,8 @@ CONTINUED = 'cron_inbox_continued'
 
 
 def handlers(connection):
-    return {'inbox.list': partial(list_items, connection), 'inbox.read': partial(mark_read, connection)}
+    return {'inbox.list': partial(list_items, connection), 'inbox.read': partial(mark_read, connection),
+            'inbox.read_all': partial(mark_all_read, connection)}
 
 
 def continuing_surface(actor, transport):
@@ -105,6 +106,35 @@ async def mark_read(connection, ref, params):
     if not isinstance(params.get('session_id'), str) or type(read) is not bool:
         raise AuthorityRefusal('invalid_params')
     return await asyncio.to_thread(_mark, authority_persistence(connection.authority), params['session_id'], read)
+
+
+def _mark_all(store, job_id, read):
+    """Mark every item the listing would show read (or unread) in ONE call, optionally scoped to one
+    job's folder. The set is the same ``LIST_MAX`` window ``_list`` reads, so a bulk ack can never
+    claim a result the page could not have shown; ``job_id`` narrows it to a folder."""
+    ids = store.sessions.recent_model_config_key_ids(INBOX_MARKER, LIST_MAX)
+    items = [item for sid in ids if (item := _item(store, sid)) is not None]
+    marked = []
+    for item in items:
+        # Already in the target state: ``read=True`` wants the unread rows, ``read=False`` the read ones.
+        if (job_id is not None and item['job_id'] != job_id) or item['unread'] != read:
+            continue
+        store.sessions.set_read(item['session_id'], read)
+        item['unread'] = not read
+        marked.append(item['session_id'])
+    return {'session_ids': marked, 'unread_count': sum(item['unread'] for item in items)}
+
+
+async def mark_all_read(connection, ref, params):
+    """Bulk ack for the Inbox: the per-row ``inbox.read`` loop is O(items) round-trips and O(items)
+    transactions, which the page cannot do without a visible stall on a long inbox."""
+    if 'session:control' not in connection.actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    read = params.get('read', True)
+    job_id = params.get('job_id')
+    if type(read) is not bool or not (job_id is None or isinstance(job_id, str)):
+        raise AuthorityRefusal('invalid_params')
+    return await asyncio.to_thread(_mark_all, authority_persistence(connection.authority), job_id, read)
 
 
 def _continuable(store, session_id):

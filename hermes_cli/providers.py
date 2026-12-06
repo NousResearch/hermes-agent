@@ -6,6 +6,8 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.local_engine_registry import plugin_engines
+from agent.provider_registry import is_available_safe
 from utils import base_url_host_matches, base_url_hostname
 
 logger = logging.getLogger(__name__)
@@ -634,9 +636,19 @@ def _has_staged_local_models() -> bool:
         return False
 
 
+def _has_available_plugin_engine() -> bool:
+    """True when a plugin local engine is registered and available in this profile. Persisted default
+    models of every local engine use provider ``llamacpp``, so a machine with only a plugin engine
+    (no GGUF, no llama server) must still resolve it. Never lists models (no engine I/O beyond
+    ``is_available``)."""
+    return any(is_available_safe(engine, logger, "local engine %s.is_available() raised %s")
+               for engine in plugin_engines())
+
+
 def _llamacpp_pdef() -> Optional[ProviderDef]:
     """The llamacpp aliases are a real provider whenever the managed server (or a detected external
-    one) resolves — reachability is the credential — OR a model is staged for the runtime to serve.
+    one) resolves — reachability is the credential — OR a model is staged for the runtime to serve OR a
+    plugin local engine is available.
     The picker's Local row is built from staged GGUFs and is deliberately offline-first (selection
     starts the server through the runtime seam), so requiring a live endpoint before admitting the id
     made that row offer a provider the resolver rejected ("Unknown provider 'llamacpp'"). Without
@@ -647,7 +659,7 @@ def _llamacpp_pdef() -> Optional[ProviderDef]:
         endpoint = resolve_llamacpp_endpoint(config=load_config_readonly(), wait_for_boot_s=0)
     except Exception:
         endpoint = None
-    if not endpoint and not _has_staged_local_models():
+    if not endpoint and not _has_staged_local_models() and not _has_available_plugin_engine():
         return None
     return ProviderDef(id=LLAMACPP_PROVIDER_ID, name="Local", transport="openai_chat", api_key_env_vars=(),
                        base_url=(endpoint or {}).get("base_url", ""), source="local-runtime")

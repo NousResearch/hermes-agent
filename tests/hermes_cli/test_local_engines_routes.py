@@ -170,27 +170,55 @@ def test_unknown_engine_is_404_everywhere(client, engine):
     assert [r.status_code for r in calls] == [404] * len(calls)
 
 
-def test_activate_writes_qualified_default_to_profile_config(client, engine, run_jobs_inline, tmp_path):
-    # The llamacpp provider id only resolves with a staged GGUF or a reachable server; stage a stub so the
-    # shared assignment machinery accepts it (the id every engine's default is persisted under).
-    from hermes_cli.local_runtime.bootstrap import models_dir
+def test_activate_on_a_plugin_only_machine_writes_qualified_default(client, engine, run_jobs_inline, tmp_path):
+    """No GGUF staged and no llama server: the plugin engine alone makes provider llamacpp resolvable."""
+    from hermes_cli import providers
 
-    (models_dir() / "Stub.gguf").parent.mkdir(parents=True, exist_ok=True)
-    (models_dir() / "Stub.gguf").write_bytes(b"GGUF" + b"\x00" * 64)
     job_id = client.post("/api/local-models/engines/strata/models/q/activate").json()["job_id"]
-    assert run_jobs_inline(client, job_id)["status"] == "done"
+    job = run_jobs_inline(client, job_id)
+    assert job["status"] == "done", job
 
     model = yaml.safe_load((tmp_path / ".hermes" / "config.yaml").read_text(encoding="utf-8"))["model"]
     assert model["default"] == "strata:q" and model["provider"] == "llamacpp"
+    assert providers.resolve_provider_full("llamacpp") is not None
+
+
+def test_activate_on_llamacpp_assigns_the_bare_id(client, engine, run_jobs_inline, monkeypatch):
+    """llama.cpp ids stay unqualified. The write itself needs a reachable llama server (the shared model
+    assignment checks), so the assignment is captured; the plugin-engine test above covers the real write."""
+    from hermes_cli.web_routers import local_engines as le
+
+    ensured, assigned = [], []
+    monkeypatch.setattr(le, "_ensure_server", lambda job, config, model_id, **kw: ensured.append(model_id))
+    monkeypatch.setattr(le, "_set_runtime_enabled", lambda enabled: None)
+    monkeypatch.setattr(le, "_assign_default", lambda job, model_id: assigned.append(model_id))
+
+    job_id = client.post("/api/local-models/engines/llamacpp/models/Qwen3.8-27B-Q4_K_M/activate").json()["job_id"]
+    assert run_jobs_inline(client, job_id)["status"] == "done"
+    assert ensured == assigned == ["Qwen3.8-27B-Q4_K_M"]
+
+
+def test_remove_on_an_engine_without_remove_support_is_400(client, engine):
+    r = client.delete("/api/local-models/engines/strata/models/q")
+    assert (r.status_code, r.json()["detail"]) == (400, "strata does not support this action")
+
+
+def test_unexpected_engine_exception_is_a_named_500_and_logged(client, engine, caplog):
+    engine.eject_error = RuntimeError("socket closed")
+    r = client.post("/api/local-models/engines/strata/models/q/eject")
+    assert (r.status_code, r.json()) == (500, {"detail": "strata failed: socket closed"})
+    assert any(rec.exc_info and "socket closed" in str(rec.exc_info[1]) for rec in caplog.records)
 
 
 def test_job_bodies_reenter_the_requested_profile_scope(client, engine, run_jobs_inline, monkeypatch):
-    """Worker threads do not inherit the request's scope: the engine must be looked up inside a scope
-    the body entered itself. Thread-local (not a contextvar) so only an in-thread entry counts."""
+    """Worker threads do not inherit the request's scope: the engine must be looked up on the worker
+    thread, inside a scope the body entered itself. Thread-local (not a contextvar) so only an in-thread
+    entry counts; compared by thread ident because TestClient runs requests on AnyIO threads."""
     from hermes_cli.web_routers import local_engines as le
 
     active = threading.local()
-    seen = []
+    lookups = []  # (thread ident, profile in scope on that thread)
+    request_idents = set()
 
     @contextmanager
     def scope(profile):
@@ -201,17 +229,23 @@ def test_job_bodies_reenter_the_requested_profile_scope(client, engine, run_jobs
         finally:
             active.profile = previous
 
-    real_get = le.get_engine
+    real_get, real_spawn = le.get_engine, le._spawn_job
 
     def get_engine(name):
-        seen.append((threading.current_thread() is threading.main_thread(), getattr(active, "profile", None)))
+        lookups.append((threading.get_ident(), getattr(active, "profile", None)))
         return real_get(name)
+
+    def spawn(*args, **kwargs):
+        request_idents.add(threading.get_ident())  # _spawn_job is called on the request thread
+        return real_spawn(*args, **kwargs)
 
     monkeypatch.setattr(le, "_config_profile_scope", scope)
     monkeypatch.setattr(le, "get_engine", get_engine)
+    monkeypatch.setattr(le, "_spawn_job", spawn)
 
     job_id = client.post("/api/local-models/engines/strata/models/q/load?profile=work").json()["job_id"]
     assert run_jobs_inline(client, job_id)["status"] == "done"
 
-    assert seen and all(profile == "work" for _, profile in seen), seen
-    assert any(not on_request_thread for on_request_thread, _ in seen), "worker thread never looked up the engine"
+    assert request_idents and lookups
+    assert all(profile == "work" for _, profile in lookups), lookups
+    assert any(ident not in request_idents for ident, _ in lookups), "no engine lookup ran on the worker thread"

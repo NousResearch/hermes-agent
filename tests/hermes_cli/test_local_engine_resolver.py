@@ -167,3 +167,23 @@ def test_resolving_marks_models_as_used_for_lru(llamacpp, engine):
     resolve_runtime_provider(requested="llamacpp", target_model="strata:q")
     resolve_runtime_provider(requested="llamacpp", target_model="gemma")
     assert list(gpu._last_used) == ["strata:q", "gemma"]
+
+
+def test_local_provider_resolves_for_a_plugin_only_machine(hermes_home, register_local_engine, monkeypatch):
+    """Every engine's default is persisted under provider ``llamacpp``; with no GGUF and no llama server
+    the id must still resolve when a plugin engine is available, without listing its models."""
+    from agent.local_engine import EngineAvailability
+    from hermes_cli import providers
+    from hermes_cli.local_runtime import endpoint
+
+    monkeypatch.setattr(endpoint, "resolve_llamacpp_endpoint", lambda *a, **k: None)
+    assert providers._llamacpp_pdef() is None
+
+    engine = register_local_engine(FakeEngine())
+    pdef = providers._llamacpp_pdef()
+    assert pdef is not None and pdef.id == "llamacpp"
+    assert providers.resolve_provider_full("llamacpp") is not None
+    assert engine.list_calls == 0
+
+    engine.availability = lambda: EngineAvailability(installed=False)
+    assert providers._llamacpp_pdef() is None

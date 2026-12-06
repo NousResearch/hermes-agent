@@ -17,10 +17,12 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from agent.local_engine import EngineBusy, EngineUnavailable, LocalEngine
-from agent.local_engine_registry import engines, get_engine, qualify
+from agent.local_engine_registry import BUILTIN, engines, get_engine, qualify
+from hermes_cli import config as config_mod
 from hermes_cli.web_routers._common import _config_profile_scope
 from hermes_cli.web_routers.local_models import (
-    ServerActionBody, _assign_default, _finish, _job, _spawn_job, _step,
+    ServerActionBody, _SERVER_START_FAILED, _assign_default, _ensure_server, _finish, _job, _set_runtime_enabled,
+    _spawn_job, _step,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,6 +55,9 @@ def _call_engine(profile: Optional[str], name: str, call: Callable[[LocalEngine]
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except NotImplementedError as exc:
             raise HTTPException(status_code=400, detail=f"{name} does not support this action") from exc
+        except Exception as exc:  # health: allow BLE001 -- plugin engine code: name it instead of a bare 500
+            logger.exception("local engine %s call failed", name)
+            raise HTTPException(status_code=500, detail=f"{name} failed: {exc}") from exc
 
 
 def _engine_job(name: str, model_id: Optional[str], profile: Optional[str], thread: str,
@@ -60,7 +65,7 @@ def _engine_job(name: str, model_id: Optional[str], profile: Optional[str], thre
     """Spawn an ``engine-action`` job running ``action(job, engine)`` in ``profile``'s scope."""
     with _config_profile_scope(profile):
         _engine_or_404(name)
-    job = _job(_JOB_KIND, name if model_id is None else f"{name}:{model_id}", model_id=model_id)
+    job = _job(_JOB_KIND, name if model_id is None else qualify(name, model_id), model_id=model_id)
 
     def _run() -> None:
         # Worker threads do not inherit the request's profile scope; plugin engines live in it.
@@ -133,6 +138,11 @@ def local_engine_activate(name: str, model_id: str, profile: Optional[str] = Non
     qualified = qualify(name, model_id)
 
     def _run(job: dict[str, Any], engine: LocalEngine) -> None:
+        if engine.name == BUILTIN:
+            # Same as /activate: a llama.cpp default needs the managed server up and the runtime enabled.
+            _ensure_server(job, config_mod.load_config(), model_id, fail_detail=_SERVER_START_FAILED,
+                           skip_msg="activate rescan check skipped")
+            _set_runtime_enabled(True)
         _assign_default(job, qualified)
         _finish(job, f"{qualified} is the default for new chats")
 

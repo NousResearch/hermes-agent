@@ -59,6 +59,12 @@ def engines() -> list[LocalEngine]:
     return [merged[BUILTIN], *rest]
 
 
+def plugin_engines() -> list[LocalEngine]:
+    """Registered non-builtin engines in the current profile scope; never registers (or imports) llama.cpp."""
+    merged = _registry.merged()
+    return sorted((e for k, e in merged.items() if k != BUILTIN), key=lambda e: e.display_name.lower())
+
+
 def get_engine(name: str) -> Optional[LocalEngine]:
     _ensure_builtin()
     return _registry.merged().get(lower_key(name))

@@ -761,7 +761,7 @@ def _dispatch_authorized_once(
     from tools.connectors.data_use import collect_data_use
     from tools.mcp.elicitation import bound_form_asker
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
-            bound_form_asker(getattr(agent, "clarify_callback", None)):
+            bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent):
         try:
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:

@@ -12,6 +12,7 @@ import { expect, type Page, test } from '@playwright/test'
 import { DISCOVERY_SPLASHES_SEEN, seedUiPreferences } from '../ui-preferences-seed'
 
 import { composer, send, webappLaunchLink, withWebapp } from './harness'
+import { gate } from './provider'
 
 interface StatusCardAudit {
   backingBackdrop: string
@@ -203,8 +204,14 @@ test('Portal composer status stack keeps a solid fill matching the composer acro
       { length: 28 },
       (_, index) => `Paragraph ${index + 1}: Transcript content scrolling behind the docked composer status stack.`
     ).join('\n\n')
+    const streamGate = gate()
     provider.script('U1-seed', [{ text: [longReply] }])
-    provider.script('U2-stream', [{ text: ['Streaming ', 'follow-up ', 'turn ', 'while ', 'status ', 'row ', 'stays ', 'solid.'] }])
+    provider.script('U2-stream', [
+      {
+        holdAfterFirstChunk: streamGate,
+        text: ['Streaming ', 'follow-up ', 'turn ', 'while ', 'status ', 'row ', 'stays ', 'solid.']
+      }
+    ])
 
     seedUiPreferences(
       sandbox.hermesHome,
@@ -285,7 +292,17 @@ test('Portal composer status stack keeps a solid fill matching the composer acro
     await assertPortalStatusCardMatchesComposer(page, 'Portal Dark (compact 390px)')
 
     await page.setViewportSize({ width: 1280, height: 840 })
-    await send(page, 'U2-stream')
+    try {
+      await send(page, 'U2-stream')
+      await provider.streamStarted('U2-stream')
+      await expect(page.locator('[data-slot="aui_assistant-message-root"]').last()).toContainText('Streaming', {
+        timeout: 30_000
+      })
+      const liveAudit = await assertPortalStatusCardMatchesComposer(page, 'Portal Dark (mid-stream)')
+      await assertPaintedFillMatchesComposer(page, liveAudit, 'Portal Dark (mid-stream)')
+    } finally {
+      streamGate.open()
+    }
     await expect(page.locator('[data-slot="aui_assistant-message-root"]').last()).toContainText('stays solid.', {
       timeout: 30_000
     })

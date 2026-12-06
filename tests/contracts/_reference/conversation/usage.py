@@ -8,6 +8,7 @@ The usage queue has no writer thread here: ``queue_usage`` applies the delta at 
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Optional
@@ -36,6 +37,18 @@ _RouteKey = tuple[Optional[str], str, Optional[str], Optional[str], Optional[str
 
 # Lineage walk cap.
 _LINEAGE_HOP_CAP = 100
+
+# ``main_loop_route_pairs``: the chain and route caps, and the plain identifiers a route may name.
+_ROUTE_CHAIN_LIMIT = 64
+_ROUTE_PAIR_LIMIT = 32
+_ROUTE_PROVIDER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
+_ROUTE_MODEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:-]{0,127}\Z")
+
+
+def _plain_route(provider: str, model: str) -> bool:
+    """Whether both identifiers are plain ids: no URL, credential or ``@`` form."""
+    return bool(_ROUTE_PROVIDER_RE.fullmatch(provider) and "@" not in provider
+                and _ROUTE_MODEL_RE.fullmatch(model) and "://" not in model and "@" not in model)
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +262,22 @@ class InMemoryUsageRepository:
                 estimated_cost_usd=cost + (prior.estimated_cost_usd if prior else 0.0),
             )
         return {task: sums[task] for task in sorted(sums)}
+
+    def main_loop_route_pairs(self, session_id: SessionId) -> Optional[tuple[BillingRoute, ...]]:
+        scope = self._backend.scope
+        if not session_id:
+            return ()
+        chain = self._lineage_chain(scope, session_id)
+        if len(chain) > _ROUTE_CHAIN_LIMIT:
+            return ()
+        pairs = {
+            (row.route.model, row.route.billing_provider)
+            for (sid, key), row in self._tables(scope)["routes"].items()
+            if sid in chain and key[0] is None and row.route.model and row.route.billing_provider
+        }
+        if len(pairs) > _ROUTE_PAIR_LIMIT or not all(_plain_route(provider, model) for model, provider in pairs):
+            return ()
+        return tuple(BillingRoute(model=model, billing_provider=provider) for model, provider in sorted(pairs))
 
     def prompt_cache_clock(self, session_id: SessionId) -> Optional[PromptCacheClockRecord]:
         scope = self._backend.scope

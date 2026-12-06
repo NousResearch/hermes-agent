@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { DesktopConnectionsRegistry } from '@/global'
+import type { DesktopConnectionsRegistry, DesktopRegistryConnection, HermesApiRequest } from '@/global'
+import { CLOUD_SNAPSHOT_POLL_MS } from '@/lib/cloud-machines-client'
 import { $shellChoice } from '@/store/shell-variant'
 
 import type {
@@ -15,23 +16,23 @@ import type {
 
 import { CREATE_POLL_INTERVAL_MS } from './cloud-create-machine-dialog'
 import { cloudMachinesCopy } from './cloud-machines-copy'
+import { CloudModePanel } from './cloud-mode-panel'
 import { ConnectionsRegistrySection } from './connections-registry'
 
 const copy = cloudMachinesCopy('en')
 
+const alphaRow: DesktopRegistryConnection = {
+  authMode: 'oauth',
+  id: 'conn-alpha',
+  kind: 'cloud',
+  label: 'Alpha',
+  tokenPreview: null,
+  tokenSet: false,
+  url: 'https://alpha.example'
+}
+
 const registry: DesktopConnectionsRegistry = {
-  connections: [
-    { id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false },
-    {
-      authMode: 'oauth',
-      id: 'conn-alpha',
-      kind: 'cloud',
-      label: 'Alpha',
-      tokenPreview: null,
-      tokenSet: false,
-      url: 'https://alpha.example'
-    }
-  ],
+  connections: [{ id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false }, alphaRow],
   primary: 'local',
   secureTokenStorage: true,
   version: 2
@@ -46,6 +47,7 @@ function machine(overrides: Partial<CloudMachine> & Pick<CloudMachine, 'id' | 'n
     health: 'HEALTHY',
     isSleeping: null,
     missing: false,
+    self: false,
     status: 'RUNNING',
     ...overrides
   }
@@ -54,7 +56,7 @@ function machine(overrides: Partial<CloudMachine> & Pick<CloudMachine, 'id' | 'n
 function account(
   id: string,
   team: string,
-  source: 'desktop' | 'provider',
+  source: 'added' | 'install',
   machines: CloudMachine[],
   extra: Partial<CloudAccountSnapshot['account']> = {}
 ): CloudAccountSnapshot {
@@ -76,6 +78,27 @@ function account(
   }
 }
 
+const snap = (accounts: CloudAccountSnapshot[], selfId: null | string = null): CloudMachinesSnapshot => ({
+  accounts,
+  portalBaseUrl: 'https://portal',
+  self: { machineId: selfId }
+})
+
+const size = (value: string, label: string, extra: object) => ({
+  available: true,
+  description: '',
+  diskGb: 20,
+  includedInPlan: false,
+  isDefault: false,
+  label,
+  priceUsdPerDay: { running: 1, stopped: 0.1 },
+  ramGb: 2,
+  unavailableReason: null,
+  value,
+  vcpu: 1,
+  ...extra
+})
+
 const eligibility: CloudMachineEligibility = {
   blockedReason: null,
   canCreate: true,
@@ -87,77 +110,62 @@ const eligibility: CloudMachineEligibility = {
       { isDefault: true, label: 'Hermes 4 405B', value: 'h4-405b' }
     ],
     sizes: [
-      {
-        available: true,
-        description: '',
-        diskGb: 20,
-        includedInPlan: true,
-        isDefault: false,
-        label: 'Small',
-        priceUsdPerDay: { running: 1, stopped: 0.1 },
-        ramGb: 2,
-        unavailableReason: null,
-        value: 'small',
-        vcpu: 1
-      },
-      {
-        available: true,
-        description: '',
-        diskGb: 40,
-        includedInPlan: false,
-        isDefault: true,
-        label: 'Medium',
-        priceUsdPerDay: { running: 2.5, stopped: 0.2 },
-        ramGb: 4,
-        unavailableReason: null,
-        value: 'medium',
-        vcpu: 2
-      },
-      {
-        available: false,
-        description: '',
-        diskGb: 80,
-        includedInPlan: false,
-        isDefault: false,
-        label: 'Large',
-        priceUsdPerDay: { running: 5, stopped: 0.4 },
-        ramGb: 8,
-        unavailableReason: 'insufficient_balance',
-        value: 'large',
-        vcpu: 4
-      }
+      size('small', 'Small', { includedInPlan: true }),
+      size('medium', 'Medium', { isDefault: true }),
+      size('large', 'Large', { available: false, unavailableReason: 'insufficient_balance' })
     ]
   },
   waitlisted: false
 }
 
-const listeners = new Set<(snapshot: CloudMachinesSnapshot) => void>()
-const emitChanged = (snapshot: CloudMachinesSnapshot) => listeners.forEach(listener => listener(snapshot))
-
-const machines = {
-  addAccount: vi.fn(),
-  createMachine: vi.fn(),
+/** The gateway's `/api/cloud/*` routes, faked behind `window.hermesDesktop.api`. */
+const gateway = {
+  cancelSignIn: vi.fn(),
+  create: vi.fn(),
   eligibility: vi.fn(),
-  getMachine: vi.fn(),
-  // Like the preload: every subscriber gets each change; unsubscribing removes only itself.
-  onChanged: vi.fn((callback: (snapshot: CloudMachinesSnapshot) => void) => {
-    listeners.add(callback)
-
-    return () => void listeners.delete(callback)
-  }),
+  get: vi.fn(),
+  pollSignIn: vi.fn(),
   refresh: vi.fn(),
   removeAccount: vi.fn(),
+  signIn: vi.fn(),
   snapshot: vi.fn(),
-  startMachine: vi.fn()
+  start: vi.fn()
 }
 
+const ROUTES: [string, RegExp, keyof typeof gateway][] = [
+  ['GET', /^\/api\/cloud\/machines$/, 'snapshot'],
+  ['POST', /^\/api\/cloud\/machines\/refresh$/, 'refresh'],
+  ['POST', /^\/api\/cloud\/accounts\/sign-in$/, 'signIn'],
+  ['GET', /^\/api\/cloud\/accounts\/sign-in\/[^/]+$/, 'pollSignIn'],
+  ['DELETE', /^\/api\/cloud\/accounts\/sign-in\/[^/]+$/, 'cancelSignIn'],
+  ['DELETE', /^\/api\/cloud\/accounts\/[^/]+$/, 'removeAccount'],
+  ['GET', /^\/api\/cloud\/agents\/eligibility$/, 'eligibility'],
+  ['POST', /^\/api\/cloud\/agents$/, 'create'],
+  ['POST', /^\/api\/cloud\/agents\/[^/]+\/start$/, 'start'],
+  ['GET', /^\/api\/cloud\/agents\/[^/]+$/, 'get']
+]
+
+const api = vi.fn(async (request: HermesApiRequest) => {
+  const path = request.path.split('?')[0]
+  const route = ROUTES.find(([method, pattern]) => method === (request.method ?? 'GET') && pattern.test(path))
+
+  if (!route) {
+    throw new Error(`404: ${request.path}`)
+  }
+
+  return gateway[route[2]](request)
+})
+
+const openExternal = vi.fn()
+
 function install(snapshot: CloudMachinesSnapshot) {
-  machines.snapshot.mockResolvedValue(snapshot)
-  machines.refresh.mockResolvedValue(snapshot)
+  gateway.snapshot.mockResolvedValue(snapshot)
+  gateway.refresh.mockResolvedValue(snapshot)
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
     value: {
-      cloud: { machines },
+      // A fresh transport per test: the bridge resolver builds one client per api.
+      api: (request: HermesApiRequest) => api(request),
       connections: {
         list: vi.fn().mockResolvedValue(registry),
         remove: vi.fn(),
@@ -165,26 +173,30 @@ function install(snapshot: CloudMachinesSnapshot) {
         setLaunchMode: vi.fn(),
         setPrimary: vi.fn(),
         test: vi.fn()
-      }
+      },
+      openExternal
     }
   })
 }
 
-function renderPage() {
+const onUse = vi.fn()
+
+function renderPanel(saved: DesktopRegistryConnection[] = [alphaRow]) {
   // StrictMode like main.tsx: its simulated remount is what a dev build runs.
-  const view = render(
+  return render(
     <StrictMode>
-      <ConnectionsRegistrySection />
+      <CloudModePanel activeConnectionId={null} connectingId={null} onUse={onUse} savedConnections={saved} />
     </StrictMode>
   )
+}
 
-  const cloud = async () => {
-    await screen.findByText(copy.desc)
-
-    return within(view.container.querySelector('[data-slot="cloud-machines"]') as HTMLElement)
-  }
-
-  return { ...view, cloud }
+const signInStart = {
+  expiresIn: 600,
+  flowId: 'flow-1',
+  interval: 1,
+  userCode: 'WXYZ-1234',
+  verificationUri: 'https://portal.example/device',
+  verificationUriComplete: 'https://portal.example/device?code=WXYZ-1234'
 }
 
 beforeEach(() => {
@@ -196,61 +208,148 @@ afterEach(() => {
   $shellChoice.set(null)
   cleanup()
   vi.clearAllMocks()
-  listeners.clear()
 })
 
-describe('Hermes Cloud machines on the Machines page', () => {
-  it('offers only a sign-in with no account, and signing in goes through the browser bridge', async () => {
-    install({ accounts: [], portalBaseUrl: 'https://portal' })
-    machines.addAccount.mockResolvedValue({ account: null, cancelled: true })
-    const { cloud } = renderPage()
-    const area = await cloud()
+describe('Hermes Cloud on the Machines page', () => {
+  it('offers only Sign in with no account; the device code lands the account and its machines', async () => {
+    install(snap([]))
+    gateway.signIn.mockResolvedValue(signInStart)
+    gateway.pollSignIn.mockResolvedValueOnce({ status: 'pending' })
+    const added = account('u2:org-b', 'Beta', 'added', [
+      machine({ accountId: 'u2:org-b', id: 'm2', name: 'Night owl' })
+    ])
+    gateway.pollSignIn.mockResolvedValueOnce({ account: added.account, status: 'done' })
+    renderPanel()
 
-    expect(area.getByText(copy.signInHint)).toBeTruthy()
-    expect(area.queryByText(copy.createMachine)).toBeNull()
-    expect(area.queryByText(copy.addAccount)).toBeNull()
+    expect(await screen.findByText(copy.page.signInDesc)).toBeTruthy()
+    expect(screen.queryByText(copy.createMachine)).toBeNull()
+    expect(screen.queryByText(copy.addAccount)).toBeNull()
 
-    fireEvent.click(area.getByRole('button', { name: copy.signIn }))
-    await waitFor(() => expect(machines.addAccount).toHaveBeenCalledWith(undefined))
+    gateway.refresh.mockResolvedValue(snap([added]))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    fireEvent.click(screen.getByRole('button', { name: copy.signIn }))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(await within(dialog).findByText('WXYZ-1234')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: copy.device.openPage }))
+    expect(openExternal).toHaveBeenCalledWith(signInStart.verificationUriComplete)
+
+    await act(() => vi.advanceTimersByTimeAsync(2_100))
+    expect(await screen.findByText(copy.device.doneTitle)).toBeTruthy()
+    expect(gateway.refresh).toHaveBeenCalledWith(expect.objectContaining({ body: { accountId: 'u2:org-b' } }))
+    expect(screen.getByText('Night owl')).toBeTruthy()
+    // Native Desktop asks its own gateway, never the connection this window is on.
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'local', path: '/api/cloud/accounts/sign-in' })
+    )
+  })
+
+  it.each([
+    ['denied', copy.device.deniedTitle],
+    ['expired', copy.device.expiredTitle]
+  ] as const)('a %s sign-in says so and offers Try again', async (status, title) => {
+    install(snap([]))
+    gateway.signIn.mockResolvedValue(signInStart)
+    gateway.pollSignIn.mockResolvedValue({ status })
+    renderPanel()
+
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    fireEvent.click(await screen.findByRole('button', { name: copy.signIn }))
+    await screen.findByText('WXYZ-1234')
+    await act(() => vi.advanceTimersByTimeAsync(1_100))
+
+    expect(await screen.findByText(title)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: copy.device.tryAgain }))
+    await waitFor(() => expect(gateway.signIn).toHaveBeenCalledTimes(2))
+  })
+
+  it('cancels a pending sign-in on the gateway when the dialog closes', async () => {
+    install(snap([]))
+    gateway.signIn.mockResolvedValue(signInStart)
+    gateway.pollSignIn.mockResolvedValue({ status: 'pending' })
+    gateway.cancelSignIn.mockResolvedValue({})
+    renderPanel()
+
+    fireEvent.click(await screen.findByRole('button', { name: copy.signIn }))
+    await screen.findByText('WXYZ-1234')
+    fireEvent.click(screen.getByRole('button', { name: copy.device.cancel }))
+
+    await waitFor(() => expect(gateway.cancelSignIn).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('groups two accounts with their own machines and statuses', async () => {
-    install({
-      accounts: [
-        account('u1:org-a', 'Alpha', 'provider', [
+    install(
+      snap([
+        account('u1:org-a', 'Alpha', 'install', [
           machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' })
         ]),
-        account('u2:org-b', 'Beta', 'desktop', [
+        account('u2:org-b', 'Beta', 'added', [
           machine({ accountId: 'u2:org-b', id: 'm2', name: 'Night owl', status: 'STOPPED' }),
-          machine({ accountId: 'u2:org-b', id: 'm3', isSleeping: true, name: 'Dozer' })
+          machine({ accountId: 'u2:org-b', id: 'm3', isSleeping: true, name: 'Dozer' }),
+          machine({ accountId: 'u2:org-b', id: 'm4', missing: true, name: 'Moved away' })
         ])
-      ],
-      portalBaseUrl: 'https://portal'
-    })
-    const { container } = renderPage()
+      ])
+    )
+    const { container } = renderPanel()
 
     await screen.findByText('Night owl')
     const alpha = within(container.querySelector('[data-account="u1:org-a"]') as HTMLElement)
     const beta = within(container.querySelector('[data-account="u2:org-b"]') as HTMLElement)
 
     expect(alpha.getByText('Hermes 1')).toBeTruthy()
-    expect(alpha.getByText(copy.saved)).toBeTruthy()
     expect(alpha.getByText(copy.accountProvider, { exact: false })).toBeTruthy()
     expect(alpha.queryByText('Night owl')).toBeNull()
     expect(beta.getByText(copy.status.stopped)).toBeTruthy()
     expect(beta.getByText(copy.status.sleeping)).toBeTruthy()
+    expect(beta.getByText(copy.missing)).toBeTruthy()
     expect(beta.getByRole('button', { name: copy.start })).toBeTruthy()
     expect(beta.getByText(copy.accountDesktop, { exact: false })).toBeTruthy()
-    // The auto-saved row under Saved connections carries its team, not its URL.
-    expect(screen.getByText(copy.rowTeam('Alpha'), { exact: false })).toBeTruthy()
+
+    // The auto-saved machine is used from its account row, not listed again as a saved copy.
+    fireEvent.click(alpha.getByRole('button', { name: copy.page.useMachine }))
+    expect(onUse).toHaveBeenCalledWith('conn-alpha', 'https://alpha.example')
+    expect(screen.queryByText(copy.page.savedTitle)).toBeNull()
   })
 
-  it('never offers Sign out for the provider account, and does for an added one', async () => {
-    install({
-      accounts: [account('u1:org-a', 'Alpha', 'provider', []), account('u2:org-b', 'Beta', 'desktop', [])],
-      portalBaseUrl: 'https://portal'
+  it('shows the machine serving this window as This device, never as a saved copy to use', async () => {
+    const selfRow: DesktopRegistryConnection = { ...alphaRow, id: 'conn-self', label: 'Me', url: 'https://me.example/' }
+    const handRow: DesktopRegistryConnection = {
+      ...alphaRow,
+      id: 'conn-hand',
+      label: 'Lab box',
+      url: 'https://lab.example'
+    }
+    install(
+      snap(
+        [
+          account('u1:org-a', 'Alpha', 'install', [
+            machine({ dashboardUrl: 'https://me.example', id: 'm-self', name: 'Me' }),
+            machine({ connectionId: 'conn-other', dashboardUrl: 'https://other.example', id: 'm2', name: 'Other' })
+          ])
+        ],
+        'm-self'
+      )
+    )
+    const { container } = renderPanel([selfRow, handRow])
+
+    const selfNode = await waitFor(() => {
+      const node = container.querySelector('[data-machine="m-self"]')
+      expect(node).toBeTruthy()
+
+      return node as HTMLElement
     })
-    renderPage()
+    expect(within(selfNode).getByText(copy.page.thisDevice)).toBeTruthy()
+    expect(within(selfNode).queryByRole('button', { name: copy.page.useMachine })).toBeNull()
+
+    const saved = [...container.querySelectorAll('[data-slot="saved-cloud-gateway"]')].map(node => node.textContent)
+    expect(saved).toEqual([expect.stringContaining('Lab box')])
+  })
+
+  it('never offers Sign out for the install account, and does for an added one', async () => {
+    install(snap([account('u1:org-a', 'Alpha', 'install', []), account('u2:org-b', 'Beta', 'added', [])]))
+    gateway.removeAccount.mockResolvedValue({})
+    renderPanel()
 
     fireEvent.pointerDown(await screen.findByRole('button', { name: copy.accountMenu('Alpha') }), {
       button: 0,
@@ -261,42 +360,40 @@ describe('Hermes Cloud machines on the Machines page', () => {
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
 
     fireEvent.pointerDown(screen.getByRole('button', { name: copy.accountMenu('Beta') }), { button: 0, ctrlKey: false })
-    expect(await screen.findByRole('menuitem', { name: copy.signOut })).toBeTruthy()
+    fireEvent.click(await screen.findByRole('menuitem', { name: copy.signOut }))
+    fireEvent.click(await screen.findByRole('button', { name: copy.signOut }))
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        expect.objectContaining({ method: 'DELETE', path: '/api/cloud/accounts/u2%3Aorg-b' })
+      )
+    )
   })
 
-  it('updates in place when the main process reports a change, without a spinner', async () => {
-    install({ accounts: [account('u1:org-a', 'Alpha', 'desktop', [])], portalBaseUrl: 'https://portal' })
-    renderPage()
+  it('updates in place when the gateway lists a change, without a spinner', async () => {
+    install(snap([account('u1:org-a', 'Alpha', 'added', [])]))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderPanel()
 
     await screen.findByText(copy.noMachines)
-    const reads = machines.snapshot.mock.calls.length
-    act(() =>
-      emitChanged({
-        accounts: [
-          account('u1:org-a', 'Alpha', 'desktop', [machine({ id: 'm9', name: 'Fresh one', status: 'STARTING' })])
-        ],
-        portalBaseUrl: 'https://portal'
-      })
+    gateway.snapshot.mockResolvedValue(
+      snap([account('u1:org-a', 'Alpha', 'added', [machine({ id: 'm9', name: 'Fresh one', status: 'STARTING' })])])
     )
+    await act(() => vi.advanceTimersByTimeAsync(CLOUD_SNAPSHOT_POLL_MS))
 
     expect(screen.getByText('Fresh one')).toBeTruthy()
     expect(screen.getByText(copy.status.starting)).toBeTruthy()
     expect(screen.queryByLabelText(copy.loading)).toBeNull()
-    expect(machines.snapshot).toHaveBeenCalledTimes(reads)
   })
 
   it('creates a machine with the default size preselected and polls until it is running', async () => {
-    install({
-      accounts: [account('u1:org-a', 'Alpha', 'desktop', [machine({ id: 'm1', name: 'Hermes 1' })])],
-      portalBaseUrl: 'https://portal'
-    })
-    machines.eligibility.mockResolvedValue(eligibility)
+    install(snap([account('u1:org-a', 'Alpha', 'added', [machine({ id: 'm1', name: 'Hermes 1' })])]))
+    gateway.eligibility.mockResolvedValue({ eligibility })
     const started = machine({ id: 'new', name: 'Hermes 2', status: 'STARTING' })
-    machines.createMachine.mockResolvedValue(started)
-    machines.getMachine
-      .mockResolvedValueOnce(started)
-      .mockResolvedValueOnce({ ...started, dashboardUrl: 'https://new.example', status: 'RUNNING' })
-    renderPage()
+    gateway.create.mockResolvedValue({ agent: started })
+    gateway.get
+      .mockResolvedValueOnce({ agent: started })
+      .mockResolvedValueOnce({ agent: { ...started, dashboardUrl: 'https://new.example', status: 'RUNNING' } })
+    renderPanel()
 
     fireEvent.click(await screen.findByText(copy.createMachine))
     const dialog = await screen.findByRole('dialog')
@@ -315,28 +412,30 @@ describe('Hermes Cloud machines on the Machines page', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     fireEvent.click(within(dialog).getByRole('button', { name: copy.create.submit }))
 
-    await waitFor(() =>
-      expect(machines.createMachine).toHaveBeenCalledWith({
-        accountId: 'u1:org-a',
-        model: 'h4-405b',
-        name: 'Hermes 2',
-        size: 'small'
-      })
-    )
+    await waitFor(() => expect(gateway.create).toHaveBeenCalledTimes(1))
+    const [request] = gateway.create.mock.calls[0] as [HermesApiRequest]
+    expect(request.path).toBe('/api/cloud/agents?account=u1%3Aorg-a')
+    expect(request.body).toEqual({
+      idempotencyKey: expect.any(String),
+      model: 'h4-405b',
+      name: 'Hermes 2',
+      size: 'small'
+    })
     expect(await screen.findByText(copy.create.provisioningTitle('Hermes 2'))).toBeTruthy()
 
     await act(() => vi.advanceTimersByTimeAsync(CREATE_POLL_INTERVAL_MS))
-    expect(machines.getMachine).toHaveBeenCalledTimes(1)
+    expect(gateway.get).toHaveBeenCalledTimes(1)
     await act(() => vi.advanceTimersByTimeAsync(CREATE_POLL_INTERVAL_MS))
     expect(await screen.findByText(copy.create.readyTitle)).toBeTruthy()
-    expect(machines.getMachine).toHaveBeenCalledWith('u1:org-a', 'new')
   })
 
   it('names the minimum balance when the create is refused for credits', async () => {
-    install({ accounts: [account('u1:org-a', 'Alpha', 'desktop', [])], portalBaseUrl: 'https://portal' })
-    machines.eligibility.mockResolvedValue(eligibility)
-    machines.createMachine.mockRejectedValue({ code: 'insufficient_balance', message: '402', minBalanceUsd: 5 })
-    renderPage()
+    install(snap([account('u1:org-a', 'Alpha', 'added', [])]))
+    gateway.eligibility.mockResolvedValue({ eligibility })
+    gateway.create.mockRejectedValue(
+      new Error('402: {"detail":{"code":"insufficient_balance","message":"Low balance","minBalanceUsd":5}}')
+    )
+    renderPanel()
 
     fireEvent.click(await screen.findByText(copy.createMachine))
     const dialog = await screen.findByRole('dialog')
@@ -347,14 +446,11 @@ describe('Hermes Cloud machines on the Machines page', () => {
   })
 
   it('shows the blocked-by-balance state with the minimum and a way to add credits', async () => {
-    install({ accounts: [account('u1:org-a', 'Alpha', 'desktop', [])], portalBaseUrl: 'https://portal' })
-    machines.eligibility.mockResolvedValue({
-      ...eligibility,
-      blockedReason: 'insufficient_balance',
-      canCreate: false,
-      minBalanceUsd: 10
+    install(snap([account('u1:org-a', 'Alpha', 'added', [])]))
+    gateway.eligibility.mockResolvedValue({
+      eligibility: { ...eligibility, blockedReason: 'insufficient_balance', canCreate: false, minBalanceUsd: 10 }
     })
-    renderPage()
+    renderPanel()
 
     fireEvent.click(await screen.findByText(copy.createMachine))
     const dialog = await screen.findByRole('dialog')
@@ -363,29 +459,43 @@ describe('Hermes Cloud machines on the Machines page', () => {
     expect(within(dialog).getByRole('button', { name: copy.create.addCredits })).toBeTruthy()
     expect(within(dialog).queryByRole('button', { name: copy.create.submit })).toBeNull()
   })
+})
 
-  it('turns the add editor Cloud tab into a sign-in instead of a URL form', async () => {
-    install({ accounts: [], portalBaseUrl: 'https://portal' })
-    renderPage()
+describe('Hermes Cloud in Saved connections', () => {
+  const renderRegistry = () =>
+    render(
+      <StrictMode>
+        <ConnectionsRegistrySection />
+      </StrictMode>
+    )
+
+  it('turns the add editor Cloud tab into a device sign-in instead of a URL form', async () => {
+    install(snap([]))
+    gateway.signIn.mockResolvedValue(signInStart)
+    gateway.pollSignIn.mockResolvedValue({ status: 'pending' })
+    renderRegistry()
 
     fireEvent.click(await screen.findByText('Add connection'))
     fireEvent.click(await screen.findByRole('button', { name: 'Hermes Cloud' }))
 
-    expect(screen.getAllByRole('button', { name: copy.signIn })).toHaveLength(1)
     expect(screen.queryByText(/^Extra .* headers$/)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Save connection' })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: copy.signIn }))
+    expect(await screen.findByText('WXYZ-1234')).toBeTruthy()
   })
+
   it('edits only the name of an auto-saved machine and warns that removal is not permanent', async () => {
-    install({
-      accounts: [
-        account('u1:org-a', 'Alpha', 'desktop', [
+    install(
+      snap([
+        account('u1:org-a', 'Alpha', 'added', [
           machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' })
         ])
-      ],
-      portalBaseUrl: 'https://portal'
-    })
-    renderPage()
+      ])
+    )
+    renderRegistry()
 
+    // The auto-saved row carries its team, not its URL.
+    expect(await screen.findByText(copy.rowTeam('Alpha'), { exact: false })).toBeTruthy()
     fireEvent.pointerDown(await screen.findByRole('button', { name: 'Manage: Alpha' }), { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }))
 

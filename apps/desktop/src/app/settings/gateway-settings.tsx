@@ -8,20 +8,11 @@ import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import type { DesktopCloudAgent, DesktopConnectionConfigInput, DesktopRegistryConnection } from '@/global'
+import type { DesktopConnectionConfigInput } from '@/global'
 import { useI18n } from '@/i18n'
 import { reestablishCloudAgentSession } from '@/lib/cloud-agent-session'
-import { ExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
-import {
-  AlertCircle,
-  Check,
-  FileText,
-  Globe,
-  Loader2,
-  LogIn,
-  RefreshCw
-} from '@/lib/icons'
+import { AlertCircle, FileText, Globe, Loader2 } from '@/lib/icons'
 import { coerceRemoteUrlScheme } from '@/lib/remote-url'
 import { cn } from '@/lib/utils'
 import {
@@ -34,13 +25,9 @@ import { managedUpdatesSupported } from '@/store/managed-updates'
 import { notify, notifyError, readableError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import { usePortalShell } from '@/store/shell-variant'
-import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
-import { isCloudLoginRequiredErrorLike } from '../../../electron/cloud-auth-errors'
-
-import { cancelCloudSignIn } from './cloud-sign-in-link'
+import { CloudModePanel } from './cloud-mode-panel'
 import { CloudSignInPendingRow } from './cloud-sign-in-pending'
-import { cloudTeamChanged, reconnectMovedCloudAgent } from './cloud-team-change'
 import { ConnectionsRegistrySection } from './connections-registry'
 import { CONTROL_TEXT } from './constants'
 import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
@@ -57,8 +44,6 @@ import { WebappGatewaySettings } from './webapp-gateway-settings'
 
 type Mode = GatewayMode
 type AuthMode = 'oauth' | 'token'
-// Hermes Cloud discovery lifecycle for the cloud-mode panel.
-type CloudDiscoverStatus = 'idle' | 'loading' | 'done' | 'error'
 
 export interface GatewaySettingsState {
   envOverride: boolean
@@ -261,13 +246,7 @@ function GatewayConnectionActions({
           {g.testRemote}
         </Button>
       ) : mode === 'ssh' ? (
-        <Button
-          className="mr-auto"
-          disabled={testing || !sshHost.trim()}
-          onClick={onTestSsh}
-          size="sm"
-          variant="text"
-        >
+        <Button className="mr-auto" disabled={testing || !sshHost.trim()} onClick={onTestSsh} size="sm" variant="text">
           {testing ? <Loader2 className="animate-spin" /> : null}
           {g.sshTestConnection}
         </Button>
@@ -316,7 +295,6 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const saveSeq = useRef(0)
   const saveOwner = useRef<number | null>(null)
   const signingSeq = useRef(0)
-  const cloudConnectSeq = useRef(0)
   const contextSeq = useRef(0)
   const registry = useStore($connectionsRegistry)
   const activeConnectionId = useStore($activeConnectionId)
@@ -349,30 +327,10 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const [plainTextConfirm, setPlainTextConfirm] = useState<null | { apply: boolean }>(null)
 
   // --- Hermes Cloud (cloud mode) state ---
-  // One portal session powers discovery + the silent per-agent token
-  // exchange. These track the cloud panel: whether we're signed in, a pending
-  // browser sign-in, the discovered agent list, and which agent is mid-connect.
-  const [cloudSignedIn, setCloudSignedIn] = useState(false)
-  // A browser sign-in (first sign-in or "Change org") is pending.
+  // Accounts and machines live on the gateway (CloudModePanel); this page keeps only the saved-row
+  // switch and its re-auth: a pending browser sign-in and which row is mid-connect.
   const [cloudBrowserPending, setCloudBrowserPending] = useState(false)
-  const [cloudSigningOut, setCloudSigningOut] = useState(false)
-  const [cloudAgents, setCloudAgents] = useState<DesktopCloudAgent[]>([])
-  const [cloudDiscover, setCloudDiscover] = useState<CloudDiscoverStatus>('idle')
   const [cloudConnectingId, setCloudConnectingId] = useState<null | string>(null)
-  // The org the session is pinned to (slug/id echoed by discovery; null until
-  // discovery resolves it).
-  const [cloudOrg, setCloudOrgState] = useState<null | string>(null)
-  // Mirror the selected org into a ref so connect reads the CURRENT value, not a
-  // value captured in a stale render closure. discoverCloud() resolves the org
-  // asynchronously (from the NAS response) and a user can click Connect in the
-  // same render tick; without the ref, connectCloudAgent could persist a null
-  // org even though discovery just resolved one. Always set both together.
-  const cloudOrgRef = useRef<null | string>(null)
-
-  const setCloudOrg = (value: null | string) => {
-    cloudOrgRef.current = value
-    setCloudOrgState(value)
-  }
 
   useEffect(() => {
     let cancelled = false
@@ -411,26 +369,6 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   // OAuth login button or the session-token entry box. The effective auth mode
   // prefers a fresh probe result over the saved value.
   const trimmedUrl = coerceRemoteUrlScheme(state.remoteUrl)
-
-  const savedAgent = (agent: DesktopCloudAgent) => {
-    const dashboardUrl = agent.dashboardUrl
-
-    if (!dashboardUrl) {
-      return undefined
-    }
-
-    const target = savedCloudConnectionUrl({ mode: 'cloud', remoteUrl: dashboardUrl })
-
-    return registry?.connections.find(
-      (connection): connection is DesktopRegistryConnection & { url: string } =>
-        (connection.kind === 'cloud' || connection.kind === 'remote') &&
-        typeof connection.url === 'string' &&
-        savedCloudConnectionUrl({ mode: 'cloud', remoteUrl: connection.url }) === target
-    )
-  }
-
-  const isConnectedAgent = (agent: DesktopCloudAgent) =>
-    savedAgent(agent)?.id === activeConnectionId && !cloudTeamChanged(savedAgent(agent), cloudOrg)
 
   // A saved cloud connection's gateway session can lapse while the app sits
   // on a local-primary device — the dial then rejects with a reauth-shaped
@@ -529,7 +467,6 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
     sshTestSeq.current += 1
     saveSeq.current += 1
     signingSeq.current += 1
-    cloudConnectSeq.current += 1
     setLastTest(null)
   }, [
     state.mode,
@@ -662,302 +599,6 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
     await performSave(apply, false)
   }
 
-  // --- Hermes Cloud handlers ---
-
-  // Pull the discovered agent list with the desktop portal session (the
-  // session pins the org). Tolerant of a lapsed session: a needsCloudLogin
-  // error flips us back to signed-out.
-  const discoverCloud = async () => {
-    const desktop = window.hermesDesktop
-    const seq = contextSeq.current
-
-    if (!desktop?.cloud) {
-      return
-    }
-
-    setCloudDiscover('loading')
-
-    try {
-      const result = await desktop.cloud.discover()
-
-      if (seq !== contextSeq.current) {
-        return
-      }
-
-      // Desktop's token is pinned to one team and never asks for one; only the
-      // Webapp's gateway-side discovery can (a multi-team portal account there).
-      if (result.needsOrgSelection) {
-        throw new Error(g.cloudDiscoverFailed)
-      }
-
-      setCloudAgents(result.agents ?? [])
-
-      // Record the org AUTHORITATIVELY from the response (the portal echoes
-      // the org the list was scoped to). This is what gets persisted on
-      // connect, so it must be set even when no org was ever chosen here.
-      const resolvedOrgRef = result.org ? (result.org.slug ?? result.org.id) : null
-
-      if (resolvedOrgRef) {
-        setCloudOrg(resolvedOrgRef)
-      }
-
-      setCloudDiscover('done')
-    } catch (err) {
-      if (seq !== contextSeq.current) {
-        return
-      }
-
-      setCloudAgents([])
-      setCloudDiscover('error')
-
-      // A lapsed/absent portal session means we're effectively signed out.
-      if (isCloudLoginRequiredErrorLike(err)) {
-        setCloudSignedIn(false)
-      }
-
-      notifyError(err, g.cloudDiscoverFailed)
-    }
-  }
-
-  // "Change org": the Hermes Cloud sign-in is pinned to the org chosen in the
-  // browser, so switching team = signing in again and picking the other org
-  // there. The current org and agent list stay in place until the new sign-in
-  // resolves (a cancelled or failed browser flow changes nothing).
-  const changeCloudOrg = () => void cloudSignIn()
-
-  // On entering cloud mode, read the portal session status and
-  // auto-discover when already signed in, so the picker is populated on open.
-  useEffect(() => {
-    if (state.mode !== 'cloud') {
-      return
-    }
-
-    const desktop = window.hermesDesktop
-
-    if (!desktop?.cloud) {
-      return
-    }
-
-    let cancelled = false
-    desktop.cloud
-      .status()
-      .then(status => {
-        if (cancelled) {
-          return
-        }
-
-        setCloudSignedIn(status.signedIn)
-
-        if (status.signedIn) {
-          // Show the persisted org until discovery echoes the session's org.
-          if (state.cloudOrg) {
-            setCloudOrg(state.cloudOrg)
-          }
-
-          void discoverCloud()
-        } else {
-          setCloudAgents([])
-          setCloudOrg(null)
-          setCloudDiscover('idle')
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setCloudSignedIn(false)
-        }
-      })
-
-    return () => void (cancelled = true)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload on mode change only
-  }, [state.mode])
-
-  // Browser sign-in. Resolves when the loopback redirect lands, the user
-  // denies/cancels, or it fails. Afterwards the session status is re-read and
-  // discovery re-run, so a cancelled or timed-out "Change org" leaves the
-  // current org's agent list intact rather than an empty panel.
-  const cloudSignIn = async () => {
-    const desktop = window.hermesDesktop
-    const seq = ++signingSeq.current
-
-    if (!desktop?.cloud) {
-      return
-    }
-
-    setCloudBrowserPending(true)
-
-    try {
-      await desktop.cloud.login()
-    } catch (err) {
-      if (seq === signingSeq.current) {
-        notifyError(err, g.cloudSignInFailed)
-      }
-    } finally {
-      if (seq === signingSeq.current) {
-        setCloudBrowserPending(false)
-      }
-    }
-
-    if (seq !== signingSeq.current) {
-      return
-    }
-
-    const status = await desktop.cloud.status().catch(() => null)
-
-    if (seq !== signingSeq.current || !status) {
-      return
-    }
-
-    setCloudSignedIn(status.signedIn)
-
-    if (status.signedIn) {
-      await discoverCloud()
-    }
-  }
-
-  const cloudSignOut = async () => {
-    const desktop = window.hermesDesktop
-    const seq = ++signingSeq.current
-
-    if (!desktop?.cloud) {
-      return
-    }
-
-    // Signing out supersedes a pending "Change org" browser flow (whose
-    // result the bumped sequence would ignore anyway): close it too.
-    if (cloudBrowserPending) {
-      cancelCloudSignIn()
-      setCloudBrowserPending(false)
-    }
-
-    setCloudSigningOut(true)
-
-    try {
-      await desktop.cloud.logout()
-      // Signing out of the portal invalidates every cached sidebar page.
-      clearAllSidebarSnapshots()
-
-      if (seq !== signingSeq.current) {
-        return
-      }
-
-      setCloudSignedIn(false)
-      setCloudAgents([])
-      setCloudOrg(null)
-      setCloudDiscover('idle')
-      notify({ kind: 'success', title: g.cloudSignedOutTitle, message: g.cloudSignedOutMessage })
-    } catch (err) {
-      if (seq === signingSeq.current) {
-        notifyError(err, g.signOutFailed)
-      }
-    } finally {
-      if (seq === signingSeq.current) {
-        setCloudSigningOut(false)
-      }
-    }
-  }
-
-  // Select a discovered agent: main exchanges the desktop portal session for
-  // that agent's bearer (no browser prompt), then persist a cloud-mode
-  // connection pointed at its dashboardUrl and apply it (soft-reconnects in place).
-  const connectCloudAgent = async (agent: DesktopCloudAgent) => {
-    const seq = contextSeq.current
-
-    if (!agent.dashboardUrl) {
-      return
-    }
-
-    const desktop = window.hermesDesktop
-
-    if (!desktop?.cloud) {
-      return
-    }
-
-    setCloudConnectingId(agent.id)
-
-    const warnSignInIncomplete = () =>
-      notify({
-        kind: 'warning',
-        title: t.boot.failure.signInIncompleteTitle,
-        message: t.boot.failure.signInIncompleteMessage
-      })
-
-    try {
-      // Saved sources keep their identity, credentials and default gateway.
-      // The activation path reuses healthy sockets and validates auth on a new dial.
-      const saved = savedAgent(agent)
-
-      if (saved) {
-        const org = cloudOrgRef.current
-
-        if (org && cloudTeamChanged(saved, org)) {
-          const reconnected = await reconnectMovedCloudAgent(desktop, saved, org, () => seq === contextSeq.current)
-
-          if (seq !== contextSeq.current) {
-            return
-          }
-
-          if (!reconnected) {
-            warnSignInIncomplete()
-
-            return
-          }
-
-          await refreshConnectionsRegistry()
-        }
-
-        await selectSavedCloudWithReauth(saved.id, agent.dashboardUrl)
-
-        return
-      }
-
-      const result = await desktop.cloud.agentSignIn(agent.dashboardUrl, agent.id)
-
-      if (seq !== contextSeq.current) {
-        return
-      }
-
-      if (!result.connected) {
-        warnSignInIncomplete()
-
-        return
-      }
-
-      // Persist a cloud-mode connection (remote-shaped, oauth) and soft-reconnect.
-      // Include the selected org so Settings reopens into the same org + instance.
-      // Read the REF (not the cloudOrg state) so a just-resolved org from
-      // discovery in this same render tick is captured, not a stale null.
-      const next = await desktop.applyConnectionConfig({
-        mode: 'cloud',
-        remoteAuthMode: 'oauth',
-        remoteUrl: agent.dashboardUrl,
-        cloudOrg: cloudOrgRef.current ?? undefined,
-        cloudName: agent.name
-      })
-
-      if (seq !== contextSeq.current) {
-        return
-      }
-
-      acceptSavedConfig(next)
-      await refreshConnectionsRegistry()
-      notify({ kind: 'success', title: g.cloudConnectedTitle, message: g.cloudConnectedTo(agent.name) })
-    } catch (err) {
-      if (seq !== contextSeq.current) {
-        return
-      }
-
-      if (isCloudLoginRequiredErrorLike(err)) {
-        setCloudSignedIn(false)
-      }
-
-      notifyError(err, g.cloudConnectFailed)
-    } finally {
-      if (seq === contextSeq.current) {
-        setCloudConnectingId(null)
-      }
-    }
-  }
-
   const resolveSshHost = async (host: string) => {
     if (!host || !window.hermesDesktop?.sshResolveHost) {
       return
@@ -1079,7 +720,12 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
 
       <SettingsOverview>
         {state.envOverride ? (
-          <div className={cn('flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-[length:var(--conversation-caption-font-size)] text-destructive', !redesign && 'mb-5')}>
+          <div
+            className={cn(
+              'flex items-start gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-[length:var(--conversation-caption-font-size)] text-destructive',
+              !redesign && 'mb-5'
+            )}
+          >
             <AlertCircle className="mt-0.5 size-4 shrink-0" />
             <div>
               <div className="font-medium">{g.envOverrideTitle}</div>
@@ -1089,169 +735,24 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
         ) : null}
 
         <GatewayModeSection
-        disabled={state.envOverride}
-        mode={state.mode}
-        onSelect={mode => setState(current => ({ ...current, mode }))}
-      />
+          disabled={state.envOverride}
+          mode={state.mode}
+          onSelect={mode => setState(current => ({ ...current, mode }))}
+        />
 
-      {/* Hermes Cloud panel: one browser sign-in, then a discovered-agent
-          picker whose selection exchanges the portal session for that agent's
-          bearer + saves a cloud connection. Replaces the URL/token form while
-          in cloud mode. */}
+        {/* Hermes Cloud: the accounts the gateway holds, their machines and the saved Cloud rows.
+          Replaces the URL/token form while in cloud mode. */}
         {state.mode === 'cloud' && !state.envOverride ? (
-          <SettingsCard classicClassName="mt-5 grid gap-1" className="portal-connection-panel">
-          {savedCloudConnections.length > 0 ? (
-            <div className="mb-4 grid gap-1">
-              <div className="text-[length:var(--conversation-caption-font-size)] font-medium text-(--ui-text-secondary)">
-                {g.cloudSavedTitle}
-              </div>
-              <p className="mb-2 text-xs text-muted-foreground">{g.cloudSavedDesc}</p>
-              {savedCloudConnections.map(connection => (
-                <div data-slot="saved-cloud-gateway" key={connection.id}>
-                  <ListRow
-                    action={
-                      activeConnectionId === connection.id ? (
-                        <Pill tone="primary">
-                          <Check className="size-3" />
-                          {g.cloudActive}
-                        </Pill>
-                      ) : (
-                        <Button
-                          disabled={cloudConnectingId !== null}
-                          onClick={() => void activateSavedCloud(connection.id, connection.url)}
-                          size="sm"
-                          variant="outline"
-                        >
-                          {cloudConnectingId === connection.id ? <Loader2 className="animate-spin" /> : null}
-                          {g.cloudUseSaved}
-                        </Button>
-                      )
-                    }
-                    description={connection.url}
-                    title={connection.label}
-                  />
-                </div>
-              ))}
-            </div>
-          ) : null}
-          <ListRow
-            action={
-              cloudSignedIn ? (
-                <div className="flex items-center gap-2">
-                  <Pill tone="primary">
-                    <Check className="size-3" /> {g.cloudSignedIn}
-                  </Pill>
-                  <Button disabled={cloudSigningOut} onClick={() => void cloudSignOut()} variant="outline">
-                    {cloudSigningOut ? <Loader2 className="animate-spin" /> : null}
-                    {g.signOut}
-                  </Button>
-                </div>
-              ) : (
-                <Button disabled={cloudBrowserPending} onClick={() => void cloudSignIn()}>
-                  {cloudBrowserPending ? <Loader2 className="animate-spin" /> : <LogIn />}
-                  {g.cloudSignIn}
-                </Button>
-              )
-            }
-            description={cloudSignedIn ? g.cloudSignedInDesc : g.cloudNeedsSignIn}
-            title={g.cloudSignInTitle}
+          <CloudModePanel
+            activeConnectionId={activeConnectionId}
+            connectingId={cloudConnectingId}
+            onUse={(id, url) => void activateSavedCloud(id, url)}
+            pending={cloudBrowserPending ? <CloudSignInPendingRow copy={g} /> : null}
+            savedConnections={savedCloudConnections}
           />
-
-          {cloudBrowserPending ? <CloudSignInPendingRow copy={g} /> : null}
-
-          {cloudSignedIn ? (
-            <div className="mt-3">
-              <div className="mb-2 flex items-center justify-between">
-                <div className="text-[length:var(--conversation-caption-font-size)] font-medium text-(--ui-text-secondary)">
-                  {g.cloudAgentsTitle}
-                </div>
-                <div className="flex items-center gap-2">
-                  {cloudOrg ? (
-                    // Let the user switch orgs whenever an org is selected:
-                    // clicking re-runs the browser sign-in, where the portal's
-                    // org picker chooses the team the new session is pinned to.
-                    <Button disabled={cloudBrowserPending} onClick={() => changeCloudOrg()} size="sm" variant="text">
-                      {g.cloudOrgChange}
-                    </Button>
-                  ) : null}
-                  <Button
-                    disabled={cloudDiscover === 'loading'}
-                    onClick={() => void discoverCloud()}
-                    size="sm"
-                    variant="text"
-                  >
-                    {cloudDiscover === 'loading' ? <Loader2 className="animate-spin" /> : <RefreshCw />}
-                    {g.cloudRefresh}
-                  </Button>
-                </div>
-              </div>
-
-              {cloudDiscover === 'loading' ? (
-                <div className="flex items-center gap-2 py-3 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-                  <Loader2 className="size-4 animate-spin" />
-                  {g.cloudLoadingAgents}
-                </div>
-              ) : cloudAgents.length === 0 ? (
-                <div className="flex items-start gap-2 py-3 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-                  <AlertCircle className="mt-0.5 size-4 shrink-0" />
-                  <span>
-                    {g.cloudNoAgents.before}
-                    <ExternalLink href="https://portal.nousresearch.com/agents" showExternalIcon={false}>
-                      {g.cloudNoAgents.linkText}
-                    </ExternalLink>
-                    {g.cloudNoAgents.after}
-                  </span>
-                </div>
-              ) : (
-                <div className="grid gap-1">
-                  {cloudAgents.map(agent => {
-                    const connected = isConnectedAgent(agent)
-                    const gatewayState = (agent.dashboardGatewayState ?? '').trim()
-                    const hasKnownGatewayState = gatewayState.length > 0 && gatewayState.toLowerCase() !== 'unknown'
-
-                    return (
-                      <div
-                        className={cn('rounded-md px-2', connected && 'bg-primary/5 ring-1 ring-primary/25')}
-                        key={agent.id}
-                      >
-                        <ListRow
-                          action={
-                            connected ? (
-                              <Pill tone="primary">
-                                <Check className="mr-1 inline size-3" />
-                                {g.cloudActive}
-                              </Pill>
-                            ) : (
-                              <Button
-                                disabled={!agent.dashboardUrl || cloudConnectingId !== null}
-                                onClick={() => void connectCloudAgent(agent)}
-                                size="sm"
-                              >
-                                {cloudConnectingId === agent.id ? <Loader2 className="animate-spin" /> : null}
-                                {agent.dashboardUrl
-                                  ? cloudConnectingId === agent.id
-                                    ? g.cloudConnecting
-                                    : savedAgent(agent)
-                                      ? g.cloudUseSaved
-                                      : g.cloudConnect
-                                  : g.cloudAgentProvisioning}
-                              </Button>
-                            )
-                          }
-                          description={hasKnownGatewayState ? g.cloudStatusLabel(gatewayState) : undefined}
-                          title={savedAgent(agent)?.label || agent.name}
-                        />
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          ) : null}
-          </SettingsCard>
         ) : null}
 
-      {/* An env-pinned remote (HERMES_DESKTOP_REMOTE_URL) still renders this
+        {/* An env-pinned remote (HERMES_DESKTOP_REMOTE_URL) still renders this
           block: the override pins the URL/mode, but the browser SESSION is not
           env-owned — docs promise "you still sign in from the Gateway settings
           panel" (user-guide/desktop.md). Hiding it left a lapsed session with
@@ -1272,117 +773,120 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
 
         {state.mode === 'ssh' && !state.envOverride ? (
           <SettingsCard classicClassName="mt-5 grid gap-1" className="portal-connection-panel">
-          {sshHostSuggestions.length > 0 && !sshCustomHost ? (
-            <ListRow
-              action={
-                <Select
-                  onValueChange={selectHost}
-                  // Only report an actual host here. Leaving the value at the
-                  // empty string shows the placeholder; using SSH_HOST_CUSTOM
-                  // while the dropdown is still rendered would make the FIRST
-                  // "Custom" click a no-op (Radix suppresses onValueChange when
-                  // a controlled value doesn't change), so the custom-host
-                  // input would never mount without a round-trip through
-                  // another option.
-                  value={sshHostSuggestions.includes(state.sshHost) ? state.sshHost : ''}
-                >
-                  <SelectTrigger className={cn('h-8', CONTROL_TEXT)}>
-                    <SelectValue placeholder={g.sshHostPick} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {sshHostSuggestions.map(host => (
-                      <SelectItem key={host} value={host}>
-                        {host}
-                      </SelectItem>
-                    ))}
-                    <SelectItem value={SSH_HOST_CUSTOM}>{g.sshHostCustom}</SelectItem>
-                  </SelectContent>
-                </Select>
-              }
-              description={g.sshHostPickDesc}
-              title={g.sshHostPickTitle}
-            />
-          ) : (
+            {sshHostSuggestions.length > 0 && !sshCustomHost ? (
+              <ListRow
+                action={
+                  <Select
+                    onValueChange={selectHost}
+                    // Only report an actual host here. Leaving the value at the
+                    // empty string shows the placeholder; using SSH_HOST_CUSTOM
+                    // while the dropdown is still rendered would make the FIRST
+                    // "Custom" click a no-op (Radix suppresses onValueChange when
+                    // a controlled value doesn't change), so the custom-host
+                    // input would never mount without a round-trip through
+                    // another option.
+                    value={sshHostSuggestions.includes(state.sshHost) ? state.sshHost : ''}
+                  >
+                    <SelectTrigger className={cn('h-8', CONTROL_TEXT)}>
+                      <SelectValue placeholder={g.sshHostPick} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {sshHostSuggestions.map(host => (
+                        <SelectItem key={host} value={host}>
+                          {host}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value={SSH_HOST_CUSTOM}>{g.sshHostCustom}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                }
+                description={g.sshHostPickDesc}
+                title={g.sshHostPickTitle}
+              />
+            ) : (
+              <ListRow
+                action={
+                  <Input
+                    autoFocus={sshCustomHost}
+                    className={cn('h-8', CONTROL_TEXT)}
+                    onBlur={() => {
+                      // Empty host on blur with suggestions available = the user backed
+                      // out of Custom; return to the dropdown.
+                      if (!state.sshHost.trim() && sshHostSuggestions.length > 0) {
+                        setSshCustomHost(false)
+
+                        return
+                      }
+
+                      void resolveSshHost(state.sshHost)
+                    }}
+                    onChange={event => setState(current => selectSshHost(current, event.target.value))}
+                    value={state.sshHost}
+                  />
+                }
+                description={g.sshHostDesc}
+                title={g.sshHostTitle}
+              />
+            )}
             <ListRow
               action={
                 <Input
-                  autoFocus={sshCustomHost}
                   className={cn('h-8', CONTROL_TEXT)}
-                  onBlur={() => {
-                    // Empty host on blur with suggestions available = the user backed
-                    // out of Custom; return to the dropdown.
-                    if (!state.sshHost.trim() && sshHostSuggestions.length > 0) {
-                      setSshCustomHost(false)
-
-                      return
-                    }
-
-                    void resolveSshHost(state.sshHost)
-                  }}
-                  onChange={event => setState(current => selectSshHost(current, event.target.value))}
-                  value={state.sshHost}
+                  onChange={event => setState(current => ({ ...current, sshUser: event.target.value }))}
+                  placeholder={g.sshUserPlaceholder}
+                  value={state.sshUser}
                 />
               }
-              description={g.sshHostDesc}
-              title={g.sshHostTitle}
+              description={g.sshUserDesc}
+              title={g.sshUserTitle}
             />
-          )}
-          <ListRow
-            action={
-              <Input
-                className={cn('h-8', CONTROL_TEXT)}
-                onChange={event => setState(current => ({ ...current, sshUser: event.target.value }))}
-                placeholder={g.sshUserPlaceholder}
-                value={state.sshUser}
-              />
-            }
-            description={g.sshUserDesc}
-            title={g.sshUserTitle}
-          />
-          <ListRow
-            action={
-              <Input
-                className={cn('h-8', CONTROL_TEXT)}
-                inputMode="numeric"
-                onChange={event =>
-                  setState(current => ({ ...current, sshPort: event.target.value ? Number(event.target.value) : null }))
-                }
-                placeholder="22"
-                value={state.sshPort ?? ''}
-              />
-            }
-            description={g.sshPortDesc}
-            title={g.sshPortTitle}
-          />
-          <ListRow
-            action={
-              <Input
-                className={cn('h-8 font-mono', CONTROL_TEXT)}
-                onChange={event => setState(current => ({ ...current, sshKeyPath: event.target.value }))}
-                value={state.sshKeyPath}
-              />
-            }
-            description={g.sshKeyDesc}
-            title={g.sshKeyTitle}
-          />
-          <ListRow
-            action={
-              <Input
-                className={cn('h-8 font-mono', CONTROL_TEXT)}
-                onChange={event => setState(current => ({ ...current, sshRemoteHermesPath: event.target.value }))}
-                placeholder={g.sshHermesPathPlaceholder}
-                value={state.sshRemoteHermesPath}
-              />
-            }
-            description={g.sshHermesPathDesc}
-            title={g.sshHermesPathTitle}
-          />
+            <ListRow
+              action={
+                <Input
+                  className={cn('h-8', CONTROL_TEXT)}
+                  inputMode="numeric"
+                  onChange={event =>
+                    setState(current => ({
+                      ...current,
+                      sshPort: event.target.value ? Number(event.target.value) : null
+                    }))
+                  }
+                  placeholder="22"
+                  value={state.sshPort ?? ''}
+                />
+              }
+              description={g.sshPortDesc}
+              title={g.sshPortTitle}
+            />
+            <ListRow
+              action={
+                <Input
+                  className={cn('h-8 font-mono', CONTROL_TEXT)}
+                  onChange={event => setState(current => ({ ...current, sshKeyPath: event.target.value }))}
+                  value={state.sshKeyPath}
+                />
+              }
+              description={g.sshKeyDesc}
+              title={g.sshKeyTitle}
+            />
+            <ListRow
+              action={
+                <Input
+                  className={cn('h-8 font-mono', CONTROL_TEXT)}
+                  onChange={event => setState(current => ({ ...current, sshRemoteHermesPath: event.target.value }))}
+                  placeholder={g.sshHermesPathPlaceholder}
+                  value={state.sshRemoteHermesPath}
+                />
+              }
+              description={g.sshHermesPathDesc}
+              title={g.sshHermesPathTitle}
+            />
           </SettingsCard>
         ) : null}
 
         {lastTest ? <div className={cn('text-xs text-primary', !redesign && 'mt-4')}>{lastTest}</div> : null}
 
-      {/* Test/Save apply to local + remote. Cloud connects via the agent picker
+        {/* Test/Save apply to local + remote. Cloud connects via the agent picker
           above (which applies a cloud connection on select), so its only
           bottom-row action would be redundant — hidden in cloud mode. */}
         {state.mode !== 'cloud' ? (

@@ -732,8 +732,6 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
           </div>
         )}
 
-        {cloud.section}
-
         {launchPolicy}
 
         {dialogs}
@@ -776,7 +774,6 @@ export function ConnectionsRegistrySection({ advanced, advancedCount = 0 }: Conn
         </SettingsCard>
         {editor && <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>}
       </SettingsGroup>
-      {cloud.section}
       <SettingsDisclosure
         count={advancedCount + 1}
         description={pages.gateway.advancedDesc}

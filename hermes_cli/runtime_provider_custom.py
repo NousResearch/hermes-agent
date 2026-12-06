@@ -815,8 +815,8 @@ def _unregistered_engine_prefix(model: str) -> Optional[str]:
         from hermes_cli.local_runtime.bootstrap import staged_model_ids
         if model in staged_model_ids():
             return None
-    except Exception:
-        pass
+    except Exception:  # fail closed: an unreadable models dir leaves the prefix "unregistered", never sends it to llama.cpp
+        logger.debug("staged llama.cpp model listing failed for %r", model, exc_info=True)
     return prefix
 
 
@@ -851,7 +851,8 @@ def _share_gpu_with_llamacpp(model_id: str, config: dict[str, Any]) -> None:
             return
         if not loaded_models(exclude=_BUILTIN_ENGINE):
             return
-        model = next((m for m in get_engine(_BUILTIN_ENGINE).list_models() if m.id == model_id), None)
+        builtin = get_engine(_BUILTIN_ENGINE)
+        model = next((m for m in builtin.list_models() if m.id == model_id), None) if builtin else None
         if model is None or model.state == "loaded" or not model.size_bytes:
             return
         make_room(_BUILTIN_ENGINE, math.ceil(model.size_bytes / 2**20 * _VRAM_HEADROOM))

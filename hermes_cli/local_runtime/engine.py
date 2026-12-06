@@ -138,7 +138,8 @@ class LlamaCppEngine(LocalEngine):
         if root is None:
             return {}
         data = endpoint.managed_get_json(root[0], root[1], "/models", 3)
-        return {m["id"]: m.get("status", {}).get("value", "unknown") for m in data.get("data", [])}
+        models = data.get("data", []) if isinstance(data, dict) else []
+        return {m["id"]: m.get("status", {}).get("value", "unknown") for m in models}
 
     def ensure_ready(self, model_id: str, budget_s: float) -> EngineEndpoint:
         from hermes_cli.local_runtime import endpoint

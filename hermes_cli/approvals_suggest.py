@@ -128,8 +128,14 @@ def _json_or_none(raw):
         return None
 
 
+def _bare_call_id(tool_call_id) -> str:
+    """The call-id half of a legacy Responses ``call_…|fc_…`` id: results are stored under it
+    (``make_tool_result_message``), so calls and results must be compared on it."""
+    return tool_call_id.split("|", 1)[0].strip() if isinstance(tool_call_id, str) else ""
+
+
 def _iter_terminal_calls(messages, since_ts: float) -> Iterator[tuple[str, str]]:
-    """Yield ``(tool_call_id, command)`` for every terminal tool call."""
+    """Yield ``(bare tool_call_id, command)`` for every terminal tool call."""
     for raw in messages.terminal_tool_call_payloads(since_ts=since_ts):
         calls = _json_or_none(raw)
         for call in calls if isinstance(calls, list) else ():
@@ -141,7 +147,7 @@ def _iter_terminal_calls(messages, since_ts: float) -> Iterator[tuple[str, str]]
                 continue
             command = args.get("command")
             if isinstance(command, str) and command.strip():
-                yield (call.get("id") or "", command)
+                yield (_bare_call_id(call.get("id")), command)
 
 
 def _user_approved_tool_call_ids(messages, since_ts: float) -> set:
@@ -155,7 +161,7 @@ def _user_approved_tool_call_ids(messages, since_ts: float) -> set:
             continue
         note = payload.get("approval") if isinstance(payload, dict) else None
         if isinstance(note, str) and _USER_APPROVED_NOTE.fullmatch(note):
-            approved.add(tool_call_id)
+            approved.add(_bare_call_id(tool_call_id))
     return approved
 
 

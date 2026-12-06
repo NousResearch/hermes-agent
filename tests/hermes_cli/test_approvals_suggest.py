@@ -195,6 +195,23 @@ class TestScan:
         _add_terminal_call(con, "docker stop web", call_id="call_7", result=json.dumps({"output": "done", "exit_code": 0}))
         assert scan_approval_history(path, days=90) == []
 
+    def test_a_legacy_composite_call_id_matches_its_bare_result_id(self, db_path):
+        """Older Responses sessions stored the call as `call_…|fc_…`; its result is stored under the bare
+        `call_…`. The two are one id: the approval counts, and another command reusing the bare id voids it."""
+        path, con = db_path
+        call = {"id": "call_X|fc_Y", "type": "function",
+                "function": {"name": "terminal", "arguments": json.dumps({"command": "docker restart web"})}}
+        seed_messages(con, "s1", {"role": "assistant", "content": "", "tool_calls": json.dumps([call])},
+                      {"role": "tool", "content": APPROVED, "tool_call_id": "call_X"})
+        assert [c for c, _ in scan_approval_history(path, days=0)] == ["docker restart web"]
+
+        seed_session(con, "s2", "cli")
+        bare = {**call, "id": "call_X", "function": {**call["function"],
+                                                     "arguments": json.dumps({"command": "docker stop web"})}}
+        seed_messages(con, "s2", {"role": "assistant", "content": "", "tool_calls": json.dumps([bare])},
+                      {"role": "tool", "content": json.dumps({"output": "done", "exit_code": 0}), "tool_call_id": "call_X"})
+        assert scan_approval_history(path, days=0) == []
+
     def test_a_malformed_call_older_than_the_window_does_not_stop_the_scan(self, db_path):
         """Ids are counted over all history, so a rejected call with `[]` arguments from long ago is read too."""
         path, con = db_path

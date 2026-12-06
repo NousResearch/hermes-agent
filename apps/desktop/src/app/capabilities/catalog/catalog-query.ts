@@ -3,7 +3,7 @@ import { sortCatalogPlugins } from '@hermes/shared'
 import { memoArgs } from '@/lib/memo-args'
 
 import { PLUGIN_TIER_ORDER, pluginTier } from './catalog-curation'
-import type { CatalogEntry, CatalogKind } from './catalog-data'
+import { type CatalogEntry, type CatalogKind, catalogLabel } from './catalog-data'
 import type { FacetRow } from './catalog-filters'
 
 export type CatalogSort = 'discover' | 'usage' | 'stars' | 'newest' | 'updated' | 'name'
@@ -60,6 +60,13 @@ export const catalogTags = memoArgs((entries: CatalogEntry[], selected: string[]
   return ranked.filter(([value]) => shown.has(value)).map(([value, count]) => ({ value, label: value, count }))
 })
 
+/** Search terms: lowercase, with separators read as spaces so `kanban-gantt` finds `kanban gantt`. */
+const catalogQueryWords = (query: string) => {
+  const normalized = query.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim()
+
+  return normalized ? normalized.split(' ') : []
+}
+
 /** Facets combine as AND across groups and OR within one. */
 export function filterCatalog(
   entries: CatalogEntry[],
@@ -75,6 +82,8 @@ export function filterCatalog(
     return entries
   }
 
+  const words = catalogQueryWords(query)
+
   return entries.filter(
     entry =>
       (!sources.length || sources.includes(facetSource(entry, kind))) &&
@@ -82,7 +91,7 @@ export function filterCatalog(
       (!tags.length || tags.some(tag => entry.tags.includes(tag))) &&
       (!installedOnly || isInstalled(entry)) &&
       (!updatesOnly || Boolean(entry.updateAvailable)) &&
-      (!query || entry.search.includes(query))
+      (!query || words.every(word => entry.search.includes(word)))
   )
 }
 
@@ -112,6 +121,129 @@ export function sortCatalog(entries: CatalogEntry[], sort: CatalogSort, kind: Ca
   const time = new Map(entries.map(entry => [entry.id, Date.parse(entry[field] ?? '') || 0]))
 
   return [...entries].sort((a, b) => time.get(b.id)! - time.get(a.id)! || a.name.localeCompare(b.name))
+}
+
+// Relevance tiers, best first. A displayed name beats metadata; free-text mentions come last.
+const TIER_EXACT = 0
+const TIER_PREFIX = 1
+const TIER_NAME = 2
+const TIER_METADATA = 3
+const TIER_DESCRIPTION = 4
+const TIER_NONE = 5
+
+const normalizeSearchText = (value: string) =>
+  value.toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim()
+
+function fieldRank(value: string, phrase: string, tokens: string[]): number {
+  const normalized = normalizeSearchText(value)
+  if (!normalized) {
+    return TIER_NONE
+  }
+
+  if (normalized === phrase) {
+    return TIER_EXACT
+  }
+
+  if (normalized.startsWith(phrase)) {
+    return TIER_PREFIX
+  }
+
+  if (normalized.includes(phrase) || (tokens.length > 1 && tokens.every(token => normalized.includes(token)))) {
+    return TIER_NAME
+  }
+
+  return TIER_NONE
+}
+
+function groupRank(values: Array<string | undefined>, phrase: string, tokens: string[], tier: number): number {
+  const haystack = normalizeSearchText(values.filter(Boolean).join(' '))
+
+  if (!haystack) {
+    return TIER_NONE
+  }
+
+  return haystack.includes(phrase) || (tokens.length > 1 && tokens.every(token => haystack.includes(token)))
+    ? tier
+    : TIER_NONE
+}
+
+function relevanceRank(entry: CatalogEntry, phrase: string, tokens: string[]): number {
+  const nameRank = Math.min(
+    fieldRank(entry.name, phrase, tokens),
+    fieldRank(entry.identifier, phrase, tokens),
+    fieldRank(catalogLabel(entry.name), phrase, tokens)
+  )
+
+  if (nameRank !== TIER_NONE) {
+    return nameRank
+  }
+
+  const metadataRank = groupRank(
+    [...entry.tools, ...(entry.commands ?? []), entry.category, entry.categoryLabel, entry.author, ...entry.tags],
+    phrase,
+    tokens,
+    TIER_METADATA
+  )
+
+  if (metadataRank !== TIER_NONE) {
+    return metadataRank
+  }
+
+  const descriptionRank = groupRank(
+    [
+      entry.description,
+      entry.overview,
+      ...entry.hooks,
+      ...(entry.middleware ?? []),
+      ...entry.requirements,
+      ...entry.platforms,
+      entry.source
+    ],
+    phrase,
+    tokens,
+    TIER_DESCRIPTION
+  )
+
+  if (descriptionRank !== TIER_NONE) {
+    return descriptionRank
+  }
+
+  // `search` also carries fields the groups above do not name; it still only matched on prose.
+  return tokens.every(token => entry.search.includes(token)) ? TIER_DESCRIPTION : TIER_NONE
+}
+
+/** Best-first relevance tier for a non-empty query: 0 exact name/id/label, 1 name/id/label
+ *  prefix, 2 name/id/label contains, 3 metadata, 4 description/hooks/middleware/env prose. */
+export function catalogRelevanceTier(entry: CatalogEntry, query: string): number {
+  const phrase = normalizeSearchText(query)
+
+  return phrase ? relevanceRank(entry, phrase, phrase.split(' ')) : TIER_EXACT
+}
+
+/** Stable relevance order for a non-empty query. Within a tier the caller's sort order stays;
+ *  exact name matches put installed/bundled rows first so the library copy is never buried. */
+export function rankCatalogMatches(
+  entries: CatalogEntry[],
+  query: string,
+  isInstalled: (entry: CatalogEntry) => boolean = () => false
+): CatalogEntry[] {
+  const phrase = normalizeSearchText(query)
+
+  if (!phrase) {
+    return entries
+  }
+
+  const tokens = phrase.split(' ')
+
+  return entries
+    .map((entry, index) => ({ entry, index, tier: relevanceRank(entry, phrase, tokens) }))
+    .sort(
+      (a, b) =>
+        a.tier - b.tier ||
+        (a.tier === TIER_EXACT ? Number(isInstalled(b.entry)) - Number(isInstalled(a.entry)) : 0) ||
+        a.index - b.index
+    )
+    .map(({ entry }) => entry)
 }
 
 /** First `limit` entries sharing a category or tag with `entry`; stops early on large feeds. */

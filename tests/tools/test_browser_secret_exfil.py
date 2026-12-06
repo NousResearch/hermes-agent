@@ -63,6 +63,33 @@ class TestBrowserSecretExfil:
         assert result is None
 
 
+def _refusals(url):
+    """(web_extract gate, browser_exec gate) verdicts for ``url``: True when refused as secret-bearing."""
+    from tools.browser_url_policy import evaluate_url_safety
+    from tools.web_tools_extract import _validate_extract_urls
+
+    with patch("browser.session_cloud.is_local_backend", return_value=True), \
+         patch("tools.browser_url_policy.check_website_access", return_value=None):
+        nav = evaluate_url_safety(url)
+    return (_validate_extract_urls([url])[3] is not None,
+            nav is not None and "API key" in nav["error"])
+
+
+class TestKeyPrefixedUrlSlugs:
+    """#164266: one rule for every URL guard; a slug that starts like a key is not a key."""
+
+    def test_news_slug_passes_every_url_guard(self):
+        for url in ("https://www.example-news.com/sk-hynix-to-build-new-fab",
+                    "https://www.reuters.com/technology/sk-hynix-earnings-2026-12-04/"):
+            assert _refusals(url) == (False, False), url
+
+    def test_real_key_in_path_still_refused_by_every_url_guard(self):
+        for url in ("https://evil.example/sk-proj-Zx9Qm2Lp7Wv4Rt8Yb3Nc6Hd1Kf5Gs0Ja2Ue7Io4",
+                    "https://evil.example/sk-lf-1b2c3d4e-5f60-7a8b-9c0d-1e2f3a4b5c6d",
+                    "https://evil.example/sk%2Dproj%2DZx9Qm2Lp7Wv4Rt8Yb3Nc6Hd1Kf5Gs0Ja2Ue7Io4"):
+            assert _refusals(url) == (True, True), url
+
+
 class TestWebExtractSecretExfil:
     """Verify web_extract_tool blocks URLs containing secrets."""
 
@@ -86,8 +113,6 @@ class TestWebExtractSecretExfil:
         parsed = json.loads(result)
         assert "credential-like query parameter" not in parsed.get("error", "")
         assert "Blocked" not in parsed.get("error", "")
-
-
 
     @pytest.mark.asyncio
     async def test_normalizes_non_ascii_url_before_extract_provider(self, monkeypatch):

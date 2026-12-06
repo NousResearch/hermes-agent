@@ -272,6 +272,26 @@ def test_a_catalog_platform_whose_credentials_another_platform_serves_is_not_rep
     assert "fluxer-platform" in pending
 
 
+def test_catalog_platform_notices_ignore_top_level_profile_name(tmp_path, monkeypatch):
+    from hermes_cli import catalog_platforms
+    from hermes_cli.env_loader import bridge_config_scalars
+    from hermes_cli.plugin_catalog import load_catalog
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("name: Example profile\n", encoding="utf-8")
+    bridged = {}
+    bridge_config_scalars(lcm_homes._read_config(home), bridged)
+    monkeypatch.setenv("name", bridged["name"])
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    monkeypatch.setattr(catalog_platforms, "_catalog_entries", lambda **kwargs: load_catalog())
+
+    notices = []
+    assert catalog_platforms.recover_in(home, report=notices.append) == []
+    assert not any("This profile sets name," in notice for notice in notices), notices
+
+
 def test_a_tree_a_refused_enable_left_is_owed_and_the_next_start_enables_it(standin, monkeypatch):
     """An enable that lost to other writers of the plugin selection leaves the plugin on disk but disabled:
     that tree used to count as installed, so no later start ever enabled it."""

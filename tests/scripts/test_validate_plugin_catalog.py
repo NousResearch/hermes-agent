@@ -243,6 +243,21 @@ def test_capabilities_list_of_non_strings_fails(tmp_path):
     )
 
 
+@pytest.mark.parametrize("bad_name", ["name", "EXAMPLE-KEY", "EXAMPLE_KEY\n"])
+def test_requires_env_rejects_invalid_env_var_names(tmp_path, bad_name):
+    _expect_error(
+        tmp_path,
+        {"capabilities": {"requires_env": ["EXAMPLE_API_KEY", bad_name]}},
+        f"capabilities.requires_env item {bad_name!r}",
+    )
+
+
+def test_requires_env_accepts_uppercase_env_var_names(tmp_path):
+    entry = {**VALID_ENTRY, "capabilities": {"requires_env": ["EXAMPLE_API_KEY", "PROVIDER2_KEY"]}}
+    result = run_validator(str(write_entry(tmp_path, entry)))
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_bad_requires_hermes_spec_fails(tmp_path):
     _expect_error(tmp_path, {"requires_hermes": "banana"}, "requires_hermes")
 

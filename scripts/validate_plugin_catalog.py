@@ -160,6 +160,28 @@ def _check_requires_hermes(spec: object, errors: list[str]) -> None:
             )
 
 
+def _check_capabilities(caps: object, errors: list[str], warnings: list[str]) -> None:
+    if caps is None:
+        return
+    if not isinstance(caps, dict):
+        errors.append("capabilities must be a mapping")
+        return
+    for key in sorted(set(caps) - set(CAPABILITY_KEYS)):
+        warnings.append(f"unknown capabilities key {key!r}")
+    for key in CAPABILITY_KEYS:
+        if key not in caps:
+            continue
+        value = caps[key]
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            errors.append(f"capabilities.{key} must be a list of strings")
+        elif key == "requires_env":
+            for item in value:
+                if not re.fullmatch(r"[A-Z][A-Z0-9_]*", item):
+                    errors.append(
+                        f"capabilities.requires_env item {item!r} must match [A-Z][A-Z0-9_]*"
+                    )
+
+
 def validate_entry(data: object) -> tuple[list[str], list[str]]:
     """Validate one catalog entry document. Returns (errors, warnings)."""
     errors: list[str] = []
@@ -240,22 +262,7 @@ def validate_entry(data: object) -> tuple[list[str], list[str]]:
         if bad:
             errors.append(f"platforms {bad!r} not in allowed set {list(PLATFORMS)}")
 
-    caps = data.get("capabilities", {})
-    if caps is None:
-        caps = {}
-    if not isinstance(caps, dict):
-        errors.append("capabilities must be a mapping")
-    else:
-        for key in sorted(set(caps) - set(CAPABILITY_KEYS)):
-            warnings.append(f"unknown capabilities key {key!r}")
-        for key in CAPABILITY_KEYS:
-            if key not in caps:
-                continue
-            value = caps[key]
-            if not isinstance(value, list) or not all(
-                isinstance(item, str) for item in value
-            ):
-                errors.append(f"capabilities.{key} must be a list of strings")
+    _check_capabilities(data.get("capabilities"), errors, warnings)
 
     # attested_binaries: relative paths to compiled files that carry a GitHub
     # build-provenance attestation (README rule 17). The CI gate verifies the

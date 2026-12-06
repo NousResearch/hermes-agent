@@ -8,6 +8,7 @@ import warnings
 
 import hermes_yaml
 import pytest
+import ruamel.yaml.main
 from ruamel.yaml import YAML
 from ruamel.yaml.error import MantissaNoDotYAML1_1Warning, ReusedAnchorWarning
 
@@ -124,6 +125,22 @@ def test_concurrent_writer_keeps_its_own_warning_and_value(tmp_path, monkeypatch
     assert [(owner, kind) for owner, kind, _ in emissions] == [("writer", category)]
     if category is ReusedAnchorWarning:
         assert "SYNTHETIC_PRIVATE_9c74" in emissions[0][2], "writer warning was modified"
+
+
+@pytest.mark.parametrize("layer", ["user", "managed"])
+@pytest.mark.parametrize("text,value,category", CASES, ids=["anchor", "exponent"])
+def test_without_the_c_extension_the_first_read_is_contained_too(tmp_path, monkeypatch, layer, text, value, category):
+    # Windows ARM64 has no C extension: the first (pure=False) read is then the pure parser, so
+    # both instance-local switches must be on it, not only on the fallback read.
+    monkeypatch.setattr(ruamel.yaml.main, "CParser", None)
+    ctx = _context(tmp_path, layer, text)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with EffectTrap() as trap:
+            result = acquire_file(ctx)
+        assert not caught and not trap.events
+    assert isinstance(result, Ready)
+    assert result.snapshot.document["value"] == value
 
 
 @pytest.mark.parametrize("scalar,expected", [

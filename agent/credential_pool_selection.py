@@ -4,6 +4,7 @@ early-reopen quota probe that may lift a cooldown during selection."""
 from __future__ import annotations
 
 import contextlib
+import importlib
 import logging
 import random
 import threading
@@ -12,7 +13,19 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
 
 from hermes_constants import get_hermes_home
-from utils.files import probe_atomic_write
+
+
+def _unavailable_probe_atomic_write(_path: str | Path, _size: int = 0) -> None:
+    """Fail closed: defer single-use refresh rotation when cached utils.files lacks probe_atomic_write."""
+    raise OSError("atomic-write preflight unavailable until restart")
+
+
+# v0.23.6 processes cache utils.files at boot before probe_atomic_write existed.
+probe_atomic_write = getattr(
+    importlib.import_module("utils.files"),
+    "probe_atomic_write",
+    _unavailable_probe_atomic_write,
+)
 
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential

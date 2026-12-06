@@ -878,6 +878,13 @@ def scope_block_reason(name: str) -> str:
             or f"'{name}' is not available in this session. Use tool_search to find tools you can call.")
 
 
+def _try_revive_parked_mcp_tool(name: str) -> Optional[str]:
+    if not name.startswith("mcp__"):
+        return None
+    from tools.mcp.manager import try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+    return try_revive_parked_tool(name)
+
+
 def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[Iterable[str]] = None,
                             ) -> tuple[Optional[str], dict[str, Any], Optional[str]]:
     """Parse a ``tool_call`` invocation into (underlying_name, args, error_msg).
@@ -913,8 +920,13 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
     unavailable = session_unavailable_error(name, session_tool_names)
     if unavailable:
         return None, {}, unavailable
-    if not is_deferrable_tool_name(name, load_config_readonly().effective_defer_tools):
-        return None, {}, not_deferrable_error(name, session_tool_names)
+    defer_tools = load_config_readonly().effective_defer_tools
+    if not is_deferrable_tool_name(name, defer_tools):
+        revival_err = _try_revive_parked_mcp_tool(name)
+        if revival_err is not None:
+            return None, {}, revival_err
+        if not is_deferrable_tool_name(name, defer_tools):
+            return None, {}, not_deferrable_error(name, session_tool_names)
     return name, raw_args, None
 
 

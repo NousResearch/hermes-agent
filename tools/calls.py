@@ -156,6 +156,13 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
     # Session-gated GUI tools fail fast with their real reason (#120413):
     # tool_search can never surface them in this session.
     if underlying_name not in ts.scoped_deferrable_names(current_defs):
+        try:
+            current_defs = schemas.get_tool_definitions(
+                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+                quiet_mode=True, skip_tool_search_assembly=True) or []
+        except Exception:
+            logger.debug("tool_call catalog refresh failed", exc_info=True)
+    if underlying_name not in ts.scoped_deferrable_names(current_defs):
         return tool_error(ts.scope_block_reason(underlying_name)), None
     # Validate against the deferred tool's concrete schema — the generic
     # ``arguments: object`` bridge schema can't enforce it.
@@ -258,6 +265,10 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
             return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
+        if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
+            from tools.mcp.manager import try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+            if revival_err := try_revive_parked_tool(function_name):
+                return tool_error(revival_err)
         return registry.dispatch(function_name, next_args, **dispatch_kwargs)
 
     with _approval_observability(ids):

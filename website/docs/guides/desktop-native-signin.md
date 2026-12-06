@@ -116,20 +116,23 @@ through a gateway:
   copied link into any browser on this machine to continue. The same two
   controls appear on the startup recovery screen when it re-signs you in.
 - **Team choice happens in the browser.** If your account belongs to several
-  organizations, the portal asks which one before the consent screen. The
-  desktop session is tied to that one organization; the agent list shows its
-  agents.
-- **Switching team = sign in again.** **Change org** in Settings re-opens the
-  browser sign-in so you can pick the other organization. Your current session
-  stays in place until the new sign-in completes. Signing in to a different
-  organization drops the previous organization's per-agent tokens and its
-  remembered agents (also when you signed out in between); saved Cloud
-  gateways from that organization reconnect once you are back in it.
+  organizations, the portal asks which one before the consent screen. Each
+  sign-in is tied to that one organization and lists its machines.
+- **Several accounts and teams side by side.** **Add another account** on the
+  Machines page (or **Change org** in Settings) runs the browser sign-in again;
+  the new person or team is added next to the ones already signed in, each with
+  its own tokens and machines. Signing in again to the same person and team
+  replaces that account's sign-in. **Sign out** on one account removes only
+  that account: its per-machine tokens and the machines Desktop saved for it
+  automatically (connections you saved by hand stay).
+- **Signed in to Nous on this computer already?** If this install's Hermes is
+  signed in to Nous for models, its machines are listed without any browser
+  step; sign that account out with `hermes auth logout nous`.
 - **Connecting to an agent needs no second sign-in.** The app trades its
   Hermes Cloud session for a short-lived token scoped to that one agent and
   renews it in the background, so the agent never shows its own login page.
-- **Sign out** clears the Hermes Cloud session and every per-agent token
-  derived from it.
+- **Sign out** of an added account clears that account's Hermes Cloud session
+  and every per-machine token derived from it.
 
 If you were signed in to Hermes Cloud with an older desktop build (which used
 an in-app sign-in window), the app shows you as signed out once after the

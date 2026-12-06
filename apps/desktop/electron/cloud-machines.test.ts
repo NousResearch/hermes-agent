@@ -9,6 +9,7 @@ import { expect, test } from 'vitest'
 import { httpStatusError } from './api-transport'
 import { createCloudAgentRegistry } from './cloud-agent-auth'
 import { createCloudMachines } from './cloud-machines'
+import { registerCloudMachinesIpc } from './cloud-machines-ipc'
 import type { CloudMachinesSnapshot } from './cloud-machines-types'
 import { createProviderAccount } from './cloud-provider-account'
 import { type ConnectionRegistry, normalizeRegistry } from './connection-registry'
@@ -47,12 +48,29 @@ function harness() {
 
       return { access_token: `bearer-${path}`, expires_in: 900 }
     },
-    registry: createCloudAgentRegistry({ readText: () => { throw new Error('ENOENT') }, writeText: () => undefined }, norm),
+    registry: createCloudAgentRegistry(
+      {
+        readText: () => {
+          throw new Error('ENOENT')
+        },
+        writeText: () => undefined
+      },
+      norm
+    ),
     normalizeBaseUrl: norm,
-    agentTokens: { store: (u, t) => void tokens.set(u, t), clear: u => void tokens.delete(u), load: u => tokens.get(u) ?? null, urls: () => [...tokens.keys()] }
+    agentTokens: {
+      store: (u, t) => void tokens.set(u, t),
+      clear: u => void tokens.delete(u),
+      load: u => tokens.get(u) ?? null,
+      urls: () => [...tokens.keys()]
+    }
   })
 
-  const desktop: any = { list: () => [], addAccount: async () => ({ account: null, cancelled: true }), removeAccount: async () => true }
+  const desktop: any = {
+    list: () => [],
+    addAccount: async () => ({ account: null, cancelled: true }),
+    removeAccount: async () => true
+  }
 
   const machines = createCloudMachines({
     desktop,
@@ -80,11 +98,13 @@ function harness() {
     setFail: (value: boolean) => (fail = value),
     events,
     changes,
-    removed
+    removed,
+    desktop
   }
 }
 
-const rowFor = (registry: ConnectionRegistry, machineId: string) => registry.connections.find(c => c.cloudMachineId === machineId)
+const rowFor = (registry: ConnectionRegistry, machineId: string) =>
+  registry.connections.find(c => c.cloudMachineId === machineId)
 
 test('a refresh lists the provider account and saves every connectable machine', async () => {
   const h = harness()
@@ -92,7 +112,13 @@ test('a refresh lists the provider account and saves every connectable machine',
 
   expect(snapshot.accounts.map(a => a.account.id)).toEqual(['u1:org1'])
   expect(snapshot.accounts[0].state).toBe('ready')
-  expect(h.registry().connections.filter(c => c.autoDiscovered).map(c => c.cloudMachineId).sort()).toEqual(['asleep', 'awake', 'stopped', 'unknown'])
+  expect(
+    h
+      .registry()
+      .connections.filter(c => c.autoDiscovered)
+      .map(c => c.cloudMachineId)
+      .sort()
+  ).toEqual(['asleep', 'awake', 'stopped', 'unknown'])
   expect(snapshot.accounts[0].machines.every(m => m.connectionId)).toBe(true)
   expect(h.registry().primary).toBe('local')
   expect(h.events.length).toBeGreaterThan(0)
@@ -141,8 +167,12 @@ test("token routing refuses an audience the serving account's listing does not b
   const h = harness()
   await h.machines.refresh()
 
-  await expect(h.machines.router.mintFor('https://awake.example', 'asleep')).rejects.toBeInstanceOf(NativeAuthChangedError)
-  await expect(h.machines.router.mintFor('https://awake.example', 'awake')).resolves.toMatchObject({ accessToken: 'bearer-/api/cloud/agents/awake/token' })
+  await expect(h.machines.router.mintFor('https://awake.example', 'asleep')).rejects.toBeInstanceOf(
+    NativeAuthChangedError
+  )
+  await expect(h.machines.router.mintFor('https://awake.example', 'awake')).resolves.toMatchObject({
+    accessToken: 'bearer-/api/cloud/agents/awake/token'
+  })
   expect(h.machines.router.isCloudAgentUrl('https://awake.example')).toBe(true)
 })
 
@@ -151,4 +181,38 @@ test('the provider account cannot be removed from Desktop', async () => {
   await h.machines.refresh()
 
   await expect(h.machines.removeAccount('u1:org1')).rejects.toThrow(/hermes auth logout nous/)
+})
+
+test('"Change org" on the single-session channels speaks for the account it just signed in', async () => {
+  const h = harness()
+  const stub = (id: string, team: string) => ({
+    id,
+    describe: () => ({ id, org: { id: team, name: team } }),
+    list: async () => ({ machines: [] }),
+    auth: {},
+    registry: { urls: () => [] },
+    api: {},
+    session: {}
+  })
+  const accounts = [stub('u1:org-a', 'Alpha')]
+
+  h.desktop.list = () => accounts
+  h.desktop.addAccount = async () => {
+    const added = stub('u1:org-b', 'Beta')
+
+    accounts.push(added)
+
+    return { account: added, cancelled: false }
+  }
+
+  const handlers = new Map<string, (...args: unknown[]) => Promise<any>>()
+  registerCloudMachinesIpc({ handle: (channel, run) => void handlers.set(channel, run) } as any, h.machines, {
+    accounts: {} as any,
+    portalBaseUrl: () => 'https://portal.example',
+    clearLegacyPortalCookies: async () => undefined
+  })
+
+  expect(h.machines.primaryDesktopAccount()?.id).toBe('u1:org-a')
+  await handlers.get('hermes:cloud:login')!({})
+  expect(h.machines.primaryDesktopAccount()?.id).toBe('u1:org-b')
 })

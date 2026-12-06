@@ -15,7 +15,9 @@ import { machineActionError } from './cloud-machine-api'
 import type { CloudMachines } from './cloud-machines'
 import type { CloudCreateMachineInput } from './cloud-machines-types'
 
-export type CloudMachinesIpcResult<T> = { ok: true; value: T } | { ok: false; error: ReturnType<typeof machineActionError> }
+export type CloudMachinesIpcResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: ReturnType<typeof machineActionError> }
 
 interface IpcMainLike {
   handle: (channel: string, listener: (event: unknown, ...args: any[]) => unknown) => void
@@ -39,8 +41,9 @@ export interface LegacyCloudIpcDeps {
 
 /**
  * The single-session `hermes:cloud:*` channels (Settings ▸ Backup & Transfer, the boot
- * overlay), mapped onto the FIRST desktop account: login adds (or refreshes) an account,
- * logout removes the first one, discover lists it, agent-sign-in routes by URL.
+ * overlay), mapped onto ONE desktop account: login adds (or refreshes) an account and makes
+ * it the one these channels speak for, logout removes it, discover lists it, agent-sign-in
+ * routes by URL.
  */
 function registerLegacyCloudIpc(ipc: IpcMainLike, machines: CloudMachines, deps: LegacyCloudIpcDeps): void {
   const signedIn = () => machines.primaryDesktopAccount() !== null
@@ -49,6 +52,10 @@ function registerLegacyCloudIpc(ipc: IpcMainLike, machines: CloudMachines, deps:
   ipc.handle('hermes:cloud:login', async () => {
     // A Deny (or login-cancel) is a clean `{ok: false, cancelled}`; every account stays.
     const result = await machines.addAccount()
+
+    if (result.account) {
+      machines.selectLegacyAccount(result.account.id)
+    }
 
     return { ok: Boolean(result.account), signedIn: signedIn(), ...(result.cancelled ? { cancelled: true } : {}) }
   })

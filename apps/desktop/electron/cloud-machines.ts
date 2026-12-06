@@ -216,7 +216,11 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
   const emit = () => deps.emit(snapshot())
 
   function syncRegistry(accountId: string, teamName: string, machines: CloudMachineRow[]): void {
-    const { registry, changes } = reconcileCloudMachines(deps.readRegistry(), { accountId, teamName, machines }, deps.normalizeUrl)
+    const { registry, changes } = reconcileCloudMachines(
+      deps.readRegistry(),
+      { accountId, teamName, machines },
+      deps.normalizeUrl
+    )
 
     if (changes.length) {
       deps.writeRegistry(registry)
@@ -293,7 +297,13 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
     }
 
     handle.auth.reconcileDiscovered(listing.machines)
-    listings.set(handle.id, { state: 'ready', error: null, failure: null, listedAt: nowMs(), machines: listing.machines })
+    listings.set(handle.id, {
+      state: 'ready',
+      error: null,
+      failure: null,
+      listedAt: nowMs(),
+      machines: listing.machines
+    })
     syncRegistry(handle.id, listing.org?.name ?? '', listing.machines)
     emit()
   }
@@ -469,9 +479,20 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
     return !machine || machine.isSleeping === true || machine.status !== 'RUNNING'
   }
 
-  /** The legacy `cloud.discover` (Settings, boot overlay): the first desktop account. */
+  // The account the single-session channels (Settings ▸ Backup & Transfer, the boot overlay)
+  // speak for: the one their last sign-in returned ("Change org" lands there), else the first.
+  let legacyAccountId: null | string = null
+
+  function primaryDesktopAccount() {
+    const accounts = deps.desktop.list()
+
+    return accounts.find(account => account.id === legacyAccountId) ?? accounts[0] ?? null
+  }
+
+  /** The legacy `cloud.discover` (Settings, boot overlay): the account it speaks for. */
   async function discoverPrimary() {
-    const primary = desktopHandles()[0]
+    const primaryId = primaryDesktopAccount()?.id
+    const primary = desktopHandles().find(handle => handle.id === primaryId)
 
     if (!primary) {
       throw cloudLoginRequiredError(shellMessages.cloudNotSignedIn())
@@ -499,7 +520,8 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
     startMachine: (accountId: string, machineId: string) => machineVerb(accountId, machineId, 'start'),
     shouldDeferRoster,
     discoverPrimary,
-    primaryDesktopAccount: () => deps.desktop.list()[0] ?? null,
+    primaryDesktopAccount,
+    selectLegacyAccount: (accountId: string) => void (legacyAccountId = accountId),
     router
   }
 }

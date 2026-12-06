@@ -91,6 +91,7 @@ class _ProfileState:
     fetched_at: float = 0.0
     last_error: Optional[str] = None
     next_poll: float = 0.0
+    observer_revoked: bool = False  # a poll failed since the plane last confirmed this generation
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
@@ -178,6 +179,7 @@ class RemoteBackend:
         self._stop = threading.Event()
         self._managed_warned = False
         self._unknown_warned: set = set()
+        self._observer: Any = None  # the host's observer publisher (attach_observer_publisher)
 
     # --- homes and state --------------------------------------------------------------------
 
@@ -303,7 +305,9 @@ class RemoteBackend:
         except client.TransportError as exc:
             raise _FetchFailed(str(exc), retryable=True) from exc
         if resp.status == 304 and conditional:
-            st.fetched_at, st.last_error = time.time(), None
+            with st.lock:
+                st.fetched_at, st.last_error = time.time(), None
+                self._observer_confirmed_locked(st)
             return False
         if resp.status == 200 and _effective_ok(resp.body):
             with st.lock:
@@ -320,6 +324,9 @@ class RemoteBackend:
 
     def _install(self, st: _ProfileState, body: dict[str, Any], etag: Optional[str]) -> list[str]:
         """Install a fetched document (the caller holds st.lock); returns warnings to log later."""
+        if self._observer is not None:  # before the incomplete generation exists
+            self._observer.invalidate(self._key(st.home))
+        st.observer_revoked = False
         notes: list[str] = []
         config = body["config"]
         doc = copy.deepcopy(config)
@@ -411,6 +418,7 @@ class RemoteBackend:
         with st.lock:
             if st.installed == seen:  # a doc installed meanwhile needs its own pass
                 st.postprocessed = True
+                self._observer_publish_locked(st)
         return True
 
     def _run_private(self, st: _ProfileState, doc: dict[str, Any], current: int) -> dict[str, Any]:
@@ -453,6 +461,7 @@ class RemoteBackend:
                 return  # a poll or write installed a newer doc, or a concurrent pass published
             self._publish_locked(st, migrated, base)
             st.postprocessed = True
+            self._observer_publish_locked(st)
         logger.info("Remote Config: migrated profile %r in memory from config version %d", st.profile, current)
 
     @staticmethod
@@ -816,6 +825,47 @@ class RemoteBackend:
             base = copy.deepcopy(doc)
             base.pop("_config_version", None)
             self._publish_locked(st, doc, base)
+            if st.postprocessed:
+                self._observer_publish_locked(st)
+            elif self._observer is not None:
+                self._observer.invalidate(self._key(st.home))
+
+    # --- observer publication (hermes_cli.config_observer.published) ---------------------------
+
+    def attach_observer_publisher(self, publisher: Any) -> None:
+        """Report this process's completed generations to *publisher* (``LayerPublisher``), which
+        the host owns: an install invalidates the home's slot first, a completed postprocess of the
+        still-installed generation publishes it, a poll 304 renews it, a failed poll revokes it.
+        Nothing is fetched, booted or started here; profiles already completed publish now."""
+        self._observer = publisher
+        for st in self._roster():
+            with st.lock:
+                self._observer_publish_locked(st)
+
+    @staticmethod
+    def _observer_generation(st: _ProfileState) -> tuple:
+        return (st.installed, st.gen, st.etag, st.changed_ns)
+
+    def _observer_publish_locked(self, st: _ProfileState) -> None:
+        """Publish st's generation if it is completed and not revoked (caller holds st.lock: a revoke
+        and a publish of the same generation are ordered by it)."""
+        if self._observer is None or not st.postprocessed or st.observer_revoked:
+            return
+        self._observer.publish(self._key(st.home), profile=st.profile, origin=client.shown_url(),
+                               instance=client.instance_id(), document=st.doc,
+                               generation=self._observer_generation(st))
+
+    def _observer_confirmed_locked(self, st: _ProfileState) -> None:
+        """The plane confirmed the installed generation (poll 304): renew, or republish after a revoke."""
+        st.observer_revoked = False
+        if self._observer is not None and not self._observer.renew(self._key(st.home), self._observer_generation(st)):
+            self._observer_publish_locked(st)
+
+    def _observer_revoke(self, st: _ProfileState) -> None:
+        with st.lock:
+            st.observer_revoked = True
+            if self._observer is not None:
+                self._observer.revoke(self._key(st.home))
 
     # --- ConfigBackend: capabilities and boot -----------------------------------------------
 
@@ -907,6 +957,7 @@ class RemoteBackend:
             changed = self._fetch_into(st, conditional=True)
         except _FetchFailed as exc:
             st.last_error = str(exc)
+            self._observer_revoke(st)  # the writer keeps its doc; an observer gets no unconfirmed one
             # contract §11.3: a refused credential needs an operator; anything else is a blip.
             level = logging.ERROR if exc.status in (401, 403) else logging.WARNING
             logger.log(level, "Remote Config: poll for profile %r failed (%s); keeping the loaded config",
@@ -914,6 +965,7 @@ class RemoteBackend:
             changed = False
         except Exception as exc:
             st.last_error = str(exc)
+            self._observer_revoke(st)
             logger.warning("Remote Config: poll for profile %r failed", st.profile, exc_info=True)
             changed = False
         st.next_poll = time.monotonic() + poll_interval() * random.uniform(0.9, 1.1)

@@ -17,6 +17,8 @@ from agent.models_dev import (
     fetch_models_dev,
     get_model_capabilities,
     get_model_info,
+    list_agentic_models,
+    list_provider_models,
     lookup_models_dev_context,
 )
 
@@ -1420,3 +1422,23 @@ class TestOpencodeRelayVisionMarker:
         with patch("agent.models_dev.fetch_models_dev", return_value=registry):
             caps = get_model_capabilities("opencode-go", "deepseek-v4-flash-vision-exp")
         assert caps.supports_vision is False and caps.context_window == 500000
+
+
+def _deprecated_row_registry(mdev_id):
+    return {mdev_id: {"id": mdev_id, "models": {
+        "current-model": {"id": "current-model", "tool_call": True},
+        "old-model": {"id": "old-model", "tool_call": True, "status": "deprecated"},
+        "beta-model": {"id": "beta-model", "tool_call": True, "status": "beta"}}}}
+
+
+@pytest.mark.parametrize("provider, mdev_id", [("opencode-go", "opencode-go"), ("opencode-zen", "opencode")])
+def test_opencode_catalogs_hide_deprecated_rows(provider, mdev_id):
+    with patch("agent.models_dev.fetch_models_dev", return_value=_deprecated_row_registry(mdev_id)):
+        assert list_agentic_models(provider) == ["current-model", "beta-model"]
+        assert list_provider_models(provider) == ["current-model", "beta-model"]
+
+
+def test_other_providers_keep_deprecated_rows():
+    with patch("agent.models_dev.fetch_models_dev", return_value=_deprecated_row_registry("zai")):
+        assert "old-model" in list_agentic_models("zai")
+        assert "old-model" in list_provider_models("zai")

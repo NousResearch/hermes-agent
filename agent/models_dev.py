@@ -968,7 +968,10 @@ def list_provider_models(provider: str, *, allow_network: bool = True) -> list[s
     from hermes_cli.models import normalize_provider
     provider = normalize_provider(provider) or provider
     models = _get_provider_models(provider, allow_network=allow_network)
-    return [mid for mid in models if not _should_hide_from_provider_catalog(provider, mid)] if models is not None else []
+    mdev_id = _models_dev_id(provider)
+    return [
+        mid for mid, entry in models.items() if not _should_hide_from_provider_catalog(provider, mid, mdev_id, entry)
+    ] if models is not None else []
 
 
 # Non-agentic or noise models (TTS, embedding, dated preview snapshots, live/streaming-only, image-only).
@@ -987,7 +990,14 @@ _GOOGLE_HIDDEN_MODELS = frozenset({
 })
 
 
-def _should_hide_from_provider_catalog(provider: str, model_id: str) -> bool:
+# models.dev ids whose ``status: deprecated`` rows stay out of catalogs, as in OpenCode's own picker.
+# Scoped because other providers' deprecated ids may still serve.
+_HIDE_DEPRECATED_STATUS_PROVIDERS = frozenset({"opencode", "opencode-go"})
+
+
+def _should_hide_from_provider_catalog(provider: str, model_id: str, mdev_id: Optional[str], entry: Any) -> bool:
+    if mdev_id in _HIDE_DEPRECATED_STATUS_PROVIDERS and isinstance(entry, dict) and entry.get("status") == "deprecated":
+        return True
     return (provider or "").strip().lower() in {"gemini", "google"} and (model_id or "").strip().lower() in _GOOGLE_HIDDEN_MODELS
 
 
@@ -995,9 +1005,11 @@ def list_agentic_models(provider: str, *, allow_network: bool = True) -> list[st
     """Model IDs suitable for agentic use: tool_call=True, minus hidden and noise models. [] on any
     failure. ``allow_network`` defaults to True (called from interactive model selection)."""
     models = _get_provider_models(provider, allow_network=allow_network)
+    mdev_id = _models_dev_id(provider)
     return [
         mid for mid, entry in models.items()
-        if isinstance(entry, dict) and not _should_hide_from_provider_catalog(provider, mid) and entry.get("tool_call", False) and not _NOISE_PATTERNS.search(mid)
+        if isinstance(entry, dict) and not _should_hide_from_provider_catalog(provider, mid, mdev_id, entry)
+        and entry.get("tool_call", False) and not _NOISE_PATTERNS.search(mid)
     ] if models is not None else []
 
 

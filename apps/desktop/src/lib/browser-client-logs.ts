@@ -304,6 +304,20 @@ function formatObjectPropertyValue(key: string, prop: unknown, depth: number, se
   return formatUnknown(prop, depth + 1, seen)
 }
 
+function formatArray(value: readonly unknown[], depth: number, seen: WeakSet<object>): string {
+  if (value.length === 2 && typeof value[0] === 'string' && isSensitiveObjectKey(value[0])) {
+    return `[${value[0]}, ${formatObjectPropertyValue(value[0], value[1], depth, seen)}]`
+  }
+
+  const items = value.slice(0, MAX_OBJECT_KEYS).map(item => formatUnknown(item, depth + 1, seen))
+
+  if (value.length > MAX_OBJECT_KEYS) {
+    items.push(`…+${value.length - MAX_OBJECT_KEYS}`)
+  }
+
+  return `[${items.join(', ')}]`
+}
+
 function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>): string {
   if (value instanceof URL) {
     return value.href
@@ -321,13 +335,7 @@ function safeSerializeObject(value: object, depth: number, seen: WeakSet<object>
 
   try {
     if (Array.isArray(value)) {
-      const items = value.slice(0, MAX_OBJECT_KEYS).map(item => formatUnknown(item, depth + 1, seen))
-
-      if (value.length > MAX_OBJECT_KEYS) {
-        items.push(`…+${value.length - MAX_OBJECT_KEYS}`)
-      }
-
-      return `[${items.join(', ')}]`
+      return formatArray(value, depth, seen)
     }
 
     const keys = Object.keys(value)

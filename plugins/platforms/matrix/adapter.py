@@ -56,10 +56,12 @@ from gateway.platforms._shared import (
 try:
     from mautrix.types import (
         ContentURI, EventID, EventType, PresenceState, RoomCreatePreset, RoomID, TrustState, UserID)
+    from mautrix.api import Method
 except ImportError:
     # Import-safe stubs without mautrix: check_matrix_requirements() gates production use, but
     # tests exercise adapter methods so the attributes must exist.
     ContentURI = EventID = RoomID = UserID = str  # type: ignore[misc,assignment]
+    Method = type("_MethodStub", (), {"GET": "GET"})  # type: ignore[misc,assignment]
 
     EventType = type("_EventTypeStub", (), {  # type: ignore[misc,assignment]
         "ROOM_MESSAGE": "m.room.message", "REACTION": "m.reaction",
@@ -174,6 +176,11 @@ def _normalize_matrix_bang_command(text: str) -> str:
 
 # Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
 _MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
+# Quote-target cache bound: (room,event) -> (text, sender). GET /event/ cannot see encrypted events,
+# so this adapter-side cache is the only resolver for quotes of E2EE messages.
+_QUOTE_TARGET_CACHE_MAX = 4096
+_QUOTE_TARGET_TEXT_LIMIT = 4096  # chars; entry count alone is not a bound when the feed is ungated
+_MATRIX_TEXTY_MSGTYPES = ("m.text", "m.notice", "m.emote")
 
 
 def _extract_reply_fallback(body: str) -> tuple[Optional[str], Optional[str]]:
@@ -684,6 +691,7 @@ class MatrixAdapter(BasePlatformAdapter):
         from collections import deque
         self._processed_events: deque = deque(maxlen=1000)  # event dedup, newest kept
         self._processed_events_set: set = set()
+        self._quote_targets: dict[tuple[str, str], tuple[Optional[str], str]] = {}
         # Rooms already warned for dropping encrypted events this process lifetime (#131778).
         self._warned_encrypted_drop_rooms: set[str] = set()
         self._threads = ThreadParticipationTracker("matrix")  # require_mention bypass
@@ -1256,6 +1264,7 @@ class MatrixAdapter(BasePlatformAdapter):
         """Send one m.room.message event (45s cap) and return its event ID as str."""
         event_id = await asyncio.wait_for(
             self._client.send_message_event(RoomID(chat_id), EventType.ROOM_MESSAGE, msg_content), timeout=45)
+        self._remember_quote_target(chat_id, self._user_id or "", str(event_id), msg_content)
         return str(event_id)
 
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
@@ -1857,6 +1866,9 @@ class MatrixAdapter(BasePlatformAdapter):
         # DEBUG-level proof the callback fires at all (silent-inbound troubleshooting).
         logger.debug(
             "Matrix: callback fired — event %s from %s in %s", getattr(event, "event_id", "?"), sender, room_id)
+        # Feed the quote-target cache before any gate: own echoes and dropped-for-this-turn messages
+        # are legitimate quote targets later (E2EE targets are unresolvable any other way).
+        self._remember_quote_target(room_id, sender, str(getattr(event, "event_id", "")), getattr(event, "content", None))
         if self._is_self_sender(sender):
             return
         # Bridge/system identities must never reach the pairing flow (echo loop once paired).
@@ -1997,7 +2009,73 @@ class MatrixAdapter(BasePlatformAdapter):
             # Resolve the replied-to author's display name (falls back to localpart).
             if reply_to_author_id:
                 reply_to_author_name = await self._get_display_name(room_id, reply_to_author_id)
+        elif reply_to:
+            # Modern clients send m.in_reply_to without the plain-text fallback; without a
+            # fetch the reply reaches the prompt unanchored. Never raises (see helper).
+            reply_to_text, reply_to_author_id = await self._fetch_reply_target(room_id, reply_to)
+            if reply_to_author_id:
+                reply_to_author_name = await self._get_display_name(room_id, reply_to_author_id)
         return body, reply_to, reply_to_text, reply_to_author_id, reply_to_author_name
+
+    async def _fetch_reply_target(self, room_id: str, event_id: str) -> tuple[Optional[str], Optional[str]]:
+        """Resolve replied-to text/author when the client omitted the reply fallback. Quote-target
+        cache first (fed by every inbound event and own send — the only resolver for E2EE targets),
+        then GET /event/ (plaintext rooms only; an encrypted target returns m.room.encrypted).
+        Never raises: a fetch miss must leave the reply as bare text, not fail the inbound event."""
+        cached = self._quote_targets.get((room_id, event_id))
+        if cached is not None:
+            return cached
+        if self._client is None:
+            return None, None
+        try:
+            from urllib.parse import quote
+            source = await self._client.api.request(
+                Method.GET,
+                f"/_matrix/client/v3/rooms/{quote(room_id, safe='')}/event/{quote(event_id, safe='')}",
+                retry_count=0)
+        except Exception as exc:
+            logger.debug("Matrix: reply target %s fetch failed: %s", event_id, exc, exc_info=True)
+            return None, None
+        if not isinstance(source, dict):
+            dictify = getattr(source, "dict", None)
+            source = dictify() if callable(dictify) else {}
+        content = source.get("content") or {}
+        sender = source.get("sender") or None
+        if content.get("msgtype") not in _MATRIX_TEXTY_MSGTYPES:
+            return None, sender  # media/encrypted: anchor the author even when no quote text resolves
+        text = content.get("body")
+        if isinstance(text, str) and text.startswith("> "):
+            text = _strip_reply_fallback(text)  # fetched bodies carry the target's own outgoing fallback
+        self._cache_quote_target(room_id, event_id, text or None, sender)
+        return (text or None), sender
+
+    def _remember_quote_target(self, room_id: str, sender: str, event_id: str, content: Any) -> None:
+        """Feed the quote-target cache from live traffic. Texty msgtypes keep their body, other
+        msgtypes anchor the sender only. Edits are skipped: the quoted event_id names pre-edit text."""
+        if not event_id:
+            return
+        if isinstance(content, dict):
+            msgtype, body, relates_to = content.get("msgtype", ""), content.get("body"), content.get("m.relates_to")
+        else:
+            msgtype, body = str(getattr(content, "msgtype", "") or ""), getattr(content, "body", "")
+            relates_to = getattr(content, "relates_to", None)
+        if isinstance(relates_to, dict) and relates_to.get("rel_type") == "m.replace":
+            return
+        text = body if (isinstance(body, str) and msgtype in _MATRIX_TEXTY_MSGTYPES) else None
+        self._cache_quote_target(room_id, event_id, text, sender or None)
+
+    def _cache_quote_target(self, room_id: str, event_id: str, text: Optional[str], sender: Optional[str]) -> None:
+        """Single cache writer. An unresolved (None, None) is deliberately not cached, so a transient
+        miss on a still-live event can retry rather than stick for the process lifetime. Text is
+        truncated at write: the inbound feed is ungated by design, so entry count alone would let
+        any room member retain full 64KiB bodies (Matrix event-body cap) here."""
+        if text is None and not sender:
+            return
+        if text is not None and len(text) > _QUOTE_TARGET_TEXT_LIMIT:
+            text = text[:_QUOTE_TARGET_TEXT_LIMIT]
+        self._quote_targets[(room_id, event_id)] = (text, sender)
+        while len(self._quote_targets) > _QUOTE_TARGET_CACHE_MAX:
+            self._quote_targets.pop(next(iter(self._quote_targets)))
 
     async def _build_inbound_event(
         self, room_id: str, sender: str, event_id: str, body: str, source_content: dict, relates_to: dict,

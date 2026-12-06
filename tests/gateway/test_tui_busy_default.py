@@ -14,7 +14,8 @@ def _connection(source, display):
     live = SimpleNamespace(source=SimpleNamespace(platform='local'), busy_input_mode=None)
     authority = SimpleNamespace(sessions={'s': live}, authorize=lambda actor, ref, capability: None,
                                 runner=SimpleNamespace(), profile_id='/nonexistent')
-    policy = SimpleNamespace(source=source, config=lambda *a, **k: {'display': display} if display is not None else {})
+    policy = SimpleNamespace(source=source, ignore_user_config=False, read_profile=lambda authority: None,
+                             config=lambda: {'display': display} if display is not None else {})
     return SimpleNamespace(authority=authority, actor=None), policy
 
 

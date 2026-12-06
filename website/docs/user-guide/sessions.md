@@ -1098,6 +1098,8 @@ group_sessions_per_user: false
 
 That reverts groups/channels to a single shared session per room, which preserves shared conversational context but also shares token costs, interrupt state, and context growth.
 
+On a gateway that runs several profiles (`gateway.multiplex_profiles`), each profile's own `config.yaml` decides `group_sessions_per_user` and `thread_sessions_per_user` for its chats. This includes the session key, the `[Name]` sender labels and the shared-session note in the prompt. If a profile doesn't set them, it gets the default values, not the values of the profile that started the gateway. A change to them takes effect after the gateway restarts.
+
 ### Session continuity
 
 Gateway conversations do not reset after inactivity or at a daily boundary. Use `/new`

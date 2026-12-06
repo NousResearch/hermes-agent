@@ -1549,7 +1549,7 @@ def _adopt_live_compression_child(
     child_session_id = str(tip)
     child = row_getter(session_db, child_session_id)
     if not isinstance(child, dict) or child.get("ended_at") is not None:
-        logger.debug("compression adoption failed: child %s missing or ended (%s)", child_session_id, child); return None
+        logger.debug("compression adoption failed: child %s missing or ended (ended_at=%s)", child_session_id, child.get("ended_at") if isinstance(child, dict) else None); return None
     recovered = loader(session_db, child_session_id)
     if not (isinstance(recovered, list) and recovered):
         logger.debug("compression adoption failed: child %s transcript empty (%s)", child_session_id, type(recovered).__name__); return None
@@ -1620,7 +1620,7 @@ def recover_rotated_compression_session(agent: Any) -> Optional[list[dict[str, A
             else:
                 holder = holder_getter(session_id) if callable(holder_getter) else None
             if not holder and attempt == 20:
-                # Holderless after every retry: genuinely orphaned, reopen it.
+                # No holder after all retries: genuinely orphaned — reopen late so a transiently invisible child handoff is not raced into a parent transcript.
                 _reopen_orphaned_parent(session_db, session_id, store)
                 return None
             if attempt == 20:

@@ -1473,6 +1473,8 @@ def cmd_chat(args):
     if stream_json_requested(args) or _bypass_chat_launch(args):
         from hermes_cli.gateway_chat_startup import launch_gateway_chat
         sys.exit(launch_gateway_chat(args))
+    from hermes_cli.main_query_file import _read_query_file
+    _read_query_file(args)
     _apply_safe_mode(args)
     _apply_user_config_bypass(args)
     _guard_noninteractive_user_config(args)
@@ -1529,9 +1531,6 @@ def cmd_chat(args):
             accept_hooks=getattr(args, "accept_hooks", False),
             **passthrough,
         )
-
-    from hermes_cli.main_query_file import _read_query_file
-    _read_query_file(args)
 
     safe_mode = getattr(args, "safe_mode", False)
     kwargs = {

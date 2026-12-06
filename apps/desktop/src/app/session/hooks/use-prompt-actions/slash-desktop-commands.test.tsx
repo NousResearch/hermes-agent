@@ -1,8 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { en } from '@/i18n/en'
-import { fr } from '@/i18n/fr'
+import { resolveTranslations } from '@/i18n/registry'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { toChatMessages } from '@/lib/chat-messages'
 import { rememberDesktopCommandsCatalog, resolveDesktopCommand } from '@/lib/desktop-slash-commands'
@@ -41,7 +40,8 @@ vi.mock('@/store/gateway', async importOriginal => ({
   requestGatewayForAgent: vi.fn()
 }))
 
-const copy = en.promptNotices.desktopCommands
+// The wording the active shell renders (the redesign by default).
+const copy = resolveTranslations('en').promptNotices.desktopCommands
 
 type Responder = (method: string, params?: Record<string, unknown>) => unknown
 
@@ -382,8 +382,8 @@ describe('/history', () => {
     expect(callsOf(requestGateway, 'session.resume')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
     const text = renderedText(handle)
-    expect(text).toContain('You: first question')
-    expect(text).toContain('Hermes: first answer')
+    expect(text).toContain(`${copy.historyYou}: first question`)
+    expect(text).toContain(`${copy.historyHermes}: first answer`)
     expect(text).not.toContain('tool noise')
   })
 
@@ -396,10 +396,10 @@ describe('/history', () => {
       { role: 'assistant', content: 'VISIBLE ANSWER', row_id: 5 }
     ] as never)
 
-    expect(history).toContain('You: ARCHIVED QUESTION')
-    expect(history).toContain('Hermes: ARCHIVED ANSWER')
-    expect(history).toContain('You: /skill question')
-    expect(history).toContain('Hermes: VISIBLE ANSWER')
+    expect(history).toContain(`${copy.historyYou}: ARCHIVED QUESTION`)
+    expect(history).toContain(`${copy.historyHermes}: ARCHIVED ANSWER`)
+    expect(history).toContain(`${copy.historyYou}: /skill question`)
+    expect(history).toContain(`${copy.historyHermes}: VISIBLE ANSWER`)
     expect(history).not.toContain('MODEL ONLY')
   })
 })
@@ -446,6 +446,41 @@ describe('/save writes on the Electron side', () => {
     expect(callsOf(requestGateway, 'session.export')).toEqual([{ session_id: RUNTIME_SESSION_ID, format: 'json' }])
     expect(saveTextFileAs).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: 'hermes_session_s1.json' }))
     expect(renderedText(handle)).toContain(copy.saveCancelled)
+  })
+
+  it('HADESK-138: falls back to a browser Blob download when saveTextFileAs is unavailable', async () => {
+    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {}
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test-export')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    const clicks: string[] = []
+    const origCreate = document.createElement.bind(document)
+    const createElement = vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const el = origCreate(tag)
+
+      if (tag === 'a') {
+        el.click = () => clicks.push((el as HTMLAnchorElement).download)
+      }
+
+      return el
+    }) as typeof document.createElement)
+
+    try {
+      const requestGateway = gateway(method =>
+        method === 'session.export' ? { format: 'md', filename: 'chat.md', content: '# transcript' } : undefined
+      )
+      const handle = await mount(requestGateway)
+
+      await handle.submitText('/save md')
+
+      expect(createObjectURL).toHaveBeenCalledTimes(1)
+      expect(clicks).toEqual(['chat.md'])
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-export')
+      expect(renderedText(handle)).toContain(copy.savedTo('chat.md'))
+    } finally {
+      createObjectURL.mockRestore()
+      revokeObjectURL.mockRestore()
+      createElement.mockRestore()
+    }
   })
 
   it('falls back to the legacy host save only for a plain /save, and says where it wrote', async () => {
@@ -712,6 +747,36 @@ describe('/backup export and /backup import (profile archives)', () => {
     expect(renderedText(handle)).toContain(copy.exportRemote)
     expect(renderedText(handle)).toContain(copy.importRemote)
   })
+
+  it('allows /backup export via browser archive download in the Webapp while keeping /backup import remote-refused', async () => {
+    $connection.set({ mode: 'remote', wsUrl: 'wss://example.test/api/ws' } as never)
+    const previousDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...(previousDesktop || {}),
+      profile: {
+        ...(previousDesktop?.profile || {}),
+        downloadArchive: vi.fn(async () => ({ filename: 'work.tar.gz' }))
+      }
+    } as unknown as Window['hermesDesktop']
+    const requestGateway = gateway(() => undefined)
+    const handle = await mount(requestGateway)
+
+    try {
+      await handle.submitText('/backup export work')
+      await handle.submitText('/backup import')
+
+      expect(vi.mocked(runExportProfileFlow)).toHaveBeenCalledWith('work')
+      expect(vi.mocked(runImportProfileFlow)).not.toHaveBeenCalled()
+      expect(renderedText(handle)).not.toContain(copy.exportRemote)
+      expect(renderedText(handle)).toContain(copy.importRemote)
+    } finally {
+      if (previousDesktop) {
+        window.hermesDesktop = previousDesktop
+      } else {
+        Reflect.deleteProperty(window, 'hermesDesktop')
+      }
+    }
+  })
 })
 
 describe('/export and /import across backend versions', () => {
@@ -866,7 +931,7 @@ describe('desktop command notices follow the app language', () => {
     await handle.submitText('/history')
 
     const text = renderedText(handle)
-    const fr_ = fr.promptNotices.desktopCommands
+    const fr_ = resolveTranslations('fr').promptNotices.desktopCommands
     expect(fr_.timestampsOff).not.toBe(copy.timestampsOff)
     expect(text).toContain(fr_.timestampsOff)
     expect(text).toContain(fr_.rollbackUsage)

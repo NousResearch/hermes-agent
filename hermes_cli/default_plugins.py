@@ -623,20 +623,10 @@ def _popen_detached(argv: list[str]) -> subprocess.Popen:
     """Start *argv* in its own session (Windows: own process group, out of the parent's job), with no
     stdio shared with this process, so neither killing this process nor its parent (Desktop kills only
     its direct child) stops it, and no pipe of the caller is held open past this process."""
-    from hermes_cli._subprocess_compat import (
-        IS_WINDOWS,
-        windows_detach_flags_without_breakaway,
-        windows_detach_popen_kwargs,
-    )
-    kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
-    try:
-        # detached-spawn: ok — git and dependency installs must neither delay a boot or a create nor die with it; one installer at a time (OS lock)
-        return subprocess.Popen(argv, **kwargs, **windows_detach_popen_kwargs())
-    except OSError:
-        if not IS_WINDOWS:
-            raise
-        # A job object without BREAKAWAY_OK refuses CREATE_BREAKAWAY_FROM_JOB; retry without it.
-        return subprocess.Popen(argv, **kwargs, creationflags=windows_detach_flags_without_breakaway())
+    from hermes_cli._subprocess_compat import popen_detached
+    # detached-spawn: ok — git and dependency installs must neither delay a boot or a create nor die with it; one installer at a time (OS lock)
+    return popen_detached(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          close_fds=True)
 
 
 def spawn_install(home: Optional[Path] = None) -> bool:
@@ -644,6 +634,7 @@ def spawn_install(home: Optional[Path] = None) -> bool:
     recently or an install pass is running now (it reports for this revision; a boot only asks that one
     runs). *home* (a profile just created; it must allow fetching) is a rescan request: a running pass
     scans again when it finishes cleanly. Never waits."""
+    from hermes_cli._subprocess_compat import reap_in_background
     from hermes_cli.memory_provider_migration import _failed_recently
     from pm.environments import dependency_home_root
     root = Path(dependency_home_root())
@@ -658,7 +649,7 @@ def spawn_install(home: Optional[Path] = None) -> bool:
         rerun.touch()
     if _pass_in_flight(root):
         return False
-    _popen_detached(_child_argv())
+    reap_in_background(_popen_detached(_child_argv()))
     return True
 
 

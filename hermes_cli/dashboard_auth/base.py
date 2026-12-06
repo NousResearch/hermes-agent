@@ -120,7 +120,10 @@ class DashboardAuthProvider(ABC):
     even though its ``verify_session`` is real; a session provider presenting a provisioned
     shared token is the bundled consumer), ``refresh_reuse_detection`` (False when a used refresh
     token stays valid: a replay is then harmless, so ``refresh_singleflight`` caches no success for
-    it and every replay reaches ``refresh_session`` and the provider's own revocation check).
+    it and every replay reaches ``refresh_session`` and the provider's own revocation check),
+    ``single_account`` (True only when the provider itself can never admit more than one account,
+    e.g. one username/password; unset, the startup log, ``hermes doctor`` and Desktop's Web Access
+    pane warn that everyone it admits acts as the owner — see ``dashboard_auth.single_owner``).
     """
     name: str = ""
     display_name: str = ""
@@ -130,6 +133,7 @@ class DashboardAuthProvider(ABC):
     supports_session: bool = True
     interactive_login: bool = True
     refresh_reuse_detection: bool = True
+    single_account: bool = False
 
     @abstractmethod
     def start_login(self, *, redirect_uri: str) -> LoginStart: ...
@@ -150,6 +154,17 @@ class DashboardAuthProvider(ABC):
     def revoke_access_session(self, *, access_token: str) -> None:
         """Logout's revoke by the access token, for a provider whose access token can outlive the
         refresh token (and its cookie). Best-effort, must not raise; the default does nothing."""
+
+    def issued_to_native_app(self, *, token: str) -> bool:
+        """Whether access token *token* was issued straight to a native app by this provider's IdP
+        rather than through a browser login, so the gateway's Webapp behind the gate lets it work on
+        its own (a bearer, a socket's ``?token=``; ``dashboard_auth.middleware.verify_bearer``). An
+        admission question only: this provider's own ``verify_session`` then verifies the token, and
+        no other provider's may accept it. Answer False for any token a browser login on this
+        listener can hold (its cookies would otherwise skip the Webapp's sign-out binding) and for
+        anything unrecognised; read no network. A hook that raises answers False. The default answers
+        False."""
+        return False
 
     def complete_password_login(self, *, username: str, password: str) -> Session:
         """Verify a username/password pair and mint a :class:`Session` (only called when

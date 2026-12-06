@@ -73,11 +73,11 @@ def test_codex_catalog_never_offers_chatgpt_rejected_pro_slugs(monkeypatch, tmp_
 def test_picker_synthesizes_900k_variants_for_verified_slugs():
     """Every live-verified large-context slug gets an explicit ``-900k``
     picker variant directly after its base entry; slugs that genuinely
-    enforce 272K (gpt-5.5, gpt-5.4-mini) never get one. Base slugs stay
-    in the list as the cheaper 272K default."""
+    enforce 272K never get one. Base slugs stay in the list as the cheaper
+    272K default."""
     model_ids = get_codex_model_ids()  # offline curated path
 
-    for base in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.4"):
+    for base in ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"):
         assert base in model_ids
         assert f"{base}-900k" in model_ids
         assert model_ids.index(f"{base}-900k") == model_ids.index(base) + 1
@@ -85,6 +85,50 @@ def test_picker_synthesizes_900k_variants_for_verified_slugs():
     assert "gpt-5.5-900k" not in model_ids
     assert "gpt-5.4-mini-900k" not in model_ids
     assert "gpt-5.3-codex-900k" not in model_ids
+
+
+def test_retired_chatgpt_codex_slugs_are_never_offered(monkeypatch, tmp_path):
+    """gpt-5.5, gpt-5.4, gpt-5.4-mini and gpt-5.3-codex-spark were retired for ChatGPT-sign-in
+    Codex (the backend 400s them). Neither the curated list, a stale ~/.codex config/cache written
+    before the cutoff, nor forward-compat synthesis over a live catalog may offer one, while a live
+    catalog that still lists one stays authoritative."""
+    from hermes_cli.codex_models import _finalize_codex_models
+    from hermes_cli.models_catalog_static import _PROVIDER_MODELS
+
+    retired = {"gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.3-codex-spark"}
+    (tmp_path / "config.toml").write_text('model = "gpt-5.5"\n', encoding="utf-8")
+    (tmp_path / "models_cache.json").write_text(json.dumps({"models": [
+        {"slug": "gpt-5.4-mini", "priority": 1}, {"slug": "gpt-5.3-codex-spark", "priority": 2},
+        {"slug": "gpt-5.6-terra", "priority": 3}]}), encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+
+    offline = get_codex_model_ids()
+    for picker in (offline, _PROVIDER_MODELS["openai-codex"]):
+        assert retired.isdisjoint(m.removesuffix("-900k") for m in picker)
+    assert offline[0] == "gpt-5.6-terra"
+
+    live = _finalize_codex_models(["gpt-5.4"])  # an account catalog still listing a retired slug
+    assert live[0] == "gpt-5.4"
+    assert retired.isdisjoint(live[1:])  # ...never synthesizes further retired rows
+
+    # A saved retired model is not injected back into the shared /model picker row.
+    from hermes_cli.model_switch_providers import _finalize_picker_rows
+    rows = [{"slug": "openai-codex", "is_current": True, "total_models": 1, "models": ["gpt-6-sol"]}]
+    assert _finalize_picker_rows(rows, {}, "gpt-5.5")[0]["models"] == ["gpt-6-sol"]
+
+
+def test_picker_synthesizes_900k_for_the_current_codex_lineup():
+    """The 6.1 and 6.2 tiers publish an 872K ``max_context_window`` on the Codex
+    catalog and accepted 860K input live, so each base gets its ``-900k`` row;
+    leaving one out capped it at its advertised 272K/500K with no opt-in."""
+    from hermes_cli.codex_models import _finalize_codex_models
+
+    lineup = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra"]
+    out = _finalize_codex_models(lineup)
+
+    for base in lineup:
+        assert f"{base}-900k" in out
+        assert out.index(f"{base}-900k") == out.index(base) + 1
 
 
 def test_picker_never_synthesizes_900k_for_pro_or_unknown_slugs():

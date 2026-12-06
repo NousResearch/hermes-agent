@@ -47,10 +47,10 @@ STOP_PATH_MODULES = (
     "gateway.stuck_loop_counts",
     "hermes_cli._launchers", "hermes_cli.nous_auth_keepalive", "hermes_cli.observability.shared_metrics_process",
     "persistence_assembly",
-    "tools.async_delegation", "tools.browser_session_lifecycle", "tools.environments.base",
-    "tools.environments.local", "tools.process_registry", "tools.terminal_tool_lifecycle",
-    "tools.delegate_tool_resumable", "persistence.sqlite.services", "tools.browser_session",
-    "tools.browser_session_cloud", "tools.browser_launcher", "tui_gateway.launch_profile_policy",
+    "agent.subagents.background", "browser.session_lifecycle", "terminal_backends.environment",
+    "terminal_backends.local", "terminal_backends.process_registry", "terminal_backends.lifecycle",
+    "agent.subagents.resumable", "persistence.sqlite.services", "browser.session",
+    "browser.session_cloud", "browser.launcher", "tui_gateway.launch_profile_policy",
     "hermes_cli.update_pause_record", "hermes_cli.plugins_session_env", "agent.terminal_env_registry",
 )
 
@@ -329,6 +329,7 @@ async def _start_gateway_start_control_socket(runner):
         from gateway.run_platform_reconcile import reconcile_platforms_verb
         from gateway.run_active_work_verb import active_work_verb
         from gateway.relay.link import relay_link_verb
+        from gateway.cron_fire import FIRE_VERB, RUN_NOW_VERB, cron_fire_verb, cron_run_now_verb
         from gateway.drain_control import RESTART_WAIT_REASON
         descriptor = runner.session_runtime_descriptor
 
@@ -359,6 +360,7 @@ async def _start_gateway_start_control_socket(runner):
         def _pause_for_update_handler(params: dict) -> dict:
             # ``{"force": true}`` (hermes update --force): stop live work now instead of waiting for idle.
             force = params.get("force") is True
+            only_if_draining = params.get("only_if_draining") is True
             try:
                 from hermes_cli.gateway import _get_restart_drain_timeout
                 _drain = 0.0 if force else float(_get_restart_drain_timeout())
@@ -369,19 +371,53 @@ async def _start_gateway_start_control_socket(runner):
 
             def _request() -> None:
                 try:
+                    if only_if_draining and not getattr(runner, "_restart_requested", False):
+                        accepted_box.append("not_draining")
+                        return
+                    was_waiting = bool(getattr(runner, "_restart_requested", False))
                     from gateway.restart_when_idle import force_restart, request_service_restart
-                    accepted_box.append(force_restart(runner) if force else request_service_restart(runner))
+                    accepted = force_restart(runner) if force else request_service_restart(runner)
+                    accepted_box.append(accepted)
                     accepted_box.append(runner._describe_active_work())
+                    accepted_box.append(bool(accepted and not force and was_waiting))
                 finally:
                     _done.set()
 
             _main_loop.call_soon_threadsafe(_request)
             _done.wait(timeout=5.0)
+            if accepted_box and accepted_box[0] == "not_draining":
+                return {
+                    "pausing": False, "already_stopping": False,
+                    "pid": os.getpid(), "drain_timeout": _drain, "force": False,
+                    "not_draining": True, "waiting_on": []}
             accepted = bool(accepted_box and accepted_box[0])
+            adopted = bool(len(accepted_box) > 2 and accepted_box[2])
             return {
                 "pausing": accepted, "already_stopping": not accepted,
+                "adopted_existing": adopted,
                 "pid": os.getpid(), "drain_timeout": _drain, "force": force,
                 "waiting_on": accepted_box[1] if len(accepted_box) > 1 else []}
+
+        def _cancel_update_pause_handler() -> dict:
+            """Cancel a pending restart-when-idle wait (or restore an adopted restart) before teardown."""
+            outcome_box: list[dict[str, bool]] = []
+            _done = threading.Event()
+
+            def _cancel() -> None:
+                try:
+                    from gateway.restart_when_idle import cancel_update_pause
+                    outcome_box.append(cancel_update_pause(runner))
+                finally:
+                    _done.set()
+
+            _main_loop.call_soon_threadsafe(_cancel)
+            _done.wait(timeout=5.0)
+            outcome = outcome_box[0] if outcome_box else {"cancelled": False, "plan_restored": False}
+            return {
+                "cancelled": bool(outcome.get("cancelled")),
+                "plan_restored": bool(outcome.get("plan_restored")),
+                "pid": os.getpid(),
+            }
 
         def _rescan_profiles_handler() -> dict:
             """``hermes profile create/delete`` asks the multiplexer to reconcile ``profiles/`` now
@@ -399,7 +435,9 @@ async def _start_gateway_start_control_socket(runner):
             return {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **result}
 
         _control_server = GatewayControlServer(
-            verb_handlers={"pause-for-update": _pause_for_update_handler, "identify": _identify_runtime,
+            verb_handlers={"pause-for-update": _pause_for_update_handler,
+                           "cancel-update-pause": _cancel_update_pause_handler,
+                           "identify": _identify_runtime,
                            "rescan-profiles": _rescan_profiles_handler,
                            "migrate-profile-identity": migrate_profile_identity_verb(runner),
                            "unserve-profile": unserve_profile_verb(runner),
@@ -415,7 +453,12 @@ async def _start_gateway_start_control_socket(runner):
                            "reconcile-platforms": reconcile_platforms_verb(runner, _main_loop),
                            # The per-gateway relay secret exists only in this process: the dashboard
                            # mints Team Gateway link codes through it.
-                           "relay-link": relay_link_verb})
+                           "relay-link": relay_link_verb,
+                           # The hosted dashboard hands each external-provider (Chronos) fire here, so
+                           # scheduled jobs never depend on the API server channel.
+                           FIRE_VERB: cron_fire_verb(runner, _main_loop),
+                           # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
+                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
         _control_server.ticket_store = runner.session_ticket_store
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
@@ -470,6 +513,8 @@ def _start_gateway_start_cron_and_housekeeping(runner):
     # External providers own one unscoped remote registry, so they can only serve a single home.
     cron_provider = scheduler_for_profile_mode(
         resolve_cron_scheduler(), multiplex_profiles=_cron_registry_profile_count(cron_profile_homes) > 1)
+    # The control socket's ``cron-fire`` verb admits fires for THIS scheduler, never a re-resolved one.
+    runner._cron_provider = cron_provider
     cron_start_kwargs: Dict[str, Any] = {"adapters": runner.adapters, "loop": asyncio.get_running_loop()}
 
     if isinstance(cron_provider, InProcessCronScheduler) and cron_profile_homes:
@@ -502,24 +547,6 @@ def _start_gateway_start_cron_and_housekeeping(runner):
         cron_provider.start, args=(cron_stop,), kwargs=cron_start_kwargs, stop_event=cron_stop)
     from gateway.runtime_ownership import process_ownership
     process_ownership.start_writer(cron_thread)
-
-    # External providers fire over loopback HTTP to THIS process's api_server; if it never came up (usually
-    # API_SERVER_KEY missing) every fire fails while manual runs work — misread as a job bug. Say it ONCE.
-    if not isinstance(cron_provider, InProcessCronScheduler):
-        try:
-            _has_api_server = Platform.API_SERVER in (runner.adapters or {})
-        except Exception:
-            _has_api_server = True  # never let the tell break startup
-        if not _has_api_server:
-            logger.warning(
-                "Cron provider '%s' is active but the api_server adapter is "
-                "NOT running in this gateway — scheduled fires arrive over "
-                "loopback HTTP and will all fail (jobs only run when "
-                "triggered manually). Most common cause: API_SERVER_KEY is "
-                "missing from this gateway process's environment. Restart "
-                "the gateway through its supervisor (`hermes gateway "
-                "restart`) so the profile env loads.",
-                getattr(cron_provider, "name", "external"))
 
     # Gateway-only housekeeping runs independently of the cron provider; shares cron_stop for shutdown.
     housekeeping_thread = threading.Thread(
@@ -759,9 +786,23 @@ async def _start_gateway_listener_and_runner(
     )
     from gateway.run_common import abort_startup_if_shutdown_requested, startup_should_abort
     from gateway.run_runtime_listener import WEBAPP_ADDRESS_WAIT_SECONDS, start_gateway_runtime_api
-    # A client's own idle-exit gateway (TUI, chat -q) has that client waiting on a hard start budget
-    # (Ink's is 30 s), and the boot race the address wait covers is a supervised unit's.
-    await start_gateway_runtime_api(runner, address_wait=0.0 if idle_exit else WEBAPP_ADDRESS_WAIT_SECONDS)
+    from hermes_cli.web_server_boundary import DashboardAuthRefusal
+    try:
+        # A client's own idle-exit gateway (TUI, chat -q) has that client waiting on a hard start budget
+        # (Ink's is 30 s), and the boot race the address wait covers is a supervised unit's.
+        await start_gateway_runtime_api(runner, address_wait=0.0 if idle_exit else WEBAPP_ADDRESS_WAIT_SECONDS)
+    except DashboardAuthRefusal as refusal:
+        # Fatal only here: a Webapp listener the gate refuses falls back to the private one. A refusal
+        # the configuration decided exits EX_CONFIG, which the generated units park on; its message as
+        # the exit code would be status 1, retried forever (#142281). A retryable one (a plugin that
+        # could register a provider failed to load, or plugin loading had not finished) keeps status 1. The gateway leaves through
+        # os._exit, which never prints a SystemExit, so print the message where a service manager
+        # records it (journal, launchd's log file) even under --quiet.
+        code = refusal.exit_status
+        message = str(refusal.code)
+        logger.error("Gateway exiting %d: %s", code, message.strip().splitlines()[0])
+        print(message, file=sys.stderr, flush=True)
+        raise SystemExit(code) from None
     if startup_should_abort(runner):
         try:
             await abort_startup_if_shutdown_requested(runner, check=False)
@@ -844,7 +885,7 @@ def _start_gateway_early_environment_probe() -> None:
         agent_cfg = load_config_readonly().get("agent")
         if isinstance(agent_cfg, dict) and not agent_cfg.get("environment_probe", True):
             return
-        from tools.env_probe import warm_environment_probe_async
+        from agent.environment_probe import warm_environment_probe_async
         warm_environment_probe_async()
     except Exception:
         logger.debug("early environment probe did not start", exc_info=True)

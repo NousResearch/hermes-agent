@@ -400,7 +400,7 @@ def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, s
         # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding of
         # one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader thread and
         # the tail the agent needs arrives empty.
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S602 -- goal gates are user-authored shell commands
             gate.command, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None,
             check=False,
@@ -726,7 +726,7 @@ def _session_waiting(session_id: str) -> bool:
     if not session_id:
         return False
     try:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         return bool(process_registry.is_session_waiting(session_id))
     except Exception:
@@ -950,7 +950,7 @@ def count_active_delegations(session_id: Optional[str]) -> int:
     if not session_id:
         return 0
     try:
-        from tools.async_delegation import _LIVE_STATES, _session_records
+        from agent.subagents.background import _LIVE_STATES, _session_records
         return len(_session_records(_LIVE_STATES, "", "", str(session_id)))
     except Exception:
         return 0
@@ -1017,7 +1017,7 @@ def gather_background_processes(task_id: Optional[str] = None, *, owner_task_id:
     grandchild's ``proc_*`` session (one run: 7 of 7 root verdicts were WAIT on child-owned processes;
     parked 3 h 22 min at the end while nothing of its own was running)."""
     try:
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         sessions = process_registry.list_sessions(task_id=task_id) or []
     except Exception as exc:
@@ -1134,9 +1134,11 @@ class GoalManager:
 
     # --- mutation -----------------------------------------------------
 
-    def _save(self) -> Optional[GoalState]:
-        save_goal(self.session_id, self._state)
-        return self._state
+    def _save(self) -> GoalState:
+        state = self._state
+        assert state is not None
+        save_goal(self.session_id, state)
+        return state
 
     def _require_goal(self) -> GoalState:
         if self._state is None or not self.has_goal():
@@ -1149,6 +1151,8 @@ class GoalManager:
         return self._state
 
     def _pause_state(self, reason: str) -> None:
+        if self._state is None:
+            return
         self._state.status = "paused"
         self._state.paused_reason = reason
         self._save()

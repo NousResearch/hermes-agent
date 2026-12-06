@@ -373,9 +373,8 @@ method("shared_metrics.desktop_feature_use", params=SharedMetricsDesktopFeatureU
 
 
 class SharedMetricsDesktopFrictionParams(ProfileParams):
-    """``kind`` notice_dismissed|error_toast|renderer_crash|backend_disconnect|slow_frame; ``detail`` a
-    closed code-defined word for that kind (notice id, error category, crash reason, drop reason, frame
-    duration bucket), never message text."""
+    """A Desktop friction kind and its code-defined detail (e.g. limit_card_shown / free_plan_limit).
+    Both are checked against the shared metrics vocabulary; never send message text."""
 
     kind: str
     detail: str
@@ -422,7 +421,7 @@ class SharedMetricsDesktopModeDay(Params):
 
 class SharedMetricsDesktopActionDay(Params):
     action: str
-    via: Literal["click", "menu", "palette", "shortcut"]
+    via: Literal["click", "menu", "palette", "shortcut", "state"]
     count: int
 
 
@@ -499,6 +498,8 @@ class ModelCapabilities(Result):
     ultrafast: bool = False
     # This account's Codex catalog lists ``daybreak_blue`` for the model (``agent/codex_service_tiers.py``).
     daybreak: bool = False
+    # A ``-900k`` variant's budget on this account's Codex catalog (``codex_service_tiers.extended_context_window``).
+    context_window: int | None = None
     reasoning: bool
     can_disable_reasoning: bool | None = None
 
@@ -585,8 +586,13 @@ class ModelOptionProvider(OpenModel):
     free_tier_row: bool | None = None
     unavailable_models: list[str] | None = None
     plan_usage: PlanUsage | None = None
-    # Usage-window plans only: the gateway's per-plan word per model (free / low / medium / top_tier).
-    usage_levels: dict[str, str] | None = None
+    # Usage-window plans only: the gateway's cost multiplier per priced model (already rounded), the base
+    # model they are against (``1×``) with the gateway's name for it, and the models that draw nothing
+    # from the window (never dimmed).
+    usage_multipliers: dict[str, float] | None = None
+    usage_basis: str | None = None
+    usage_basis_name: str | None = None
+    usage_free_models: list[str] | None = None
     limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
 

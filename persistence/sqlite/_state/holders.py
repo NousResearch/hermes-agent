@@ -373,7 +373,7 @@ def _windows_restart_manager_holders(db_path: Path) -> list[tuple[int, str]]:
 
     process_info, argtypes = _rm_ctypes()
     # WinDLL per call (not memoised) so the unit test can inject a fake rstrtmgr through ctypes.WinDLL.
-    api = ctypes.WinDLL("rstrtmgr", use_last_error=True)
+    api = ctypes.WinDLL("rstrtmgr", use_last_error=True)  # ty: ignore[missing-attribute]  # Windows-only ctypes symbol, also monkeypatched on POSIX in unit tests
     for name, types in argtypes.items():
         fn = getattr(api, name)
         fn.argtypes = types

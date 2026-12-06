@@ -8,13 +8,14 @@ import sys
 from collections.abc import Callable, Mapping
 
 from hermes_cli.config import DEFAULT_CONFIG
+from hermes_constants import GATEWAY_FATAL_CONFIG_EXIT_CODE
 
 # EX_TEMPFAIL (sysexits.h): ask the service manager to restart after a graceful drain/reload.
 GATEWAY_SERVICE_RESTART_EXIT_CODE = 75
 # EX_CONFIG (sysexits.h): fatal configuration error (token collision, no platforms);
 # the s6 finish script maps it to exit 125 so the supervisor stops restarting.
-# See #51228.
-GATEWAY_FATAL_CONFIG_EXIT_CODE = 78
+# See #51228. GATEWAY_FATAL_CONFIG_EXIT_CODE (78) lives in hermes_constants, imported above,
+# so a launch whose dependencies cannot load yet can park its supervisor with it too.
 
 
 def map_fatal_config_exit_for_launchd(returncode: int) -> int:
@@ -237,6 +238,21 @@ def is_global_startup_conflict(error_code: str | None) -> bool:
     """
     code = (error_code or "").strip().lower()
     return bool(code) and (code == "lock_conflict" or code.endswith("_lock"))
+
+
+def is_foreign_startup_conflict(adapter: object) -> bool:
+    """True when an adapter's current fatal is a global startup conflict that is NOT stamped as a
+    lock held on this home: the ownership conflict that exits 78 at startup or parks a secondary
+    (#83183). Unknown provenance (no stamp) counts as foreign.
+
+    A ``{scope}_lock`` held on this process's launch home is excluded (#131875). A supervised
+    restart (launchd ``kickstart -k``, systemd, s6) can start the replacement while the old
+    gateway still drains and holds the platform lock, and exit 78 there means no gateway runs at
+    all. The adapter keeps its retry and the reconnect watcher takes the lock once it is
+    released. ``_acquire_platform_lock`` stamps the exact fatal code it set, so a later,
+    different fatal never inherits an old stamp."""
+    code = getattr(adapter, "fatal_error_code", None)
+    return is_global_startup_conflict(code) and code != getattr(adapter, "_platform_lock_own_home_code", None)
 
 
 def is_gateway_supervisor_process(environ: Mapping[str, str] | None = None) -> bool:

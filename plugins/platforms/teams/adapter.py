@@ -48,10 +48,23 @@ def _probe_teams_sdk_available() -> bool:
 
 TEAMS_SDK_AVAILABLE = _probe_teams_sdk_available()
 # SDK symbols stay None until check_teams_requirements() binds them (via _SDK_IMPORTS below).
-ClientOptions = App = ActivityContext = MessageActivity = ConversationReference = None  # type: ignore[assignment,misc]
-TypingActivityInput = AdaptiveCardInvokeActivity = AdaptiveCardActionCardResponse = None  # type: ignore[assignment,misc]
-AdaptiveCardActionMessageResponse = AdaptiveCardInvokeResponse = InvokeResponse = None  # type: ignore[assignment,misc]
-HttpRequest = HttpResponse = HttpRouteHandler = AdaptiveCard = ExecuteAction = TextBlock = None  # type: ignore[assignment,misc]
+ClientOptions: Any = None
+App: Any = None
+ActivityContext: Any = None
+MessageActivity: Any = None
+ConversationReference: Any = None
+TypingActivityInput: Any = None
+AdaptiveCardInvokeActivity: Any = None
+AdaptiveCardActionCardResponse: Any = None
+AdaptiveCardActionMessageResponse: Any = None
+AdaptiveCardInvokeResponse: Any = None
+InvokeResponse: Any = None
+HttpRequest: Any = None
+HttpResponse: Any = None
+HttpRouteHandler: Any = None
+AdaptiveCard: Any = None
+ExecuteAction: Any = None
+TextBlock: Any = None
 HttpMethod = str  # type: ignore[assignment,misc]
 
 from gateway.config import Platform, PlatformConfig
@@ -282,11 +295,12 @@ def _suppress_third_party_dotenv() -> Iterator[None]:
     if original is None:
         yield
         return
-    _dotenv.load_dotenv = lambda *args, **kwargs: False  # type: ignore[assignment]
+    dotenv_mod: Any = _dotenv
+    dotenv_mod.load_dotenv = lambda *args, **kwargs: False
     try:
         yield
     finally:
-        _dotenv.load_dotenv = original  # type: ignore[assignment]
+        dotenv_mod.load_dotenv = original
 
 
 def check_teams_requirements() -> bool:
@@ -482,7 +496,7 @@ class TeamsAdapter(BasePlatformAdapter):
     async def _fetch_attachment_bytes(self, url: str, timeout: float = 30.0) -> bytes:
         """Download attachment bytes with SSRF protection. Connector URLs get the bot's bearer token;
         redirects and body size go through the shared guards (as the cache_*_from_url helpers)."""
-        from tools.url_safety import create_ssrf_safe_async_client, is_safe_url
+        from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
         from gateway.platforms.base import ssrf_redirect_guard, read_httpx_body_with_limit
         if not is_safe_url(url):
             raise ValueError("Blocked unsafe attachment URL (SSRF protection)")
@@ -622,6 +636,8 @@ class TeamsAdapter(BasePlatformAdapter):
 
     async def _send_via_conv_ref(self, chat_id: str, activity: Any, fallback: Any) -> Any:
         """Send ``activity`` through the cached ConversationReference, else ``App.send(fallback)``."""
+        if self._app is None:
+            raise RuntimeError("Teams app not initialized")
         conv_ref = self._conv_refs.get(chat_id)
         if conv_ref:
             result = await self._app.activity_sender.send(activity, conv_ref)
@@ -648,7 +664,7 @@ class TeamsAdapter(BasePlatformAdapter):
     async def _on_card_action(
         self, ctx: ActivityContext[AdaptiveCardInvokeActivity]
     ) -> InvokeResponse[AdaptiveCardActionMessageResponse]:
-        from tools.approval import has_blocking_approval, resolve_gateway_approval_card
+        from approval.gate import has_blocking_approval, resolve_gateway_approval_card
 
         data = ctx.activity.value.action.data or {}
         hermes_action = data.get("hermes_action", "")

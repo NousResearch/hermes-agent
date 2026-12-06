@@ -38,6 +38,10 @@ _ABORTED = {"failed": True, "turn_exit_reason": "system_aborted"}
 # The store latch allows one snapshot per 24h; re-reading it hourly keeps task starts cheap.
 _SNAPSHOT_RECHECK_NS = 3_600 * 1_000_000_000
 
+# How long a caller waits for its own marks to reach the store: past a cold store's 5s schema busy
+# timeout, well inside the Desktop backend's 30s request timeout.
+_SAVED_WAIT_TIMEOUT = 10.0
+
 
 def _text(event: dict[str, Any], key: str) -> str:
     return str(event.get(key) or "")
@@ -668,6 +672,8 @@ class _Runtime:
         self._safe(self.relay.subscribers.deregister, self._subscriber_name)
         self.host.release_managed_execution(self._subscriber_name)
         self._registered = False
+        # Shutdown deregisters without going through deactivate(); wake waiters and stop late waits.
+        self.subscriber.deactivate()
 
     def deactivate(self) -> None:
         """Stop collection without exporting locally aggregated metrics."""
@@ -1046,9 +1052,10 @@ class _Runtime:
         route, usage = model_call.fields, event.get("usage")
         task.cost.add_call(route, usage)
         expected = self._consume_cold(self._cold_key(session.session_id))
+        diverged_at = session.efficiency.answer_prefix()
         cause = session.efficiency.observe_cache(route, usage, model_call.started_ns, monotonic_ns(), expected=expected)
         if cause is not None:
-            self._emit_rows(session, [eff.cache_break_row(cause, route)])
+            self._emit_rows(session, [eff.cache_break_row(cause, route, diverged_at)])
 
     @staticmethod
     def _cold_key(session_id: str) -> str:
@@ -1074,6 +1081,14 @@ class _Runtime:
         Several causes before one cold read are one break (the first cause names it)."""
         if self._announce_cold(self._cold_key(session_id)):
             self._emit_rows(None, [eff.cache_break_row(cause, route)])
+
+    def record_request_prefix(self, session_id: str, pieces: tuple) -> None:
+        session = self._session({"session_id": session_id}) if session_id else None
+        if session is None:
+            return
+        with session.lock:
+            if not session.closing:
+                session.efficiency.prefix_in_flight = pieces
 
     def record_session_tools(self, session_id: str, agent: Any, tools_for_api: list) -> None:
         session = self._session({"session_id": session_id}) if session_id else None
@@ -1249,13 +1264,19 @@ class _Runtime:
         self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=self._event_metadata())
 
     def record_process_marks_saved(self, marks: list[tuple[str, dict[str, Any]]]) -> int:
-        """Emit ``marks`` and wait for the store; how many settled without a store error."""
+        """Emit ``marks`` and wait for the store; how many settled without a store error.
+
+        Waits for these marks only: ``subscribers.flush()`` would also wait for every managed
+        tool/LLM call in flight in ANY session, stalling an OAuth start behind someone's long tool."""
+        if not marks:
+            return 0
         ticket = uuid.uuid4().hex
         metadata = {**self._event_metadata(), contract.COMMIT_TICKET_KEY: ticket}
-        for mark, data in marks:
-            self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=metadata)
-        self.relay.subscribers.flush()
-        return self.subscriber.take_saved(ticket)
+        # Tracked before the first emit: delivery may land on Relay's thread before emit returns.
+        with self.subscriber.awaiting(ticket, len(marks)) as wait:
+            for mark, data in marks:
+                self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=metadata)
+            return wait(_SAVED_WAIT_TIMEOUT)
 
     def record_auxiliary_tokens(self, event: dict[str, Any]) -> None:
         tokens = fields_.model_token_fields(
@@ -1458,7 +1479,7 @@ def _with_runtime_toolset(event: dict[str, Any]) -> dict[str, Any]:
     if event.get("toolset") or not tool_name:
         return event
     try:
-        from model_tools import get_toolset_for_tool
+        from tools.schemas import get_toolset_for_tool
 
         toolset = get_toolset_for_tool(tool_name)
     except Exception:
@@ -1582,6 +1603,13 @@ def record_session_tools(session_id: str, agent: Any, tools_for_api: list) -> No
     runtime = _RUNTIMES.get(relay_runtime.current_profile_key())
     if isinstance(runtime, _Runtime):
         runtime._safe(runtime.record_session_tools, session_id, agent, tools_for_api)
+
+
+def record_request_prefix(session_id: str, pieces: tuple) -> None:
+    """Piece digests of the primary request about to go out (caller checked enabled()); never creates a runtime."""
+    runtime = _RUNTIMES.get(relay_runtime.current_profile_key())
+    if isinstance(runtime, _Runtime):
+        runtime._safe(runtime.record_request_prefix, session_id, pieces)
 
 
 def record_known_cache_break(cause: str, route: dict[str, str], session_id: str) -> None:

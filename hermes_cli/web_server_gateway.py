@@ -13,7 +13,11 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from hermes_cli._subprocess_compat import windows_detach_flags, windows_detach_flags_without_breakaway
+from hermes_cli._subprocess_compat import (
+    reap_in_background,
+    windows_detach_flags,
+    windows_detach_flags_without_breakaway,
+)
 from hermes_cli.config import get_hermes_home
 
 # Same logger the code used before extraction (record parity).
@@ -211,7 +215,7 @@ def _collect_profile_gateway_topology() -> dict[str, Any]:
         served = [str(p) for p in ((runtime or {}).get("served_profiles") or [])]
         if name == "default" and len(served) > 1:
             multiplex = True
-        if (runtime or {}).get("multiplex_standalone_reason"):
+        if runtime and runtime.get("multiplex_standalone_reason"):
             standalone_reason = str(runtime["multiplex_standalone_reason"])
         plats = (runtime or {}).get("platforms")
         owned: dict = {}
@@ -402,12 +406,12 @@ def _profile_action_environment(
     """
     profile = _named_profile_from_action(subcommand)
     if _is_host_gateway_spawn(subcommand):
-        from tools.environments.local import host_gateway_child_env
+        from terminal_backends.local import host_gateway_child_env
         action_env = host_gateway_child_env()
     elif profile is None:
         action_env = dict(os.environ)
         if subcommand[:1] != ["update"]:  # update restarts gateways and keeps the deployment's stamps
-            from tools.environments.local import drop_deployment_stamps
+            from terminal_backends.local import drop_deployment_stamps
             drop_deployment_stamps(action_env)
     else:
         from hermes_cli.env_loader import (
@@ -415,7 +419,7 @@ def _profile_action_environment(
         )
         from hermes_cli.web_server_profiles import _resolve_profile_dir
         from hermes_constants import apply_subprocess_home_env, get_default_hermes_root, is_launch_only_env_key
-        from tools.environments.local import build_subprocess_env, strip_launch_profile_env
+        from terminal_backends.local import build_subprocess_env, strip_launch_profile_env
 
         target_home = _resolve_profile_dir(profile)
         action_env = build_subprocess_env(base=os.environ, scrub_secrets=True)
@@ -445,7 +449,7 @@ def _profile_action_environment(
         action_env["HERMES_HOME"] = str(target_home)
         apply_subprocess_home_env(action_env)
         if _is_gateway_action(subcommand):  # as host_gateway_child_env does: install can start one too
-            from tools.environments.local import keep_deployment_stamps
+            from terminal_backends.local import keep_deployment_stamps
             keep_deployment_stamps(action_env)
 
     action_env["HERMES_NONINTERACTIVE"] = "1"
@@ -591,6 +595,10 @@ def _spawn_hermes_action(
     _ACTION_RESULTS.pop(name, None)
     _ACTION_COMMANDS[name] = tuple(subcommand)
     _ACTION_PROCS[name] = proc
+    # The handle stays here until /api/actions/<name>/status polls it, so CPython never reaps it: a
+    # finished action nobody asked about would sit as a zombie under the dashboard. poll() still
+    # reports the exit code the reaper collected.
+    reap_in_background(proc)
     _ACTION_LOG_STARTS[name] = (proc.pid, section_start)
     if action_id:
         _ACTION_IDS[name] = action_id
@@ -782,7 +790,7 @@ def _split_text_for_speak_stream(text: str, cap: int) -> list:
     Deliberately NOT unified with gateway.platforms.helpers' split_text_fence_aware: this
     reflows whitespace (sentences re-joined with single spaces) and has no fence semantics.
     """
-    from tools.tts_streaming import SENTENCE_BOUNDARY_RE as _SENTENCE_BOUNDARY_RE
+    from speech.synthesis.streaming import SENTENCE_BOUNDARY_RE as _SENTENCE_BOUNDARY_RE
     cap = cap if cap and cap > 0 else 4000
     pieces, buf = [], ""
     for sentence in filter(str.strip, _SENTENCE_BOUNDARY_RE.split(text)):

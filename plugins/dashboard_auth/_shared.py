@@ -13,6 +13,8 @@ import logging
 import math
 import os
 import secrets
+import threading
+import time
 import urllib.parse
 from typing import Any, Callable, Dict, Optional
 
@@ -26,6 +28,8 @@ _log = logging.getLogger(__name__)
 
 # JWKS Cache-Control max-age (nous contract C7); self-hosted mirrors it.
 JWKS_CACHE_SECONDS = 300
+# How long a failed JWKS fetch is answered from memory before the next fetch (see make_jwks_client).
+JWKS_FAILURE_BACKOFF_SECONDS = 30
 TOKEN_ENDPOINT_TIMEOUT_SEC = 10.0
 JSON_HEADERS = {"Accept": "application/json"}
 
@@ -56,6 +60,61 @@ def resolve_env_or_cfg(env_name: str, cfg_value: Any) -> str:
     """Env-wins-over-config; an empty env value is treated as unset so a
     provisioned-but-blank secret can't shadow a valid config.yaml entry."""
     return os.environ.get(env_name, "").strip() or str(cfg_value or "").strip()
+
+
+# Process-scoped random fallback signing keys keyed by normalized Hermes home. Held here rather
+# than inside a provider module because ``discover_plugins(force=True)`` evicts and re-executes
+# ``hermes_plugins.<slug>`` on every forced re-discovery, which would wipe module-level globals.
+_PROCESS_FALLBACK_SECRETS: dict[str, bytes] = {}
+_PROCESS_FALLBACK_SECRETS_LOCK = threading.Lock()
+
+
+def process_fallback_secret(home_key: str) -> bytes:
+    """Return this process's random 32-byte fallback signing key for ``home_key``, creating it once."""
+    with _PROCESS_FALLBACK_SECRETS_LOCK:
+        secret = _PROCESS_FALLBACK_SECRETS.get(home_key)
+        if secret is None:
+            secret = _PROCESS_FALLBACK_SECRETS[home_key] = secrets.token_bytes(32)
+        return secret
+
+
+class _UnsavedRevocationStore:
+    """Thread-safe per-home fallback for session revocations whose disk write failed."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, int] = {}
+
+    def snapshot(self, now: int) -> dict[str, int]:
+        with self._lock:
+            self._entries = {sid: exp for sid, exp in self._entries.items() if exp > now}
+            return dict(self._entries)
+
+    def record(self, entries: dict[str, int], now: int) -> None:
+        with self._lock:
+            self._entries = {sid: exp for sid, exp in self._entries.items() if exp > now}
+            for sid, exp in entries.items():
+                if exp > now and exp > self._entries.get(sid, 0):
+                    self._entries[sid] = exp
+
+    def discard_persisted(self, written: dict[str, int]) -> None:
+        with self._lock:
+            for sid, written_exp in written.items():
+                if self._entries.get(sid, 0) <= written_exp:
+                    self._entries.pop(sid, None)
+
+
+_PROCESS_UNSAVED_REVOCATIONS: dict[str, _UnsavedRevocationStore] = {}
+_PROCESS_UNSAVED_REVOCATIONS_LOCK = threading.Lock()
+
+
+def process_unsaved_revocations(home_key: str) -> _UnsavedRevocationStore:
+    """Return this process's unsaved-revocation store for ``home_key``, creating it once."""
+    with _PROCESS_UNSAVED_REVOCATIONS_LOCK:
+        store = _PROCESS_UNSAVED_REVOCATIONS.get(home_key)
+        if store is None:
+            store = _PROCESS_UNSAVED_REVOCATIONS[home_key] = _UnsavedRevocationStore()
+        return store
 
 
 def parse_leeway(raw: Any) -> float:
@@ -214,10 +273,32 @@ def session_from_claims(
 
 def make_jwks_client(jwks_url: str) -> Any:
     """PyJWKClient with explicit Accept/User-Agent (some WAFs block the library default).
-    Imported lazily so plugin discovery stays cheap."""
-    from jwt import PyJWKClient
+    Imported lazily so plugin discovery stays cheap.
 
-    return PyJWKClient(
+    A failed key fetch is not retried for ``JWKS_FAILURE_BACKOFF_SECONDS``: verification fails
+    fast with the same unreachable error (503) meanwhile. The library caches only a successful
+    fetch, so a JWKS behind a blocking firewall was otherwise fetched again on every request
+    (#160843), which keeps the block in place."""
+    from jwt import PyJWKClient
+    from jwt.exceptions import PyJWKClientConnectionError
+
+    class _BackoffJWKClient(PyJWKClient):
+        _retry_at = 0.0
+        _failure = ""
+
+        def fetch_data(self) -> Any:
+            # Called under the client's own lock (``get_signing_key``), so no lock of our own.
+            if time.monotonic() < self._retry_at:
+                raise PyJWKClientConnectionError(
+                    f"{self._failure} (retried at most every {JWKS_FAILURE_BACKOFF_SECONDS}s)")
+            try:
+                return super().fetch_data()
+            except PyJWKClientConnectionError as exc:
+                self._failure = str(exc)
+                self._retry_at = time.monotonic() + JWKS_FAILURE_BACKOFF_SECONDS
+                raise
+
+    return _BackoffJWKClient(
         jwks_url, cache_keys=True, lifespan=JWKS_CACHE_SECONDS,
         headers={"Accept": "application/json", "User-Agent": "HermesAgent/1.0"})
 

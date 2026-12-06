@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // Loaded once at collection, outside every test's budget: vi.resetModules() keeps each module's
 // transformed code, so the fresh copy a test imports only re-evaluates it. Without this the first
 // test pays the cold transform of the whole graph and times out on a loaded runner.
@@ -22,6 +23,9 @@ async function freshStores() {
     import('./live-sync'),
     import('./session')
   ])
+
+  const { $shellChoice } = await import('./shell-variant')
+  $shellChoice.set(false)
 
   // SAFETY: factsSource reads only `mode`; a local connection skips the machine comparison.
   session.$connection.set({ mode: 'local' } as never)
@@ -110,5 +114,24 @@ describe('the launch due check', () => {
     await decided
 
     expect(backend.calls).toEqual(['onboarding.state'])
+  })
+
+  it('resets a skipped decision before a local check runs, and keeps a real local decision latched', async () => {
+    const { presence, run } = await freshStores()
+    const backend = slowBackend()
+
+    presence.markOnboardingDecided()
+    expect(presence.$onboardingDecided.get()).toBe(true)
+
+    run.resetPendingOnboardingDecision()
+    expect(presence.$onboardingDecided.get()).toBe(false)
+
+    const decided = run.decideOnboarding(backend.request, resume, { ensureProfile })
+    backend.answer({ eligible: false, run: false })
+    await decided
+
+    expect(presence.$onboardingDecided.get()).toBe(true)
+    run.resetPendingOnboardingDecision()
+    expect(presence.$onboardingDecided.get()).toBe(true)
   })
 })

@@ -181,7 +181,7 @@ class CLIInfoMixin:
 
                 def _refresh_banner_snapshot() -> None:
                     try:
-                        from model_tools import get_toolset_for_tool
+                        from tools.schemas import get_toolset_for_tool
                         tools = get_tool_definitions(
                             enabled_toolsets=self.enabled_toolsets,
                             disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
@@ -196,7 +196,7 @@ class CLIInfoMixin:
                 ).start()
             else:
                 # Cold path: compute live, then persist the snapshot for the next launch.
-                from model_tools import get_toolset_for_tool
+                from tools.schemas import get_toolset_for_tool
                 tools = get_tool_definitions(enabled_toolsets=self.enabled_toolsets,
                                              disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
                 availability = compute_toolset_availability(self.enabled_toolsets)
@@ -210,8 +210,9 @@ class CLIInfoMixin:
         # Tool discovery is deferred on the Termux bare prompt path (warnings show once tools
         # init). On the snapshot fast path the check walks every check_fn (~180ms) — run it in
         # the background and let its output land above the prompt (patch_stdout-safe).
-        if isinstance((gateway_inventory or {}).get("tool_availability_warnings"), list):
-            self._print_gateway_tool_warnings(gateway_inventory["tool_availability_warnings"])
+        tool_warnings = (gateway_inventory or {}).get("tool_availability_warnings")
+        if isinstance(tool_warnings, list):
+            self._print_gateway_tool_warnings(tool_warnings)
         elif not on_gateway and os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
             if getattr(self, "_defer_tool_warnings", False):
                 threading.Thread(
@@ -429,7 +430,7 @@ class CLIInfoMixin:
             tools, get_toolset_for_tool = remote
         else:
             from cli import get_tool_definitions
-            from model_tools import get_toolset_for_tool
+            from tools.schemas import get_toolset_for_tool
             # Pre-assembly list: /tools is a discovery surface, so it must show the full catalog
             # including tools deferred behind the tool_search bridge (users verify MCP installs here).
             tools = get_tool_definitions(enabled_toolsets=self.enabled_toolsets,
@@ -518,6 +519,39 @@ class CLIInfoMixin:
         """Return True when /stop should be dispatched while the agent runs: its ``CommandDef`` declares
         ``busy_policy="interrupt_then_dispatch"``, and queued it would only run after the turn it stops."""
         return self._busy_inline_command(text, has_images, ("stop",))
+
+    def _quick_command(self, name: str) -> tuple[str, dict] | None:
+        """The ``quick_commands`` entry ``/name`` runs → ``(key, entry)``; the typed spelling first
+        (report_now ≠ report-now). Idle dispatch tries it before any plugin command, so a quick command
+        owns its name mid-turn too, where it never dispatches beside the turn."""
+        from hermes_cli.commands import registered_command_key
+        quick = self.config.get("quick_commands", {}) or {}
+        key = registered_command_key(quick, name)
+        return None if key is None else (key, quick[key])
+
+    def _should_handle_plugin_command_inline(self, text: str, has_images: bool = False) -> bool:
+        """True for a plugin command registered with ``busy_policy="dispatch"`` typed while the agent
+        runs (a side thread beside the turn); any other plugin command, or a quick command shadowing
+        one (:meth:`_quick_command`), still waits for the turn."""
+        from cli import _looks_like_slash_command
+        if not text or has_images or not getattr(self, "_agent_running", False) or not _looks_like_slash_command(text):
+            return False
+        name = text.split(None, 1)[0].lstrip("/").lower()
+        if self._quick_command(name) is not None:
+            return False
+        from hermes_cli import gateway_plugin_commands
+        try:
+            return gateway_plugin_commands.runs_mid_turn(self, name)
+        except Exception:  # health: allow BLE001 -- an unreadable registry keeps main's queueing
+            return False
+
+    def _run_plugin_command_beside_turn(self, text: str) -> None:
+        """Run ``text`` (a mid-turn plugin command) on a thread of its own, never the UI thread: its
+        handler (on the gateway: a ``slash.exec`` with no deadline) may ask a choice through the
+        clarify panel, which the UI thread must stay free to draw and answer. Several may run at once,
+        each holding its own Ctrl+C wait (``gateway_connection.hold_wait``)."""
+        from agent.memory_provider import spawn_context_thread
+        spawn_context_thread(self.process_command, args=(text,), name="hermes-plugin-command").start()
 
     def handle_bang_shell(self, text: str) -> bool:
         """Run a ``!<command>`` submission. Returns True when it was handled.
@@ -1025,27 +1059,36 @@ class CLIInfoMixin:
         if (connection := connection_for(self)) is not None:
             return self._reload_gateway_mcp(connection)
         try:
-            from tools.mcp_tool_lifecycle import shutdown_mcp_servers
-            from tools.mcp_tool_discovery import discover_mcp_tools
-            from tools.mcp_tool_agent import reprobe_tool_availability
-            from tools.mcp_tool import _servers, _lock
-            with _lock:
-                old_servers = set(_servers.keys())
+            from tools.mcp.manager import get_mcp_manager
+            from tools.mcp.runtime import connected_mcp_server_names
+            from agent.tool_snapshot import reprobe_tool_availability
+            from tools.registry import registry
+            mgr = get_mcp_manager()
+            old_servers = connected_mcp_server_names()
             if not self._command_running:
                 print(t("cli.reload_mcp.reloading"))
 
-            shutdown_mcp_servers()
-            reprobe_tool_availability()  # explicit reload also re-probes check_fn availability
-            new_tools = discover_mcp_tools()  # reads config.yaml fresh
-
-            with _lock:
-                connected_servers = set(_servers.keys())
+            mgr.retry_connections_now()
+            reconciled = mgr.reconcile() or {}
+            woken = mgr.wake_disconnected()
+            mgr.refresh_tools()
+            reprobe_tool_availability()
+            connected_servers = connected_mcp_server_names()
+            new_tools = [
+                tool_name
+                for name in sorted(connected_servers)
+                for tool_name in registry.get_tool_names_for_toolset(f"mcp-{name}")
+            ]
+            restarted_names = (
+                (set(reconciled.get("added") or ()) & old_servers)
+                | (set(woken) & connected_servers)
+            )
             # English labels are model-facing (the [IMPORTANT: …] note below); the printed lines
             # resolve their own localized key per bucket.
             diff = {
-                "Added": connected_servers - old_servers,
+                "Added": connected_servers - old_servers - restarted_names,
                 "Removed": old_servers - connected_servers,
-                "Reconnected": connected_servers & old_servers}
+                "Reconnected": restarted_names}
             for label, key in (("Reconnected", "cli.reload_mcp.reconnected"), ("Added", "cli.reload_mcp.added"),
                                ("Removed", "cli.reload_mcp.removed")):
                 if diff[label]:
@@ -1059,7 +1102,7 @@ class CLIInfoMixin:
             # gateway reload / late-binding paths (name-diff, thread-safe, additive-preserving so
             # memory-provider and context-engine tools survive the rebuild).
             if self.agent is not None:
-                from tools.mcp_tool_agent import refresh_agent_mcp_tools
+                from agent.tool_snapshot import refresh_agent_mcp_tools
                 # Pick up servers ENABLED in config this session: enabled_toolsets was resolved at
                 # startup, so merge now-connected names in (unless `all`/`*` is pinned) so a
                 # freshly-added server isn't filtered out. Mirrors startup (see __init__).
@@ -1075,23 +1118,16 @@ class CLIInfoMixin:
                 if enabled_override is not None:
                     self.enabled_toolsets = enabled_override
 
-            # Tell the model tools changed — appended at the END so the prefix cache survives.
-            change_parts = [
-                f"{label} servers: {', '.join(sorted(names))}" for label, names in diff.items() if names
-            ]
-            tool_summary = f"{len(new_tools)} MCP tool(s) now available" if new_tools else "No MCP tools available"
-            change_detail = ". ".join(change_parts) + ". " if change_parts else ""
-            self.conversation_history.append({
-                "role": "user",
-                "content": f"[IMPORTANT: MCP servers have been reloaded. {change_detail}{tool_summary}. The tool list for this conversation has been updated accordingly.]",
-            })
-
-            # Persist now so the session log reflects the refreshed tools list (best-effort).
+            from agent.plugin_live_notes import queue_plugin_notice
+            from tools.mcp.schema import format_mcp_reconcile_notice
+            notice = format_mcp_reconcile_notice(
+                added=list(diff.get("Added") or ()),
+                removed=list(diff.get("Removed") or ()),
+                restarted=list(diff.get("Reconnected") or ()),
+                tool_count=len(new_tools),
+            )
             if self.agent is not None:
-                try:
-                    self.agent._persist_session(self.conversation_history, self.conversation_history)
-                except Exception:
-                    pass
+                queue_plugin_notice(self.agent, "mcp:reconcile", notice)
 
             print(f"  {t('cli.reload_mcp.agent_updated', count=str(len(self.agent.tools if self.agent else [])))}")
         except Exception as e:

@@ -12,10 +12,16 @@ import {
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS
 } from '@/hermes'
 import { translateNow } from '@/i18n/runtime'
-import { type ChatMessage, chatMessageText, type GatewayEventPayload, toChatMessages } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  chatMessageText,
+  type GatewayEventPayload,
+  rearmRunningToolTail,
+  toChatMessages
+} from '@/lib/chat-messages'
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
-import { noteMessageSent } from '@/store/desktop-metrics'
+import { noteSentMessage } from '@/store/ia-first-result'
 import { notify } from '@/store/notifications'
 import {
   isReadOnlyRuntimeId,
@@ -605,7 +611,7 @@ export function useSessionTileDelegate({
               ...tileResumeRuntimeFields(info, state, runtimeId, owner),
               awaitingResponse: running && !resumed.inflight?.assistant,
               busy: running,
-              messages
+              messages: running ? rearmRunningToolTail(messages) : messages
             }
           },
           storedSessionId
@@ -640,7 +646,6 @@ export function useSessionTileDelegate({
               requestForStoredSession<T>(storedSessionId, method, params ?? {}, timeoutMs)
           : requestGateway
 
-        noteMessageSent($sessionTiles.get().find(tile => tile.runtimeId === runtimeId)?.workspaceMode ?? 'sessions')
         let acceptedRuntimeId = runtimeId
 
         await withSessionNotFoundResume(
@@ -655,6 +660,10 @@ export function useSessionTileDelegate({
             }
           }
         )
+
+        // Counted once taken (noteSentMessage), from the tile that took it.
+        const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === acceptedRuntimeId)
+        noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
 
         return {
           runtimeSessionId: acceptedRuntimeId,

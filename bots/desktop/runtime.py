@@ -609,6 +609,12 @@ def open_rfb_stream() -> subprocess.Popen:
     return sandbox_host.open_rfb_stream(env, _profile_name())
 
 
+def keyboard_layout() -> str:
+    from hermes_cli.config import load_config_readonly
+    cfg = load_config_readonly().get("bot_desktop") or {}
+    return str(cfg.get("keyboard_layout") or "us")
+
+
 def geometry() -> str:
     from hermes_cli.config import load_config_readonly
     cfg = load_config_readonly().get("bot_desktop") or {}
@@ -799,6 +805,7 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
             "HERMES_BD_ENV_FILE": str(env_file),
             "HERMES_BD_CONFIG_HOME": str(sd / "xdg"),
             "HERMES_BD_GEOMETRY": geometry(),
+            "HERMES_BD_KEYBOARD_LAYOUT": keyboard_layout(),
             # The launcher's idle self-stop runs this package's idle_watch module through the install's stable
             # command (the ``hermes --run-module`` launcher on a store install, which follows Python pin changes
             # and picks the current dependency generation at every run; this interpreter elsewhere), in this
@@ -874,7 +881,8 @@ def _start_in_sandbox(wait_seconds: float) -> DesktopStatus:
         from browser.desktop_profile import dock_exec_line
         exe = sandbox_host.chromium_executable(env)
         browser = (exe, dock_exec_line(exe, sandbox_host.browser_profile_dir(env), sandbox_bypass=True)) if exe else (None, None)
-        published = sandbox_host.start(env, _profile_name(), geometry=geometry(), wait_seconds=max(wait_seconds, 20.0),
+        published = sandbox_host.start(env, _profile_name(), geometry=geometry(), keyboard_layout=keyboard_layout(),
+                                       wait_seconds=max(wait_seconds, 20.0),
                                        browser_exec=browser[0], browser_exec_line=browser[1])
     (sd / "env").write_text("".join(f"{k}={v}\n" for k, v in published.items()), encoding="utf-8")
     touch_activity()

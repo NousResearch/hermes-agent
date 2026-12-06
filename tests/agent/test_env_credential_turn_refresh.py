@@ -316,3 +316,44 @@ class TestLaunchKeyIsNeverSwapped:
         env["OPENAI_API_KEY"] = "sk-new"
         assert agent._try_refresh_env_client_credentials() is True
         assert agent.api_key == "sk-new"
+
+
+class TestOpenRouter:
+    """OpenRouter is absent from PROVIDER_REGISTRY on purpose, so it needs its own
+    rung here too: a key saved in Settings must reach the open session on its next
+    turn instead of 401'ing until restart. Drives the real save path against the
+    temp HERMES_HOME's .env (no env-lookup stub)."""
+
+    OLD_KEY = "sk-or-v1-" + "a" * 40
+    NEW_KEY = "sk-or-v1-" + "b" * 40
+
+    def _save(self, value):
+        from hermes_cli.credential_lifecycle import save_provider_env_credential
+
+        save_provider_env_credential("OPENROUTER_API_KEY", value)
+
+    def test_saved_key_is_adopted_on_next_turn(self):
+        from hermes_constants import OPENROUTER_BASE_URL
+
+        agent = _make_agent(provider="openrouter", base_url=OPENROUTER_BASE_URL, api_key=self.OLD_KEY)
+        self._save(self.OLD_KEY)
+        assert agent._try_refresh_env_client_credentials() is False
+
+        self._save(self.NEW_KEY)
+        assert agent._try_refresh_env_client_credentials() is True
+        assert agent.api_key == self.NEW_KEY
+        assert agent._client_kwargs["api_key"] == self.NEW_KEY
+        assert agent.base_url == OPENROUTER_BASE_URL
+
+    def test_mirror_session_keeps_its_credential(self):
+        """A session on an OpenRouter mirror/proxy (#10622) may hold that
+        endpoint's own credential: never move OPENROUTER_API_KEY onto it."""
+        mirror = "https://or-proxy.corp.example/api/v1"
+        agent = _make_agent(provider="openrouter", base_url=mirror, api_key="proxy-key")
+        self._save(self.OLD_KEY)
+        assert agent._try_refresh_env_client_credentials() is False
+
+        self._save(self.NEW_KEY)
+        assert agent._try_refresh_env_client_credentials() is False
+        assert (agent.base_url, agent.api_key) == (mirror, "proxy-key")
+        agent._replace_primary_openai_client.assert_not_called()

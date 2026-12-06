@@ -295,7 +295,7 @@ export function MachineStatusPanel({
           label={copy.machineSettings}
           onClick={() => {
             onClose()
-            void navigate(`${SETTINGS_ROUTE}?tab=connections`)
+            void navigate(`${SETTINGS_ROUTE}?tab=gateway`)
           }}
         />
       </DeviceGroup>

@@ -72,7 +72,9 @@ export function observeInstanceReady(): () => void {
 }
 
 /** A message was sent from a session in `mode`: the mode's message count, and a newcomer's first
- *  message (the one before any task of theirs finished). */
+ *  message (the one before any task of theirs finished). Called once prompt.submit took the message,
+ *  so a refused send spends nothing. A bot's chat is a tile scoped to the `bots` workspace; the
+ *  primary chat is Sessions mode. */
 export function noteSentMessage(mode: DesktopMode): void {
   noteMessageSent(mode)
 

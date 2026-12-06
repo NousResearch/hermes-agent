@@ -646,7 +646,6 @@ export function useSessionTileDelegate({
               requestForStoredSession<T>(storedSessionId, method, params ?? {}, timeoutMs)
           : requestGateway
 
-        noteSentMessage($sessionTiles.get().find(tile => tile.runtimeId === runtimeId)?.workspaceMode ?? 'sessions')
         let acceptedRuntimeId = runtimeId
 
         await withSessionNotFoundResume(
@@ -661,6 +660,10 @@ export function useSessionTileDelegate({
             }
           }
         )
+
+        // Counted once taken (noteSentMessage), from the tile that took it.
+        const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === acceptedRuntimeId)
+        noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
 
         return {
           runtimeSessionId: acceptedRuntimeId,

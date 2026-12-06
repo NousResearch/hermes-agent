@@ -106,7 +106,7 @@ test('group approvals stay per profile and never offer the ambient profile mode 
     )
 
     // The real profile menu comes back on an ordinary session; returning to the room removes it.
-    await page.getByRole('tab', { name: 'New chat', exact: true }).click()
+    await page.getByRole('tab', { name: 'New session', exact: true }).click()
     await expect(statusbar.getByRole('button', { name: 'Off', exact: true })).toBeVisible()
     await page.getByRole('tab', { name: 'Approval probe', exact: true }).click()
     await expect(statusbar.getByText('Per agent', { exact: true })).toBeVisible()

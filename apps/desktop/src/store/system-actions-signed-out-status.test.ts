@@ -12,7 +12,7 @@ vi.mock('@/hermes', async importOriginal => ({
   hermesApi: (request: unknown) => hermesApi(request)
 }))
 
-vi.mock('@/store/confirm', () => ({ confirm: (request: unknown) => confirm(request) }))
+vi.mock('@/store/confirm', () => ({ confirmInScope: (request: unknown) => confirm(request) }))
 
 import { confirmSharedGatewayRestart } from './system-actions'
 

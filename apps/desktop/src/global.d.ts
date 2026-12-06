@@ -261,9 +261,11 @@ declare global {
         // Fan out `hermes update` to every eligible registered connection;
         // cloud entries are skipped (platform-managed), each row independent.
         // excludeIds skips connections the caller updates through another
-        // path (the everything-update flow's active backend + local client).
+        // path (the everything-update flow's active backend + local client);
+        // onlyIds limits the fan-out to the rows a confirm dialog listed.
         updateAll?: (options?: {
           excludeIds?: string[]
+          onlyIds?: string[]
         }) => Promise<{ ok: boolean; results: DesktopConnectionUpdateResult[] }>
         // Registry lifecycle push: fired when a connection is removed or
         // materially edited so the renderer can dispose (and re-dial) the

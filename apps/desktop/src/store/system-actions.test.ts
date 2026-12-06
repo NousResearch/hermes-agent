@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { setApiRequestProfile } from '@/api/client'
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import type * as HermesApi from '@/hermes'
 import {
   $agentPluginsPendingRestart,
@@ -407,5 +407,19 @@ describe('a user-picked restart asks first', () => {
     await settlePollWindow()
     await expect(outcome).resolves.toBe(true)
     expect(restartGateway).toHaveBeenCalledOnce()
+  })
+
+  it('sends nothing when a connection switch lands while the dialog is open', async () => {
+    freshProcess()
+
+    const outcome = runGatewayRestart(undefined, { confirm: true })
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect($confirmRequest.get()?.details?.map(row => row.value)).toEqual(['This device'])
+    setApiRequestConnection('homelab')
+    settleConfirm(true)
+    await expect(outcome).resolves.toBe(false)
+    expect(restartGateway).not.toHaveBeenCalled()
+    setApiRequestConnection(null)
   })
 })

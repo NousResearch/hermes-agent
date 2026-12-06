@@ -20,3 +20,22 @@ export async function updateConnectionsBeforeLocal<T extends { kind: string }, R
 
   return results
 }
+
+const idSet = (ids: unknown): null | Set<string> => (Array.isArray(ids) ? new Set(ids.map(id => String(id))) : null)
+
+/**
+ * The registry rows an update-all request reaches. `excludeIds`: the
+ * everything-update flow dispatches the ACTIVE backend through its own
+ * detailed-progress path and chains the local client apply LAST (it relaunches
+ * the app), so it excludes those ids to avoid double-dispatch. `onlyIds`: the
+ * rows a confirm dialog listed, so a machine added after it drew (another
+ * window's save) is never updated without being named. No payload keeps every
+ * row.
+ */
+export function updateAllSelection<T extends { id: string }>(connections: T[], payload: unknown): T[] {
+  const options = (payload ?? {}) as { excludeIds?: unknown; onlyIds?: unknown }
+  const excluded = idSet(options.excludeIds)
+  const only = idSet(options.onlyIds)
+
+  return connections.filter(connection => !excluded?.has(connection.id) && (!only || only.has(connection.id)))
+}

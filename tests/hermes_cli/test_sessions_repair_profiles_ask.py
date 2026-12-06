@@ -166,6 +166,43 @@ def test_keyboard_interrupt_answer_stands_rest_kept(island, monkeypatch):
     assert "awaiting operator decision" in rows["wa-second"]["reason"]
 
 
+
+
+def test_same_session_id_in_two_stores_answers_do_not_leak(island, tmp_path, monkeypatch):
+    """The copied-state.db state: profile wa AND profile wb both hold session id `wa-local`.
+    Answer k to wa's copy and r to wb's copy: only wb's row rekeys; wa's store stays
+    byte-identical. (decisions/briefs/not-askable are keyed per store.)"""
+    from hermes_cli.profiles import create_profile
+    create_profile("wb", no_alias=True, no_skills=True)
+    root = island["root"]
+    wb_home = root / "profiles" / "wb"
+    (wb_home / "config.yaml").write_text("gateway:\n  standalone: true\n", encoding="utf-8")
+    _seed_island(wb_home, "wa-local", "agent:main:local:dm:wa-local", "")
+    before_wa = _dump(island["wa"] / "state.db")
+    answers = iter(["k", "r"])
+
+    def fake_input(question: str = "") -> str:
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    out = _captured()
+    with out:
+        assert _run(apply=True, yes=True, legacy_main="ask") == 0
+    # wb's copy rekeyed:
+    db = _store(wb_home)
+    try:
+        assert session_row(db, "wa-local")["session_key"] == "agent:wb:local:dm:wa-local"
+    finally:
+        db.close()
+    # wa's copy untouched (operator said keep there):
+    assert _dump(island["wa"] / "state.db") == before_wa
+    # wa's row still reports as legacy on the next run (awaiting again), wb's does not.
+    report = _report_with(legacy_main="ask")
+    stores = {f["store"]: f for f in report["findings"]
+              if f["kind"] == "legacy_main" and f["subject"] == "wa-local"}
+    assert set(stores) == {"wa"}, sorted(stores)
+
+
 def test_json_apply_ask_never_prompts(island, monkeypatch):
     """--json --apply --legacy-main ask: no prompt at all, exit 0, store untouched."""
     monkeypatch.setattr("builtins.input", lambda _q: (_ for _ in ()).throw(AssertionError("prompted!")))

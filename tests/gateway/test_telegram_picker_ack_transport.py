@@ -1,8 +1,10 @@
-"""A model picker tap whose answer is lost on the network still updates the card (#163613).
+"""A button tap whose answer is lost on the network still finishes its work (#163613).
 
 Telegram can fail ``answerCallbackQuery`` in transit: a timeout, a 502 Bad Gateway, a dropped
-connection. The picker answered first and let that error escape, so the card never changed and
-the button kept spinning. After a switch, the error escaped before the picker state was cleared.
+connection. A handler that answered before it updated the card let that error escape, so the card
+never changed and the button kept spinning. The model picker's switch, the exec approval and the
+slash-command confirm had already claimed their pending entry by then, so the decision was shown
+nowhere, and a confirmed slash command never ran.
 
 These cases drive the adapter's real callback entry point with a query whose answer raises the
 errors python-telegram-bot raises for those failures (the real library, or the gateway conftest
@@ -27,7 +29,7 @@ class _Query:
     def __init__(self, data: str, answer_error: Exception | None = None):
         self.data = data
         self.message = SimpleNamespace(chat_id=111, chat=SimpleNamespace(type="private"), message_thread_id=None,
-                                       message_id=5, text="picker")
+                                       message_id=5, text="picker", text_html="<b>prompt</b>")
         self.from_user = SimpleNamespace(id=111, first_name="tester")
         self.edits: list[str] = []
         self._answer_error = answer_error
@@ -65,6 +67,32 @@ async def _tap(adapter: TelegramAdapter, query: _Query) -> None:
     await adapter._handle_callback_query(SimpleNamespace(callback_query=query), SimpleNamespace())
 
 
+def _provider_tap(adapter, monkeypatch):
+    adapter._model_picker_state[CHAT] = _picker_state()
+    return "mp:acme", lambda query: "Acme" in query.edits[-1]
+
+
+def _picker_cancel(adapter, monkeypatch):
+    adapter._model_picker_state[CHAT] = _picker_state()
+    return "mx", lambda query: CHAT not in adapter._model_picker_state
+
+
+def _exec_approval(adapter, monkeypatch):
+    adapter._approval_state[5] = "agent:main:telegram:dm:111"
+    adapter._approval_request_ids[5] = "req-5"
+    monkeypatch.setattr("approval.gate.resolve_gateway_approval_card", lambda *a, **k: 1)
+    return "ea:once:5", lambda query: 5 not in adapter._approval_state and "tester" in query.edits[-1]
+
+
+def _slash_confirm(adapter, monkeypatch):
+    from approval import slash_confirm
+
+    adapter._slash_confirm_state["c1"] = "agent:main:telegram:dm:111"
+    ran = AsyncMock(return_value=None)
+    monkeypatch.setattr(slash_confirm, "resolve", ran)
+    return "sc:once:c1", lambda query: ran.await_count == 1
+
+
 TRANSPORT_ERRORS = [
     pytest.param(lambda: TimedOut(), id="timed-out"),
     pytest.param(lambda: NetworkError("Bad Gateway"), id="bad-gateway"),
@@ -73,15 +101,17 @@ TRANSPORT_ERRORS = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("make_error", TRANSPORT_ERRORS)
-async def test_provider_tap_still_shows_the_models_when_the_answer_fails_in_transit(make_error):
+@pytest.mark.parametrize("arrange", [_provider_tap, _picker_cancel, _exec_approval, _slash_confirm],
+                         ids=["provider", "cancel", "exec-approval", "slash-confirm"])
+async def test_a_tap_still_finishes_when_its_answer_fails_in_transit(arrange, make_error, monkeypatch):
     adapter = _adapter()
-    adapter._model_picker_state[CHAT] = _picker_state()
-    query = _Query("mp:acme", make_error())
+    data, finished = arrange(adapter, monkeypatch)
+    query = _Query(data, make_error())
 
     await _tap(adapter, query)
 
-    assert len(query.edits) == 1
-    assert "Acme" in query.edits[0]
+    assert query.edits
+    assert finished(query)
 
 
 @pytest.mark.asyncio
@@ -101,18 +131,6 @@ async def test_switch_runs_once_and_clears_the_picker_when_the_answer_fails_in_t
     # Once the network is back, a second tap on the same card finds no picker and cannot switch again.
     await _tap(adapter, _Query("mc:0"))
     state["on_model_selected"].assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_cancel_still_closes_the_card_when_the_answer_fails_in_transit():
-    adapter = _adapter()
-    adapter._model_picker_state[CHAT] = _picker_state()
-    query = _Query("mx", TimedOut())
-
-    await _tap(adapter, query)
-
-    assert CHAT not in adapter._model_picker_state
-    assert len(query.edits) == 1
 
 
 @pytest.mark.asyncio

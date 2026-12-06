@@ -4003,7 +4003,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             logger.error("Choice picker selection failed: %s", exc)
             result_text = t("platform.telegram.picker.apply_error", error=str(exc))
         await self._edit_result_text(query, result_text)
-        await answer_callback(query)
+        await answer_before_card_update(query, redact=_redact_telegram_error_text)
         self._choice_picker_state.pop(chat_id, None)
 
     _MODEL_PAGE_SIZE = 8
@@ -4415,7 +4415,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         else:
             label = t("platform.telegram.approval.expired")
             edit_text = t("platform.telegram.approval.expired_detail", label=label)
-        await answer_callback(query, label[:_TOAST_LIMIT])
+        await answer_before_card_update(query, label[:_TOAST_LIMIT], redact=_redact_telegram_error_text)
         await edit_keeping_prompt(self, query, edit_text)
         # Typing was paused when the approval was sent; the text /approve and /deny paths resume it too.
         if count and cb["chat_id"] is not None:
@@ -4443,7 +4443,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             choice, "approval.resolved_generic")
         user_display = getattr(query.from_user, "first_name", None) or t("platform.telegram.user_fallback")
         label = t(f"platform.telegram.{label_key}")
-        await answer_callback(query, label[:_TOAST_LIMIT])
+        await answer_before_card_update(query, label[:_TOAST_LIMIT], redact=_redact_telegram_error_text)
         decided = t("platform.telegram.approval.resolved_by_user", label=label, user=user_display)
         await edit_keeping_prompt(self, query, decided)
         # The runner stored a handler keyed by session_key; run it and send any returned text as a follow-up.
@@ -4554,7 +4554,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             logger.error("Failed to write update response from callback: %s", exc)
             return
         self._update_prompt_id = ""  # answered: no card answers again until the next prompt is sent
-        await answer_callback(query, _toast("platform.telegram.prompt.update_sent", answer=answer))
+        await answer_before_card_update(query, _toast("platform.telegram.prompt.update_sent", answer=answer), redact=_redact_telegram_error_text)
         word = t("platform.telegram.prompt.affirm_word" if answer == "y" else "platform.telegram.prompt.negate_word")
         await self._edit_md_quiet(query, f"☤ {t('platform.telegram.prompt.update_answered', answer=f'*{word}*')}")
 
@@ -4618,7 +4618,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         except Exception as exc:
             label = t("platform.telegram.gmail_triage.error", verb=verb, error=str(exc))
             logger.error("[%s] gmail-triage callback exception: verb=%s arg=%s err=%s", self.name, verb, arg, exc, exc_info=True)
-        await answer_callback(query, label[:_TOAST_LIMIT])
+        await answer_before_card_update(query, label[:_TOAST_LIMIT], redact=_redact_telegram_error_text)
         if not success:
             return
         original_text = (query.message.text or "") if query.message else ""

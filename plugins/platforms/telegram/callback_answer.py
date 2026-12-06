@@ -85,10 +85,14 @@ async def answer_before_card_update(
 
 
 async def answer_or_note(adapter: Any, query: Any, text: str) -> None:
-    """Answer an expired-menu tap; when Telegram refused the late answer, post *text* as a normal
-    message through the adapter's topic-aware control send, in the tapped card's forum topic."""
+    """Answer an expired-menu tap; when Telegram refused the late answer or it was lost in transit,
+    post *text* as a normal message through the adapter's topic-aware control send, in the tapped
+    card's forum topic."""
+    from plugins.platforms.telegram.adapter import _redact_telegram_error_text
+
     message = getattr(query, "message", None)
-    if await answer_callback(query, text) or getattr(message, "chat_id", None) is None:
+    if (await answer_before_card_update(query, text, redact=_redact_telegram_error_text)
+            or getattr(message, "chat_id", None) is None):
         return
     thread_id = getattr(message, "message_thread_id", None)
     in_topic = thread_id is not None and getattr(message, "is_topic_message", False) is True

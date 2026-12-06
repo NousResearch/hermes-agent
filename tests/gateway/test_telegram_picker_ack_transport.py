@@ -4,7 +4,7 @@ Telegram can fail ``answerCallbackQuery`` in transit: a timeout, a 502 Bad Gatew
 connection. A handler that answered before it updated the card let that error escape, so the card
 never changed and the button kept spinning. The model picker's switch, the exec approval and the
 slash-command confirm had already claimed their pending entry by then, so the decision was shown
-nowhere, and a confirmed slash command never ran.
+nowhere, and a confirmed slash command never ran. A tap on an expired picker got no notice at all.
 
 These cases drive the adapter's real callback entry point with a query whose answer raises the
 errors python-telegram-bot raises for those failures (the real library, or the gateway conftest
@@ -74,7 +74,12 @@ def _provider_tap(adapter, monkeypatch):
 
 def _picker_cancel(adapter, monkeypatch):
     adapter._model_picker_state[CHAT] = _picker_state()
-    return "mx", lambda query: CHAT not in adapter._model_picker_state
+    return "mx", lambda query: query.edits and CHAT not in adapter._model_picker_state
+
+
+def _expired_picker(adapter, monkeypatch):
+    adapter._send_control_message = AsyncMock()
+    return "mp:acme", lambda query: adapter._send_control_message.await_count == 1
 
 
 def _exec_approval(adapter, monkeypatch):
@@ -90,7 +95,7 @@ def _slash_confirm(adapter, monkeypatch):
     adapter._slash_confirm_state["c1"] = "agent:main:telegram:dm:111"
     ran = AsyncMock(return_value=None)
     monkeypatch.setattr(slash_confirm, "resolve", ran)
-    return "sc:once:c1", lambda query: ran.await_count == 1
+    return "sc:once:c1", lambda query: query.edits and ran.await_count == 1
 
 
 TRANSPORT_ERRORS = [
@@ -101,8 +106,8 @@ TRANSPORT_ERRORS = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("make_error", TRANSPORT_ERRORS)
-@pytest.mark.parametrize("arrange", [_provider_tap, _picker_cancel, _exec_approval, _slash_confirm],
-                         ids=["provider", "cancel", "exec-approval", "slash-confirm"])
+@pytest.mark.parametrize("arrange", [_provider_tap, _picker_cancel, _expired_picker, _exec_approval, _slash_confirm],
+                         ids=["provider", "cancel", "expired-picker", "exec-approval", "slash-confirm"])
 async def test_a_tap_still_finishes_when_its_answer_fails_in_transit(arrange, make_error, monkeypatch):
     adapter = _adapter()
     data, finished = arrange(adapter, monkeypatch)
@@ -110,7 +115,6 @@ async def test_a_tap_still_finishes_when_its_answer_fails_in_transit(arrange, ma
 
     await _tap(adapter, query)
 
-    assert query.edits
     assert finished(query)
 
 

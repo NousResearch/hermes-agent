@@ -162,7 +162,7 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
 
   const row = (item: SubagentProgress) =>
     presentRow({
-      branch: branchOf(item.id),
+      branch: branchOf(item.id) ?? undefined,
       expanded: selected === item.id,
       goal: item.goal,
       id: item.id,

@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { isLocalGatewayTarget } from '@/components/onboarding/gateway-autostart-offer'
+import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import type { GatewayServiceStatus } from '@/global'
 import { useI18n } from '@/i18n'
@@ -33,6 +34,32 @@ export function useGatewayAutostartShown(): boolean {
   const local = isLocalGatewayTarget(useStore($connection))
 
   return Boolean(window.hermesDesktop?.gatewayService) && local
+}
+
+/** Concise supervisor label for the live Settings status line. */
+function gatewayAutostartStatusText(
+  status: GatewayServiceStatus,
+  saving: boolean,
+  copy: GatewayAutostartCopy
+): string {
+  if (saving) {
+    return copy.status.updating
+  }
+
+  if (!status.installed) {
+    return copy.status.off
+  }
+
+  switch (status.backend) {
+    case 'launchd':
+      return copy.status.activeLaunchd
+    case 'systemd':
+      return copy.status.activeSystemd
+    case 'windows':
+      return copy.status.activeWindows
+    default:
+      return copy.status.activeGeneric
+  }
 }
 
 /** This computer's gateway login service. Rendered only while the window targets the local gateway:
@@ -124,13 +151,24 @@ export function GatewayAutostartSetting() {
   const unavailable = status ? gatewayAutostartUnavailable(status, copy) : null
   // An installed service may still be turned off even where a new install is not possible.
   const locked = Boolean(unavailable) && !(status?.installed && !status.managed)
+  const installed = status?.installed ?? false
+  const description =
+    unavailable && !saving ? unavailable : installed || !status ? copy.description : copy.descriptionOff
+  const statusHint =
+    status && !unavailable ? (
+      <span className="inline-flex items-center gap-1.5">
+        <StatusDot tone={saving ? 'warn' : installed ? 'good' : 'muted'} />
+        <span>{gatewayAutostartStatusText(status, saving, copy)}</span>
+      </span>
+    ) : undefined
 
   return (
     <>
       <ToggleRow
-        checked={status?.installed ?? false}
-        description={unavailable && !saving ? unavailable : copy.description}
+        checked={installed}
+        description={description}
         disabled={!status || saving || locked}
+        hint={statusHint}
         label={copy.title}
         onChange={enabled => void save(enabled)}
       />

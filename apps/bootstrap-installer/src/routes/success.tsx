@@ -1,10 +1,11 @@
+import { useStore } from '@nanostores/react'
 import { AlertCircle } from 'lucide-react'
 import { useState } from 'react'
 
 import { HackeryButton } from '../components/hackery-button'
 import { Wing } from '../components/wing'
 import { LaunchStillOpenError } from '../lib/launch'
-import { launchHermesDesktop } from '../store'
+import { $installGatewayService, launchHermesDesktop } from '../store'
 
 interface LaunchFailure {
   title: string
@@ -22,6 +23,7 @@ interface LaunchFailure {
  * the rejection and left the user staring at an unresponsive button.
  */
 export default function Success() {
+  const installGatewayService = useStore($installGatewayService)
   const [error, setError] = useState<LaunchFailure | null>(null)
   const [launching, setLaunching] = useState(false)
 
@@ -56,11 +58,22 @@ export default function Success() {
       </div>
 
       <HackeryButton
+        className="border-primary bg-primary px-8 py-3 text-primary-foreground shadow-[0_6px_24px_color-mix(in_srgb,var(--theme-primary)_22%,transparent)] hover:border-primary hover:bg-primary/90 [&>span:first-child]:text-primary-foreground/55 [&>span:last-child]:text-primary-foreground/55 [&>span:first-child]:group-hover:text-primary-foreground [&>span:last-child]:group-hover:text-primary-foreground"
         disabled={launching}
         label={launching ? 'Launching' : 'Launch'}
         loading={launching}
         onClick={() => void handleLaunch()}
       />
+
+      {installGatewayService && !error && (
+        <p className="m-0 inline-flex items-center gap-2 font-mono text-xs text-muted-foreground">
+          <span
+            aria-hidden
+            className="size-1.5 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400 dark:shadow-[0_0_8px_rgba(52,211,153,0.55)]"
+          />
+          <span>Starts at login &middot; mobile, messaging, and routines stay connected</span>
+        </p>
+      )}
 
       {error && (
         <div className="flex max-w-2xl items-start gap-2 text-sm" role="alert">

@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 
+import { StatusDot } from '@/components/status-dot'
 import { Switch } from '@/components/ui/switch'
 import type { GatewayServiceStatus, HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
@@ -108,10 +109,12 @@ export function GatewayAutostartCheckbox({
   const { t } = useI18n()
   const copy = t.gatewayAutostart
   const id = useId()
+  const caption = checked ? copy.description : copy.descriptionOff
 
   if (variant === 'inline') {
     return (
-      <div className={cn('grid justify-items-center gap-1', disabled && 'pointer-events-none opacity-60', className)}>
+      <div className={cn('grid justify-items-center gap-1.5', disabled && 'pointer-events-none opacity-60', className)}>
+        <div aria-hidden className="mb-1 h-px w-10 bg-border/50" />
         <label className="inline-flex cursor-pointer select-none items-center gap-2.5" htmlFor={id}>
           <Switch
             aria-describedby={`${id}-description`}
@@ -127,7 +130,7 @@ export function GatewayAutostartCheckbox({
           </span>
         </label>
         <p className="text-[11px] leading-snug text-muted-foreground/80" id={`${id}-description`}>
-          {copy.description}
+          {caption}
         </p>
       </div>
     )
@@ -143,11 +146,12 @@ export function GatewayAutostartCheckbox({
       htmlFor={id}
     >
       <span className="grid min-w-0 gap-0.5">
-        <span className="text-sm font-medium leading-snug text-foreground" id={`${id}-title`}>
-          {copy.title}
+        <span className="flex items-center gap-2 text-sm font-medium leading-snug text-foreground" id={`${id}-title`}>
+          <StatusDot tone={checked ? 'good' : 'muted'} />
+          <span>{copy.title}</span>
         </span>
         <span className="text-xs leading-snug text-muted-foreground" id={`${id}-description`}>
-          {copy.description}
+          {caption}
         </span>
       </span>
       <Switch

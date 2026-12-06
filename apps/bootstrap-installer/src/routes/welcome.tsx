@@ -33,32 +33,45 @@ export default function Welcome() {
       </div>
 
       <HackeryButton
-        className="mt-7 border-primary/45 bg-primary/[0.06] hover:border-primary/80 hover:bg-primary/[0.12]"
+        className="mt-8 border-primary bg-primary px-8 py-3 text-primary-foreground shadow-[0_6px_24px_color-mix(in_srgb,var(--theme-primary)_22%,transparent)] hover:border-primary hover:bg-primary/90 [&>span:first-child]:text-primary-foreground/55 [&>span:last-child]:text-primary-foreground/55 [&>span:first-child]:group-hover:text-primary-foreground [&>span:last-child]:group-hover:text-primary-foreground"
         label="Install"
         onClick={() => void startInstall()}
       />
 
       <label
-        className="mt-10 flex w-full max-w-[26rem] cursor-pointer select-none items-center justify-between gap-4 rounded-xl border border-foreground/12 bg-foreground/[0.03] px-4 py-3 text-left transition-colors hover:border-foreground/22 hover:bg-foreground/[0.06]"
+        className="mt-9 flex w-full max-w-[26rem] cursor-pointer select-none items-center justify-between gap-4 rounded-xl border border-foreground/10 bg-foreground/[0.025] px-4 py-3 text-left transition-colors hover:border-foreground/20 hover:bg-foreground/[0.05]"
         htmlFor={autostartId}
       >
         <span className="flex min-w-0 flex-col gap-0.5">
-          <span className="text-[13px] font-medium leading-snug text-foreground" id={`${autostartId}-title`}>
-            Start Hermes at login
+          <span
+            className="flex items-center gap-2 text-[13px] font-medium leading-snug text-foreground"
+            id={`${autostartId}-title`}
+          >
+            <span
+              aria-hidden
+              className={
+                installGatewayService
+                  ? 'size-1.5 shrink-0 rounded-full bg-emerald-500 transition-colors dark:bg-emerald-400 dark:shadow-[0_0_8px_rgba(52,211,153,0.55)]'
+                  : 'size-1.5 shrink-0 rounded-full bg-foreground/25 transition-colors'
+              }
+            />
+            <span>Start Hermes at login</span>
           </span>
           <span className="text-xs leading-snug text-muted-foreground" id={`${autostartId}-desc`}>
-            Keeps mobile, messaging, and routines connected.
+            {installGatewayService
+              ? 'Keeps mobile, messaging, and routines connected.'
+              : 'Only stays connected while Hermes is open.'}
           </span>
         </span>
         <Switch.Root
           aria-describedby={`${autostartId}-desc`}
           aria-labelledby={`${autostartId}-title`}
           checked={installGatewayService}
-          className="peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full bg-foreground/15 p-0.5 ring-1 ring-inset ring-foreground/20 transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary/60 data-[state=checked]:bg-primary data-[state=checked]:ring-transparent"
+          className="peer inline-flex h-[18px] w-8 shrink-0 cursor-pointer items-center rounded-full bg-foreground/15 p-0.5 ring-1 ring-inset ring-foreground/20 transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary/60 data-[state=checked]:bg-primary/85 data-[state=checked]:ring-transparent"
           id={autostartId}
           onCheckedChange={checked => $installGatewayService.set(checked === true)}
         >
-          <Switch.Thumb className="pointer-events-none block size-4 rounded-full bg-background shadow-xs transition-transform data-[state=unchecked]:translate-x-0 data-[state=checked]:translate-x-4 data-[state=checked]:bg-primary-foreground" />
+          <Switch.Thumb className="pointer-events-none block size-3.5 rounded-full bg-background shadow-xs transition-transform data-[state=unchecked]:translate-x-0 data-[state=checked]:translate-x-3.5 data-[state=checked]:bg-primary-foreground" />
         </Switch.Root>
       </label>
     </div>

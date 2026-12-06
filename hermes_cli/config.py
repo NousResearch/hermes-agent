@@ -1038,9 +1038,9 @@ def validate_config_structure(config: Optional[dict[str, Any]] = None, *, hooks:
 
     from hermes_cli.config_schema import validate_registered_sections
     from hermes_cli.config_value_checks import (
-        _validate_hooks, _validate_quoted_containers, _validate_timezone, _validate_voice)
+        _validate_hooks, _validate_plugin_isolation, _validate_quoted_containers, _validate_timezone, _validate_voice)
     issues: list[ConfigIssue] = []
-    for check in (_validate_voice, _validate_timezone, *([_validate_hooks] if hooks else [])):
+    for check in (_validate_voice, _validate_timezone, _validate_plugin_isolation, *([_validate_hooks] if hooks else [])):
         check(config, issues)
     issues.extend(validate_registered_sections(config))
     cp = config.get("custom_providers")

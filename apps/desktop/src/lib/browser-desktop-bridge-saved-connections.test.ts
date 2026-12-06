@@ -543,9 +543,9 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     vi.stubGlobal('fetch', vi.fn())
     expect(installBrowserDesktopBridge()).toBe(true)
 
-    await expect(
-      win.hermesDesktop!.getConnectionFor!({ connectionId: 'mini', profile: 'research' })
-    ).rejects.toThrow(WEBAPP_LAUNCH_REQUIRED)
+    await expect(win.hermesDesktop!.getConnectionFor!({ connectionId: 'mini', profile: 'research' })).rejects.toThrow(
+      WEBAPP_LAUNCH_REQUIRED
+    )
 
     Reflect.deleteProperty(win, 'hermesDesktop')
     document.documentElement.removeAttribute('data-hermes-desktop-host')
@@ -553,9 +553,11 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     window.addEventListener('hermes:browser-reauth-required', event => event.preventDefault(), { once: true })
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
-        json({ detail: 'Sign in required', error: 'session_expired', login_url: '/hermes/login?next=%2F' }, 401)
-      )
+      vi
+        .fn()
+        .mockResolvedValue(
+          json({ detail: 'Sign in required', error: 'session_expired', login_url: '/hermes/login?next=%2F' }, 401)
+        )
     )
     expect(installBrowserDesktopBridge()).toBe(true)
 

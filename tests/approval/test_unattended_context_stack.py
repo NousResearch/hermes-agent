@@ -94,6 +94,42 @@ def test_single_query_approve_does_not_waive_unattended_deny(monkeypatch):
     assert "unattended_mode" in (write or "") and "Do NOT retry" in (write or "")
 
 
+def test_write_refusal_on_an_unattended_platform_names_the_platform(monkeypatch):
+    _prepare(monkeypatch, unattended="deny")
+    monkeypatch.delenv("HERMES_INTERACTIVE")
+    tokens = set_session_vars(platform="webhook")
+    try:
+        write = _check_approval_required_write([os.path.expanduser("~/.ssh/config")]) or ""
+    finally:
+        clear_session_vars(tokens)
+
+    assert "unattended platform (webhook)" in write
+    assert "approvals.unattended_mode" in write and "Do NOT retry" in write
+
+
+def test_write_refusal_in_a_kanban_wake_turn_names_what_started_it(monkeypatch):
+    """A Kanban wake in a Telegram chat is an unattended turn, not an unattended platform."""
+    from gateway.config import Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.session import SessionSource
+
+    _prepare(monkeypatch, unattended="deny")
+    monkeypatch.delenv("HERMES_INTERACTIVE")
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+    event = MessageEvent(text="wake", source=SessionSource(platform=Platform.TELEGRAM, chat_id="1"), internal=True)
+    event.set_turn_origin("kanban_wake")
+    tokens = set_session_vars(platform="telegram", chat_id="1", session_key="agent:main:telegram:dm:1",
+                              turn_event=event)
+    try:
+        write = _check_approval_required_write([os.path.expanduser("~/.ssh/config")]) or ""
+    finally:
+        clear_session_vars(tokens)
+
+    assert "started by a Kanban notification" in write and "unattended platform" not in write
+    assert "approvals.unattended_mode" in write and "Do NOT retry" in write
+
+
 def test_first_deny_supplies_the_block_message(monkeypatch):
     """When several contexts deny, the earliest one is the one named."""
     _prepare(monkeypatch, single_query="deny", cron="deny")

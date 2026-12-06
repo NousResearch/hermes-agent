@@ -125,6 +125,9 @@ _CLI_DEFAULTS: tuple[tuple[tuple[str, str], Any], ...] = (
     (("model", "provider"), "auto"),
     (("display", "streaming"), True),  # the CLI streams replies token by token
     (("display", "cli_refresh_interval"), 0),  # no idle redraws fighting terminal auto-scroll
+    # OSC 8 hyperlink on the banner's release link; set false for terminals whose OSC
+    # parsing leaks the escape payload as text (e.g. SecureCRT) — see hermes_cli.banner
+    (("display", "banner_hyperlinks"), True),
     (("openrouter", "min_coding_score"), None),
     (("terminal", "lifetime_seconds"), 300),
 )

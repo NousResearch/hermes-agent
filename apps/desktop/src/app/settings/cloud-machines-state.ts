@@ -211,12 +211,24 @@ export function actionErrorCode(error: unknown): null | string {
   return (isActionError(error) ? error : parseActionError(error))?.code ?? null
 }
 
-/** Plain copy for a refused start, by the portal's code. */
-export function actionErrorMessage(error: unknown, copy: CloudMachinesCopy): string {
-  const code = actionErrorCode(error)
-  const known = code ? copy.errors[code as keyof CloudMachinesCopy['errors']] : undefined
+type StartErrorCode = Exclude<keyof CloudMachinesCopy['errors'], 'insufficient_balance'>
 
-  return known ?? copy.errors.unknown
+/** Plain copy for a refused start, by its code: what to do about it, never a bare retry. */
+export function actionErrorMessage(error: unknown, copy: CloudMachinesCopy): string {
+  const parsed = isActionError(error) ? error : parseActionError(error)
+  const { errors } = copy
+
+  if (parsed?.code === NO_GATEWAY_CODE) {
+    return copy.noGateway
+  }
+
+  if (parsed?.code === 'insufficient_balance') {
+    return errors.insufficient_balance(parsed.minBalanceUsd ?? null)
+  }
+
+  const known = parsed && Object.hasOwn(errors, parsed.code) ? errors[parsed.code as StartErrorCode] : undefined
+
+  return typeof known === 'string' ? known : errors.unknown
 }
 
 function parseActionError(error: unknown): CloudMachineActionError | null {

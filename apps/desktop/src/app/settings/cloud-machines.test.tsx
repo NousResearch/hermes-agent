@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopConnectionsRegistry, DesktopRegistryConnection, HermesApiRequest } from '@/global'
 import { CLOUD_SNAPSHOT_POLL_MS } from '@/lib/cloud-machines-client'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { $shellChoice } from '@/store/shell-variant'
 
 import type { CloudAccountSnapshot, CloudMachine, CloudMachinesSnapshot } from '../../../electron/cloud-machines-types'
@@ -143,6 +144,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   $shellChoice.set(null)
+  clearNotifications()
   cleanup()
   vi.clearAllMocks()
 })
@@ -236,6 +238,36 @@ describe('Hermes Cloud on the Machines page', () => {
     expect(api).toHaveBeenCalledWith(
       expect.objectContaining({ method: 'POST', path: expect.stringContaining('/m1/start') })
     )
+  })
+
+  it.each([
+    [
+      'insufficient_balance',
+      '402: {"detail":{"code":"insufficient_balance","message":"Low balance","minBalanceUsd":5}}',
+      copy.errors.insufficient_balance(5)
+    ],
+    [
+      'insufficient_scope',
+      '403: {"detail":{"code":"insufficient_scope","message":"No"}}',
+      copy.errors.insufficient_scope
+    ],
+    [
+      'portal_signin_required',
+      '409: {"detail":{"code":"portal_signin_required","message":"Expired"}}',
+      copy.errors.portal_signin_required
+    ],
+    ['busy', '503: {"detail":{"code":"busy","message":"Locked","retryAfterSeconds":5}}', copy.errors.busy]
+  ])('tells what to do when Start is refused with %s', async (_code, failure, message) => {
+    install(snap([account('u1:org-a', 'Alpha', [machine({ id: 'm9', name: 'Napper', status: 'STOPPED' })])]))
+    gateway.start.mockRejectedValue(new Error(failure))
+    renderPanel([])
+
+    fireEvent.click(await screen.findByRole('button', { name: copy.start }))
+
+    await waitFor(() =>
+      expect($notifications.get().at(-1)).toMatchObject({ kind: 'error', message, title: copy.startFailed })
+    )
+    expect(message).not.toBe(copy.errors.unknown)
   })
 
   it('shows the machine serving this window as This device, never as a saved copy to use', async () => {

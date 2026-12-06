@@ -241,6 +241,35 @@ describe('createBrowserClientLogs', () => {
     logs.dispose()
   })
 
+  it('redacts sensitive header and credential tuples inside logged arrays', () => {
+    const fakeConsole = createFakeConsole()
+    const fakeWindow = createFakeWindow()
+
+    const logs = createBrowserClientLogs({
+      targetConsole: fakeConsole.console,
+      targetWindow: fakeWindow
+    })
+
+    fakeConsole.console.error('request headers', [
+      ['X-Hermes-Session-Token', 'tuple_sess_secret_98765'],
+      ['Authorization', 'Bearer tuple_bearer_secret_54321'],
+      ['password', 'correct horse battery staple'],
+      ['Accept', 'application/json']
+    ])
+
+    const line = logs.getLines().join('\n')
+    expect(line).not.toContain('tuple_sess_secret_98765')
+    expect(line).not.toContain('tuple_bearer_secret_54321')
+    expect(line).not.toContain('correct')
+    expect(line).not.toContain('battery')
+    expect(line).toContain('[X-Hermes-Session-Token, [REDACTED]]')
+    expect(line).toContain('[Authorization, [REDACTED]]')
+    expect(line).toContain('[password, [REDACTED]]')
+    expect(line).toContain('[Accept, application/json]')
+
+    logs.dispose()
+  })
+
   it('masks quoted secrets whose closing quote is cut off by argument or logLine input caps', () => {
     const fakeConsole = createFakeConsole()
     const fakeWindow = createFakeWindow()

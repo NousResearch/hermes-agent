@@ -119,3 +119,51 @@ from approval.detection.patterns import _iter_shell_command_starts
 command = "echo a" + "\\n" * 40000 + "rm -rf /tmp/x"
 assert list(_iter_shell_command_starts(command)) == [0, command.index("rm")]
 ''')
+
+
+def test_repeated_command_words_scan_once():
+    # re.search starts a new attempt at every occurrence of the command word, and each attempt used
+    # to scan the rest of the flag run: `docker -f docker -f …` was quadratic (60 kB = 43 s across the
+    # eleven global-flag rules). Each shape below names the command word inside the run once per unit.
+    _run('''
+import re
+from approval.detection import patterns as P
+rules = [re.compile(p, P._RE_FLAGS) for p, d in P.DANGEROUS_PATTERNS
+         if d.startswith(("stop/restart hermes gateway (kills", "docker with", "podman with", "podman remote",
+                          "docker compose re", "docker restart", "docker/podman rm", "docker compose rm",
+                          "docker/podman volume", "docker/podman container"))]
+assert len(rules) == 11, len(rules)
+for unit in ("hermes -f ", "docker -f ", "podman -f ", "--hermes ", "--docker ", "--podman ",
+             "-f /bin/docker ", "docker-compose -f ", "--docker-compose ", "--docker compose ",
+             "-f --docker  compose "):
+    run = unit * (60000 // len(unit))
+    assert not any(rx.search(run) for rx in rules), unit
+''')
+
+
+def test_a_flag_value_naming_the_command_still_reaches_the_target():
+    # A value or lone flag that ends in the command word no longer carries the scan on; the attempt
+    # that starts at that word must reach the same target.
+    _run('''
+from approval.detection.patterns import detect_dangerous_command
+dangerous = (
+    "hermes --profile hermes gateway restart",
+    "hermes -f /usr/bin/hermes --verbose gateway stop",
+    "hermes --hermes gateway restart",
+    "hermes --hermes x gateway restart",
+    "docker --config /etc/docker -H ssh://prod ps",
+    "docker --config docker-compose stop web",
+    "docker --docker stop web",
+    "podman --root podman --remote ps",
+    "podman --log-level podman rm web",
+    "docker compose -f docker down",
+    "docker compose --docker compose down",
+    "docker compose --profile docker-compose down",
+    "docker-compose -f docker-compose rm",
+)
+for command in dangerous:
+    assert detect_dangerous_command(command)[0] is True, command
+for command in ("hermes --profile hermes gateway status", "docker --config docker ps",
+                "docker compose --docker compose config"):
+    assert detect_dangerous_command(command)[0] is False, command
+''')

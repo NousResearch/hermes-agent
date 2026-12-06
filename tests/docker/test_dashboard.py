@@ -41,6 +41,23 @@ def test_dashboard_not_running_by_default(
 
 
 
+def test_dashboard_address_is_served_by_the_gateway_webapp(
+    built_image: str, container_name: str,
+) -> None:
+    """HERMES_DASHBOARD=1 points the gateway's Webapp at the dashboard's address through the
+    managed overlay; no `hermes dashboard` process runs and the slot parks."""
+    start_container(built_image, container_name, "HERMES_DASHBOARD=1", "HERMES_DASHBOARD_HOST=127.0.0.1",
+                    cmd="sleep 120")
+    status_code, _body = _http_probe(container_name, "/api/status", deadline_s=90.0)
+    assert status_code == 200
+    r = docker_exec(container_name, "hermes", "webapp", "--status", timeout=60)
+    assert "Serving at http://127.0.0.1:9119" in r.stdout, r.stdout + r.stderr
+    r = docker_exec_sh(container_name, "head -1 /etc/hermes/config.yaml; cat /run/hermes-dashboard/serve")
+    assert "HERMES_DASHBOARD" in r.stdout and r.stdout.strip().endswith("webapp"), r.stdout
+    r = docker_exec(container_name, "pgrep", "-f", " dashboard --host")
+    assert r.returncode != 0, f"no dashboard process should run: {r.stdout!r}"
+
+
 # ---------------------------------------------------------------------------
 # OAuth auth-gate behaviour — regression guard for the dashboard-insecure
 # auto-injection bug. Pre-fix, the s6 run script appended `--insecure`
@@ -55,12 +72,13 @@ def _http_probe(
     container: str,
     path: str,
     *,
-    deadline_s: float = 60.0,
+    deadline_s: float = 120.0,
 ) -> tuple[int, str]:
     """Poll ``http://127.0.0.1:9119<path>`` from inside the container.
 
     Returns ``(status_code, body)`` as soon as the dashboard answers any
-    HTTP response — 200, 401, 503, anything. The image doesn't ship
+    HTTP response — 200, 401, 503, anything, except the gateway's
+    ``503 gateway_not_ready`` while it is still starting. The image doesn't ship
     ``curl`` but the venv's stdlib ``urllib`` is good enough; we use a
     proper ``try``/``except`` to intercept ``HTTPError`` because
     ``urlopen`` raises on 4xx/5xx, and we treat those as legitimate
@@ -108,9 +126,14 @@ except urllib.error.HTTPError as h:
             try:
                 status = int(lines[0].strip())
                 body = lines[1] if len(lines) > 1 else ""
-                return status, body
             except (ValueError, IndexError) as exc:
                 last_err = f"parse: {exc!r} / stdout={r.stdout!r}"
+            else:
+                # The gateway's Webapp answers 503 gateway_not_ready while the gateway is still
+                # starting; that is not yet the address's answer.
+                if not (status == 503 and "gateway_not_ready" in body):
+                    return status, body
+                last_err = f"still starting: {body[:120]!r}"
         else:
             last_err = f"rc={r.returncode} stderr={r.stderr!r}"
         time.sleep(min(0.5, max(0.0, end - time.monotonic())))

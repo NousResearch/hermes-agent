@@ -5,6 +5,14 @@
 # companion finish script returns 125 (s6's "permanent failure, do
 # not restart" marker), so s6-svstat reports the slot as down. See
 # also docker/s6-rc.d/dashboard/finish.
+#
+# With HERMES_DASHBOARD set, the gateway normally serves the Webapp at
+# HERMES_DASHBOARD_HOST:HERMES_DASHBOARD_PORT and no dashboard process
+# runs: this script only makes sure the gateway is started, then parks
+# like the disabled slot. It starts `hermes dashboard` as before when
+# container start found a reason the gateway cannot take the address
+# (docker/dashboard_webapp.py), or when the Webapp does not come up there
+# (below); the reason is in `docker logs`.
 
 case "${HERMES_DASHBOARD:-}" in
     1|true|TRUE|True|yes|YES|Yes) ;;
@@ -27,6 +35,105 @@ cd /opt/data
 
 dash_host="${HERMES_DASHBOARD_HOST:-0.0.0.0}"
 dash_port="${HERMES_DASHBOARD_PORT:-9119}"
+
+# The gateway serves the Webapp at this address instead of a dashboard
+# process (decided at container start by docker/dashboard-webapp-setup.sh).
+# Start the gateway's s6 slot unless the container's command already runs
+# the gateway, without `hermes gateway start` (that records the operator's
+# intent to run it, which would outlive HERMES_DASHBOARD). Report the
+# address in `docker logs` and leave: ./finish parks the slot.
+#
+# The address is never left dark: when the Webapp does not serve within
+# the wait, drop the overlay, restart the gateway so it lets go of it, and
+# fall through to `hermes dashboard` as before.
+#
+# A gateway the container's command runs in the foreground (`gateway run
+# --no-supervise`, HERMES_GATEWAY_NO_SUPERVISE) serves the Webapp too: the
+# overlay is written before that command starts. It is not an s6 slot, so
+# this script starts and restarts nothing for it. After a wait without the
+# Webapp:
+#   - nothing holds the address (the Webapp is unavailable in that
+#     gateway): drop the overlay and fall through to `hermes dashboard`;
+#   - the address is in use (normally by that gateway, bound but not
+#     ready: it answers 503): `hermes dashboard` could not bind it, so say
+#     so once and wait again.
+# The waits sleep between checks and this script stays up meanwhile, so s6
+# sees a running service, not a crash loop. When that gateway exits, the
+# container exits with it (it is /init's main program): nothing to do here.
+DECISION=/run/hermes-dashboard/serve
+PY=/opt/hermes/.venv/bin/python
+HELPER=/opt/hermes/docker/dashboard_webapp.py
+GATEWAY_SLOT=/run/hermes-service/gateway-default
+# The home container start planned, reconciled and cleared the marker in
+# (docker/dashboard-webapp-setup.sh, hermes_cli.container_boot).
+HERMES_DATA="${HERMES_HOME:-/opt/data}"
+if [ "$(cat "$DECISION" 2>/dev/null)" = webapp ]; then
+    as_hermes() { if [ "$(id -u)" = 0 ]; then s6-setuidgid hermes "$@"; else "$@"; fi; }
+    foreground=
+    if as_hermes "$PY" -c \
+        'import sys; from hermes_cli.container_boot import _foreground_gateway_profile as f, _read_container_argv as a; from pathlib import Path; sys.exit(f(a(), Path(sys.argv[1])) is None)' \
+        "$HERMES_DATA" 2>/dev/null; then
+        foreground=1
+    else
+        as_hermes "$PY" -I "$HELPER" start-gateway "$HERMES_DATA" "$GATEWAY_SLOT" || true
+    fi
+    # Serving means the status says so AND the address answers (a 503 while
+    # the gateway starts is "not yet"): `webapp --status` exits 0 for every
+    # state it reports, including unavailable.
+    serving() {
+        status=$(as_hermes hermes webapp --status 2>&1) || return 1
+        printf '%s\n' "$status" | grep -q '^Serving at ' || return 1
+        "$PY" -I "$HELPER" serving "$dash_host" "$dash_port"
+    }
+    while :; do
+        # The result is recorded, not read back from the counter: 30 checks run,
+        # and one that succeeds, the last included, parks the slot.
+        served=
+        tries=0
+        until [ "$tries" -ge 30 ]; do
+            if serving; then
+                served=1
+                break
+            fi
+            tries=$((tries + 1))
+            sleep 2
+        done
+        if [ -n "$served" ]; then
+            printf '%s\n' "$status" | sed 's/^/[dashboard] /' >&2
+            exit 0
+        fi
+        # Only a foreground gateway that holds the address is waited for again.
+        [ -n "$foreground" ] || break
+        if "$PY" -I "$HELPER" port-free "$dash_host" "$dash_port"; then
+            break
+        fi
+        printf '%s\n' "$status" | sed 's/^/[dashboard] last status: /' >&2
+        echo "[dashboard] $dash_host:$dash_port is in use but the gateway does not serve the Webapp there yet (30 status checks). The gateway is the container's command, so this slot cannot restart it, and \`hermes dashboard\` cannot start on an address in use: still waiting. If it never becomes ready, the reason is in the gateway's own output in \`docker logs\`." >&2
+    done
+    printf '%s\n' "$status" | sed 's/^/[dashboard] last status: /' >&2
+    if [ -n "$foreground" ]; then
+        echo "[dashboard] The gateway (the container's command) does not serve the Webapp at $dash_host:$dash_port and nothing holds that address; starting \`hermes dashboard\` as before." >&2
+    else
+        echo "[dashboard] The gateway did not serve the Webapp at $dash_host:$dash_port after 30 status checks; starting \`hermes dashboard\` as before." >&2
+    fi
+    "$PY" -I "$HELPER" remove /etc/hermes/config.yaml 2>/dev/null || true
+    echo dashboard > "$DECISION"
+    if [ -z "$foreground" ]; then
+        /command/s6-svstat -o up "$GATEWAY_SLOT" 2>/dev/null | grep -q true && \
+            as_hermes /command/s6-svc -r "$GATEWAY_SLOT" 2>/dev/null
+        freed=
+        tries=0
+        until [ "$tries" -ge 15 ]; do
+            if "$PY" -I "$HELPER" port-free "$dash_host" "$dash_port"; then
+                freed=1
+                break
+            fi
+            tries=$((tries + 1))
+            sleep 2
+        done
+        [ -n "$freed" ] || echo "[dashboard] $dash_host:$dash_port is still in use; \`hermes dashboard\` may not bind it." >&2
+    fi
+fi
 
 # The dashboard's auth gate engages automatically on non-loopback binds and
 # REQUIRES a DashboardAuthProvider to be registered, else start_server fails

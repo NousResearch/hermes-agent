@@ -27,6 +27,15 @@ if [ "${1:-}" = 78 ]; then
     exit 125
 fi
 
+# The gateway serves the Webapp at the dashboard's address (./run exited 0
+# after seeing it): the run script's work is done, so park the slot like the
+# disabled case. A run stopped before that (a signal, `s6-svc -r`) is
+# restarted below and waits again; that includes its wait on a gateway in
+# the foreground, which does not end by itself.
+if [ "${1:-}" = 0 ] && [ "$(cat /run/hermes-dashboard/serve 2>/dev/null)" = webapp ]; then
+    exit 125
+fi
+
 case "${HERMES_DASHBOARD:-}" in
     1|true|TRUE|True|yes|YES|Yes)
         # Dashboard was enabled — let s6-supervise restart on crash by

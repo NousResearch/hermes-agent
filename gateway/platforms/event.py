@@ -73,6 +73,18 @@ class ProcessingOutcome(Enum):
     CANCELLED = "cancelled"
 
 
+@dataclass(frozen=True)
+class TurnContextUpdate:
+    """What ``BasePlatformAdapter.prepare_turn_context`` reports for one turn.
+
+    ``note`` is prepended to the user message. ``channel_state`` is saved with the user transcript
+    row, so the change is acknowledged only when the turn that reported it is saved. It is ``None``
+    when the adapter could not read the chat state, and the saved state then stays unchanged.
+    """
+    note: Optional[str]
+    channel_state: Optional[dict[str, Any]]
+
+
 @dataclass
 class MessageEvent:
     """Incoming message from a platform — the normalized shape all adapters produce."""
@@ -147,6 +159,14 @@ class MessageEvent:
     # unknown). For adapters whose ``media_urls`` are random cache names (relay); the name is
     # display data only, never a path. Appended for positional compat.
     media_filenames: list[str] = field(default_factory=list)
+    # Snapshot from ``BasePlatformAdapter.prepare_turn_context``. The user transcript row saves it,
+    # and the saved snapshot is the baseline for the adapter's next comparison.
+    channel_state: Optional[dict[str, Any]] = None
+    # Whether the quoted author passed the adapter's authorisation check; None when the adapter
+    # did not check. The reply pointer identifies the author only when this is set.
+    reply_to_author_authorized: Optional[bool] = None
+    # IDs of other events represented in this turn.
+    merged_message_ids: list[str] = field(default_factory=list)
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
@@ -264,7 +284,7 @@ class MessageEvent:
 
     def reply_context(self) -> tuple:
         return (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
-                self.reply_to_author_name, bool(self.reply_to_is_own_message))
+                self.reply_to_author_name, bool(self.reply_to_is_own_message), self.reply_to_author_authorized)
 
     def reply_context_conflicts(self, other: "MessageEvent") -> bool:
         """True when both events reply to a message and their reply contexts differ. A merged
@@ -277,16 +297,26 @@ class MessageEvent:
         if self._replies_to_message() or not other._replies_to_message():
             return
         (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
-         self.reply_to_author_name, self.reply_to_is_own_message) = other.reply_context()
+         self.reply_to_author_name, self.reply_to_is_own_message,
+         self.reply_to_author_authorized) = other.reply_context()
 
     def absorb_debounced_text(self, other: "MessageEvent") -> None:
-        """This held (debounced) turn now carries *other*'s text as well."""
+        """This held (debounced) turn now carries *other*'s text and attachments as well (a text
+        event can carry media, e.g. the image a Matrix reply quotes)."""
         if other.text:
             self.text = f"{self.text}\n{other.text}" if self.text else other.text
+        if other.media_urls:
+            from gateway.platforms.base_media_flags import pad_inline_flags
+            self.media_text_inlined = pad_inline_flags(self) + pad_inline_flags(other)
+            self.extend_media(other)
         self.absorb_reply_expected(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
         if (latest_message_id := getattr(other, "message_id", None)) is not None:
+            self.merged_message_ids.extend(
+                message_id for message_id in (self.message_id, *other.merged_message_ids) if message_id)
             self.message_id = str(latest_message_id)
+        else:
+            self.absorb_message_ids(other)
 
     def absorb_turn_input(self, other: "MessageEvent") -> None:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single
@@ -311,6 +341,10 @@ class MessageEvent:
             self.media_filenames = pad(self) + pad(other)
         self.media_urls.extend(other.media_urls)
         self.media_types.extend(other.media_types)
+    def absorb_message_ids(self, other: "MessageEvent") -> None:
+        self.merged_message_ids.extend(
+            message_id for message_id in (other.message_id, *other.merged_message_ids) if message_id
+        )
 
     def _command_text(self) -> str:
         """Return the message text with leading Desktop attachment refs stripped.

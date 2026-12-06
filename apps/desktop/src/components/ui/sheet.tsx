@@ -354,7 +354,9 @@ function RightSheetContent({
       <SheetOverlay animated ref={overlayRef} style={exiting ? { pointerEvents: 'none' } : undefined} />
       <SheetPrimitive.Content
         className={cn(
-          'fixed inset-y-0 right-0 z-50 flex h-full w-3/4 flex-col gap-3 border-l border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) text-[length:var(--conversation-text-font-size)] shadow-md sm:max-w-sm',
+          // contain: layout makes the sheet the containing block for poppers
+          // portaled into it, so Floating UI scales them by the Webapp's root zoom.
+          'fixed inset-y-0 right-0 z-50 flex h-full w-3/4 flex-col gap-3 border-l border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) text-[length:var(--conversation-text-font-size)] shadow-md [contain:layout] sm:max-w-sm',
           className
         )}
         data-sheet-motion="right"
@@ -401,7 +403,9 @@ function StaticSheetContent({
       <SheetOverlay />
       <SheetPrimitive.Content
         className={cn(
-          'fixed z-50 flex flex-col gap-3 border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) text-[length:var(--conversation-text-font-size)] shadow-md transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-300 data-[state=open]:animate-in data-[state=open]:duration-500',
+          // contain: layout makes the sheet the containing block for poppers
+          // portaled into it, so Floating UI scales them by the Webapp's root zoom.
+          'fixed z-50 flex flex-col gap-3 border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) text-[length:var(--conversation-text-font-size)] shadow-md transition ease-in-out [contain:layout] data-[state=closed]:animate-out data-[state=closed]:duration-300 data-[state=open]:animate-in data-[state=open]:duration-500',
           side === 'right' &&
             'inset-y-0 right-0 h-full w-3/4 border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-sm',
           side === 'left' &&

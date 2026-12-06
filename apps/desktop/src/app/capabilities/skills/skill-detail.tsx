@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 
 import { CompactMarkdown } from '@/components/chat/compact-markdown'
 import { PageLoader } from '@/components/page-loader'
@@ -19,17 +19,22 @@ import { isEditableProvenance } from './skill-provenance'
 import { skillsQueryKey } from './skills-data'
 
 export function SkillDetail({
+  editing = false,
+  editLoading = false,
+  editor,
   onArchive,
   onEdit,
   profile,
-  skill,
-  agentControls = true
+  skill
 }: {
+  editing?: boolean
+  editLoading?: boolean
+  /** Inline editor surface (dialog views): replaces the read-only SKILL.md body right below the action row. */
+  editor?: ReactNode
   onArchive: () => void
   onEdit: () => void
   profile?: ProfileScope
   skill: SkillInfo
-  agentControls?: boolean
 }) {
   const { t } = useI18n()
   const redesign = usePortalShell()
@@ -89,7 +94,14 @@ export function SkillDetail({
         <div className="flex items-center gap-2">
           {editable && (
             <>
-              <Button onClick={onEdit} size="xs" variant="text">
+              <Button
+                aria-pressed={editing}
+                className={cn(editing && 'text-foreground')}
+                disabled={editLoading}
+                onClick={onEdit}
+                size="xs"
+                variant="text"
+              >
                 {t.skills.edit}
               </Button>
               <Button className="text-destructive hover:text-destructive" onClick={onArchive} size="xs" variant="text">
@@ -97,44 +109,41 @@ export function SkillDetail({
               </Button>
             </>
           )}
-          {agentControls && (
-            <Button
-              aria-pressed={locked}
-              className={cn(locked && 'text-foreground')}
-              data-slot="skill-lock-toggle"
-              disabled={lockPending}
-              onClick={() => void toggleLock()}
-              size="xs"
-              variant="text"
-            >
-              {locked ? <Lock /> : <LockOpen />}
-              {locked ? t.skills.locked : t.skills.lock}
-            </Button>
-          )}
+          <Button
+            aria-pressed={locked}
+            className={cn(locked && 'text-foreground')}
+            data-slot="skill-lock-toggle"
+            disabled={lockPending}
+            onClick={() => void toggleLock()}
+            size="xs"
+            variant="text"
+          >
+            {locked ? <Lock /> : <LockOpen />}
+            {locked ? t.skills.locked : t.skills.lock}
+          </Button>
         </div>
-        {agentControls && (
-          <p className="text-xs text-(--ui-text-tertiary)">{locked ? t.skills.lockHint : t.skills.unlockedHint}</p>
-        )}
+        <p className="text-xs text-(--ui-text-tertiary)">{locked ? t.skills.lockHint : t.skills.unlockedHint}</p>
       </div>
-      {contentQuery.isLoading ? (
-        redesign ? (
-          <SkillBodySkeleton />
-        ) : (
-          <PageLoader className="h-40" label={t.skills.loading} />
-        )
-      ) : parsed && redesign ? (
-        // SKILL.md is markdown: the redesign reads it as a document, in the dialog's own type scale.
-        <div data-selectable-text="true">
-          <CompactMarkdown className="capability-markdown" text={parsed.body.trim() || t.skills.noDescription} />
-        </div>
-      ) : parsed ? (
-        <pre
-          className="overflow-auto whitespace-pre-wrap wrap-break-word font-mono text-[0.68rem] leading-relaxed text-(--ui-text-secondary)"
-          data-selectable-text="true"
-        >
-          {parsed.body.trim() || t.skills.noDescription}
-        </pre>
-      ) : null}
+      {editor ??
+        (contentQuery.isLoading ? (
+          redesign ? (
+            <SkillBodySkeleton />
+          ) : (
+            <PageLoader className="h-40" label={t.skills.loading} />
+          )
+        ) : parsed && redesign ? (
+          // SKILL.md is markdown: the redesign reads it as a document, in the dialog's own type scale.
+          <div data-selectable-text="true">
+            <CompactMarkdown className="capability-markdown" text={parsed.body.trim() || t.skills.noDescription} />
+          </div>
+        ) : parsed ? (
+          <pre
+            className="overflow-auto whitespace-pre-wrap wrap-break-word font-mono text-[0.68rem] leading-relaxed text-(--ui-text-secondary)"
+            data-selectable-text="true"
+          >
+            {parsed.body.trim() || t.skills.noDescription}
+          </pre>
+        ) : null)}
     </>
   )
 }

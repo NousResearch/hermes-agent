@@ -600,6 +600,9 @@ export interface PaginatedSessions {
   errors?: Array<{ profile: string; error: string }>
   /** `{profile: 'corrupt'}` for each listed profile whose state.db is structurally damaged. */
   storage?: Record<string, 'corrupt'>
+  /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
+   *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
+  uncovered_connections?: string[]
 }
 
 export interface SessionCreateResponse {
@@ -832,7 +835,9 @@ export interface SessionMessagesResponse {
   profile?: string
   messages: SessionMessage[]
   pagination?: {
+    has_more?: boolean
     limit: number
+    next_cursor?: null | string
     offset: number
     /** Order the backend actually applied, echoed back from the request.
      *  Absent on backends that predate the `order` param: they answered from
@@ -929,6 +934,8 @@ export interface SessionResumeResult {
 export interface SessionRuntimeInfo {
   stored_session_id?: string
   pending_submissions?: unknown
+  /** Canonical snapshot only: a Stop held the queued rows (`session.interrupt` `hold_queue`). */
+  queue_held?: boolean
   /** Canonical snapshot only: the session replay epoch and event sequence its pending set reflects. */
   replay_epoch?: string
   last_sequence?: number
@@ -1433,6 +1440,17 @@ export interface PlatformStatus {
 export interface StatusResponse {
   shared_profile_warning?: boolean
   active_sessions: number
+  /** False on a config backend with no config.yaml (Remote Config): backup and restore copy that
+   *  file and the backend refuses them. Signed-in callers only; absent on an older backend. */
+  config_file_tooling?: boolean
+  /** Config blocks whose entries PUT /api/config can remove (its `unset` field), e.g.
+   *  `personalities`. Absent on an older backend, which keeps a removed entry. */
+  config_unset?: string[]
+  /** Whether server-backed File Browser rename (`POST /api/fs/rename`) is supported for the
+   *  requested profile. Signed-in callers only; absent on an older backend. */
+  fs_rename?: boolean
+  /** True while an SSH profile's asynchronous `fs_rename` capability probe is still in flight. */
+  fs_rename_pending?: boolean
   config_path: string
   config_version: number
   env_path: string
@@ -1451,6 +1469,12 @@ export interface StatusResponse {
   gateway_updated_at: string | null
   hermes_home: string
   latest_config_version: number
+  /** Whether `browser.use_real_profile` can work on the machine running Hermes (a supported default
+   *  Chromium is installed there). Signed-in callers only; absent on an older backend. */
+  real_browser_profile?: boolean
+  /** Why `real_browser_profile` is false: no supported default Chromium, or one that has never been
+   *  launched and so has no profile to copy yet. Absent when it is true. */
+  real_browser_profile_blocker?: 'no_default_browser' | 'no_profile'
   release_date: string
   version: string
 }
@@ -1567,6 +1591,33 @@ export interface ActionResponse {
   pid: number
   action_id?: string
   already_running?: boolean
+  forced?: boolean
+}
+
+export interface UpdateActiveWorkUnit {
+  kind: 'chat' | 'managed' | 'session' | 'cron' | 'delegation' | 'process' | string
+  session_key?: string | null
+  session_id?: string | null
+  profile?: string | null
+  title?: string | null
+  model?: string | null
+  current_tool?: string | null
+  elapsed_s?: number | null
+  waiting_for_user?: boolean
+  pid?: number | null
+  job_id?: string | null
+  work_id?: string | null
+}
+
+export interface UpdateActiveWorkResponse {
+  active_work: UpdateActiveWorkUnit[]
+  count: number
+}
+
+export interface CancelUpdateResponse {
+  ok: boolean
+  cancelled: boolean
+  pending_exit?: boolean
 }
 
 export interface UpdateReceiptSummary {
@@ -1596,6 +1647,18 @@ export interface ActionStatusResponse {
    *  the authoritative outcome record, present even when the dashboard
    *  restarted itself mid-action and lost its in-memory registries. */
   receipt?: UpdateReceiptSummary
+  /** hermes-update only: true while waiting on in-flight work before pausing. */
+  waiting_for_idle?: boolean
+  /** hermes-update only: true before checkout/package mutation begins. */
+  can_cancel?: boolean
+  /** hermes-update only: true after Cancel won the pre-commit gate while rollback finishes. */
+  cancelling?: boolean
+  /** hermes-update only: true when the finished run ended via cancellation (durable across polls/gate cleanup). */
+  cancelled?: boolean
+  /** hermes-update only: remaining seconds reported in the current wait window. */
+  wait_remaining_s?: number | null
+  /** hermes-update only: structured active work holding the pause. */
+  active_work?: UpdateActiveWorkUnit[]
 }
 
 export interface BackendUpdateCommit {

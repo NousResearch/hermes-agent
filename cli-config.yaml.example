@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 56
+_config_version: 57
 
 # =============================================================================
 # Database Configuration
@@ -1938,7 +1938,9 @@ delegation:
   #     profiles:                             # profile's subagents use ITS credentials, pool, SOUL.md and terminal policy.
   #       - name: coder
   #         description: "Writes and refactors code; runs tests."
-  max_iterations: 250                         # Max tool-calling turns per child (default: 250)
+  # max_iterations: null                      # Tool-calling turns per child (default: null = unlimited, like
+                                              # agent.max_turns; same spellings). A positive int caps each child.
+                                              # Stuck children are stopped by the inactivity guards instead.
   # max_concurrent_children: 10               # Max parallel child agents per batch (default: 10, floor: 1, no ceiling).
                                               # WARNING: values above 10 multiply API cost linearly.
   # max_spawn_depth: 1                        # Delegation tree depth cap (floor: 1, no ceiling, default: 1 = flat).

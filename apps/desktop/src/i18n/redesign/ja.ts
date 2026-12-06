@@ -3,7 +3,7 @@ import type { RedesignOverlay } from './types'
 // Japanese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const jaRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'ルーティンが完了すると、その結果がここに届きます。',
+    emptyDesc: 'この受信トレイには、このエージェントのルーティンがここに送った結果が表示されます。ルーティンの配信設定と最近の実行はルーティンで確認できます。',
     newResultsTitle: (count: number) => `ルーティンの新しい結果が ${count} 件あります`
   },
   sharedMetrics: {

@@ -556,17 +556,16 @@
       calc(100% - var(--composer-measured-height) + var(--composer-surface-measured-height))
     );
     --vsq: min(0.5vh, 0.5vw);
-    /* The inline image preview envelope (#74564): agent-generated image SETS
-       arrive stacked in one message, and the old 34rem x ~16-26rem clamp left
-       each landscape image readable only through a small letterbox (the
-       lightbox existed, but inline inspection was impractical). Width now
-       fills most of the ~44rem message column, and the height floor is the
-       old CAP — every viewport gets at least what only tall windows got
-       before, so a 16:9 landscape frame always spans the full preview width
-       (floor 26.25rem × 16/9 ≥ 40rem). Images are never upscaled: the frame
-       width min() still caps at the natural px size. */
+    /* The inline image preview envelope (#74564, HADESK-133):
+       40rem max-width keeps stacked 16:9 landscape sets wide enough to inspect
+       inline on desktop (640x360 at 1280x800+), while the height clamp tracks
+       48dvh between 14rem and 26.25rem (224..420px) so 1:1 square and 9:16
+       portrait previews fit wholly between the sticky user prompt and the
+       composer dock instead of clipping at 70vh/40rem. Clicking opens
+       ImageLightbox for full-resolution zoom. Images are never upscaled: the
+       frame width min() in useMediaImage still caps at the natural px size. */
     --image-preview-max-width: 40rem;
-    --image-preview-height: clamp(26.25rem, calc(var(--vsq) * 140), 40rem);
+    --image-preview-height: clamp(14rem, 48dvh, 26.25rem);
 
     --sidebar-width: 14.8125rem;
     --chat-min-width: 28rem;

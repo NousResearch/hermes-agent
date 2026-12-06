@@ -24,10 +24,12 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { SIMPLE_CHAT_CHIP_HOST_SLOT, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { usePortalShell } from '@/store/shell-variant'
+import { $tabStripDefault } from '@/store/tabstrip-prefs'
 
 import { $widthClass } from './breakpoints'
 import { isSidePanelZone } from './developer-tool-panel'
@@ -88,6 +90,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const page = useStore($workspaceIsPage)
   const pageHasNavToggle = useStore($pageHasNavToggle)
   const conversation = usePortalConversation(options.active)
+  useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
   const sidePanel = portal && !node.minimized && isSidePanelZone(node.panes)
 
@@ -147,7 +150,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     if (!advanced) {
       return {
         conversationBar: false,
-        conversationHeader: <PortalSimpleFloatingToggle paneId={options.active} />,
+        conversationHeader: <PortalSimpleFloatingToggle groupId={node.id} paneId={options.active} />,
         hideNewTab: true,
         stripless: true,
         stripVisible: false
@@ -211,13 +214,14 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
 /** Default (Simple) mode floating 32px right-sidebar toggle at top-right of the chat column (Figma M0/J1/N1).
  *  Below wide the rail is already a sheet, so the top strip also carries the left/nav toggle: otherwise a
  *  narrow window loses every way back to the chat list (HADESK-318). Wide keeps the lone right toggle. */
-function PortalSimpleFloatingToggle({ paneId }: { paneId: string }) {
+function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; paneId: string }) {
   const { pathname } = useLocation()
   const { t } = useI18n()
   const { left, right } = useSidebarEdges()
   const narrow = useStore($narrowViewport)
   const compact = useStore($widthClass) === 'compact'
   const page = useStore($workspaceIsPage)
+  const reveal = useStore($sidebarRevealSurface) === 'floating'
 
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
     return null
@@ -228,6 +232,12 @@ function PortalSimpleFloatingToggle({ paneId }: { paneId: string }) {
 
   return (
     <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle">
+      <div
+        className="portal-simple-chip-host"
+        data-reveal={reveal || undefined}
+        data-slot={SIMPLE_CHAT_CHIP_HOST_SLOT}
+        id={simpleChatChipHostId(groupId)}
+      />
       {narrow ? (
         <Tip label={navLabel} placement="toolbar">
           <button

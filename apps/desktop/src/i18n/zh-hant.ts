@@ -25,6 +25,11 @@ export const zhHantOverrides = {
     missing: '此群組聊天已不存在。'
   },
 
+  chatAgentChip: {
+    hideAgentName: '隱藏代理名稱',
+    showAgentName: '顯示代理名稱'
+  },
+
   catalog: {
     add: '新增',
     added: '已新增',

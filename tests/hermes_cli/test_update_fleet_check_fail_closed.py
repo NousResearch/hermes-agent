@@ -37,8 +37,10 @@ def _plan(runtimes):
 
 
 class TestCallSiteWiring:
-    @pytest.mark.parametrize("had_gateway", [False, True], ids=["idle", "plan-saw-gateway"])
-    def test_empty_probe_settles_and_fails_only_when_rows_expected(self, monkeypatch, tmp_path, capsys, had_gateway):
+    @pytest.mark.parametrize("had_gateway, restarted", [(False, []), (True, []), (False, ["hermes-dashboard"])],
+                             ids=["idle", "plan-saw-gateway", "restarted-only-a-dashboard-unit"])
+    def test_empty_probe_settles_and_fails_only_when_rows_expected(self, monkeypatch, tmp_path, capsys, had_gateway,
+                                                                   restarted):
         import json
         from hermes_cli import main, update_cmd, update_cmd_fleet as fleet, update_cmd_fleet_verify as fleet_verify, update_receipt
 
@@ -63,7 +65,7 @@ class TestCallSiteWiring:
         monkeypatch.setattr(fleet_verify, "_time", types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
         monkeypatch.setattr(update_receipt, "collect_fleet_versions", collect)
         restart = fleet._GatewayRestartOutcome(
-            incomplete=False, phase_errors=[], pre_restart_gateway_pids=[], restarted_services=[],
+            incomplete=False, phase_errors=[], pre_restart_gateway_pids=[], restarted_services=list(restarted),
             failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[], killed_pids=set(),
         )
         plan = _plan([RuntimeRecord(kind="gateway", profile="default")] if had_gateway else [])
@@ -91,6 +93,18 @@ class TestCallSiteWiring:
         assert receipt["outcome"] == "success"
         assert [f["step"] for f in receipt.get("followups", [])] == (["gateway_restart"] if had_gateway else [])
 
+
+
+@pytest.mark.parametrize("services, expected", [
+    (["hermes-dashboard"], False),
+    (["user/hermes-dashboard.service", "hermes-serve-work"], False),
+    (["hermes-dashboard", "hermes-gateway"], True),
+    (["hermes-gateway-work.service"], True),
+])
+def test_a_restarted_serve_or_dashboard_unit_is_not_an_expected_row(services, expected):
+    # Only gateways publish a row: a host whose only service is a dashboard unit used to end every
+    # update with "no rows even though gateway runtimes were expected" and an owed gateway restart.
+    assert _fleet_probe_expected_runtimes(_plan([]), [], None, services, set()) is expected
 
 
 def test_unmapped_stops_are_not_expected_rows():

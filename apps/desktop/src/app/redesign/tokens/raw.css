@@ -65,6 +65,17 @@
   --portal-raw-badge-neutral-ink: #e8e8f0;
   --portal-raw-badge-neutral-ink-strong: #3f3f46;
   --portal-raw-badge-neutral-tint: #ececef;
+  /* Messaging platform status chips (HADESK-411, Figma 2937:10668): the dark-mode solid pills. */
+  --portal-raw-msg-chip-good-fill: #005a2e;
+  --portal-raw-msg-chip-good-ink: #e2f5ea;
+  --portal-raw-msg-chip-warn-fill: #4d4a00;
+  --portal-raw-msg-chip-warn-ink: #faf6c8;
+  --portal-raw-msg-chip-attention-fill: #6b4000;
+  --portal-raw-msg-chip-attention-ink: #fdf0dc;
+  --portal-raw-msg-chip-danger-fill: #931a25;
+  --portal-raw-msg-chip-danger-ink: #fce7e8;
+  --portal-raw-msg-chip-neutral-fill: #4a4a55;
+  --portal-raw-msg-chip-neutral-ink: #ededf0;
   /* Figma secondary/orange: pending and warning. */
   --portal-raw-orange: #f27900;
   /* Danger fill and stroke (877:4212, 878:7066, 1038:7836) and its soft status text (877:4312). */

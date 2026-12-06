@@ -39,8 +39,9 @@ MAX_SESSION_ID_CHARS = 256
 # Requests that are the user's own hand on this connection for ``params['session_id']``.
 # ``session.resume`` / attach is not: opening a window is not being at it. ``clarify.lock`` would
 # be, but it names a request id, not a session, so ``touch`` cannot place it.
-INPUT_METHODS = frozenset({'prompt.submit', 'prompt.steer_queued', 'prompt.replace_queued', 'approval.respond',
-                           'clarify.respond', 'session.interrupt', 'session.steer', 'session.redirect'})
+INPUT_METHODS = frozenset({'prompt.submit', 'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
+                           'approval.respond', 'clarify.respond', 'session.interrupt', 'session.steer',
+                           'session.redirect'})
 _BASES = ('system', 'page')
 
 

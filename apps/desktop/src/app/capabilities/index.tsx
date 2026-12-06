@@ -27,7 +27,7 @@ import { SETTINGS_ROUTE } from '../routes'
 import { SettingsOwnerContext, useSettingsOwner } from '../settings/profile-scope'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
-import { type CapabilityCount, useConnectorsCount, usePluginsCount } from './capability-counts'
+import { type CapabilityCount, useConnectorsCount, useMessagingCount, usePluginsCount } from './capability-counts'
 import { syncCatalogArcs } from './catalog/catalog-arc'
 import { prefetchCatalogWhenIdle } from './catalog/catalog-data'
 import { CatalogSkeleton } from './catalog/catalog-skeleton'
@@ -118,6 +118,8 @@ export function CapabilitiesView({
 
   const [query, setQuery] = useState('')
   const [connectorsSubview, setConnectorsSubview] = useState(false)
+  // A category page owns the shell's header (HADESK-387); it belongs to the tab it was opened on.
+  const [catalogDrilldown, setCatalogDrilldown] = useState(false)
 
   // A drill-down belongs to the tab it was opened on; leaving Connectors forgets it.
   useEffect(() => {
@@ -127,6 +129,11 @@ export function CapabilitiesView({
   }, [mode])
 
   const scope = useCapabilityScope({ fixedConnection, fixedProfile })
+
+  // A scope switch remounts the tab's browser: the shell must not keep hiding its header.
+  useEffect(() => {
+    setCatalogDrilldown(false)
+  }, [mode, scope.key])
 
   const pluginsReachable = usePluginsReachable(scope)
 
@@ -225,8 +232,10 @@ export function CapabilitiesView({
         <PluginsTab
           agentControls={agentControls}
           agentLayout={presentation.agentLayout}
+          drilldownActive={catalogDrilldown}
           installedOnly={presentation.installedPlugins}
           key={`plugins-${scope.key}`}
+          onDrilldownChange={setCatalogDrilldown}
           onQueryChange={setQuery}
           profile={scope.profile}
           query={query}
@@ -238,9 +247,11 @@ export function CapabilitiesView({
       <SkillsTab
         agentControls={agentControls}
         agentLayout={presentation.agentLayout}
+        drilldownActive={catalogDrilldown}
         installedError={skillsError}
         installedPending={!skills || skillsFailed}
         key={`skills-${scope.key}`}
+        onDrilldownChange={setCatalogDrilldown}
         onQueryChange={setQuery}
         onRefresh={() => void refreshCapabilities()}
         profile={scope.profile}
@@ -278,6 +289,7 @@ export function CapabilitiesView({
     connectorsSubview
   )
   const meta = capabilitiesShellMeta({
+    catalogDrilldown,
     connCopy,
     connectorsDrilldown,
     connectorsFrame,
@@ -345,10 +357,13 @@ interface CountedCapabilitiesShellProps extends React.ComponentProps<typeof Page
 function CountedCapabilitiesShell({ pluginsReachable, scope, tabs, ...props }: CountedCapabilitiesShellProps) {
   const hasPluginsTab = Boolean(tabs?.some(tab => tab.id === 'plugins'))
   const hasConnectorsTab = Boolean(tabs?.some(tab => tab.id === 'connectors'))
+  const hasMessagingTab = Boolean(tabs?.some(tab => tab.id === 'messaging'))
   const plugins = usePluginsCount(scope, pluginsReachable && hasPluginsTab)
   const connectors = useConnectorsCount(scope, hasConnectorsTab)
+  const messaging = useMessagingCount(scope, hasMessagingTab)
   const counts: Partial<Record<string, CapabilityCount>> = {
     ...(hasConnectorsTab && { connectors }),
+    ...(hasMessagingTab && { messaging }),
     ...(pluginsReachable && hasPluginsTab && { plugins })
   }
   const counted = tabs?.map((tab): PageShellTab => {
@@ -546,6 +561,7 @@ interface CapabilitiesShellMeta {
 }
 
 interface CapabilitiesShellMetaInput {
+  catalogDrilldown: boolean
   connCopy: ConnectionsCopy
   connectorsDrilldown: boolean
   connectorsFrame: boolean
@@ -562,6 +578,7 @@ interface CapabilitiesShellMetaInput {
 /** The shell's own title, description and tabs: a drill-down hides the header (its surface draws the
  *  back link), the inventory names Connections, and a pinned agent editor drops the tabs. */
 function capabilitiesShellMeta({
+  catalogDrilldown,
   connCopy,
   connectorsDrilldown,
   connectorsFrame,
@@ -575,7 +592,9 @@ function capabilitiesShellMeta({
   toolsets
 }: CapabilitiesShellMetaInput): CapabilitiesShellMeta {
   const tabs =
-    fixedMode || connectorsDrilldown ? [] : capabilityTabs(modes, t, skills, toolsets, connectorsLabel)
+    fixedMode || connectorsDrilldown || catalogDrilldown
+      ? []
+      : capabilityTabs(modes, t, skills, toolsets, connectorsLabel)
 
   if (connectorsFrame) {
     return {
@@ -587,9 +606,11 @@ function capabilitiesShellMeta({
   }
 
   return {
-    hideHeader: false,
-    pageDescription: presentation.pageTitle ? description : undefined,
-    pageTitle: presentation.pageTitle ? 'Hermes Market' : undefined,
+    // Hermes Market's category page draws the HADESK-387 breadcrumb/H1 itself, like Connections'
+    // category page; the shell hides its header and tabs while it is open.
+    hideHeader: catalogDrilldown,
+    pageDescription: presentation.pageTitle && !catalogDrilldown ? description : undefined,
+    pageTitle: presentation.pageTitle && !catalogDrilldown ? 'Hermes Market' : undefined,
     tabs
   }
 }

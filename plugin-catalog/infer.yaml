@@ -1,0 +1,40 @@
+name: infer
+title: Infer
+repo: https://github.com/tarunspandit/hermes-infer
+sha: f2a5f79f097888427a7de59ee5c86407c0299a57
+description: >-
+  Infer by Flow7 as a Hermes model provider (`--provider infer`): GPT, Claude, Gemini, Grok and
+  other models through one OpenAI-compatible Chat Completions API, where each model ID picks one of
+  up to four routes (`infer/<model>:low-cost`, `:balanced`, `:stable` or `:official`). The /model
+  picker reads the live GET /v1/models list without its image and video generation models, led by
+  six Low cost routes (Claude Opus 5.5, Sonnet 5.5 and Fable 5.2, GPT-6.2 Astra and Sol, Grok 4.7);
+  each model's published context window is declared for all of its routes; reasoning_effort is
+  sent only when a reasoning level is set (turning reasoning off sends no field); and the
+  reasoning_details record a thinking model
+  returns is sent back on the assistant message. Disclosure: registers one model provider at
+  import and nothing else (no tools, hooks, middleware, commands, background work, shell commands
+  or file access). Prompts, history, tool definitions and tool results go to
+  https://infer.flow7.org/v1 (or INFER_BASE_URL) through Hermes's own client with INFER_API_KEY,
+  which Hermes reads; each chat request also carries relay.session_id, a SHA-256 hash of Hermes's
+  cache scope. Per Infer's Privacy Notice and Subprocessor Notice, requests reach the selected
+  model through model-access gateway providers under contract with Infer, and a supplier or
+  underlying model provider may process or retain content according to the route, privacy setting
+  and provider terms. The plugin itself makes one request, GET /v1/models with the key Hermes
+  passes to it. Usage is billed per token from a prepaid Infer wallet; the plugin makes no
+  payments and sends no telemetry.
+maintainer: tarunspandit
+tier: community
+category: models
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/tarunspandit/hermes-infer#readme
+version: "0.1.1"
+known_issues:
+  - "Not tested against Infer itself: the checks ran inside Hermes and against a local stand-in for Infer's chat endpoint."
+  - "A thinking model's reasoning_details record goes back because the profile declares native_reasoning_details_type. If Hermes stops sending it, a thinking model can reject the request that follows a tool call."
+  - "After /model switches models mid-session, the earlier model's reasoning records are sent too. If requests then fail, start a new session."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - INFER_API_KEY

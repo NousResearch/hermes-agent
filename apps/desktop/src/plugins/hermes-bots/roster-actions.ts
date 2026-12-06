@@ -27,7 +27,7 @@ import { liveGroupChatNames } from './group-membership'
 import { closeGroupChatMainTab, groupOpenOrigin } from './group-panes'
 import { displayName } from './labels'
 import { botRosterMeta, botWorkspaceOwnerKey, setBotsWorkspaceOwner } from './routing'
-import { botCanonicalSessionId } from './row-helpers'
+import { botCanonicalSessionId, hydrateRosterBot } from './row-helpers'
 import { bumpBotOpenGeneration, getBotOpenGeneration, getPluginCtx } from './shared'
 import type { RosterRow } from './types'
 
@@ -67,38 +67,6 @@ function ackBotCanonicalIds(bot: RosterRow, ids: readonly (null | string | undef
       seen.add(id)
       ackStoredSessionId(id, profile)
     }
-  }
-}
-
-/** Hydrate a synthetic RosterRow (from Portal agent cards or Agent Settings) with
- *  the live roster's canonical_session so pre-open acks and tab fronting work
- *  without a cold round-trip, while keeping the caller's explicit route intact. */
-function hydrateRosterBot(bot: RosterRow): RosterRow {
-  if (bot.canonical_session) {
-    return bot
-  }
-
-  const key = botRosterKey(bot)
-  const roster = $lastRoster.get()
-  const isLocal = !bot.connectionId || bot.connectionId === 'local'
-
-  const matched =
-    roster.find(row => botRosterKey(row) === key) ??
-    (isLocal
-      ? roster.find(
-          row => (!row.connectionId || row.connectionId === 'local') && !row.remoteSource && row.name === bot.name
-        )
-      : undefined)
-
-  if (!matched?.canonical_session) {
-    return bot
-  }
-
-  return {
-    ...matched,
-    ...bot,
-    canonical_session: matched.canonical_session,
-    last_session: bot.last_session ?? matched.last_session
   }
 }
 
@@ -347,7 +315,7 @@ export async function openRosterBot(
   inputBot: RosterRow,
   { intent = 'in-place', label }: OpenRosterBotOptions = {}
 ): Promise<boolean> {
-  const bot = hydrateRosterBot(inputBot)
+  const bot = inputBot.canonical_session ? inputBot : hydrateRosterBot(inputBot, $lastRoster.get())
   const generation = bumpBotOpenGeneration()
   const key = botRosterKey(bot)
   const meta = botRosterMeta(bot, $botMeta.get())

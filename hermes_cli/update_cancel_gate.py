@@ -123,7 +123,10 @@ def _atomic_claim(action_id: Optional[str], state: str, *, log_dir: Optional[Pat
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
-        return read_gate_state(action_id, log_dir=log_dir) == state
+        existing = read_gate_state(action_id, log_dir=log_dir)
+        if existing is None:
+            raise CancelGateError(f"Update cancel gate ({path}) is unreadable or incomplete")
+        return existing == state
     except OSError as exc:
         # Fail closed with a distinct error so operators see the filesystem failure rather than
         # a misleading "cancelled" message.
@@ -133,9 +136,11 @@ def _atomic_claim(action_id: Optional[str], state: str, *, log_dir: Optional[Pat
         with contextlib.suppress(OSError):
             os.fsync(fd)
     except OSError as exc:
-        raise CancelGateError(f"Could not write update cancel gate ({path}): {exc}") from exc
-    finally:
         os.close(fd)
+        with contextlib.suppress(OSError):
+            path.unlink()
+        raise CancelGateError(f"Could not write update cancel gate ({path}): {exc}") from exc
+    os.close(fd)
     return True
 
 

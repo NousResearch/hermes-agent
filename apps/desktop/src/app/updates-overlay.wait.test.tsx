@@ -308,4 +308,49 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
       window.hermesDesktop = prevDesktop
     }
   })
+
+  it('does not skip the backend leg when remote status has behind: null (unknown/failed check)', async () => {
+    const prevDesktop = window.hermesDesktop
+    const { $updateStatus, requestActiveUpdate } = await import('@/store/updates')
+
+    $connection.set({ connectionId: 'remote-1', mode: 'remote' } as never)
+    $backendUpdateStatus.set({
+      behind: null,
+      branch: 'main',
+      commits: [],
+      error: 'check-failed',
+      fetchedAt: Date.now(),
+      supported: true,
+      updateAvailable: false
+    })
+    $updateStatus.set({
+      behind: 2,
+      branch: 'main',
+      commits: [{ at: 1, author: 'alice', sha: 'cccc111', summary: 'fix: client' }],
+      fetchedAt: Date.now(),
+      supported: true,
+      updateAvailable: true
+    })
+    getUpdateActiveWorkMock.mockResolvedValue({
+      active_work: [{ kind: 'chat', profile: 'default', session_id: 's-busy', title: 'Unknown backend task' }],
+      count: 1
+    })
+
+    updateHermesMock.mockResolvedValueOnce({
+      message: 'Backend unavailable',
+      ok: false
+    })
+
+    try {
+      const { $updateEverything } = await import('@/store/updates')
+      renderOverlay()
+      requestActiveUpdate()
+
+      // Must NOT skip the backend leg when behind is null (unknown/failed check).
+      await vi.waitFor(() => expect(updateHermesMock).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect($updateEverything.get().running).toBe(false))
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
 })

@@ -244,11 +244,15 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
 
     cancelled = await actions.cancel_hermes_update(_FakeRequest({"action_id": action_id}))
     assert cancelled == {"ok": True, "cancelled": True, "gateway_cancelled": True}
-    assert update_cancel_gate.is_cancel_requested(action_id) is True
-    assert update_cancel_gate.claim_commit(action_id) is False
     assert proc.terminated is False
-    assert len(gw_cancel_calls) == 1
+    # A2: route lets the updater itself cancel gateway pauses instead of racing it when updater exits cleanly.
+    assert gw_cancel_calls == []
     assert "hermes-update" not in procs
+    # A16: per-action gate and targets files are retired once the updater has exited.
+    gp = update_cancel_gate.gate_path(action_id)
+    tp = update_cancel_gate.targets_path(action_id)
+    assert gp is not None and not gp.exists()
+    assert tp is not None and not tp.exists()
 
     # 5) Cancel after updater claimed commit is refused with 409 without signalling proc.
     committed_id = "d" * 32
@@ -443,16 +447,42 @@ def test_stop_gateways_cancels_pending_pause_and_raises_when_cancel_requested(
 
     gw_cancelled = tmp_path / "gw-cancelled"
     gw_teardown = tmp_path / "gw-teardown"
+    gw_pre_stopping = tmp_path / "gw-pre-stopping"
     token = {
         "posix_stopped": True,
         "posix_units": [
             {"pid": 99999, "home": str(gw_cancelled), "unit": "hermes-gateway-a"},
             {"pid": 88888, "home": str(gw_teardown), "unit": "hermes-gateway-b"},
+            {"pid": 77777, "home": str(gw_pre_stopping), "unit": "hermes-gateway-c"},
         ],
         "unmapped": [],
         "unmapped_pids": [],
     }
-    monkeypatch.setattr(update_cmd_posix_pause, "_alive", lambda pid, _ct=None: pid in (99999, 88888))
+    monkeypatch.setattr(update_cmd_posix_pause, "_alive", lambda pid, _ct=None: pid in (99999, 88888, 77777))
+    monkeypatch.setattr(
+        "gateway.control_socket.pause_gateway_for_update",
+        lambda home: (
+            {"pausing": False, "already_stopping": True}
+            if home == gw_pre_stopping
+            else {"pausing": True, "already_stopping": False}
+        ),
+    )
+    # Restore real _ask_to_drain so owned vs already_stopping is exercised directly (A6).
+    monkeypatch.undo()
+    monkeypatch.setenv("HERMES_ACTION_ID", action_id)
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    monkeypatch.setattr(update_pause_record, "mark_stop_sent", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_cmd_posix_pause, "_drain_budget", lambda: 60.0)
+    monkeypatch.setattr(update_cmd_posix_pause, "_alive", lambda pid, _ct=None: pid in (99999, 88888, 77777))
+    monkeypatch.setattr(
+        "gateway.control_socket.pause_gateway_for_update",
+        lambda home: (
+            {"pausing": False, "already_stopping": True}
+            if home == gw_pre_stopping
+            else {"pausing": True, "already_stopping": False}
+        ),
+    )
     monkeypatch.setattr(
         "gateway.control_socket.cancel_gateway_update_pause",
         lambda home, timeout=2.0: (
@@ -466,12 +496,13 @@ def test_stop_gateways_cancels_pending_pause_and_raises_when_cancel_requested(
             [
                 {"pid": 99999, "home": str(gw_cancelled), "unit": "hermes-gateway-a"},
                 {"pid": 88888, "home": str(gw_teardown), "unit": "hermes-gateway-b"},
+                {"pid": 77777, "home": str(gw_pre_stopping), "unit": "hermes-gateway-c"},
             ],
         )
+    # A6: already_stopping gateway is NEVER sent Cancel and NEVER recorded as an owned pause target.
     assert cancelled_homes == [gw_cancelled, gw_teardown]
-    # Verified-cancelled gateway dropped; tearing-down gateway kept in token for rollback.
+    # Verified-cancelled and pre-existing already_stopping dropped; owned tearing-down gateway kept for rollback.
     assert [u["pid"] for u in token["posix_units"]] == [88888]
-    # Exact pause targets persisted for dashboard live Force/Cancel (A6).
     assert update_cancel_gate.read_pause_targets(action_id) == [
         {"home": str(gw_cancelled), "pid": 99999},
         {"home": str(gw_teardown), "pid": 88888},
@@ -531,6 +562,27 @@ def test_rollback_cancelled_pause_retains_tearing_down_gateways_and_resumes_exit
     assert len(synced) == 1
     assert discharged == []
 
+    # Case 3 (A14): mixed rollback where exited sibling fails to restart -> failed sibling merged back into synced debt.
+    synced.clear()
+
+    def _fail_resume(subset: dict) -> None:
+        raise RuntimeError("systemd start failed")
+
+    monkeypatch.setattr(update_cmd_posix_pause, "resume_paused_set", _fail_resume)
+    token3 = {
+        "posix_stopped": True,
+        "posix_units": [
+            {"pid": 101, "ct": 1, "unit": "still-stopping"},
+            {"pid": 202, "ct": 2, "unit": "exited-failed-resume"},
+        ],
+        "unmapped": [],
+        "unmapped_pids": [],
+    }
+    update_cmd_posix_pause.rollback_cancelled_pause(token3)
+    assert sorted(u["pid"] for u in token3["posix_units"]) == [101, 202]
+    assert len(synced) == 1
+    assert discharged == []
+
 
 def test_update_cancel_gate_raises_distinct_error_on_io_failure_and_aborts_arm_commit_point(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -563,6 +615,20 @@ def test_update_cancel_gate_raises_distinct_error_on_io_failure_and_aborts_arm_c
     assert "Update aborted before modifying files" in refused
     assert "cancelled" not in refused.lower()
     assert rolled_back == [True]
+
+    # A13: an empty/corrupt existing gate file raises CancelGateError instead of misreporting "cancelled".
+    monkeypatch.undo()
+    monkeypatch.setenv("HERMES_ACTION_ID", action_id)
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+    gate_file = update_cancel_gate.gate_path(action_id)
+    assert gate_file is not None
+    gate_file.parent.mkdir(parents=True, exist_ok=True)
+    gate_file.write_text("", encoding="utf-8")
+    with pytest.raises(update_cancel_gate.CancelGateError):
+        update_cancel_gate.claim_commit(action_id)
+    with pytest.raises(update_cancel_gate.CancelGateError):
+        update_cancel_gate.request_cancel(action_id)
 
 
 @pytest.mark.asyncio

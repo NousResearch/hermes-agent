@@ -460,7 +460,15 @@ def _ask_to_drain(entry: dict) -> bool:
         ack = pause_gateway_for_update(Path(entry["home"]))
     except Exception:  # health: allow BLE001 -- no answer is the pre-verb gateway: the fallback stop handles it
         return False
-    return bool(ack and (ack.get("pausing") or ack.get("already_stopping")))
+    if not isinstance(ack, dict):
+        return False
+    if ack.get("pausing"):
+        entry["_pause_owned"] = True
+        return True
+    if ack.get("already_stopping"):
+        entry["_pause_owned"] = False
+        return True
+    return False
 
 
 def _stop_at_once(entry: dict) -> None:
@@ -494,12 +502,18 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     if token.get("force"):
         from hermes_cli.update_cmd_force_stop import force_stop_gateways
         return force_stop_gateways(token, entries)
-    budget, waiting, drained = _drain_budget(), [], set()
+    budget, waiting, drained, owned_pauses, pre_stopping = _drain_budget(), [], set(), set(), set()
     for entry in entries:
         pause_record.mark_stop_sent(token, entry["pid"])  # before the request: see _ask_to_drain
         if _ask_to_drain(entry):
             waiting.append(entry)
             drained.add(entry["pid"])
+            # Distinguish gateways whose pause THIS update owns from gateways that were already
+            # stopping (e.g. an unrelated `/restart`) — only owned pauses receive Cancel or Force.
+            if entry.get("_pause_owned", True):
+                owned_pauses.add(entry["pid"])
+            else:
+                pre_stopping.add(str(entry["pid"]))
         else:
             _stop_at_once(entry)
             if not entry.get("kind"):
@@ -508,7 +522,11 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
         return
     from hermes_cli.update_cancel_gate import is_cancel_requested, record_pause_targets
     record_pause_targets(
-        [{"home": str(e["home"]), "pid": int(e["pid"])} for e in waiting if e.get("home") and e.get("pid") is not None],
+        [
+            {"home": str(e["home"]), "pid": int(e["pid"])}
+            for e in waiting
+            if e["pid"] in owned_pauses and e.get("home") and e.get("pid") is not None
+        ],
     )
     print(f"  ⏳ Waiting up to {budget:.0f}s for in-flight turns on {_names(waiting)} to finish before the update...")
     ticks = [drain_progress_reporter(Path(e["home"]) if e.get("home") else None, budget_s=budget) for e in waiting]
@@ -516,8 +534,10 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     while waiting and time.monotonic() < deadline:
         if is_cancel_requested():
             from gateway.control_socket import cancel_gateway_update_pause
-            verified_still_serving: set[str] = set()
+            drop_from_token: set[str] = set(pre_stopping)
             for entry in waiting:
+                if entry["pid"] not in owned_pauses:
+                    continue
                 ack = None
                 if entry.get("home"):
                     with suppress(Exception):
@@ -526,9 +546,9 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
                 # and is still alive; a gateway already tearing down (cancelled=False) keeps its
                 # restart obligation so rollback resumes it once teardown finishes.
                 if isinstance(ack, dict) and ack.get("cancelled") is True and _alive(entry["pid"], entry.get("ct")):
-                    verified_still_serving.add(str(entry["pid"]))
-            if verified_still_serving:
-                _drop_pids_from_token(token, verified_still_serving)
+                    drop_from_token.add(str(entry["pid"]))
+            if drop_from_token:
+                _drop_pids_from_token(token, drop_from_token)
             raise UpdateCancelled("Update cancelled before modifying files")
         for entry in [e for e in waiting if not _alive(e["pid"], e.get("ct"))]:
             waiting.remove(entry)
@@ -703,19 +723,27 @@ def rollback_cancelled_pause(token: dict | None = None) -> None:
             )
         }
     if still_stopping:
-        # Resume any already-exited entries right away, but keep still-tearing-down entries in the
-        # durable pause record so recovery restarts them once their stop completes.
+        # Resume any already-exited entries right away, but merge any sibling that failed to
+        # restart back together with still-tearing-down entries before syncing durable debt.
         exited_subset = {
             **active,
             "posix_units": [u for u in active.get("posix_units") or [] if str(u.get("pid")) not in still_stopping],
             "unmapped": [u for u in active.get("unmapped") or [] if str(u.get("pid")) not in still_stopping],
         }
+        failed_units: list[dict] = []
+        failed_unmapped: list[dict] = []
         if exited_subset["posix_units"] or exited_subset["unmapped"]:
-            with suppress(Exception):
+            try:
                 resume_paused_set(exited_subset)
-        active["posix_units"] = [u for u in active.get("posix_units") or [] if str(u.get("pid")) in still_stopping]
-        active["unmapped"] = [u for u in active.get("unmapped") or [] if str(u.get("pid")) in still_stopping]
-        active["unmapped_pids"] = [p for p in active.get("unmapped_pids") or [] if str(p) in still_stopping]
+            except Exception as exc:  # health: allow BLE001 -- preserve failed-to-resume siblings in durable debt
+                print(f"  ⚠ Could not restart every exited gateway after cancel ({exc}); keeping in recovery debt")
+                failed_units = list(exited_subset.get("posix_units") or [])
+                failed_unmapped = list(exited_subset.get("unmapped") or [])
+        still_units = [u for u in active.get("posix_units") or [] if str(u.get("pid")) in still_stopping]
+        still_unmapped = [u for u in active.get("unmapped") or [] if str(u.get("pid")) in still_stopping]
+        active["posix_units"] = still_units + failed_units
+        active["unmapped"] = still_unmapped + failed_unmapped
+        active["unmapped_pids"] = [u["pid"] for u in active["unmapped"] if u.get("pid") is not None]
         pause_record.sync(active)
         return
     if active.get("posix_units") or active.get("unmapped"):

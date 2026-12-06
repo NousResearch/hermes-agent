@@ -354,7 +354,7 @@ async def cancel_hermes_update(request: Request):
     """Cancel an in-flight ``hermes update`` through the atomic pre-commit cancel gate."""
     import signal
 
-    from hermes_cli.update_cancel_gate import CancelGateError, is_commit_claimed, request_cancel
+    from hermes_cli.update_cancel_gate import CancelGateError, clear_gate, is_commit_claimed, request_cancel
     from hermes_cli.web_routers.update_wait import append_cancel_log, cancel_gateway_pauses
 
     body = await _read_json_dict(request)
@@ -385,19 +385,21 @@ async def cancel_hermes_update(request: Request):
             detail="Update has already committed and can no longer be cancelled safely.",
         )
 
-    gateway_cancelled = await asyncio.to_thread(cancel_gateway_pauses, action_id)
     pid = proc.pid
-    # Wait for the updater to observe the cancel gate, roll back any paused gateways itself, and exit.
+    # Let the updater itself observe the cancel gate, cancel its owned gateway pauses with exact
+    # acknowledgements, roll back any paused gateways, and exit cleanly (avoiding a route/updater race).
+    gateway_cancelled = True
     try:
         await asyncio.to_thread(proc.wait, 15)
     except subprocess.TimeoutExpired:
-        # Still running pre-commit (e.g. blocked in git fetch before reaching arm_commit_point):
-        # send SIGINT so Python unwinds cleanly through its own atexit gateway resume.
+        # Still running pre-commit (e.g. blocked in git fetch before reaching the drain loop):
+        # fall back to clearing any recorded gateway pauses and sending SIGINT.
         if is_commit_claimed(action_id):
             raise HTTPException(
                 status_code=409,
                 detail="Update has already committed and can no longer be cancelled safely.",
             ) from None
+        gateway_cancelled = await asyncio.to_thread(cancel_gateway_pauses, action_id)
         with contextlib.suppress(OSError):
             if hasattr(proc, "send_signal") and hasattr(signal, "SIGINT"):
                 proc.send_signal(signal.SIGINT)
@@ -419,6 +421,7 @@ async def cancel_hermes_update(request: Request):
     await asyncio.to_thread(append_cancel_log, log_dir / _ACTION_LOG_FILES["hermes-update"])
     if _ACTION_PROCS.get("hermes-update") is proc:
         _finish_action("hermes-update", exit_code, pid)
+    await asyncio.to_thread(clear_gate, action_id)
     return {"ok": True, "cancelled": True, "gateway_cancelled": gateway_cancelled}
 
 
@@ -651,6 +654,9 @@ async def get_action_status(name: str, lines: int = 200):
         response["wait_remaining_s"] = wait_state["wait_remaining_s"]
         if wait_state["waiting_for_idle"] or active_work:
             response["active_work"] = active_work
+        if not running and spawned_action_id:
+            from hermes_cli.update_cancel_gate import clear_gate
+            await asyncio.to_thread(clear_gate, spawned_action_id)
     elif durable_update_action_id:
         response["action_id"] = durable_update_action_id
     if update_receipt_summary is not None:

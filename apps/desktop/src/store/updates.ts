@@ -518,7 +518,13 @@ async function startBackendUpdateWithPreflight(
 function backendKnownCurrent(): boolean {
   const status = $backendUpdateStatus.get()
 
-  return status !== null && !status.updateAvailable && (status.behind ?? 0) === 0
+  return status !== null && !status.error && !status.updateAvailable && status.behind === 0
+}
+
+function backendCanShowPreflightPitch(): boolean {
+  const status = $backendUpdateStatus.get()
+
+  return Boolean(status?.supported && !status.error && (status.updateAvailable || (status.behind ?? 0) > 0))
 }
 
 async function startEverythingWithPreflight(
@@ -531,7 +537,7 @@ async function startEverythingWithPreflight(
     return
   }
 
-  if (items.length > 0) {
+  if (items.length > 0 && backendCanShowPreflightPitch()) {
     return
   }
 

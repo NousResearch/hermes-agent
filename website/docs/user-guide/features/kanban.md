@@ -65,6 +65,14 @@ neutral **required** evidence cannot complete the card. Neither can zero-run
 acceptance, unreadable policy or GitHub API failures. A repository without required
 checks needs a local-only contract. `gh` must be authenticated with read access to
 the repository's checks and rules; no remote writes are performed by this gate.
+A GitHub PR contract also needs the repository's branch policy (classic protection
+or rulesets) to be readable. On a private repository whose GitHub plan does not
+include those features — for example a GitHub Free organization — the policy reads
+return a plan-gated `403` for every login, repo admin included, so no credential
+fix can satisfy the gate: such cards are refused `classification=plan`, and the
+right move is to declare them `local-only` at creation. The publication bind is
+one-way: the first matching `metadata.published_pr` binds the card permanently and
+the contract cannot be re-scoped afterwards.
 Acceptance reads run as the **assignee profile's** `gh` login — its `GH_TOKEN` /
 `GH_CONFIG_DIR` from the profile's own `.env`, never the ambient login of the
 process completing the card. On multi-profile hosts (one GitHub identity per

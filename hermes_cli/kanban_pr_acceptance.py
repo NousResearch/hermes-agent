@@ -18,6 +18,10 @@ from urllib.parse import quote
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PR = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
+# GitHub answers a Free-plan private repo's branch-policy reads (rules/branches,
+# rulesets, protection) with this plan-gated 403 for every login, repo admin
+# included — no credential fix can clear it.
+_PLAN_GATE = "Upgrade to GitHub Pro or make this repository public"
 
 
 def validate_contract(value: str | None) -> str:
@@ -43,8 +47,14 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
         # 401/403/404 = the login cannot see this repository (wrong profile identity
         # or missing grant), not a transient API failure. Persist only the status
         # code + endpoint, never gh's stderr (credentials/host details).
-        denied = re.search(r"HTTP (40[134])", exc.stderr or "")
+        stderr = exc.stderr or ""
+        denied = re.search(r"HTTP (40[134])", stderr)
         if denied:
+            # A plan-gated 403 (Free-plan private repo) is not an identity problem:
+            # every login, repo admin included, gets it. Keep it out of the auth path
+            # so recovery names the real options instead of credentials that work.
+            if denied[1] == "403" and _PLAN_GATE in stderr:
+                raise _GatePlanError(f"HTTP 403 (plan gate) on {endpoint.split('?')[0]}") from None
             raise _GateAuthError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
         if exc.returncode == 4:  # gh's authentication-required exit: this profile has no login
             raise _GateAuthError(f"gh has no login for {endpoint.split('?')[0]}") from None
@@ -59,6 +69,12 @@ class _GateAuthError(RuntimeError):
     """gh was refused at HTTP 401/403/404 (or GraphQL returned no repository):
     this profile's login cannot see the repo — an identity problem to fix, not
     an infrastructure blip to retry."""
+
+
+class _GatePlanError(RuntimeError):
+    """gh was refused at HTTP 403 because the repository's GitHub plan does not
+    expose branch policy for private repositories. Every login, repo admin
+    included, gets this — no credential change can clear it."""
 
 
 # Every key gh can read a login from, github.com and GitHub Enterprise alike. All of them are
@@ -212,6 +228,14 @@ def collect_acceptance(contract: str, published_pr: str | None,
             return receipt
         receipt["classification"] = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
         receipt["ok"] = receipt["classification"] == "success"
+        return receipt
+    except _GatePlanError as exc:
+        receipt.update(
+            classification="plan",
+            detail=f"GitHub refused the acceptance read ({exc}) because the repository's GitHub plan "
+                   "does not expose branch policy for private repositories; no credential change can resolve this.",
+            recovery="Upgrade the repository's GitHub plan, make the repository public, or declare the card "
+                     "with a local-only completion contract; a credential fix cannot resolve this plan limit.")
         return receipt
     except _GateAuthError as exc:
         login = f"assignee profile {assignee!r}'s gh login" if assignee else "the ambient gh login"

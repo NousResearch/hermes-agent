@@ -74,7 +74,7 @@ export const GROUP_CHAT_LOCALES = {
     memberSizeError: max => `A group chat needs between 2 and ${max} bots`,
     manageMembers: 'Manage members',
     remoteMemberLocked: 'On another gateway · kept in this group chat',
-    memberNameConflict: 'This bot’s name or handle is already in use in this group chat.',
+    memberNameConflict: 'This name or handle is already in use in this group chat.',
     memberEditBusy: 'Finish or stop the current group chat work before editing members.',
     memberEditFailed: 'Couldn’t save the group chat members. Try again.',
     saveMembers: 'Save members',

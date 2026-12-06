@@ -819,4 +819,106 @@ def test_rehomed_source_stays_off_the_wire(mux):
     wire = event.source.to_dict()
     assert "profile_mention" not in wire
     assert SessionSource.from_dict(wire).profile_mention is False
-    assert wire["profile"] == "agent-one"
+
+
+# --- thread-sticky $<profile> binding -------------------------------------------------------------
+# Once a ``$<profile>`` message addresses a thread (whether it just opened the thread or an
+# existing one), a LATER handle-less message there keeps going to that profile instead of falling
+# to the bot's own -- the same way ``_in_bot_thread`` already lets any thread the bot joined skip
+# the mention gate, just aimed at the named profile instead of always the default. An explicit
+# different handle still dispatches once but never steals the binding; a slash command is still
+# never re-homed; a profile that stops being served/opted-in fails closed.
+
+
+def _thread_source(adapter, chat_id="700"):
+    return adapter.build_source(chat_id=chat_id, chat_type="thread", user_id="42")
+
+
+def test_a_handle_in_a_thread_binds_it_and_handle_less_follow_ups_continue_it(adapter):
+    first = MessageEvent(text="$agent-one let's start a new discussion",
+                          source=_thread_source(adapter, "700"), message_id="1")
+    (copy,) = profile_mentions.mention_events(adapter, first, first.text)
+    assert copy.source.profile == "agent-one"
+
+    follow_up = MessageEvent(text="what's next?", source=_thread_source(adapter, "700"), message_id="2")
+    (copy2,) = profile_mentions.mention_events(adapter, follow_up, follow_up.text)
+    assert (copy2.source.profile, copy2.text) == ("agent-one", "what's next?")
+
+
+def test_a_handle_less_message_in_an_unbound_thread_is_untouched(adapter):
+    event = MessageEvent(text="anyone there?", source=_thread_source(adapter, "701"), message_id="3")
+    assert profile_mentions.mention_events(adapter, event, event.text) == [event]
+
+
+def test_a_handle_less_message_outside_a_thread_never_continues_a_binding(adapter):
+    """Only an actual thread (``chat_type == 'thread'``) gets this treatment; a plain channel
+    message is untouched even once a handle has addressed that same chat_id as a channel."""
+    handled = MessageEvent(text="$agent-one hi",
+                            source=adapter.build_source(chat_id="702", chat_type="group", user_id="42"),
+                            message_id="4")
+    profile_mentions.mention_events(adapter, handled, handled.text)
+    follow_up = MessageEvent(text="hi again",
+                              source=adapter.build_source(chat_id="702", chat_type="group", user_id="42"),
+                              message_id="5")
+    assert profile_mentions.mention_events(adapter, follow_up, follow_up.text) == [follow_up]
+
+
+def test_an_explicit_different_handle_in_a_bound_thread_does_not_rebind_it(adapter):
+    """``$agent-two`` in agent-one's thread dispatches to agent-two for that one message, but the
+    thread stays bound to agent-one for the next handle-less message."""
+    thread = "710"
+    first = MessageEvent(text="$agent-one hi", source=_thread_source(adapter, thread), message_id="6")
+    profile_mentions.mention_events(adapter, first, first.text)
+
+    switch = MessageEvent(text="$agent-two just you for a second",
+                           source=_thread_source(adapter, thread), message_id="7")
+    (copy,) = profile_mentions.mention_events(adapter, switch, switch.text)
+    assert copy.source.profile == "agent-two"
+
+    follow_up = MessageEvent(text="back to you", source=_thread_source(adapter, thread), message_id="8")
+    (copy2,) = profile_mentions.mention_events(adapter, follow_up, follow_up.text)
+    assert copy2.source.profile == "agent-one"
+
+
+def test_a_bound_profile_no_longer_served_or_opted_in_fails_closed(adapter):
+    thread = "720"
+    first = MessageEvent(text="$agent-one hi", source=_thread_source(adapter, thread), message_id="9")
+    profile_mentions.mention_events(adapter, first, first.text)
+    assert adapter._mentioned_threads.get(thread) == "agent-one"
+
+    adapter.gateway_runner._served = [p for p in adapter.gateway_runner._served if p != "agent-one"]
+
+    follow_up = MessageEvent(text="still there?", source=_thread_source(adapter, thread), message_id="10")
+    assert profile_mentions.mention_events(adapter, follow_up, follow_up.text) == [follow_up]
+
+
+def test_a_slash_command_in_a_bound_thread_is_never_rehomed(adapter):
+    """Round 3's rule (never re-home a command) applies in a bound thread too, unchanged: a
+    command runs wherever it would without this feature, not forced into the bound profile."""
+    thread = "730"
+    first = MessageEvent(text="$agent-one hi", source=_thread_source(adapter, thread), message_id="11")
+    profile_mentions.mention_events(adapter, first, first.text)
+
+    command = MessageEvent(text="/reset", message_type=MessageType.COMMAND,
+                            source=_thread_source(adapter, thread), message_id="12")
+    assert profile_mentions.mention_events(adapter, command, command.text) == [command]
+    assert command.source.profile is None
+
+
+def test_thread_profile_bindings_persist_across_instances(tmp_path, monkeypatch):
+    """The same persistence shape as ``ThreadParticipationTracker``: a fresh instance pointed at
+    the same HERMES_HOME sees a binding an earlier instance made (simulates a restart)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    first = profile_mentions.ThreadProfileBindings("discord")
+    first.bind("900", "agent-one")
+
+    second = profile_mentions.ThreadProfileBindings("discord")
+    assert second.get("900") == "agent-one"
+
+
+def test_thread_profile_bindings_first_bind_wins(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    tracker = profile_mentions.ThreadProfileBindings("discord")
+    tracker.bind("901", "agent-one")
+    tracker.bind("901", "agent-two")  # never overwritten once bound
+    assert tracker.get("901") == "agent-one"

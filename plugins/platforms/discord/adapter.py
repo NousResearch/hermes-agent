@@ -1180,7 +1180,7 @@ from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesM
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
-from plugins.platforms.discord.adapter_profile_mentions import DiscordProfileMentionsMixin, addresses_profile, dispatch_event as dispatch_profile_mentions
+from plugins.platforms.discord.adapter_profile_mentions import DiscordProfileMentionsMixin, addresses_profile, dispatch_event as dispatch_profile_mentions, ThreadProfileBindings
 
 
 class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceInfoMixin,
@@ -1249,6 +1249,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._voice_fx_cfg: dict[str, Any] = self._load_voice_fx_config()
         # Threads the bot participated in (no @mention needed there); persisted across restarts.
         self._threads = ThreadParticipationTracker("discord")
+        # Threads a $<profile> message addressed (no @mention needed there either, but for a named
+        # profile instead of the bot's own): persisted the same way, across restarts.
+        self._mentioned_threads = ThreadProfileBindings("discord")
         self._semantic_thread_renames = SemanticThreadRenames()
         # Persistent typing loops per channel (DMs don't reliably show bot typing events).
         self._typing_tasks: dict[str, asyncio.Task] = {}

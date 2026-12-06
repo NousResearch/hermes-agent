@@ -52,21 +52,35 @@ receives the same message and computes the same handles. Exactly one of them dis
 given profile (``_claim``), and always the same one for that profile's session lane: the gateway
 binds a lane to the bot that carried its first turn and pauses it if a later turn comes through
 another bot. Until a lane has a recorded bot, the first bot to reach dispatch claims it.
+
+A thread remembers the first profile a ``$<profile>`` message there named (``ThreadProfileBindings``,
+persisted the same way ``ThreadParticipationTracker`` remembers the bot's own thread membership).
+A later handle-less message in that thread continues that profile's session instead of falling to
+the bot's own, the same way ``_in_bot_thread`` already lets any thread the bot joined skip the
+mention gate. An explicit different ``$other-handle`` later in the thread still dispatches to
+``other-handle`` for that one message (existing precedence, unchanged); it does not rebind the
+thread. The binding fails closed: a bound profile that is no longer served or opted in is treated
+as unbound, never misrouted. A slash command is still never re-homed (round 3's rule, unchanged),
+so ``/reset`` in a bound thread resets whichever profile a command runs in today, exactly as
+before this feature.
 """
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 import re
 import threading
 import weakref
 from collections import OrderedDict
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Optional
 
 from agent.secret_scope import is_multiplex_active
 from gateway.platforms.event import MessageEvent, MessageType
 from hermes_constants import PROFILE_ID_RE
+from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +106,62 @@ class MentionPlan:
     profiles: tuple[str, ...]
     prompt: str
     unknown: tuple[str, ...] = ()
+
+
+class ThreadProfileBindings:
+    """Persistent ``thread_id -> profile`` map (``<platform>_mentioned_threads.json``): the
+    profile the first ``$<profile>`` message in a thread named, so later handle-less messages
+    there keep going to it. ``get(thread_id)`` reads; ``bind(thread_id, profile)`` records and
+    persists once — a thread already bound keeps its first profile, never overwritten by a later
+    ``$handle``, the same "nothing can steal it" rule a bot's own thread already gets for free.
+
+    Deliberately a plain mirror of ``gateway.platforms.helpers.ThreadParticipationTracker``'s own
+    persistence shape (separate file, separate class: that tracker is a platform-neutral *set*,
+    this is a Discord-only *map*, and the two must never be confused)."""
+
+    def __init__(self, platform_name: str, max_tracked: int = 500):
+        self._platform = platform_name
+        self._max_tracked = max_tracked
+        self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
+        self._bindings: dict[str, str] = self._load()
+
+    def _state_path(self) -> Path:
+        from hermes_constants import get_hermes_home
+        return get_hermes_home() / f"{self._platform}_mentioned_threads.json"
+
+    def _load(self) -> dict[str, str]:
+        try:
+            data = json.loads(self._state_path().read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return {}
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    def _save(self) -> None:
+        with self._io_lock:
+            with self._lock:
+                items = dict(self._bindings)
+                if len(items) > self._max_tracked:
+                    items = dict(list(items.items())[-self._max_tracked:])
+                    self._bindings = items
+            atomic_json_write(self._state_path(), items, indent=None)
+
+    def get(self, thread_id: str) -> Optional[str]:
+        with self._lock:
+            return self._bindings.get(thread_id)
+
+    def bind(self, thread_id: str, profile: str) -> None:
+        """Record *profile* for *thread_id*, once; a persist is skipped when it is already bound
+        (to anything, including this same profile)."""
+        with self._lock:
+            if thread_id in self._bindings:
+                return
+            self._bindings[thread_id] = profile
+        self._save()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._bindings.clear()
 
 
 def _owner_profile(adapter: Any, runner: Any) -> Optional[str]:
@@ -327,18 +397,56 @@ def _rebuild_prompt(text: str, typed: str, stripped: str) -> str:
     return head + stripped if stripped else head.removesuffix("\n\n")
 
 
+def _thread_id(event: Any) -> Optional[str]:
+    """*event*'s chat, when it is itself a Discord thread (not a parent channel), else None."""
+    source = event.source
+    return source.chat_id if getattr(source, "chat_type", None) == "thread" else None
+
+
+def _bind_thread(adapter: Any, event: Any, profile: str) -> None:
+    """Remember *profile* as *event*'s thread's bound profile (first ``$<profile>`` wins; see
+    ``ThreadProfileBindings``). A no-op outside a thread, or when this adapter has no tracker."""
+    thread_id = _thread_id(event)
+    tracker = getattr(adapter, "_mentioned_threads", None)
+    if thread_id is not None and tracker is not None:
+        tracker.bind(thread_id, profile)
+
+
+def _continue_thread_binding(adapter: Any, event: Any) -> list:
+    """A handle-less message in a thread this feature earlier bound to a profile continues that
+    profile's session — the same way ``_in_bot_thread`` already lets any thread the bot joined
+    skip the mention gate for the bot's own profile, just aimed at the bound profile instead.
+    Fails closed: a profile no longer served or opted in is treated as unbound, never misrouted."""
+    thread_id = _thread_id(event)
+    tracker = getattr(adapter, "_mentioned_threads", None)
+    profile = tracker.get(thread_id) if thread_id is not None and tracker is not None else None
+    if profile is None or profile not in set(mentionable_handles(adapter).values()):
+        return [event]
+    runner = getattr(adapter, "gateway_runner", None)
+    copy = _profile_event(adapter, event, profile, event.text or "")
+    if not _claim(adapter, event, profile, _lane(runner, copy)):
+        return []
+    logger.info("[%s] Message %s: continuing thread-bound profile %s", adapter.name,
+                event.message_id, profile)
+    return [copy]
+
+
 def mention_events(adapter: Any, event: Any, typed: str) -> list:
     """The events to dispatch for *event*, judged on *typed* (what the user typed; never inlined
     attachment text): itself when it names no mentionable profile, one copy per named profile
     otherwise (unless another bot already dispatched it), or none when nothing but the handles was
     sent and there is no backfilled context or media (a bare @mention's rule). A slash command is
     always itself, also with a ``$handle`` in front of it: it runs where it would without this
-    feature, its text (``$handle`` included) untouched."""
+    feature, its text (``$handle`` included) untouched.
+
+    A handle-less message in a thread an earlier ``$<profile>`` bound continues that profile
+    (``_continue_thread_binding``) instead of returning itself untouched."""
     if event.message_type == MessageType.COMMAND:
         return [event]
     plan = _prompt_plan(adapter, typed or "")
     if plan is None:
-        return [event]
+        return _continue_thread_binding(adapter, event)
+    _bind_thread(adapter, event, plan.profiles[0])
     prompt = _rebuild_prompt(event.text or "", typed, plan.prompt)
     if not prompt and not event.media_urls and not event.channel_context:
         logger.info("[%s] Ignoring profile-mention-only message (no prompt) for %d profile(s)",

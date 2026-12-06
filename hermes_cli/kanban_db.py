@@ -3633,6 +3633,8 @@ def invalidate_descendants_for_parent_reopen(
             """,
             (task_id,),
         ).fetchall()
+        ancestor = conn.execute("SELECT title FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        ancestor_title = (ancestor["title"] if ancestor else None) or task_id
         for row in rows:
             previous_status = row["status"]
             if previous_status not in {"ready", "review", "running", "done"}:
@@ -3675,7 +3677,7 @@ def invalidate_descendants_for_parent_reopen(
                 run_id=run_id,
             )
             _insert_comment(
-                conn, row["id"], author, f"Invalidated: ancestor {task_id} was reopened; "
+                conn, row["id"], author, f"Invalidated: ancestor {ancestor_title} ({task_id}) was reopened; "
                 f"retracted from '{previous_status}' to 'todo' "
                 f"(will resume via '{resume_status}').", now,
             )

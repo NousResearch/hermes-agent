@@ -152,7 +152,8 @@ def decompose_triage_task(
         if author and author.strip():
             _insert_comment(
                 conn, task_id, author.strip(),
-                "Decomposed into " + ", ".join(child_ids)
+                "Decomposed into "
+                + ", ".join(f"{c['title']} ({cid})" for c, cid in zip(children, child_ids))
                 + ". Root will wake when all children complete.",
                 now,
             )

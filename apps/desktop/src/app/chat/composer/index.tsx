@@ -100,7 +100,7 @@ import {
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
 import { SendTargetHint } from './send-target-hint'
-import { shortHeightCollapse } from './short-height'
+import { controlsFold } from './short-height'
 import { ComposerStatusStack } from './status-stack'
 import { SessionStatusDrawer, StatusDrawerToggle } from './status-stack/drawer'
 import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
@@ -1350,7 +1350,7 @@ export function ChatBar({
       hideModelPill={guidedChat}
       // Fold the control row on short viewports when closed, but keep THIS composer's
       // already-open model menu mounted so a raised keyboard does not unmount it mid-pick.
-      minimal={minimal || chatOnboardingSolo || shortHeightCollapse(shortViewport, modelMenuOpen)}
+      minimal={controlsFold(minimal, chatOnboardingSolo, shortViewport, modelMenuOpen)}
       onDictate={dictate}
       onQueue={() => {
         // Queueing clears the draft too, so the list over it closes with it.

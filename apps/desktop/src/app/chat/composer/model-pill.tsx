@@ -26,6 +26,7 @@ import { useComposerModelPillLabel } from './contrib'
 import { type ComposerTarget, onComposerModelMenuRequest } from './focus'
 import { RICH_INPUT_SLOT } from './rich-editor'
 import { useComposerScope } from './scope'
+import { pillIsIconOnly } from './short-height'
 import type { ChatBarState } from './types'
 
 /** Which composers currently have their model menu open, by composer scope target.
@@ -95,7 +96,7 @@ export function ModelPill({
   // The phone footer may yield its model label to quota values. Keep the
   // current choice readable at normal height; if a short viewport keeps an
   // already-open compact pill mounted, drop back to the chevron.
-  const iconOnly = compact && (!touchPointer || short)
+  const iconOnly = pillIsIconOnly(compact, touchPointer, short)
   // Two return branches below, one handle: only ever one of them mounts.
   const tourMarker = useTourMarker('model-pill')
   const view = useSessionView()

@@ -359,6 +359,45 @@ def test_reconcile_interrupted_updates_latest_update_without_clobbering_newer_pm
     assert after["outcome"] == "interrupted"
 
 
+def _close_like_pre_pmf01_parent(directory: Path, update_id: str) -> None:
+    """What a pre-PMF-01 parent's ``finalize_interrupted_update_receipt`` leaves on disk: the run's
+    archive and ``latest.json`` turn terminal; its writer has never heard of ``latest-update.json``."""
+    (archive,) = directory.glob(f"update_*_{update_id}.json")
+    record = json.loads(archive.read_text(encoding="utf-8"))
+    record.update(
+        outcome="interrupted",
+        exit_code=130,
+        finished_at="2026-12-06T13:00:00+00:00",
+        stop_reason="KeyboardInterrupt: interrupted after the code was updated",
+    )
+    payload = json.dumps(record, indent=2) + "\n"
+    archive.write_text(payload, encoding="utf-8")
+    (directory / "latest.json").write_text(payload, encoding="utf-8")
+
+
+def test_run_closed_by_pre_pmf01_parent_is_not_reported_running(isolated_home):
+    """Updating FROM a pre-PMF-01 release: the new completion child persists the open run (both
+    pointers say running), then the old parent is interrupted and closes the run through its
+    already-loaded writer, leaving ``latest-update.json`` on the open copy."""
+    ur.begin_update_receipt()
+    update_id = ur.current_correlation_id()
+    assert update_id is not None
+    ur.persist_running_receipt()  # the completion child re-asserting the run it resumed
+    assert (ur.read_latest_receipt() or {}).get("outcome") == "running"
+
+    directory = _receipts_dir(isolated_home)
+    _close_like_pre_pmf01_parent(directory, update_id)
+    ur._current.set(None)
+    assert json.loads((directory / "latest-update.json").read_text(encoding="utf-8"))["outcome"] == "running"
+
+    closed = ur.read_latest_receipt() or {}
+    assert (closed.get("update_id"), closed.get("outcome")) == (update_id, "interrupted")
+
+    _run_pm_sync("sync", extras=["tts"])  # latest.json moves on; the run's own archive still closes it
+    closed = ur.read_latest_receipt() or {}
+    assert (closed.get("update_id"), closed.get("outcome")) == (update_id, "interrupted")
+
+
 def test_legacy_store_recovery_when_pm_clobbered_latest_before_upgrade(isolated_home):
     directory = _receipts_dir(isolated_home)
     directory.mkdir(parents=True)

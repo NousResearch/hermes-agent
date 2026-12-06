@@ -14,6 +14,9 @@ Built-in wires (live-verified against each vendor except where noted):
 - ``xai``: ``wss://api.x.ai/v1/stt`` with ``interim_results=true``.
 - ``elevenlabs``: ``wss://api.elevenlabs.io/v1/speech-to-text/realtime`` (``scribe_v2_realtime``),
   built from the vendor AsyncAPI schema.
+- ``local``: no vendor socket. ``speech.transcription.local_stream`` decodes the local
+  faster-whisper model chunk by chunk while the user speaks and speaks the same
+  partial/final protocol, which is what removes the multi-second wait at "stop".
 
 Plugin providers opt in through ``TranscriptionProvider.streaming_capable`` /
 ``open_stream_session``. Streaming is opt-in (``stt.streaming: true``); every surface falls back
@@ -510,6 +513,12 @@ def streaming_available(stt_config: Optional[dict[str, Any]] = None) -> bool:
     if not streaming_enabled(cfg):
         return False
     provider = tt._get_provider(cfg)
+    if provider == "local":
+        # Local faster-whisper has no live wire, but it can be decoded chunk by chunk
+        # while the user speaks (see local_stream). Opt-in through the same flag.
+        from speech.transcription.local_stream import local_streaming_available
+
+        return local_streaming_available(cfg)
     if provider in STREAMING_PROVIDERS:
         return _builtin_session(provider, cfg, None, None, None) is not None
     from agent.transcription_registry import get_provider
@@ -528,7 +537,12 @@ def open_streaming_session(on_partial: Optional[PartialCallback] = None,
     if not streaming_enabled(cfg):
         return None
     provider = tt._get_provider(cfg)
-    if provider in ("none", "local", "local_command"):
+    if provider == "local":
+        # In-process chunked decode on the local model: no vendor wire, same protocol.
+        from speech.transcription.local_stream import open_local_session
+
+        return open_local_session(on_partial)
+    if provider in ("none", "local_command"):
         return None
     language = tt._resolve_stt_language(provider, cfg, extra_keys=("language_code",) if provider == "elevenlabs" else ())
     prompt = str(cfg.get("prompt") or "").strip() or None

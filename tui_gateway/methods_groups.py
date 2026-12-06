@@ -465,9 +465,9 @@ def _(rid, params: dict, service) -> dict:
 @_room_method("groups.members.update", code=5127, room_code=4129, service_code=4123)
 def _(rid, params: dict, service) -> dict:
     """Edit an idle hosted room's roster without replacing it."""
-    room = service.replace_members(room_id=params.get("room_id"), event_id=params.get("event_id"),
-                                   expected_revision=params.get("expected_revision"), members=params.get("members"))
-    return _ok(rid, {"room": room})
+    edited = service.replace_members(room_id=params.get("room_id"), event_id=params.get("event_id"),
+                                     expected_revision=params.get("expected_revision"), members=params.get("members"))
+    return _ok(rid, {"room": edited})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @_room_method("groups.state", code=5115, room_code=4114, store=True)

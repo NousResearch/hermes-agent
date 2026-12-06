@@ -739,6 +739,7 @@
   "gatewayAutostart.description": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "gatewayAutostart.loadFailed": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "gatewayAutostart.saveFailed": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
+  "gatewayAutostart.sectionTitle": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "gatewayAutostart.title": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "gatewayAutostart.unavailable.aliasUnavailable": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "gatewayAutostart.unavailable.container": ["ar","de","es","fr","ja","ru","zh","zh-hant"],

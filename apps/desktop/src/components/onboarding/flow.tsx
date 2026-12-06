@@ -329,18 +329,10 @@ function ConfirmingModelPanel({
 
       <div
         className={cn(
-          'flex w-full flex-col items-center gap-6 transition duration-[360ms] ease-out',
+          'flex w-full flex-col items-center gap-5 transition duration-[360ms] ease-out',
           leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
         )}
       >
-        {autostart.offered && (
-          <GatewayAutostartCheckbox
-            checked={autostart.keepRunning}
-            className="max-w-[25rem]"
-            disabled={flow.saving}
-            onChange={autostart.setKeepRunning}
-          />
-        )}
         <HackeryButton
           disabled={flow.saving}
           label={<GlyphText text={scrambledBegin} />}
@@ -351,6 +343,14 @@ function ConfirmingModelPanel({
             onBegin()
           }}
         />
+        {autostart.offered && (
+          <GatewayAutostartCheckbox
+            checked={autostart.keepRunning}
+            disabled={flow.saving}
+            onChange={autostart.setKeepRunning}
+            variant="inline"
+          />
+        )}
       </div>
 
       {/*

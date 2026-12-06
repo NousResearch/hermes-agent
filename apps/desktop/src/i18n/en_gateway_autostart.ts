@@ -1,6 +1,7 @@
 import type { GatewayAutostartCopy } from './types_gateway_autostart'
 
 export const enGatewayAutostart: GatewayAutostartCopy = {
+  sectionTitle: 'Startup',
   title: 'Start Hermes at login',
   description: 'Keeps mobile, messaging, and routines connected.',
   applyFailed: "Couldn't set Hermes to start at login. You can turn it on later in Settings.",

@@ -1005,7 +1005,7 @@ function GatewayPageTail({ envOverride, keychain, mode, standalone }: GatewayPag
     <>
       {/* Classic only (the redesign shows it under System); only while this window is on the local gateway. */}
       {autostartShown && mode === 'local' && !envOverride ? (
-        <div className="mt-5">
+        <div className="mt-5" id={settingElementId(SETTING_IDS.gateway.gatewayAutostart)}>
           <GatewayAutostartSetting />
         </div>
       ) : null}

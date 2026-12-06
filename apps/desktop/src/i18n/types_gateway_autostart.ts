@@ -1,6 +1,8 @@
 /** Copy for this computer's gateway login service: onboarding checkbox and the Settings row. */
 export interface GatewayAutostartCopy {
-  /** "Keep Hermes running in the background" */
+  /** Group heading ("Startup") for the Settings section and SetupGuide. */
+  sectionTitle: string
+  /** "Start Hermes at login" */
   title: string
   /** Names mobile, messaging and routines; never "scheduled tasks". */
   description: string

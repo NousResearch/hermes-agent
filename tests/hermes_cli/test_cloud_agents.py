@@ -87,7 +87,7 @@ def client(tmp_path, monkeypatch, portal):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from hermes_cli.web_routers import status
+    from hermes_cli.web_routers import cloud
 
     home = tmp_path / "hermes"
     home.mkdir()
@@ -101,7 +101,7 @@ def client(tmp_path, monkeypatch, portal):
         "access_token": token, "refresh_token": "rt", "expires_at": expires, "obtained_at": expires,
         "agent_key": token, "agent_key_expires_at": expires}}}))
     app = FastAPI()
-    app.include_router(status.router)
+    app.include_router(cloud.router)
     return TestClient(app), token
 
 
@@ -197,7 +197,7 @@ def test_create_forwards_only_the_idempotency_key_and_echoes_the_location(client
                          headers={"Idempotency-Key": "key-1", "X-Forwarded-For": "evil", "Cookie": "c=1"})
     assert response.status_code == 202, response.text
     assert response.json() == {"agent": DETAIL["agent"], "location": "/api/agents/ag3"}
-    sent = portal[1][-1]
+    sent = next(r for r in portal[1] if r["method"] == "POST")
     assert sent["headers"]["Idempotency-Key"] == "key-1"
     assert "X-Forwarded-For" not in sent["headers"] and "Cookie" not in sent["headers"]
     assert json.loads(sent["body"]) == {"name": "fresh", "size": "small"}

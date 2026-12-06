@@ -61,6 +61,7 @@ __all__ = [
     "connection_secret",
     "dial_snapshot",
     "drop_tokens",
+    "mutate_registry",
     "public_registry",
     "read_registry",
     "read_tokens",
@@ -269,6 +270,12 @@ def save_connection(payload: dict) -> tuple[dict, dict]:
 
     registry, (entry, _changed) = _mutate(change)
     return _public_connection(entry), registry
+
+
+def mutate_registry(change: Callable[[dict], tuple[dict, Any]]) -> dict:
+    """Apply *change* (registry -> ``(registry, extra)``) under the store lock: the Cloud machine
+    sync (``hermes_cli.cloud_agents.sync``) writes its rows through this."""
+    return _mutate(change)[0]
 
 
 def remove_connection(connection_id: str) -> dict:

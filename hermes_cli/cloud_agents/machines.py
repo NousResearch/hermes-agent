@@ -1,0 +1,179 @@
+"""Machine listings per account, the Machines snapshot, and the re-list that feeds the sync.
+
+Listings are cached in this process by account id. ``GET /api/cloud/machines`` reads the cache and
+starts a background re-list for any account listed more than 60 s ago (waiting at most 1 s for it);
+``POST /api/cloud/machines/refresh`` re-lists before answering. Every successful listing runs
+:func:`hermes_cli.cloud_agents.sync.reconcile`; a failed one keeps the last good machines and changes
+no row. The re-list thread runs with the caller's context copied (profile scope bound): it reads
+only the install bearer it was handed, the root accounts file and the root connections store.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import threading
+import time
+from dataclasses import dataclass, replace
+from typing import Any, Optional
+
+from hermes_cli import gateway_connections as store
+from hermes_cli.cloud_agents import accounts, portal, sync
+from hermes_cli.cloud_agents.accounts import Account
+from hermes_cli.cloud_agents.portal import CloudAgentsError, Session
+from hermes_cli.cloud_agents.self_id import SelfIdentity
+
+STALE_AFTER_S = 60.0
+SNAPSHOT_WAIT_S = 1.0
+
+
+@dataclass(frozen=True)
+class AccountListing:
+    machines: tuple[dict, ...] = ()
+    org: Optional[dict] = None
+    listed_at: Optional[float] = None
+    error: Optional[str] = None
+    loading: bool = False
+
+
+_listings: dict[str, AccountListing] = {}
+_relisting: dict[str, threading.Thread] = {}
+_lock = threading.Lock()
+#: Accounts whose portal refused the machine-pass exchange (``exchange_unsupported``).
+no_exchange: set[str] = set()
+
+
+def listing(account_id: str) -> AccountListing:
+    with _lock:
+        return _listings.get(account_id, AccountListing())
+
+
+def _store(account_id: str, value: AccountListing) -> None:
+    with _lock:
+        _listings[account_id] = value
+
+
+def _rekeyed(account: Account, org: Optional[dict]) -> Account:
+    """The install account once its listing names its team (its token may carry no org claim)."""
+    if account.source != "install" or not org:
+        return account
+    accounts.remember_install_org(account.user_id, org)
+    return replace(account, id=accounts.account_key(account.user_id, org["id"]), org=org)
+
+
+def ingest(account: Account, body: dict[str, Any], is_self: SelfIdentity) -> Account:
+    """Record one successful ``discover`` answer and sync its machines; the (re-keyed) account."""
+    account = _rekeyed(account, body.get("org"))
+    machines = tuple(body.get("agents") or ())
+    _store(account.id, AccountListing(machines=machines, org=body.get("org") or account.org, listed_at=time.time()))
+    team = ((body.get("org") or account.org or {}).get("name")) or ""
+    sync.reconcile(sync.Listing(account.id, team, machines), is_self.matches)
+    return account
+
+
+def _session(account: Account, session: Optional[Session]) -> Session:
+    return session if session is not None else accounts.added_session(account.id)
+
+
+def relist(account: Account, session: Optional[Session], is_self: SelfIdentity) -> Account:
+    """List *account*'s machines now. A failure is recorded on its listing, never raised."""
+    previous = listing(account.id)
+    _store(account.id, replace(previous, loading=True))
+    try:
+        body = portal.discover(_session(account, session))
+        if body.get("needsOrgSelection"):
+            raise CloudAgentsError("This sign-in is not pinned to one team. Sign in again.", 409,
+                                   "org_selection_required")
+        return ingest(account, body, is_self)
+    except (CloudAgentsError, store.ConnectionStoreError, store.ConnectionStoreBusy) as exc:
+        _store(account.id, replace(previous, loading=False, error=str(exc)))
+        return account
+
+
+def _start_relist(account: Account, session: Optional[Session], is_self: SelfIdentity) -> Optional[threading.Thread]:
+    with _lock:
+        running = _relisting.get(account.id)
+        if running is not None and running.is_alive():
+            return running
+        thread = threading.Thread(target=contextvars.copy_context().run, args=(relist, account, session, is_self),
+                                  name=f"cloud-relist-{account.id}", daemon=True)
+        _relisting[account.id] = thread
+    thread.start()
+    return thread
+
+
+def _stale(account_id: str, now: float) -> bool:
+    listed = listing(account_id).listed_at
+    return listed is None or now - listed > STALE_AFTER_S
+
+
+def snapshot(is_self: SelfIdentity) -> dict[str, Any]:
+    """Cached listings; stale ones re-list in the background (this waits for them at most 1 s)."""
+    pairs = accounts.sessions()
+    now = time.time()
+    threads = [t for a, s in pairs if _stale(a.id, now) and (t := _start_relist(a, s, is_self))]
+    deadline = time.monotonic() + SNAPSHOT_WAIT_S
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    return build(is_self)
+
+
+def refresh(account_id: Optional[str], is_self: SelfIdentity) -> dict[str, Any]:
+    for account, session in accounts.sessions():
+        if account_id in (None, "", account.id):
+            relist(account, session, is_self)
+    return build(is_self)
+
+
+def _connection_id(rows: list[dict], account_id: str, machine: dict) -> Optional[str]:
+    url = sync.url_key(machine.get("dashboardUrl"))
+    own = next((c for c in rows if c.get("cloudAccountId") == account_id and c.get("cloudMachineId") == machine["id"]),
+               None) or next((c for c in rows if url and sync.url_key(c.get("url")) == url), None)
+    return own["id"] if own else None
+
+
+def _machine(machine: dict, account_id: str, rows: list[dict], is_self: SelfIdentity) -> dict[str, Any]:
+    mine = is_self.matches(machine)
+    return {**machine, "accountId": account_id, "connectionId": None if mine else _connection_id(rows, account_id, machine),
+            "missing": False, "self": mine,
+            "asleep": machine.get("isSleeping") is True or machine.get("status") != "RUNNING"}
+
+
+def _missing(row: dict, account_id: str) -> dict[str, Any]:
+    return {"id": row["cloudMachineId"], "name": row.get("name") or row["label"], "status": "UNKNOWN",
+            "dashboardUrl": row.get("url"), "dashboardGatewayState": "unknown", "isSleeping": None,
+            "health": "UNKNOWN", "accountId": account_id, "connectionId": row["id"], "missing": True,
+            "self": False, "asleep": True}
+
+
+def _state(entry: AccountListing) -> str:
+    if entry.loading:
+        return "loading"
+    if entry.error:
+        return "error"
+    return "ready" if entry.listed_at is not None else "idle"
+
+
+def _account_snapshot(account: Account, rows: list[dict], is_self: SelfIdentity) -> dict[str, Any]:
+    entry = listing(account.id)
+    machines = [_machine(m, account.id, rows, is_self) for m in entry.machines]
+    if entry.listed_at is not None:
+        machines += [_missing(r, account.id) for r in sync.missing_rows({"connections": rows}, account.id,
+                                                                        (m["id"] for m in entry.machines))]
+    return {"account": {**account.public(), "org": entry.org or account.org, "canCreate": True,
+                        "canConnect": account.id not in no_exchange},
+            "machines": machines, "state": _state(entry), "error": entry.error,
+            "listedAt": int(entry.listed_at * 1000) if entry.listed_at else None}
+
+
+def build(is_self: SelfIdentity) -> dict[str, Any]:
+    rows = store.read_registry()["connections"]
+    pairs = accounts.sessions()
+    return {"portalBaseUrl": accounts.portal_base_url(),
+            "accounts": [_account_snapshot(a, rows, is_self) for a, _s in pairs],
+            "self": {"machineId": is_self.machine_id}}
+
+
+def forget(account_id: str) -> None:
+    with _lock:
+        _listings.pop(account_id, None)
+    no_exchange.discard(account_id)

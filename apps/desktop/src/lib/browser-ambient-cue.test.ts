@@ -445,6 +445,122 @@ describe('browser ambient cue deduplication', () => {
       await vi.advanceTimersByTimeAsync(30)
       expect(await fallbackAfterIdb).toBe(false)
     })
+
+    it('arbitrates overlapping fallback contention and in-flight IndexedDB commit to a single winner and rolls back on abort', async () => {
+      vi.useFakeTimers()
+      stubBroadcastChannels()
+      const clock = 45_000
+
+      // 1. Tab A fails IndexedDB open and enters its 25 ms BroadcastChannel contention window.
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        value: {
+          open: vi.fn(() => {
+            throw new DOMException('Transient IDB failure', 'AbortError')
+          })
+        }
+      })
+      const tabA = createArbiter({ basePath: '/overlap', contentionWindowMs: 25, now: () => clock, tabId: 'tab-a' })
+      const claimA = tabA.claim('speak:turn:overlap')
+
+      // 2. While Tab A is still contending, Tab B starts an IndexedDB transaction paused before tx.oncomplete.
+      const idbStores = new Map<string, Map<string, unknown>>([['ledgers', new Map()]])
+      let releaseCommit!: () => void
+      let abortTx!: () => void
+      let holdNextCommit = true
+
+      const pausedDb = {
+        close: vi.fn(),
+        createObjectStore: (name: string) => {
+          idbStores.set(name, new Map())
+
+          return {}
+        },
+        objectStoreNames: { contains: (name: string) => idbStores.has(name) },
+        onclose: null as (() => void) | null,
+        onversionchange: null as (() => void) | null,
+        transaction: (storeName: string) => {
+          const tx: Record<string, unknown> = { error: null, onabort: null, oncomplete: null, onerror: null }
+          const getQueue: Array<{ key: string; req: Record<string, unknown> }> = []
+          const store = {
+            delete: (k: string) => {
+              idbStores.get(storeName)?.delete(k)
+
+              return {}
+            },
+            get: (k: string) => {
+              const req: Record<string, unknown> = { onsuccess: null, result: undefined }
+              getQueue.push({ key: k, req })
+
+              return req
+            },
+            put: (v: unknown, k: string) => {
+              idbStores.get(storeName)?.set(k, structuredClone(v))
+
+              return {}
+            }
+          }
+          tx.objectStore = () => store
+
+          queueMicrotask(() => {
+            for (const item of getQueue) {
+              const existing = idbStores.get(storeName)?.get(item.key)
+              item.req.result = existing === undefined ? undefined : structuredClone(existing)
+              ;(item.req.onsuccess as (() => void) | null)?.()
+            }
+
+            if (holdNextCommit) {
+              releaseCommit = () => (tx.oncomplete as (() => void) | null)?.()
+              abortTx = () => (tx.onabort as (() => void) | null)?.()
+            } else {
+              ;(tx.onabort as (() => void) | null)?.()
+            }
+          })
+
+          return tx
+        }
+      }
+
+      Object.defineProperty(window, 'indexedDB', {
+        configurable: true,
+        value: {
+          open: vi.fn(() => {
+            const req: Record<string, unknown> = {
+              error: null,
+              onblocked: null,
+              onerror: null,
+              onsuccess: null,
+              onupgradeneeded: null,
+              result: pausedDb
+            }
+            queueMicrotask(() => (req.onsuccess as (() => void) | null)?.())
+
+            return req
+          })
+        }
+      })
+
+      const tabB = createArbiter({ basePath: '/overlap', contentionWindowMs: 25, now: () => clock, tabId: 'tab-b' })
+      const claimB = tabB.claim('speak:turn:overlap')
+
+      // Flush microtasks so Tab B runs getReq.onsuccess, then let Tab A's contention timer finish before tx.oncomplete.
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(30)
+      releaseCommit()
+
+      const [aWon, bWon] = await Promise.all([claimA, claimB])
+      expect(Number(aWon) + Number(bWon)).toBe(1)
+
+      // 3. If an IndexedDB transaction aborts after getReq.onsuccess, its speculative storage mirror is rolled back
+      // so the caller's fallback path still wins rather than poisoning itself.
+      holdNextCommit = false
+      const abortedClaim = tabB.claim('speak:turn:aborted-tx')
+      await vi.advanceTimersByTimeAsync(35)
+      expect(await abortedClaim).toBe(true)
+      expect(abortTx).toBeTypeOf('function')
+    })
   })
 
   describe('fallback without IndexedDB (BroadcastChannel + localStorage)', () => {

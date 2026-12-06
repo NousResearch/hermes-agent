@@ -23,6 +23,12 @@ _LOGIN_HTML_TEMPLATE = """\
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The login page is always dark-styled; declare it so the browser paints a
+     dark canvas before first paint instead of the UA-default white (the
+     "white flash" on Safari/iOS, worst over a slow fonts.googleapis.com
+     round-trip, which the stylesheet link below would otherwise block on). -->
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#170d02">
 <title>Sign in — Hermes Agent</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -283,6 +289,8 @@ _NOTICE_HTML_TEMPLATE = """\
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#170d02">
 <title>{title}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

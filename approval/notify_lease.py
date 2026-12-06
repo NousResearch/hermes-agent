@@ -72,6 +72,7 @@ def acquire(session_key):
         notifier = approval._gateway_notify_cbs.get(session_key)
         had_client = notifier is not None
         if had_client:
+            # health: allow PLC0415 -- the canonical API session stack is a gateway process's; only a registered notifier reaches it
             from gateway.session_api_turn import api_turn_unwatched
             had_client = not api_turn_unwatched()  # a canonical API turn registers one with no client watching
         lease = NotifyLease(session_key, getattr(notifier, "background_notify", None), had_client=had_client)

@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
+from agent.redact import redact_approval_display
 from approval import context as approval_context
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
@@ -39,6 +40,7 @@ from approval.floors import (
     _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
+from approval.notify_lease import current as current_notify_lease, stranded_denial
 from approval.provenance import allowlisted_result, preapproved_result
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
@@ -1611,7 +1613,6 @@ def _whole_script_decision(gate: _GateSpec, pattern_key: str, description: str, 
     # Smart mode: an APPROVE only suppresses the redundant whole-script prompt; the per-call terminal() guards still
     # run independently. The gateway renders the pending payload to Discord/Slack, so the script body is redacted for
     # display; the raw code is what gets assessed and run.
-    from agent.redact import redact_approval_display
     return _human_decision(
         gate, command=f"{pattern_key} <<'PY'\n{code}\nPY", description=description, pattern_key=pattern_key,
         pattern_keys=[pattern_key], session_key=session_key,
@@ -1637,9 +1638,8 @@ def _stranded_api_child_denial() -> dict | None:
         return None
     if approval_context._is_single_query_approval_context() or approval_context._is_cron_approval_context():
         return None
-    from approval.notify_lease import current, stranded_denial
     session_key = get_current_session_key()
-    lease = current(session_key)
+    lease = current_notify_lease(session_key)
     if lease is None or not lease.had_client:
         return None
     return stranded_denial(session_key, True, "code", "browser_exec", _BROWSER_EXEC_DESCRIPTION)
@@ -1648,11 +1648,11 @@ def _stranded_api_child_denial() -> dict | None:
 def _api_turn_unwatched() -> bool:
     """A canonical API turn no client watches (its TurnRunner notifier answers nothing). A background child keeps
     what its lease recorded at dispatch: its parent's client stops watching when that turn ends."""
+    # health: allow PLC0415 -- the canonical API session stack (~0.24s, ~360 modules) is a gateway process's; a CLI never needs it
     from gateway.session_api_turn import api_turn_unwatched
     if not api_turn_unwatched():
         return False
-    from approval.notify_lease import current
-    lease = current(get_current_session_key())
+    lease = current_notify_lease(get_current_session_key())
     return lease is None or not lease.had_client
 
 

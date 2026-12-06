@@ -25,11 +25,15 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
+from agent.redact import redact_sensitive_text
+from approval.gate import check_browser_exec_guard
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
+from tools.context import clear_current_thread_interrupt
+from tools.registry import tool_error
 from browser.lightpanda import merge_sane_path
 from utils import is_truthy_value
 
@@ -799,11 +803,9 @@ def _launch_refusal(code: str, session: str, task_id: Optional[str]) -> tuple[Op
     the code, and what it loads from the workspace first, as Python on this host whatever browser
     it drives, so all of it is approved like an execute_code script (#157913).
     """
-    from tools.registry import tool_error
     if session and not _SESSION_RE.match(session):
         return tool_error(f"Invalid session name {session!r}: use 1-64 letters, digits, "
                           "dashes, or underscores (e.g. 'r7k2')."), None
-    from approval.gate import check_browser_exec_guard
     shown: list[tuple] = []
 
     def script() -> str:
@@ -820,7 +822,6 @@ def _launch_refusal(code: str, session: str, task_id: Optional[str]) -> tuple[Op
                           **({"user_summary": guard["user_summary"]} if guard.get("user_summary") else {})), None
     if guard.get("user_approved"):
         # A stale interrupt bit from the approval wait must not kill the just-approved run.
-        from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
     return None, (shown[-1] if shown else None)
 
@@ -829,7 +830,6 @@ def _workspace_changed_refusal(task_id: Optional[str], approved: tuple) -> Optio
     """Refusal when the workspace files differ, byte for byte, from the ones that were approved. Another call (a
     delegated child, a background job) can rewrite them while the prompt waits or the route is set up; checked
     just before the harness starts, so what runs is what was shown."""
-    from tools.registry import tool_error
     try:
         unchanged = _workspace_files(task_id) == approved
     except _UnshowableWorkspaceFile as exc:
@@ -874,7 +874,6 @@ def _env_listing(text: str) -> str:
     ``KEY=value`` per line it would set, comments and lines without ``=`` dropped. Each line is redacted on its
     own, so masking a secret value cannot swallow a neighbouring line; the listing also goes to the smart
     approver's model and onto a chat card, and these values were never shown to either."""
-    from agent.redact import redact_sensitive_text
     shown, seen = [], set()
     quote = None  # the quote a value opened on an earlier line and has not closed yet
     for line in text.splitlines():

@@ -703,6 +703,14 @@ override-dependencies = [
   # Remove this line when misaki drops it or a 3.14-capable release fits.
   "spacy-curated-transformers; sys_platform == 'never'",
 ]
+# filelock 4.2.6 carries 30 published advisories (lock files double-held or
+# bypassed, symlinked paths overwritten; mostly multi-user Unix), all fixed in
+# 4.3.0. It reaches installs only through optional extras (voice,
+# stt-whisper, kittentts, trace-upload) via huggingface-hub and torch, which
+# declare it unpinned (`filelock`, `filelock>=3.10.0`), so a constraint floor
+# is enough — no requirement needs overriding. exclude-newer holds the lock
+# at 4.3.2 until 4.3.3 clears the 3-day window.
+constraint-dependencies = ["filelock>=4.3.0,<5"]
 # Release-age check: Hermes's dependencies must be at least 3 days old when Hermes
 # locks them. It runs where uv.lock is resolved (`hermes pm lock`, and CI's lock
 # check), never on users' machines: PM installs from this vetted lock and drops the

@@ -1886,6 +1886,7 @@ TERMINAL_CONFIG_ENV_MAP = {
             "docker_image", "docker_forward_env", "modal_image",
             "daytona_image", "vercel_runtime", "vercel_image", "ssh_host", "ssh_user", "ssh_port", "ssh_key",
             "container_cpu", "container_memory", "container_disk", "container_persistent",
+            "local_memory_max_mb", "local_memory_swap_max_mb",
             "docker_volumes", "docker_env", "docker_mount_cwd_to_workspace", "docker_network",
             "docker_extra_args", "docker_shm_size", "docker_run_as_host_user", "docker_snap_compat",
             "docker_persist_across_processes", "docker_shared_container_key",
@@ -1898,6 +1899,8 @@ def _terminal_env_value(value: Any) -> str:
 
 def _terminal_config_value_is_bridgeable(key: str, value: Any) -> bool:
     """Return whether a terminal config value owns its mirrored env var."""
+    if key in {"local_memory_max_mb", "local_memory_swap_max_mb"} and value == "":
+        return False
     return not (key == "cwd" and str(value or "").strip() in {".", "auto", "cwd"})
 
 

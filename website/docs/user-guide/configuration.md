@@ -350,7 +350,28 @@ The default. Commands run directly on your machine with no isolation. No special
 ```yaml
 terminal:
   backend: local
+  local_memory_max_mb: ""  # Optional foreground-command limit in MiB
 ```
+
+On Linux hosts with a working systemd user manager, set
+`local_memory_max_mb` to a positive integer to run foreground local commands
+in transient systemd scopes with `MemoryMax`. The default is unset and does not
+add a foreground memory cap; the supervised gateway's existing uncapped
+foreground scope remains in place. If systemd user scopes are
+unavailable, Hermes falls back to direct spawning. A configured limit
+can tighten but never widen the native safe worker bound (enclosing cgroup,
+half physical RAM, maximum 4 GiB). The same memory setting also tightens the
+existing background worker cap when it is at least 64 MiB; background scope
+ownership and cleanup remain unchanged. An empty setting does not override an
+existing `TERMINAL_LOCAL_MEMORY_MAX_MB` environment variable; set the value to
+`0` to explicitly disable the foreground cap and the worker override.
+
+`local_memory_swap_max_mb` is optional: unset inherits the host swap policy,
+`0` disables swap in guarded foreground scopes, and a positive integer limits
+swap in MiB. It does not change native background swap policy. If a scope
+cannot be spawned, Hermes retries direct spawning once; an already-launched
+wrapper is never replayed, even if it fails. This is a best-effort resource
+boundary, not a fail-closed security sandbox.
 
 By default, local tool subprocesses keep your real OS-user `HOME`. This lets
 external CLIs such as `git`, `ssh`, `gh`, `az`, `npm`, Claude Code, and Codex

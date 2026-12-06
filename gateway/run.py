@@ -1855,6 +1855,8 @@ def _bridge_terminal_config_to_env(_terminal_cfg: dict) -> None:
         "ssh_key": "TERMINAL_SSH_KEY",
         "container_cpu": "TERMINAL_CONTAINER_CPU",
         "container_memory": "TERMINAL_CONTAINER_MEMORY",
+        "local_memory_max_mb": "TERMINAL_LOCAL_MEMORY_MAX_MB",
+        "local_memory_swap_max_mb": "TERMINAL_LOCAL_MEMORY_SWAP_MAX_MB",
         "container_disk": "TERMINAL_CONTAINER_DISK",
         "container_persistent": "TERMINAL_CONTAINER_PERSISTENT",
         "docker_volumes": "TERMINAL_DOCKER_VOLUMES",
@@ -1874,6 +1876,10 @@ def _bridge_terminal_config_to_env(_terminal_cfg: dict) -> None:
         if _cfg_key not in _terminal_cfg:
             continue
         _val = _terminal_cfg[_cfg_key]
+        # Generated empty defaults must not erase the pre-existing worker
+        # override from .env. Use 0 to explicitly disable the memory cap.
+        if _cfg_key in {"local_memory_max_mb", "local_memory_swap_max_mb"} and _val == "":
+            continue
         if _cfg_key == "cwd":
             # Placeholders (".", "auto", "cwd") resolve to Path.home() later; only explicit paths bridge.
             if str(_val) in {".", "auto", "cwd"}:

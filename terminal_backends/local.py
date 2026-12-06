@@ -1320,6 +1320,21 @@ def _warn_foreground_scope_degraded(detail: str) -> None:
     logger.warning("%s; %s", detail, _FOREGROUND_DEGRADED_CONSEQUENCE)
 
 
+def _local_memory_limit(name: str, *, allow_zero: bool = False) -> int | None:
+    """Parse an optional MiB limit; zero is meaningful only for swap."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("Ignoring invalid %s=%r; expected an integer", name, raw)
+        return None
+    if value < 0 or (value == 0 and not allow_zero):
+        return None
+    return value * 1024 * 1024
+
+
 def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], str | None, dict]":
     """Wrap *args* in a transient ``systemd-run --user --scope`` when this process is the
     supervised gateway on Linux.
@@ -1331,14 +1346,13 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
     succeeded. Every helper used here fails closed, so a fallback leaves the command
     unwrapped (``unit_name is None``).
     """
-    if _IS_WINDOWS:
+    if _IS_WINDOWS or not systemd_scope._IS_LINUX:
         return args, None, run_env
-    # Same gate and order as ``restart_safe_gateway_child_argv``: only a systemd-managed
-    # gateway has a user manager to scope into (an s6/Docker supervised gateway has none and
-    # must not warn), and the free env check runs before the gateway-identity probe.
-    if not (systemd_scope._IS_LINUX and os.environ.get("INVOCATION_ID")):
-        return args, None, run_env
-    if not systemd_scope._is_supervised_gateway_process():
+    memory_max = _local_memory_limit("TERMINAL_LOCAL_MEMORY_MAX_MB")
+    # Keep the native gateway scope even without a configured cap. Outside the
+    # supervised gateway, only opt-in commands are scoped.
+    if memory_max is None and not (os.environ.get("INVOCATION_ID") and
+                                   systemd_scope._is_supervised_gateway_process()):
         return args, None, run_env
     # Past this point the command is *meant* to be isolated, so every fallback is a
     # degraded failure domain and must be reported (once), not silently degraded.
@@ -1363,10 +1377,15 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
     # Random, not a counter: a scope leaked past a restart must not collide with a later
     # gateway that reuses the same PID ("Unit ... already exists").
     suffix = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
-    # Own cgroup only, no worker MemoryMax: a foreground build may legitimately need
-    # more than the background cap; the isolation alone protects the gateway.
-    scoped = systemd_scope._build_systemd_scope_argv(inner, unit_suffix=suffix, prefix=_FOREGROUND_SCOPE_PREFIX,
-                                                     memory_max=False)
+    # Preserve the uncapped native foreground scope by default. An explicit cap
+    # can tighten, but never widen, the native worker safety bound.
+    scoped = systemd_scope._build_systemd_scope_argv(
+        inner, unit_suffix=suffix, prefix=_FOREGROUND_SCOPE_PREFIX,
+        memory_max=memory_max is not None,
+        memory_max_bytes=min(memory_max, systemd_scope._worker_memory_max_bytes()) if memory_max is not None else None,
+        memory_swap_max_bytes=_local_memory_limit("TERMINAL_LOCAL_MEMORY_SWAP_MAX_MB", allow_zero=True)
+        if memory_max is not None else None,
+    )
     if scoped == inner:
         _warn_foreground_scope_degraded("no systemd-run wrapper could be built")
         return args, None, run_env
@@ -1579,15 +1598,29 @@ class LocalEnvironment(BaseEnvironment):
             # Foreground parity with the background scope: an OOM/limit breach inside the
             # command must not take the gateway cgroup (and the messaging control plane)
             # down with it. See #70716.
+            direct_env = run_env
             scoped_args, scope_unit, run_env = _foreground_scope_argv(args, run_env)
-            proc = subprocess.Popen(
-                scoped_args, text=True, env=run_env, encoding="utf-8", errors="replace",
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
-                # detached-spawn: ok — owned via own_process_groups right below
-                start_new_session=True, cwd=self._spawn_cwd(),
-                pass_fds=tuple(fd for fd in (secret_fd, source_fd, restore_fd) if fd >= 0),
-                creationflags=windows_hide_flags() if _IS_WINDOWS else 0)
+
+            def spawn(argv, env):
+                return subprocess.Popen(
+                    argv, text=True, env=env, encoding="utf-8", errors="replace",
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+                    # detached-spawn: ok — owned via own_process_groups right below
+                    start_new_session=True, cwd=self._spawn_cwd(),
+                    pass_fds=tuple(fd for fd in (secret_fd, source_fd, restore_fd) if fd >= 0),
+                    creationflags=windows_hide_flags() if _IS_WINDOWS else 0)
+
+            try:
+                proc = spawn(scoped_args, run_env)
+            except OSError:
+                if scope_unit is None:
+                    raise
+                # Popen did not return a process, so the command cannot have run.
+                # Never replay a returned wrapper, even if it later fails.
+                logger.warning("Could not spawn foreground scope; retrying directly", exc_info=True)
+                scope_unit = None
+                proc = spawn(args, direct_env)
         except BaseException:  # a ValueError/KeyboardInterrupt from Popen strands the file too
             if command_file is not None:
                 with contextlib.suppress(OSError):

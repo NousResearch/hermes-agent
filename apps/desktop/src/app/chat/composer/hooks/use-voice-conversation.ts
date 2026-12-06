@@ -18,7 +18,13 @@ import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { isTtsEcho } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $autoSpeakReplies, $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
+import {
+  $autoSpeakReplies,
+  $bargeInEnabled,
+  $bargeInThresholdMultiplier,
+  $spokenVoiceConversations,
+  $voiceSilenceMs
+} from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
 
@@ -1064,10 +1070,11 @@ export function useVoiceConversation({
 
       const response = pendingResponse()
 
-      // "Read replies aloud" off (#44263): Voice Chat is STT-only — the reply
-      // stays text on screen, the loop consumes it and re-arms the mic for
-      // the next turn without ever starting TTS.
-      if (response && !$autoSpeakReplies.get()) {
+      // "Speak in Chained Voice Chat even when read-aloud is off" is an
+      // explicit opt-in; otherwise this follows the global Desktop read-aloud
+      // preference. When both are off, the reply stays text on screen, the
+      // loop consumes it and re-arms the mic without starting TTS.
+      if (response && !$autoSpeakReplies.get() && !$spokenVoiceConversations.get()) {
         awaitingSpokenResponseRef.current = false
         dropSpeechSession()
         consumePendingResponse()

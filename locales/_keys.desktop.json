@@ -3432,6 +3432,8 @@
     "settings.config.notSet",
     "settings.config.searchPlaceholder",
     "settings.config.showOptions",
+    "settings.config.spokenVoiceConversationsDesc",
+    "settings.config.spokenVoiceConversationsTitle",
     "settings.config.systemDefault",
     "settings.config.toolsetsWipeConfirm",
     "settings.config.voiceShortcutHintDesc",

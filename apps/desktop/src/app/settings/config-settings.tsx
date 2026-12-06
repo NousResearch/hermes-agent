@@ -33,7 +33,12 @@ import { normalizeProfileKey } from '@/store/profile'
 import { repoDiscoveryPolicyFromConfig, repoDiscoveryPolicySignature, scanAndRecordRepos } from '@/store/projects'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
-import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
+import {
+  $autoSpeakReplies,
+  $spokenVoiceConversations,
+  setAutoSpeakReplies,
+  setSpokenVoiceConversations
+} from '@/store/voice-prefs'
 import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
@@ -275,6 +280,7 @@ function ConfigSettingsInner({
   } = useHermesConfigRecord(requestScope)
 
   const desktopReadAloud = useStore($autoSpeakReplies)
+  const spokenVoiceConversations = useStore($spokenVoiceConversations)
 
   const {
     data: schemaResponse,
@@ -791,6 +797,12 @@ function ConfigSettingsInner({
             description={c.desktopReadAloudDesc}
             label={c.desktopReadAloudTitle}
             onChange={on => void setAutoSpeakReplies(on)}
+          />
+          <ToggleRow
+            checked={spokenVoiceConversations}
+            description={c.spokenVoiceConversationsDesc}
+            label={c.spokenVoiceConversationsTitle}
+            onChange={on => void setSpokenVoiceConversations(on)}
           />
           <ListRow description={c.voiceShortcutHintDesc} title={c.voiceShortcutHintTitle} />
         </SettingsCard>

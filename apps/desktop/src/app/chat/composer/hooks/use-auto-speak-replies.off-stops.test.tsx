@@ -11,7 +11,7 @@ import { assistantTextPart, type ChatMessage } from '@/lib/chat-messages'
 import { clearSpokenRepliesForTests } from '@/lib/spoken-reply'
 import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
 import { setVoicePlaybackState } from '@/store/voice-playback'
-import { $autoSpeakReplies } from '@/store/voice-prefs'
+import { $autoSpeakReplies, $spokenVoiceConversations } from '@/store/voice-prefs'
 
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
@@ -69,6 +69,7 @@ describe('turning read-aloud off stops the reply being read', () => {
     clearSpokenRepliesForTests()
     clearOwnedSpeechTurnsForTests()
     $autoSpeakReplies.set(false)
+    $spokenVoiceConversations.set(true)
     setVoicePlaybackState({ ...IDLE })
     vi.clearAllMocks()
   })
@@ -95,6 +96,17 @@ describe('turning read-aloud off stops the reply being read', () => {
 
     expect($autoSpeakReplies.get()).toBe(false)
     expect(stopVoicePlayback).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps ordinary auto-read-aloud silent when chained voice speech is enabled', async () => {
+    $spokenVoiceConversations.set(true)
+    $autoSpeakReplies.set(false)
+    const $messages = mountReading()
+
+    act(() => $messages.set([reply('ordinary-reply')]))
+
+    await waitFor(() => expect(playSpeechText).not.toHaveBeenCalled())
+    expect($autoSpeakReplies.get()).toBe(false)
   })
 
   it('leaves a reply the user started from its own button playing', async () => {

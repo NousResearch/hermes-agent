@@ -53,6 +53,10 @@ def test_a_machine_pass_works_on_its_own_and_a_browser_logins_token_does_not(gat
         look_alike = _mint_token(rsa_keypair, extra_claims={**PASSES[source], **foreign})
         assert not portal.issued_to_native_app(token=look_alike)
 
+    # Admitted is not trusted: a native-marked pass that fails verification is still refused.
+    for broken in ({"ttl_seconds": -60}, {"scope": "inference:invoke"}):
+        _refused(gated.browser().get("/api/auth/me", headers=_bearer(_mint_token(rsa_keypair, extra_claims=PASSES[source], **broken))))
+
 
 def test_a_machine_pass_opens_the_gateway_socket_and_a_browser_logins_token_does_not(gated, portal, rsa_keypair):
     assert _gateway_socket_with(gated, _mint_token(rsa_keypair, extra_claims=PASSES["desktop"])) is None

@@ -301,6 +301,7 @@ update_committed_after_exit() { # -> 0 iff this run's receipt shows the commit p
     [ "$(receipt_json_field "$f" correlation_id)" = "$UPDATE_CORRELATION" ] || continue
     [ -n "$(receipt_json_field "$f" finished_at)" ] || continue
     outcome="$(receipt_json_field "$f" outcome)"
+    [ -n "$outcome" ] || continue # cut off before its outcome: as unreadable as a missing file
     case "$outcome" in success|partial|interrupted) RECEIPT_OUTCOME="$outcome"; return 0 ;; esac
     return 1
   done

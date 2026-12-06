@@ -82,8 +82,6 @@ describe('isRestatedPrLabel', () => {
     '',
     'https://github.com/NousResearch/hermes-agent/pull/164443',
     'github.com/NousResearch/hermes-agent/pull/164443/files',
-    'NousResearch/hermes-agent#164443',
-    'nousresearch/Hermes-Agent#164443',
     '#164443',
     'PR #164443',
     'pr#164443'
@@ -91,8 +89,24 @@ describe('isRestatedPrLabel', () => {
     expect(isRestatedPrLabel(label, ref)).toBe(true)
   })
 
-  it.each(['discussion_r4809715896', 'my fix', 'other/repo#164443', '#12', 'PR #1644430'])('keeps %j', label => {
+  // `owner/repo#N` tells apart PRs of different repositories in one message, so it stays.
+  it.each([
+    'discussion_r4809715896',
+    'my fix',
+    'other/repo#164443',
+    'NousResearch/hermes-agent#164443',
+    'nousresearch/Hermes-Agent#164443',
+    '#12',
+    'PR #1644430'
+  ])('keeps %j', label => {
     expect(isRestatedPrLabel(label, ref)).toBe(false)
+  })
+
+  it('keeps an explicit other/repo#N label on that repository\'s own link', () => {
+    const other = parseGithubPrUrl('https://github.com/other/repo/pull/42')!
+
+    expect(isRestatedPrLabel('other/repo#42', other)).toBe(false)
+    expect(isRestatedPrLabel('#42', other)).toBe(true)
   })
 })
 
@@ -230,6 +244,109 @@ describe('loadGithubPrPreview', () => {
       setApiRequestConnection(null)
       setApiRequestProfile(null)
     }
+  })
+
+  it('a tile on another gateway without its own profile does not inherit the window profile', () => {
+    setApiRequestConnection('local')
+    setApiRequestProfile('work')
+
+    try {
+      // Same gateway (by pin or by identity): the window's profile still applies.
+      expect(githubPrOwnerFor({ connectionId: 'local' })).toEqual({
+        connectionId: 'local',
+        identity: 'local',
+        profile: 'work'
+      })
+      expect(githubPrOwnerFor({ connectionId: 'local', profile: null })).toEqual({
+        connectionId: 'local',
+        identity: 'local',
+        profile: 'work'
+      })
+      // Another gateway: its default profile, never the window's `work`.
+      expect(githubPrOwnerFor({ connectionId: 'remote-1' })).toEqual({
+        connectionId: 'remote-1',
+        identity: 'remote-1',
+        profile: null
+      })
+      expect(githubPrOwnerFor({ connectionId: 'remote-1', profile: null })).toEqual({
+        connectionId: 'remote-1',
+        identity: 'remote-1',
+        profile: null
+      })
+    } finally {
+      setApiRequestConnection(null)
+      setApiRequestProfile(null)
+    }
+  })
+
+  it('a cross-gateway tile sends no profile with its lookup', async () => {
+    setApiRequestConnection('local')
+    setApiRequestProfile('work')
+
+    try {
+      api.mockResolvedValueOnce(PREVIEW)
+      expect((await loadGithubPrPreview(ref, githubPrOwnerFor({ connectionId: 'remote-1' }))).status).toBe('ready')
+      expect(api.mock.calls[0][0].connectionId).toBe('remote-1')
+      expect(api.mock.calls[0][0]).not.toHaveProperty('profile')
+    } finally {
+      setApiRequestConnection(null)
+      setApiRequestProfile(null)
+    }
+  })
+
+  it('keeps at most four lookups in flight and drains the rest in order', async () => {
+    const pending: Array<{ path: string; resolve: (value: unknown) => void; reject: (error: Error) => void }> = []
+    let inFlight = 0
+    let peak = 0
+
+    api.mockImplementation(({ path }: { path: string }) => {
+      inFlight += 1
+      peak = Math.max(peak, inFlight)
+
+      return new Promise((resolve, reject) => {
+        pending.push({
+          path,
+          reject: error => {
+            inFlight -= 1
+            reject(error)
+          },
+          resolve: value => {
+            inFlight -= 1
+            resolve(value)
+          }
+        })
+      })
+    })
+
+    const numbers = Array.from({ length: 10 }, (_, i) => i + 1)
+    const lookups = numbers.map(number => loadGithubPrPreview({ ...ref, number }))
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+
+    await flush()
+    expect(api).toHaveBeenCalledTimes(4)
+
+    // A failure frees its slot just like an answer does.
+    pending.shift()!.reject(new Error('502 GitHub is unavailable'))
+
+    while (pending.length) {
+      await flush()
+      const next = pending.shift()!
+      next.resolve({ ...PREVIEW, number: Number(/number=(\d+)/.exec(next.path)![1]) })
+      expect(inFlight).toBeLessThanOrEqual(4)
+    }
+
+    const entries = await Promise.all(lookups)
+    expect(peak).toBe(4)
+    expect(api).toHaveBeenCalledTimes(10)
+    expect(api.mock.calls.map(([request]) => Number(/number=(\d+)/.exec(request.path)![1]))).toEqual(numbers)
+    expect(entries[0]).toEqual({ retryable: true, status: 'error' })
+    expect(entries.slice(1).every(entry => entry.status === 'ready')).toBe(true)
+
+    // Every slot came back: a fresh burst starts four lookups at once again.
+    api.mockReset()
+    api.mockResolvedValue(PREVIEW)
+    await Promise.all(numbers.map(number => loadGithubPrPreview({ ...ref, number: number + 100 })))
+    expect(api).toHaveBeenCalledTimes(10)
   })
 
   it('resetGithubPrPreviews forgets every cached preview', async () => {

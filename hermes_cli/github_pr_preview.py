@@ -140,6 +140,8 @@ def validate_pr_ref(owner: Any, repo: Any, number: Any) -> tuple[str, str, int]:
 _token_lock = threading.Lock()
 # Per profile scope: (monotonic_ts, token or None).
 _token_cache: dict[tuple[str, str], tuple[float, Optional[str]]] = {}
+# Per profile scope: the ``gh auth token`` probe in flight, shared by concurrent lookups.
+_token_inflight: dict[tuple[str, str], Future] = {}
 
 
 def _scope_id() -> tuple[str, str]:
@@ -176,7 +178,7 @@ def _gh_path() -> Optional[str]:
 # ``gh`` reads these from its environment ahead of its config directory. The process environment is
 # the launch profile's, so they never reach a ``gh`` child as they are.
 _GH_CREDENTIAL_ENV = frozenset(
-    {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_CONFIG_DIR"}
+    {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_CONFIG_DIR", "GH_HOST"}
 )
 
 
@@ -214,14 +216,38 @@ def resolve_token() -> Optional[str]:
     if env:
         return env
     scope = _scope_id()
+    # The lock guards only the dictionaries: ``gh auth token`` (up to ``GH_TIMEOUT_S``) runs outside
+    # it, so one profile's slow probe never parks another profile's lookup. Concurrent lookups of
+    # one profile share a single probe.
     with _token_lock:
-        now = time.monotonic()
         hit = _token_cache.get(scope)
-        if hit and now - hit[0] < TOKEN_TTL_S:
+        if hit and time.monotonic() - hit[0] < TOKEN_TTL_S:
             return hit[1]
+        pending = _token_inflight.get(scope)
+        leader = pending is None
+        if leader:
+            pending = Future()
+            _token_inflight[scope] = pending
+
+    if not leader:
+        try:
+            return pending.result(timeout=GH_TIMEOUT_S * 2)
+        except (FuturesTimeoutError, CancelledError):
+            return None
+
+    token: Optional[str] = None
+    read = False
+    try:
         token = _read_gh_token()
-        _token_cache[scope] = (time.monotonic(), token)
-        return token
+        read = True
+    finally:
+        with _token_lock:
+            if _token_inflight.get(scope) is pending:
+                _token_inflight.pop(scope, None)
+                if read:
+                    _token_cache[scope] = (time.monotonic(), token)
+        pending.set_result(token)
+    return token
 
 
 def _forget_gh_token() -> None:
@@ -361,7 +387,11 @@ def _gh_fetch(owner: str, repo: str, number: int) -> dict:
     gh = _gh_path()
     if not gh:
         raise _UpstreamError(0)
-    proc = bounded_probe_run([gh, "api", f"repos/{owner}/{repo}/pulls/{number}"], timeout=GH_TIMEOUT_S, env=_gh_env())
+    proc = bounded_probe_run(
+        [gh, "api", "--hostname", "github.com", f"repos/{owner}/{repo}/pulls/{number}"],
+        timeout=GH_TIMEOUT_S,
+        env=_gh_env(),
+    )
     if not proc:
         raise _UpstreamError(0)
     if proc.returncode != 0:
@@ -558,6 +588,7 @@ def clear_cache() -> None:
         _inflight.clear()
     with _token_lock:
         _token_cache.clear()
+        _token_inflight.clear()
     with _budget_lock:
         _buckets.clear()
         _cooldowns.clear()

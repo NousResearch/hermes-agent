@@ -1,10 +1,12 @@
 """GitHub PR previews for chat links: validation, credential ladder, state, cache, route."""
 
+import asyncio
 import email.message
 import io
 import threading
 import time
 import urllib.error
+from concurrent.futures import Future
 
 import pytest
 
@@ -18,6 +20,7 @@ _REAL_GH_PATH = g._gh_path
 
 pytest.importorskip("starlette.testclient")
 from starlette.testclient import TestClient
+from tests.waiting import wait_until
 
 
 def _raw(**over):
@@ -289,6 +292,71 @@ def test_gh_token_cache_is_per_profile(monkeypatch):
     assert len(reads) == 2
 
 
+def _resolve_in_thread(home, results):
+    def run():
+        results[home] = _in_scope({}, home, g.resolve_token)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_slow_gh_token_probe_never_blocks_another_profile(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+
+    def read():
+        if g._scope_id()[0] == "/profiles/a":
+            started.set()
+            assert release.wait(5)
+            return "token-a"
+        return "token-b"
+
+    monkeypatch.setattr(g, "_read_gh_token", read)
+    results = {}
+    slow = _resolve_in_thread("/profiles/a", results)
+    try:
+        assert started.wait(2)
+        fast = _resolve_in_thread("/profiles/b", results)
+        fast.join(2)
+        assert not fast.is_alive(), "profile b waited on profile a's gh auth token probe"
+        assert results["/profiles/b"] == "token-b"
+    finally:
+        release.set()
+        slow.join(5)
+    assert results["/profiles/a"] == "token-a"
+
+
+def test_concurrent_token_lookups_of_one_profile_share_one_probe(monkeypatch):
+    release = threading.Event()
+    reads = []
+
+    def read():
+        reads.append(1)
+        assert release.wait(5)
+        return "token-a"
+
+    waiting = []
+
+    class _Probe(Future):
+        def result(self, timeout=None):
+            waiting.append(1)
+            return super().result(timeout)
+
+    monkeypatch.setattr(g, "_read_gh_token", read)
+    monkeypatch.setattr(g, "Future", _Probe)
+    results = [{} for _ in range(4)]
+    threads = [_resolve_in_thread("/profiles/a", out) for out in results]
+    # One thread runs the probe; the other three wait on it rather than on a lock.
+    wait_until(lambda: len(reads) == 1 and len(waiting) == 3, timeout=5)
+    release.set()
+    for thread in threads:
+        thread.join(5)
+    assert reads == [1]
+    assert [out["/profiles/a"] for out in results] == ["token-a"] * 4
+    assert _in_scope({}, "/profiles/a", g.resolve_token) == "token-a"  # cached afterwards
+    assert reads == [1]
+
+
 _LAUNCH_GH_ENV = {
     "GH_TOKEN": "launch-gh-token",
     "GITHUB_TOKEN": "launch-github-token",
@@ -330,6 +398,24 @@ def test_gh_auth_token_and_gh_api_run_with_the_scrubbed_env(monkeypatch):
     assert [cmd for cmd, _ in seen] == ["auth", "api"]
     for _, env in seen:
         assert env is not None and not set(_LAUNCH_GH_ENV) & set(env)
+
+
+def test_gh_api_targets_github_com_whatever_gh_host_says(monkeypatch):
+    monkeypatch.setenv("GH_HOST", "ghe.example.com")
+    monkeypatch.setattr(g, "_gh_path", lambda: "/usr/bin/gh")
+    seen = []
+
+    def fake_run(argv, *, timeout, env=None, **kwargs):
+        seen.append((argv, env))
+
+    monkeypatch.setattr(g, "bounded_probe_run", fake_run)
+    assert "GH_HOST" not in _in_scope({}, "/profiles/work", g._gh_env)
+    with pytest.raises(g._UpstreamError):
+        _in_scope({}, "/profiles/work", lambda: g._gh_fetch("o", "r", 7))
+    argv, env = seen[0]
+    assert argv[1:4] == ["api", "--hostname", "github.com"]
+    assert argv[-1] == "repos/o/r/pulls/7"
+    assert "GH_HOST" not in env
 
 
 def test_gh_is_located_through_the_platform_resolver(monkeypatch):
@@ -823,6 +909,38 @@ def test_route_maps_a_rate_limit_to_429(client, monkeypatch):
     res = client.get("/api/git/github-pr", params={"owner": "o", "repo": "r", "number": "7"})
     assert res.status_code == 429
     assert res.json()["detail"] == "GitHub rate limit reached"
+
+
+def test_route_runs_at_most_four_lookups_at_once(monkeypatch):
+    lock = threading.Lock()
+    running = [0]
+    peak = [0]
+    # Lookups finish in groups of four: with the cap, exactly four run at once; without it, more
+    # threads pile in before a group completes.
+    group = threading.Barrier(4, timeout=5)
+
+    def lookup(owner, repo, number):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        group.wait()
+        with lock:
+            running[0] -= 1
+        return {"number": int(number)}
+
+    monkeypatch.setattr(g, "get_pr_preview", lookup)
+
+    async def burst():
+        return await asyncio.gather(
+            *(git_router.github_pr_preview_route("o", "r", str(n)) for n in range(1, 21))
+        )
+
+    # Two event loops: the cap is per loop, never bound to the first loop that used it.
+    for _ in range(2):
+        peak[0] = 0
+        answers = asyncio.run(burst())
+        assert [a["number"] for a in answers] == list(range(1, 21))
+        assert peak[0] == 4  # capped, and the cap is actually used
 
 
 def test_route_requires_auth():

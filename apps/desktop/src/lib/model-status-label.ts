@@ -1,3 +1,5 @@
+import { $providerLabels } from '@/store/provider-labels'
+
 /** Which model/provider pair a picker should mark "current". SessionView state
  *  also drives the composer label, so a complete pair there wins over an older
  *  `model.options` response. During initial hydration (or pre-session startup),
@@ -46,10 +48,15 @@ export const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   'xai-oauth': 'xAI Grok'
 }
 
-export function providerDisplayName(provider: string): string {
+/** The profile's `display.provider_labels` entry wins over the built-in name.
+ *  Components pass `useStore($providerLabels)` so they re-render on a change. */
+export function providerDisplayName(
+  provider: string,
+  userLabels: Readonly<Record<string, string>> = $providerLabels.get()
+): string {
   const normalized = provider.trim().toLowerCase()
 
-  return PROVIDER_DISPLAY_NAMES[normalized] ?? provider.trim()
+  return userLabels[normalized] ?? PROVIDER_DISPLAY_NAMES[normalized] ?? provider.trim()
 }
 
 /** Strip provider prefix and normalize for display. */

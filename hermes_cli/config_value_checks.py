@@ -1,9 +1,10 @@
-"""Value checks for single config sections (voice, timezone, quoted containers), run by
+"""Value checks for single config sections (voice, timezone, provider labels, quoted containers), run by
 ``hermes_cli.config.validate_config_structure`` for doctor and the startup warnings."""
 
 from typing import Any
 
 from hermes_cli.config_issues import ConfigIssue, _issue
+from hermes_cli.providers import parse_provider_labels
 
 
 def _validate_voice(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
@@ -23,6 +24,17 @@ def _validate_voice(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
     if normalized not in {"direct", "draft"}:
         _issue(issues, "error", f"voice.submit_mode must be 'direct' or 'draft', got {submit_mode!r}",
                "Set voice.submit_mode to direct (submit immediately) or draft (edit before sending)")
+
+
+def _validate_provider_labels(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
+    """``display.provider_labels``: the runtime skips a bad entry, so name it here (doctor + startup)."""
+    display = config.get("display")
+    if not isinstance(display, dict):
+        return
+    for problem in parse_provider_labels(display.get("provider_labels"))[1]:
+        _issue(issues, "warning", problem,
+               "Use provider ids as keys and non-empty strings as labels, e.g.\n"
+               "  display:\n    provider_labels:\n      anthropic: Claude API")
 
 
 def _validate_timezone(config: dict[str, Any], issues: list[ConfigIssue]) -> None:

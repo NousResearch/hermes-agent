@@ -2066,6 +2066,14 @@ display:
   # Toggle at runtime with /busy <interrupt|queue|steer>.
   busy_input_mode: interrupt
 
+  # Your own display names for providers (this profile only), keyed by provider
+  # id or alias. Shown instead of the built-in label in the CLI, the model
+  # pickers, the desktop app and the dashboard. Display-only: routing still
+  # uses the id.
+  # provider_labels:
+  #   anthropic: Claude API
+  #   openai-codex: Codex account
+
   # Background process notifications (gateway/messaging only).
   # Controls how chatty the process watcher is when you use
   # terminal(background=true, notify_on_complete=true) from Telegram/Discord/etc.

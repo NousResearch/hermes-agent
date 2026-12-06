@@ -250,6 +250,15 @@ def _scan_discovered_repos_remote(conn, policy: dict) -> bool:
         norm = os.path.normcase(path)
         return any(
             norm == ex or norm.startswith(ex.rstrip("/\\") + os.sep) for ex in excludes if ex)
+
+    def _walk_error(err: OSError) -> None:
+        # `os.walk` drops unreadable directories silently; an unread directory leaves the scan
+        # incomplete, so it must merge. Excluded directories are pruned anyway.
+        nonlocal authoritative
+        if err.filename and _is_excluded(err.filename):
+            return
+        authoritative = False
+        logger.debug("discover_repos scan could not read %s", err.filename, exc_info=err)
     for root in roots:
         if not os.path.isdir(root):
             # `os.walk` on a missing root yields nothing; an unmounted volume must not wipe.
@@ -257,7 +266,7 @@ def _scan_discovered_repos_remote(conn, policy: dict) -> bool:
             logger.debug("discover_repos scan root missing, skipping: %s", root)
             continue
         try:
-            for dirpath, dirnames, _filenames in os.walk(root):
+            for dirpath, dirnames, _filenames in os.walk(root, onerror=_walk_error):
                 if _is_excluded(dirpath):
                     dirnames[:] = []
                 elif ".git" in dirnames:  # check BEFORE pruning hidden dirs — `.git` is hidden

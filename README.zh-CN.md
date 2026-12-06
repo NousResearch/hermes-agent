@@ -31,19 +31,31 @@
 
 ## 快速安装
 
+### Linux、macOS、WSL2
+
 ```bash
 curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
 ```
 
 支持 Linux、macOS 和 WSL2。安装程序会自动处理平台特定的配置。
 
+### Windows（原生，PowerShell）
+
+> **提示：** 原生 Windows 无需 WSL 即可运行 Hermes——CLI、网关、TUI 和工具均可原生运行。如果你更想使用 WSL2，上面的 Linux/macOS 一行命令同样适用。发现 bug？请 [提交 issue](https://github.com/NousResearch/hermes-agent/issues)。
+
+在 PowerShell 中运行：
+
+```powershell
+iex (irm https://hermes-agent.nousresearch.com/install.ps1)
+```
+
+安装完成后，可能需要重启终端，然后运行 `hermes` 开始对话。
+
+源码安装程序会将 Python 3.14、Node.js、npm、pnpm、ripgrep、FFmpeg 和 Python 依赖委托给 PM 管理。如果未安装 Git，它会将经过验证的 Git for Windows 归档暂存到 Hermes 的工具存储中，不会替换你系统上的 Git。关于单独的 MSIX/App Installer 包及其更新归属，请参阅[安装方式](https://hermes-agent.nousresearch.com/docs/getting-started/installation)。
+
 > **Android / Termux：** aarch64 设备可使用预发布的 APT 软件包，其中包含 Python、Node.js 和 TUI。请按照 [Termux 指南](https://hermes-agent.nousresearch.com/docs/getting-started/termux)安装，不要使用桌面和服务器的安装脚本。
 >
-> **Windows：** 在 PowerShell 中运行：
-> ```powershell
-> iex (irm https://hermes-agent.nousresearch.com/install.ps1)
-> ```
-> 安装完成后，可能需要重启终端，然后运行 `hermes` 开始对话。
+> **Windows：** 原生 Windows 已获完整支持——上面的 PowerShell 一行命令即可安装所有内容。如果你更想使用 WSL2，Linux 命令同样适用。原生 Windows 安装位于 `%LOCALAPPDATA%\hermes`；WSL2 则和 Linux 一样安装到 `~/.hermes`。
 
 安装后：
 
@@ -51,6 +63,41 @@ curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
 source ~/.bashrc    # 重新加载 shell（或: source ~/.zshrc）
 hermes              # 开始对话！
 ```
+
+### 故障排查
+
+#### Windows Defender 或杀毒软件将 `uv.exe` 标记为恶意软件
+
+如果杀毒软件（Bitdefender、Windows Defender 等）隔离了 Hermes `bin` 文件夹中的 `uv.exe`（`%LOCALAPPDATA%\hermes\bin\uv.exe`），这是**误报**。该文件是 Astral 的 `uv`——Hermes 为管理自身 Python 环境而内置的 Rust Python 包管理器。基于机器学习的杀毒引擎常会标记那些下载并安装软件包的无签名 Rust 二进制文件。
+
+**验证你的副本是否为正版：**
+
+```powershell
+# Install GitHub CLI if needed
+winget install --id GitHub.cli
+
+# Login to GitHub
+gh auth login
+
+# Run verification
+$uv = "$env:LOCALAPPDATA\hermes\bin\uv.exe"
+$ver = (& $uv --version).Split(' ')[1]
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$zip = "$env:TEMP\uv.zip"
+Invoke-WebRequest "https://github.com/astral-sh/uv/releases/download/$ver/uv-x86_64-pc-windows-msvc.zip" -OutFile $zip -UseBasicParsing
+gh attestation verify $zip --repo astral-sh/uv
+Expand-Archive $zip "$env:TEMP\uv_x" -Force
+(Get-FileHash "$env:TEMP\uv_x\uv.exe").Hash -eq (Get-FileHash $uv).Hash
+```
+
+如果 attestation 显示 "Verification succeeded"，且最后一行输出 `True`，说明文件没有问题。
+
+**将 Hermes 加入白名单：**
+- **Windows Defender：** 以管理员身份运行 PowerShell → `Add-MpPreference -ExclusionPath "$env:LOCALAPPDATA\hermes\bin"`
+- **Bitdefender：** 在 Bitdefender 控制台中添加例外（Protection > Antivirus > Settings > Manage Exceptions）
+- 请将**文件夹**加入白名单，而非文件哈希——Hermes 会更新 `uv`，哈希每个版本都会变化
+
+更多背景请参阅上游 Astral 的报告：[astral-sh/uv#13553](https://github.com/astral-sh/uv/issues/13553)、[astral-sh/uv#15011](https://github.com/astral-sh/uv/issues/15011)、[astral-sh/uv#10079](https://github.com/astral-sh/uv/issues/10079)。
 
 ---
 

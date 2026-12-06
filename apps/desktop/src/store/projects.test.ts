@@ -1165,6 +1165,43 @@ describe('repository discovery policy', () => {
     expect($projectTree.get().map(project => project.id)).toEqual(['/srv/session-repo'])
   })
 
+  it('keeps a newer local scan deduplicated when an older superseded scan finishes', async () => {
+    gatewayWith(
+      vi.fn(async (method: string) =>
+        method === 'projects.tree'
+          ? { active_id: null, projects: [], scoped_session_ids: [] }
+          : { accepted: true, repos: [] }
+      )
+    )
+    getHermesConfig.mockResolvedValue({
+      desktop: { repo_scan_enabled: true, repo_scan_exclude_paths: [], repo_scan_roots: ['/work'] }
+    })
+    type Repos = Array<{ label: string; root: string }>
+    const older = deferred<Repos>()
+    const newer = deferred<Repos>()
+    const scanRepos = vi
+      .fn()
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise)
+      .mockResolvedValue([])
+    desktopGit.mockReturnValue({ scanRepos } as never)
+
+    const olderRun = scanAndRecordRepos()
+    await waitFor(() => expect(scanRepos).toHaveBeenCalledTimes(1))
+    const newerRun = scanAndRecordRepos(true)
+    await waitFor(() => expect(scanRepos).toHaveBeenCalledTimes(2))
+
+    older.resolve([])
+    await olderRun
+    await scanAndRecordRepos()
+    expect(scanRepos).toHaveBeenCalledTimes(2)
+    expect($reposScanning.get()).toBe(true)
+
+    newer.resolve([])
+    await newerRun
+    expect($reposScanning.get()).toBe(false)
+  })
+
   it('records repos under the profile the scan started with, not one focused mid-scan', async () => {
     const { promise: scanResult, resolve: resolveScan } = deferred<Array<{ label: string; root: string }>>()
     const { promise: scanStarted, resolve: markScanStarted } = deferred<void>()

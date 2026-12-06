@@ -1103,6 +1103,59 @@ async function scanRemoteReposOnHost(context: ActiveProjectsContext): Promise<bo
   return true
 }
 
+interface RepoScanJob {
+  // Dedupe key: a non-forced call skips a scan already completed or running with it.
+  signature: string
+  showsProgress: boolean
+  // Scan and record. False means nothing was recorded, so the tree keeps its list.
+  scan: (isCurrent: () => boolean) => Promise<boolean>
+  refresh: () => Promise<void>
+  onError?: (err: unknown) => void
+}
+
+// The one scan lifecycle for local and host-side discovery: dedupe, supersede by
+// generation, progress, and a refresh only while the scan's profile is still
+// focused (a stale scan must not publish into a newly focused profile).
+async function runRepoScan(context: ActiveProjectsContext, force: boolean, job: RepoScanJob): Promise<void> {
+  const state = repoScanStateFor(context.gateway, context.profile)
+
+  if (!force && (state.completedSignature === job.signature || state.runningSignature === job.signature)) {
+    return
+  }
+
+  const generation = ++state.generation
+  const isCurrent = () => state.generation === generation
+  state.runningSignature = job.signature
+
+  if (job.showsProgress) {
+    showRepoScanProgress(state, generation)
+  }
+
+  try {
+    if (!(await job.scan(isCurrent)) || !isCurrent()) {
+      return
+    }
+
+    state.completedSignature = job.signature
+
+    if (stillOnProjectsContext(context)) {
+      await job.refresh()
+    }
+  } catch (err) {
+    if (isCurrent()) {
+      state.completedSignature = undefined
+    }
+
+    job.onError?.(err)
+  } finally {
+    if (isCurrent()) {
+      state.runningSignature = undefined
+    }
+
+    endRepoScanProgress(state, generation)
+  }
+}
+
 async function scanAndRecordRemoteRepos(force: boolean): Promise<void> {
   // On a remote/browser backend the client can't crawl the host filesystem.
   // Ask the host to scan `desktop.repo_scan_roots` via `GET /api/chat/workspaces?scan=1`
@@ -1118,55 +1171,18 @@ async function scanAndRecordRemoteRepos(force: boolean): Promise<void> {
     return
   }
 
-  const state = repoScanStateFor(context.gateway, context.profile)
-  const signature = 'remote'
-
-  if (!force && (state.completedSignature === signature || state.runningSignature === signature)) {
-    return
-  }
-
-  const generation = ++state.generation
-  state.runningSignature = signature
-  showRepoScanProgress(state, generation)
-
-  try {
-    const scanned = await scanRemoteReposOnHost(context)
-
-    if (!scanned || state.generation !== generation) {
-      return
-    }
-
-    state.completedSignature = signature
-
-    // Remote scan succeeded: refresh the tree so the merged session-derived +
-    // scanned list surfaces. Skip if the user moved on — a stale scan must
-    // not publish into the newly focused profile.
-    if (stillOnProjectsContext(context)) {
-      await refreshProjectTreeOn(context)
-    }
-  } catch (err) {
-    if (state.generation === generation) {
-      state.completedSignature = undefined
-    }
-
-    markProjectsRpcFailure(err)
-  } finally {
-    if (state.generation === generation) {
-      state.runningSignature = undefined
-    }
-
-    endRepoScanProgress(state, generation)
-  }
+  await runRepoScan(context, force, {
+    signature: 'remote',
+    showsProgress: true,
+    scan: () => scanRemoteReposOnHost(context),
+    refresh: () => refreshProjectTreeOn(context),
+    onError: markProjectsRpcFailure
+  })
 }
 
-export async function scanAndRecordRepos(force = false): Promise<void> {
-  if (isDesktopFsRemoteMode()) {
-    await scanAndRecordRemoteRepos(force)
-
-    return
-  }
-
+async function scanAndRecordLocalRepos(force: boolean): Promise<void> {
   let context: ActiveProjectsContext
+  let policy: RepoDiscoveryPolicy
 
   try {
     context = await activeProjectsContext()
@@ -1180,36 +1196,22 @@ export async function scanAndRecordRepos(force = false): Promise<void> {
     return
   }
 
-  const state = repoScanStateFor(context.gateway, context.profile)
-  let generation: number | undefined
-
   try {
-    const policy = repoDiscoveryPolicyFromConfig(await getHermesConfig(context.profile))
-    const signature = repoDiscoveryPolicySignature(policy)
+    policy = repoDiscoveryPolicyFromConfig(await getHermesConfig(context.profile))
+  } catch {
+    return
+  }
 
-    if (!force && (state.completedSignature === signature || state.runningSignature === signature)) {
-      return
-    }
+  await runRepoScan(context, force, {
+    signature: repoDiscoveryPolicySignature(policy),
+    showsProgress: policy.enabled,
+    scan: async isCurrent => {
+      const repos = policy.enabled
+        ? await scan(policy.roots, { enabled: true, excludePaths: policy.exclude_paths })
+        : []
 
-    generation = ++state.generation
-    state.runningSignature = signature
-
-    if (!policy.enabled) {
-      await gatewayRequestOn(
-        context.gateway,
-        'projects.record_repos',
-        projectParams({ discovery_policy: policy, repos: [] }, context.profile)
-      )
-    } else {
-      showRepoScanProgress(state, generation)
-
-      const repos = await scan(policy.roots, {
-        enabled: true,
-        excludePaths: policy.exclude_paths
-      })
-
-      if (state.generation !== generation) {
-        return
+      if (!isCurrent()) {
+        return false
       }
 
       await gatewayRequestOn(
@@ -1217,28 +1219,16 @@ export async function scanAndRecordRepos(force = false): Promise<void> {
         'projects.record_repos',
         projectParams({ discovery_policy: policy, repos }, context.profile)
       )
-    }
 
-    if (state.generation !== generation) {
-      return
-    }
+      return true
+    },
+    // Re-derives the focused context, which runRepoScan has just matched to this scan's.
+    refresh: refreshProjectTree
+  })
+}
 
-    state.completedSignature = signature
-
-    // Completion refresh only when the focused profile still matches the one
-    // the scan was captured under. refreshProjectTree() re-derives the current
-    // context, so skipping on mismatch keeps a stale scan from publishing into
-    // the newly focused profile.
-    if (stillOnProjectsContext(context)) {
-      await refreshProjectTree()
-    }
-  } catch {
-    state.completedSignature = undefined
-  } finally {
-    state.runningSignature = undefined
-
-    endRepoScanProgress(state, generation)
-  }
+export async function scanAndRecordRepos(force = false): Promise<void> {
+  await (isDesktopFsRemoteMode() ? scanAndRecordRemoteRepos(force) : scanAndRecordLocalRepos(force))
 }
 
 export interface CreateProjectInput {

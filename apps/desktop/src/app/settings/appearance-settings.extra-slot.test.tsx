@@ -80,7 +80,7 @@ describe('AppearanceSettings extra slot', () => {
 
 describe('Appearance overview', () => {
   it('applies Make it yours mode, text sizes and the combined tips preference through existing stores', () => {
-    renderPage('general')
+    const { container } = renderPage('general')
 
     for (const name of ['Dark', 'Light']) {
       const radio = screen.getByRole('radio', { name }) as HTMLInputElement
@@ -88,12 +88,11 @@ describe('Appearance overview', () => {
       expect(radio.checked).toBe(true)
       expect(modePref.resolve(profile)).toBe(name.toLowerCase())
     }
-    for (const [name, scale] of [
-      ['Small', 100],
-      ['Large', 125],
-      ['Default', 110]
-    ] as const) {
-      fireEvent.click(screen.getByRole('button', { name }))
+    const textSizeRow = container.ownerDocument.getElementById(
+      settingElementId(SETTING_IDS.appearance.chatTextScale)
+    )!
+    for (const scale of [90, 100, 110, 125, 150, 175] as const) {
+      fireEvent.click(within(textSizeRow).getByRole('button', { name: `${scale}%` }))
       expect($chatTextScale.get()).toBe(scale)
     }
 
@@ -122,7 +121,7 @@ describe('Appearance overview', () => {
   })
 
   it('renders one text-size control in the redesign and keeps the classic percentage row', () => {
-    // Redesign: the single text-size control is the overview's three named steps.
+    // Redesign: the single text-size control is the same six Classic percentage presets.
     const redesign = renderPage()
     const redesignRow = redesign.container.ownerDocument.getElementById(
       settingElementId(SETTING_IDS.appearance.chatTextScale)
@@ -130,7 +129,7 @@ describe('Appearance overview', () => {
     const redesignOptions = within(redesignRow)
       .getAllByRole('button')
       .map(button => button.textContent)
-    expect(redesignOptions).toEqual(['Small', 'Default', 'Large'])
+    expect(redesignOptions).toEqual(['90%', '100%', '110%', '125%', '150%', '175%'])
     fireEvent.click(redesign.container.querySelector('details summary')!)
     expect(screen.queryByText('Chat Text Size')).toBeNull()
     redesign.unmount()

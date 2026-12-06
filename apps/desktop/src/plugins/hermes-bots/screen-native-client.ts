@@ -79,6 +79,8 @@ export default class NativeWindowClient {
   private image: HTMLImageElement | null = null
   private cursor: { x: number; y: number } | null = null
   private clickMark: { x: number; y: number; at: number } | null = null
+  /** Latest viewer mouse position not yet sent; frame polls carry it so the Mac's pointer follows. */
+  private hover: { x: number; y: number } | null = null
 
   constructor(
     host: HTMLElement,
@@ -109,6 +111,11 @@ export default class NativeWindowClient {
         this.mark(point)
         this.enqueue({ type: 'click', ...point, double: event.detail === 2 })
       }
+    }
+    this.canvas.onmousemove = event => {
+      if (!this.desktop || this.watching) return
+      const point = this.pointer(event)
+      if (point) this.hover = point
     }
     this.canvas.oncontextmenu = event => {
       event.preventDefault()
@@ -204,6 +211,10 @@ export default class NativeWindowClient {
     clearTimeout(this.timer)
     this.pending = true
     this.sentAt = performance.now()
+    if (command.type === 'frame' && this.hover && this.desktop && !this.watching) {
+      command = { ...command, hover: this.hover }
+      this.hover = null
+    }
     this.socket.send(JSON.stringify(command))
     this.deadline = setTimeout(() => {
       this.queue.length = 0

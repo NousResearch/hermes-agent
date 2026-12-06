@@ -18,6 +18,7 @@ def desktop(monkeypatch, tmp_path):
     monkeypatch.setattr(native, "_owner_path", lambda: tmp_path / "owner")
     monkeypatch.setattr(cua_backend_driver, "cua_driver_binary_available", lambda: True)
     monkeypatch.setattr(native_preview, "display_image", lambda *a: (None, {"data_url": "fixture"}))
+    monkeypatch.setattr(native_desktop, "_real_pointer", lambda: None)  # never post real events in tests
     native.start()
     yield
     native.stop()
@@ -133,3 +134,36 @@ def test_desktop_frame_carries_the_mac_pointer(desktop, monkeypatch):
     lease.acquire("test-viewer")
     f = v.frame()
     assert f["type"] == "frame" and f["cursor"] == {"x": 0.25, "y": 0.75}
+
+
+class FakeHid:
+    def __init__(self):
+        self.calls = []
+
+    def move(self, x, y):
+        self.calls.append(("move", x, y))
+
+    def click(self, x, y, button, count):
+        self.calls.append(("click", x, y, button, count))
+
+    def scroll(self, direction, amount):
+        self.calls.append(("scroll", direction, amount))
+
+
+def test_viewer_input_uses_the_real_pointer_over_any_window(desktop, monkeypatch):
+    hid = FakeHid()
+    monkeypatch.setattr(native_desktop, "_real_pointer", lambda: hid)
+    sent = []
+    monkeypatch.setattr(native_desktop, "send_input", lambda *a: sent.append(a))
+    v = viewer()
+    v.dispatch({"type": "frame", "hover": {"x": .5, "y": .5}})
+    assert hid.calls == []                                   # no control yet: the pointer never moves
+    lease.acquire("test-viewer")
+    f = v.dispatch({"type": "frame", "hover": {"x": .25, "y": .75}})
+    assert hid.calls == [("move", .25, .75)]
+    f = v.dispatch({"type": "click", "x": .4, "y": .6, "double": True, "frame_id": f["frame_id"]})
+    v.dispatch({"type": "scroll", "direction": "down", "amount": 3, "x": .4, "y": .6, "frame_id": f["frame_id"]})
+    assert hid.calls[1:] == [("click", .4, .6, "left", 2), ("move", .4, .6), ("scroll", "down", 3)]
+    assert sent == []                                        # synthetic per-app delivery was not used
+    v.dispatch({"type": "frame", "hover": {"x": 2, "y": .5}})
+    assert len(hid.calls) == 4                               # out-of-range hover is ignored

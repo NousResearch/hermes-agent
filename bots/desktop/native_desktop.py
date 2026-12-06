@@ -120,9 +120,54 @@ def send_input(backend, message, size):
     return backend._action(name, {**args, "target": dict(TARGET)})
 
 
+def _real_pointer():
+    """The Mac's own pointer may serve a person who holds control (see native_rfb.real_pointer_enabled)."""
+    from bots.desktop import native_hid
+    from bots.desktop.native_rfb import real_pointer_enabled
+    return native_hid if real_pointer_enabled() and native_hid.available() else None
+
+
+def _hover(viewer, hover):
+    """Move the Mac's pointer to where the viewer's mouse is, so the Mac cursor follows it."""
+    from bots.desktop import lease
+    held = lease.get()
+    if not isinstance(hover, dict) or held.holder != lease.HUMAN or held.viewer_id != viewer.viewer_id:
+        return
+    x, y = hover.get("x"), hover.get("y")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= 1
+           for v in (x, y)):
+        return
+    hid = _real_pointer()
+    if hid is not None:
+        hid.move(x, y)
+
+
+def _real_input(hid, message):
+    """Viewer input through real pointer events: works over every window, not only the frontmost."""
+    kind = message.get("type")
+    if kind == "click":
+        from bots.desktop.native_input import native_point
+        native_point(message, (2, 2))  # rejects anything but finite 0..1 coordinates
+        button = message.get("button", "left")
+        if button not in ("left", "right", "middle"):
+            raise ValueError("Invalid mouse button")
+        hid.click(message["x"], message["y"], button, 2 if message.get("double") is True else 1)
+        return True
+    if kind == "scroll" and "x" in message:
+        direction, amount = message.get("direction"), message.get("amount", 3)
+        if direction not in ("up", "down", "left", "right") or type(amount) is not int or not 1 <= amount <= 30:
+            raise ValueError("Invalid scroll direction or amount")
+        hid.move(message["x"], message["y"])
+        hid.scroll(direction, amount)
+        return True
+    return False
+
+
 def dispatch(viewer, message):
     from bots.desktop import lease, native
     if message.get("type") == "frame":
+        if "hover" in message:
+            _hover(viewer, message.get("hover"))
         return frame(viewer)
     held = lease.get()
     if held.holder != lease.HUMAN or held.viewer_id != viewer.viewer_id:
@@ -136,6 +181,9 @@ def dispatch(viewer, message):
         raise ValueError("Desktop geometry changed; refresh before input")
     if not native.running() or lease.get().epoch != held.epoch:
         raise ValueError("Control changed before input")
+    hid = _real_pointer()
+    if hid is not None and _real_input(hid, message):
+        return frame(viewer)
     result = send_input(viewer._backend(), message, viewer.image_size)
     if not result.ok:
         raise RuntimeError(result.message or result.code or "Desktop input refused")

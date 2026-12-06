@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import time
 
 from PIL import Image, ImageDraw, ImageOps
@@ -173,8 +174,14 @@ class RfbDesktop:
         from bots.desktop import native_hid
         if self.hid is None:
             if not native_hid.available():
+                if not getattr(self, '_hid_warned', False):
+                    self._hid_warned = True
+                    logging.getLogger(__name__).warning(
+                        'Native screen: macOS denied post-event access to this process; '
+                        'falling back to per-click delivery (grant Accessibility to its launcher)')
                 return False
             self.hid = native_hid.Pointer()
+            logging.getLogger(__name__).info('Native screen: driving the real Mac pointer for viewer input')
         at = native_hid.screen_point(point['x'], point['y'])
         wheels = {8: 'up', 16: 'down', 32: 'left', 64: 'right'}
         self.hid.update(mask & 7, at)

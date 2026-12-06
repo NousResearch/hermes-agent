@@ -133,3 +133,25 @@ def _current() -> _Point:
     from bots.desktop.native_desktop import pointer_position
     pos = pointer_position() or {"x": 0.5, "y": 0.5}
     return screen_point(pos["x"], pos["y"])
+
+
+_BUTTON_BITS = {"left": 1, "right": 4, "middle": 2}
+
+
+def move(nx: float, ny: float) -> None:
+    """Move the Mac's pointer to a normalised main-display position."""
+    cg, _ = _lib()
+    _post(cg.CGEventCreateMouseEvent(None, _MOVED, screen_point(nx, ny), 0))
+
+
+def click(nx: float, ny: float, button: str = "left", count: int = 1) -> None:
+    """A real click at a normalised position; count 2 makes the second click of a double-click."""
+    cg, _ = _lib()
+    bit = _BUTTON_BITS[button]
+    at = screen_point(nx, ny)
+    _post(cg.CGEventCreateMouseEvent(None, _MOVED, at, 0))
+    for kinds in (_DOWN, _UP):
+        event = cg.CGEventCreateMouseEvent(None, kinds[bit], at, _CG_BUTTON[bit])
+        if event:
+            cg.CGEventSetIntegerValueField(event, _CLICK_STATE, max(1, min(int(count), 3)))
+        _post(event)

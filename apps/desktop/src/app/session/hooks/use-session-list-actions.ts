@@ -285,9 +285,7 @@ function shouldSurfaceSessionsLoadError(args: {
     (args.snapshot.scope !== null && isSidebarSnapshotPainted(args.snapshot.scope))
   const retryable =
     Boolean(args.scopedRetry) ||
-    Boolean(
-      args.recentsErrors?.filter(error => error.profile === undefined || !args.storage?.[error.profile]).length
-    )
+    Boolean(args.recentsErrors?.filter(error => error.profile === undefined || !args.storage?.[error.profile]).length)
 
   return provisional && retryable && (args.recentsSessions?.length ?? 0) === 0
 }
@@ -393,13 +391,21 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
       // Drop any non-messaging source the broad exclude didn't catch (custom
       // sources) — those stay in local recents, not a platform section.
-      const page = stampMessagingRowsWithListServer(result.sessions.filter(s => isMessagingSource(s.source)), listServer)
-      const rows = dropRemovalRaced(dropTombstoned(carryForwardFailedProfileSessions(
-        latestCoveredRows('messaging', $messagingSessions.get(), page, result.uncovered_connections),
-        page,
-        null,
-        result.uncovered_connections
-      )), removalSnapshot)
+      const page = stampMessagingRowsWithListServer(
+        result.sessions.filter(s => isMessagingSource(s.source)),
+        listServer
+      )
+      const rows = dropRemovalRaced(
+        dropTombstoned(
+          carryForwardFailedProfileSessions(
+            latestCoveredRows('messaging', $messagingSessions.get(), page, result.uncovered_connections),
+            page,
+            null,
+            result.uncovered_connections
+          )
+        ),
+        removalSnapshot
+      )
 
       setMessagingListServer(listServer)
 
@@ -474,9 +480,10 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         return
       }
 
-      const incoming = dropRemovalRaced(dropTombstoned(
-        stampMessagingRowsWithListServer(result.sessions.filter(inPlatform), listServer)
-      ), removalSnapshot)
+      const incoming = dropRemovalRaced(
+        dropTombstoned(stampMessagingRowsWithListServer(result.sessions.filter(inPlatform), listServer)),
+        removalSnapshot
+      )
 
       setMessagingListServer(listServer)
 
@@ -484,7 +491,12 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         ...prev.filter(s => !inPlatform(s)),
         ...mergeSessionPage(
           prev.filter(inPlatform),
-          carryForwardFailedProfileSessions(prev.filter(inPlatform), incoming, result.errors, result.uncovered_connections),
+          carryForwardFailedProfileSessions(
+            prev.filter(inPlatform),
+            incoming,
+            result.errors,
+            result.uncovered_connections
+          ),
           sessionsToKeep(displayProfile)
         )
       ])
@@ -735,12 +747,17 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           setCronSessions(prev => {
             const page = dropRemovalRaced(dropTombstoned(result.cron.sessions ?? []), removalSnapshot)
             // Filter the carried rows too: the remembered rows can hold a run whose removal is in flight.
-            const incoming = dropRemovalRaced(dropTombstoned(carryForwardFailedProfileSessions(
-              latestCoveredRows('cron', prev, page, result.cron.uncovered_connections),
-              carryForwardFailedProfileSessions(prev, page, result.cron.errors ?? result.errors),
-              null,
-              result.cron.uncovered_connections
-            )), removalSnapshot)
+            const incoming = dropRemovalRaced(
+              dropTombstoned(
+                carryForwardFailedProfileSessions(
+                  latestCoveredRows('cron', prev, page, result.cron.uncovered_connections),
+                  carryForwardFailedProfileSessions(prev, page, result.cron.errors ?? result.errors),
+                  null,
+                  result.cron.uncovered_connections
+                )
+              ),
+              removalSnapshot
+            )
 
             return sameCronSignature(prev, incoming) ? prev : incoming
           })
@@ -750,13 +767,19 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           // platform in the UI.
           const messagingErrors = result.messaging.errors ?? result.errors
           const messagingPage = stampMessagingRowsWithListServer(
-            (result.messaging.sessions ?? []).filter(s => isMessagingSource(s.source)), listServer
+            (result.messaging.sessions ?? []).filter(s => isMessagingSource(s.source)),
+            listServer
           )
 
           const messagingRows = dropRemovalRaced(
             dropTombstoned(
               carryForwardFailedProfileSessions(
-                latestCoveredRows('messaging', $messagingSessions.get(), messagingPage, result.messaging.uncovered_connections),
+                latestCoveredRows(
+                  'messaging',
+                  $messagingSessions.get(),
+                  messagingPage,
+                  result.messaging.uncovered_connections
+                ),
                 carryForwardFailedProfileSessions($messagingSessions.get(), messagingPage, messagingErrors),
                 null,
                 result.messaging.uncovered_connections
@@ -791,11 +814,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         // a newer switch owns its wipe-raised barrier. Switch generation, not
         // activation epoch, preserves release after a failed source activation;
         // an explicit owner predicate can still revoke that right.
-        if (
-          shouldPublish() &&
-          refreshSessionsRequestRef.current === requestId &&
-          isCurrentGatewaySwitch(switchToken)
-        ) {
+        if (shouldPublish() && refreshSessionsRequestRef.current === requestId && isCurrentGatewaySwitch(switchToken)) {
           setSessionsLoading(false)
         }
       }

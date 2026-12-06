@@ -385,10 +385,7 @@ export function legacyPortalProjectImportCandidates(
 
 /** Remove settled legacy `localStorage` `sessionProject` entries for one owner without touching
  *  other local-only projects or unsettled entries. */
-export function clearLegacyPortalSessionProjectEntries(
-  owner: AgentSidebarOwner,
-  sessionIds: Iterable<string>
-): void {
+export function clearLegacyPortalSessionProjectEntries(owner: AgentSidebarOwner, sessionIds: Iterable<string>): void {
   const drop = new Set(sessionIds)
 
   if (drop.size === 0) {
@@ -555,9 +552,7 @@ export function isPortalSyncCurrent(owner: AgentSidebarOwner, snapshot: PortalSy
     return false
   }
 
-  const currentConnectionEpoch = snapshot.connectionId
-    ? (connectionSyncEpochs.get(snapshot.connectionId) ?? 0)
-    : 0
+  const currentConnectionEpoch = snapshot.connectionId ? (connectionSyncEpochs.get(snapshot.connectionId) ?? 0) : 0
 
   return currentConnectionEpoch === snapshot.connectionEpoch
 }
@@ -745,9 +740,7 @@ function mergePagedPortalProjectHead(
   const unexpectedShrink =
     prev !== undefined && input.freshSessionCount < Math.max(0, prev.sessionCount - locallyRemovedCount)
   const olderTail =
-    hadLoadedTail && contiguous && !unexpectedShrink
-      ? survivingPrev.filter(row => !freshIds.has(row.id))
-      : []
+    hadLoadedTail && contiguous && !unexpectedShrink ? survivingPrev.filter(row => !freshIds.has(row.id)) : []
   const keptOlderTail = olderTail.length > 0
   const mergedSessions = keptOlderTail ? dedupeSessionsById([...freshRows, ...olderTail]) : freshRows
   const hasMore = keptOlderTail ? Boolean(prev?.hasMore) : input.hasMore
@@ -1543,7 +1536,10 @@ function resolveExplicitPortalProject(
   return undefined
 }
 
-function matchActiveFolderPortalProject(projects: readonly PortalProject[], rawCwd: string | null | undefined): string | null {
+function matchActiveFolderPortalProject(
+  projects: readonly PortalProject[],
+  rawCwd: string | null | undefined
+): string | null {
   const cwd = rawCwd?.trim()
 
   if (!cwd) {

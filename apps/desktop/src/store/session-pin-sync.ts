@@ -21,7 +21,7 @@
  * fenced out until a later page confirms the value we wrote.
  */
 
-import { atom } from 'nanostores'
+import { atom, batch } from 'nanostores'
 
 import { ambientOwnerConnectionId } from '@/api/client'
 import { setSessionPinnedRemote } from '@/hermes'
@@ -45,6 +45,21 @@ import type { SessionInfo } from '@/types/hermes'
 
 // pin ids we've successfully PATCHed pinned=true this session.
 const mirrored = new Set<string>()
+
+/**
+ * Per pin id, how many pins and unpins made in this app have reached the pin
+ * set, not counting ones adopted from a page or settled from the sidebar. A
+ * write already out when the count moves is older than the user's intent.
+ */
+const localToggles = new Map<string, number>()
+
+export function localPinToggleCount(id: string): number {
+  return localToggles.get(id) ?? 0
+}
+
+function countLocalToggle(id: string): void {
+  localToggles.set(id, localPinToggleCount(id) + 1)
+}
 // pin ids awaiting their row so we can resolve the owning profile before PATCH.
 const pending = new Set<string>()
 // Writes we've issued, id -> the value we wrote and when. A list page already
@@ -198,7 +213,7 @@ function rowsByPinId(rows: readonly SessionInfo[]): Map<string, SessionInfo> {
  * image for a fresh pin). Rows without the flag (backend predating it) are left
  * alone so the pull still has no opinion on them.
  */
-function applyRowPinned(pinId: string, pinned: boolean, profile?: null | string): void {
+function applyRowPinned(pinId: string, pinned: boolean, profile?: null | string, markMatching = false): void {
   // Session ids are only unique per profile; when the write names its owner,
   // leave a same-id twin in another profile carrying its own server flag.
   const owner = profile == null ? null : normalizeProfileKey(profile)
@@ -209,7 +224,7 @@ function applyRowPinned(pinId: string, pinned: boolean, profile?: null | string)
     const next = rows.map(row => {
       if (
         typeof row.pinned !== 'boolean' ||
-        row.pinned === pinned ||
+        (row.pinned === pinned && (!markMatching || (row as OptimisticSessionRow)[optimisticPin])) ||
         !sessionMatchesStoredId(row, pinId) ||
         !ownedByPinScope(row) ||
         (owner != null && normalizeProfileKey(row.profile) !== owner)
@@ -378,6 +393,7 @@ function reconcileInner(): void {
     if (!current.has(id)) {
       mirrored.delete(id)
       pending.delete(id)
+      countLocalToggle(id)
 
       // Removal owns the durable write; a separate unpin would race its
       // revision snapshot. Archive clears the pin in the same PATCH.
@@ -389,8 +405,9 @@ function reconcileInner(): void {
 
   // Newly pinned: hold until we can resolve the row (for its profile).
   for (const id of current) {
-    if (!mirrored.has(id)) {
+    if (!mirrored.has(id) && !pending.has(id)) {
       pending.add(id)
+      countLocalToggle(id)
     }
   }
 
@@ -456,4 +473,62 @@ export function forgetPinSyncState(id: string): void {
   mirrored.delete(id)
   pending.delete(id)
   unconfirmed.delete(id)
+}
+
+/**
+ * A pin or unpin written outside this module (the Portal sidebar PATCHes the
+ * row itself) has reached the backend. Record it the way writePin records its
+ * own writes, minus the PATCH: a guard fences a loaded row or a late page that
+ * still carries the old value, loaded rows are repainted, and the local pin set
+ * follows. Left behind there, an unpinned chat's id whose row is not loaded
+ * stays `pending`, and the push pass re-PATCHes it pinned=true as soon as the
+ * row loads, so an older chat unpinned in the sidebar came back to Pinned.
+ *
+ * Only for a row on the gateway the pin set is scoped to, and, since pins omit
+ * the profile, not when the id resolves to a same-id chat in another profile.
+ * The caller skips a write a newer local toggle superseded.
+ */
+export function settleRemotePinWrite(row: SessionInfo, pinned: boolean): void {
+  if (!ownedByPinScope(row)) {
+    return
+  }
+
+  const pinId = sessionPinId(row)
+  const resolved = loadedRowFor(pinId)
+
+  if (resolved && normalizeProfileKey(resolved.profile) !== normalizeProfileKey(row.profile)) {
+    return
+  }
+
+  const local = $pinnedSessionIds.get()
+  const held = [pinId, row.id].find(candidate => local.includes(candidate))
+  const id = held ?? pinId
+
+  // One reconcile, after every change here: a pass that saw half of it (a
+  // still-held id no longer pending, say) would PATCH pinned=true.
+  batch(() => {
+    pending.delete(id)
+    unconfirmed.set(id, { at: Date.now(), value: pinned })
+    // Loaded rows already showing the value are marked too: a row cached
+    // before this write is no confirmation of it, so only a later real page
+    // releases the guard.
+    applyRowPinned(id, pinned, row.profile, true)
+
+    // The mirror matches what the backend now has, so the push pass sends
+    // nothing, now or once the row loads.
+    if (pinned) {
+      mirrored.add(id)
+
+      if (!held) {
+        pinSession(id)
+      }
+    } else {
+      mirrored.delete(id)
+
+      if (held) {
+        unpinSession(held)
+      }
+    }
+  })
+  publishUnconfirmed()
 }

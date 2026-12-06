@@ -1,11 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 
 import { PrTag } from '@/app/chat/pr-tag'
 import { Codicon } from '@/components/ui/codicon'
 import { DiffCount } from '@/components/ui/diff-count'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import type { HermesRepoStatus } from '@/global'
 import { useI18n } from '@/i18n'
+import { desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 import { displayPath, pathLeaf } from '@/lib/display-path'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { registerRepoStatusCwd, repoStatusForCwd } from '@/store/coding-status'
@@ -14,7 +16,8 @@ import {
   $sessionWorktreesBySession,
   liveSessionBranches,
   type SessionBranch,
-  sessionBranchPr
+  sessionBranchPr,
+  sessionGitOwner
 } from '@/store/session-worktrees'
 
 import { useSessionWorktrees } from './use-session-worktrees'
@@ -39,7 +42,15 @@ export function SessionBranchesChip({ folderBranch, folderPath, sessionId }: Ses
   useSessionWorktrees(sessionId)
   const rows = useSessionSlice($sessionWorktreesBySession, sessionId ?? null)
   const prs = useStore($pullRequestsByBranch)
-  const branches = liveSessionBranches(rows, prs, folderPath ? { branch: folderBranch, path: folderPath } : undefined)
+  // Another gateway's session: its checkouts, PRs and diffs are on that machine.
+  const owner = sessionGitOwner(sessionId)
+
+  const branches = liveSessionBranches(
+    rows,
+    prs,
+    folderPath ? { branch: folderBranch, path: folderPath } : undefined,
+    owner
+  )
 
   if (branches.length <= 1) {
     return null
@@ -63,7 +74,7 @@ export function SessionBranchesChip({ folderBranch, folderPath, sessionId }: Ses
         </div>
         <ul className="max-h-[40vh] overflow-y-auto" data-slot="coding-status-branch-list">
           {branches.map(branch => (
-            <SessionBranchItem branch={branch} key={branch.path} />
+            <SessionBranchItem branch={branch} key={branch.path} owner={owner} />
           ))}
         </ul>
       </PopoverContent>
@@ -71,13 +82,39 @@ export function SessionBranchesChip({ folderBranch, folderPath, sessionId }: Ses
   )
 }
 
-function SessionBranchItem({ branch }: { branch: SessionBranch }) {
+/** A checkout's uncommitted +/-, probed only while the list is open (the content unmounts on close):
+ *  the window's shared status store, or the owning gateway's git for another gateway's checkout. */
+function useCheckoutStatus(path: string, owner: GitOwnerRoute | undefined): HermesRepoStatus | null {
+  const local = useStore(repoStatusForCwd(owner ? undefined : path))
+  const [owned, setOwned] = useState<HermesRepoStatus | null>(null)
+  const ownerConnection = owner?.connectionId
+  const ownerProfile = owner?.profile
+
+  useEffect(() => {
+    if (!ownerConnection || !ownerProfile) {
+      return registerRepoStatusCwd(path)
+    }
+
+    let cancelled = false
+
+    void desktopGitFor({ connectionId: ownerConnection, profile: ownerProfile })
+      ?.repoStatus(path)
+      .then(status => !cancelled && setOwned(status))
+      .catch(() => undefined)
+
+    return () => {
+      cancelled = true
+    }
+  }, [path, ownerConnection, ownerProfile])
+
+  return owner ? owned : local
+}
+
+function SessionBranchItem({ branch, owner }: { branch: SessionBranch; owner?: GitOwnerRoute }) {
   const { t } = useI18n()
   const s = t.statusStack.coding
-  const pr = sessionBranchPr(branch, useStore($pullRequestsByBranch))
-  // Probed only while the list is open: the content unmounts on close.
-  const status = useStore(repoStatusForCwd(branch.path))
-  useEffect(() => registerRepoStatusCwd(branch.path), [branch.path])
+  const pr = sessionBranchPr(branch, useStore($pullRequestsByBranch), owner)
+  const status = useCheckoutStatus(branch.path, owner)
 
   const lanes =
     branch.lanes.length === 0

@@ -6,7 +6,7 @@ import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { refreshPullRequests } from '@/store/pull-requests'
 import { $gatewayState } from '@/store/session'
 import { requestForOwnedSession } from '@/store/session-states'
-import { sessionBranchLookups, setSessionWorktrees } from '@/store/session-worktrees'
+import { sessionBranchLookups, sessionGitOwner, setSessionWorktrees } from '@/store/session-worktrees'
 
 const POLL_MS = 10_000
 
@@ -59,7 +59,8 @@ export function useSessionWorktrees(sessionId: null | string | undefined) {
 
         if (!cancelled && Array.isArray(result.worktrees)) {
           setSessionWorktrees(sessionId, result.worktrees)
-          void refreshPullRequests(sessionBranchLookups(result.worktrees))
+          // Their PRs are asked on the machine that answered, not the window's.
+          void refreshPullRequests(sessionBranchLookups(result.worktrees), false, sessionGitOwner(sessionId))
         }
 
         fetchedAt.set(sessionId, Date.now())

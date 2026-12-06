@@ -235,18 +235,54 @@ def select_checkout_fills(classified: list[ClassifiedLoginControl], secret: dict
 INSPECTION_STAMP_ATTR = "data-hermes-vault-slot"
 
 
+def _digits_box_group(otp_controls: list[ClassifiedLoginControl], code_len: int) -> list[ClassifiedLoginControl]:
+    """The ordered controls of an N-box code widget, or ``[]`` when the page does not positively use one.
+
+    Two shapes are accepted, both requiring exactly ``code_len`` controls in one form and adjacent in
+    DOM order:
+
+    * **classic single-character boxes** (``maxlength=1``);
+    * **cloned boxes declaring another maxlength** — Recharge's account-access widget ships four
+      ``autocomplete=one-time-code`` inputs that are clones of each other with ``maxlength="4"`` and
+      ``size="1"``. Keying the test on ``maxlength == 1`` alone misses those, and the whole code then
+      lands in box 1. Accepting them is safe because the set must be *identical* (same maxlength) and
+      adjacent inside one form: four clones are a digit widget, whereas a lone ``maxlength=4`` field is
+      just a code field and never matches.
+
+    Anything looser (several code-like inputs scattered over a page) returns ``[]``, so the caller falls
+    back to ONE field and never sprays digits across unrelated inputs.
+    """
+    if code_len < 2:
+        return []
+
+    def _one_form_adjacent(seq: list[ClassifiedLoginControl]) -> bool:
+        return (len({c.control.form_index for c in seq}) == 1
+                and all(b.control.index - a.control.index == 1 for a, b in itertools.pairwise(seq)))
+
+    classic = sorted((c for c in otp_controls if c.control.max_length == 1), key=lambda c: c.control.index)
+    if len(classic) == code_len and _one_form_adjacent(classic):
+        return classic
+
+    clones = sorted((c for c in otp_controls
+                     if "one-time-code" in (c.control.autocomplete or "").lower().split()),
+                    key=lambda c: c.control.index)
+    if (len(clones) == code_len
+            and len({c.control.max_length for c in clones}) == 1
+            and _one_form_adjacent(clones)):
+        return clones
+
+    return []
+
+
 def build_otp_fills(otp_controls: list[ClassifiedLoginControl], code: str) -> list[dict[str, Any]]:
     """One fill per box. Default: the single best-scoring code field takes the whole code.
 
-    Per-digit entry only when the page unmistakably uses it: exactly len(code) OTP controls that are all
-    ``maxlength=1``, all in the same form, and adjacent in DOM order (the classic N-box widget). Anything
-    looser (several code-like inputs scattered over a page) gets ONE field, never a digit sprayed across
-    unrelated inputs."""
+    Per-digit entry only for a widget ``_digits_box_group`` positively identifies (see there): classic
+    ``maxlength=1`` boxes, or cloned boxes declaring another maxlength. Anything looser gets ONE field,
+    never a digit sprayed across unrelated inputs."""
     best = max(otp_controls, key=lambda c: c.score)
-    boxes = sorted((c for c in otp_controls if c.control.max_length == 1), key=lambda c: c.control.index)
-    if (len(boxes) == len(code)
-            and len({b.control.form_index for b in boxes}) == 1
-            and all(b.control.index - a.control.index == 1 for a, b in itertools.pairwise(boxes))):
+    boxes = _digits_box_group(otp_controls, len(code or ""))
+    if boxes:
         return [{"index": b.control.index, "token": "one-time-code", "value": ch} for b, ch in zip(boxes, code)]
     return [{"index": best.control.index, "token": "one-time-code", "value": code}]
 

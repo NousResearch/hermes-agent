@@ -33,9 +33,9 @@ def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:
 def _is_bot_mode_session(session: dict) -> bool:
     """Whether this completion belongs to the canonical Bot Chat surface.
 
-    Same resolution as the system-prompt gate: the agent's title hint first (the DB
-    title lands after turn 1 and ``pending_title`` is cleared once it does), then the
-    live title from the session store.
+    Same resolution as the system-prompt gate: the agent's title hint first (a create-time
+    title lands with the row on the first prompt, or after turn 1 when that write failed,
+    and ``pending_title`` is cleared once it does), then the live title from the session store.
     """
     from bots.roster_probe import BOT_CHAT_TITLE
     hint = str(getattr(session.get("agent"), "_session_title_hint", "") or "").strip()
@@ -397,7 +397,7 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
                     _emit("status.update", sid, {"kind": "loop", "text": loop_msg})
     except Exception as _loop_exc:
         _hook_failure("loop completion hook", _loop_exc)
-    # Apply pending_title now that the DB row exists — in the session-owned profile store.
+    # Retry a pending_title the row-birth write could not apply — in the session-owned profile store.
     if _pending := session.get("pending_title"):
         _session_key = session.get("session_key") or sid
         try:

@@ -638,6 +638,8 @@ def _ensure_session_db_row(session: dict) -> bool:
                         session.pop("pending_hidden", None)
                 except Exception:
                     logger.debug("failed to apply pending hidden flag", exc_info=True)
+            # Born titled (session.create title=...): after hidden, so a canonical row is already canonical.
+            _apply_pending_row_title(session, key, persistence)
             # Same deferral for session.archive before the row existed (mirrors pending_hidden).
             if session.get("pending_archived"):
                 try:
@@ -654,6 +656,24 @@ def _ensure_session_db_row(session: dict) -> bool:
             # message vanishes silently.
             _workdir_reraise_disk_full(exc, "failed to persist desktop session row")
     return True
+
+
+def _apply_pending_row_title(session: dict, key: str, persistence) -> None:
+    """Write the create-time title with the row itself, not when turn 1 completes. A title is an identity:
+    Bot Mode resolves its canonical chat by exact title, so a row that exists untitled until the first reply
+    lands is unresolvable by name in that window and a second open mints a duplicate (#148805). A duplicate
+    or invalid title can never apply, so it is dropped (auto-title takes over, as the post-turn apply does);
+    a transient failure keeps it queued for that post-turn retry."""
+    if not (title := session.get("pending_title")):
+        return
+    try:
+        if persistence.sessions.set_title(key, title):
+            session["pending_title"] = None
+    except ValueError as exc:
+        session["pending_title"] = None
+        logger.info("Dropping pending title for session %s: %s", key, exc)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    except Exception:
+        logger.debug("failed to apply pending title", exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 def _schedule_row_git_meta(session: dict, key: str, db, persistence) -> None:

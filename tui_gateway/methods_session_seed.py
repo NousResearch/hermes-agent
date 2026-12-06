@@ -99,7 +99,7 @@ def _seed_row(record: dict) -> None:
     lands with the row so a restart before the first prompt keeps it. Best-effort — the first-prompt path is
     the fallback, and it re-copies the WHOLE seed, so a partial copy is rolled back here (the compensation
     ``_persist_branch`` applies to branch children) rather than left to be duplicated."""
-    key = record.get("session_key")
+    key, title = record.get("session_key"), record.get("pending_title")
     try:
         if _ensure_session_db_row(record) is False:
             return
@@ -110,6 +110,8 @@ def _seed_row(record: dict) -> None:
         with contextlib.suppress(Exception), _session_db(record) as db, _persistence_for(db) as persistence:
             if persistence is not None:
                 _discard_unadmitted(persistence, key)
+        # The row took its title with it: requeue it for the first prompt's row (#148805).
+        record["pending_title"] = title
         return
     try:
         if title := record.get("pending_title"):

@@ -234,3 +234,25 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
         await actions.cancel_hermes_update()
     assert exc.value.status_code == 409
     assert procs["hermes-update"].terminated is False
+
+    # 6) Non-force update spawn keeps the backwards-compatible response keys (omits "forced").
+    procs.clear()
+    ids.clear()
+    spawned.clear()
+    normal = await actions.update_hermes(_FakeRequest({}))
+    assert set(normal) == {"ok", "pid", "name", "action_id"}
+    assert normal["ok"] is True
+    assert normal["pid"] == 555
+    assert normal["name"] == "hermes-update"
+    assert isinstance(normal["action_id"], str) and normal["action_id"]
+    assert "forced" not in normal
+    assert spawned == [["update"]]
+
+
+def test_annotate_waiting_prompts_handles_empty_units_and_non_iterable_registry() -> None:
+    from gateway.session_runtime_workers import annotate_waiting_prompts
+
+    runner = SimpleNamespace(session_authorities=SimpleNamespace(for_home=lambda _h: None))
+    assert annotate_waiting_prompts(runner, []) == []
+    units = [{"kind": "chat", "session": "s1"}]
+    assert annotate_waiting_prompts(runner, units) == [{"kind": "chat", "session": "s1"}]

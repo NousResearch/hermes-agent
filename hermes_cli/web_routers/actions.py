@@ -304,7 +304,10 @@ async def update_hermes(request: Request = None):  # type: ignore[assignment]
     subcommand = ["update", "--force"] if force else ["update"]
     with http_failure("Failed to spawn hermes update", 500, "Failed to start update"):
         proc = _spawn_hermes_action(subcommand, "hermes-update", env_overrides={"HERMES_ACTION_ID": action_id})
-    return {"ok": True, "pid": proc.pid, "name": "hermes-update", "action_id": action_id, "forced": force}
+    payload: dict[str, Any] = {"ok": True, "pid": proc.pid, "name": "hermes-update", "action_id": action_id}
+    if force:
+        payload["forced"] = True
+    return payload
 
 
 @router.post("/api/hermes/update/cancel")

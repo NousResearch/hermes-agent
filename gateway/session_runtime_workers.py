@@ -53,9 +53,15 @@ def _open_prompts(authority, sid):
 
 def annotate_waiting_prompts(runner, units):
     """Mark ``chat``/``managed``/``session`` active-work entries parked on an approval or clarify."""
+    if not units:
+        return units
     waiting_routes = set()
     waiting_sids = set()
-    for authority in all_authorities(runner):
+    try:
+        authorities = all_authorities(runner)
+    except TypeError:
+        authorities = []
+    for authority in authorities:
         for sid, live in list(getattr(authority, 'sessions', {}).items()):
             controls = getattr(live, 'controls', None)
             waiting_fn = getattr(controls, 'waiting_kinds', None)

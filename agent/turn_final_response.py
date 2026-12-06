@@ -11,6 +11,9 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Callable, Dict, Literal, Optional
 
+from agent.leaked_tool_call import (
+    find_leaked_tool_call, find_trailing_leaked_tool_call, leaked_tool_call_nudge,
+)
 from agent.message_metadata import append_message
 from agent.reasoning_promotion import answer_in_reasoning_capability
 from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
@@ -41,6 +44,9 @@ _EPHEMERAL_SCAFFOLDING_FLAGS = (
     "_thinking_prefill", "_empty_recovery_synthetic", "_empty_terminal_sentinel",
     "_dropped_toolcall_nudge",
 )
+# Re-prompts for a tool call left as text (see ``_reprompt_leaked_tool_call``); the pair reuses the
+# ``_dropped_toolcall_nudge`` flag, so persistence and compression already treat it as scaffolding.
+_LEAKED_TOOLCALL_MAX_RETRIES = 2
 
 
 @dataclass
@@ -176,6 +182,135 @@ def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: An
     return _join_truncated_parts([*parts, (final_response, False)]), True
 
 
+def _append_nudge_pair(agent: Any, messages: Any, assistant_row: dict, nudge: str, *, leaked: bool = False) -> None:
+    # Both halves of a re-prompt pair are ephemeral scaffolding: never persisted, and the
+    # finalization pop strips an unanswered tail pair.
+    assistant_row["_dropped_toolcall_nudge"] = True
+    user_row = {"role": "user", "content": nudge, "_dropped_toolcall_nudge": True}
+    if leaked:
+        assistant_row["_leaked_toolcall_nudge"] = user_row["_leaked_toolcall_nudge"] = True
+    append_message(messages, assistant_row)
+    append_message(messages, user_row)
+    agent._session_messages = messages
+
+
+def _reprompt_dropped_tool_call(agent: Any, final_msg: dict, assistant_message: Any, finish_reason: Any,
+                                messages: Any, nudge: str) -> bool:
+    """Dropped tool-call recovery (seen with Claude via gateways): finish_reason="tool_calls" with
+    empty tool_calls would end the turn unstarted; re-prompt (max 3 CONSECUTIVE stalls). False
+    is a genuine turn end, which clears the stall budget."""
+    if (
+        finish_reason == "tool_calls"
+        and not assistant_message.tool_calls
+        and getattr(agent, "_dropped_toolcall_retries", 0) < 3
+    ):
+        agent._dropped_toolcall_retries = getattr(agent, "_dropped_toolcall_retries", 0) + 1
+        logger.warning(
+            "finish_reason=tool_calls with empty tool_calls array "
+            "(narration only) — re-prompting to emit the call "
+            "(retry %d/3, model=%s provider=%s)",
+            agent._dropped_toolcall_retries, agent.model, agent.provider,
+        )
+        agent._emit_diagnostic_status(
+            "↻ Model signaled a tool call but sent none — "
+            f"re-prompting ({agent._dropped_toolcall_retries}/3)"
+        )
+        _append_nudge_pair(agent, messages, final_msg, nudge)
+        return True
+    agent._dropped_toolcall_retries = 0
+    return False
+
+
+def _find_leaked_tool_call(agent: Any, assistant_message: Any) -> Optional[tuple[str, Any]]:
+    """``(where, leak)`` for a tool call left as text in the reasoning or the reply, else None."""
+    # Inline <think> blocks of a string reply are scanned with the reply, where fenced examples are
+    # masked; only structured reasoning (or typed content blocks) needs its own scan.
+    content = assistant_message.content
+    inline_only = isinstance(content, str) and not any(
+        getattr(assistant_message, key, None) for key in ("reasoning", "reasoning_content", "reasoning_details"))
+    reasoning = None if inline_only else agent._extract_reasoning(assistant_message)
+    # With an answer already in the reply, a call in the reasoning counts only if the reasoning ends
+    # on it: one drafted there and then rejected left nothing undone.
+    scan_reasoning = (find_trailing_leaked_tool_call if agent._has_content_after_think_block(content)
+                      else find_leaked_tool_call)
+    for where, text, scan in (("reasoning", reasoning, scan_reasoning), ("reply", content, find_leaked_tool_call)):
+        if leak := scan(text, agent.valid_tool_names):
+            return where, leak
+    return None
+
+
+def _reprompt_leaked_tool_call(agent: Any, assistant_message: Any, finish_reason: Any, messages: Any) -> bool:
+    """Chat-completions reply with no ``tool_calls`` but a call to an offered tool written as text
+    in its reasoning or content (local llama.cpp/vLLM tool parsers missing the markup).
+    Re-prompt, never execute the recovered text: bounded to ``_LEAKED_TOOLCALL_MAX_RETRIES``,
+    reset by a real tool round or a clean final answer. Past the budget the turn falls through to
+    the normal path, loudly. ``length`` stops keep the continuation path (markup cut mid-call), and
+    ``tool_calls`` finishes keep the dropped-call retry and its budget."""
+    if (
+        str(getattr(agent, "api_mode", "") or "chat_completions").strip().lower() != "chat_completions"
+        or assistant_message.tool_calls
+        or finish_reason in ("length", "tool_calls")
+        or not getattr(agent, "valid_tool_names", None)
+    ):
+        return False
+    visible = agent._strip_think_blocks(assistant_message.content or "").strip()
+    if visible and (classify_summary_content(visible, paraphrased=True) == "standalone"
+                    or visible.startswith(_MERGED_PRIOR_CONTEXT_HEADER)):
+        return False  # a compaction-handoff echo: main's handoff-echo retry handles it
+    found = _find_leaked_tool_call(agent, assistant_message)
+    if found is None:
+        return False
+    where, leak = found
+    retries = getattr(agent, "_leaked_toolcall_retries", 0)
+    if retries >= _LEAKED_TOOLCALL_MAX_RETRIES:
+        logger.warning(
+            "Model left a %s as text in the %s again after %d re-prompts — NOT executed; ending "
+            "the turn on the normal path (format=%s complete=%s model=%s provider=%s)",
+            leak.label, where, retries, leak.fmt, leak.complete, agent.model, agent.provider,
+        )
+        if not getattr(agent, "_leaked_toolcall_warned", False):  # once per turn, not per later reply
+            agent._leaked_toolcall_warned = True
+            agent._emit_diagnostic_status(
+                f"⚠ Model wrote a {leak.label} as text instead of calling it — not executed"
+            )
+        return False
+    agent._leaked_toolcall_retries = retries + 1
+    logger.warning(
+        "Model wrote a %s as text in the %s with no structured tool_calls (format=%s "
+        "complete=%s finish_reason=%s) — re-prompting (%d/%d, model=%s provider=%s)",
+        leak.label, where, leak.fmt, leak.complete, finish_reason, agent._leaked_toolcall_retries,
+        _LEAKED_TOOLCALL_MAX_RETRIES, agent.model, agent.provider,
+    )
+    agent._emit_diagnostic_status(
+        f"↻ Model wrote a {leak.label} as text — re-prompting "
+        f"({agent._leaked_toolcall_retries}/{_LEAKED_TOOLCALL_MAX_RETRIES})"
+    )
+    _append_nudge_pair(agent, messages, agent._build_assistant_message(assistant_message, finish_reason),
+                       leaked_tool_call_nudge(leak, where), leaked=True)
+    return True
+
+
+def _early_retry_or_answer(agent: Any, assistant_message: Any, finish_reason: Any, messages: Any,
+                           api_call_count: Any) -> tuple[bool, Optional[str], str]:
+    """The checks that run before a text reply is judged: ``(retry, promoted, final_response)``.
+
+    A tool call left as text is re-prompted before reasoning promotion and before prose is
+    accepted: it would otherwise end the turn "complete" with the action never run. Then a
+    reasoning-only clean stop is promoted, and an echoed compaction handoff (#132934) is retried
+    once, or handled as an empty reply when it repeats."""
+    if _reprompt_leaked_tool_call(agent, assistant_message, finish_reason, messages):
+        return True, None, ""
+    promoted = _promoted_reasoning_answer(agent, assistant_message, finish_reason, messages, api_call_count)
+    final_response = promoted or assistant_message.content or ""
+    # Unmute: _mute_post_response from a housekeeping tool turn must not silence
+    # empty-response warnings on the final response path.
+    agent._mute_post_response = False
+    echo = _handoff_echo_action(agent, final_response)
+    if echo == "retry":
+        return True, promoted, ""
+    return False, promoted, "" if echo == "empty" else final_response
+
+
 def finish_text_response(
     agent: Any, *, assistant_message: Any, response: Any, finish_reason: Any, messages: Any,
     api_messages: Any, conversation_history: Any, api_call_count: Any, user_message: Any,
@@ -207,16 +342,11 @@ def finish_text_response(
             result=result,
         )
 
-    _promoted = _promoted_reasoning_answer(agent, assistant_message, finish_reason, messages, api_call_count)
-    final_response = _promoted or assistant_message.content or ""
-    # Unmute: _mute_post_response from a housekeeping tool turn must not silence
-    # empty-response warnings on the final response path.
-    agent._mute_post_response = False
-    if (_echo := _handoff_echo_action(agent, final_response)) == "retry":
+    _retry, _promoted, final_response = _early_retry_or_answer(
+        agent, assistant_message, finish_reason, messages, api_call_count)
+    if _retry:
         final_response = None
         return _verdict("continue")
-    if _echo == "empty":
-        final_response = ""
 
     # Think-block-only / empty content: recovery path.
     if not agent._has_content_after_think_block(final_response):
@@ -368,39 +498,10 @@ def finish_text_response(
         # real reply; ``build_api_messages`` substitutes ``api_content`` on the wire.
         final_msg["api_content"] = final_response
 
-    # Dropped tool-call recovery (seen with Claude via gateways): finish_reason="tool_calls" with empty
-    # tool_calls would end the turn unstarted; re-prompt (max 3 CONSECUTIVE stalls).
-    if (
-        finish_reason == "tool_calls"
-        and not assistant_message.tool_calls
-        and getattr(agent, "_dropped_toolcall_retries", 0) < 3
-    ):
-        agent._dropped_toolcall_retries = getattr(agent, "_dropped_toolcall_retries", 0) + 1
-        logger.warning(
-            "finish_reason=tool_calls with empty tool_calls array "
-            "(narration only) — re-prompting to emit the call "
-            "(retry %d/3, model=%s provider=%s)",
-            agent._dropped_toolcall_retries, agent.model, agent.provider,
-        )
-        agent._emit_diagnostic_status(
-            "↻ Model signaled a tool call but sent none — "
-            f"re-prompting ({agent._dropped_toolcall_retries}/3)"
-        )
-        # Both halves of the re-prompt pair are ephemeral scaffolding: never persisted,
-        # and the finalization pop strips an unanswered tail pair.
-        final_msg["_dropped_toolcall_nudge"] = True
-        append_message(messages, final_msg)
-        append_message(messages, {
-            "role": "user",
-            "content": _DROPPED_TOOLCALL_NUDGE_CONTENT,
-            "_dropped_toolcall_nudge": True,
-        })
-        agent._session_messages = messages
+    if _reprompt_dropped_tool_call(agent, final_msg, assistant_message, finish_reason, messages,
+                                   _DROPPED_TOOLCALL_NUDGE_CONTENT):
         final_response = None
         return _verdict("continue")
-
-    # Genuine turn end (no dropped-tool-call mismatch): clear stall budget.
-    agent._dropped_toolcall_retries = 0
 
     # Pop prefill / empty-retry scaffolding before the final response or
     # verification follow-up; it must not become durable transcript.
@@ -422,6 +523,7 @@ def finish_text_response(
     if _sg.continue_turn:
         final_response = None
         return _verdict("continue")
+    agent._leaked_toolcall_retries = 0  # only once accepted: a stop gate's follow-up keeps the spent budget
 
     # Plugins rewrite the reply BEFORE it is appended and flushed: SQLite treats a non-blank
     # assistant row as settled, so a transform after this write would reach the user but never

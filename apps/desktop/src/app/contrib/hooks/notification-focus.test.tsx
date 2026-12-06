@@ -108,3 +108,46 @@ it('a native click reveals the existing remote Bot tab without changing its owne
   // Close the overlay without navigating main onto the tile's conversation.
   expect(navigate).toHaveBeenCalledWith(sessionRoute('main-chat'), { replace: true })
 })
+
+it('does not focus a local Hub tile when a Mini notification arrives for the same stored id', () => {
+  let fire!: (id: string, owner?: { connectionId?: null | string; profile?: null | string }) => void
+  window.hermesDesktop = {
+    onFocusSession: callback => {
+      fire = callback
+
+      return () => undefined
+    }
+  } as Window['hermesDesktop']
+  const navigate = vi.fn()
+  renderHook(() =>
+    useDesktopIntegrations({
+      activeProfile: 'default',
+      chatOpen: true,
+      hasPreview: false,
+      locationPathname: '/main-chat',
+      navigate,
+      profileReady: true,
+      refreshSessions: vi.fn(),
+      resumeLastSession: false,
+      resumeExhaustedSessionId: null,
+      routedSessionId: 'main-chat',
+      runtimeIdByStoredSessionId: { current: new Map() },
+      sessions: []
+    })
+  )
+
+  openSessionTile('shared-chat', 'center', 'workspace', undefined, {
+    ownerRoute: { connectionId: 'local', mode: 'local', profile: 'default' },
+    workspaceMode: 'sessions'
+  })
+  tree.revealTreePane('workspace')
+  expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(false)
+
+  act(() => fire('shared-chat', { connectionId: 'mini', profile: 'default' }))
+
+  expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(false)
+
+  act(() => fire('shared-chat', { connectionId: 'local', profile: 'default' }))
+
+  expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(true)
+})

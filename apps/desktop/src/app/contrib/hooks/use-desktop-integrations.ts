@@ -4,11 +4,12 @@ import { useEffect, useRef } from 'react'
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { commandFocusedPreview } from '@/app/chat/right-rail/preview-nav'
-import { openSession } from '@/app/open-session'
+import { openSession, type OpenSessionWorkspaceScope } from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
 import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
 import { getSession } from '@/hermes'
+import { sessionWindowKey } from '@/lib/browser-window'
 import { resolveDeepLinkAction } from '@/lib/deeplink-routes'
 import { pathFromHermesDeepLink, resolveHermesOpenPath } from '@/lib/hermes-open-target'
 import { storedSessionIdForNotification } from '@/lib/session-ids'
@@ -34,6 +35,7 @@ import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import { openFolderAsProject } from '@/store/projects'
 import {
+  $connection,
   $selectedStoredSessionId,
   forgetSessionOwnerHintsForSession,
   getRememberedRoute,
@@ -46,7 +48,8 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
-import { $botChatScopes, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
+import { $botChatScopes, $sessionTiles, type SessionTile, storedSessionIdForRuntimeId } from '@/store/session-states'
 import { onSessionsChanged } from '@/store/session-sync'
 import { requestSkillInstallFromDeepLink } from '@/store/skill-deeplink-install'
 import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '@/store/updates'
@@ -354,6 +357,72 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   return true
 }
 
+function resolveNotificationFocusScope(
+  storedId: string,
+  focusOwner: { connectionId?: null | string; profile?: null | string } | undefined,
+  activeProfile: string
+): OpenSessionWorkspaceScope | undefined {
+  if (!focusOwner) {
+    const scope = $sessionTiles.get().find(tile => tile.storedSessionId === storedId) ?? $botChatScopes.get()[storedId]
+
+    return scope ? { ...scope, workspaceMode: scope.workspaceMode ?? 'sessions' } : undefined
+  }
+
+  const ambientConnectionId = $connection.get()?.connectionId ?? null
+  const ambientProfile = $connection.get()?.profile ?? activeProfile
+  const targetKey = sessionWindowKey({
+    connectionId: focusOwner.connectionId,
+    profile: focusOwner.profile,
+    sessionId: storedId
+  })
+
+  const matchingTile = $sessionTiles.get().find((tile: SessionTile) => {
+    if (tile.storedSessionId !== storedId) {
+      return false
+    }
+
+    return (
+      sessionWindowKey({
+        connectionId: tile.ownerRoute?.connectionId ?? ambientConnectionId,
+        profile: tile.ownerRoute?.targetProfile ?? tile.ownerRoute?.profile ?? tile.ownerProfile ?? ambientProfile,
+        sessionId: storedId
+      }) === targetKey
+    )
+  })
+
+  if (matchingTile) {
+    return { ...matchingTile, workspaceMode: matchingTile.workspaceMode ?? 'sessions' }
+  }
+
+  const botScope = $botChatScopes.get()[storedId]
+
+  if (
+    botScope &&
+    sessionWindowKey({
+      connectionId: isSessionOwnerRoute(botScope.ownerRoute) ? botScope.ownerRoute.connectionId : ambientConnectionId,
+      profile: isSessionOwnerRoute(botScope.ownerRoute)
+        ? (botScope.ownerRoute.targetProfile ?? botScope.ownerRoute.profile)
+        : (botScope.ownerRoute ?? ambientProfile),
+      sessionId: storedId
+    }) === targetKey
+  ) {
+    return { ...botScope, workspaceMode: botScope.workspaceMode ?? 'sessions' }
+  }
+
+  const normalizedConnectionId = focusOwner.connectionId?.trim() || ambientConnectionId
+  const normalizedProfile = focusOwner.profile?.trim() || ''
+
+  return {
+    ownerRoute: normalizedConnectionId
+      ? {
+          connectionId: normalizedConnectionId,
+          profile: normalizedProfile || 'default'
+        }
+      : undefined,
+    workspaceMode: 'sessions'
+  }
+}
+
 export function useDesktopIntegrations({
   activeProfile,
   creatingSessionRef,
@@ -507,31 +576,25 @@ export function useDesktopIntegrations({
   // on screen. Runtime id is translated to the stored id the chat route is
   // keyed by; action buttons resolve in place.
   useEffect(() => {
-    const unsubscribe = window.hermesDesktop?.onFocusSession?.(sessionId => {
+    const unsubscribe = window.hermesDesktop?.onFocusSession?.((sessionId, focusOwner) => {
       if (sessionId) {
         // Reloads and runtime recovery can leave only the shared mirror bound.
         const viaLocalMap = storedSessionIdForNotification(sessionId, runtimeIdByStoredSessionId.current)
         const storedId = viaLocalMap !== sessionId ? viaLocalMap : (storedSessionIdForRuntimeId(sessionId) ?? sessionId)
 
         // A notification reveals a tab; it must not reclassify a Bot chat.
-        const scope =
-          $sessionTiles.get().find(tile => tile.storedSessionId === storedId) ?? $botChatScopes.get()[storedId]
+        const scope = resolveNotificationFocusScope(storedId, focusOwner, activeProfile)
 
         if (isOverlayView(appViewForPath(locationPathname))) {
           navigate(sessionRoute($selectedStoredSessionId.get() ?? ''), { replace: true })
         }
 
-        openSession(
-          storedId,
-          navigate,
-          'stack',
-          scope && { ...scope, workspaceMode: scope.workspaceMode ?? 'sessions' }
-        )
+        openSession(storedId, navigate, 'stack', scope)
       }
     })
 
     return () => unsubscribe?.()
-  }, [locationPathname, navigate, runtimeIdByStoredSessionId])
+  }, [activeProfile, locationPathname, navigate, runtimeIdByStoredSessionId])
 
   useEffect(() => {
     const unsubscribe = window.hermesDesktop?.onNotificationAction?.(({ actionId, sessionId }) => {

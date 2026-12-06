@@ -132,6 +132,10 @@ class RemotePluginContext:
         result = self._runtime.ctx_call(self._plugin_key, "cron_delivery_platforms", job_id)
         return None if result is None else tuple(result)
 
+    def webhook_delivery_platforms(self) -> Optional[tuple[str, ...]]:
+        result = self._runtime.ctx_call(self._plugin_key, "webhook_delivery_platforms")
+        return None if result is None else tuple(result)
+
     def spawn_task(self, coro: Any, *, name: Optional[str] = None) -> Any:
         return self._runtime.spawn(coro, name=name)
 

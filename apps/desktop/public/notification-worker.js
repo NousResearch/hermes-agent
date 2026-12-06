@@ -78,28 +78,30 @@ async function readStoredClientIds(notifierId) {
 }
 
 async function pruneOverflowNotifiers(db, keepKey, keys) {
-  const candidates = keys.filter(k => k !== keepKey)
+  // Check ALL keys (including keepKey) so a transient tab that closed before the queued write ran
+  // lands in deadKeys instead of reserving a slot and evicting a live tab.
+  const orderedKeys = [...keys.filter(k => k !== keepKey), ...(keys.includes(keepKey) ? [keepKey] : [])]
   // Read candidate id lists inside one readonly IDB transaction before any non-IDB clients.get() awaits,
   // because real IndexedDB transactions auto-commit once yielded to non-IDB promises.
   const readStore = db.transaction(NOTIFIER_STORE, 'readonly').objectStore(NOTIFIER_STORE)
   const storedLists = await Promise.all(
-    candidates.map(key => idbRequest(readStore.get(key)).catch(() => []))
+    orderedKeys.map(key => idbRequest(readStore.get(key)).catch(() => []))
   )
 
   const candidateIds = new Map()
   const deadKeys = []
   const liveKeys = []
 
-  for (let i = 0; i < candidates.length; i += 1) {
+  for (let i = 0; i < orderedKeys.length; i += 1) {
     const raw = storedLists[i]
     const idSet = new Set(Array.isArray(raw) ? raw.filter(id => typeof id === 'string' && id) : [])
-    candidateIds.set(candidates[i], idSet)
+    candidateIds.set(orderedKeys[i], idSet)
     const live = await liveWebappClients(idSet)
 
     if (live.length === 0) {
-      deadKeys.push(candidates[i])
+      deadKeys.push(orderedKeys[i])
     } else {
-      liveKeys.push(candidates[i])
+      liveKeys.push(orderedKeys[i])
     }
   }
 
@@ -113,7 +115,7 @@ async function pruneOverflowNotifiers(db, keepKey, keys) {
     }
   }
 
-  const excessLive = 1 + liveKeys.length - MAX_TRACKED_NOTIFIERS
+  const excessLive = liveKeys.length - MAX_TRACKED_NOTIFIERS
 
   if (excessLive > 0) {
     drop.push(...liveKeys.slice(0, excessLive))
@@ -136,12 +138,19 @@ async function pruneInMemoryNotifiers(keepKey) {
     return
   }
 
-  const candidates = [...notifierClients.entries()].filter(([key]) => key !== keepKey)
+  const entries = [...notifierClients.entries()]
+  const ordered = [
+    ...entries.filter(([key]) => key !== keepKey),
+    ...entries.filter(([key]) => key === keepKey)
+  ]
+  const snapshotIds = new Map()
   const deadKeys = []
   const liveKeys = []
 
-  for (const [key, idSet] of candidates) {
-    const live = await liveWebappClients(idSet)
+  for (const [key, idSet] of ordered) {
+    const snapshot = new Set(idSet)
+    snapshotIds.set(key, snapshot)
+    const live = await liveWebappClients(snapshot)
 
     if (live.length === 0) {
       deadKeys.push(key)
@@ -151,10 +160,14 @@ async function pruneInMemoryNotifiers(keepKey) {
   }
 
   for (const key of deadKeys) {
-    notifierClients.delete(key)
+    const inMem = notifierClients.get(key)
+    const freshArrival = inMem && [...inMem].some(id => !snapshotIds.get(key)?.has(id))
+    if (!freshArrival) {
+      notifierClients.delete(key)
+    }
   }
 
-  const excessLive = 1 + liveKeys.length - MAX_TRACKED_NOTIFIERS
+  const excessLive = liveKeys.length - MAX_TRACKED_NOTIFIERS
 
   if (excessLive > 0) {
     for (const key of liveKeys.slice(0, excessLive)) {
@@ -217,9 +230,24 @@ function recordNotifierClient(notifierId, clientId) {
   const task = notifierWriteChain.then(async () => {
     const merged = new Set([...(await readStoredClientIds(notifierId)), ...(notifierClients.get(notifierId) ?? [])])
     const live = await liveWebappClients(merged)
+
+    if (live.length === 0 && typeof self.clients.get === 'function') {
+      // The registering tab already closed before the queued write ran: drop the dead entry instead
+      // of writing it and evicting a live tab under the cap.
+      const inMem = notifierClients.get(notifierId)
+      const freshArrival = inMem && [...inMem].some(id => !merged.has(id))
+
+      if (!freshArrival) {
+        notifierClients.delete(notifierId)
+        await writeStoredClientIds(notifierId, [])
+      }
+
+      return
+    }
+
     const kept = live.length > 0 ? live.map(entry => entry.id) : [...merged]
 
-    if (!kept.includes(clientId)) {
+    if (live.length === 0 && !kept.includes(clientId)) {
       kept.push(clientId)
     }
 

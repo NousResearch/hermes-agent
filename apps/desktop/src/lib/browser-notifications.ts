@@ -47,8 +47,11 @@ let workerRegistration: null | Promise<null | ServiceWorkerRegistration> = null
 let currentProfile: () => null | string = () => null
 let tabId: null | string = null
 let cachedClientId: null | string = null
+let announcedWorker: null | ServiceWorker = null
 let clientIdPromise: null | Promise<null | string> = null
+let clientIdPromiseWorker: null | ServiceWorker = null
 let messageListenerTarget: EventTarget | null = null
+const watchedRegistrations = new WeakSet<ServiceWorkerRegistration>()
 
 /** This tab's id in its notifications, retained in sessionStorage across same-tab reloads so
  *  the worker can still route clicks back to a reloaded launch-link tab after its WindowClient.id changes. */
@@ -197,6 +200,35 @@ function handleServiceWorkerMessage(event: Event): void {
   }
 }
 
+function handleServiceWorkerControllerChange(): void {
+  if (browserNotificationsAllowed()) {
+    void notificationWorker().then(reg => (reg ? resolveClientId(reg) : null))
+  }
+}
+
+/** Re-announce this tab's notifier id once an installing replacement worker activates. */
+function watchWorkerUpdates(registration: ServiceWorkerRegistration): ServiceWorkerRegistration {
+  if (watchedRegistrations.has(registration) || typeof registration.addEventListener !== 'function') {
+    return registration
+  }
+
+  watchedRegistrations.add(registration)
+
+  const watchPending = (pending: null | ServiceWorker | undefined) => {
+    pending?.addEventListener('statechange', () => {
+      if (pending.state === 'activated' && browserNotificationsAllowed()) {
+        void resolveClientId(registration)
+      }
+    })
+  }
+
+  watchPending(registration.installing)
+  watchPending(registration.waiting)
+  registration.addEventListener('updatefound', () => watchPending(registration.installing))
+
+  return registration
+}
+
 /** *registration* once a worker of it is active: `showNotification` refuses a registration without one. */
 async function whenActive(registration: ServiceWorkerRegistration): Promise<ServiceWorkerRegistration> {
   const pending = registration.installing ?? registration.waiting
@@ -213,7 +245,7 @@ async function whenActive(registration: ServiceWorkerRegistration): Promise<Serv
     })
   }
 
-  return registration
+  return watchWorkerUpdates(registration)
 }
 
 /** The notification worker's registration once it is active, or null where this browser runs no
@@ -235,19 +267,20 @@ function notificationWorker(): Promise<null | ServiceWorkerRegistration> {
   return workerRegistration
 }
 
-/** This tab's browser-assigned WindowClient.id from the active worker, cached for the document lifetime. */
+/** This tab's browser-assigned WindowClient.id from the active worker, cached per active worker instance
+ *  so a replacement worker after an update still receives this tab's sessionStorage notifier id. */
 function resolveClientId(registration: ServiceWorkerRegistration): Promise<null | string> {
-  if (cachedClientId) {
+  const active = registration.active
+
+  if (cachedClientId && announcedWorker === active) {
     return Promise.resolve(cachedClientId)
   }
 
-  const active = registration.active
-
   if (typeof active?.postMessage !== 'function' || typeof MessageChannel === 'undefined') {
-    return Promise.resolve(null)
+    return Promise.resolve(cachedClientId)
   }
 
-  if (clientIdPromise) {
+  if (clientIdPromise && clientIdPromiseWorker === active) {
     return clientIdPromise
   }
 
@@ -261,9 +294,10 @@ function resolveClientId(registration: ServiceWorkerRegistration): Promise<null 
 
       if (resolved) {
         cachedClientId = resolved
+        announcedWorker = active
       }
 
-      resolve(resolved)
+      resolve(resolved ?? cachedClientId)
     }
 
     const timer = setTimeout(() => finish(null), CLIENT_ID_TIMEOUT_MS)
@@ -277,9 +311,11 @@ function resolveClientId(registration: ServiceWorkerRegistration): Promise<null 
   })
 
   clientIdPromise = pending
+  clientIdPromiseWorker = active
   void pending.finally(() => {
     if (clientIdPromise === pending) {
       clientIdPromise = null
+      clientIdPromiseWorker = null
     }
   })
 
@@ -295,7 +331,9 @@ export function installBrowserNotifications(base: string, profile: () => null | 
 
   if ('serviceWorker' in navigator && messageListenerTarget !== navigator.serviceWorker) {
     messageListenerTarget?.removeEventListener('message', handleServiceWorkerMessage)
+    messageListenerTarget?.removeEventListener('controllerchange', handleServiceWorkerControllerChange)
     navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage)
+    navigator.serviceWorker.addEventListener('controllerchange', handleServiceWorkerControllerChange)
     messageListenerTarget = navigator.serviceWorker
   }
 

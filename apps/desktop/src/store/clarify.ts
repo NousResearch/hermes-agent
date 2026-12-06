@@ -506,7 +506,9 @@ function lockTypedAnswer(request: ClarifyRequest, text: string, other?: ClarifyO
     }
 
     forgetSettledClarify(request.requestId)
-    rollBackTypedAnswer(request, lockedAnswers, question.qid, answer)
+    // A failed final run brings the card back with the edits it carried (the card that staged them is
+    // gone), so a retry sends them again rather than the older locks.
+    rollBackTypedAnswer(request, last ? finalAnswers : lockedAnswers, question.qid, answer)
 
     return false
   })

@@ -201,6 +201,7 @@ export function BackendUpdatePreflightNotice({
   error,
   forcing,
   items,
+  loading = false,
   onForceUpdate,
   onRetry,
   owner,
@@ -209,6 +210,7 @@ export function BackendUpdatePreflightNotice({
   error?: string | null
   forcing: boolean
   items: readonly UpdateActiveWorkUnit[]
+  loading?: boolean
   onForceUpdate: () => void
   onRetry?: () => void
   owner?: ResolvedOwner | null
@@ -266,7 +268,7 @@ export function BackendUpdatePreflightNotice({
         <ForceConfirmBlock
           count={items.length}
           embedded
-          forcing={forcing}
+          forcing={forcing || loading}
           onCancel={() => setConfirmForce(false)}
           onConfirm={onForceUpdate}
         />
@@ -274,7 +276,7 @@ export function BackendUpdatePreflightNotice({
         <div className="flex justify-end">
           <Button
             className="h-auto px-0 text-xs text-muted-foreground hover:text-destructive"
-            disabled={forcing}
+            disabled={forcing || loading}
             onClick={() => setConfirmForce(true)}
             size="sm"
             type="button"

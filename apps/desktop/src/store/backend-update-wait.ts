@@ -245,6 +245,7 @@ export async function refreshBackendUpdatePreflight(
   $backendUpdateWait.set({
     ...$backendUpdateWait.get(),
     preflightLoading: true,
+    preflightWork: [],
     preflightError: null,
     preflightOwner: resolvedOwner,
     preflightOwnerMode: resolvedMode

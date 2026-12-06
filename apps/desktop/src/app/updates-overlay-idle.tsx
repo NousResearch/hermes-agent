@@ -156,6 +156,7 @@ function buildPreflightPitch(
         error={backendWait.preflightError}
         forcing={backendWait.forcing}
         items={backendWait.preflightWork}
+        loading={backendWait.preflightLoading}
         onForceUpdate={onForceInstall}
         onRetry={retryBackendUpdatePreflight}
         owner={backendWait.preflightOwner}
@@ -211,6 +212,7 @@ function BackendPreflightStatusFallback({
         error={backendWait.preflightError}
         forcing={backendWait.forcing}
         items={backendWait.preflightWork}
+        loading={backendWait.preflightLoading}
         onForceUpdate={onForceInstall}
         onRetry={retryBackendUpdatePreflight}
         owner={backendWait.preflightOwner}

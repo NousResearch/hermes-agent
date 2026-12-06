@@ -1586,12 +1586,10 @@ export async function forceBackendUpdate(): Promise<DesktopUpdateApplyResult> {
   }
 
   const wait = $backendUpdateWait.get()
-
-  return applyBackendUpdate({
-    force: true,
-    owner: wait.preflightOwner ?? undefined,
-    ownerMode: wait.preflightOwnerMode
-  })
+  if (wait.preflightLoading) {
+    return { ok: false, error: 'preflight-loading' }
+  }
+  return applyBackendUpdate({ force: true, owner: wait.preflightOwner ?? undefined, ownerMode: wait.preflightOwnerMode })
 }
 
 /** Rejoin an already-running backend update after a tab reload or reconnect

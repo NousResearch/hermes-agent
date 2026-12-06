@@ -1,0 +1,183 @@
+vi.mock('@/store/profile', async (): Promise<object> => {
+  const { atom } = await import('nanostores')
+
+  return { $activeGatewayProfile: atom<string>('default') }
+})
+vi.mock('@/store/session', async (): Promise<object> => {
+  const { atom } = await import('nanostores')
+
+  return { $connection: atom(null), $defaultReasoningEffort: atom<string>('') }
+})
+
+import { QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
+import { queryClient } from '@/lib/query-client'
+import { $favoriteModels, toggleFavoriteModel } from '@/store/favorite-models'
+import { $localModelsEnabled } from '@/store/local-models-flag'
+import { localModelsKey, localModelsOwner } from '@/store/local-runtime-jobs'
+import { $visibleModels } from '@/store/model-visibility'
+import { $shellChoice } from '@/store/shell-variant'
+import type { LocalRuntimeJob } from '@/types/hermes'
+
+import { ModelCatalogMenu, ModelMenuCloseContext, type ModelMenuController } from '../../model-catalog-menu'
+import { resetRecentModels } from '../filter-state'
+
+beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn()
+  Element.prototype.hasPointerCapture = vi.fn(() => false)
+  Element.prototype.releasePointerCapture = vi.fn()
+})
+
+const getGlobalModelOptions = vi.fn()
+const closeMenu = vi.fn()
+
+vi.mock('@/hermes', () => ({
+  getGlobalModelOptions: (...args: unknown[]) => getGlobalModelOptions(...args),
+  getLocalModelsJobs: vi.fn(async () => {
+    const { localModelsKey, localModelsOwner } = await import('@/store/local-runtime-jobs')
+    const { queryClient } = await import('@/lib/query-client')
+
+    return {
+      jobs: [
+        ...(queryClient.getQueryData<readonly LocalRuntimeJob[]>(localModelsKey(localModelsOwner(), 'jobs')) ?? [])
+      ]
+    }
+  }),
+  getLocalModelsStatus: vi.fn().mockResolvedValue({ loading: {} }),
+  setApiRequestProfile: vi.fn()
+}))
+
+beforeEach(() => {
+  queryClient.clear()
+  queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } })
+  window.localStorage.clear()
+  $visibleModels.set(null)
+  $favoriteModels.set([])
+  $localModelsEnabled.set(false)
+  $shellChoice.set(true)
+  resetRecentModels()
+  queryClient.setQueryData(localModelsKey(localModelsOwner(), 'jobs'), [])
+  getGlobalModelOptions.mockResolvedValue({
+    providers: [
+      { models: ['gemini-3.1-pro', 'gemini-2.5-flash'], name: 'Google', slug: 'google' },
+      { models: ['openai/gpt-6'], name: 'OpenRouter', slug: 'openrouter' }
+    ]
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  queryClient.clear()
+  queryClient.setQueryData(localModelsKey(localModelsOwner(), 'jobs'), [])
+  $favoriteModels.set([])
+  $shellChoice.set(null)
+  resetRecentModels()
+  vi.clearAllMocks()
+})
+
+function renderMenu() {
+  const select = vi.fn()
+  const onOpenChange = vi.fn()
+  const controller: ModelMenuController = {
+    applyPreset: vi.fn(),
+    current: { effort: '', fast: false, model: 'gemini-3.1-pro', provider: 'google' },
+    presetFor: () => ({}),
+    select,
+    setOptions: vi.fn()
+  }
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ModelMenuCloseContext.Provider value={closeMenu}>
+        <DropdownMenu onOpenChange={onOpenChange} open>
+          <DropdownMenuContent>
+            <ModelCatalogMenu controller={controller} />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </ModelMenuCloseContext.Provider>
+    </QueryClientProvider>
+  )
+
+  return { onOpenChange, select }
+}
+
+describe('the portal picker filters the displayed catalog', () => {
+  it('narrows to the selected provider without selecting a model or closing the picker', async () => {
+    const { onOpenChange, select } = renderMenu()
+
+    await screen.findByText('Gemini 3.1 Pro')
+    onOpenChange.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'All providers' }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'OpenRouter' }))
+
+    await waitFor(() => {
+      expect(screen.queryByText('Gemini 3.1 Pro')).toBeNull()
+      expect(screen.getByText(/gpt/i)).toBeTruthy()
+    })
+
+    expect(select).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    // The filter controls remain usable: the picker itself never closed.
+    expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy()
+  })
+
+  it('shows only favorites when Favorites only is checked, then clears the applied state at Alphabetical', async () => {
+    toggleFavoriteModel('google', 'gemini-2.5-flash')
+
+    const { select } = renderMenu()
+
+    await screen.findByText('Favorites')
+    const filter = screen.getByRole('button', { name: 'Filter' })
+
+    fireEvent.click(filter)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Favorites only' }))
+
+    await waitFor(() => {
+      expect(screen.getByText('Gemini 2.5')).toBeTruthy()
+      expect(screen.queryByText('Gemini 3.1 Pro')).toBeNull()
+      expect(screen.queryByText('GPT 6')).toBeNull()
+    })
+
+    expect(filter.getAttribute('data-applied')).toBe('true')
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Favorites only' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Alphabetical order' }))
+
+    expect(filter.getAttribute('data-applied')).toBe('false')
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  it('orders ranked models by Coding tasks without fabricating scores', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          models: ['zeta', 'alpha', 'beta'],
+          name: 'Nous',
+          slug: 'nous',
+          taskRanks: { alpha: { coding: 2 }, beta: { coding: 1 }, zeta: { coding: 3 } }
+        }
+      ]
+    })
+
+    renderMenu()
+
+    await screen.findByText('Zeta')
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Coding tasks' }))
+
+    await waitFor(() => {
+      const labels = screen
+        .getAllByRole('menuitem')
+        .map(row => row.textContent?.toLowerCase() ?? '')
+        .filter(text => /alpha|beta|zeta/.test(text))
+
+      expect(labels[0]).toContain('beta')
+      expect(labels[1]).toContain('alpha')
+      expect(labels[2]).toContain('zeta')
+    })
+  })
+})

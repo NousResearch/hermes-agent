@@ -202,7 +202,13 @@ class GatewayVoiceMixin:
         raw = getattr(event, "raw_message", None)
         if getattr(raw, "guild_id", None):  # slash command interaction
             return int(raw.guild_id)
-        return raw.guild.id if getattr(raw, "guild", None) else None  # regular message
+        if getattr(raw, "guild", None):  # regular message
+            return raw.guild.id
+        # A restored event (native admission) has no raw_message; the guild survives on the source.
+        source = event.source
+        if source.platform == Platform.DISCORD and source.scope_id:
+            return int(source.scope_id)
+        return None
 
     async def _handle_voice_channel_join(self, event: MessageEvent) -> str:
         adapter = self._delivery_adapter_for(event.source)

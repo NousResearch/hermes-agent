@@ -84,6 +84,19 @@ def _post_ticket(base_url: str, headers: dict[str, str]) -> httpx.Response:
         return client.post(f"{base_url}/api/auth/ws-ticket", headers=headers)
 
 
+def _post_plugin_ticket(
+    base_url: str,
+    headers: dict[str, str],
+    plugin_name: str,
+    profile: Optional[str] = None,
+) -> httpx.Response:
+    params = {"socket": "plugin", "plugin": plugin_name}
+    if profile:
+        params["profile"] = profile
+    with httpx.Client(timeout=_TICKET_TIMEOUT_S, trust_env=False, follow_redirects=False) as client:
+        return client.post(f"{base_url}/api/webapp/socket-ticket", params=params, headers=headers)
+
+
 def mint_ws_ticket(connection_id: str, *, for_base_url: Optional[str] = None) -> Optional[str]:
     """The remote's one-use socket ticket for an oauth-mode *connection_id*; ``None`` for the auth
     modes whose socket carries the session token instead. One forced rotation on a 401.
@@ -105,6 +118,33 @@ def mint_ws_ticket(connection_id: str, *, for_base_url: Optional[str] = None) ->
     ticket = (response.json() or {}).get("ticket")
     if not isinstance(ticket, str) or not ticket:
         raise oauth.OAuthSignInError(f"{base_url} did not return a socket ticket.")
+    return ticket
+
+
+def mint_plugin_ws_ticket(
+    connection_id: str,
+    plugin_name: str,
+    *,
+    profile: Optional[str] = None,
+    for_base_url: Optional[str] = None,
+) -> Optional[str]:
+    """Mint a scoped one-use plugin socket ticket on *connection_id*'s gateway when it supports
+    ``POST /api/webapp/socket-ticket?socket=plugin``, or ``None`` when the remote predates that
+    endpoint (400/404). Retains :func:`mint_ws_ticket`'s one forced OAuth refresh on a 401 and
+    *for_base_url* address-change check."""
+    base_url, headers = _ticket_target(connection_id, "", for_base_url)
+    response = _post_plugin_ticket(base_url, headers, plugin_name, profile)
+    if response.status_code == 401 and headers.get("Authorization", "").startswith("Bearer "):
+        rejected = headers["Authorization"].removeprefix("Bearer ")
+        base_url, headers = _ticket_target(connection_id, rejected, for_base_url or base_url)
+        response = _post_plugin_ticket(base_url, headers, plugin_name, profile)
+    if response.status_code in (400, 404):
+        return None
+    if response.status_code != 200:
+        raise oauth.OAuthSignInError(f"{base_url} refused a plugin socket ticket ({response.status_code}).")
+    ticket = (response.json() or {}).get("ticket")
+    if not isinstance(ticket, str) or not ticket:
+        raise oauth.OAuthSignInError(f"{base_url} did not return a plugin socket ticket.")
     return ticket
 
 

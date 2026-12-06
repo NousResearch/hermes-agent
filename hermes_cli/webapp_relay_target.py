@@ -118,20 +118,21 @@ def _socket_credential(target: Target, path: str) -> tuple[str, str]:
 
 
 def _plugin_socket_credential(target: Target, plugin_name: str, profile: Optional[str] = None) -> tuple[str, str]:
-    """Mint a scoped plugin WebSocket ticket on *target* when it supports ``socket=plugin``, else
-    fall back to the remote's existing socket credential (OAuth ticket or session token)."""
-    params = {"socket": "plugin", "plugin": plugin_name}
-    if profile:
-        params["profile"] = profile
-    with httpx.Client(timeout=8.0, trust_env=False, follow_redirects=False) as client:
-        response = client.post(f"{target.base_url}/api/webapp/socket-ticket", params=params, headers=target.headers)
-    if response.status_code == 200:
-        ticket = response.json().get("ticket")
-        if isinstance(ticket, str) and ticket:
-            return "subprotocol", ticket
-    if response.status_code in (400, 404):
-        return _socket_credential(target, f"/api/plugins/{plugin_name}/")
-    raise Unreachable(f"{target.label} did not issue a plugin ticket for {plugin_name} ({response.status_code}).")
+    """Mint a scoped plugin WebSocket ticket on *target* when it supports ``socket=plugin``
+    (preserving :func:`reach.mint_plugin_ws_ticket`'s OAuth 401 refresh-and-retry and gateway
+    address check), else fall back to the remote's existing socket credential."""
+    try:
+        ticket = reach.mint_plugin_ws_ticket(
+            target.connection_id,
+            plugin_name,
+            profile=profile,
+            for_base_url=target.base_url,
+        )
+    except (store.NoSuchConnection, *_REACH_ERRORS) as exc:
+        raise Unreachable(str(exc)) from exc
+    if ticket:
+        return "subprotocol", ticket
+    return _socket_credential(target, f"/api/plugins/{plugin_name}/")
 
 
 async def socket_credential(target: Target, path: str) -> tuple[str, str]:

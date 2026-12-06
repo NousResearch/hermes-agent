@@ -790,6 +790,67 @@ def test_relayed_plugin_ws_falls_back_to_legacy_remote_token_auth(plugin_webapp)
         thread.join(10)
 
 
+def test_relayed_oauth_plugin_ws_refreshes_rejected_token_and_checks_address(plugin_webapp, monkeypatch):
+    """On a 401 from ``/api/webapp/socket-ticket?socket=plugin``, OAuth remotes force one token
+    refresh and retry; if the saved connection's address changed concurrently, minting fails
+    closed instead of handing one host's ticket to another."""
+    from types import SimpleNamespace
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from hermes_cli import gateway_connections, gateway_connections_oauth as oauth, webapp_relay_target as reach
+
+    seen_auth: list[str] = []
+    seen_params: list[dict[str, str]] = []
+    refreshes: list[str] = []
+
+    async def socket_ticket(request):
+        seen_auth.append(request.headers.get("authorization", ""))
+        seen_params.append(dict(request.query_params))
+        if request.headers.get("authorization") != "Bearer fresh-oauth-token":
+            return JSONResponse({"detail": "expired"}, status_code=401)
+        return JSONResponse({"ticket": "refreshed-plugin-ticket", "ttl_seconds": 30})
+
+    remote_app = Starlette(routes=[Route("/api/webapp/socket-ticket", socket_ticket, methods=["POST"])])
+    port = _free_port()
+    srv = uvicorn.Server(uvicorn.Config(remote_app, host="127.0.0.1", port=port, lifespan="off",
+                                        log_level="warning", ws="websockets-sansio"))
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    wait_until(lambda: srv.started or not thread.is_alive(), timeout=15, what="oauth remote starting")
+
+    base_url = f"http://127.0.0.1:{port}"
+    saved, _ = gateway_connections.save_connection({
+        "kind": "remote", "label": "OAuthRemote", "url": base_url, "authMode": "oauth",
+    })
+    cid = saved["id"]
+    current_url = [base_url]
+
+    def fake_ensure_access_token(connection_id: str, *, rejected_token: str = ""):
+        assert connection_id == cid
+        if rejected_token:
+            refreshes.append(rejected_token)
+            return SimpleNamespace(base_url=current_url[0], access_token="fresh-oauth-token", headers={})
+        return SimpleNamespace(base_url=current_url[0], access_token="stale-oauth-token", headers={})
+
+    monkeypatch.setattr(oauth, "ensure_access_token", fake_ensure_access_token)
+    try:
+        target = asyncio.run(reach.resolve_target(cid))
+        assert target is not None and target.bearer == "stale-oauth-token"
+        cred = asyncio.run(reach.plugin_socket_credential(target, "kanban", profile="ops"))
+        assert cred == ("subprotocol", "refreshed-plugin-ticket")
+        assert refreshes == ["stale-oauth-token"]
+        assert seen_auth == ["Bearer stale-oauth-token", "Bearer fresh-oauth-token"]
+        assert seen_params == [{"socket": "plugin", "plugin": "kanban", "profile": "ops"}] * 2
+
+        # Address changed concurrently: for_base_url check refuses rather than minting against a new host.
+        current_url[0] = "http://127.0.0.1:9"
+        with pytest.raises(reach.Unreachable, match="changed address"):
+            asyncio.run(reach.plugin_socket_credential(target, "kanban"))
+    finally:
+        srv.should_exit = True
+        thread.join(10)
+
+
 def test_real_kanban_plugin_events_ws_opens_with_plugin_ticket_on_webapp(tmp_path, monkeypatch):
     """End-to-end check against the real bundled Kanban plugin router (unmodified): its
     ``/api/plugins/kanban/events`` socket opens with a browser plugin ticket and rejects ``?token=``

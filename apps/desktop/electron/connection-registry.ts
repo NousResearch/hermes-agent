@@ -82,13 +82,13 @@ export interface RegistryConnection {
    * fingerprint, so one shared `token` made every reconnect reap the other
    * profile's live serve (#142454). `token` stays the legacy fallback. */
   ownerTokens?: Record<string, unknown>
-  /** Hermes Cloud machine sync (cloud-machines-sync.ts): the account (`${sub}:${org}`) and
-   *  portal machine id this row stands for. Routing hints only; an exchange audience still
-   *  comes from that account's live listing. */
+  /** Hermes Cloud machine sync (the gateway's, hermes_cli/gateway_connections.py): the account
+   *  (`${sub}:${org}`) and portal machine id this row stands for. Routing hints only; a
+   *  bearer's audience still comes from that account's listing (cloud-gateway-machines.ts). */
   cloudAccountId?: string
   cloudMachineId?: string
-  /** True for a row the machine sync saved itself (removed with its account); a row the
-   *  user saved by hand and the sync adopted keeps this unset. */
+  /** True for a row the gateway's machine sync saved itself (removed with its account); a
+   *  row the user saved by hand and the sync adopted keeps this unset. */
   autoDiscovered?: boolean
 }
 

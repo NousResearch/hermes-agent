@@ -600,5 +600,3 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
     forgetAgents
   }
 }
-
-export type CloudAgentAuth = ReturnType<typeof createCloudAgentAuth>

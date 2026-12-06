@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 GROUP_METHODS = {
     'groups.capabilities': 'session:read',
     'groups.list': 'session:read',
+    'groups.list_all': 'session:read',
     'groups.state': 'session:read',
     'groups.log': 'session:read',
     'groups.create': 'session:control',
@@ -38,6 +39,7 @@ GROUP_METHODS = {
 _FIELDS = {
     'groups.capabilities': set(),
     'groups.list': {'limit', 'offset', 'include_disbanded'},
+    'groups.list_all': {'limit', 'offset', 'include_disbanded'},
     'groups.state': {'room_id', 'include_disbanded'},
     'groups.log': {'room_id', 'since_seq', 'limit', 'include_disbanded'},
     'groups.create': {'room_id', 'name', 'members'},
@@ -125,7 +127,59 @@ def _store(authority):
     return store
 
 
+def _profile_room_rows(sibling, store, subject, include_disbanded) -> list[dict[str, Any]]:
+    from gateway import hosted_rooms as rooms
+    from gateway.owner_identity import same_owner
+
+    rows = rooms.list_rooms(store, placement='profile', include_disbanded=include_disbanded,
+                           limit=rooms.MAX_ROOM_LIST_LIMIT, offset=0)
+    if getattr(sibling, 'hosted_room_service', None) is None:
+        return rows
+    # authorize_room takes an owner claim through a write transaction. Listing must only read.
+    return [room for room in rows if (owner := store.hosted_rooms.owner(room['room_id'])) is not None
+            and same_owner(owner, subject)]
+
+
+def _list_all_groups(authority, actor, params):
+    """Merge the hosted room inventory of the local profiles this gateway serves."""
+    from gateway import hosted_rooms as rooms
+    from gateway.session_authorities import local_bots, served_profile_name
+
+    limit = rooms._bounded_limit(params.get('limit', rooms.MAX_ROOM_LIST_LIMIT), rooms.MAX_ROOM_LIST_LIMIT)
+    offset = rooms._non_negative(params.get('offset', 0), 'offset')
+    include_disbanded = params.get('include_disbanded', False)
+    runner = getattr(authority, 'runner', None)
+    if getattr(runner, 'session_authorities', None) is None:
+        profiles = [(served_profile_name(authority.profile_id), authority)]
+    else:
+        profiles = [(bot.name, bot.authority) for bot in local_bots(runner)
+                    if not bot.problem and not bot.retiring]
+
+    newest: dict[str, dict[str, Any]] = {}
+    for profile, sibling in profiles:
+        store = getattr(sibling, 'persistence', None)
+        if store is None:
+            continue
+        try:
+            result = _profile_room_rows(sibling, store, actor.subject, include_disbanded)
+        except Exception:  # health: allow BLE001 -- one broken profile must not hide the others
+            logger.warning('groups.list_all could not read rooms for profile %s', profile, exc_info=True)
+            continue
+        for room in result:
+            room_id = room['room_id']
+            previous = newest.get(room_id)
+            if previous is None or room['updated_at'] > previous['updated_at']:
+                newest[room_id] = {**room, 'profile': profile}
+    ordered = sorted(newest.values(), key=lambda room: (-room['updated_at'], room['room_id']))
+    end = offset + limit
+    return {'rooms': ordered[offset:end], 'next_offset': end if end < len(ordered) else None}
+
+
 def _group(authority, actor, method, params, *, host_scope=False):
+    if method == 'groups.list_all':
+        if not host_scope:
+            raise AuthorityRefusal('permission_denied')
+        return _list_all_groups(authority, actor, params)
     from gateway import hosted_rooms as rooms
     from gateway.hosted_room_context import groups_state_result, set_room_context
     if method == 'groups.disband':

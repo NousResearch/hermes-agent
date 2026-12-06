@@ -641,7 +641,17 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         Two frames the user sent in sequence (Stop, then a correction) still dispatch in that
         order; what they no longer wait behind is everything else on the socket."""
         while (req := await control_pending.get()) is not stop:
-            await _dispatch_one(req)
+            try:
+                await _dispatch_one(req)
+            except _SendFailed:
+                # A control reply that cannot be written ends the reader exactly as the serial
+                # lane's or a concurrent read's failure does (see ``_dispatch_concurrent_read``).
+                # Without the signal the read loop stays parked in ``receive_text()`` behind a dead
+                # dispatcher, and later control frames pile up in a queue nothing drains until they
+                # spill onto the serial lane.
+                if not send_failed.done():
+                    send_failed.set_result(None)
+                return
 
     async def _queue_request(req: Any) -> None:
         if _answers_open_request(req):

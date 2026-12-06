@@ -15,6 +15,7 @@ Ordering does not require the parking: the authority fences these verbs on the s
 stale rather than silently mis-ordered.
 """
 import asyncio
+import contextlib
 import json
 
 import pytest
@@ -27,12 +28,16 @@ class Socket:
     def __init__(self):
         self.inbound = asyncio.Queue()
         self.sent = []
+        self.fail_ids = set()
 
     async def accept(self):
         pass
 
     async def send_text(self, line):
-        self.sent.append(json.loads(line))
+        frame = json.loads(line)
+        if frame.get("id") in self.fail_ids:
+            raise RuntimeError("peer gone")
+        self.sent.append(frame)
 
     async def receive_text(self):
         item = await self.inbound.get()
@@ -119,6 +124,30 @@ async def test_control_verbs_keep_arrival_order_among_themselves(rig):
         release.set()
         sock.inbound.put_nowait(None)
         await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_control_reply_send_failure_ends_the_read_loop(rig):
+    """A control verb whose reply cannot be written must still end the connection.
+
+    The control lane sits outside the serial dispatcher, so unless it raises the same alarm a
+    serial-lane or concurrent-read send failure raises, the read loop waits in ``receive_text()``
+    with a dead lane behind it and every later control verb queues into a queue nothing drains —
+    the user's Stop would hang instead of failing."""
+    sock, _gates, log = rig
+    sock.fail_ids = {2}
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc(2, "session.interrupt"))
+        done, _pending = await asyncio.wait({task}, timeout=2.0)
+        assert task in done, (
+            "read loop still parked after a failed control reply (control lane swallowed "
+            f"_SendFailed); dispatch log: {log!r}"
+        )
+    finally:
+        sock.inbound.put_nowait(None)
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(task, timeout=5)
 
 
 @pytest.mark.asyncio

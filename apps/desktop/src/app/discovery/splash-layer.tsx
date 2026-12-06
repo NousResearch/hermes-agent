@@ -69,10 +69,12 @@ const $shownSplash = computed(
 )
 
 /** Count each boot showing from the splash this layer puts on screen, never from a splash that is
- *  merely open behind another one ("Let's try signing in again" comes first): a showing counts once
- *  it is on screen with collection on, even when the consent answer arrives after it opened, and a
- *  splash that was never on screen never counts. Reopens count where the tray opens them. Returns
- *  the unsubscribe. */
+ *  merely open behind another one ("Let's try signing in again" comes first). A showing counts once it
+ *  is on screen with collection on, even when the consent answer arrives after it opened, and a splash
+ *  that was never on screen never counts. A boot showing happens once per page load (the guidance
+ *  ledger settles it), so observeIaState's per-load latch keeps a remounted layer, or a showing that
+ *  was covered and uncovered, from counting it twice. Reopens count where the tray opens them.
+ *  Returns the unsubscribe. */
 export function observeSplashesShown(): () => void {
   const stops = SPLASHES.flatMap(definition => {
     const { shownAction } = definition

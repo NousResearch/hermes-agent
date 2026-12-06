@@ -12,6 +12,7 @@ import {
 import { immediateMetricsLocks, setMetricsGate, settleMetrics } from '@/store/desktop-metrics-test-locks'
 import { $firstTimeSplash, considerFirstTimeSplash } from '@/store/first-time-splash'
 import { $guidanceLedger } from '@/store/guidance-ledger'
+import { resetIaStatesForTests } from '@/store/ia-metrics'
 import { $renameSplash, considerRenameSplash, dismissRenameSplash } from '@/store/rename-splash'
 import { $shellChoice } from '@/store/shell-variant'
 import { $signInFailed, dismissSignInRecovery } from '@/store/visitor-access'
@@ -36,6 +37,7 @@ function settle(verdict: 'existing' | 'fresh') {
 function freshWindow() {
   window.localStorage.clear()
   resetDesktopMetricsForTests()
+  resetIaStatesForTests()
   bindDesktopMetrics(null, 'gateway|default')
   $guidanceLedger.set({})
   $renameSplash.set(null)
@@ -108,6 +110,23 @@ describe('a boot splash counts as shown from the splash on screen', () => {
 
     dismissSignInRecovery()
     await settleMetrics()
+    expect(recorded()).toContain('"ia.splash.first_time_shown|state":1')
+  })
+
+  it('counts a showing once though the layer remounts or another splash covers it for a while', async () => {
+    settle('fresh')
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    await settleMetrics()
+
+    // The workspace pane unmounts (another tab) and mounts again with the welcome still up.
+    stop()
+    stop = observeSplashesShown()
+    $signInFailed.set(true)
+    dismissSignInRecovery()
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    await settleMetrics()
+
+    expect($firstTimeSplash.get()).toBe('shown')
     expect(recorded()).toContain('"ia.splash.first_time_shown|state":1')
   })
 })

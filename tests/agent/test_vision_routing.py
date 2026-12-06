@@ -296,3 +296,104 @@ model:
         with patch.object(vision_tools, "_should_use_native_vision_fast_path", return_value=True):
             assert vision_tools.check_video_requirements() is False  # no aux client resolves
             assert vision_tools.check_vision_requirements() is True
+
+
+# ---------------------------------------------------------------------------
+# Fix 4: named providers honour the session endpoint override
+# ---------------------------------------------------------------------------
+
+
+class TestNamedProviderEndpointOverride:
+    """A named provider must use the session's overridden endpoint, not its built-in default.
+
+    A profile may run a first-class provider name (``opencode-go``) against an
+    OpenAI-compatible gateway via ``model.base_url``. The session credential is
+    valid only at that gateway, so vision must not fall back to the provider's
+    own endpoint (401 ``Invalid credential``).
+    """
+
+    _CONFIG = """
+model:
+  provider: opencode-go
+  default: kimi-k3.1-pro
+  base_url: https://gateway.example.com/v1
+"""
+
+    def _seed(self, monkeypatch):
+        _seed_models_dev(monkeypatch, {"opencode-go": {"id": "opencode-go", "models": {"kimi-k3.1-pro": {
+            "id": "kimi-k3.1-pro", "attachment": True,
+            "modalities": {"input": ["text", "image"], "output": ["text"]},
+            "limit": {"context": 262144, "output": 32768},
+        }}}})
+        monkeypatch.setenv("OPENCODE_GO_API_KEY", "sk-test")
+
+    def test_config_base_url_override_wins_for_named_provider(self, isolated_home, monkeypatch):
+        _write_config(isolated_home, self._CONFIG)
+        self._seed(monkeypatch)
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        from urllib.parse import urlparse
+        _provider, client, model = resolve_vision_provider_client()
+        assert client is not None, "named provider with an overridden endpoint should resolve"
+        host = urlparse(str(getattr(client, "base_url", ""))).hostname or ""
+        assert host == "gateway.example.com", f"expected gateway.example.com host, got {host!r}"
+        assert model == "kimi-k3.1-pro"
+        assert client.api_key == "sk-test", "the provider's env key must survive the endpoint override"
+
+    def test_live_runtime_endpoint_wins_over_config(self, isolated_home, monkeypatch):
+        _write_config(isolated_home, self._CONFIG)
+        self._seed(monkeypatch)
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        from urllib.parse import urlparse
+        _provider, client, model = resolve_vision_provider_client(main_runtime={
+            "provider": "opencode-go",
+            "model": "kimi-k3.1-pro",
+            "base_url": "https://runtime.example.com/v1",
+            "api_key": "sk-runtime",
+        })
+        assert client is not None
+        host = urlparse(str(getattr(client, "base_url", ""))).hostname or ""
+        assert host == "runtime.example.com", f"expected runtime.example.com host, got {host!r}"
+        assert model == "kimi-k3.1-pro"
+        assert client.api_key == "sk-runtime", "the session's own key must be the one sent"
+
+    def test_config_base_url_for_another_provider_is_not_borrowed(self, isolated_home, monkeypatch):
+        """A configured main endpoint belongs to ITS provider: another provider keeps its default."""
+        _write_config(isolated_home, """
+model:
+  provider: anthropic
+  default: claude-sonnet-4-6
+  base_url: https://gateway.example.com/v1
+""")
+        self._seed(monkeypatch)
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        from urllib.parse import urlparse
+        _provider, client, _model = resolve_vision_provider_client(main_runtime={
+            "provider": "opencode-go",
+            "model": "kimi-k3.1-pro",
+            "api_key": "sk-test",
+        })
+        assert client is not None
+        host = urlparse(str(getattr(client, "base_url", ""))).hostname or ""
+        assert host == "opencode.ai", f"expected opencode.ai, got {host!r}"
+
+    def test_default_endpoint_kept_without_override(self, isolated_home, monkeypatch):
+        _write_config(isolated_home, """
+model:
+  provider: opencode-go
+  default: kimi-k3.1-pro
+""")
+        self._seed(monkeypatch)
+        _fresh_modules()
+
+        from agent.auxiliary_client import resolve_vision_provider_client
+        from urllib.parse import urlparse
+        _provider, client, _model = resolve_vision_provider_client()
+        assert client is not None
+        host = urlparse(str(getattr(client, "base_url", ""))).hostname or ""
+        assert host == "opencode.ai", f"expected the provider default host, got {host!r}"

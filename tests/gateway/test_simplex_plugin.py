@@ -414,6 +414,43 @@ def _make_file_chat_item(file_path: str, file_name: str) -> dict:
 
 
 
+@pytest.mark.asyncio
+async def test_relative_received_file_is_rooted_at_files_dir(tmp_path, monkeypatch):
+    """A daemon run with ``--files-folder`` reports received files relative to it; the adapter must
+    hand the gateway an absolute path or the attachment is dropped as "could not be retrieved"."""
+    monkeypatch.setenv("SIMPLEX_FILES_DIR", str(tmp_path))
+    (tmp_path / "voice_1.m4a").write_bytes(b"x")
+    adapter = _adapter_with_ws()
+    adapter.handle_message = AsyncMock()
+    await adapter._handle_chat_item(_make_file_chat_item("voice_1.m4a", "voice_1.m4a"))
+    event = adapter.handle_message.await_args.args[0]
+    assert event.media_urls == [str((tmp_path / "voice_1.m4a").resolve())]
+
+
+@pytest.mark.asyncio
+async def test_relative_received_file_without_files_dir_is_dropped_with_warning(monkeypatch, caplog):
+    monkeypatch.delenv("SIMPLEX_FILES_DIR", raising=False)
+    adapter = _adapter_with_ws()
+    adapter.handle_message = AsyncMock()
+    adapter._enqueue_text_event = MagicMock()  # the caption still arrives, as plain text
+    with caplog.at_level("WARNING"):
+        await adapter._handle_chat_item(_make_file_chat_item("voice_1.m4a", "voice_1.m4a"))
+    adapter.handle_message.assert_not_awaited()
+    event = adapter._enqueue_text_event.call_args.args[0]
+    assert event.media_urls == [] and event.text == "here you go"
+    assert "SIMPLEX_FILES_DIR" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_absolute_received_file_is_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setenv("SIMPLEX_FILES_DIR", "/somewhere/else")
+    path = str(tmp_path / "pic.jpg")
+    adapter = _adapter_with_ws()
+    adapter.handle_message = AsyncMock()
+    await adapter._handle_chat_item(_make_file_chat_item(path, "pic.jpg"))
+    assert adapter.handle_message.await_args.args[0].media_urls == [path]
+
+
 # ---------------------------------------------------------------------------
 # Multiplex secondary-profile scope
 # ---------------------------------------------------------------------------

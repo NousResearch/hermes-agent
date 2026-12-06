@@ -392,6 +392,8 @@ class SimplexAdapter(BasePlatformAdapter):
                 self._pending_file_transfers[file_id] = chat_item
                 await self._send_fire_and_forget(f"/freceive {file_id}")
                 return
+            if file_path and not os.path.isabs(file_path):
+                file_path = self._root_received_file(file_path)
             if file_path:
                 media_urls.append(file_path)
                 media_types.append(_mime_for_ext(ext))
@@ -418,6 +420,18 @@ class SimplexAdapter(BasePlatformAdapter):
             await self.handle_message(msg_event)
 
     # Text batching: enqueue lives on BasePlatformAdapter.
+
+    def _root_received_file(self, file_path: str) -> Optional[str]:
+        """A daemon started with ``--files-folder`` reports received files relative to that folder.
+        Capture takes only absolute local paths (anything else is dropped as "could not be
+        retrieved"), so root it at ``SIMPLEX_FILES_DIR`` / ``extra.files_dir``; without one, drop it
+        and say why in the log."""
+        files_dir = _get_scoped_secret("SIMPLEX_FILES_DIR", "") or (getattr(self.config, "extra", {}) or {}).get("files_dir", "")
+        if not files_dir:
+            logger.warning("SimpleX: received file %r has a relative path; set SIMPLEX_FILES_DIR to the "
+                           "daemon's --files-folder so attachments reach the agent", Path(file_path).name)
+            return None
+        return str((Path(files_dir).expanduser() / file_path).resolve())
 
     def _text_batch_key(self, event: MessageEvent) -> str:
         return f"{event.source.platform.value}:{event.source.chat_id}"

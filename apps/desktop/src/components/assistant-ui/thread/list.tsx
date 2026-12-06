@@ -7,6 +7,7 @@ import {
   type FC,
   memo,
   type ReactNode,
+  type RefObject,
   startTransition,
   useCallback,
   useEffect,
@@ -35,7 +36,6 @@ import {
   saveThreadScrollPosition,
   shouldReapplyFrozenThreadScrollOffset,
   THREAD_SCROLL_BOTTOM,
-  type ThreadScrollRestoreResizeMetrics,
   type ThreadScrollState,
   threadScrollStateFromMetrics,
   threadScrollStorageKey,
@@ -52,6 +52,7 @@ import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-wind
 import { useMessagesBelow } from './use-messages-below'
 import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
+import { useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
@@ -59,7 +60,8 @@ import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
 export type MessageGroup = { id: string; weight: number } & (
-  { index: number; kind: 'standalone' } | { ids: string[]; indices: number[]; kind: 'turn' }
+  | { index: number; kind: 'standalone' }
+  | { ids: string[]; indices: number[]; kind: 'turn' }
 )
 
 // DOM is bounded by a render-cost budget, not a message/turn count. The
@@ -564,37 +566,25 @@ function TranscriptEdgeButton({
   )
 }
 
-/**
- * Whether a thread resize re-pins a view that sat at the bottom the frame
- * before it. Two triggers:
- * - Transcript growth while a run streams. A composer-only resize (every
- *   keystroke) grows the clearance spacer, not the rows, so it is not growth.
- * - The viewport box shrinking under a possibly still transcript, running or
- *   idle. Portal ends the scroller against the measured dock, so a status row
- *   appearing or expanding takes height from the viewport without touching
- *   scrollHeight; the browser keeps scrollTop and the last turn ends up under
- *   the new row. A hidden pane (0px) is not a shrink, and an unsettled restore
- *   or a historical window (`settledLive` false) owns its own position.
- * The pre-resize metrics hold the reader's position, so a reader who scrolled
- * up is never yanked back (#108941). An open inline edit holds the viewport
- * (beginEditHold), and a live text selection is never scrolled out from under.
- */
-function resizeShouldPinBottom(
-  el: HTMLElement,
-  previous: ThreadScrollRestoreResizeMetrics,
-  next: ThreadScrollRestoreResizeMetrics,
-  { running, settledLive }: { running: boolean; settledLive: boolean }
-): boolean {
-  const grew = running && shouldReapplyFrozenThreadScrollOffset(THREAD_SCROLL_BOTTOM, true, previous, next)
-
-  const shrank =
-    settledLive && previous.clientHeight > 0 && next.clientHeight > 0 && next.clientHeight < previous.clientHeight
+function ThreadComposerClearance({
+  clearanceRef,
+  visible
+}: {
+  clearanceRef: RefObject<HTMLDivElement | null>
+  visible: boolean
+}) {
+  if (!visible) {
+    return null
+  }
 
   return (
-    (grew || shrank) &&
-    !el.hasAttribute('data-editing') &&
-    threadScrollStateFromMetrics({ ...previous, scrollTop: el.scrollTop }).kind === 'bottom' &&
-    !hasTranscriptTextSelection(el)
+    <div
+      aria-hidden="true"
+      className="shrink-0"
+      data-slot={COMPOSER_CLEARANCE_SLOT}
+      ref={clearanceRef}
+      style={{ height: 'var(--thread-last-message-clearance)' }}
+    />
   )
 }
 
@@ -773,6 +763,38 @@ function useTranscriptRenderBudget({
   return [renderBudget, setRenderBudget] as const
 }
 
+// Bind persistence to this transcript, not whichever Bot most recently
+// changed the global profile. Visibility changes do not transfer ownership.
+function useThreadScrollStorageKey(sessionKey: string | null | undefined, scrollProfile: string | undefined): string {
+  const [scrollOwner, setScrollOwner] = useState(() => ({
+    sessionKey,
+    profile: scrollProfile,
+    storageKey: threadScrollStorageKey(scrollProfile)
+  }))
+
+  if (scrollOwner.sessionKey !== sessionKey || scrollOwner.profile !== scrollProfile) {
+    setScrollOwner({ sessionKey, profile: scrollProfile, storageKey: threadScrollStorageKey(scrollProfile) })
+  }
+
+  return scrollOwner.storageKey
+}
+
+// New run → snap to the latest turn only when already near the bottom.
+function useThreadRunStartSnap(
+  cancelRestoreRef: RefObject<(() => void) | null>,
+  scrollRef: RefObject<HTMLElement | null>,
+  scrollToBottomUnlessSelecting: () => unknown
+): void {
+  useAuiEvent('thread.runStart', () => {
+    cancelRestoreRef.current?.()
+    const el = scrollRef.current
+
+    if (el && shouldSnapOnRunStart(el.scrollHeight - el.scrollTop - el.clientHeight)) {
+      scrollToBottomUnlessSelecting()
+    }
+  })
+}
+
 const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   clampToComposer,
   components,
@@ -817,11 +839,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // spring can't tell live-token growth from a session-switch bulk relayout, and
   // chasing the latter reads as the view scrolling to random spots before
   // settling. Its refs hang off our own DOM so the sticky human bubbles survive.
-  const { scrollRef, contentRef, isAtBottom, scrollToBottom, stopScroll } = useStickToBottom({
-    initial: 'instant',
-    resize: 'instant',
-    targetScrollTop
-  })
+  const stick = useStickToBottom({ initial: 'instant', resize: 'instant', targetScrollTop })
+  const { contentRef, isAtBottom, scrollRef, scrollToBottom, stopScroll } = stick
 
   // #115464: explicit snaps go through the same selection pin as the resize
   // follow above — without this a snap still flips isAtBottom and kicks an
@@ -1055,15 +1074,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     scrollToBottomUnlessSelecting
   })
   useThreadEditHold(scrollRef, stopScroll)
-  // New run → snap to the latest turn only when already near the bottom.
-  useAuiEvent('thread.runStart', () => {
-    cancelRestoreRef.current?.()
-    const el = scrollRef.current
-
-    if (el && shouldSnapOnRunStart(el.scrollHeight - el.scrollTop - el.clientHeight)) {
-      scrollToBottomUnlessSelecting()
-    }
-  })
+  useThreadRunStartSnap(cancelRestoreRef, scrollRef, scrollToBottomUnlessSelecting)
 
   // Live scroll state of the CURRENT session, updated on every scroll event
   // AND on content height changes (ResizeObserver). The RO leg is what keeps
@@ -1071,19 +1082,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // highlight, the budget backfill) changes scrollHeight WITHOUT a scroll
   // event, so a scroll-only cache records a stale offset (the gap #70478's
   // review threads flagged). Both legs write stateFromMetrics(el).
-  // Bind persistence to this transcript, not whichever Bot most recently
-  // changed the global profile. Visibility changes do not transfer ownership.
-  const [scrollOwner, setScrollOwner] = useState(() => ({
-    sessionKey,
-    profile: scrollProfile,
-    storageKey: threadScrollStorageKey(scrollProfile)
-  }))
-
-  if (scrollOwner.sessionKey !== sessionKey || scrollOwner.profile !== scrollProfile) {
-    setScrollOwner({ sessionKey, profile: scrollProfile, storageKey: threadScrollStorageKey(scrollProfile) })
-  }
-
-  const scrollStorageKey = scrollOwner.storageKey
+  const scrollStorageKey = useThreadScrollStorageKey(sessionKey, scrollProfile)
   const restoredStorageKeyRef = useRef(scrollStorageKey)
 
   const liveScrollStateRef = useRef<ThreadScrollState>(THREAD_SCROLL_BOTTOM)
@@ -1093,57 +1092,16 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // session's live state and must not file it under the new key).
   const restoredContentKeyRef = useRef<string | null | undefined>(undefined)
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- DOM-event cache (scroll/ResizeObserver callbacks), not an atom mirror
-  useEffect(() => {
-    const el = scrollRef.current
-    const content = contentRef.current
-
-    if (!el || !content || !paneVisible) {
-      return
-    }
-
-    // use-stick-to-bottom follows a content resize on the next animation frame,
-    // so a busy streamed turn can grow the content before that callback runs:
-    // the viewport paints at the stale scrollTop, visibly drifting up before
-    // the re-pin (#118482). The RO leg closes that frame, synchronously before
-    // paint.
-    const resizeMetrics = () => readThreadScrollResizeMetrics(el, clearanceRef.current)
-
-    // ponytail: previous-metrics precision is load-bearing — the predicate must
-    // see the frame BEFORE the growth, so a scroll event (which also writes it)
-    // can't leave a stale gap that makes a mid-stream resize look like growth.
-    let previousResizeMetrics = resizeMetrics()
-
-    const update = () => {
-      previousResizeMetrics = resizeMetrics()
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el)
-    }
-
-    const onResize = () => {
-      const nextResizeMetrics = resizeMetrics()
-
-      // Same transcript-only metric as the restore loop (resizeShouldPinBottom);
-      // use-stick-to-bottom stays the single scroll owner otherwise.
-      const live = { running: isRunningRef.current, settledLive: loadSettledRef.current && !isHistorical }
-
-      if (resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, live)) {
-        el.scrollTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
-      }
-
-      previousResizeMetrics = nextResizeMetrics
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el)
-    }
-
-    el.addEventListener('scroll', update, { passive: true })
-    const observer = new ResizeObserver(onResize)
-    observer.observe(content)
-    observer.observe(el)
-
-    return () => {
-      el.removeEventListener('scroll', update)
-      observer.disconnect()
-    }
-  }, [contentRef, isHistorical, paneVisible, scrollRef])
+  useThreadResizePin({
+    clearanceRef,
+    isHistorical,
+    isRunningRef,
+    isSelecting: hasTranscriptTextSelection,
+    liveScrollStateRef,
+    loadSettledRef,
+    paneVisible,
+    stick
+  })
 
   // Persist the live position on app close, so a reading position survives a
   // quit without a session switch (the switch cleanup below only runs on
@@ -1569,7 +1527,16 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         setRestoreGrowTick(tick => tick + 1)
       }
     }
-  }, [anchorBeforePrepend, expandWindow, growBudget, paneBudget, paneVisible, releaseParkedRestore, setRenderBudget, structuralSignature])
+  }, [
+    anchorBeforePrepend,
+    expandWindow,
+    growBudget,
+    paneBudget,
+    paneVisible,
+    releaseParkedRestore,
+    setRenderBudget,
+    structuralSignature
+  ])
 
   // Prepend an older page while preserving the on-screen position. The user is
   // scrolled up (reading history) so the stick-to-bottom lock is escaped and
@@ -1797,15 +1764,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           />
           <PendingApprovalStack />
           {!renderEmpty && loadingIndicator}
-          {!renderEmpty && clampToComposer && (
-            <div
-              aria-hidden="true"
-              className="shrink-0"
-              data-slot={COMPOSER_CLEARANCE_SLOT}
-              ref={clearanceRef}
-              style={{ height: 'var(--thread-last-message-clearance)' }}
-            />
-          )}
+          <ThreadComposerClearance clearanceRef={clearanceRef} visible={!renderEmpty && Boolean(clampToComposer)} />
           <div
             aria-hidden="true"
             className="pointer-events-none z-30 hidden"

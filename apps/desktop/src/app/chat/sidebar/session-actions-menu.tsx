@@ -644,6 +644,16 @@ function useSessionActions({
   // WORK — derive/extract from the session.
   const workItems: ActionItemSpec[] = [
     spec({
+      disabled: !sessionId,
+      icon: 'refresh',
+      label: 'Reload MCP tools…',
+      onSelect: () => {
+        void import('@/lib/standalone-mcp-reload')
+          .then(({ confirmStandaloneMcpReload }) => confirmStandaloneMcpReload(sessionId, profile))
+          .catch(error => notifyError(error, 'MCP reload unavailable; no automatic retry.'))
+      }
+    }),
+    spec({
       disabled: !onBranch,
       // Fork glyph to match the inline message action's GitFork icon
       // (assistant-message.tsx). NB: this codicon font has no `git-fork`

@@ -12,7 +12,9 @@ title: Google Workspace via gwscli
 readme: true
 platforms: []
 known_issues:
-  - Requires Google's gwscli, installed separately, and a Google Cloud OAuth client per account. Sign-in is a terminal command (hermes gwscli login), not an in-app flow.
+  - Requires gwscli, the official Google Workspace CLI (https://developers.google.com/workspace/guides/workspace-cli), installed separately. Install it only from Google's dl.google.com/workspace-cli, with the commands on that page (Linux and macOS - curl -fsSL https://dl.google.com/workspace-cli/install.sh | bash; Windows - the install.ps1 command there). The community gws CLI on GitHub is a different tool.
+  - Google publishes no checksums or signatures for gwscli; gwscli version only confirms that it runs. The plugin runs whichever gwscli it finds first - the gwscli_path setting, HERMES_GWSCLI_BIN, PATH, then ~/bin.
+  - Needs a Google Cloud OAuth client per account. Sign-in is a terminal command (hermes gwscli login), not an in-app flow.
   - On macOS and Linux, per-account isolation is covered by tests against a stand-in gwscli; it has not been tried with the real gwscli there.
   - Not affiliated with or endorsed by Google. Google product marks are Google trademarks.
 capabilities:

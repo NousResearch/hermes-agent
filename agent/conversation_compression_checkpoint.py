@@ -94,19 +94,29 @@ def _warn_checkpoint_required_without_capable_provider(agent: Any) -> None:
     )
 
 
-def _refuse_checkpoint_required_on_codex_app_server(checkpoint_required: bool, api_mode: str | None) -> None:
-    """Fail closed at init: the codex app-server compacts its own thread without a truthful
-    pre-compaction boundary (default "native" mode), so a required checkpoint can't be
-    guaranteed — the compress_context() guard alone cannot cover native turns."""
-    if checkpoint_required and api_mode == "codex_app_server":
+def _refuse_checkpoint_required_on_delegated_runtime(checkpoint_required: bool, api_mode: str | None) -> None:
+    """Fail closed at init when a delegated runtime refuses ``compression.checkpoint_required``.
+
+    Delegated runtimes that compact their own authoritative thread do not expose a truthful
+    pre-compaction transcript boundary, so a required checkpoint cannot be guaranteed — the
+    ``compress_context()`` guard alone cannot cover native turns."""
+    if not checkpoint_required or not api_mode:
+        return
+    from agent.delegated_runtime import get_delegated_runtime
+
+    spec = get_delegated_runtime(api_mode)
+    if spec is not None and spec.refuses_checkpoint_required:
         raise RuntimeError(
             "BLOCKED_MISSING_PREREQUISITE: compression.checkpoint_required "
-            "is incompatible with the codex_app_server API mode: the codex "
-            "agent compacts its own thread without a truthful pre-compaction "
+            f"is incompatible with the {spec.api_mode} API mode: this delegated "
+            "runtime compacts its own thread without a truthful pre-compaction "
             "transcript boundary, so a required pre-compress checkpoint "
             "cannot be guaranteed. Disable compression.checkpoint_required "
-            "or use a non-app-server API mode."
+            "or use a non-delegated API mode."
         )
+
+
+_refuse_checkpoint_required_on_codex_app_server = _refuse_checkpoint_required_on_delegated_runtime
 
 
 def checkpoint_required_from_config() -> bool:

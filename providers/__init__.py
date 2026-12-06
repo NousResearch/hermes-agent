@@ -111,7 +111,17 @@ class _HomeLayer:
 
 
 _HOME_LAYERS: dict[str, _HomeLayer] = {}
-_HOME_LAYERS_LOCK = threading.Lock()
+_HOME_LAYERS_LOCK = threading.RLock()
+# Shared lock synchronizing process-wide registry tables, home-layer mutations,
+# aliases, generation counter, and list cache snapshots (``providers.plugin_reload``
+# also locks via ``_HOME_LAYERS_LOCK``).
+_REGISTRY_LOCK = _HOME_LAYERS_LOCK
+# Serializes mirror updates against ``hermes_cli.auth.PROVIDER_REGISTRY`` without
+# ever holding ``_REGISTRY_LOCK`` across cross-module sync callbacks.
+_AUTH_MIRROR_LOCK = threading.RLock()
+# Tracks every alias ever registered under a provider name so historical aliases
+# from replaced registrations are cleaned from the auth mirror on unregister.
+_OWNED_MIRROR_ALIASES: dict[str, set[str]] = {}
 # The layer a ``$HERMES_HOME`` plugin import registers into. A ContextVar, not a module global:
 # two turn threads scanning two profile homes at once must not cross-register. Never a lock held
 # across the import itself — a thread mid-``import hermes_cli.auth`` (whose import calls
@@ -139,18 +149,110 @@ def _sync_auth_registry() -> None:
     top-level code mid-scan and risk a circular import). Never raises: registration must not fail
     because of the auth mirror.
     """
-    for module, attr in (
-        ("hermes_cli.auth", "sync_plugin_provider_registry"),
-        ("hermes_cli.models_catalog_static", "sync_plugin_provider_catalog"),
-        ("hermes_cli.config_provider_env", "sync_registered_providers"),
-    ):
-        sync = getattr(sys.modules.get(module), attr, None)
-        if sync is None:
-            continue
+    auth_sync = getattr(sys.modules.get("hermes_cli.auth"), "sync_plugin_provider_registry", None)
+    if auth_sync is not None:
         try:
-            sync()
+            auth_sync()
         except Exception as exc:  # pragma: no cover — never break discovery
-            logger.debug("%s sync skipped: %s", module, exc)
+            logger.debug("hermes_cli.auth sync skipped: %s", exc, exc_info=True)
+    with _AUTH_MIRROR_LOCK:
+        for module, attr in (
+            ("hermes_cli.models_catalog_static", "sync_plugin_provider_catalog"),
+            ("hermes_cli.config_provider_env", "sync_registered_providers"),
+        ):
+            sync = getattr(sys.modules.get(module), attr, None)
+            if sync is None:
+                continue
+            try:
+                sync()
+            except Exception as exc:  # pragma: no cover — never break discovery
+                logger.debug("%s sync skipped: %s", module, exc)
+
+
+def _auth_mirror_snapshot() -> tuple[int, list[ProviderProfile], _HomeLayer | None, bool]:
+    """Ensure discovery and bound-home refresh, then snapshot ``(gen, profiles, layer, from_registry)``."""
+    global _PROVIDER_LIST_CACHE
+    if list_providers is not _DEFAULT_LIST_PROVIDERS:
+        profiles = list_providers()
+        layer = _bound_home_layer_no_refresh()
+        with _REGISTRY_LOCK:
+            return _REGISTRY_GENERATION, profiles, layer, False
+    if not _discovered:
+        _discover_providers()
+    layer = _home_layer()
+    with _REGISTRY_LOCK:
+        if _PROVIDER_LIST_CACHE is None:
+            seen: set[int] = set()
+            cache: list[ProviderProfile] = []
+            for profile in _REGISTRY.values():
+                if id(profile) not in seen:
+                    seen.add(id(profile))
+                    cache.append(profile)
+            _PROVIDER_LIST_CACHE = cache
+        result = [p for p in _PROVIDER_LIST_CACHE if p.name not in layer.registry]
+        result.extend({id(p): p for p in layer.registry.values()}.values())
+        return _REGISTRY_GENERATION, result, layer, True
+
+
+def _bound_home_layer_no_refresh() -> _HomeLayer | None:
+    """Return the existing ``_HomeLayer`` for the bound home without filesystem stats."""
+    try:
+        from hermes_constants import get_hermes_home, hermes_home_key
+
+        key = hermes_home_key(Path(get_hermes_home()))
+    except (ImportError, OSError, ValueError):
+        key = ""
+    with _REGISTRY_LOCK:
+        return _HOME_LAYERS.get(key)
+
+
+def _auth_mirror_profile_state_locked(
+    pp: ProviderProfile,
+    *,
+    expected_gen: int | None,
+    layer: _HomeLayer | None,
+    require_registered: bool = True,
+) -> tuple[bool, bool, str | None]:
+    """Validate snapshot generation and *pp* identity while holding ``_REGISTRY_LOCK``.
+
+    Returns ``(is_current, is_home_profile, source)``.
+    """
+    if expected_gen is not None and _REGISTRY_GENERATION != expected_gen:
+        return False, False, None
+    home_pp = layer.registry.get(pp.name) if layer is not None else None
+    shared_pp = _REGISTRY.get(pp.name)
+    if home_pp is pp:
+        return True, True, "user"
+    if home_pp is None and shared_pp is pp:
+        return True, False, _SOURCES.get(pp.name)
+    if not require_registered and home_pp is None and shared_pp is None:
+        return True, False, None
+    return False, False, None
+
+
+def _auth_mirror_resolve_locked(
+    name: str,
+    layer: _HomeLayer | None,
+) -> tuple[ProviderProfile | None, ProviderProfile | None]:
+    """Pure in-memory ``(home_profile, shared_profile)`` lookup while holding ``_REGISTRY_LOCK``."""
+    shared = _ALIASES.get(name, name)
+    home_target = (layer.aliases.get(name) or shared) if layer is not None else shared
+    home_pp = layer.registry.get(home_target) if layer is not None else None
+    return home_pp, _REGISTRY.get(shared)
+
+
+def _auth_mirror_user_owns_alias_locked(
+    pp: ProviderProfile,
+    alias: str,
+    layer: _HomeLayer | None,
+) -> bool:
+    """True when *alias* currently resolves to ``$HERMES_HOME`` profile *pp* (caller holds ``_REGISTRY_LOCK``)."""
+    if layer is not None:
+        canonical = layer.aliases.get(alias) or _ALIASES.get(alias, alias)
+        if canonical in layer.registry:
+            return layer.registry[canonical] is pp
+    canonical = _ALIASES.get(alias, alias)
+    return _REGISTRY.get(canonical) is pp and _SOURCES.get(canonical) == "user"
 
 
 def _safe_worker() -> bool:
@@ -176,22 +278,179 @@ def register_provider(profile: ProviderProfile) -> None:
         return
     if _safe_worker() and not _BUNDLED_IMPORT.get():
         return
-    _REGISTRY_GENERATION += 1
     layer = _REGISTRATION_TARGET.get()
-    if layer is not None:
-        layer.registry[profile.name] = profile
-        for alias in profile.aliases:
-            layer.aliases[alias] = profile.name
-    else:
-        _REGISTRY[profile.name] = profile
-        _SOURCES[profile.name] = _current_source or "runtime"
-        if _BUNDLED_IMPORT.get():
-            _BUNDLED[profile.name] = profile
-        for alias in profile.aliases:
-            _ALIASES[alias] = profile.name
-        _PROVIDER_LIST_CACHE = None
+    with _REGISTRY_LOCK:
+        _REGISTRY_GENERATION += 1
+        _OWNED_MIRROR_ALIASES.setdefault(profile.name, set()).update(profile.aliases)
+        if layer is not None:
+            layer.registry[profile.name] = profile
+            for alias, target in list(layer.aliases.items()):
+                if target == profile.name and alias not in profile.aliases:
+                    layer.aliases.pop(alias, None)
+            for alias in profile.aliases:
+                layer.aliases[alias] = profile.name
+        else:
+            _REGISTRY[profile.name] = profile
+            _SOURCES[profile.name] = _current_source or "runtime"
+            if _BUNDLED_IMPORT.get():
+                _BUNDLED[profile.name] = profile
+            for alias, target in list(_ALIASES.items()):
+                if target == profile.name and alias not in profile.aliases:
+                    _ALIASES.pop(alias, None)
+            for alias in profile.aliases:
+                _ALIASES[alias] = profile.name
+            _PROVIDER_LIST_CACHE = None
     if _discovered and not _discovery_active():  # post-discovery registration: mirror it immediately
         _sync_auth_registry()
+
+
+def _live_provider_state_locked(name: str) -> tuple[bool, set[str]]:
+    """Return ``(still_registered_anywhere, active_aliases)`` while holding ``_REGISTRY_LOCK``."""
+    still_live = name in _REGISTRY
+    active_aliases: set[str] = {a for a, target in _ALIASES.items() if target == name}
+    if still_live:
+        active_aliases.update(_REGISTRY[name].aliases)
+    for layer in _HOME_LAYERS.values():
+        if name in layer.registry:
+            still_live = True
+            active_aliases.update(layer.registry[name].aliases)
+            active_aliases.update(a for a, target in layer.aliases.items() if target == name)
+    return still_live, active_aliases
+
+
+def _reconcile_auth_registry_after_unregister(
+    name: str,
+    *,
+    removed_aliases: tuple[str, ...],
+    restored_bundled: ProviderProfile | None,
+    expected_gen: int,
+) -> None:
+    """Clean up or restore auth-registry mirror rows after :func:`unregister_provider`.
+
+    Serialized under ``_AUTH_MIRROR_LOCK`` and generation/state aware under
+    ``_REGISTRY_LOCK`` so a concurrent re-registration is never wiped by a
+    stale unregister cleanup.
+    """
+    with _AUTH_MIRROR_LOCK:
+        auth_mod = sys.modules.get("hermes_cli.auth")
+        plugin_auth_mod = sys.modules.get("hermes_cli.auth_plugin_providers")
+        if auth_mod is None or plugin_auth_mod is None:
+            return
+        mirrored = getattr(plugin_auth_mod, "PLUGIN_MIRRORED_PROVIDERS", None)
+        builtins = getattr(auth_mod, "BUILTIN_PROVIDER_IDS", frozenset())
+        registry = getattr(auth_mod, "PROVIDER_REGISTRY", None)
+        if not isinstance(registry, dict):
+            return
+
+        restored_row = None
+        if restored_bundled is not None:
+            build_row = getattr(plugin_auth_mod, "_profile_row", None)
+            if callable(build_row):
+                restored_row = build_row(restored_bundled)
+
+        mirror_aliases_locked = getattr(plugin_auth_mod, "_mirror_aliases_locked", None)
+        with _REGISTRY_LOCK:
+            still_live, active_aliases = _live_provider_state_locked(name)
+            owned_aliases = set(_OWNED_MIRROR_ALIASES.get(name, ())) | set(removed_aliases)
+            if still_live:
+                _OWNED_MIRROR_ALIASES[name] = set(active_aliases)
+            else:
+                _OWNED_MIRROR_ALIASES.pop(name, None)
+            gen_changed = _REGISTRY_GENERATION != expected_gen
+
+            if not still_live:
+                is_mirrored = isinstance(mirrored, set) and name in mirrored and name not in builtins
+                if is_mirrored:
+                    dict.pop(registry, name, None)
+                    # Remove every non-builtin row/alias still owned by *name* (including
+                    # historical aliases from prior replacements), without touching rows
+                    # belonging to other providers.
+                    for key, row in list(dict.items(registry)):
+                        if key in builtins:
+                            continue
+                        if getattr(row, "id", None) == name:
+                            dict.pop(registry, key, None)
+                    mirrored.discard(name)
+                else:
+                    for alias in owned_aliases:
+                        if alias == name or alias in builtins:
+                            continue
+                        row = dict.get(registry, alias)
+                        if getattr(row, "id", None) == name:
+                            dict.pop(registry, alias, None)
+                return
+
+            # Provider is still live (either restored to bundled, present in another
+            # home layer, or concurrently re-registered): only remove stale aliases no
+            # longer claimed by any live registration for *name*.
+            stale_aliases = owned_aliases - active_aliases
+            for alias in stale_aliases:
+                if alias == name or alias in builtins:
+                    continue
+                row = dict.get(registry, alias)
+                if getattr(row, "id", None) == name:
+                    dict.pop(registry, alias, None)
+
+            if restored_bundled is not None and not gen_changed and restored_row is not None:
+                if isinstance(mirrored, set) and name in mirrored and name not in builtins:
+                    registry[name] = restored_row
+                    if callable(mirror_aliases_locked):
+                        mirror_aliases_locked(registry, restored_row, restored_bundled, layer=None, builtins=builtins)
+
+
+def unregister_provider(name: str, *, expected: ProviderProfile | None = None) -> bool:
+    """Remove a registered provider profile (identity-safe when *expected* is given).
+
+    Refuses to remove a live bundled provider registration. When removing an
+    override of a bundled provider, restores the bundled fallback cleanly.
+    Returns ``True`` when the profile was removed, ``False`` otherwise.
+    """
+    global _PROVIDER_LIST_CACHE, _REGISTRY_GENERATION
+    layer = _REGISTRATION_TARGET.get()
+    with _REGISTRY_LOCK:
+        if layer is not None:
+            current = layer.registry.get(name)
+            if current is None or (expected is not None and current is not expected):
+                return False
+            del layer.registry[name]
+            layer.owner.pop(name, None)
+            removed_aliases = tuple(a for a, target in list(layer.aliases.items()) if target == name)
+            for alias in removed_aliases:
+                layer.aliases.pop(alias, None)
+            _REGISTRY_GENERATION += 1
+            gen = _REGISTRY_GENERATION
+            restored_bundled: ProviderProfile | None = None
+        else:
+            current = _REGISTRY.get(name)
+            if current is None or (expected is not None and current is not expected):
+                return False
+            bundled = _BUNDLED.get(name)
+            if (bundled is not None and current is bundled) or _SOURCES.get(name) == "bundled":
+                return False
+            removed_aliases = tuple(a for a, target in list(_ALIASES.items()) if target == name)
+            for alias in removed_aliases:
+                _ALIASES.pop(alias, None)
+            if bundled is not None:
+                _REGISTRY[name] = bundled
+                _SOURCES[name] = "bundled"
+                for alias in bundled.aliases:
+                    _ALIASES[alias] = name
+                restored_bundled = bundled
+            else:
+                del _REGISTRY[name]
+                _SOURCES.pop(name, None)
+                restored_bundled = None
+            _PROVIDER_LIST_CACHE = None
+            _REGISTRY_GENERATION += 1
+            gen = _REGISTRY_GENERATION
+
+    _reconcile_auth_registry_after_unregister(
+        name,
+        removed_aliases=removed_aliases,
+        restored_bundled=restored_bundled,
+        expected_gen=gen,
+    )
+    return True
 
 
 def bundled_profile(name: str) -> ProviderProfile | None:
@@ -205,7 +464,8 @@ def bundled_profile(name: str) -> ProviderProfile | None:
             and not _DISCOVERY_DONE.wait(_DISCOVERY_WAIT_S)):
         logger.warning("Provider discovery still running after %.0fs; %s resolved without waiting for it",
                        _DISCOVERY_WAIT_S, name)
-    return _BUNDLED.get(name)
+    with _REGISTRY_LOCK:
+        return _BUNDLED.get(name)
 
 
 def provider_source(name: str) -> str | None:
@@ -215,10 +475,11 @@ def provider_source(name: str) -> str | None:
     ``hermes_cli.auth.PROVIDER_REGISTRY`` too — a bundled profile never rewrites a built-in row.
     """
     layer = _home_layer()
-    canonical = layer.aliases.get(name) or _ALIASES.get(name, name)
-    if canonical in layer.registry:
-        return "user"
-    return _SOURCES.get(canonical)
+    with _REGISTRY_LOCK:
+        canonical = layer.aliases.get(name) or _ALIASES.get(name, name)
+        if canonical in layer.registry:
+            return "user"
+        return _SOURCES.get(canonical)
 
 
 # ``has_named_custom_provider`` walks the provider registry (``_shadowed_by_builtin`` →
@@ -265,8 +526,9 @@ def get_provider_profile(name: str) -> ProviderProfile | None:
     checked = _refresh_home_layer(layer, home, key)
 
     def lookup(n: str) -> ProviderProfile | None:
-        canonical = layer.aliases.get(n) or _ALIASES.get(n, n)
-        return layer.registry.get(canonical) or _REGISTRY.get(canonical)
+        with _REGISTRY_LOCK:
+            canonical = layer.aliases.get(n) or _ALIASES.get(n, n)
+            return layer.registry.get(canonical) or _REGISTRY.get(canonical)
 
     profile = lookup(name)
     # A newly installed provider is normally first requested by its new name, so a miss
@@ -340,7 +602,8 @@ _HOST_PROFILE_MEMO: dict[tuple, tuple[tuple, ProviderProfile | None]] = {}
 
 def registry_generation() -> int:
     """Counter bumped by every provider registration; key memos of profile answers on it."""
-    return _REGISTRY_GENERATION
+    with _REGISTRY_LOCK:
+        return _REGISTRY_GENERATION
 
 
 def bound_registry_key() -> tuple[str, int]:
@@ -353,7 +616,8 @@ def bound_registry_key() -> tuple[str, int]:
         _discover_providers()
     layer, home, key = _bound_home_layer()
     _refresh_home_layer(layer, home, key)
-    return key, _REGISTRY_GENERATION
+    with _REGISTRY_LOCK:
+        return key, _REGISTRY_GENERATION
 
 
 def _host_claims(host: str, claimed: str) -> bool:
@@ -377,7 +641,8 @@ def profile_for_host(url: str, *, metadata: bool = False) -> ProviderProfile | N
         _discover_providers()
     layer, home, key = _bound_home_layer()
     _refresh_home_layer(layer, home, key)
-    token = (_REGISTRY_GENERATION, id(_REGISTRY), len(_REGISTRY), len(layer.registry))
+    with _REGISTRY_LOCK:
+        token = (_REGISTRY_GENERATION, id(_REGISTRY), len(_REGISTRY), len(layer.registry))
     memo_key = (key, host, metadata)
     cached = _HOST_PROFILE_MEMO.get(memo_key)
     if cached is not None and cached[0] == token:
@@ -399,18 +664,22 @@ def list_providers() -> list[ProviderProfile]:
     if not _discovered:
         _discover_providers()
     layer = _home_layer()
-    if _PROVIDER_LIST_CACHE is None:
-        # Deduplicate: _REGISTRY has canonical names; _ALIASES points to same objects
-        seen: set[int] = set()
-        cache: list[ProviderProfile] = []
-        for profile in _REGISTRY.values():
-            if id(profile) not in seen:
-                seen.add(id(profile))
-                cache.append(profile)
-        _PROVIDER_LIST_CACHE = cache
-    result = [p for p in _PROVIDER_LIST_CACHE if p.name not in layer.registry]
-    result.extend({id(p): p for p in layer.registry.values()}.values())
+    with _REGISTRY_LOCK:
+        if _PROVIDER_LIST_CACHE is None:
+            # Deduplicate: _REGISTRY has canonical names; _ALIASES points to same objects
+            seen: set[int] = set()
+            cache: list[ProviderProfile] = []
+            for profile in _REGISTRY.values():
+                if id(profile) not in seen:
+                    seen.add(id(profile))
+                    cache.append(profile)
+            _PROVIDER_LIST_CACHE = cache
+        result = [p for p in _PROVIDER_LIST_CACHE if p.name not in layer.registry]
+        result.extend({id(p): p for p in layer.registry.values()}.values())
     return result
+
+
+_DEFAULT_LIST_PROVIDERS = list_providers
 
 
 def unlisted_provider_names() -> set[str]:
@@ -443,8 +712,9 @@ def bound_profile_resolver():
     layer = _bound_home_layer()[0] if _discovery_active() else _home_layer()
 
     def resolve(name: str) -> tuple[ProviderProfile | None, ProviderProfile | None]:
-        shared = _ALIASES.get(name, name)
-        return layer.registry.get(layer.aliases.get(name) or shared), _REGISTRY.get(shared)
+        with _REGISTRY_LOCK:
+            shared = _ALIASES.get(name, name)
+            return layer.registry.get(layer.aliases.get(name) or shared), _REGISTRY.get(shared)
     return resolve
 
 

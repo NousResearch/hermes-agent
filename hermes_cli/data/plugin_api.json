@@ -341,6 +341,18 @@
         "hermes_cli.config_effective:load_root_config",
         "hermes_cli.config_effective:RootConfigUnavailable"
       ]
+    },
+    {
+      "source": "delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py)",
+      "entries": [
+        "agent.delegated_runtime:DelegatedRuntimeSpec",
+        "agent.delegated_runtime:get_delegated_runtime",
+        "agent.delegated_runtime:is_delegated_runtime",
+        "agent.delegated_runtime:registered_delegated_api_modes",
+        "agent.interrupt_control:register_delegated_interrupt_hooks",
+        "agent.interrupt_control:clear_delegated_interrupt_hooks",
+        "agent.turn_recovery:activate_delegated_runtime_fallback"
+      ]
     }
   ]
 }

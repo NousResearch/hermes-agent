@@ -233,3 +233,10 @@ with a name allows that one name only.
 | `tools.schema_sanitizer` | `normalize_type_array` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `hermes_cli.config_effective` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
 | `hermes_cli.config_effective` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |
+| `agent.delegated_runtime` | `DelegatedRuntimeSpec` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.delegated_runtime` | `get_delegated_runtime` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.delegated_runtime` | `is_delegated_runtime` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.delegated_runtime` | `registered_delegated_api_modes` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.interrupt_control` | `register_delegated_interrupt_hooks` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.interrupt_control` | `clear_delegated_interrupt_hooks` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.turn_recovery` | `activate_delegated_runtime_fallback` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |

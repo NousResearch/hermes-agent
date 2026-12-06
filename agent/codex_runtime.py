@@ -501,10 +501,17 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
 
 
 def _close_codex_session(agent) -> None:
-    """Drop the session so the next turn respawns codex instead of reusing a dead client."""
-    with suppress(Exception):
-        agent._codex_session.close()
-    agent._codex_session = None
+    """Close and detach ``agent._codex_session`` idempotently.
+
+    Clears ``agent._codex_session`` before invoking ``close()`` so a concurrent
+    reader cannot grab a half-closed session and a raising ``close()`` still
+    leaves the attribute detached.
+    """
+    codex_session = getattr(agent, "_codex_session", None)
+    if codex_session is not None:
+        agent._codex_session = None
+        with suppress(Exception):
+            codex_session.close()
 
 
 def _consume_user_interrupt(agent, active: bool = True) -> tuple[bool, Any]:

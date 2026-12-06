@@ -973,9 +973,10 @@ class AIAgent(
         # and a cross-thread close can release TLS FDs under a still-unwinding worker.
         _quietly(self._drop_shared_client, lambda c: self._retire_shared_openai_client(c, reason="cache_evict"))
         self._close_request_clients("cache_evict")
-        # The Codex app-server child is an LLM client, not session tool state: the evicted instance is popped
-        # from the cache and a rebuilt agent spawns its own child, so an unclosed one leaks for the gateway's life.
-        _quietly(self._close_codex_session)
+        # Delegated-runtime sessions (e.g. codex app-server) are LLM clients, not session tool state:
+        # the evicted instance is popped from the cache and a rebuilt agent spawns its own, so an unclosed
+        # session leaks for the gateway's life.
+        _quietly(self._close_delegated_runtime_sessions)
         if getattr(self, "_memory_manager", None) is not None:
             _quietly(self._memory_manager.release_soft)
         from agent.prepared_compaction import release_for_agent
@@ -994,7 +995,7 @@ class AIAgent(
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")
-        _quietly(self._close_codex_session)
+        _quietly(self._close_delegated_runtime_sessions)
         # Free conversation history proactively: callers may still hold the closed agent. The DB-flush
         # settled-prefix snapshot and the streamed-text accumulator are shadow copies of the same transcript;
         # on a closed delegate child they were the only remaining owners, pinning its history in the parent heap.
@@ -1050,13 +1051,17 @@ class AIAgent(
         _quietly(self._close_cached_request_openai_client, reason=reason)
         _quietly(self._close_cached_request_anthropic_client, reason=reason)
 
+    def _close_delegated_runtime_sessions(self) -> None:
+        """Close any open delegated-runtime sessions attached to this agent."""
+        from agent.delegated_runtime import close_delegated_runtime_sessions
+        close_delegated_runtime_sessions(self)
+
     def _close_codex_session(self) -> None:
-        """Close the Codex app-server session (else the child keeps running); the attribute is cleared BEFORE
-        close() so a concurrent reader can't grab a half-closed session."""
-        codex_session = getattr(self, "_codex_session", None)
-        if codex_session is not None:
-            self._codex_session = None
-            codex_session.close()
+        """Close the Codex app-server session (else the child keeps running) via the unified
+        teardown helper so session and transport cleanup stay idempotent across all paths."""
+        from agent.codex_runtime import _close_codex_session
+
+        _close_codex_session(self)
 
     @staticmethod
     def _trim_process_memory() -> None:

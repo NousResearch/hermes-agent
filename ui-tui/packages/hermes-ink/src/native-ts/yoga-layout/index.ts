@@ -881,7 +881,7 @@ export class Node {
   }
 }
 const DEFAULT_CONFIG = createConfig()
-const CACHE_SLOTS = 4
+const CACHE_SLOTS = 8 // As upstream Yoga: a transcript row is asked ~8 sizes a pass; 4 thrashed on every spinner tick.
 
 function cacheWrite(
   node: Node,

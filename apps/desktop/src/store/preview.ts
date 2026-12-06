@@ -1037,6 +1037,18 @@ function tabMatchesRenameConnection(tab: PreviewTab, targetConnectionId: string 
     return stamped === targetConnectionId
   }
 
+  // Unresolved background session or pending background runtime tab: fail closed so
+  // a foreground gateway's rename never retargets another gateway's unowned tab.
+  if (tab.sessionId && currentSessionId(tab.sessionId) !== currentSessionId($focusedStoredSessionId.get())) {
+    return false
+  }
+
+  const pendingRuntime = $pendingRuntimeByTab.get().get(tab.id)
+
+  if (pendingRuntime && pendingRuntime !== $activeSessionId.get()) {
+    return false
+  }
+
   return true
 }
 
@@ -1085,15 +1097,27 @@ export function applyPreparedPreviewTarget(
 function resolveOpenPreviewConnectionId(
   owner: null | string,
   focusedOwner: null | string,
-  existingConnectionId: string | undefined
+  runtimeId: null | string,
+  activeRuntimeId: null | string,
+  existingConnectionId: string | undefined,
+  explicitConnectionId: null | string | undefined
 ): string | undefined {
+  const explicit = explicitConnectionId?.trim()
+
+  if (explicit) {
+    return explicit
+  }
+
   const ownerConnectionId = sessionConnectionId(owner)
 
   if (ownerConnectionId) {
     return ownerConnectionId
   }
 
-  if (owner === null || owner === focusedOwner) {
+  const isForeground =
+    owner !== null ? owner === focusedOwner : !runtimeId || !activeRuntimeId || runtimeId === activeRuntimeId
+
+  if (isForeground) {
     return existingConnectionId ?? ($connection.get()?.connectionId?.trim() || undefined)
   }
 
@@ -1137,7 +1161,7 @@ function retargetSinglePreviewTab(
           mimeType: undefined,
           previewKind: reclassified.previewKind,
           renderMode: keepSourceWhileEditing || deferRemoteHtml ? ('source' as const) : undefined,
-          transient: undefined
+          transient: deferRemoteHtml ? true : undefined
         }
       : {}),
     label: exact ? fileBasename(nextPath) : tab.target.label,
@@ -1235,7 +1259,10 @@ export function openPreview(
   runtimeId: null | string = $activeSessionId.get(),
   /** The asking agent's profile, when it is not the chat on screen: only that
    *  profile's pins may be reused. Omitted = the viewed profile. */
-  profile?: null | string
+  profile?: null | string,
+  /** Explicit gateway connection owning `runtimeId` (e.g. a pooled background tile
+   *  whose stored session id has not bound yet). */
+  ownerConnectionId?: null | string
 ) {
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
@@ -1263,7 +1290,14 @@ export function openPreview(
     existing?.id ?? (target.kind === 'url' ? mintBrowserTabId() : unusedTabId(previewTabId(target, owner), current))
 
   const focusedOwner = currentSessionId($focusedStoredSessionId.get())
-  const tabConnectionId = resolveOpenPreviewConnectionId(owner, focusedOwner, existing?.connectionId)
+  const tabConnectionId = resolveOpenPreviewConnectionId(
+    owner,
+    focusedOwner,
+    runtimeId,
+    $activeSessionId.get(),
+    existing?.connectionId,
+    ownerConnectionId
+  )
   const tab: PreviewTab = {
     ...(tabConnectionId ? { connectionId: tabConnectionId } : {}),
     id,

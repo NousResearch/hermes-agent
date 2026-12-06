@@ -201,6 +201,27 @@ describe('executeFileRename and inline rename lifecycle', () => {
     const pooledTab = $previewTabs.get().find(tab => tab.sessionId === 'sess-b')
     expect(pooledTab?.connectionId).toBe('gw-b')
 
+    // Background pooled runtime whose stored session id has not bound yet (owner = null, runtimeId = 'rt-b')
+    // must NOT be stamped with foreground Gateway A and must NOT be retargeted by Gateway A renames (A11).
+    const { $activeSessionId } = await import('./session')
+    $activeSessionId.set('rt-a')
+    openPreview(
+      {
+        kind: 'file',
+        label: 'page.txt',
+        language: 'text',
+        path: '/work/page.txt',
+        previewKind: 'text',
+        source: '/work/page.txt',
+        url: 'file:///work/page.txt'
+      },
+      null,
+      'rt-b',
+      'default'
+    )
+    const pendingBgTab = $previewTabs.get().find(tab => tab.sessionId === undefined)
+    expect(pendingBgTab?.connectionId).toBeUndefined()
+
     // Gateway A open text tab and POSIX sibling containing a literal backslash.
     $previewTabs.set([
       ...$previewTabs.get(),
@@ -247,8 +268,9 @@ describe('executeFileRename and inline rename lifecycle', () => {
       renderMode: undefined,
       url: 'file:///work/page.html'
     })
-    // Gateway B's background pooled tab must remain untouched.
+    // Gateway B's background pooled tab and unresolved background runtime tab must remain untouched.
     expect(tabB?.target.path).toBe('/work/page.txt')
+    expect($previewTabs.get().find(tab => tab.sessionId === undefined)?.target.path).toBe('/work/page.txt')
 
     // When remote HTML preparation fails, fall back cleanly to source mode instead of rendering file://.
     failHtmlRead = true
@@ -324,10 +346,12 @@ describe('executeFileRename and inline rename lifecycle', () => {
       expect($previewTabs.get()[0]?.target).toMatchObject({
         path: '/work/draft.html',
         previewKind: 'html',
-        renderMode: 'source'
+        renderMode: 'source',
+        transient: true
       })
     } finally {
       setPreviewDirty('file:///work/draft.txt', false)
+      $activeSessionId.set(null)
       $sessions.set([])
     }
   })

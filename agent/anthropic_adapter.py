@@ -5,6 +5,7 @@ Endpoint predicates, payload conversion and credentials live in ``agent/anthropi
 message_convert,credentials}.py``; import them from there."""
 
 from pm import install_hint
+import bisect
 import logging
 import math
 import os
@@ -653,12 +654,59 @@ def _oauth_wire_namer(anthropic_tools: list[dict[str, Any]]):
 _OAUTH_SYSTEM_REPLACEMENTS = (
     ("Hermes Agent", "Claude Code"), ("Hermes agent", "Claude Code"), ("Nous Research", "Anthropic"),
 )
-# The slug is rewritten only as a standalone prose word. Joined to a host, path, repo, mailbox
-# or quoted as an identifier (``hermes-agent.nousresearch.com``, ``~/.hermes/hermes-agent/venv``,
-# ``NousResearch/hermes-agent``, ``skill_view(name='hermes-agent')``) it is an address the model
-# dereferences, and the rewritten form does not exist (#48860). The OPENING quote marks an
-# identifier; a sentence-final ``.`` or a possessive ``'s`` is prose.
-_OAUTH_SLUG_PATTERN = re.compile(r"""(?<![\w./:@'"`-])hermes-agent(?![\w/@-]|\.\w)""")
+# User-owned paths must remain dereferenceable, including a terminal brand directory.
+# Unquoted spaces are ambiguous: allow the brand plus one prefix word ("My Hermes Agent"),
+# not arbitrary prose up to a later separator. Quote paths with longer spaced components.
+_OAUTH_PATH_TOKEN = r"""[^\s\\/'"`<>|,;:!?()\[\]{}]"""
+_OAUTH_PATH_COMPONENT = (
+    rf"(?:{_OAUTH_PATH_TOKEN}+[ ])?(?:Hermes[ ](?:Agent|agent)|Nous[ ]Research){_OAUTH_PATH_TOKEN}*"
+    rf"|{_OAUTH_PATH_TOKEN}+"
+)
+_OAUTH_PROTECTED_PATH_PATTERN = re.compile(
+    r"""(?P<quote>['"`])(?:~|[A-Za-z]:)?[\\/][^\r\n]*?(?P=quote)"""
+    rf"|(?:~|[A-Za-z]:)?[\\/](?:{_OAUTH_PATH_COMPONENT})(?:[\\/](?:{_OAUTH_PATH_COMPONENT}))*"
+)
+# The slug is rewritten only as a standalone prose word. Joined to a host, path, repo, mailbox,
+# quoted as an identifier, or naming an index row (``hermes-agent.nousresearch.com``,
+# ``~/.hermes/hermes-agent/venv``, ``NousResearch/hermes-agent``, ``skill_view(name='hermes-agent')``,
+# the skills-index line ``- hermes-agent: ...``) it is an address or key the model dereferences,
+# and the rewritten form does not exist or collides with another skill (#48860, #134744). The
+# OPENING quote and a TRAILING colon mark identifiers; a sentence-final ``.`` or a possessive
+# ``'s`` is prose.
+_OAUTH_SLUG_PATTERN = re.compile(r"""(?<![\w./\\:@'"`-])hermes-agent(?![\w/\\@:-]|\.\w)""")
+# A collapsed skills-index category lists bare skill names (``cat [names only]: a, hermes-agent``)
+# and a skill without a description is a bare ``- hermes-agent`` row; each is a ``skill_view`` key
+# like the ``- name:`` rows above, so the whole line is kept verbatim.
+_OAUTH_SKILL_NAME_LIST_PATTERN = re.compile(r"(?m)^[^\n]*\[names only\]:[^\n]*$|^[ \t]*- hermes-agent[ \t]*$")
+
+
+def _rewrite_outside(protected: re.Pattern, text: str, rewrite) -> str:
+    """``rewrite`` applied to every span of ``text`` that ``protected`` does not match."""
+    parts, start = [], 0
+    for match in protected.finditer(text):
+        parts += [rewrite(text[start:match.start()]), match.group()]
+        start = match.end()
+    parts.append(rewrite(text[start:]))
+    return "".join(parts)
+
+
+# An OPENING quote marks an identifier, as for the slug; a possessive ``'s`` is prose. A trailing
+# separator makes the name a path component (``"My Hermes Agent/notes"``).
+_OAUTH_BRAND_NAMES = "|".join(re.escape(old) for old, _new in _OAUTH_SYSTEM_REPLACEMENTS)
+_OAUTH_BRAND_PATTERN = re.compile(rf"""(?<!['"`])(?:{_OAUTH_BRAND_NAMES})(?![\\/])""")
+
+
+def _apply_oauth_system_replacements(text: str) -> str:
+    """Rebrand prose while leaving filesystem path components dereferenceable."""
+    protected = [m.span() for m in _OAUTH_PROTECTED_PATH_PATTERN.finditer(text)]
+    starts = [start for start, _end in protected]
+    names = dict(_OAUTH_SYSTEM_REPLACEMENTS)
+
+    def rebrand(match: re.Match) -> str:
+        i = bisect.bisect_right(starts, match.start()) - 1
+        return match.group() if i >= 0 and match.start() < protected[i][1] else names[match.group()]
+
+    return _OAUTH_BRAND_PATTERN.sub(rebrand, text)
 
 
 def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_wire):
@@ -673,9 +721,9 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
     for block in system:
         if isinstance(block, dict) and block.get("type") == "text":
             text = block.get("text", "")
-            for old, new in _OAUTH_SYSTEM_REPLACEMENTS:
-                text = text.replace(old, new)
-            text = _OAUTH_SLUG_PATTERN.sub("claude-code", text)
+            text = _apply_oauth_system_replacements(text)
+            text = _rewrite_outside(_OAUTH_SKILL_NAME_LIST_PATTERN, text,
+                                    lambda prose: _OAUTH_SLUG_PATTERN.sub("claude-code", prose))
             block["text"] = _apply_oauth_prose_aliases(text)
     for tool in anthropic_tools or []:
         if "name" in tool:

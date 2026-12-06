@@ -28,7 +28,8 @@ export XDG_CONFIG_HOME="$HERMES_BD_CONFIG_HOME"
 export XDG_CACHE_HOME="${HERMES_BD_CACHE_HOME:-$HERMES_BD_CONFIG_HOME/.cache}"
 export XDG_DATA_HOME="${HERMES_BD_DATA_HOME:-$HERMES_BD_CONFIG_HOME/.local-share}"
 export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE
-export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb NO_AT_BRIDGE=1 GTK_A11Y=none
+# GDK_SCALE=1: the session is a fixed 1440x900 at 96 dpi; a HiDPI host's GDK_SCALE=2 would render it at 2x.
+export GDK_BACKEND=x11 GDK_SCALE=1 QT_QPA_PLATFORM=xcb NO_AT_BRIDGE=1 GTK_A11Y=none
 export LANG="${LANG:-C.UTF-8}"
 # Inheriting a login session's bus/session manager yields "Another session manager is already
 # running" / "Unable to contact settings server".
@@ -327,8 +328,8 @@ trap 'kill "$XVNC_PID" $WATCH_PID 2>/dev/null || true' EXIT
 dbus-run-session -- bash -c '
   set -e
   umask 077
-  printf "DISPLAY=%s\nXAUTHORITY=%s\nDBUS_SESSION_BUS_ADDRESS=%s\nXDG_CONFIG_HOME=%s\nXDG_CACHE_HOME=%s\nXDG_DATA_HOME=%s\n" \
-    "$DISPLAY" "$XAUTHORITY" "$DBUS_SESSION_BUS_ADDRESS" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" \
+  printf "DISPLAY=%s\nXAUTHORITY=%s\nDBUS_SESSION_BUS_ADDRESS=%s\nXDG_CONFIG_HOME=%s\nXDG_CACHE_HOME=%s\nXDG_DATA_HOME=%s\nGDK_SCALE=%s\n" \
+    "$DISPLAY" "$XAUTHORITY" "$DBUS_SESSION_BUS_ADDRESS" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$GDK_SCALE" \
     > "$HERMES_BD_ENV_FILE.tmp" && mv -f "$HERMES_BD_ENV_FILE.tmp" "$HERMES_BD_ENV_FILE"
   xfsettingsd --sm-client-disable --daemon 2>/dev/null || true
   xfwm4 --compositor=off --sm-client-disable &

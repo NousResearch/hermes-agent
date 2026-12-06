@@ -27,6 +27,7 @@ LAUNCHER_VALUES = {
     "XDG_CONFIG_HOME": "/sbx/hermes-bot-desktop/default/xdg/config",
     "XDG_CACHE_HOME": "/sbx/hermes-bot-desktop/default/xdg/cache",
     "XDG_DATA_HOME": "/sbx/hermes-bot-desktop/default/xdg/data",
+    "GDK_SCALE": "1",
 }
 EXTRA_LINES = {
     "LD_PRELOAD": "/sbx/lib/extra.so",
@@ -91,7 +92,8 @@ def sandbox_screen(home, backend, monkeypatch):
 
 
 def _leaked(env: dict[str, str]) -> dict[str, str]:
-    return {k: v for k, v in env.items() if v in LAUNCHER_VALUES.values() or v in EXTRA_LINES.values()}
+    sandbox = {k: v for k, v in LAUNCHER_VALUES.items() if k != "GDK_SCALE"}  # "1" is too generic to match by value
+    return {k: v for k, v in env.items() if v in sandbox.values() or v in EXTRA_LINES.values()}
 
 
 # ---- read boundary ------------------------------------------------------------------------------------------
@@ -145,11 +147,13 @@ def test_every_line_the_launcher_writes_is_read_back(tmp_path, home, caplog):
                    env={"PATH": str(bindir), "HOME": str(tmp_path), "HERMES_BD_PROFILE": "t",
                         "HERMES_BD_DISPLAY_NUM": "99", "HERMES_BD_SOCKET": str(tmp_path / "rfb.sock"),
                         "HERMES_BD_XAUTH": str(tmp_path / "Xauthority"), "HERMES_BD_ENV_FILE": str(env_file),
-                        "HERMES_BD_CONFIG_HOME": str(tmp_path / "xdg")})
+                        "HERMES_BD_CONFIG_HOME": str(tmp_path / "xdg"),
+                        "GDK_SCALE": "2"})  # a HiDPI host's value must not reach the 1440x900 session
     written = dict(line.split("=", 1) for line in env_file.read_text(encoding="utf-8").splitlines())
     with caplog.at_level(logging.WARNING, logger=sandbox_host.logger.name):
         assert sandbox_host.parse_published(env_file.read_text(encoding="utf-8")) == written
     assert written["DISPLAY"] == ":99" and not caplog.records
+    assert written["GDK_SCALE"] == "1"
 
 
 # ---- agent-machine sinks (sandbox-hosted screen) ------------------------------------------------------------
@@ -202,7 +206,7 @@ def gateway_screen(home):
     sd = runtime.state_dir()
     (sd / "launcher.pid").write_text(f"{os.getpid()} {runtime._create_time(os.getpid())}", encoding="utf-8")
     values = {"DISPLAY": ":23", "XAUTHORITY": str(sd / "Xauthority"),
-              "DBUS_SESSION_BUS_ADDRESS": f"unix:path={sd}/bus"}
+              "DBUS_SESSION_BUS_ADDRESS": f"unix:path={sd}/bus", "GDK_SCALE": "1"}
     (sd / "env").write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
     return values
 
@@ -212,6 +216,7 @@ def test_gateway_hosted_screen_still_merges_into_local_children(gateway_screen, 
     env = runtime.desktop_env({"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"})
     assert {k: env[k] for k in gateway_screen} == gateway_screen
     assert "WAYLAND_DISPLAY" not in env
+    assert runtime.desktop_env({"GDK_SCALE": "2"})["GDK_SCALE"] == "1"
     monkeypatch.setenv("DISPLAY", ":0")
     run_env = _make_run_env({})
     assert {k: run_env[k] for k in gateway_screen} == gateway_screen

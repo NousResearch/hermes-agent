@@ -1283,4 +1283,86 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       's-p1'
     ])
   })
+
+  it('preserves cached first-message preview on untitled project-only rows when a preview-less detail row arrives', async () => {
+    const owner = { connectionId: 'local', profile: 'default' }
+    const ownerKey = agentSidebarKey(owner)
+    const cachedRow = makeSession({
+      id: 's-proj-untitled',
+      last_active: 1000,
+      preview: 'Original first prompt preview',
+      project_id: 'proj-p',
+      source: 'cli',
+      title: ''
+    })
+
+    // No flat-list entry ($sessions is empty); row exists only in project caches.
+    $projectTree.set([
+      {
+        id: 'proj-p',
+        label: 'Proj P',
+        lastActive: 1000,
+        path: '/p',
+        previewSessions: [cachedRow],
+        repos: [
+          {
+            groups: [{ id: 'g1', label: 'main', path: '/p', sessionCount: 1, sessions: [cachedRow] }],
+            id: 'r1',
+            label: 'repo-p',
+            path: '/p',
+            sessionCount: 1
+          }
+        ],
+        sessionCount: 1,
+        sessionIds: ['s-proj-untitled'],
+        shelfSessions: [cachedRow]
+      }
+    ])
+    const portalKey = portalProjectCacheKey(owner, 'proj-p')
+    $portalProjectSessions.set({
+      [portalKey]: {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: ['s-proj-untitled'],
+        sessions: [cachedRow],
+        shelfSessions: [cachedRow]
+      }
+    })
+    $portalNonExplicitShelfSessions.set({ [ownerKey]: [cachedRow] })
+
+    getSessionMock.mockResolvedValueOnce({
+      ...makeSession({
+        id: 's-proj-untitled',
+        last_active: 5000,
+        project_id: 'proj-p',
+        source: 'cli',
+        title: ''
+      }),
+      preview: null
+    } as unknown as SessionInfo)
+
+    const result = await applySessionsChangeDelta(
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['s-proj-untitled']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect(result.fallbackToFullRefresh).toBe(true)
+    expect($projectTree.get()[0]?.previewSessions?.[0]?.preview).toBe('Original first prompt preview')
+    expect($projectTree.get()[0]?.previewSessions?.[0]?.last_active).toBe(5000)
+    expect($projectTree.get()[0]?.shelfSessions?.[0]?.preview).toBe('Original first prompt preview')
+    expect($projectTree.get()[0]?.repos[0]?.groups[0]?.sessions[0]?.preview).toBe('Original first prompt preview')
+    expect($portalProjectSessions.get()[portalKey]?.sessions?.[0]?.preview).toBe('Original first prompt preview')
+    expect($portalProjectSessions.get()[portalKey]?.shelfSessions?.[0]?.preview).toBe('Original first prompt preview')
+    expect($portalNonExplicitShelfSessions.get()[ownerKey]?.[0]?.preview).toBe('Original first prompt preview')
+  })
 })

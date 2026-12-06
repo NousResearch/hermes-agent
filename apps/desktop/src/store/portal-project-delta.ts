@@ -32,6 +32,16 @@ function portalProjectCanMatchFolder(owner: AgentSidebarOwner, projectId: string
   return Boolean(project.path?.trim() || project.folders?.some(folder => folder.trim()))
 }
 
+function mergePatchedRow(existing: SessionInfo, updated: SessionInfo): SessionInfo {
+  const merged: SessionInfo = { ...existing, ...updated }
+
+  if (!updated.preview?.trim() && existing.preview?.trim()) {
+    merged.preview = existing.preview
+  }
+
+  return merged
+}
+
 function patchPortalEntry(
   entry: PortalProjectBackendSessions,
   updated: SessionInfo,
@@ -50,7 +60,7 @@ function patchPortalEntry(
       foundInSessions = true
       matched = true
 
-      return { ...row, ...updated }
+      return mergePatchedRow(row, updated)
     })
 
     if (foundInSessions) {
@@ -71,7 +81,7 @@ function patchPortalEntry(
         shelfChanged = true
         matched = true
 
-        return { ...row, ...updated }
+        return mergePatchedRow(row, updated)
       })
     : entry.shelfSessions
 
@@ -119,7 +129,7 @@ function patchNonExplicitShelfRow(
 
     shelfChanged = true
 
-    return { ...row, ...updated }
+    return mergePatchedRow(row, updated)
   })
 
   if (shelfChanged) {

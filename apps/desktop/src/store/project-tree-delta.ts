@@ -39,6 +39,16 @@ function projectNodeMatchesOwner(
   return sampleRow ? rowMatchesOwner(sampleRow, owner) : true
 }
 
+function mergePatchedRow(existing: SessionInfo, updated: SessionInfo): SessionInfo {
+  const merged: SessionInfo = { ...existing, ...updated }
+
+  if (!updated.preview?.trim() && existing.preview?.trim()) {
+    merged.preview = existing.preview
+  }
+
+  return merged
+}
+
 function upsertProjectPreviewRow(
   project: SidebarProjectTree,
   owner: { connectionId: null | string; profile: string },
@@ -57,7 +67,7 @@ function upsertProjectPreviewRow(
   const base = prev ?? []
   const merged =
     existingIndex >= 0
-      ? base.map((row, idx) => (idx === existingIndex ? { ...row, ...updated } : row))
+      ? base.map((row, idx) => (idx === existingIndex ? mergePatchedRow(row, updated) : row))
       : [...base, updated]
   merged.sort((a, b) => recencyOf(b) - recencyOf(a))
 
@@ -133,7 +143,7 @@ function patchSessionList(
 
     matched = true
 
-    return { ...row, ...updated }
+    return mergePatchedRow(row, updated)
   })
 
   return { changed: matched, list: matched ? out : list, matched }

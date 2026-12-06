@@ -162,6 +162,7 @@ describe('backend update waiting card in the notifications tray', () => {
         stage: 'pull'
       })
       $backendUpdateWait.set({
+        actionId: 'tray-1',
         activeWork: [{ kind: 'chat', session_id: 'local-1', title: 'Long task' }],
         cancelError: null,
         cancelling: false,

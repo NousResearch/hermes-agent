@@ -152,11 +152,30 @@ export function restartGateway(profile?: ProfileScope): Promise<ActionResponse> 
   })
 }
 
-export function updateHermes(options?: { force?: boolean; owner?: ResolvedOwner }): Promise<ActionResponse> {
+export function updateHermes(options?: {
+  force?: boolean
+  escalate?: boolean
+  actionId?: string
+  owner?: ResolvedOwner
+}): Promise<ActionResponse> {
+  const body: Record<string, unknown> = {}
+
+  if (options?.force) {
+    body.force = true
+  }
+
+  if (options?.escalate) {
+    body.escalate = true
+  }
+
+  if (options?.actionId) {
+    body.action_id = options.actionId
+  }
+
   const request = {
     path: '/api/hermes/update',
     method: 'POST' as const,
-    ...(options?.force ? { body: { force: true } } : {})
+    ...(Object.keys(body).length > 0 ? { body } : {})
   }
 
   return options?.owner
@@ -172,8 +191,16 @@ export function getUpdateActiveWork(owner?: ResolvedOwner): Promise<UpdateActive
     : hermesApi<UpdateActiveWorkResponse>({ ...profileScoped(), ...request })
 }
 
-export function cancelHermesUpdate(owner?: ResolvedOwner): Promise<CancelUpdateResponse> {
-  const request = { path: '/api/hermes/update/cancel', method: 'POST' as const }
+export function cancelHermesUpdate(
+  options?: { owner?: ResolvedOwner; actionId?: string }
+): Promise<CancelUpdateResponse> {
+  const owner = options?.owner
+  const actionId = options?.actionId
+  const request = {
+    path: '/api/hermes/update/cancel',
+    method: 'POST' as const,
+    ...(actionId ? { body: { action_id: actionId } } : {})
+  }
 
   return owner
     ? hermesApiAs<CancelUpdateResponse>(owner, request)

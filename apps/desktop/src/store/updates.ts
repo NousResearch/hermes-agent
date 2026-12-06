@@ -31,7 +31,9 @@ import {
   refreshBackendUpdatePreflight,
   requestCancelBackendUpdate,
   resetBackendUpdateWait,
+  setBackendUpdateActionId,
   setBackendUpdateForcing,
+  setBackendUpdateWaitError,
   setBackendUpdateWaitOwner
 } from '@/store/backend-update-wait'
 import { cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
@@ -129,7 +131,13 @@ export const $backendUpdateChecking = atom<boolean>(false)
 export type UpdateTarget = 'client' | 'backend'
 export const $updateOverlayTarget = atom<UpdateTarget>('client')
 
-export const setUpdateOverlayOpen = (open: boolean) => $updateOverlayOpen.set(open)
+export const setUpdateOverlayOpen = (open: boolean) => {
+  if (!open && !backendUpdateInFlight) {
+    pendingEverythingAfterBackend = false
+  }
+
+  $updateOverlayOpen.set(open)
+}
 
 export const openUpdateOverlayFor = (target: UpdateTarget): void => {
   if (cloudOwnsUpdates(target)) {
@@ -146,6 +154,7 @@ export const openUpdateOverlayFor = (target: UpdateTarget): void => {
 }
 
 export const resetUpdateApplyState = () => {
+  pendingEverythingAfterBackend = false
   $updateApply.set(IDLE)
   $backendUpdateApply.set(IDLE)
   resetBackendUpdateWait()
@@ -505,12 +514,39 @@ async function startBackendUpdateWithPreflight(
   void applyBackendUpdate({ owner, ownerMode })
 }
 
+async function startEverythingWithPreflight(
+  owner: ResolvedOwner,
+  ownerMode: BackendUpdateOwnerMode
+): Promise<void> {
+  const items = await refreshBackendUpdatePreflight(owner, ownerMode)
+
+  if (!$updateOverlayOpen.get() || $updateOverlayTarget.get() !== 'backend' || backendUpdateInFlight) {
+    return
+  }
+
+  if (items.length > 0) {
+    pendingEverythingAfterBackend = true
+
+    return
+  }
+
+  void applyEverythingUpdate({ owner, ownerMode })
+}
+
 export function startActiveUpdate(target?: UpdateTarget): void {
   if (cloudOwnsUpdates(target ?? activeUpdateTarget())) {
     return
   }
 
   if (!target && hasMultipleUpdateTargets()) {
+    if (backendLegApplies() && !$backendUpdateApply.get().applying && !backendUpdateInFlight) {
+      $updateOverlayTarget.set('backend')
+      $updateOverlayOpen.set(true)
+      void startEverythingWithPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null)
+
+      return
+    }
+
     $updateOverlayOpen.set(true)
     void applyEverythingUpdate()
 
@@ -1136,6 +1172,10 @@ function isBackendFollowCancelled(cancelGen: number): boolean {
   return backendWaitCancelGeneration() !== cancelGen
 }
 
+function explicitOwner(owner?: ResolvedOwner): ResolvedOwner | undefined {
+  return owner && (owner.connectionId !== null || owner.profile !== null) ? owner : undefined
+}
+
 function releaseBackendUpdateInFlight(run: Promise<DesktopUpdateApplyResult>): void {
   if (backendUpdateInFlight === run) {
     backendUpdateInFlight = null
@@ -1191,7 +1231,8 @@ async function resolveFinishedBackendPoll(
 
   if (!ctx.actionId && last.exit_code === null) {
     try {
-      const status = await checkHermesUpdate(true, ctx.owner)
+      const pinned = explicitOwner(ctx.owner)
+      const status = pinned ? await checkHermesUpdate(true, pinned) : await checkHermesUpdate(true)
 
       if (isBackendFollowCancelled(cancelGen)) {
         return CANCELLED_RESULT
@@ -1225,7 +1266,10 @@ async function followBackendUpdate(
     }
 
     try {
-      const polled = await getActionStatus(ctx.name, 2000, undefined, ctx.owner)
+      const pinned = explicitOwner(ctx.owner)
+      const polled = pinned
+        ? await getActionStatus(ctx.name, 2000, undefined, pinned)
+        : await getActionStatus(ctx.name, 2000)
 
       if (isBackendFollowCancelled(cancelGen)) {
         return CANCELLED_RESULT
@@ -1301,6 +1345,7 @@ export interface ApplyBackendUpdateOptions {
   force?: boolean
   owner?: ResolvedOwner
   ownerMode?: BackendUpdateOwnerMode
+  fromEverythingFlow?: boolean
 }
 
 async function runBackendUpdate(
@@ -1347,6 +1392,7 @@ async function runBackendUpdate(
       return { ok: false, error: 'manual', manual: true, message, command: command ?? undefined }
     }
 
+    setBackendUpdateActionId(started.action_id ?? null)
     $backendUpdateApply.set({
       ...IDLE,
       applying: true,
@@ -1393,6 +1439,12 @@ export function applyBackendUpdate(options?: ApplyBackendUpdateOptions): Promise
     return backendUpdateInFlight
   }
 
+  const runEverythingAfter = pendingEverythingAfterBackend && !options?.fromEverythingFlow
+
+  if (runEverythingAfter) {
+    pendingEverythingAfterBackend = false
+  }
+
   const owner = options?.owner ?? resolveOwnerNow()
   const ownerMode = options?.ownerMode ?? $connection.get()?.mode ?? null
   backendUpdateOwner = owner
@@ -1403,14 +1455,20 @@ export function applyBackendUpdate(options?: ApplyBackendUpdateOptions): Promise
 
   backendUpdateInFlight = run
 
+  if (runEverythingAfter) {
+    void applyEverythingUpdate({ afterBackendLeg: run })
+  }
+
   return run
 }
 
 export async function cancelBackendUpdate(): Promise<{ ok: boolean; error?: string }> {
-  const owner = backendUpdateOwner ?? $backendUpdateWait.get().owner ?? undefined
-  const result = await requestCancelBackendUpdate(owner)
+  const wait = $backendUpdateWait.get()
+  const owner = backendUpdateOwner ?? wait.owner ?? undefined
+  const result = await requestCancelBackendUpdate(owner, wait.actionId ?? undefined)
 
   if (result.ok) {
+    pendingEverythingAfterBackend = false
     backendUpdateInFlight = null
     backendUpdateOwner = null
     backendUpdateCancelWake?.()
@@ -1428,13 +1486,27 @@ export async function forceBackendUpdate(): Promise<DesktopUpdateApplyResult> {
   }
 
   if (backendUpdateInFlight) {
-    const owner = backendUpdateOwner ?? $backendUpdateWait.get().owner ?? undefined
+    const wait = $backendUpdateWait.get()
+    const owner = backendUpdateOwner ?? wait.owner ?? undefined
+    const actionId = wait.actionId ?? undefined
     setBackendUpdateForcing(true)
+    setBackendUpdateWaitError(null)
 
     try {
-      await updateHermes({ force: true, ...(owner ? { owner } : {}) })
-    } catch {
+      const response = await updateHermes({
+        force: true,
+        escalate: true,
+        ...(actionId ? { actionId } : {}),
+        ...(owner ? { owner } : {})
+      })
+
+      if (!response?.ok || response.forced === false) {
+        setBackendUpdateForcing(false)
+        setBackendUpdateWaitError(translateNow('updates.applyStatus.applyFailed'))
+      }
+    } catch (error) {
       setBackendUpdateForcing(false)
+      setBackendUpdateWaitError(error instanceof Error ? error.message : String(error))
     }
 
     return backendUpdateInFlight
@@ -1468,6 +1540,7 @@ export async function reattachRunningBackendUpdate(): Promise<boolean> {
 
     backendUpdateOwner = owner
     setBackendUpdateWaitOwner(owner, ownerMode)
+    setBackendUpdateActionId(status.action_id ?? null)
     $backendUpdateApply.set({
       ...IDLE,
       applying: true,
@@ -1556,13 +1629,20 @@ export function hasMultipleUpdateTargets(): boolean {
 }
 
 let updateEverythingInFlight: Promise<void> | null = null
+let pendingEverythingAfterBackend = false
 
-export function applyEverythingUpdate(): Promise<void> {
+interface ApplyEverythingOptions {
+  owner?: ResolvedOwner
+  ownerMode?: BackendUpdateOwnerMode
+  afterBackendLeg?: Promise<DesktopUpdateApplyResult>
+}
+
+export function applyEverythingUpdate(options?: ApplyEverythingOptions): Promise<void> {
   if (updateEverythingInFlight) {
     return updateEverythingInFlight
   }
 
-  updateEverythingInFlight = runEverythingUpdate().finally(() => {
+  updateEverythingInFlight = runEverythingUpdate(options).finally(() => {
     updateEverythingInFlight = null
   })
 
@@ -1574,7 +1654,29 @@ function backendLegApplies(): boolean {
   return isRemoteMode() && !cloudOwnsUpdates('backend')
 }
 
-async function runEverythingUpdate(): Promise<void> {
+async function runEverythingBackendLeg(options?: ApplyEverythingOptions): Promise<boolean> {
+  if (options?.afterBackendLeg) {
+    const result = await options.afterBackendLeg.catch(() => null)
+
+    return result?.error !== 'cancelled'
+  }
+
+  if (!backendLegApplies()) {
+    return true
+  }
+
+  $updateOverlayTarget.set('backend')
+
+  const result = await applyBackendUpdate({
+    owner: options?.owner,
+    ownerMode: options?.ownerMode,
+    fromEverythingFlow: true
+  }).catch(() => null)
+
+  return result?.error !== 'cancelled'
+}
+
+async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<void> {
   $updateEverything.set({ running: true })
 
   // Snapshot the client status before any leg runs: the backend leg's own
@@ -1587,11 +1689,10 @@ async function runEverythingUpdate(): Promise<void> {
     // 1. Active backend first (remote mode), with the detailed overlay flow.
     //    Its own finish path re-checks and nudges, but the everything-flow
     //    continues regardless of the outcome: one unreachable backend must
-    //    not strand the other machines or the client.
-    if (backendLegApplies()) {
-      $updateOverlayTarget.set('backend')
-
-      await applyBackendUpdate().catch(() => null)
+    //    not strand the other machines or the client (except an explicit
+    //    user cancellation from the waiting view).
+    if (!(await runEverythingBackendLeg(options))) {
+      return
     }
 
     // 2. Fan out to every OTHER eligible registered connection. The active

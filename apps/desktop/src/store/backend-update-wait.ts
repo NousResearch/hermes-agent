@@ -23,6 +23,7 @@ export interface BackendUpdateWaitState {
   cancelling: boolean
   forcing: boolean
   cancelError: string | null
+  actionId: string | null
   owner: ResolvedOwner | null
   ownerMode: BackendUpdateOwnerMode
   preflightWork: readonly UpdateActiveWorkUnit[]
@@ -39,6 +40,7 @@ const INITIAL_WAIT: BackendUpdateWaitState = {
   cancelling: false,
   forcing: false,
   cancelError: null,
+  actionId: null,
   owner: null,
   ownerMode: null,
   preflightWork: [],
@@ -66,6 +68,26 @@ export function bumpBackendWaitCancelGeneration(): number {
 export function setBackendUpdateWaitOwner(owner: ResolvedOwner | null, ownerMode: BackendUpdateOwnerMode): void {
   const current = $backendUpdateWait.get()
   $backendUpdateWait.set({ ...current, owner, ownerMode })
+}
+
+export function setBackendUpdateActionId(actionId: string | null): void {
+  const current = $backendUpdateWait.get()
+
+  if (current.actionId === actionId) {
+    return
+  }
+
+  $backendUpdateWait.set({ ...current, actionId })
+}
+
+export function setBackendUpdateWaitError(message: string | null): void {
+  const current = $backendUpdateWait.get()
+
+  if (current.cancelError === message) {
+    return
+  }
+
+  $backendUpdateWait.set({ ...current, cancelError: message })
 }
 
 export function resetBackendUpdateWait(options?: { keepPreflight?: boolean }): void {
@@ -111,8 +133,9 @@ export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
     canCancel,
     waitRemainingS,
     activeWork,
+    actionId: status.action_id ?? current.actionId,
     forcing: waitingForIdle ? current.forcing : false,
-    cancelError: canCancel ? current.cancelError : null
+    cancelError: waitingForIdle || canCancel ? current.cancelError : null
   })
 }
 
@@ -162,7 +185,10 @@ export async function refreshBackendUpdatePreflight(
   }
 }
 
-export async function requestCancelBackendUpdate(owner?: ResolvedOwner): Promise<{ ok: boolean; error?: string }> {
+export async function requestCancelBackendUpdate(
+  owner?: ResolvedOwner,
+  actionId?: string
+): Promise<{ ok: boolean; error?: string }> {
   const current = $backendUpdateWait.get()
 
   if (current.cancelling) {
@@ -170,10 +196,13 @@ export async function requestCancelBackendUpdate(owner?: ResolvedOwner): Promise
   }
 
   const targetOwner = owner ?? current.owner ?? undefined
+  const targetActionId = actionId ?? current.actionId ?? undefined
   $backendUpdateWait.set({ ...current, cancelling: true, cancelError: null })
 
   try {
-    const response = await cancelHermesUpdate(targetOwner)
+    const response = await cancelHermesUpdate(
+      targetOwner || targetActionId ? { owner: targetOwner, actionId: targetActionId } : undefined
+    )
 
     if (response?.cancelled) {
       bumpBackendWaitCancelGeneration()

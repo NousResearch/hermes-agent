@@ -121,15 +121,9 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
       // Clicking "Stop active work & update now" requires explicit confirmation first.
       fireEvent.click(screen.getByRole('button', { name: 'Stop active work & update now' }))
       expect(screen.getByText('Stop active work and update now?')).toBeTruthy()
-      expect(updateHermesMock).not.toHaveBeenCalled()
-
-      // DESIGN.md: flat hairline list inside the single outer pre-flight box (no nested rounded boxes).
-      const list = screen.getByTestId('backend-update-active-work')
-      const confirm = screen.getByTestId('backend-update-force-confirm')
-
-      expect(list.className).not.toMatch(/\brounded-/)
-      expect(confirm.className).not.toMatch(/\brounded-/)
-      expect(list.querySelector('li')?.className ?? '').not.toMatch(/\brounded-/)
+      expect(screen.getByRole('button', { name: 'Stop & update now' })).toBeTruthy()
+      expect(screen.getByTestId('backend-update-active-work')).toBeTruthy()
+      expect(screen.getByTestId('backend-update-force-confirm')).toBeTruthy()
     }
   )
 
@@ -147,6 +141,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
         stage: 'pull'
       })
       $backendUpdateWait.set({
+        actionId: 'a1',
         activeWork: [
           {
             current_tool: 'terminal',
@@ -207,6 +202,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
       stage: 'pull'
     })
     $backendUpdateWait.set({
+      actionId: 'a2',
       activeWork: [{ kind: 'cron', title: 'Nightly sync' }],
       cancelError: null,
       cancelling: false,

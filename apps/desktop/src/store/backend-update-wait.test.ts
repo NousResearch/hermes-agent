@@ -380,9 +380,11 @@ describe('backend update wait store (HADESK-425)', () => {
       profile: 'alpha'
     })
 
-    // Confirming force or cancel while viewing B must still target A.
+    // Confirming force or cancel while viewing B must still target A and carry actionId.
     void forceBackendUpdate()
     expect(updateHermesMock).toHaveBeenLastCalledWith({
+      actionId: 'act-owner',
+      escalate: true,
       force: true,
       owner: { connectionId: 'conn-A', profile: 'alpha' }
     })
@@ -390,7 +392,10 @@ describe('backend update wait store (HADESK-425)', () => {
     const cancelled = await cancelBackendUpdate()
 
     expect(cancelled.ok).toBe(true)
-    expect(cancelHermesUpdateMock).toHaveBeenLastCalledWith({ connectionId: 'conn-A', profile: 'alpha' })
+    expect(cancelHermesUpdateMock).toHaveBeenLastCalledWith({
+      actionId: 'act-owner',
+      owner: { connectionId: 'conn-A', profile: 'alpha' }
+    })
     await run
     $apiRequestScope.set({ connectionId: null, profile: null })
   })
@@ -492,5 +497,136 @@ describe('backend update wait store (HADESK-425)', () => {
     startActiveUpdate('backend')
     await vi.waitFor(() => expect(updateHermesMock).toHaveBeenCalledTimes(1))
     await vi.advanceTimersByTimeAsync(1500)
+  })
+
+  it('recovers forcing state and surfaces an error when live force escalation returns forced: false', async () => {
+    updateHermesMock
+      .mockResolvedValueOnce({
+        action_id: 'act-refuse-force',
+        name: 'hermes-update',
+        ok: true,
+        pid: 800
+      })
+      .mockResolvedValueOnce({
+        action_id: 'act-refuse-force',
+        already_running: true,
+        forced: false,
+        name: 'hermes-update',
+        ok: true,
+        pid: 800
+      })
+
+    let polls = 0
+
+    getActionStatusMock.mockImplementation(async (): Promise<ActionStatusResponse> => {
+      polls += 1
+
+      if (polls <= 2) {
+        return {
+          action_id: 'act-refuse-force',
+          active_work: [{ kind: 'chat', profile: 'default', session_id: 's-1', title: 'Task 1' }],
+          can_cancel: true,
+          exit_code: null,
+          lines: ['  ⏳ still waiting for idle — 900s left'],
+          name: 'hermes-update',
+          pid: 800,
+          running: true,
+          wait_remaining_s: 900,
+          waiting_for_idle: true
+        }
+      }
+
+      return {
+        action_id: 'act-refuse-force',
+        can_cancel: false,
+        exit_code: 0,
+        lines: ['✓ Update complete!'],
+        name: 'hermes-update',
+        pid: 800,
+        running: false,
+        waiting_for_idle: false
+      }
+    })
+
+    const run = applyBackendUpdate()
+
+    await vi.advanceTimersByTimeAsync(1500)
+    expect($backendUpdateWait.get().waitingForIdle).toBe(true)
+
+    void forceBackendUpdate()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect($backendUpdateWait.get().forcing).toBe(false)
+    expect($backendUpdateWait.get().cancelError).toBeTruthy()
+
+    await vi.advanceTimersByTimeAsync(1500)
+    await vi.advanceTimersByTimeAsync(1500)
+    const res = await run
+
+    expect(res.ok).toBe(true)
+  })
+
+  it('checks active-work pre-flight before multi-target startActiveUpdate() and continues remaining legs after confirmation', async () => {
+    getUpdateActiveWorkMock.mockResolvedValueOnce({
+      active_work: [{ kind: 'chat', profile: 'default', session_id: 's-remote', title: 'Remote build' }],
+      count: 1
+    })
+
+    // No-target startActiveUpdate() in remote mode (Command Palette path) must pause on pre-flight first.
+    startActiveUpdate()
+    await vi.waitFor(() => expect(getUpdateActiveWorkMock).toHaveBeenCalledTimes(1))
+    await Promise.resolve()
+
+    expect($updateOverlayOpen.get()).toBe(true)
+    expect($backendUpdateWait.get().preflightWork).toHaveLength(1)
+    expect(updateHermesMock).not.toHaveBeenCalled()
+
+    // Confirming "Update when idle" runs the backend leg and then finishes the remaining everything-flow legs.
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            { id: 'local', label: 'Local' },
+            { id: 'peer-2', label: 'Peer 2' }
+          ]
+        }),
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    updateHermesMock.mockResolvedValueOnce({
+      action_id: 'act-everything',
+      name: 'hermes-update',
+      ok: true,
+      pid: 900
+    })
+    getActionStatusMock.mockResolvedValueOnce({
+      action_id: 'act-everything',
+      can_cancel: false,
+      exit_code: 0,
+      lines: ['✓ Update complete!'],
+      name: 'hermes-update',
+      pid: 900,
+      running: false,
+      waiting_for_idle: false
+    })
+
+    try {
+      const run = applyBackendUpdate()
+
+      await vi.advanceTimersByTimeAsync(1500)
+      const res = await run
+
+      expect(res.ok).toBe(true)
+      expect(updateHermesMock).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => expect(updateAll).toHaveBeenCalledWith({ excludeIds: ['local', 'remote-1'] }))
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
   })
 })

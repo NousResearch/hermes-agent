@@ -29,6 +29,7 @@ from agent.auxiliary_client import (
     _create_with_progress_once,
     _notify_aux_progress,
     _provider_requires_stream,
+    _to_async_client,
     aux_progress_hook,
 )
 from agent.codex_runtime import _codex_event_has_content
@@ -854,6 +855,72 @@ class TestAsyncStreamAggregation:
         )
         assert calls[0]["stream"] is True
         assert result.choices[0].message.content == "ok"
+
+    @pytest.mark.asyncio
+    async def test_async_sync_client_stream_is_adapted_and_keeps_usage(self):
+        calls = []
+        response = SimpleNamespace(
+            id="sync-r1", model="m1",
+            choices=[SimpleNamespace(
+                index=0, finish_reason="stop",
+                message=SimpleNamespace(role="assistant", content="from ACP", tool_calls=None,
+                                         reasoning="thinking", reasoning_content="thinking"),
+            )],
+            usage=SimpleNamespace(prompt_tokens=2, completion_tokens=3, total_tokens=5),
+        )
+
+        def create(**kwargs):
+            calls.append(kwargs)
+            return response
+
+        sync_client = SimpleNamespace(
+            HERMES_SKIP_ASYNC_WRAP=True,
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+        )
+        client, _ = _to_async_client(sync_client, "m1")
+        ticks = []
+        with aux_progress_hook(lambda: ticks.append("progress")):
+            result = await _acreate_with_progress(
+                client, {"model": "m1", "messages": [], "timeout": 30}, force_stream=True,
+            )
+
+        assert calls[0]["stream"] is True
+        assert calls[0]["stream_options"] == {"include_usage": True}
+        assert result.choices[0].message.content == "from ACP"
+        assert result.choices[0].message.reasoning == "thinking"
+        assert result.usage.total_tokens == 5
+        assert ticks == ["progress"]
+
+    @pytest.mark.asyncio
+    async def test_async_sync_create_error_is_propagated(self):
+        error = RuntimeError("ACP create failed")
+
+        def create(**kwargs):
+            raise error
+
+        sync_client = SimpleNamespace(
+            HERMES_SKIP_ASYNC_WRAP=True,
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+        )
+        client, _ = _to_async_client(sync_client, "m1")
+        with pytest.raises(RuntimeError, match="ACP create failed") as caught:
+            await _acreate_with_progress(client, {"model": "m1", "messages": []})
+        assert caught.value is error
+
+    @pytest.mark.asyncio
+    async def test_async_sdk_style_create_error_is_propagated(self):
+        error = RuntimeError("SDK create failed")
+
+        async def create(**kwargs):
+            raise error
+
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create)),
+        )
+        with pytest.raises(RuntimeError, match="SDK create failed") as caught:
+            await _acreate_with_progress(client, {"model": "m1", "messages": []})
+        assert caught.value is error
+
     @pytest.mark.asyncio
     async def test_async_dispatch_only_auth_failure_does_not_tick_progress(self):
         """Async twin of the #114938 pin: a 401 dispatch must not reset the

@@ -13,6 +13,7 @@ import shutil
 import sys
 import threading
 from pathlib import Path
+from types import FunctionType
 
 import pytest
 
@@ -98,17 +99,16 @@ def _recent_titles(payload: dict) -> dict[str, str | None]:
     return {row["id"]: row.get("title") for row in payload["recents"]["sessions"]}
 
 
-def _wait_all_in_wrapper(worker_tids: set[int]) -> None:
+def _wait_all_in_wrapper(worker_tids: set[int], wrapper: FunctionType) -> None:
+    wrapper_code = wrapper.__code__
+
     def all_contenders_waiting() -> bool:
         frames = sys._current_frames()
         in_wrapped = 0
         for tid in worker_tids:
             frame = frames.get(tid)
             while frame is not None:
-                if (
-                    frame.f_code.co_name == "wrapped"
-                    and frame.f_code.co_filename.endswith("web_routers/profiles.py")
-                ):
+                if frame.f_code is wrapper_code:
                     in_wrapped += 1
                     break
                 frame = frame.f_back
@@ -396,7 +396,10 @@ def test_sidebar_singleflight_coalesces_concurrent_requests_and_catches_mid_flig
         t.start()
 
     assert entered.wait(timeout=5)
-    _wait_all_in_wrapper({t.ident for t in threads if t.ident is not None})
+    _wait_all_in_wrapper(
+        {t.ident for t in threads if t.ident is not None},
+        profiles_routes.get_profiles_sessions_sidebar,
+    )
     release.set()
     for t in threads:
         t.join(timeout=5)
@@ -482,7 +485,10 @@ def test_projects_tree_coalesces_concurrent_requests_and_returns_copies(
         t.start()
 
     assert entered.wait(timeout=5)
-    _wait_all_in_wrapper({t.ident for t in threads if t.ident is not None})
+    _wait_all_in_wrapper(
+        {t.ident for t in threads if t.ident is not None},
+        profiles_routes.get_profiles_projects_tree,
+    )
     release.set()
     for t in threads:
         t.join(timeout=5)

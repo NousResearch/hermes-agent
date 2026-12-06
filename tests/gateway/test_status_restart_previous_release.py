@@ -35,6 +35,43 @@ def test_gateway_status_imports_against_v0236_pm_environments(monkeypatch):
         status._gateway_command_subcommand.cache_clear()
 
 
+def test_gateway_status_v0236_fallback_recognizes_named_channel_install(monkeypatch):
+    current = importlib.import_module("gateway.status")
+    monkeypatch.setattr(gateway, "status", current)
+    monkeypatch.delitem(sys.modules, "gateway.status")
+
+    legacy_pm_env = types.ModuleType("pm.environments")
+    legacy_pm_env.cli_command_name = lambda _root: "hermes-canary"
+    monkeypatch.setitem(sys.modules, "pm.environments", legacy_pm_env)
+    monkeypatch.setattr(pm, "environments", legacy_pm_env)
+
+    status = importlib.import_module("gateway.status")
+    status._gateway_command_subcommand.cache_clear()
+    try:
+        assert status.cli_launcher_names() == frozenset({"hermes", "hermes.exe", "hermes-canary", "hermes-canary.exe"})
+        assert status.looks_like_gateway_command_line("hermes-canary gateway run") is True
+        assert status.looks_like_gateway_command_line("hermes-canary.exe gateway run") is True
+
+        def broken(_root):
+            raise RuntimeError("unreadable manifest")
+
+        monkeypatch.setattr(legacy_pm_env, "cli_command_name", broken)
+        status.cli_launcher_names.cache_clear()
+        status._gateway_command_subcommand.cache_clear()
+        assert status.cli_launcher_names() == frozenset({"hermes", "hermes.exe"})
+        assert status.looks_like_gateway_command_line("hermes-canary gateway run") is False
+    finally:
+        status.cli_launcher_names.cache_clear()
+        status._gateway_command_subcommand.cache_clear()
+
+
+def test_gateway_status_binds_real_cli_launcher_names_on_current_tree():
+    from gateway import status
+    from pm import environments
+
+    assert status.cli_launcher_names is environments.cli_launcher_names
+
+
 def test_gateway_restart_imports_against_v0236_hermes_constants(monkeypatch):
     current = importlib.import_module("gateway.restart")
     monkeypatch.setattr(gateway, "restart", current)

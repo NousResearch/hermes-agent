@@ -175,6 +175,10 @@ class SSHEnvironment(BaseEnvironment):
             cmd.extend(["-o", f"ControlPath={self._control_socket_for(send_env)}",
                         "-o", "ControlMaster=auto", "-o", "ControlPersist=300"])
         cmd.extend(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10"])
+        # A peer that stops answering (NAT/firewall idle expiry, a suspended host) is dropped after
+        # ~45 s instead of every command riding the dead master until its own timeout; the probes
+        # also keep NAT mappings from idling out. Same values as the Desktop SSH tunnel.
+        cmd.extend(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"])
         # Names only; values ride the ssh client's own environment (never the remote command text).
         cmd.extend(arg for name in send_env for arg in ("-o", f"SendEnv={name}"))
         cmd.extend(self._target_flags("-p"))

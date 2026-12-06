@@ -33,21 +33,23 @@ async def prune(connection, ref, params):
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
     never_active, ids = params.get('never_active_days'), params.get('ids')
+    never_source = params.get('never_active_source')
     modes = ('filters' in params, never_active is not None, ids is not None, params.get('empty') is True)
     if sum(modes) != 1 or (
             never_active is not None and (isinstance(never_active, bool) or not isinstance(never_active, (int, float))
                                           or never_active < 0)) or (
+            never_source is not None and (never_active is None or not isinstance(never_source, str) or not never_source)) or (
             ids is not None and (not isinstance(ids, list) or len(ids) > 500
                                  or not all(isinstance(sid, str) and sid for sid in ids))):
         raise AuthorityRefusal('invalid_params')
     filters = _filters(params['filters']) if 'filters' in params else None
     authority._require_admission_open()
     from gateway.session_runtime_workers import track_mutation
-    task = track_mutation(authority, _apply(authority, filters, never_active, ids, modes[3]))
+    task = track_mutation(authority, _apply(authority, filters, never_active, ids, modes[3], never_source))
     return await asyncio.shield(task)
 
 
-async def _apply(authority, filters, never_active, ids=None, empty=False):
+async def _apply(authority, filters, never_active, ids=None, empty=False, never_source=None):
     from hermes_constants import get_hermes_home
     from gateway.session_ingress_media import native_inputs_root
     from gateway.session_mutations import retire_live_sessions
@@ -60,7 +62,7 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
     media_root = str(native_inputs_root())
 
     def prune_never_active():
-        outcome = store.routing.prune_never_active(older_than_days=float(never_active), media_root=media_root)
+        outcome = store.routing.prune_never_active(older_than_days=float(never_active), source=never_source, media_root=media_root)
         if outcome.deleted_ids or outcome.sessions_skipped:  # the delete ran: its post-commit work follows
             single = len(outcome.deleted_ids) == 1 and not outcome.sessions_skipped
             after_sessions_removed(store, store.scope.profile_dir, outcome.removed_ids, reason='delete',

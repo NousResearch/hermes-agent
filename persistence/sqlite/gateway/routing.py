@@ -272,9 +272,10 @@ class SQLiteRoutingRepository:
             return holder._execute_write(_do)
 
     def prune_never_active(
-        self, *, older_than_days: float, artifacts: SessionArtifacts | None = None, media_root: str,
+        self, *, older_than_days: float, source: str | None = None, artifacts: SessionArtifacts | None = None,
+        media_root: str,
     ) -> NeverActivePrune:
-        candidates = self.never_active_keyed_sessions(older_than_days=older_than_days)
+        candidates = self.never_active_keyed_sessions(older_than_days=older_than_days, source=source)
         # A fresh local reset tip is its conversation's current target, not a never-active chat:
         # the conversation holds the earlier segments' history and the owner's queued work.
         with translated():
@@ -583,7 +584,7 @@ class SQLiteRoutingRepository:
                 record["reason"] = "ambiguous: more than one unkeyed session claims this predecessor"
         return tuple(OrphanReport(**record) for record in records)
 
-    def never_active_keyed_sessions(self, *, older_than_days: float) -> tuple[NeverActiveSession, ...]:
+    def never_active_keyed_sessions(self, *, older_than_days: float, source: str | None = None) -> tuple[NeverActiveSession, ...]:
         if older_than_days < 0:
             raise ValueError(
                 f"older_than_days must be >= 0, got {older_than_days!r}: a negative "
@@ -609,12 +610,13 @@ class SQLiteRoutingRepository:
                    AND COALESCE(s.archived, 0) = 0
                    AND s.started_at IS NOT NULL
                    AND s.started_at < ?
+                   AND (? IS NULL OR s.source = ?)
                    AND NOT EXISTS (
                            SELECT 1 FROM messages m WHERE m.session_id = s.id
                        )
                  ORDER BY s.started_at
                 """,
-                (cutoff,),
+                (cutoff, source, source),
             )
         return tuple(
             NeverActiveSession(

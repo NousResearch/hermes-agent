@@ -121,6 +121,8 @@ class SessionPruneParams(Params):
 
     filters: dict[str, JsonValue] | None = None
     never_active_days: float | None = None
+    #: With ``never_active_days``: only rows of this platform source.
+    never_active_source: str | None = None
     ids: list[str] | None = None
     empty: bool | None = None
 

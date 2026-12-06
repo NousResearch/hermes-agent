@@ -12,6 +12,10 @@ is recorded once per lane on the delegation tree's ROOT session, under the ``_wo
 ``model_config``: a compression rotation copies that key to the continuation, and writes land on the
 live tip. One root row answers "every branch this conversation touched" without a scan for children.
 
+A call made from an ``execute_code`` script records like the same call made directly: the turn loop binds
+the calling agent for its tool's dispatch (``recording_nested_calls``) and the sandbox bridge reports each
+call it runs (``note_nested_tool_call``).
+
 Local terminal backend only: a container or remote path cannot be resolved from this host. Nothing here
 touches the system prompt or tool schemas; the record is read by ``session.worktrees``.
 """
@@ -23,9 +27,11 @@ import logging
 import os
 import shlex
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +47,9 @@ _GIT_VALUE_OPTIONS = frozenset({"-c", "--git-dir", "--work-tree", "--namespace",
 # Root agent → its in-memory record. One lock for every tree: a write only happens on a NEW row,
 # and twenty children of one parent must not race each other's read-modify-write.
 _lock = threading.Lock()
+
+# The agent whose tool call is running: the sandbox bridge's nested calls are recorded for it.
+_calling_agent: ContextVar[Any] = ContextVar("session_worktrees_calling_agent", default=None)
 
 
 def git_toplevel(path: str) -> Optional[str]:
@@ -255,6 +264,23 @@ def _record(root: Any, rows: list[dict]) -> None:
         if entries != state[1]:
             write(session_id, entries)  # a failed write keeps the old state, so the next call retries
         root._session_worktrees = (session_id, entries)
+
+
+@contextmanager
+def recording_nested_calls(agent: Any) -> Iterator[None]:
+    """Bind *agent* as the caller of the tool dispatched in this block (and of the calls it makes)."""
+    token = _calling_agent.set(agent)
+    try:
+        yield
+    finally:
+        _calling_agent.reset(token)
+
+
+def note_nested_tool_call(tool_name: str, args: Any, task_id: Optional[str], result: Any) -> None:
+    """Record a call an ``execute_code`` script made, for the agent whose ``execute_code`` is running."""
+    agent = _calling_agent.get()
+    if agent is not None:
+        note_tool_call(agent, tool_name, args, task_id, result)
 
 
 def note_tool_call(agent: Any, tool_name: str, args: Any, task_id: Optional[str], result: Any = None) -> None:

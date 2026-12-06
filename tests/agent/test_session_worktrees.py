@@ -144,3 +144,29 @@ def test_a_lane_is_labelled_with_the_checkout_its_command_ended_in(tmp_path, mon
                 agent.close()
         db.close()
 
+
+@pytest.mark.platforms("posix")
+@pytest.mark.usefixtures("child_env")
+def test_a_file_written_from_execute_code_records_its_checkout(tmp_path):
+    """A tool called through the execute_code bridge records like the same call made directly: the turn
+    loop's real sequential executor runs a real execute_code cell whose script calls write_file."""
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
+    from gateway.session_worktrees import _read
+    repo, lane = tmp_path / "repo", tmp_path / "repo" / ".worktrees" / "lane-1"
+    _repo_with_lane(repo, lane, "feat/lane-1")
+    db = open_persistence(profile_scope(home=tmp_path / "hermes"))
+    agent = AIAgent(session_id="parent", persistence=db, **_agent_kwargs(["code_execution", "file"]))
+    try:
+        agent._ensure_db_session()
+        code = f"from hermes_tools import write_file\nprint(write_file({str(lane / 'x.txt')!r}, 'hello'))"
+        call = SimpleNamespace(id="call-exec", type="function",
+                               function=SimpleNamespace(name="execute_code", arguments=json.dumps({"code": code})))
+        messages: list = []
+        agent._execute_tool_calls_sequential(SimpleNamespace(content="", tool_calls=[call]), messages, "exec-task")
+        assert (lane / "x.txt").read_text() == "hello", messages
+        rows = _read(SimpleNamespace(persistence=db), "parent")["worktrees"]
+        assert [(r["path"], r["branch"], r["subagent_id"]) for r in rows] == [(str(lane), "feat/lane-1", None)], rows
+    finally:
+        agent.close()
+        db.close()

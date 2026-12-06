@@ -121,7 +121,7 @@ class TestTuiExitSummaryResumeHint:
         epilogue and crash the shell exit path."""
         with patch("hermes_state.SessionDB", _tui_session_db), patch(
             "hermes_cli.profiles.get_active_profile_name", return_value="dev"
-        ), patch("hermes_cli.main_tui_launch.t", side_effect=KeyboardInterrupt):
+        ), patch("hermes_cli.chat_launch.t", side_effect=KeyboardInterrupt):
             _print_tui_exit_summary("20260524_000001_abc123")  # must not raise
 
     def test_tui_exit_summary_survives_keyboard_interrupt_during_session_resolution(self, capsys):

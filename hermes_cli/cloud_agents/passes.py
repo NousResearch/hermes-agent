@@ -46,6 +46,8 @@ class _Pass:
 
 _passes: dict[tuple[str, str], _Pass] = {}
 _lock = threading.Lock()
+#: One mint in flight per (account, machine): callers arriving together wait and reuse its pass.
+_minting: dict[tuple[str, str], threading.Lock] = {}
 
 
 class PassRefused(store.ConnectionStoreError):
@@ -83,9 +85,17 @@ def _cached(session: portal.Session, account_id: str, machine_id: str, rejected:
     Raises :class:`CloudAgentsError` (the refusal noted on the account's listing)."""
     key = (account_id, machine_id)
     with _lock:
-        held = _passes.get(key)
-    if held and held.token != rejected and held.expires_at - _EARLY_S > time.time():
-        return held
+        flight = _minting.setdefault(key, threading.Lock())
+    with flight:
+        with _lock:
+            held = _passes.get(key)
+        if held and held.token != rejected and held.expires_at - _EARLY_S > time.time():
+            return held
+        return _mint_into(session, key, machine_id)
+
+
+def _mint_into(session: portal.Session, key: tuple[str, str], machine_id: str) -> _Pass:
+    account_id = key[0]
     try:
         minted = portal.mint_agent_token(session, machine_id)
     except CloudAgentsError as exc:

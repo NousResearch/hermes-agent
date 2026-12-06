@@ -470,10 +470,10 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
   }
 
   /**
-   * A sign-in succeeded with a desktop token pinned to `orgId`. When the
-   * registry was populated under another org (or an unknown one), every
-   * agent bearer and registry entry belongs to that org: drop them, so none
-   * of them is ever exchanged with the new session.
+   * A sign-in succeeded as `orgId`: the principal (person and team, from
+   * `portalTokenPrincipal`). When the registry was populated under another
+   * principal (or an unknown one), every agent bearer and registry entry
+   * belongs to it: drop them, so none is ever reused by the new session.
    */
   function adoptSessionOrg(orgId: null | string): void {
     const previous = deps.registry.orgId()

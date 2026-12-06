@@ -541,6 +541,36 @@ test("N2: every sign-in reports the new token's org — even with no previous to
   expect(await run(null, 'opaque-token')).toEqual([null])
 })
 
+test('a different person signing in on the same team reports a different principal', async () => {
+  const jwt = (sub: string, org: string) =>
+    `${Buffer.from('{}').toString('base64url')}.${Buffer.from(JSON.stringify({ sub, org_id: org })).toString('base64url')}.s`
+
+  const signIn = async (accessToken: string) => {
+    const { createServer, state } = makeFakeServerFactory()
+    const seen: Array<null | string> = []
+
+    const { session, opened } = makeSession({
+      createServer,
+      postJson: async () => ({ access_token: accessToken, expires_in: 900, refresh_token: 'RT-x' }),
+      onSignedIn: principal => seen.push(principal)
+    })
+
+    const pending = session.login()
+    await tick()
+    state.hit(`code=C&state=${authorizeState(opened[0])}`)
+    await pending
+
+    return seen[0]
+  }
+
+  const alice = await signIn(jwt('user_alice', 'org_a'))
+  const bob = await signIn(jwt('user_bob', 'org_a'))
+
+  expect(alice).not.toBeNull()
+  expect(bob).not.toBe(alice)
+  expect(await signIn(jwt('user_alice', 'org_a'))).toBe(alice)
+})
+
 test('N2: a cancelled sign-in reports no org', async () => {
   const { createServer } = makeFakeServerFactory()
   const orgs: Array<null | string> = []

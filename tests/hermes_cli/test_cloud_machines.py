@@ -31,7 +31,7 @@ def _machine(mid, url, **extra):
 class _Portal(ThreadingHTTPServer):
     listings: dict   # bearer -> (status, body)
     seen: list
-    delay: float     # seconds each listing takes
+    delay: float     # seconds each listing (and machine-pass exchange) takes
 
 
 @pytest.fixture
@@ -57,6 +57,7 @@ def portal():
                 return 200, {"access_token": INSTALL, "refresh_token": f"rt-{len(server.seen)}", "expires_in": 1,
                              "scope": "inference:invoke"}
             if path == "/api/oauth/token":
+                time.sleep(server.delay)  # health: allow HX013 -- a slow exchange IS the case: mints overlap it
                 return 200, {"access_token": f"pass-{form['audience']}-{len(server.seen)}", "expires_in": 600}
             bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
             time.sleep(server.delay)  # health: allow HX013 -- a listing that takes time IS the case: refreshes overlap it
@@ -579,6 +580,22 @@ def test_concurrent_refreshes_of_one_account_share_one_portal_listing(gateway, p
     assert {a.status_code for a in answers} == {200}
     assert [m["id"] for m in answers[-1].json()["accounts"][0]["machines"]] == ["m1"]
     assert len(_listings(server)) - before == 1
+
+
+def test_concurrent_token_requests_for_one_machine_share_one_portal_exchange(gateway, portal):
+    """Reconnects arriving together (first use, near expiry, or the same rejected pass) wait for the
+    one mint in flight and reuse its pass instead of each exchanging."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    (http, _home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    server.delay = 0.5
+    with ThreadPoolExecutor(6) as pool:
+        bodies = list(pool.map(lambda _i: http.post("/api/cloud/agents/m1/token?account=user-1:o1").json(),
+                               range(6)))
+    assert len({b["access_token"] for b in bodies}) == 1
+    assert len([s for s in server.seen if s["form"].get("audience") == "agent:m1"]) == 1
 
 
 def test_a_forced_refresh_never_returns_the_pass_the_machine_rejected(gateway, portal):

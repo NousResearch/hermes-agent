@@ -40,7 +40,7 @@ import {
   oauthErrorCode,
   parseAgentTokenResponse,
   parsePortalTokenResponse,
-  portalTokenOrgId,
+  portalTokenPrincipal,
   portalTokenUrl,
   refreshTokenGrant,
   retryAfterSeconds
@@ -76,7 +76,7 @@ export interface PortalSessionDependencies {
    * an org switch is detected even across a sign-out, when no previous token
    * is left to compare against.
    */
-  onSignedIn?: (orgId: null | string) => void
+  onSignedIn?: (principal: null | string) => void
 }
 
 export interface PortalLoginResult {
@@ -228,7 +228,7 @@ export function createPortalSession(deps: PortalSessionDependencies) {
 
     coordinator.storeTokens(portalBaseUrl, tokens)
     log('[cloud] signed in to Hermes Cloud')
-    deps.onSignedIn?.(portalTokenOrgId(tokens.accessToken))
+    deps.onSignedIn?.(portalTokenPrincipal(tokens.accessToken))
 
     return { signedIn: true }
   }

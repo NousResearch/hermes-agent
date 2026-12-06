@@ -216,3 +216,18 @@ export function portalTokenOrgId(accessToken: string): null | string {
 
   return typeof orgId === 'string' && orgId ? orgId : null
 }
+
+/**
+ * Who the desktop token signs in as: person (`sub`) and team (`org_id`) together, so a
+ * different person on the same team is a different principal. Null when neither is known.
+ */
+export function portalTokenPrincipal(accessToken: string): null | string {
+  const sub = jwtClaims(accessToken)?.sub
+  const orgId = portalTokenOrgId(accessToken)
+
+  if (typeof sub !== 'string' || !sub) {
+    return orgId
+  }
+
+  return `${sub}|${orgId ?? ''}`
+}

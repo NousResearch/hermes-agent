@@ -62,9 +62,9 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
     postJson: (url, body, opts) => deps.postJson(url, body, opts),
     openExternal: url => deps.openExternal(url),
     rememberLog: deps.log,
-    // A sign-in pinned to another org than the one the agent registry was populated under
-    // (persisted, so this also holds across a sign-out) drops the old org's bearers.
-    onSignedIn: orgId => agentAuth.adoptSessionOrg(orgId)
+    // A sign-in as another person or team than the one the agent registry was populated under
+    // (persisted, so this also holds across a sign-out) drops the previous principal's bearers.
+    onSignedIn: principal => agentAuth.adoptSessionOrg(principal)
   })
 
   const registryPath = () => path.join(deps.userDataDir(), 'hermes-cloud-agents.json')

@@ -722,7 +722,10 @@ async def get_status(profile: Optional[str] = None,
                 ssh_profile_key, ssh_terminal = await run_in_threadpool(
                     resolve_ssh_terminal_config, requested_profile or None
                 )
-                status["fs_rename"] = probe_ssh_rename_support_nonblocking(ssh_profile_key, ssh_terminal)
+                ssh_rename = probe_ssh_rename_support_nonblocking(ssh_profile_key, ssh_terminal)
+                status["fs_rename"] = bool(ssh_rename)
+                if ssh_rename is None:
+                    status["fs_rename_pending"] = True
             else:
                 status["fs_rename"] = False
 

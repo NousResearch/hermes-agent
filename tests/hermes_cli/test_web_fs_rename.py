@@ -409,23 +409,44 @@ def test_status_advertises_fs_rename_capability_for_verified_callers(fs_workspac
     assert docker_status["fs_rename"] is False
 
     # SSH advertises fs_rename via the same env-overlayed profile config as _fs_backend,
-    # never blocks /api/status on an SSH dial, and never caches transport timeouts as False.
+    # never blocks /api/status on an SSH dial, handles invalid SSH port safely, and
+    # never caches transport timeouts as False.
     import threading
-    import time
+    from agent import memory_provider
 
     monkeypatch.setattr(status_routes, "load_config", lambda: {"terminal": {"backend": "ssh"}})
     monkeypatch.setattr(file_routes, "load_config", lambda: {"terminal": {"backend": "ssh"}})
+
+    # Non-numeric TERMINAL_SSH_PORT must degrade rename to False without breaking /api/status (A19).
+    monkeypatch.setattr(
+        file_routes,
+        "load_env",
+        lambda: {"TERMINAL_SSH_HOST": "box.internal", "TERMINAL_SSH_USER": "dev", "TERMINAL_SSH_PORT": "bad-port"},
+    )
+    bad_port_resp = client.get("/api/status")
+    assert bad_port_resp.status_code == 200
+    assert bad_port_resp.json()["fs_rename"] is False
+    assert bad_port_resp.json().get("fs_rename_pending") is None
+
     monkeypatch.setattr(
         file_routes,
         "load_env",
         lambda: {"TERMINAL_SSH_HOST": "box.internal", "TERMINAL_SSH_USER": "dev"},
     )
     probe_gate = threading.Event()
-    probe_done = threading.Event()
+    probe_started = threading.Event()
+    spawned_threads: list[threading.Thread] = []
     seen_args: list[tuple[str, dict]] = []
+    real_spawn = memory_provider.spawn_context_thread
+
+    def _track_spawn(*args, **kwargs):
+        thread = real_spawn(*args, **kwargs)
+        spawned_threads.append(thread)
+        return thread
 
     def _slow_get_ssh(profile_key: str, terminal: dict):
         seen_args.append((profile_key, dict(terminal)))
+        probe_started.set()
         probe_gate.wait(timeout=5)
         cfg = ssh_workspace_fs._parse_ssh_fs_config(terminal)
         env = MagicMock()
@@ -433,31 +454,35 @@ def test_status_advertises_fs_rename_capability_for_verified_callers(fs_workspac
         backend = ssh_workspace_fs.SshWorkspaceFs(env)
         with ssh_workspace_fs._CACHE_LOCK:
             ssh_workspace_fs._BACKENDS[profile_key] = (cfg, backend)
-        probe_done.set()
         return backend
 
+    monkeypatch.setattr(memory_provider, "spawn_context_thread", _track_spawn)
     monkeypatch.setattr(ssh_workspace_fs, "get_ssh_workspace_fs", _slow_get_ssh)
     ssh_workspace_fs._BACKENDS.clear()
     ssh_workspace_fs._RENAME_PROBES_IN_FLIGHT.clear()
     try:
-        t0 = time.monotonic()
         first = client.get("/api/status").json()
+        # Status returned BEFORE probe_gate was released -> SSH dial is off the liveness path (A17/A20),
+        # and reports fs_rename_pending=True so mounted clients retry until the probe finishes (A18).
+        assert not probe_gate.is_set()
         assert first["fs_rename"] is False
-        # Must return immediately instead of waiting on the blocked SSH dial.
-        assert (time.monotonic() - t0) < 1.0
+        assert first["fs_rename_pending"] is True
+        assert probe_started.wait(timeout=5)
         probe_gate.set()
-        assert probe_done.wait(timeout=5)
-        # Wait briefly for the background thread to finish backend.supports_rename().
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline and not client.get("/api/status").json()["fs_rename"]:
-            time.sleep(0.01)
-        assert client.get("/api/status").json()["fs_rename"] is True
+        for thread in spawned_threads:
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+        after = client.get("/api/status").json()
+        assert after["fs_rename"] is True
+        assert after.get("fs_rename_pending") is None
         # Status resolved the exact same profile_key ("current") and .env SSH host/user as _fs_backend.
         assert seen_args[0][0] == "current"
         assert seen_args[0][1]["ssh_host"] == "box.internal"
         assert seen_args[0][1]["ssh_user"] == "dev"
     finally:
         probe_gate.set()
+        for thread in spawned_threads:
+            thread.join(timeout=5)
         ssh_workspace_fs._BACKENDS.clear()
         ssh_workspace_fs._RENAME_PROBES_IN_FLIGHT.clear()
 

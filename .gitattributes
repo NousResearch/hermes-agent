@@ -4,6 +4,13 @@ pnpm-lock.yaml linguist-generated=true
 nix/node-gyp-11-4-0-package-lock.json linguist-generated=true
 uv.lock text eol=lf
 
+# Fork-owned review routing. The fork keeps its own CODEOWNERS (a shorter rule set owned by @Abelion512),
+# so a sync from NousResearch/hermes-agent must not take upstream's version. Needs the "ours" merge
+# driver in the local git config of whoever runs the sync: docs/engineering/fork-upstream-sync.md
+# (scripts/setup_fork_sync.sh sets it). Without the driver git treats this attribute as plain "merge".
+# Limit: it only settles content conflicts. If upstream deletes or renames the file, git still stops.
+/.github/CODEOWNERS merge=ours
+
 # Enforce LF for scripts that run inside Linux containers.
 # Without this, Windows checkout converts to CRLF and breaks `exec` in the
 # container entrypoint with "no such file or directory".

@@ -40,8 +40,11 @@ function noteInstanceReady(): void {
 /** Watch for the newcomer's window becoming able to run (the consent gate is read after the
  *  connection opens, so it is watched too); returns the unsubscribe. */
 export function observeInstanceReady(): () => void {
+  // The gate flips before its collector exists (setDesktopMetricsGate): a count in that same tick
+  // would be dropped, so the consent answer is read once the turn of the event loop settles.
+  const onGate = $desktopMetricsGate.listen(() => queueMicrotask(noteInstanceReady))
+
   const stores = [
-    $desktopMetricsGate,
     $finishedTaskChats,
     $gatewayState,
     $newcomer,
@@ -50,7 +53,7 @@ export function observeInstanceReady(): () => void {
     $setupGuidePhase
   ]
 
-  const stops = stores.map(store => store.listen(noteInstanceReady))
+  const stops = [onGate, ...stores.map(store => store.listen(noteInstanceReady))]
 
   noteInstanceReady()
 

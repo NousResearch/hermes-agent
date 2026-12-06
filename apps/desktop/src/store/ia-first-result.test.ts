@@ -84,6 +84,15 @@ describe('a newcomer’s first result', () => {
     })
   })
 
+  it('counts instance ready when the consent answer is the last thing to arrive', async () => {
+    $setupGuidePhase.set('done')
+    $gatewayState.set('open')
+    stop = observeInstanceReady()
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+
+    expect(await recorded('ia.first_result.')).toEqual({ 'ia.first_result.instance_ready|state': 1 })
+  })
+
   it('is not a first for someone who used Hermes before, or once a task has finished', async () => {
     await setMetricsGate(captureDesktopMetricsGate, 'on')
     $guidanceLedger.set({ renameSplash: 'seen' })

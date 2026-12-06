@@ -509,3 +509,116 @@ class TestSandboxBrowserPerContainer:
         assert fake_containers.killed == [(first, pids[first])]
         lifecycle.cleanup_single_session("s2")
         assert fake_containers.killed == [(first, pids[first]), (second, pids[second])]
+
+
+class TestReapedSessionStopsItsSupervisor:
+    """A reaped session must stop its CDP supervisor even when the registry id is not the cache key.
+
+    The supervisor is registered by ``browser_exec`` under the tool call's bare task id, while the janitor
+    reaps ``<task>@<home>`` / ``bu-named-<name>`` cache keys; a key-only stop silently missed and the orphan
+    dialled the released port (5 WARNINGs + a terminal line per reap, t_2b79a775).
+    """
+
+    def setup_method(self):
+        from browser.supervisor import SUPERVISOR_REGISTRY
+        self.registry = SUPERVISOR_REGISTRY
+        self.orig_active_sessions = bs._active_sessions.copy()
+        self._registry_keys: list[str] = []
+
+    def teardown_method(self):
+        for task_id in self._registry_keys:
+            self.registry._pop(task_id)
+        bs._active_sessions.clear()
+        bs._active_sessions.update(self.orig_active_sessions)
+
+    def _supervisor(self, task_id: str, cdp_url: str):
+        sup = SimpleNamespace(cdp_url=cdp_url, stopped=False)
+        sup.stop = lambda: setattr(sup, "stopped", True)  # type: ignore[assignment]
+        self.registry._by_task[task_id] = sup
+        self.registry._home_by_task[task_id] = "/Users/butram/.hermes"
+        self._registry_keys.append(task_id)
+        return sup
+
+    def _publish(self, key: str, cdp_url: str, launcher_key: str = "task-key"):
+        bs._active_sessions[key] = {"session_name": "h_test", "cdp_url": cdp_url,
+                                    "features": {"local": True}, "launcher_key": launcher_key}
+
+    def test_supervisor_registered_under_the_bare_task_id_is_stopped(self):
+        url = "ws://127.0.0.1:5001/devtools/browser/aa"
+        key = "cron:c1:76f2@/Users/butram/.hermes"
+        self._publish(key, url, launcher_key="cron:c1:76f2@/Users/butram/.hermes")
+        supervisor = self._supervisor("cron:c1:76f2", url)
+
+        with patch("browser.launcher.stop_browser"):
+            lifecycle.cleanup_single_session(key)
+
+        assert supervisor.stopped is True
+        assert "cron:c1:76f2" not in self.registry._by_task
+
+    def test_named_session_stops_the_supervisor_driving_its_endpoint(self):
+        url = "ws://127.0.0.1:5002/devtools/browser/bb"
+        key = "bu-named-scruffy@/Users/butram/.hermes"
+        self._publish(key, url, launcher_key=key)
+        supervisor = self._supervisor("local-0123456789abcdef", url)  # the agent session's own id
+
+        with patch("browser.launcher.stop_browser"):
+            lifecycle.cleanup_single_session(key)
+
+        assert supervisor.stopped is True
+
+    def test_supervisor_another_live_session_still_drives_is_left_alone(self):
+        url = "ws://127.0.0.1:5003/devtools/browser/cc"
+        shared_launcher = "profile:/tmp/shared-profile"
+        self._publish("bu-named-a@/Users/butram/.hermes", url, launcher_key=shared_launcher)
+        self._publish("bu-named-b@/Users/butram/.hermes", url, launcher_key=shared_launcher)
+        supervisor = self._supervisor("local-live", url)
+
+        lifecycle.cleanup_single_session("bu-named-a@/Users/butram/.hermes")
+
+        assert supervisor.stopped is False, "b's session still drives that browser"
+
+    def test_cloud_session_registered_under_the_cache_key_still_stops(self):
+        url = "wss://cloud.example/devtools/browser/dd"
+        key = "task-cloud"
+        self._publish(key, url, launcher_key="")
+        supervisor = self._supervisor(key, url)
+
+        lifecycle.cleanup_single_session(key)
+
+        assert supervisor.stopped is True
+
+
+class TestSupervisorRegistryStopEndpoint:
+    """``stop_endpoint`` is the endpoint-shaped reach teardown uses when the id it has is not the registry id."""
+
+    def setup_method(self):
+        from browser.supervisor import SUPERVISOR_REGISTRY
+        self.registry = SUPERVISOR_REGISTRY
+        self.registry._by_task.clear()
+        self.registry._home_by_task.clear()
+
+    def teardown_method(self):
+        self.registry._by_task.clear()
+        self.registry._home_by_task.clear()
+
+    def _supervisor(self, task_id: str, cdp_url: str):
+        sup = SimpleNamespace(cdp_url=cdp_url, stopped=False)
+        sup.stop = lambda: setattr(sup, "stopped", True)  # type: ignore[assignment]
+        self.registry._by_task[task_id] = sup
+        return sup
+
+    def test_only_the_supervisors_on_that_endpoint_stop(self):
+        gone = self._supervisor("task-a", "ws://127.0.0.1:6001/devtools/browser/1")
+        kept = self._supervisor("task-b", "ws://127.0.0.1:6002/devtools/browser/2")
+
+        self.registry.stop_endpoint("ws://127.0.0.1:6001/devtools/browser/1")
+
+        assert gone.stopped is True and "task-a" not in self.registry._by_task
+        assert kept.stopped is False and self.registry._by_task["task-b"] is kept
+
+    def test_an_empty_endpoint_stops_nothing(self):
+        kept = self._supervisor("task-a", "ws://127.0.0.1:6003/devtools/browser/3")
+
+        self.registry.stop_endpoint("")
+
+        assert kept.stopped is False

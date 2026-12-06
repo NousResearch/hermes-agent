@@ -273,9 +273,14 @@ def _resolve_source_meta_and_bundle(identifier: str, sources):
     return first_meta, None, first_meta_source
 
 
-def _full_identifier(identifier: str, sources, c, attempt: Optional[dict] = None) -> str:
-    """Identifiers without a slash are short names; "" when they cannot be resolved."""
-    return identifier if "/" in identifier else _resolve_short_name(identifier, sources, c, attempt)
+def _full_identifier(identifier: str, sources, c, attempt: Optional[dict] = None,
+                     pinned: bool = False) -> str:
+    """Identifiers without a slash are short names; "" when they cannot be resolved. A ``pinned``
+    identifier comes from a lock entry (``do_update``) and is the one its adapter already fetches,
+    so it is returned as is rather than re-resolved through a hub search."""
+    if pinned or "/" in identifier:
+        return identifier
+    return _resolve_short_name(identifier, sources, c, attempt)
 
 
 def _resolve_identifier(identifier: str, sources, c) -> tuple:
@@ -910,7 +915,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
         return None, "failed", False
     # One pooled guarded client for the whole resolve + fetch fan-out (tree, SKILL.md, N support files).
     with skills_hub_http_session():
-        identifier = _full_identifier(identifier, sources, c, attempt)
+        identifier = _full_identifier(identifier, sources, c, attempt, pinned=bool(source_id))
         if not identifier:
             # Search fans out to every adapter and swallows their errors: a name that resolved to
             # nothing while GitHub was refusing us is the refusal, not a missing skill.

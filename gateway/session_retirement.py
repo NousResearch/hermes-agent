@@ -2,8 +2,9 @@
 
 A ``LiveSession`` (event stream, replay ring key, locks, pending controls) is only needed while a
 viewer watches the conversation or input runs in it. A local conversation its last viewer closed,
-and an API conversation between requests, otherwise stayed in ``authority.sessions`` until the
-process exited. Every entry point already handles an absent session (that is the state after a
+a scheduled job's session once its fire settled (nobody views it, so no close ever comes), and an
+API conversation between requests, otherwise stayed in ``authority.sessions`` until the process
+exited. Every entry point already handles an absent session (that is the state after a
 restart): attach and admission restore it from its receipt, an API request rebinds it, and input
 committed for it is restored by ``_schedule``/``_publish_pending`` before the FIFO runs it.
 """
@@ -71,14 +72,30 @@ def retire_closed(authority, session_id, live, target, idle_stamp):
     return retire_idle(authority, session_id, live, target)
 
 
+def _scheduled_run(authority, live):
+    """A scheduled job's local session: it runs the one turn its frozen policy carries and no viewer
+    ever attaches to close it, so at the drain's idle exit it is done. A late status or recover poll
+    restores it from its receipt and ``touch_restored`` retires it again."""
+    from gateway.session_policy import policy_for_source
+    from persistence.core.errors import AuthorityRefusal
+    try:
+        policy = policy_for_source(authority.runner, live.source)
+    except AuthorityRefusal:
+        return False  # no restored policy: nothing says it is a scheduled run, so it stays
+    return policy is not None and policy.source == 'cron'
+
+
 def retire_at_idle(authority, ref, live):
-    """The drain's idle exit: an API conversation between requests, or a closed local one whose
-    close ran while this drain was alive."""
+    """The drain's idle exit: an API conversation between requests, a scheduled job's session whose
+    fire settled, or a closed local one whose close ran while this drain was alive."""
     platform = live.source.platform if live.source is not None else None
     if platform == Platform.API_SERVER:
         return retire_idle(authority, ref.session_id, live, authority.physical_target(ref))
+    if platform != Platform.LOCAL:
+        return False
     stamp = live.closed_stamp
-    if platform == Platform.LOCAL and stamp is not None and stamp[0] is live.event_stream.execution:
+    closed = stamp is not None and stamp[0] is live.event_stream.execution
+    if closed or _scheduled_run(authority, live):
         from gateway.session_viewer_close import _physical_target
         return retire_idle(authority, ref.session_id, live, _physical_target(authority, ref.session_id))
     return False

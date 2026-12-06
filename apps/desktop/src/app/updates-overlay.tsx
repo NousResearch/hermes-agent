@@ -287,9 +287,10 @@ export function UpdatesOverlay() {
       {/* This dialog has no inputs, so Radix's default autofocus would land on
           the close button and trigger its tooltip immediately on open. */}
       <DialogContent
-        // The error box grows (output, inline report notice): let the body
-        // scroll there so short windows still reach Upload.
-        bodyClassName={cn('p-0 gap-0', phase !== 'error' && !isBackend && 'overflow-hidden')}
+        // The error box grows (output, inline report notice), and so does a
+        // failed check's message: let the body scroll there so short windows
+        // still reach Upload and the end of the error.
+        bodyClassName={cn('p-0 gap-0', phase !== 'error' && !isBackend && !status?.error && 'overflow-hidden')}
         className={dialogClassName}
         onOpenAutoFocus={preventCloseButtonAutoFocus}
         showCloseButton={phase !== 'applying' || canCloseApplying}

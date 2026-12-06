@@ -458,6 +458,8 @@ MAX_ITERATIONS_SUMMARY_REQUEST = (
     "summarizing what you've found and accomplished so far, without calling any more tools."
 )
 _BACKGROUND_PROCESS_NOTIFICATION_PREFIX = "[IMPORTANT: Background process "
+# Kept in sync with the gateway's machinery display kinds by the empty-reply tests.
+MACHINERY_DISPLAY_KINDS = frozenset({"internal_notification", "process_complete", "async_delegation_complete"})
 
 
 # Explicit end boundary: weak models otherwise read quoted headers as fresh
@@ -687,6 +689,26 @@ def _is_blank_user_turn(message: Any) -> bool:
         return False
 
     return all(map(_blank_part, content))
+
+
+def notification_event_key(row: Any, user_message: Any) -> tuple | None:
+    """Identify a retained copy of an incoming notification across compaction."""
+    if not isinstance(row, dict) or row.get("role") != "user" or row.get("content") != user_message:
+        return None
+    kind = row.get("display_kind")
+    if kind is None:
+        if not isinstance(user_message, str) or not user_message.startswith(_BACKGROUND_PROCESS_NOTIFICATION_PREFIX):
+            return None
+    elif not isinstance(kind, str) or kind not in MACHINERY_DISPLAY_KINDS:
+        return None
+    if is_compaction_summary_message(row) or _is_blank_user_turn(row):
+        return None
+    # Turn admission stamps each input. A restated or historical notification can
+    # have the same words; it must also carry the admitted event's source metadata.
+    timestamp, platform_id = row.get("timestamp"), row.get("platform_message_id")
+    if timestamp is None and platform_id is None:
+        return None
+    return kind, timestamp, platform_id
 
 
 def _is_actionable_user_turn(message: Any) -> bool:

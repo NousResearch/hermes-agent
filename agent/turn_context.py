@@ -21,7 +21,7 @@ from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
-from session_rules.turns import flatten_message_text
+from session_rules.turns import flatten_message_text, notification_event_key
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
@@ -782,6 +782,8 @@ def _stage_turn_user_message(
     # recovery dedups via ``has_platform_message_id`` against this row.
     if persist_user_platform_id is not None:
         user_msg["platform_message_id"] = persist_user_platform_id
+    # Capture the admitted event before even turn-start compaction can replace the tail.
+    agent._turn_notification_key = notification_event_key(user_msg, user_message)
     return user_msg, pending_cli_message
 
 

@@ -25,6 +25,7 @@ from agent.turn_context_compaction import (
     _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
     _reanchor, _reset_retry_state_after_compaction,
 )
+from session_rules.turns import notification_event_key
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -55,6 +56,17 @@ class PreflightGateVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _should_skip_after_preflight(agent: Any, messages: list[dict[str, Any]], user_message: Any) -> bool:
+    """A retained notification still needs its first model response, even after a handoff."""
+    from agent.conversation_loop import _should_skip_model_call_for_reference_handoff
+
+    pending = getattr(agent, "_turn_notification_key", None)
+    if pending is not None and not agent._turn_received_provider_response and messages:
+        if notification_event_key(messages[-1], user_message) == pending:
+            return False
+    return _should_skip_model_call_for_reference_handoff(messages, user_message)
+
+
 def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
@@ -71,7 +83,6 @@ def run_preflight_compression(
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
         _compression_deferred_result, _maybe_grow_local_window, _provider_overflow_exhausted_result,
-        _should_skip_model_call_for_reference_handoff,
     )
 
     def _done(action: str, result: Optional[dict[str, Any]] = None) -> PreflightGateVerdict:
@@ -186,7 +197,7 @@ def run_preflight_compression(
             # Never reaches the provider on skip or re-run — refund the call/budget
             # in BOTH cases, else budget leaks and api_call_count over-reports.
             v.api_call_count = _refund_api_call(agent, v.api_call_count)
-            if _should_skip_model_call_for_reference_handoff(v.messages, user_message):
+            if _should_skip_after_preflight(agent, v.messages, user_message):
                 # Reference-only handoff must not become the active turn after a
                 # completed assistant response.
                 logger.info(

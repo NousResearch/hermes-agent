@@ -14,7 +14,7 @@ import type { HermesGitBaseBranch, HermesGitBranch } from '@/global'
 import { getHermesConfig, hermesApi, type HermesGateway, type SessionInfo } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { desktopDefaultCwd, isDesktopFsRemoteMode, selectDesktopPaths, writeDesktopFileText } from '@/lib/desktop-fs'
-import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
+import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { isUnderPath } from '@/lib/path-compare'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
@@ -1029,8 +1029,26 @@ interface RepoScanState {
   runningSignature?: string
 }
 
-const repoScanStates = new WeakMap<HermesGateway, RepoScanState>()
+const repoScanStates = new WeakMap<HermesGateway, Map<string, RepoScanState>>()
 const scanningGatewayGenerations = new WeakMap<HermesGateway, number>()
+
+function repoScanStateFor(gateway: HermesGateway, profile: string): RepoScanState {
+  let byProfile = repoScanStates.get(gateway)
+
+  if (!byProfile) {
+    byProfile = new Map()
+    repoScanStates.set(gateway, byProfile)
+  }
+
+  let state = byProfile.get(profile)
+
+  if (!state) {
+    state = { generation: 0 }
+    byProfile.set(profile, state)
+  }
+
+  return state
+}
 
 function syncReposScanning(): void {
   const gateway = activeGateway()
@@ -1039,45 +1057,100 @@ function syncReposScanning(): void {
 
 $gateway.subscribe(syncReposScanning)
 
+async function scanRemoteReposOnHost(context: ActiveProjectsContext): Promise<boolean> {
+  try {
+    await scanRemoteWorkspaceRepos({ connectionId: context.connectionId, profile: context.profile })
+
+    return true
+  } catch (err) {
+    if (!isMissingRestEndpoint(err)) {
+      throw err
+    }
+  }
+
+  const discovered = await gatewayRequestOn<{
+    repos?: unknown
+    discovery_policy?: unknown
+  }>(context.gateway, 'projects.discover_repos', projectParams({ scan: true }, context.profile))
+
+  // A resolved response must be the discovery shape. Anything else (an
+  // error/`accepted:false` body, or a backend that ignored `scan` and
+  // returned no repo list) means the scan didn't happen — bail out without
+  // touching the tree so the sidebar keeps its last known list instead of
+  // being blanked back to the silent, unpopulated state of #81723.
+  if (discovered?.repos === undefined) {
+    markProjectsRpcFailure(new Error('projects.discover_repos returned no repo list'))
+
+    return false
+  }
+
+  return true
+}
+
+async function scanAndRecordRemoteRepos(force: boolean): Promise<void> {
+  // On a remote/browser backend the client can't crawl the host filesystem.
+  // Ask the host to scan `desktop.repo_scan_roots` via `GET /api/chat/workspaces?scan=1`
+  // (falling back to `projects.discover_repos` `{ scan: true }` on older gateways),
+  // then refresh the tree so scanned + session-derived + explicit repos all surface.
+  let context: ActiveProjectsContext
+
+  try {
+    context = await activeProjectsContext()
+  } catch (err) {
+    markProjectsRpcFailure(err)
+
+    return
+  }
+
+  const state = repoScanStateFor(context.gateway, context.profile)
+  const signature = 'remote'
+
+  if (!force && (state.completedSignature === signature || state.runningSignature === signature)) {
+    return
+  }
+
+  const generation = ++state.generation
+  state.runningSignature = signature
+  scanningGatewayGenerations.set(context.gateway, generation)
+  syncReposScanning()
+
+  try {
+    const scanned = await scanRemoteReposOnHost(context)
+
+    if (!scanned || state.generation !== generation) {
+      return
+    }
+
+    state.completedSignature = signature
+
+    // Remote scan succeeded: refresh the tree so the merged session-derived +
+    // scanned list surfaces. Skip if the user moved on — a stale scan must
+    // not publish into the newly focused profile.
+    if (stillOnProjectsContext(context)) {
+      await refreshProjectTreeOn(context)
+    }
+  } catch (err) {
+    if (state.generation === generation) {
+      state.completedSignature = undefined
+    }
+
+    markProjectsRpcFailure(err)
+  } finally {
+    if (state.generation === generation) {
+      state.runningSignature = undefined
+    }
+
+    if (scanningGatewayGenerations.get(context.gateway) === generation) {
+      scanningGatewayGenerations.delete(context.gateway)
+    }
+
+    syncReposScanning()
+  }
+}
+
 export async function scanAndRecordRepos(force = false): Promise<void> {
   if (isDesktopFsRemoteMode()) {
-    // On a remote backend the desktop can't crawl the host filesystem.
-    // Ask the host to scan its own discovery roots (`projects.discover_repos`
-    // with `scan: true` — added in #81723) so repos with zero Hermes
-    // sessions still surface, then refresh the tree so the sidebar picks up
-    // the merged session-derived + scanned list.
-    try {
-      const context = await activeProjectsContext()
-
-      const discovered = await gatewayRequestOn<{
-        repos?: unknown
-        discovery_policy?: unknown
-      }>(context.gateway, 'projects.discover_repos', projectParams({ scan: true }, context.profile))
-
-      // A resolved response must be the discovery shape. Anything else (an
-      // error/`accepted:false` body, or a backend that ignored `scan` and
-      // returned no repo list) means the scan didn't happen — bail out without
-      // touching the tree so the sidebar keeps its last known list instead of
-      // being blanked back to the silent, unpopulated state of #81723.
-      if (discovered?.repos === undefined) {
-        markProjectsRpcFailure(new Error('projects.discover_repos returned no repo list'))
-
-        return
-      }
-
-      // Remote scan succeeded: refresh the tree so the merged session-derived +
-      // scanned list surfaces. Skip if the user moved on — a stale scan must
-      // not publish into the newly focused profile.
-      if (stillOnProjectsContext(context)) {
-        await refreshProjectTreeOn(context)
-      }
-    } catch (err) {
-      // Surface the failure (stale backend, RPC error, gateway drop) instead
-      // of swallowing it: a silent return is exactly the "sidebar goes quiet"
-      // symptom `scan:true` was meant to fix (#81723). Keep the old list and
-      // let the sidebar show the error/absent state.
-      markProjectsRpcFailure(err)
-    }
+    await scanAndRecordRemoteRepos(force)
 
     return
   }
@@ -1096,8 +1169,7 @@ export async function scanAndRecordRepos(force = false): Promise<void> {
     return
   }
 
-  const state = repoScanStates.get(context.gateway) ?? { generation: 0 }
-  repoScanStates.set(context.gateway, state)
+  const state = repoScanStateFor(context.gateway, context.profile)
   let generation: number | undefined
 
   try {

@@ -340,6 +340,43 @@ def test_remote_scan_full_authoritative_replaces_cache(tmp_path):
     assert stale not in joined
 
 
+def test_remote_scan_expands_tilde_and_clears_when_authoritative_scan_empty(tmp_path, monkeypatch):
+    """Remote scan expands ``~`` in roots/exclusions and clears stale cache when an
+    authoritative scan of configured roots finds zero repositories."""
+    from hermes_cli import projects_db as pdb
+    from tui_gateway import server
+
+    fake_home = tmp_path / "home"
+    scan_root = fake_home / "repos"
+    kept = scan_root / "kept-repo"
+    excluded = scan_root / "skip" / "ignored-repo"
+    for path in (kept, excluded):
+        path.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=path, check=True)
+    empty_dir = fake_home / "empty"
+    empty_dir.mkdir(parents=True)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    with pdb.connect_closing() as conn:
+        authoritative = server._scan_discovered_repos_remote(
+            conn, {"enabled": True, "roots": ["~/repos/"], "exclude_paths": ["~/repos/skip"]}
+        )
+        rows = pdb.list_discovered_repos(conn)
+
+    assert authoritative
+    assert [(r["root"], r["label"]) for r in rows] == [(str(kept), "kept-repo")]
+
+    with pdb.connect_closing() as conn:
+        authoritative_empty = server._scan_discovered_repos_remote(
+            conn, {"enabled": True, "roots": ["~/empty"], "exclude_paths": []}
+        )
+        remaining = pdb.list_discovered_repos(conn)
+
+    assert authoritative_empty
+    assert remaining == []
+
+
 def test_terminal_session_persists_its_launch_cwd():
     """A terminal session's cwd IS its workspace, so the row must record it.
 

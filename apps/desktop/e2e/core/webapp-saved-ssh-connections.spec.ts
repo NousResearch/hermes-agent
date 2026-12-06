@@ -31,7 +31,7 @@ import {
   withWebapp,
   writeProviderHome
 } from './harness'
-import { startScriptedProvider } from './provider'
+import { type ScriptedProvider, startScriptedProvider } from './provider'
 
 interface BrowserBridgeWindow {
   hermesDesktop?: {
@@ -185,19 +185,62 @@ async function startLoopbackSshHost(remote: CoreSandbox): Promise<LoopbackSshHos
     stderr += String(chunk)
   })
 
-  await waitForPort(port, proc, () => stderr)
+  const close = () => {
+    try {
+      proc.kill('SIGTERM')
+    } catch {
+      /* already exited */
+    }
+  }
+
+  try {
+    await waitForPort(port, proc, () => stderr)
+  } catch (error) {
+    close()
+    throw error
+  }
 
   return {
-    close: () => {
-      try {
-        proc.kill('SIGTERM')
-      } catch {
-        /* already exited */
-      }
-    },
+    close,
     hermesPath,
     port,
     userKeyPath: userKey
+  }
+}
+
+async function withRemoteSshHost(
+  body: (remote: {
+    remoteModel: ScriptedProvider
+    remoteSandbox: CoreSandbox
+    sshHost: LoopbackSshHost
+  }) => Promise<void>
+): Promise<void> {
+  let remoteModel: ScriptedProvider | null = null
+  let remoteSandbox: CoreSandbox | null = null
+  let sshHost: LoopbackSshHost | null = null
+
+  try {
+    remoteModel = await startScriptedProvider()
+    remoteSandbox = createCoreSandbox('ssh-remote')
+    writeProviderHome(remoteSandbox.hermesHome, remoteModel.url)
+    writeProviderHome(path.join(remoteSandbox.hermesHome, 'profiles', 'research'), remoteModel.url)
+    sshHost = await startLoopbackSshHost(remoteSandbox)
+    await body({ remoteModel, remoteSandbox, sshHost })
+  } finally {
+    sshHost?.close()
+
+    if (remoteSandbox) {
+      for (const proc of sandboxProcesses(remoteSandbox)) {
+        try {
+          process.kill(proc.pid, 'SIGKILL')
+        } catch {
+          /* already gone */
+        }
+      }
+    }
+
+    await remoteModel?.close()
+    remoteSandbox?.cleanup()
   }
 }
 
@@ -219,13 +262,7 @@ test('a cold saved SSH machine lists and opens profiles end to end in the Webapp
   test.setTimeout(300_000)
 
   await withWebapp('saved-ssh', async (hubSandbox, hubModel, browser) => {
-    const remoteModel = await startScriptedProvider()
-    const remoteSandbox = createCoreSandbox('ssh-remote')
-    writeProviderHome(remoteSandbox.hermesHome, remoteModel.url)
-    writeProviderHome(path.join(remoteSandbox.hermesHome, 'profiles', 'research'), remoteModel.url)
-    const sshHost = await startLoopbackSshHost(remoteSandbox)
-
-    try {
+    await withRemoteSshHost(async ({ remoteModel, remoteSandbox, sshHost }) => {
       installIsolatedSshShim(hubSandbox, sshHost.userKeyPath)
       const link = webappLaunchLink(hubSandbox)
       const hubOrigin = new URL(link).origin
@@ -308,20 +345,7 @@ test('a cold saved SSH machine lists and opens profiles end to end in the Webapp
       )
       await expect.poll(() => relayed.every(socket => socket.closed), { timeout: 30_000 }).toBe(true)
       await context.close()
-    } finally {
-      sshHost.close()
-
-      for (const proc of sandboxProcesses(remoteSandbox)) {
-        try {
-          process.kill(proc.pid, 'SIGKILL')
-        } catch {
-          /* already gone */
-        }
-      }
-
-      await remoteModel.close()
-      remoteSandbox.cleanup()
-    }
+    })
   })
 })
 

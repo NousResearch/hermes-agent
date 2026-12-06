@@ -8805,37 +8805,6 @@
         "title": "CanonicalConfigSetParams",
         "type": "object"
       },
-      "CanonicalControlParams": {
-        "additionalProperties": false,
-        "properties": {
-          "profile": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Profile"
-          },
-          "session_id": {
-            "title": "Session Id",
-            "type": "string"
-          },
-          "execution_generation": {
-            "title": "Execution Generation",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "session_id",
-          "execution_generation"
-        ],
-        "title": "CanonicalControlParams",
-        "type": "object"
-      },
       "CanonicalCorrectionAck": {
         "additionalProperties": false,
         "properties": {
@@ -9506,6 +9475,49 @@
           "grant"
         ],
         "title": "CanonicalGroupsPeerRevokeParams",
+        "type": "object"
+      },
+      "CanonicalInterruptParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "hold_queue": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hold Queue"
+          }
+        },
+        "required": [
+          "session_id",
+          "execution_generation"
+        ],
+        "title": "CanonicalInterruptParams",
         "type": "object"
       },
       "CanonicalListParams": {
@@ -11396,6 +11408,18 @@
             },
             "title": "Pending",
             "type": "array"
+          },
+          "queue_held": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Queue Held"
           },
           "prompts": {
             "items": {
@@ -52587,6 +52611,24 @@
       }
     },
     {
+      "name": "prompt.resume_queue",
+      "summary": "Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalSessionHandle"
+        }
+      }
+    },
+    {
       "name": "prompt.steer_queued",
       "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
       "params": [
@@ -52791,7 +52833,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/CanonicalControlParams"
+            "$ref": "#/components/schemas/CanonicalInterruptParams"
           }
         }
       ],

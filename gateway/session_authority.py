@@ -130,6 +130,9 @@ class LiveSession:
     # Set while a plugin's turn waits for the session's background work (run_plugin_injection
     # ``admission_turn_scope``): a person's input queued behind it sets it and ends that wait.
     background_wait: threading.Event | None = None
+    # Request ids of the queued input a person's Stop held (``session_queue_hold``): the drain claims
+    # no head among them until that person resumes the queue or sends new input.
+    held_requests: set = field(default_factory=set)
 
     def __post_init__(self):
         self.controls = PendingControls(self.event_stream)
@@ -543,6 +546,7 @@ class SessionAuthority:
         restore_retired(self, ref.session_id)  # input committed after its conversation retired
         live = self.sessions[ref.session_id]
         events = live.event_stream
+        from gateway.session_queue_hold import queue_held
         from gateway.session_queued_controls import pending_rows
         # The rows are read with no lock (``persistence.core.io_guard``), then published under it. A
         # ticket orders the publishes: one whose read started before another's never paints over it.
@@ -564,6 +568,7 @@ class SessionAuthority:
                 # prepared mutation must present.
                 events.publish(ref.session_id, {
                     'stored_session_id': ref.session_id, 'pending': pending, 'authority_epoch': self.epoch,
+                    'queue_held': queue_held(live, pending),
                     'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
                     'running': handle.execution_state == 'running',
                     'execution_generation': handle.execution_generation,
@@ -1392,6 +1397,9 @@ class SessionAuthority:
             if any(row['status'] == 'unknown' for row in pending):
                 raise AuthorityRefusal('unknown_execution')
             first = next((row for row in pending if row['status'] == 'queued'), None)
+            from gateway.session_queue_hold import holds_head
+            if holds_head(live, pending, first):
+                return 'held', first
             from gateway.config import Platform
             if live.source.platform == Platform.LOCAL:
                 # A reasoning command or a model pick made while the previous turn ran lands here, at the
@@ -1543,7 +1551,8 @@ class SessionAuthority:
 
     async def _claim_with_retry(self, ref, live):
         """The drain's next ``(row, first)``, waiting out transient storage and a classic turn on the
-        route; None when the drain must exit (paused, or stopping with committed rows left queued)."""
+        route; None when the drain must exit (paused, held by a Stop, or stopping with committed rows
+        left queued)."""
         backoff, conflicted, refusing = 0.0, None, None
         while True:
             # The refusal handling's own reads and writes share the claim's storage retry, which finishes
@@ -1597,6 +1606,8 @@ class SessionAuthority:
                 await asyncio.sleep(backoff)
                 continue
             backoff = 0.0
+            if row == 'held':
+                return None
             if row != 'classic_busy':
                 return row, first
             if self._drain_stopping(ref, live):

@@ -5660,6 +5660,7 @@ export const frOverrides = {
     setProfileFailed: 'Échec de la définition du profil',
     sttDisabled: 'La reconnaissance vocale est désactivée dans les paramètres.',
     stopFailed: "Échec de l'arrêt",
+    stopRetry: 'Réessayer',
     regenerateFailed: 'Échec de la régénération',
     editFailed: 'Échec de la modification',
     editTurnUnavailable:

@@ -442,6 +442,7 @@ export const zhHantChat = {
     setProfileFailed: '設定設定檔失敗',
     sttDisabled: '設定中已停用語音轉文字。',
     stopFailed: '停止失敗',
+    stopRetry: '重試',
     regenerateFailed: '重新生成失敗',
     editFailed: '編輯失敗',
     editTurnUnavailable: '此回合已不在伺服器歷史中（可能已被壓縮移除）。',

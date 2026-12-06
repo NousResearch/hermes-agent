@@ -213,9 +213,11 @@ let
 
   # Common pnpm workspace resolution files needed by all pnpm builds.
   # A frozen install requires every workspace package.json to match its
-  # lockfile importer, and pnpm-workspace.yaml carries the overrides and
-  # settings the lockfile was resolved with.  Discovered from
-  # pnpm-workspace.yaml — root manifests + every member's package.json.
+  # lockfile importer, pnpm-workspace.yaml carries the overrides and settings
+  # the lockfile was resolved with, and patchedDependencies needs the patch
+  # files present in the filtered source. Add patches/ when the workspace uses it.
+  # Discovered from pnpm-workspace.yaml — root manifests + every member's package.json.
+  pnpmPatchFiles = lib.optionals (builtins.pathExists (repoRoot + "/patches")) [ (repoRoot + "/patches") ];
   npmWorkspaceFiles = lib.fileset.unions (
     [
       (repoRoot + "/package.json")
@@ -223,6 +225,7 @@ let
       (repoRoot + "/pnpm-workspace.yaml")
     ]
     ++ map (d: repoRoot + "/${d}/package.json") workspaceMemberDirs
+    ++ pnpmPatchFiles
   );
 
   # pnpm deps source: just what fetchPnpmDeps needs (root manifests +

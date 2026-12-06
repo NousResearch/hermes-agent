@@ -37,9 +37,18 @@ minimumReleaseAgeExclude:
   - pele@1.13.0  # the desktop diagram swap was parity-checked on it (math labels need 1.8.0+)
   - cross-spawn@7.1.2  # GHSA-ghv9-86vm-4v8m (critical) + GHSA-m6qr-m48x-3xhh fixed in 7.1.0, GHSA-w3gc-668g-rf8f in 7.1.1; 7.1.2 fixes 7.1.0's Windows batch-file regression
   - dompurify@3.5.0  # GHSA-hrxw-jjj6-2g2j (high, SAFE_FOR_TEMPLATES bypass); no 3.4.x fix will ship
-  - tar@7.5.24  # GHSA-ph3c-p786-j4rp (high, non-finite PAX size); the other tar advisories need 8.x
+  - minimatch@11.0.10  # GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4; no fixed 10.x release
+  - tar@8.0.2  # GHSA-7c32-79xj-j3jp and other node-tar advisories; no fixed 7.x release, minimum patched 8.x
 
 overrides:
+  'minimatch@>=7.0.0 <11.0.10': 11.0.10
+  'glob@^9': 14.0.6
+  'glob@^10': 14.0.6
+  'glob@^13': 14.0.6
+  'rimraf@^2.6.3': 4.4.1
+  # node-pre-gyp 1.x calls rimraf with a callback; v2 uses fs.rm and drops that audited chain.
+  'get-windows>@mapbox/node-pre-gyp': 2.0.0
+  'electron-winstaller>@electron/asar': 4.1.1
   '@electron/osx-sign>isbinaryfile': 5.0.7
   lodash: 4.18.1
   protobufjs: '^8.7.1'
@@ -54,7 +63,7 @@ overrides:
   undici@^7: 7.30.1
   postcss: 8.5.29
   postcss-selector-parser: 7.1.6
-  tar: 7.5.24
+  tar: 8.0.2
   source-map-js: 1.2.2
   yaml: 2.9.1
   vitest: 4.1.12
@@ -74,3 +83,9 @@ allowBuilds:
   # apps/desktop/scripts/dev-get-windows.mjs). Keyed by name: the denial holds for every version.
   get-windows: false
   lefthook@2.2.1: true
+
+# tar 8 requires these node-gyp versions to pass their input stream explicitly
+# to the extractor; keep the affected consumers patched until upstream adapts.
+patchedDependencies:
+  node-gyp@10.3.1: patches/node-gyp@10.3.1.patch
+  node-gyp@12.4.0: patches/node-gyp@12.4.0.patch

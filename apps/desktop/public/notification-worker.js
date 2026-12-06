@@ -58,12 +58,13 @@ function tabIdOf(tab) {
   })
 }
 
-/** Of *tabs*, the exact tab answering *id* (including a reloaded tab whose sessionStorage kept its id),
- *  or null when no open tab confirms *id*. Never guesses an unrelated or silent tab. */
+/** Of *tabs*, the unique tab answering *id* (including a reloaded tab whose sessionStorage kept its id),
+ *  or null when zero or multiple tabs (e.g. duplicated tabs cloning sessionStorage) answer *id*. */
 async function exactNotifierTab(tabs, id) {
   const answers = await Promise.all(tabs.map(tabIdOf))
+  const matches = tabs.filter((_, i) => answers[i] === id)
 
-  return tabs.find((_, i) => answers[i] === id) ?? null
+  return matches.length === 1 ? matches[0] : null
 }
 
 /** The chat URL for cold opens (matching sessionRoute() and secondaryWindowOwnerRoute()). */

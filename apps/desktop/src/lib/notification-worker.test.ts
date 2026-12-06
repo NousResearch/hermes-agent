@@ -221,6 +221,27 @@ describe('notification worker', () => {
     expect(worker.clients.openWindow).not.toHaveBeenCalled()
   })
 
+  it('opens the captured owner URL when duplicated tabs share the same sessionStorage notifier id after a stale clientId', async () => {
+    const duplicate = new FakeWindowClient(SCOPE, 'tab-cloned', 'client-dup')
+    const reloaded = new FakeWindowClient(SCOPE, 'tab-cloned', 'client-reloaded')
+    const worker = await startWorker([duplicate, reloaded])
+
+    await worker.click({
+      clientId: 'client-old-before-reload',
+      connectionId: 'mini',
+      focusOwner: { connectionId: 'mini', profile: 'research' },
+      focusSessionId: 'same-id',
+      profile: 'research',
+      tab: 'tab-cloned'
+    })
+
+    expect(worker.clients.openWindow).toHaveBeenCalledWith(
+      `${SCOPE}?win=secondary&connectionId=mini&profile=research#/same-id`
+    )
+    expect([duplicate.focused, reloaded.focused]).toEqual([0, 0])
+    expect([duplicate.messages, reloaded.messages]).toEqual([[], []])
+  })
+
   it('brings forward the tab that showed a notification naming no session, as its own click did', async () => {
     // Settings' test notification names no session; another Webapp tab was used since.
     const other = new FakeWindowClient(SCOPE, 'tab-b')

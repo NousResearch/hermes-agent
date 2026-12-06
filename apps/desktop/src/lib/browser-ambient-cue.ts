@@ -1,6 +1,8 @@
-import { normalizeBasePath, randomUuid } from '@hermes/shared'
+import { randomUuid } from '@hermes/shared'
 
 import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
+
+import { createBrowserAmbientCueStore, isExpired, pruneLedger } from './browser-ambient-cue-store'
 
 /**
  * Cross-tab arbiter for Webapp ambient cues (turn-end sounds and spoken replies).
@@ -18,7 +20,8 @@ import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
  * 2. Atomic IndexedDB `readwrite` transaction scoped by `basePath` (no Web
  *    Locks queue) provides the durable cross-tab ledger over both
  *    HTTPS/localhost and plain-HTTP LAN origins, then mirrors committed wins
- *    to `localStorage` for fast-path and fallback visibility.
+ *    to per-generation `localStorage` entries for fast-path and fallback
+ *    visibility (storage backends live in `browser-ambient-cue-store.ts`).
  * 3. When IndexedDB is unavailable or fails transiently (`SecurityError` /
  *    `QuotaExceededError` / `AbortError`), commits to best-effort
  *    `localStorage` (or keeps the fallback channel open only until live
@@ -30,18 +33,11 @@ import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
 
 const AMBIENT_CUE_TTL_MS = 1_000
 const DEFAULT_CONTENTION_WINDOW_MS = 35
-const IDB_NAME = 'hermes-browser-ambient-cues'
-const IDB_STORE_NAME = 'ledgers'
-const IDB_VERSION = 1
-const STORAGE_ENTRY_PREFIX = 'hermes:browser:ambient-cue:'
-const STORAGE_KEY_PREFIX = 'hermes:browser:ambient-cues:'
 
 type AmbientCueMessage =
   | { at: number; committing?: boolean; hidden: boolean; key: string; tabId: string; type: 'claim' }
   | { at: number; committing?: boolean; hidden: boolean; key: string; tabId: string; type: 'claim-ack' }
   | { at: number; key: string; tabId: string; type: 'owned' }
-
-type IdBClaimResult = { at: number; outcome: 'claimed' } | { outcome: 'duplicate' } | null
 
 interface Contender {
   at: number
@@ -71,468 +67,6 @@ export interface BrowserAmbientCueOptions {
   speechTtlMs?: number
   /** Override tab identifier for deterministic contention tie-breaking in tests. */
   tabId?: string
-}
-
-function encodeKeySegment(value: string): string {
-  // Reversible segment encoding escaping `%` and `:` without rejecting unpaired UTF-16 surrogates.
-  return value.replace(/[%:]/g, ch => (ch === '%' ? '%25' : '%3A'))
-}
-
-function decodeKeySegment(value: string): null | string {
-  if (/%(?!(?:25|3A))/i.test(value)) {
-    return null
-  }
-
-  return value.replace(/%(25|3A)/gi, (_, hex: string) => (hex === '25' ? '%' : ':'))
-}
-
-export function ambientCueStorageKey(basePath = ''): string {
-  return `${STORAGE_KEY_PREFIX}${normalizeBasePath(basePath) || '/'}`
-}
-
-export function ambientCueEntryPrefix(basePath = '', key?: string): string {
-  const scopePrefix = `${STORAGE_ENTRY_PREFIX}${encodeKeySegment(normalizeBasePath(basePath) || '/')}:`
-
-  return key === undefined ? scopePrefix : `${scopePrefix}${encodeKeySegment(key)}:`
-}
-
-function isExpired(at: number, current: number, ttl: number): boolean {
-  return !Number.isFinite(at) || current - at >= ttl || at - current > ttl
-}
-
-function pruneLedger(entries: Map<string, number>, current: number, ttlFor: (key: string) => number): boolean {
-  let changed = false
-
-  for (const [entryKey, at] of entries) {
-    if (isExpired(at, current, ttlFor(entryKey))) {
-      entries.delete(entryKey)
-      changed = true
-    }
-  }
-
-  return changed
-}
-
-function parseLedgerValue(
-  raw: unknown,
-  current: number,
-  ttlFor: (key: string) => number
-): { entries: Map<string, number>; pruned: boolean } {
-  const entries = new Map<string, number>()
-
-  if (raw === undefined || raw === null) {
-    return { entries, pruned: false }
-  }
-
-  if (typeof raw !== 'object' || Array.isArray(raw)) {
-    return { entries, pruned: true }
-  }
-
-  let pruned = false
-
-  for (const [entryKey, value] of Object.entries(raw)) {
-    if (typeof value !== 'number' || isExpired(value, current, ttlFor(entryKey))) {
-      pruned = true
-      continue
-    }
-
-    entries.set(entryKey, value)
-  }
-
-  return { entries, pruned }
-}
-
-function getStorage(): Storage | null {
-  if (typeof window === 'undefined') {
-    return null
-  }
-
-  try {
-    return window.localStorage
-  } catch {
-    return null
-  }
-}
-
-function getIndexedDbFactory(): IDBFactory | null {
-  try {
-    const factory = typeof window !== 'undefined' ? window.indexedDB : globalThis.indexedDB
-
-    return typeof factory?.open === 'function' ? factory : null
-  } catch {
-    return null
-  }
-}
-
-function parseStoredTimestamp(raw: null | string): number {
-  if (raw === null || raw.trim() === '') {
-    return Number.NaN
-  }
-
-  return Number(raw)
-}
-
-function decodeCueKeyFromStorageKey(storageKey: string, entryPrefix: string): null | string {
-  const remainder = storageKey.slice(entryPrefix.length)
-  const separatorIndex = remainder.indexOf(':')
-
-  if (separatorIndex < 0) {
-    return null
-  }
-
-  return decodeKeySegment(remainder.slice(0, separatorIndex))
-}
-
-function readStoredClaim(
-  entryPrefix: string,
-  key: string,
-  current: number,
-  ttlFor: (entryKey: string) => number
-): { at: number; found: boolean; readable: boolean } {
-  const storage = getStorage()
-
-  if (!storage) {
-    return { at: Number.NaN, found: false, readable: false }
-  }
-
-  const cuePrefix = `${entryPrefix}${encodeKeySegment(key)}:`
-  let count = 0
-
-  try {
-    count = storage.length
-  } catch {
-    return { at: Number.NaN, found: false, readable: false }
-  }
-
-  // Probe getItem readability even when storage is empty (e.g. SecurityError on getItem).
-  if (count === 0) {
-    try {
-      storage.getItem(cuePrefix)
-    } catch {
-      return { at: Number.NaN, found: false, readable: false }
-    }
-
-    return { at: Number.NaN, found: false, readable: true }
-  }
-
-  let latestAt = Number.NaN
-
-  for (let index = 0; index < count; index += 1) {
-    let storageKey: null | string
-
-    try {
-      storageKey = storage.key(index)
-    } catch {
-      return { at: Number.NaN, found: false, readable: false }
-    }
-
-    if (!storageKey || !storageKey.startsWith(cuePrefix)) {
-      continue
-    }
-
-    let raw: null | string
-
-    try {
-      raw = storage.getItem(storageKey)
-    } catch {
-      return { at: Number.NaN, found: false, readable: false }
-    }
-
-    if (raw === null) {
-      continue
-    }
-
-    const at = parseStoredTimestamp(raw)
-
-    // Reads stay strictly non-destructive so a stale renderer seeing an old expired entry
-    // never deletes a peer's newer renewal.
-    if (!isExpired(at, current, ttlFor(key)) && (Number.isNaN(latestAt) || at > latestAt)) {
-      latestAt = at
-    }
-  }
-
-  return Number.isNaN(latestAt)
-    ? { at: Number.NaN, found: false, readable: true }
-    : { at: latestAt, found: true, readable: true }
-}
-
-function pruneExpiredStoredClaims(
-  storage: Storage,
-  entryPrefix: string,
-  current: number,
-  ttlFor: (entryKey: string) => number
-): void {
-  let count = 0
-
-  try {
-    count = storage.length
-  } catch {
-    return
-  }
-
-  const expiredKeys: string[] = []
-
-  for (let index = 0; index < count; index += 1) {
-    let storageKey: null | string
-
-    try {
-      storageKey = storage.key(index)
-    } catch {
-      break
-    }
-
-    if (!storageKey || !storageKey.startsWith(entryPrefix)) {
-      continue
-    }
-
-    let raw: null | string
-
-    try {
-      raw = storage.getItem(storageKey)
-    } catch {
-      continue
-    }
-
-    // Leave unreadable/unreplicated keys alone; only remove generation keys confirmed expired or corrupt.
-    if (raw === null) {
-      continue
-    }
-
-    const cueKey = decodeCueKeyFromStorageKey(storageKey, entryPrefix)
-
-    if (cueKey === null || isExpired(parseStoredTimestamp(raw), current, ttlFor(cueKey))) {
-      expiredKeys.push(storageKey)
-    }
-  }
-
-  for (const storageKey of expiredKeys) {
-    try {
-      storage.removeItem(storageKey)
-    } catch {
-      // Best-effort cleanup of expired generation key.
-    }
-  }
-}
-
-function writeStoredClaim(
-  entryPrefix: string,
-  key: string,
-  at: number,
-  current: number,
-  ttlFor: (entryKey: string) => number
-): boolean {
-  const storage = getStorage()
-
-  if (!storage) {
-    return false
-  }
-
-  // Each write gets its own generation key so sweeping an expired generation in another
-  // renderer's stale snapshot can never delete this live renewal.
-  const entryKey = `${entryPrefix}${encodeKeySegment(key)}:${at}:${randomUuid()}`
-  const encoded = String(at)
-
-  try {
-    storage.setItem(entryKey, encoded)
-    pruneExpiredStoredClaims(storage, entryPrefix, current, ttlFor)
-
-    return true
-  } catch {
-    pruneExpiredStoredClaims(storage, entryPrefix, current, ttlFor)
-
-    try {
-      storage.setItem(entryKey, encoded)
-
-      return true
-    } catch {
-      return false
-    }
-  }
-}
-
-function createIndexedDbLedgerStore(onOpenLifecycle: () => void) {
-  let db: IDBDatabase | null = null
-  let opening: Promise<IDBDatabase | null> | null = null
-
-  const close = () => {
-    opening = null
-
-    if (!db) {
-      return
-    }
-
-    const active = db
-    db = null
-    active.onversionchange = null
-    active.onclose = null
-
-    try {
-      active.close()
-    } catch {
-      // Ignore already-closed database errors.
-    }
-  }
-
-  const open = (): Promise<IDBDatabase | null> => {
-    if (db) {
-      return Promise.resolve(db)
-    }
-
-    if (opening) {
-      return opening
-    }
-
-    const factory = getIndexedDbFactory()
-
-    if (!factory) {
-      return Promise.resolve(null)
-    }
-
-    opening = new Promise<IDBDatabase | null>(resolve => {
-      let request: IDBOpenDBRequest
-
-      try {
-        request = factory.open(IDB_NAME, IDB_VERSION)
-      } catch {
-        opening = null
-        resolve(null)
-
-        return
-      }
-
-      request.onupgradeneeded = () => {
-        const upgrading = request.result
-
-        if (!upgrading.objectStoreNames.contains(IDB_STORE_NAME)) {
-          upgrading.createObjectStore(IDB_STORE_NAME)
-        }
-      }
-
-      request.onsuccess = () => {
-        const opened = request.result
-        opening = null
-        db = opened
-        onOpenLifecycle()
-        opened.onversionchange = () => {
-          if (db === opened) {
-            close()
-          }
-        }
-        opened.onclose = () => {
-          if (db === opened) {
-            db = null
-          }
-        }
-        resolve(opened)
-      }
-
-      request.onerror = () => {
-        opening = null
-        resolve(null)
-      }
-
-      request.onblocked = () => {
-        opening = null
-        resolve(null)
-      }
-    })
-
-    return opening
-  }
-
-  const runTransaction = (
-    database: IDBDatabase,
-    scopeKey: string,
-    entryPrefix: string,
-    key: string,
-    now: () => number,
-    ttlFor: (k: string) => number
-  ): Promise<IdBClaimResult> =>
-    new Promise<IdBClaimResult>(resolve => {
-      let tx: IDBTransaction
-
-      try {
-        tx = database.transaction(IDB_STORE_NAME, 'readwrite')
-      } catch {
-        resolve(null)
-
-        return
-      }
-
-      const store = tx.objectStore(IDB_STORE_NAME)
-      let result: IdBClaimResult = null
-
-      const getReq = store.get(scopeKey)
-
-      getReq.onsuccess = () => {
-        const current = now()
-        const { entries, pruned } = parseLedgerValue(getReq.result, current, ttlFor)
-        const stored = readStoredClaim(entryPrefix, key, current, ttlFor)
-        let merged = false
-
-        if (stored.found) {
-          const existing = entries.get(key)
-
-          if (existing === undefined || stored.at > existing) {
-            entries.set(key, stored.at)
-            merged = true
-          }
-        }
-
-        if (entries.has(key)) {
-          result = { outcome: 'duplicate' }
-
-          if (pruned || merged) {
-            if (entries.size === 0) {
-              store.delete(scopeKey)
-            } else {
-              store.put(Object.fromEntries(entries), scopeKey)
-            }
-          }
-
-          return
-        }
-
-        entries.set(key, current)
-        store.put(Object.fromEntries(entries), scopeKey)
-        result = { at: current, outcome: 'claimed' }
-      }
-
-      tx.oncomplete = () => resolve(result)
-      tx.onerror = () => resolve(null)
-      tx.onabort = () => resolve(null)
-    })
-
-  const claim = async (
-    scopeKey: string,
-    entryPrefix: string,
-    key: string,
-    now: () => number,
-    ttlFor: (k: string) => number
-  ): Promise<IdBClaimResult> => {
-    const database = await open()
-
-    if (!database) {
-      return null
-    }
-
-    const first = await runTransaction(database, scopeKey, entryPrefix, key, now, ttlFor)
-
-    if (first !== null) {
-      return first
-    }
-
-    // Reopen once if the cached connection closed externally before the transaction started.
-    if (db === database) {
-      close()
-    }
-
-    const reopened = await open()
-
-    return reopened ? runTransaction(reopened, scopeKey, entryPrefix, key, now, ttlFor) : null
-  }
-
-  return { claim, close }
 }
 
 function peerBeatsContender(
@@ -589,8 +123,6 @@ function currentTabHidden(): boolean {
 }
 
 export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions = {}): BrowserAmbientCueArbiter {
-  const scopeKey = ambientCueStorageKey(options.basePath)
-  const entryPrefix = ambientCueEntryPrefix(options.basePath)
   const intervalMs = options.intervalMs ?? AMBIENT_CUE_TTL_MS
   const speechTtlMs = options.speechTtlMs ?? SPEECH_CLAIM_TTL_MS
   const contentionWindowMs = Math.max(0, options.contentionWindowMs ?? DEFAULT_CONTENTION_WINDOW_MS)
@@ -664,7 +196,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
 
     const onPageHide = () => {
       closeChannel()
-      idbStore.close()
+      claimStore.close()
       pageHideCleanup = null
     }
 
@@ -672,7 +204,12 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     pageHideCleanup = () => window.removeEventListener('pagehide', onPageHide)
   }
 
-  const idbStore = createIndexedDbLedgerStore(ensurePageHideListener)
+  const claimStore = createBrowserAmbientCueStore({
+    basePath: options.basePath,
+    now,
+    onOpenLifecycle: ensurePageHideListener,
+    ttlFor
+  })
 
   const maybeCloseIdleChannel = () => {
     if (unpersistedClaims.size === 0 && pendingContenders.size === 0) {
@@ -791,7 +328,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     }
 
     try {
-      const next = new BroadcastChannel(scopeKey)
+      const next = new BroadcastChannel(claimStore.scopeKey)
       next.onmessage = handleMessage
       channel = next
       ensurePageHideListener()
@@ -860,7 +397,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
           return 'lost'
         }
 
-        const stored = readStoredClaim(entryPrefix, normalizedKey, retryAt, ttlFor)
+        const stored = claimStore.readStorage(normalizedKey, retryAt)
 
         if (stored.found) {
           recordMemoryClaim(normalizedKey, stored.at)
@@ -920,11 +457,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     activeChannel: BroadcastChannel | null,
     contender: Contender | null
   ): Promise<boolean | null> => {
-    if (!getIndexedDbFactory()) {
-      return null
-    }
-
-    const result = await idbStore.claim(scopeKey, entryPrefix, normalizedKey, now, ttlFor)
+    const result = await claimStore.claimIndexedDb(normalizedKey)
 
     if (!result) {
       return null
@@ -937,7 +470,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     // Only publish to localStorage after tx.oncomplete, under a per-cue key so unrelated
     // claims in other renderer processes cannot clobber this entry with a stale snapshot.
     const commitNow = now()
-    const postCommit = readStoredClaim(entryPrefix, normalizedKey, commitNow, ttlFor)
+    const postCommit = claimStore.readStorage(normalizedKey, commitNow)
 
     if (postCommit.found) {
       recordMemoryClaim(normalizedKey, postCommit.at)
@@ -945,7 +478,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       return false
     }
 
-    const mirrored = postCommit.readable && writeStoredClaim(entryPrefix, normalizedKey, result.at, commitNow, ttlFor)
+    const mirrored = postCommit.readable && claimStore.writeStorage(normalizedKey, result.at, commitNow)
 
     recordMemoryClaim(normalizedKey, result.at)
     post(activeChannel, { at: result.at, key: normalizedKey, tabId, type: 'owned' })
@@ -972,7 +505,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       return false
     }
 
-    const latest = readStoredClaim(entryPrefix, normalizedKey, commitAt, ttlFor)
+    const latest = claimStore.readStorage(normalizedKey, commitAt)
 
     if (latest.found) {
       recordMemoryClaim(normalizedKey, latest.at)
@@ -980,7 +513,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       return false
     }
 
-    const persisted = latest.readable && writeStoredClaim(entryPrefix, normalizedKey, commitAt, commitAt, ttlFor)
+    const persisted = latest.readable && claimStore.writeStorage(normalizedKey, commitAt, commitAt)
 
     recordMemoryClaim(normalizedKey, commitAt)
     post(activeChannel, { at: commitAt, key: normalizedKey, tabId, type: 'owned' })
@@ -1007,7 +540,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
       return false
     }
 
-    const initial = readStoredClaim(entryPrefix, normalizedKey, startAt, ttlFor)
+    const initial = claimStore.readStorage(normalizedKey, startAt)
 
     if (initial.found) {
       recordMemoryClaim(normalizedKey, initial.at)
@@ -1051,7 +584,7 @@ export function createBrowserAmbientCueArbiter(options: BrowserAmbientCueOptions
     pendingContenders.clear()
     memoryClaims.clear()
     closeChannel()
-    idbStore.close()
+    claimStore.close()
     releasePageHide()
   }
 

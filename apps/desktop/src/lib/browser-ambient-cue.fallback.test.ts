@@ -13,7 +13,7 @@ import { stubBroadcastChannels } from '@/test/webapp-windows'
 
 import { SPEECH_CLAIM_TTL_MS } from '../../electron/event-dedupe'
 
-import { ambientCueEntryPrefix } from './browser-ambient-cue'
+import { ambientCueEntryPrefix } from './browser-ambient-cue-store'
 
 const { cleanup, createArbiter } = createBrowserAmbientCueTestEnv()
 

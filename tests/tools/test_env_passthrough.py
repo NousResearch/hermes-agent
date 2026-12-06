@@ -111,6 +111,83 @@ class TestConfigPassthrough:
         assert "CONFIG_KEY" in all_pt
         assert "SKILL_KEY" in all_pt
 
+    def test_removed_var_stops_passthrough_without_restart(self, tmp_path, monkeypatch):
+        """Revoking a var in config.yaml must take effect in-process: the memo is
+        keyed on the config file signature, not memoized forever."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["REVOKED_KEY", "KEPT_KEY"]}}),
+            encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        _ep_mod._config_passthrough.clear()
+
+        assert is_env_passthrough("REVOKED_KEY")
+
+        config_path.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["KEPT_KEY"]}}),
+            encoding="utf-8")
+
+        assert not is_env_passthrough("REVOKED_KEY")
+        assert is_env_passthrough("KEPT_KEY")
+
+
+    def test_added_var_becomes_passthrough_without_restart(self, tmp_path, monkeypatch):
+        """Adding a var to config.yaml mid-process becomes visible on the next check."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["FIRST_KEY"]}}),
+            encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        _ep_mod._config_passthrough.clear()
+
+        assert is_env_passthrough("FIRST_KEY")
+        assert not is_env_passthrough("SECOND_KEY")
+
+        config_path.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["FIRST_KEY", "SECOND_KEY"]}}),
+            encoding="utf-8")
+
+        assert is_env_passthrough("SECOND_KEY")
+
+    def test_mtime_preserving_replacement_is_seen(self, tmp_path, monkeypatch):
+        """An atomic same-size replacement that restores the old mtime (cp -p, rsync -t, a
+        script pinning the timestamp) still revokes: (mtime, size) alone would not change."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["AUDIT_FIRST_TOKEN"]}}),
+            encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        assert is_env_passthrough("AUDIT_FIRST_TOKEN")
+
+        old = config_path.stat()
+        staged = tmp_path / "config.yaml.new"
+        staged.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["AUDIT_OTHER_TOKEN"]}}),
+            encoding="utf-8")
+        assert staged.stat().st_size == old.st_size
+        os.utime(staged, ns=(old.st_atime_ns, old.st_mtime_ns))
+        os.replace(staged, config_path)
+
+        assert not is_env_passthrough("AUDIT_FIRST_TOKEN")
+        assert is_env_passthrough("AUDIT_OTHER_TOKEN")
+
+
+    def test_clear_rereads_config_on_next_check(self, tmp_path, monkeypatch):
+        """A session reset re-reads the config allowlist, so a ``${VAR}`` entry follows
+        its current value even though neither config file changed."""
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["${PT_TOOL_VAR}"]}}),
+            encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("PT_TOOL_VAR", "OLD_TOOL_TOKEN")
+        assert is_env_passthrough("OLD_TOOL_TOKEN")
+
+        monkeypatch.setenv("PT_TOOL_VAR", "NEW_TOOL_TOKEN")
+        clear_env_passthrough()
+
+        assert not is_env_passthrough("OLD_TOOL_TOKEN")
+        assert is_env_passthrough("NEW_TOOL_TOKEN")
+
 
 class TestProfileScopedResolution:
     def test_active_scope_overrides_process_fallback(self):

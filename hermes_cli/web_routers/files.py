@@ -429,20 +429,14 @@ def _fs_git_branch(cwd: str) -> str:
         return ""
 
 
-def _fs_backend(profile: Optional[str] = None):
-    """Return the profile's SSH workspace adapter, or None for host-local FS.
+def resolve_ssh_terminal_config(profile: Optional[str] = None) -> tuple[str, dict]:
+    """Build the profile's env-overlayed SSH terminal config and adapter cache key.
 
-    Only an uncached adapter dials the host: the profile's first file request since the server
-    started, or the first after a setting the adapter is built from changes. When that dial fails,
-    or the settings cannot dial at all (no host or user, no ``ssh`` on PATH), the request answers
-    503 ``SSH workspace is unavailable`` and the log names the cause the 503 hides. A cached
-    adapter is not re-dialed here: a host that goes down after it connected fails the read itself,
-    which each route answers on its own.
+    Shared by ``_fs_backend`` (file routes) and ``get_status`` (``fs_rename`` capability)
+    so profiles supplying SSH settings via ``.env`` resolve the exact same adapter.
     """
-    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError, get_ssh_workspace_fs
     from terminal_backends.config import coerce_ssh_remote_cwd
 
-    _fs_profile_home(profile)  # 409 for a profile a plugin runs elsewhere, before its config names a machine to dial
     with _profile_scope(profile):
         terminal = dict(load_config().get("terminal") or {})
         profile_env = load_env()
@@ -457,6 +451,23 @@ def _fs_backend(profile: Optional[str] = None):
         if not terminal.get(key) and profile_env.get(env_name):
             terminal[key] = profile_env[env_name]
     profile_key = (profile or "current").strip().lower() or "current"
+    return profile_key, terminal
+
+
+def _fs_backend(profile: Optional[str] = None):
+    """Return the profile's SSH workspace adapter, or None for host-local FS.
+
+    Only an uncached adapter dials the host: the profile's first file request since the server
+    started, or the first after a setting the adapter is built from changes. When that dial fails,
+    or the settings cannot dial at all (no host or user, no ``ssh`` on PATH), the request answers
+    503 ``SSH workspace is unavailable`` and the log names the cause the 503 hides. A cached
+    adapter is not re-dialed here: a host that goes down after it connected fails the read itself,
+    which each route answers on its own.
+    """
+    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError, get_ssh_workspace_fs
+
+    _fs_profile_home(profile)  # 409 for a profile a plugin runs elsewhere, before its config names a machine to dial
+    profile_key, terminal = resolve_ssh_terminal_config(profile)
     try:
         return get_ssh_workspace_fs(profile_key, terminal)
     except SshWorkspaceFsError as exc:

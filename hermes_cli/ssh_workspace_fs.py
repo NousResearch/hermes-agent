@@ -65,13 +65,26 @@ class SshWorkspaceFs:
         self._rename_supported: bool | None = None
 
     def supports_rename(self) -> bool:
-        """True when the remote SSH host has Python 3 available for atomic rename."""
+        """True when the remote SSH host has Python 3 available for atomic rename.
+
+        Caches only confirmed interpreter presence/absence; transport errors or timeouts
+        return False without poisoning future probes once the SSH connection recovers.
+        """
         with self._lock:
             if self._rename_supported is not None:
                 return self._rename_supported
-            result = self._execute("command -v python3 >/dev/null 2>&1", timeout=5)
-            self._rename_supported = result.get("returncode") == 0
-            return self._rename_supported
+            result = self._execute(
+                "command -v python3 >/dev/null 2>&1 && printf __HERMES_PY3_OK__ || printf __HERMES_PY3_MISSING__",
+                timeout=5,
+            )
+            output = str(result.get("output") or "")
+            if "__HERMES_PY3_OK__" in output:
+                self._rename_supported = True
+                return True
+            if "__HERMES_PY3_MISSING__" in output:
+                self._rename_supported = False
+                return False
+            return False
 
     @property
     def cwd(self) -> str:
@@ -578,15 +591,64 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
     )
 
 
-def ssh_workspace_supports_rename(profile_key: str, terminal_config: dict[str, Any]) -> bool:
-    """True when the configured SSH workspace can execute atomic rename (python3 available)."""
-    try:
-        backend = get_ssh_workspace_fs(profile_key, terminal_config)
-    except SshWorkspaceFsError:
+_RENAME_PROBE_LOCK = threading.Lock()
+_RENAME_PROBES_IN_FLIGHT: set[str] = set()
+
+
+def _parse_ssh_fs_config(terminal_config: dict[str, Any]) -> _SshFsConfig | None:
+    if str(terminal_config.get("backend") or "local").strip().lower() != "ssh":
+        return None
+    config = _SshFsConfig(
+        host=str(terminal_config.get("ssh_host") or "").strip(),
+        user=str(terminal_config.get("ssh_user") or "").strip(),
+        port=int(terminal_config.get("ssh_port") or 22),
+        key_path=str(terminal_config.get("ssh_key") or "").strip(),
+        cwd=str(terminal_config.get("cwd") or "~").strip() or "~",
+        timeout=int(terminal_config.get("timeout") or 180),
+    )
+    if not config.host or not config.user:
+        return None
+    return config
+
+
+def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict[str, Any]) -> bool:
+    """Return cached SSH rename support without ever blocking liveness on an SSH dial.
+
+    When support is not yet known for this profile/config, starts at most one background
+    daemon probe and returns False immediately so ``GET /api/status`` stays responsive
+    even while an SSH host is offline.
+    """
+    config = _parse_ssh_fs_config(terminal_config)
+    if config is None:
         return False
-    if backend is None:
-        return False
-    return backend.supports_rename()
+
+    with _CACHE_LOCK:
+        cached = _BACKENDS.get(profile_key)
+        if cached and cached[0] == config and cached[1]._rename_supported is not None:
+            return cached[1]._rename_supported
+
+    with _RENAME_PROBE_LOCK:
+        if profile_key in _RENAME_PROBES_IN_FLIGHT:
+            return False
+        _RENAME_PROBES_IN_FLIGHT.add(profile_key)
+
+    terminal_snapshot = dict(terminal_config)
+
+    def _run_probe() -> None:
+        try:
+            backend = get_ssh_workspace_fs(profile_key, terminal_snapshot)
+            if backend is not None:
+                backend.supports_rename()
+        except SshWorkspaceFsError:
+            pass
+        finally:
+            with _RENAME_PROBE_LOCK:
+                _RENAME_PROBES_IN_FLIGHT.discard(profile_key)
+
+    from agent.memory_provider import spawn_context_thread
+
+    spawn_context_thread(_run_probe, name=f"ssh-rename-probe-{profile_key}", daemon=True).start()
+    return False
 
 
 def get_ssh_workspace_fs(profile_key: str, terminal_config: dict[str, Any]) -> SshWorkspaceFs | None:

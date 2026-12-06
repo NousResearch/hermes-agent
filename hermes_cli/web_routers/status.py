@@ -716,11 +716,13 @@ async def get_status(profile: Optional[str] = None,
             if backend_kind == "local":
                 status["fs_rename"] = True
             elif backend_kind == "ssh":
-                from hermes_cli.ssh_workspace_fs import ssh_workspace_supports_rename
+                from hermes_cli.ssh_workspace_fs import probe_ssh_rename_support_nonblocking
+                from hermes_cli.web_routers.files import resolve_ssh_terminal_config
 
-                status["fs_rename"] = await run_in_threadpool(
-                    ssh_workspace_supports_rename, str(get_hermes_home()), terminal_cfg
+                ssh_profile_key, ssh_terminal = await run_in_threadpool(
+                    resolve_ssh_terminal_config, requested_profile or None
                 )
+                status["fs_rename"] = probe_ssh_rename_support_nonblocking(ssh_profile_key, ssh_terminal)
             else:
                 status["fs_rename"] = False
 

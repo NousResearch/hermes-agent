@@ -408,25 +408,77 @@ def test_status_advertises_fs_rename_capability_for_verified_callers(fs_workspac
     docker_status = client.get("/api/status").json()
     assert docker_status["fs_rename"] is False
 
-    # SSH advertises fs_rename only when remote python3 prerequisite is available (cached per adapter).
-    monkeypatch.setattr(status_routes, "load_config", lambda: {"terminal": {"backend": "ssh"}})
-    monkeypatch.setattr(ssh_workspace_fs, "ssh_workspace_supports_rename", lambda _k, _cfg: True)
-    assert client.get("/api/status").json()["fs_rename"] is True
-    monkeypatch.setattr(ssh_workspace_fs, "ssh_workspace_supports_rename", lambda _k, _cfg: False)
-    assert client.get("/api/status").json()["fs_rename"] is False
+    # SSH advertises fs_rename via the same env-overlayed profile config as _fs_backend,
+    # never blocks /api/status on an SSH dial, and never caches transport timeouts as False.
+    import threading
+    import time
 
-    # Direct SshWorkspaceFs.supports_rename probes command -v python3 once and caches the result.
-    env_ok = MagicMock()
-    env_ok.execute.return_value = {"returncode": 0, "output": ""}
-    ssh_ok = ssh_workspace_fs.SshWorkspaceFs(env_ok)
-    assert ssh_ok.supports_rename() is True
-    assert ssh_ok.supports_rename() is True
-    assert env_ok.execute.call_count == 1
+    monkeypatch.setattr(status_routes, "load_config", lambda: {"terminal": {"backend": "ssh"}})
+    monkeypatch.setattr(file_routes, "load_config", lambda: {"terminal": {"backend": "ssh"}})
+    monkeypatch.setattr(
+        file_routes,
+        "load_env",
+        lambda: {"TERMINAL_SSH_HOST": "box.internal", "TERMINAL_SSH_USER": "dev"},
+    )
+    probe_gate = threading.Event()
+    probe_done = threading.Event()
+    seen_args: list[tuple[str, dict]] = []
+
+    def _slow_get_ssh(profile_key: str, terminal: dict):
+        seen_args.append((profile_key, dict(terminal)))
+        probe_gate.wait(timeout=5)
+        cfg = ssh_workspace_fs._parse_ssh_fs_config(terminal)
+        env = MagicMock()
+        env.execute.return_value = {"returncode": 0, "output": "__HERMES_PY3_OK__"}
+        backend = ssh_workspace_fs.SshWorkspaceFs(env)
+        with ssh_workspace_fs._CACHE_LOCK:
+            ssh_workspace_fs._BACKENDS[profile_key] = (cfg, backend)
+        probe_done.set()
+        return backend
+
+    monkeypatch.setattr(ssh_workspace_fs, "get_ssh_workspace_fs", _slow_get_ssh)
+    ssh_workspace_fs._BACKENDS.clear()
+    ssh_workspace_fs._RENAME_PROBES_IN_FLIGHT.clear()
+    try:
+        t0 = time.monotonic()
+        first = client.get("/api/status").json()
+        assert first["fs_rename"] is False
+        # Must return immediately instead of waiting on the blocked SSH dial.
+        assert (time.monotonic() - t0) < 1.0
+        probe_gate.set()
+        assert probe_done.wait(timeout=5)
+        # Wait briefly for the background thread to finish backend.supports_rename().
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and not client.get("/api/status").json()["fs_rename"]:
+            time.sleep(0.01)
+        assert client.get("/api/status").json()["fs_rename"] is True
+        # Status resolved the exact same profile_key ("current") and .env SSH host/user as _fs_backend.
+        assert seen_args[0][0] == "current"
+        assert seen_args[0][1]["ssh_host"] == "box.internal"
+        assert seen_args[0][1]["ssh_user"] == "dev"
+    finally:
+        probe_gate.set()
+        ssh_workspace_fs._BACKENDS.clear()
+        ssh_workspace_fs._RENAME_PROBES_IN_FLIGHT.clear()
+
+    # SshWorkspaceFs.supports_rename: timeout/transport failure is NOT cached; confirmed OK/missing IS cached.
+    env_flaky = MagicMock()
+    env_flaky.execute.side_effect = [
+        {"returncode": 124, "output": "Command timed out"},
+        {"returncode": 0, "output": "__HERMES_PY3_OK__"},
+    ]
+    ssh_flaky = ssh_workspace_fs.SshWorkspaceFs(env_flaky)
+    assert ssh_flaky.supports_rename() is False
+    assert ssh_flaky.supports_rename() is True
+    assert ssh_flaky.supports_rename() is True
+    assert env_flaky.execute.call_count == 2
 
     env_no_py = MagicMock()
-    env_no_py.execute.return_value = {"returncode": 1, "output": ""}
+    env_no_py.execute.return_value = {"returncode": 0, "output": "__HERMES_PY3_MISSING__"}
     ssh_no_py = ssh_workspace_fs.SshWorkspaceFs(env_no_py)
     assert ssh_no_py.supports_rename() is False
+    assert ssh_no_py.supports_rename() is False
+    assert env_no_py.execute.call_count == 1
 
     # Unverified caller behind auth_required does not receive fs_rename.
     web_server.app.state.auth_required = True

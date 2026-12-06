@@ -72,7 +72,9 @@ function sshRemoteHost(row: DesktopRegistryConnection): string {
     return row.id
   }
 
-  return `${row.user ? `${row.user}@` : ''}${row.host}${row.port ? `:${row.port}` : ''}`
+  const host = row.port && row.host.includes(':') && !row.host.startsWith('[') ? `[${row.host}]` : row.host
+
+  return `${row.user ? `${row.user}@` : ''}${host}${row.port ? `:${row.port}` : ''}`
 }
 
 function relayRefusalDetail(error: unknown): null | string {
@@ -174,9 +176,6 @@ export const RELAYED_ROSTER_TIMEOUT_MS = 8_000
 
 /** Cold SSH tunnels wait out OpenSSH's 15 s connect timeout and bring up the remote serve. */
 export const SSH_RELAYED_ROSTER_TIMEOUT_MS = 30_000
-
-/** The connection kinds the serving gateway reaches for this page. */
-const REACHED_KINDS = new Set(['remote', 'cloud', 'ssh'])
 
 export function createBrowserSavedConnections({
   api,
@@ -364,11 +363,6 @@ export function createBrowserSavedConnections({
 
   const rosterAgents = async (connectionId: string): Promise<DesktopRosterAgent[]> => {
     const row = gateway(connectionId)
-
-    if (row && !REACHED_KINDS.has(row.kind)) {
-      throw new Error(`${row.label} (${row.kind}) is not reached by the Webapp yet`)
-    }
-
     const timeoutMs = row?.kind === 'ssh' ? SSH_RELAYED_ROSTER_TIMEOUT_MS : RELAYED_ROSTER_TIMEOUT_MS
     let names: string[]
 

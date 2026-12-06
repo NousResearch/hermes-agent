@@ -49,13 +49,13 @@ def _runner(tmp_path, monkeypatch, routes):
     return runner
 
 
-def _topic_subscription(owner):
+def _topic_subscription(owner, mode="notify"):
     """What ``kanban_create`` auto-subscribe stores from a Telegram forum topic."""
     with kbc.connect() as conn:
         task = kb.create_task(conn, title="topic card", assignee="worker")
         kbn.add_notify_sub(conn, task_id=task, platform="telegram", chat_id=GROUP_A, thread_id=TOPIC,
                            chat_type="group", user_id="111", notifier_profile=owner,
-                           delivery_mode="notify", delivery_metadata={"chat_type": "group", "thread_id": TOPIC})
+                           delivery_mode=mode, delivery_metadata={"chat_type": "group", "thread_id": TOPIC})
         kb.complete_task(conn, task, result="finished")
     return task
 
@@ -84,3 +84,30 @@ def test_topic_card_owned_by_the_wrong_profile_still_refuses(tmp_path, monkeypat
     ])
     _topic_subscription("teamb")
     assert not _collect(runner), "the route pinning the topic's group must still gate other owners"
+
+
+def test_telegram_task_notice_and_wake_use_the_subscribers_language(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    runner = _runner(tmp_path, monkeypatch, [
+        dict(platform="telegram", chat_id=GROUP_A, profile="teama"),
+    ])
+    # Notices are claimed in English and sent to a Russian-speaking team's topic.
+    home = tmp_path / ".hermes"
+    (home / ".env").write_text("HERMES_LANGUAGE=en\n", encoding="utf-8")
+    (home / "profiles" / "teama" / "config.yaml").write_text("display:\n  language: ru\n", encoding="utf-8")
+    adapter = runner.adapters[Platform.TELEGRAM]
+    async def accept(event):
+        event._gateway_accepted = True
+
+    adapter.handle_message = AsyncMock(side_effect=accept)
+    task = _topic_subscription("teama", mode="notify+wake")
+    [row] = _collect(runner)
+    asyncio.run(_KanbanNotification(runner, row, platform_cls=Platform, sub_fail_counts={}).deliver())
+    [(chat, text, metadata)] = adapter.sent
+    assert (chat, metadata["metadata"]["thread_id"]) == (GROUP_A, TOPIC)
+    assert f"Задача {task} выполнена" in text
+    [event] = adapter.handle_message.await_args.args
+    assert f"Задача {task} выполнена." in event.text
+    assert "Исполнитель: @worker" in event.text
+    assert "Результат: finished" in event.text

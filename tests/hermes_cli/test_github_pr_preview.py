@@ -4,8 +4,13 @@ import threading
 
 import pytest
 
+from agent.secret_scope import reset_secret_scope, set_secret_scope
 from hermes_cli import github_pr_preview as g
 from hermes_cli import web_server
+from hermes_cli.web_routers import git as git_router
+from hermes_platform.resolver import Candidate, Resolution
+
+_REAL_GH_PATH = g._gh_path
 
 pytest.importorskip("starlette.testclient")
 from starlette.testclient import TestClient
@@ -80,6 +85,14 @@ class _Rest:
 def test_validate_rejects_malformed(owner, repo, number):
     with pytest.raises(g.PrPreviewError) as info:
         g.validate_pr_ref(owner, repo, number)
+    assert info.value.status == 400
+
+
+@pytest.mark.parametrize("number", ["²", "١٢", "７", "1²"])
+def test_validate_rejects_non_ascii_digits_with_400(number):
+    # str.isdigit() accepts these but int() raises ValueError on some: must be a 400, never a 500.
+    with pytest.raises(g.PrPreviewError) as info:
+        g.validate_pr_ref("o", "r", number)
     assert info.value.status == 400
 
 
@@ -207,6 +220,62 @@ def test_rate_limit_maps_to_503(monkeypatch):
     assert info.value.status == 503
 
 
+# ── profile scope ─────────────────────────────────────────────────────────────
+
+
+def _in_scope(secrets, home, fn):
+    token = set_secret_scope(secrets, profile_home=home)
+    try:
+        return fn()
+    finally:
+        reset_secret_scope(token)
+
+
+def test_env_token_is_read_from_the_requesting_profile_scope(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "launch-secret")
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    rest = _Rest({"profile-b-secret": _raw(), "launch-secret": 404, None: 404})
+    monkeypatch.setattr(g, "_rest_fetch", rest)
+    payload = _in_scope({"GH_TOKEN": "profile-b-secret"}, "/profiles/b", lambda: g.get_pr_preview("o", "r", "7"))
+    assert payload["state"] == "open"
+    assert [c[3] for c in rest.calls] == ["profile-b-secret"]
+
+
+def test_one_profiles_cached_failure_never_masks_another(monkeypatch):
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    rest = _Rest({"profile-b-secret": _raw(), None: 404})
+    monkeypatch.setattr(g, "_rest_fetch", rest)
+    with pytest.raises(g.PrPreviewError) as info:
+        _in_scope({}, "/profiles/a", lambda: g.get_pr_preview("o", "r", "7"))
+    assert info.value.status == 404
+    payload = _in_scope({"GH_TOKEN": "profile-b-secret"}, "/profiles/b", lambda: g.get_pr_preview("o", "r", "7"))
+    assert payload["state"] == "open"
+    assert [c[3] for c in rest.calls] == [None, "profile-b-secret"]
+
+
+def test_gh_token_cache_is_per_profile(monkeypatch):
+    reads = []
+    monkeypatch.setattr(g, "_read_gh_token", lambda: reads.append(1) or None)
+    monkeypatch.setattr(g, "_rest_fetch", _Rest({None: _raw()}))
+    _in_scope({}, "/profiles/a", lambda: g.get_pr_preview("o", "r", "1"))
+    _in_scope({}, "/profiles/b", lambda: g.get_pr_preview("o", "r", "1"))
+    assert len(reads) == 2
+
+
+def test_gh_is_located_through_the_platform_resolver(monkeypatch):
+    asked = []
+
+    def fake_locate(name, *args, **kwargs):
+        asked.append(name)
+        return Resolution("path_executable", (Candidate("/opt/gh/bin/gh", "PATH", True),))
+
+    monkeypatch.setattr(g, "locate_command", fake_locate)
+    assert _REAL_GH_PATH() == "/opt/gh/bin/gh"
+    monkeypatch.setattr(g, "locate_command", lambda name, *a, **k: Resolution("missing", (Candidate(name, "PATH", False),)))
+    assert _REAL_GH_PATH() is None
+    assert asked == ["gh"]
+
+
 # ── cache + coalescing ────────────────────────────────────────────────────────
 
 
@@ -314,6 +383,27 @@ def test_route_rejects_invalid_input_with_400(client, monkeypatch):
     monkeypatch.setattr(g, "_rest_fetch", lambda *a: pytest.fail("invalid input must not reach GitHub"))
     for params in ({"owner": "o", "repo": "r", "number": "x"}, {"owner": "../o", "repo": "r", "number": "1"}, {}):
         assert client.get("/api/git/github-pr", params=params).status_code == 400
+
+
+def test_route_rejects_non_ascii_digit_number_with_400(client, monkeypatch):
+    monkeypatch.setattr(g, "_rest_fetch", lambda *a: pytest.fail("invalid input must not reach GitHub"))
+    res = client.get("/api/git/github-pr", params={"owner": "o", "repo": "r", "number": "²"})
+    assert res.status_code == 400
+
+
+def test_route_runs_the_lookup_in_the_requested_profile_scope(client, monkeypatch):
+    scopes = []
+
+    async def fake_scoped(profile, fn):
+        scopes.append(profile)
+        return fn()
+
+    monkeypatch.setattr(git_router, "config_scoped_to_thread", fake_scoped)
+    monkeypatch.setattr(g, "_read_gh_token", lambda: None)
+    monkeypatch.setattr(g, "_rest_fetch", _Rest({None: _raw()}))
+    res = client.get("/api/git/github-pr", params={"owner": "o", "repo": "r", "number": "7", "profile": "worker"})
+    assert res.status_code == 200
+    assert scopes == ["worker"]
 
 
 def test_route_maps_not_found(client, monkeypatch):

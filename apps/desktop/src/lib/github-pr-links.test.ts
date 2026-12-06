@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
+import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+
 import {
   __resetGithubPrPreviewCache,
   githubPrKey,
@@ -149,6 +151,35 @@ describe('loadGithubPrPreview', () => {
     vi.advanceTimersByTime(5 * 60_000 + 1)
     api.mockRejectedValueOnce(new Error('offline'))
     expect(await loadGithubPrPreview(ref)).toMatchObject({ data: { state: 'open' }, status: 'ready' })
+  })
+
+  it('asks another gateway or profile anew instead of reusing the first owner\'s cached error', async () => {
+    const withoutAccess = { connectionId: null, identity: 'local', profile: null }
+    const withAccess = { connectionId: 'remote-1', identity: 'remote-1', profile: 'work' }
+    api.mockRejectedValueOnce(new Error('404 Not Found')).mockResolvedValueOnce(PREVIEW)
+
+    expect(await loadGithubPrPreview(ref, withoutAccess)).toEqual({ status: 'error' })
+    expect(await loadGithubPrPreview(ref, withAccess)).toEqual({ data: PREVIEW, status: 'ready' })
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(api.mock.calls[1][0]).toMatchObject({ connectionId: 'remote-1', profile: 'work' })
+    expect(peekGithubPrPreview(ref, withoutAccess)).toEqual({ status: 'error' })
+  })
+
+  it('sends the lookup to the current connection and profile and keys it by them', async () => {
+    setApiRequestConnection('remote-1')
+    setApiRequestProfile('work')
+
+    try {
+      api.mockResolvedValueOnce(PREVIEW)
+      expect(await loadGithubPrPreview(ref)).toEqual({ data: PREVIEW, status: 'ready' })
+      expect(api.mock.calls[0][0]).toMatchObject({ connectionId: 'remote-1', passive: true, profile: 'work' })
+
+      setApiRequestProfile('other')
+      expect(peekGithubPrPreview(ref)).toEqual({ status: 'loading' })
+    } finally {
+      setApiRequestConnection(null)
+      setApiRequestProfile(null)
+    }
   })
 
   it('does not call anything without a bridge', async () => {

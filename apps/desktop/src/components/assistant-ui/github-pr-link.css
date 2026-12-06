@@ -51,7 +51,8 @@
   white-space: normal;
 }
 
-.github-pr-link-anchor {
+/* Only the short `PR #N` label keeps its glyph and number together; an authored label wraps as prose. */
+.github-pr-link[data-shortened='true'] .github-pr-link-anchor {
   white-space: nowrap;
 }
 

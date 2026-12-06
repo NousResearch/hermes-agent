@@ -141,7 +141,7 @@ export function RouteTilePane({ path }: { path: string }) {
       <RouteTileContext.Provider value={true}>
         <div className="h-full min-h-0 w-full" data-route-tile="">
           <ContribBoundary id={path}>
-            <ContribRender render={contrib.render} />
+            <ContribRender onClose={() => closeRouteTile(path)} render={contrib.render} />
           </ContribBoundary>
         </div>
       </RouteTileContext.Provider>

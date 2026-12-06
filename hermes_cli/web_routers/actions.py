@@ -254,15 +254,32 @@ async def get_update_active_work():
     return {"active_work": active_work, "count": len(active_work)}
 
 
+async def _read_json_dict(request: Optional[Request]) -> dict[str, Any]:
+    if request is None:
+        return {}
+    with contextlib.suppress(Exception):
+        body = await request.json()
+        if isinstance(body, dict):
+            return body
+    return {}
+
+
+def _current_update_wait_state(log_dir: Path) -> tuple[Optional[str], dict[str, Any]]:
+    from hermes_cli.web_routers.update_wait import detect_update_wait_state
+
+    tail = _tail_lines(log_dir / _ACTION_LOG_FILES["hermes-update"], 2000)
+    action_id = _ACTION_IDS.get("hermes-update") or _persisted_action_id(log_dir, "hermes-update")
+    return action_id, detect_update_wait_state(tail, running=True, action_id=action_id)
+
+
 @router.post("/api/hermes/update")
-async def update_hermes(request: Request = None):  # type: ignore[assignment]
-    """Kick off ``hermes update`` (or escalate an already-waiting update with ``force: true``)."""
-    force = False
-    if request is not None:
-        with contextlib.suppress(Exception):
-            body = await request.json()
-            if isinstance(body, dict):
-                force = body.get("force") is True
+async def update_hermes(request: Request):
+    """Kick off ``hermes update`` or escalate an already-waiting update when ``escalate: true``."""
+    body = await _read_json_dict(request)
+    force = body.get("force") is True
+    escalate = body.get("escalate") is True
+    raw_action_id = body.get("action_id")
+    expected_action_id = raw_action_id.strip() if isinstance(raw_action_id, str) and raw_action_id.strip() else None
 
     if is_commit_build(_server_path("PROJECT_ROOT")):
         return _update_refused("commit-build", COMMIT_BUILD_UPDATE_MESSAGE, "")
@@ -285,19 +302,41 @@ async def update_hermes(request: Request = None):  # type: ignore[assignment]
         return response
 
     existing = _ACTION_PROCS.get("hermes-update")
+    if escalate:
+        if existing is None or existing.poll() is not None:
+            raise HTTPException(status_code=409, detail="No running update to force-stop.")
+        log_dir = _server_path("_ACTION_LOG_DIR")
+        current_id, wait_state = _current_update_wait_state(log_dir)
+        if expected_action_id and current_id != expected_action_id:
+            raise HTTPException(status_code=409, detail="Update action is no longer current.")
+        if not wait_state["waiting_for_idle"]:
+            raise HTTPException(status_code=409, detail="Update is no longer waiting for active work.")
+        from hermes_cli.web_routers.update_wait import escalate_running_update_force
+        escalated = await asyncio.to_thread(escalate_running_update_force)
+        response: dict[str, Any] = {
+            "ok": True, "pid": existing.pid, "name": "hermes-update",
+            "already_running": True, "forced": escalated,
+        }
+        if current_id:
+            response["action_id"] = current_id
+        return response
+
     if existing is not None and existing.poll() is None:
+        log_dir = _server_path("_ACTION_LOG_DIR")
+        current_id, wait_state = _current_update_wait_state(log_dir)
+        if expected_action_id and current_id != expected_action_id:
+            raise HTTPException(status_code=409, detail="Update action is no longer current.")
         escalated = False
-        if force:
+        if force and wait_state["waiting_for_idle"]:
             from hermes_cli.web_routers.update_wait import escalate_running_update_force
             escalated = await asyncio.to_thread(escalate_running_update_force)
-        response: dict[str, Any] = {
+        response = {
             "ok": True, "pid": existing.pid, "name": "hermes-update", "already_running": True,
         }
         if force:
             response["forced"] = escalated
-        action_id = _ACTION_IDS.get("hermes-update")
-        if action_id:
-            response["action_id"] = action_id
+        if current_id:
+            response["action_id"] = current_id
         return response
 
     action_id = secrets.token_hex(16)
@@ -311,25 +350,25 @@ async def update_hermes(request: Request = None):  # type: ignore[assignment]
 
 
 @router.post("/api/hermes/update/cancel")
-async def cancel_hermes_update():
+async def cancel_hermes_update(request: Request):
     """Cancel an in-flight ``hermes update`` through the atomic pre-commit cancel gate."""
     import signal
 
     from hermes_cli.update_cancel_gate import is_commit_claimed, request_cancel
-    from hermes_cli.web_routers.update_wait import (
-        append_cancel_log,
-        cancel_gateway_pauses,
-        detect_update_wait_state,
-    )
+    from hermes_cli.web_routers.update_wait import append_cancel_log, cancel_gateway_pauses
+
+    body = await _read_json_dict(request)
+    raw_action_id = body.get("action_id")
+    expected_action_id = raw_action_id.strip() if isinstance(raw_action_id, str) and raw_action_id.strip() else None
 
     proc = _ACTION_PROCS.get("hermes-update")
     if proc is None or proc.poll() is not None:
         raise HTTPException(status_code=409, detail="No running update to cancel.")
 
     log_dir = _server_path("_ACTION_LOG_DIR")
-    tail = _tail_lines(log_dir / _ACTION_LOG_FILES["hermes-update"], 2000)
-    action_id = _ACTION_IDS.get("hermes-update") or _persisted_action_id(log_dir, "hermes-update")
-    wait_state = detect_update_wait_state(tail, running=True, action_id=action_id)
+    action_id, wait_state = _current_update_wait_state(log_dir)
+    if expected_action_id and action_id != expected_action_id:
+        raise HTTPException(status_code=409, detail="Update action is no longer current.")
     if not action_id or not wait_state["can_cancel"]:
         raise HTTPException(
             status_code=409,
@@ -368,9 +407,15 @@ async def cancel_hermes_update():
                 proc.terminate()
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(proc.wait, 2)
-    await asyncio.to_thread(append_cancel_log, log_dir / _ACTION_LOG_FILES["hermes-update"])
     exit_code = proc.poll()
-    _finish_action("hermes-update", exit_code if exit_code is not None else -1, pid)
+    if exit_code is None:
+        raise HTTPException(
+            status_code=500,
+            detail="Update process did not exit after cancellation.",
+        )
+    await asyncio.to_thread(append_cancel_log, log_dir / _ACTION_LOG_FILES["hermes-update"])
+    if _ACTION_PROCS.get("hermes-update") is proc:
+        _finish_action("hermes-update", exit_code, pid)
     return {"ok": True, "cancelled": True, "gateway_cancelled": gateway_cancelled}
 
 

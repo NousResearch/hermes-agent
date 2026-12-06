@@ -229,7 +229,12 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
     gw_cancel_calls: list[bool] = []
     monkeypatch.setattr(update_wait, "cancel_gateway_pauses", lambda: (gw_cancel_calls.append(True) or True))
     proc = procs["hermes-update"]
-    cancelled = await actions.cancel_hermes_update()
+    # Wrong action_id is rejected with 409 before touching gate or proc.
+    with pytest.raises(HTTPException) as stale_cancel:
+        await actions.cancel_hermes_update(_FakeRequest({"action_id": "0" * 32}))
+    assert stale_cancel.value.status_code == 409
+
+    cancelled = await actions.cancel_hermes_update(_FakeRequest({"action_id": action_id}))
     assert cancelled == {"ok": True, "cancelled": True, "gateway_cancelled": True}
     assert update_cancel_gate.is_cancel_requested(action_id) is True
     assert update_cancel_gate.claim_commit(action_id) is False
@@ -243,7 +248,7 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
     procs["hermes-update"] = _FakeProc(pid=888)
     ids["hermes-update"] = committed_id
     with pytest.raises(HTTPException) as exc:
-        await actions.cancel_hermes_update()
+        await actions.cancel_hermes_update(_FakeRequest({"action_id": committed_id}))
     assert exc.value.status_code == 409
     assert procs["hermes-update"].terminated is False
 
@@ -255,7 +260,7 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
         encoding="utf-8",
     )
     with pytest.raises(HTTPException) as exc2:
-        await actions.cancel_hermes_update()
+        await actions.cancel_hermes_update(_FakeRequest({"action_id": "e" * 32}))
     assert exc2.value.status_code == 409
     assert procs["hermes-update"].terminated is False
 
@@ -429,6 +434,215 @@ def test_stop_gateways_cancels_pending_pause_and_raises_when_cancel_requested(
     )
 
     gw_home = tmp_path / "gw"
+    token = {
+        "posix_stopped": True,
+        "posix_units": [{"pid": 99999, "home": str(gw_home), "unit": "hermes-gateway"}],
+        "unmapped": [],
+        "unmapped_pids": [],
+    }
+    monkeypatch.setattr(update_cmd_posix_pause, "_alive", lambda pid, _ct=None: pid == 99999)
     with pytest.raises(update_cmd_posix_pause.UpdateCancelled):
-        update_cmd_posix_pause._stop_gateways({}, [{"pid": 99999, "home": str(gw_home), "unit": "hermes-gateway"}])
+        update_cmd_posix_pause._stop_gateways(token, [{"pid": 99999, "home": str(gw_home), "unit": "hermes-gateway"}])
     assert cancelled_homes == [gw_home]
+    assert token["posix_units"] == []
+
+
+def test_rollback_cancelled_pause_skips_still_serving_gateways_and_resumes_exited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A2: cancel rollback must never relaunch/kickstart a gateway still serving turns."""
+    from hermes_cli import update_cmd_posix_pause, update_pause_record
+
+    resumed_units: list[dict] = []
+    discharged: list[dict] = []
+    monkeypatch.setattr(update_cmd_posix_pause, "_alive", lambda pid, _ct=None: pid == 101)
+    monkeypatch.setattr(
+        update_cmd_posix_pause,
+        "resume_paused_set",
+        lambda active: resumed_units.extend(active.get("posix_units") or []) or resumed_units.extend(active.get("unmapped") or []),
+    )
+    monkeypatch.setattr(update_pause_record, "discharge", lambda active: discharged.append(dict(active)))
+
+    token = {
+        "posix_stopped": True,
+        "posix_units": [
+            {"pid": 101, "ct": 1, "unit": "still-serving"},
+            {"pid": 202, "ct": 2, "unit": "already-exited"},
+        ],
+        "unmapped": [{"pid": 101, "ct": 1, "home": "/tmp/live"}],
+        "unmapped_pids": [101],
+    }
+    update_cmd_posix_pause.rollback_cancelled_pause(token)
+    assert [u["pid"] for u in resumed_units] == [202]
+    assert token["posix_stopped"] is False
+    assert len(discharged) == 1
+
+
+def test_update_cancel_gate_fails_closed_on_io_error_for_dashboard_action(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A3: gate creation I/O errors fail closed when action_id is set; no-action CLI runs stay open."""
+    from hermes_cli import update_cancel_gate
+
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+
+    def _boom(*_a, **_kw):
+        raise OSError("EMFILE")
+
+    monkeypatch.setattr("os.open", _boom)
+    assert update_cancel_gate.claim_commit("a" * 32) is False
+    assert update_cancel_gate.request_cancel("a" * 32) is False
+    assert update_cancel_gate.claim_commit("") is True
+
+
+@pytest.mark.asyncio
+async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_replacements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A4 & A5: live escalate rejects stale/non-waiting/idle state; cancel verifies exit & proc identity."""
+    from fastapi import HTTPException
+    from hermes_cli import update_cancel_gate
+    from hermes_cli.web_routers import actions
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    action_log = log_dir / "hermes-update.log"
+    action_id = "1" * 32
+    action_log.write_text(
+        f"=== hermes-update started 2026-12-05 00:00:00 {action_id} ===\n"
+        "  ⏳ still waiting for idle — 900s left\n",
+        encoding="utf-8",
+    )
+
+    procs: dict[str, object] = {}
+    ids: dict[str, str] = {}
+    finished: list[tuple[str, int, int]] = []
+    monkeypatch.setattr(actions, "_ACTION_PROCS", procs)
+    monkeypatch.setattr(actions, "_ACTION_IDS", ids)
+    monkeypatch.setattr(actions, "_finish_action", lambda name, code, pid: finished.append((name, code, pid)))
+    monkeypatch.setattr(actions, "_server_path", lambda k: log_dir if k == "_ACTION_LOG_DIR" else tmp_path)
+    monkeypatch.setattr(actions, "is_commit_build", lambda _p: False)
+    monkeypatch.setattr(actions, "_dashboard_local_update_managed_externally", lambda: False)
+    monkeypatch.setattr("hermes_cli.update_contract.evaluate_update_admission", lambda _p: None)
+    monkeypatch.setattr(update_cancel_gate, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(update_cancel_gate, "get_default_hermes_root", lambda home=None: tmp_path)
+
+    # A4a: live escalate when no update is running returns 409 without spawning a fresh forced update.
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(actions, "_spawn_hermes_action", lambda subcmd, *_a, **_kw: spawned.append(list(subcmd)))
+    with pytest.raises(HTTPException) as no_run:
+        await actions.update_hermes(_FakeRequest({"force": True, "escalate": True, "action_id": action_id}))
+    assert no_run.value.status_code == 409
+    assert spawned == []
+
+    # A4b: live escalate with wrong action_id or after drain ended returns 409 without calling force.
+    class _AliveProc:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def poll(self):
+            return None
+
+    procs["hermes-update"] = _AliveProc(111)
+    ids["hermes-update"] = action_id
+    escalated: list[bool] = []
+    monkeypatch.setattr(update_wait, "escalate_running_update_force", lambda: escalated.append(True) or True)
+    with pytest.raises(HTTPException) as wrong_id:
+        await actions.update_hermes(_FakeRequest({"force": True, "escalate": True, "action_id": "2" * 32}))
+    assert wrong_id.value.status_code == 409
+    assert escalated == []
+
+    # Once drain has finished (`⏸ Paused for the update:`), live escalate refuses with 409.
+    action_log.write_text(
+        action_log.read_text(encoding="utf-8") + "  ⏸ Paused for the update: hermes-gateway\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(HTTPException) as post_drain:
+        await actions.update_hermes(_FakeRequest({"force": True, "escalate": True, "action_id": action_id}))
+    assert post_drain.value.status_code == 409
+    assert escalated == []
+
+    # A5a: if proc stays alive after cancel wait/terminate, raise 500 instead of falsely claiming cancelled.
+    stuck_id = "3" * 32
+    action_log.write_text(
+        f"=== hermes-update started 2026-12-05 00:00:00 {stuck_id} ===\n"
+        "  ⏳ still waiting for idle — 900s left\n",
+        encoding="utf-8",
+    )
+
+    class _StuckProc:
+        pid = 222
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            import subprocess
+            raise subprocess.TimeoutExpired("hermes", timeout or 1)
+
+        def send_signal(self, _sig):
+            pass
+
+        def terminate(self):
+            pass
+
+    procs["hermes-update"] = _StuckProc()
+    ids["hermes-update"] = stuck_id
+    monkeypatch.setattr(update_wait, "cancel_gateway_pauses", lambda: True)
+    with pytest.raises(HTTPException) as still_alive:
+        await actions.cancel_hermes_update(_FakeRequest({"action_id": stuck_id}))
+    assert still_alive.value.status_code == 500
+    assert finished == []
+
+    # A5b: if a replacement proc registered while waiting for old proc to exit, do NOT finalize the replacement.
+    old_id = "4" * 32
+    action_log.write_text(
+        f"=== hermes-update started 2026-12-05 00:00:00 {old_id} ===\n"
+        "  ⏳ still waiting for idle — 900s left\n",
+        encoding="utf-8",
+    )
+    replacement = _AliveProc(444)
+
+    class _ReplacedProc:
+        pid = 333
+        _code = None
+
+        def poll(self):
+            return self._code
+
+        def wait(self, timeout=None):
+            self._code = -2
+            procs["hermes-update"] = replacement
+            ids["hermes-update"] = "5" * 32
+            return -2
+
+    procs["hermes-update"] = _ReplacedProc()
+    ids["hermes-update"] = old_id
+    res = await actions.cancel_hermes_update(_FakeRequest({"action_id": old_id}))
+    assert res["cancelled"] is True
+    assert finished == []
+    assert procs["hermes-update"] is replacement
+
+
+def test_candidate_gateway_homes_includes_named_profiles_and_authority_profile_resolves_standalone_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A6 & A9: discover all install profile homes and derive standalone named profile from authority home."""
+    from gateway.session_runtime_workers import _authority_profile_name
+
+    root = tmp_path / ".hermes"
+    dev_home = root / "profiles" / "dev"
+    dev_home.mkdir(parents=True)
+    (dev_home / "config.yaml").write_text("model: test\n", encoding="utf-8")
+
+    monkeypatch.setattr(update_wait, "get_hermes_home", lambda: root)
+    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: root)
+    homes = update_wait._candidate_gateway_homes()
+    assert root.resolve() in homes
+    assert dev_home.resolve() in homes
+
+    # A9: standalone named-profile gateway where profile_name(authority) returns None for its launch authority.
+    runner = SimpleNamespace(session_authorities=SimpleNamespace(profile_name=lambda _auth: None))
+    assert _authority_profile_name(runner, SimpleNamespace(profile_id=str(dev_home))) == "dev"
+    assert _authority_profile_name(runner, SimpleNamespace(profile_id=str(root))) == "default"

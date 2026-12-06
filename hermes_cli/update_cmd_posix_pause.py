@@ -513,10 +513,15 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     while waiting and time.monotonic() < deadline:
         if is_cancel_requested():
             from gateway.control_socket import cancel_gateway_update_pause
+            still_serving_pids: set[str] = set()
             for entry in waiting:
                 if entry.get("home"):
                     with suppress(Exception):
                         cancel_gateway_update_pause(Path(entry["home"]), timeout=2.0)
+                if _alive(entry["pid"], entry.get("ct")):
+                    still_serving_pids.add(str(entry["pid"]))
+            if still_serving_pids:
+                _drop_pids_from_token(token, still_serving_pids)
             raise UpdateCancelled("Update cancelled before modifying files")
         for entry in [e for e in waiting if not _alive(e["pid"], e.get("ct"))]:
             waiting.remove(entry)
@@ -663,18 +668,34 @@ def pause_at_commit_point() -> str | None:
     return token["posix_pause_verdict"]
 
 
+def _drop_pids_from_token(token: dict, pids: set[str]) -> None:
+    """Remove still-serving gateway PIDs from *token* so cancel rollback never restarts live turns."""
+    token["posix_units"] = [u for u in token.get("posix_units") or [] if str(u.get("pid")) not in pids]
+    token["unmapped"] = [u for u in token.get("unmapped") or [] if str(u.get("pid")) not in pids]
+    token["unmapped_pids"] = [p for p in token.get("unmapped_pids") or [] if str(p) not in pids]
+
+
 def rollback_cancelled_pause(token: dict | None = None) -> None:
-    """Resume any gateways paused in this run and clear their pause debt after a pre-commit cancel."""
+    """Resume any gateways that actually exited during this run and clear pause debt after cancel."""
     from hermes_cli import update_pause_record as pause_record
     active = token if token is not None else _RUN
     if active is None or not active.get("posix_stopped"):
         return
-    try:
-        resume_paused_set(active)
-    except Exception as exc:  # health: allow BLE001 -- keep durable debt so recovery retries
-        print(f"  ⚠ Could not restart every gateway after cancel ({exc}); next launch will recover them")
-        pause_record.sync(active)
-        return
+    # Never relaunch/kickstart a gateway whose original PID is still alive and serving turns.
+    live_pids = {
+        str(entry["pid"])
+        for entry in [*(active.get("posix_units") or []), *(active.get("unmapped") or [])]
+        if entry.get("pid") is not None and _alive(entry["pid"], entry.get("ct"))
+    }
+    if live_pids:
+        _drop_pids_from_token(active, live_pids)
+    if active.get("posix_units") or active.get("unmapped"):
+        try:
+            resume_paused_set(active)
+        except Exception as exc:  # health: allow BLE001 -- keep durable debt so recovery retries
+            print(f"  ⚠ Could not restart every gateway after cancel ({exc}); next launch will recover them")
+            pause_record.sync(active)
+            return
     for restarted in _RESTARTED.values():
         restarted.clear()
     active["resume_needed"] = False

@@ -130,11 +130,20 @@ def _cron_title(job_id: Optional[str], home: Path) -> Optional[str]:
 
 
 def _candidate_gateway_homes() -> list[Path]:
-    """Root home plus the active profile home (deduplicated, preserving order)."""
+    """Install-scoped gateway homes: root, active profile, and named profiles under ``root/profiles``."""
+    from hermes_constants import named_profile_has_identity
+
     current = get_hermes_home()
     root = get_default_hermes_root(home=current)
     homes: list[Path] = []
-    for candidate in (root, current):
+    candidates: list[Path] = [root, current]
+    profiles_dir = root / "profiles"
+    if profiles_dir.is_dir():
+        with contextlib.suppress(OSError):
+            for entry in sorted(profiles_dir.iterdir()):
+                if entry.is_dir() and not entry.name.startswith(".") and named_profile_has_identity(entry):
+                    candidates.append(entry)
+    for candidate in candidates:
         resolved = candidate.resolve()
         if resolved not in homes:
             homes.append(resolved)
@@ -412,14 +421,14 @@ def detect_update_wait_state(
 
 
 def escalate_running_update_force() -> bool:
-    """Ask every live gateway on this install to force-stop its active work now."""
+    """Force-stop only install gateways currently participating in a pending update drain wait."""
     from gateway.control_socket import pause_gateway_for_update
 
     escalated = False
     for home in _candidate_gateway_homes():
         with contextlib.suppress(Exception):
-            ack = pause_gateway_for_update(home, force=True, timeout=5.0)
-            if isinstance(ack, dict) and (ack.get("pausing") or ack.get("force")):
+            ack = pause_gateway_for_update(home, force=True, only_if_draining=True, timeout=5.0)
+            if isinstance(ack, dict) and not ack.get("not_draining") and (ack.get("pausing") or ack.get("force")):
                 escalated = True
     return escalated
 

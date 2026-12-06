@@ -65,7 +65,9 @@ def _atomic_claim(action_id: Optional[str], state: str, *, log_dir: Optional[Pat
     except FileExistsError:
         return read_gate_state(action_id, log_dir=log_dir) == state
     except OSError:
-        return state == _COMMITTED
+        # Fail closed when a dashboard action's gate cannot be created so the updater never
+        # mutates the checkout without a durable commit claim.
+        return False
     try:
         os.write(fd, state.encode("utf-8"))
         with contextlib.suppress(OSError):

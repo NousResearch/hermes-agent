@@ -360,6 +360,7 @@ async def _start_gateway_start_control_socket(runner):
         def _pause_for_update_handler(params: dict) -> dict:
             # ``{"force": true}`` (hermes update --force): stop live work now instead of waiting for idle.
             force = params.get("force") is True
+            only_if_draining = params.get("only_if_draining") is True
             try:
                 from hermes_cli.gateway import _get_restart_drain_timeout
                 _drain = 0.0 if force else float(_get_restart_drain_timeout())
@@ -370,6 +371,9 @@ async def _start_gateway_start_control_socket(runner):
 
             def _request() -> None:
                 try:
+                    if only_if_draining and not getattr(runner, "_restart_requested", False):
+                        accepted_box.append("not_draining")
+                        return
                     from gateway.restart_when_idle import force_restart, request_service_restart
                     accepted_box.append(force_restart(runner) if force else request_service_restart(runner))
                     accepted_box.append(runner._describe_active_work())
@@ -378,13 +382,18 @@ async def _start_gateway_start_control_socket(runner):
 
             _main_loop.call_soon_threadsafe(_request)
             _done.wait(timeout=5.0)
+            if accepted_box and accepted_box[0] == "not_draining":
+                return {
+                    "pausing": False, "already_stopping": False,
+                    "pid": os.getpid(), "drain_timeout": _drain, "force": False,
+                    "not_draining": True, "waiting_on": []}
             accepted = bool(accepted_box and accepted_box[0])
             return {
                 "pausing": accepted, "already_stopping": not accepted,
                 "pid": os.getpid(), "drain_timeout": _drain, "force": force,
                 "waiting_on": accepted_box[1] if len(accepted_box) > 1 else []}
 
-        def _cancel_update_pause_handler(_params: dict) -> dict:
+        def _cancel_update_pause_handler() -> dict:
             """Cancel a pending restart-when-idle wait if teardown has not started yet."""
             cancelled_box: list[bool] = []
             _done = threading.Event()

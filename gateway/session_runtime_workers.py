@@ -30,13 +30,25 @@ def uncounted_runtime_work(runner):
 
 
 def _authority_profile_name(runner, authority) -> str | None:
-    """Resolve *authority*'s served profile name (`default` for the launch home when multiplexed)."""
+    """Resolve *authority*'s served profile name without assuming the launch home is ``default``."""
     registry = getattr(runner, 'session_authorities', None)
     profile_fn = getattr(registry, 'profile_name', None)
     if callable(profile_fn):
         with suppress(Exception):
             name = profile_fn(authority)
-            return name or 'default'
+            if name:
+                return name
+    home = getattr(authority, 'profile_id', None) or getattr(authority, 'home', None)
+    if home:
+        with suppress(Exception):
+            from pathlib import Path
+            from hermes_constants import get_default_hermes_root
+            resolved = Path(str(home)).resolve()
+            root = get_default_hermes_root(home=resolved).resolve()
+            if resolved == root:
+                return 'default'
+            if resolved.parent == root / 'profiles' and resolved.name:
+                return resolved.name
     return None
 
 

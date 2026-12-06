@@ -109,6 +109,7 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
                   value={String(chatTextScale)}
                 />
               }
+              className="appearance-text-size-row"
               description={copy.sizeDescription}
               id={settingElementId(ids.chatTextScale)}
               title={copy.size}

@@ -85,9 +85,15 @@ describe('Appearance overview text size', () => {
 
   it('wraps the six presets when the row is narrower than one strip', () => {
     // jsdom has no layout: pin the narrow-width fallback that keeps the six segments inside the row.
-    expect(CSS).toMatch(/@container \(max-width: 23rem\) \{[\s\S]*?\.appearance-text-size-control/)
+    expect(CSS).toMatch(/@container \(max-width: 26rem\) \{[\s\S]*?\.appearance-text-size-control/)
     expect(CSS).toMatch(/\.appearance-text-size-control \{[\s\S]*?grid-auto-flow: row/)
     expect(CSS).toMatch(/grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/)
     expect(CSS).toMatch(/\.appearance-text-size-control \{[\s\S]*?inline-size: 100%/)
+  })
+
+  it('keeps the text-size row stacked until the label and the six-preset strip both fit', () => {
+    expect(CSS).toMatch(/@container \(max-width: 36rem\) \{[\s\S]*?\.appearance-text-size-row/)
+    expect(CSS).toMatch(/\.appearance-text-size-row[\s\S]*?grid-template-columns: minmax\(0, 1fr\)/)
+    expect(CSS).toMatch(/\.appearance-text-size-row[\s\S]*?justify-self: stretch/)
   })
 })

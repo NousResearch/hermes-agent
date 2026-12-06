@@ -29,10 +29,33 @@ def uncounted_runtime_work(runner):
             + sum(len(mutation_tasks(authority)) + len(side_agents(authority)) for authority in authorities))
 
 
-def managed_worker_units(authority):
+def _authority_profile_name(runner, authority) -> str | None:
+    """Resolve *authority*'s served profile name (`default` for the launch home when multiplexed)."""
+    registry = getattr(runner, 'session_authorities', None)
+    profile_fn = getattr(registry, 'profile_name', None)
+    if callable(profile_fn):
+        with suppress(Exception):
+            name = profile_fn(authority)
+            return name or 'default'
+    return None
+
+
+def managed_worker_units(authority, *, profile: str | None = None):
     """One ``active_work`` entry per live managed worker of *authority*: its session and its own process."""
-    return [{'kind': 'managed', 'session': sid, 'pid': (worker.worker or (worker.process.pid,))[0]}
-            for sid, worker in list(getattr(authority, '_managed_workers', {}).items()) if not worker.closed.is_set()]
+    sessions = getattr(authority, 'sessions', None) or {}
+    out = []
+    for sid, worker in list(getattr(authority, '_managed_workers', {}).items()):
+        if worker.closed.is_set():
+            continue
+        unit = {'kind': 'managed', 'session': sid, 'pid': (worker.worker or (worker.process.pid,))[0]}
+        if profile:
+            unit['profile'] = profile
+        live = sessions.get(sid)
+        route = getattr(live, 'route', None)
+        if route:
+            unit['route'] = route
+        out.append(unit)
+    return out
 
 
 def wedged_managed_turn_count(runner, timeout):
@@ -91,14 +114,18 @@ def uncounted_runtime_work_units(runner):
     running = getattr(runner, '_running_agents', {})
     units = []
     for authority in all_authorities(runner):
-        units.extend(managed_worker_units(authority))
+        profile = _authority_profile_name(runner, authority)
+        units.extend(managed_worker_units(authority, profile=profile))
         workers = getattr(authority, '_managed_workers', {})
-        units.extend({'kind': 'session', 'session': sid, 'route': live.route, 'pid': os.getpid()}
+        units.extend({'kind': 'session', 'session': sid, 'route': live.route, 'pid': os.getpid(),
+                      **({'profile': profile} if profile else {})}
                      for sid, live, _ in executing_sessions(authority)
                      if live.route not in running and sid not in workers)
-        units.extend({'kind': 'mutation', 'task': task.get_name(), 'pid': os.getpid()}
+        units.extend({'kind': 'mutation', 'task': task.get_name(), 'pid': os.getpid(),
+                      **({'profile': profile} if profile else {})}
                      for task in mutation_tasks(authority))
-        units.extend({'kind': 'side_agent', 'thread': thread.name, 'pid': os.getpid()}
+        units.extend({'kind': 'side_agent', 'thread': thread.name, 'pid': os.getpid(),
+                      **({'profile': profile} if profile else {})}
                      for thread, _ in side_agents(authority))
     return units
 

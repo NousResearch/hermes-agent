@@ -44,6 +44,12 @@ def delegation_units(now: float) -> list[dict]:
         unit = {"kind": "delegation", "delegation_id": record.get("delegation_id"),
                 "goal": str(record.get("goal") or "")[:80], "pid": os.getpid(),
                 "session": record.get("parent_session_id") or record.get("session_key") or None}
+        if record.get("parent_session_id"):
+            unit["parent_session_id"] = record["parent_session_id"]
+        if record.get("session_key"):
+            unit["route"] = record["session_key"]
+        if record.get("profile_home"):
+            unit["profile_home"] = record["profile_home"]
         if record.get("dispatched_at"):
             unit["elapsed_s"] = round(now - float(record["dispatched_at"]), 1)
         units.append(unit)
@@ -79,7 +85,9 @@ def queued_notice_units(runner) -> list[dict]:
     events += list(getattr(runner, "_async_notices_in_delivery", ()) or ())
     return [{"kind": "notice", "type": "async_delegation",
              "id": evt.get("delegation_id") or evt.get("session_id"),
-             "session": evt.get("parent_session_id") or evt.get("session_key") or None}
+             "session": evt.get("parent_session_id") or evt.get("session_key") or None,
+             **({"parent_session_id": evt["parent_session_id"]} if evt.get("parent_session_id") else {}),
+             **({"route": evt["session_key"]} if evt.get("session_key") else {})}
             # Only delegation completions: process completion events are re-queued by the shared
             # watcher until their own per-process watcher (counted above) consumes them.
             for evt in events if isinstance(evt, dict) and evt.get("type") == "async_delegation"

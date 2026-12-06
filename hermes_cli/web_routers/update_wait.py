@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 from hermes_cli.sqlite_safe_read import connect_tracked
 from hermes_constants import get_default_hermes_root, get_hermes_home
+from persistence.core.keys import profile_from_session_key_namespace
 
 _log = logging.getLogger("hermes_cli.web_server")
 
@@ -51,13 +52,30 @@ _UPDATE_START_PREFIX = "=== hermes-update started "
 
 
 def parse_session_route(session_key: Optional[str]) -> tuple[Optional[str], Optional[str], Optional[str]]:
-    """Parse ``agent:<profile>:<platform>:<chat_type>:<chat_id>`` into ``(profile, platform, chat_id)``."""
+    """Parse ``agent:<ns>:<platform>:<chat_type>:<chat_id>`` into ``(profile, platform, chat_id)``."""
     if not session_key or not isinstance(session_key, str):
         return None, None, None
     match = _SESSION_ROUTE_RE.match(session_key.strip())
     if not match:
         return None, None, None
-    return match.group(1), match.group(2), match.group(4)
+    return profile_from_session_key_namespace(match.group(1)), match.group(2), match.group(4)
+
+
+def _profile_name_from_home(home: Optional[Any], root_home: Path) -> Optional[str]:
+    """Derive a profile name from *home* relative to *root_home* (`default` for *root_home* itself)."""
+    if not home:
+        return None
+    try:
+        resolved = Path(str(home)).resolve()
+        root_resolved = root_home.resolve()
+    except OSError:
+        return None
+    if resolved == root_resolved:
+        return "default"
+    profiles_dir = root_resolved / "profiles"
+    if resolved.parent == profiles_dir and resolved.name:
+        return resolved.name
+    return None
 
 
 def _profile_home_for_name(profile: Optional[str], root_home: Path) -> Path:
@@ -130,7 +148,7 @@ def _candidate_gateway_homes() -> list[Path]:
     return homes
 
 
-def _raw_active_work_units(homes: list[Path]) -> list[dict[str, Any]]:
+def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str, Any]]:
     """Query live gateways over the control socket, falling back to ``gateway_state.json``."""
     from gateway.control_socket import query_gateway_control
     from gateway.status import read_runtime_status
@@ -138,6 +156,7 @@ def _raw_active_work_units(homes: list[Path]) -> list[dict[str, Any]]:
     units: list[dict[str, Any]] = []
     seen_pids: set[int] = set()
     for home in homes:
+        fallback_profile = _profile_name_from_home(home, root_home)
         answer = None
         with contextlib.suppress(Exception):
             answer = query_gateway_control(home, "active-work", timeout=1.5)
@@ -147,7 +166,9 @@ def _raw_active_work_units(homes: list[Path]) -> list[dict[str, Any]]:
                 continue
             if isinstance(pid, int):
                 seen_pids.add(pid)
-            units.extend(u for u in answer["active_work"] if isinstance(u, dict))
+            for raw in answer["active_work"]:
+                if isinstance(raw, dict):
+                    units.append({**raw, "_gateway_profile": fallback_profile})
             continue
         with contextlib.suppress(Exception):
             record = read_runtime_status(home / "gateway_state.json") or {}
@@ -158,7 +179,9 @@ def _raw_active_work_units(homes: list[Path]) -> list[dict[str, Any]]:
             if isinstance(work, list):
                 if isinstance(pid, int):
                     seen_pids.add(pid)
-                units.extend(u for u in work if isinstance(u, dict))
+                for raw in work:
+                    if isinstance(raw, dict):
+                        units.append({**raw, "_gateway_profile": fallback_profile})
     return units
 
 
@@ -184,17 +207,26 @@ def _enrich_cron_identity(
     return direct_sid, title
 
 
+def _work_identity(unit: dict[str, Any]) -> Optional[str]:
+    """Task-unique identifier preserved through enrichment so sibling subagents/processes stay distinct."""
+    for field in ("delegation_id", "process_id", "job_id", "id", "task", "thread"):
+        value = str(unit.get(field) or "").strip()
+        if value:
+            return value
+    return None
+
+
 def _enrich_delegation_identity(
     unit: dict[str, Any],
-    _profile_home: Path,
-    raw_session: Optional[str],
+    profile_home: Path,
+    raw_route: Optional[str],
     direct_sid: Optional[str],
-    profile: Optional[str],
+    _profile: Optional[str],
 ) -> tuple[Optional[str], Optional[str]]:
     goal = str(unit.get("goal") or "").strip()
     title = goal or f"Subagent {unit.get('delegation_id') or ''}".strip()
-    sid = raw_session if (raw_session and not profile) else direct_sid
-    return sid, title
+    sid, _ = _lookup_session_metadata(profile_home, session_id=direct_sid, session_key=raw_route)
+    return sid or direct_sid, title
 
 
 def _enrich_process_identity(
@@ -227,22 +259,46 @@ _KIND_ENRICHERS: dict[
 def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
     kind = str(unit.get("kind") or "work")
     raw_session = str(unit.get("session") or "").strip() or None
-    profile, platform, chat_id = parse_session_route(raw_session)
-    direct_sid = chat_id if platform == "local" else (raw_session if raw_session and not profile else None)
+    raw_route = str(unit.get("route") or unit.get("session_key") or "").strip() or None
+    parent_sid = str(unit.get("parent_session_id") or "").strip() or None
+
+    route_key = raw_route or raw_session
+    route_profile, platform, chat_id = parse_session_route(route_key)
+    session_profile, session_platform, session_chat_id = (
+        parse_session_route(raw_session) if raw_session != route_key else (route_profile, platform, chat_id)
+    )
+
+    explicit_profile = str(unit.get("profile") or "").strip() or None
+    home_profile = _profile_name_from_home(unit.get("profile_home"), root_home)
+    gateway_profile = str(unit.get("_gateway_profile") or "").strip() or None
+    profile = explicit_profile or route_profile or home_profile or gateway_profile or "default"
+
+    if parent_sid:
+        direct_sid: Optional[str] = parent_sid
+    elif raw_session and not session_profile:
+        direct_sid = raw_session
+    elif session_platform == "local" and session_chat_id:
+        direct_sid = session_chat_id
+    elif platform == "local" and chat_id:
+        direct_sid = chat_id
+    else:
+        direct_sid = None
+
     profile_home = _profile_home_for_name(profile, root_home)
+    lookup_key = route_key if (route_profile or session_profile) else None
 
     enricher = _KIND_ENRICHERS.get(kind)
     session_id, title = (
-        enricher(unit, profile_home, raw_session, direct_sid, profile)
+        enricher(unit, profile_home, lookup_key, direct_sid, profile)
         if enricher is not None
         else (direct_sid, None)
     )
 
     return {
         "kind": kind,
-        "session_key": raw_session,
+        "session_key": lookup_key or raw_session,
         "session_id": session_id,
-        "profile": profile or "default",
+        "profile": profile,
         "title": title,
         "model": unit.get("model"),
         "current_tool": unit.get("current_tool"),
@@ -250,6 +306,7 @@ def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
         "waiting_for_user": bool(unit.get("waiting_for_user")),
         "pid": unit.get("pid"),
         "job_id": unit.get("job_id"),
+        "work_id": _work_identity(unit),
     }
 
 
@@ -257,7 +314,7 @@ def collect_update_active_work() -> list[dict[str, Any]]:
     """Enriched active work units across the served gateway(s) for pre-flight and drain views."""
     homes = _candidate_gateway_homes()
     root_home = homes[0] if homes else get_default_hermes_root(home=get_hermes_home())
-    raw_units = _raw_active_work_units(homes)
+    raw_units = _raw_active_work_units(homes, root_home)
     deduped: list[dict[str, Any]] = []
     seen_keys: set[tuple[Any, ...]] = set()
     for unit in raw_units:
@@ -266,7 +323,8 @@ def collect_update_active_work() -> list[dict[str, Any]]:
         enriched = _enrich_unit(unit, root_home)
         key = (
             enriched["kind"],
-            enriched["session_key"] or enriched["session_id"] or enriched["job_id"] or enriched["title"],
+            enriched["profile"],
+            enriched["work_id"] or enriched["session_key"] or enriched["session_id"] or enriched["title"],
             enriched["pid"],
         )
         if key in seen_keys:

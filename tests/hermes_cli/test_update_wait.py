@@ -19,7 +19,7 @@ def _seed_profile_db(profile_home: Path, session_id: str, title: str, session_ke
     conn = sqlite3.connect(db_path)
     try:
         conn.execute(
-            "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, session_key TEXT, "
+            "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, title TEXT, session_key TEXT, "
             "started_at REAL, last_activity_at REAL)"
         )
         conn.execute(
@@ -256,3 +256,100 @@ def test_annotate_waiting_prompts_handles_empty_units_and_non_iterable_registry(
     assert annotate_waiting_prompts(runner, []) == []
     units = [{"kind": "chat", "session": "s1"}]
     assert annotate_waiting_prompts(runner, units) == [{"kind": "chat", "session": "s1"}]
+
+
+def test_parse_session_route_maps_default_main_and_literal_main_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / ".hermes"
+    main_profile = root / "profiles" / "main"
+    _seed_profile_db(root, "local-def", "Default profile chat")
+    _seed_profile_db(main_profile, "local-main", "Literal main profile chat")
+
+    assert update_wait.parse_session_route("agent:main:local:dm:local-def") == ("default", "local", "local-def")
+    assert update_wait.parse_session_route("agent:main~:local:dm:local-main") == ("main", "local", "local-main")
+
+    monkeypatch.setattr(update_wait, "get_hermes_home", lambda: root)
+    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: root)
+    monkeypatch.setattr(
+        "gateway.control_socket.query_gateway_control",
+        lambda home, verb, **_kw: {
+            "pid": 100,
+            "active_work": [
+                {"kind": "chat", "session": "agent:main:local:dm:local-def", "pid": 100},
+                {"kind": "chat", "session": "agent:main~:local:dm:local-main", "pid": 100},
+            ],
+        },
+    )
+
+    work = update_wait.collect_update_active_work()
+    by_sid = {u["session_id"]: u for u in work}
+    assert by_sid["local-def"]["profile"] == "default"
+    assert by_sid["local-def"]["title"] == "Default profile chat"
+    assert by_sid["local-main"]["profile"] == "main"
+    assert by_sid["local-main"]["title"] == "Literal main profile chat"
+
+
+def test_collect_update_active_work_preserves_named_owners_and_sibling_delegations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / ".hermes"
+    dev_home = root / "profiles" / "dev"
+    _seed_profile_db(dev_home, "local-managed-1", "Managed worker chat")
+    _seed_profile_db(dev_home, "local-exec-1", "Executing session chat")
+    _seed_profile_db(dev_home, "local-parent", "Parent delegation chat")
+
+    monkeypatch.setattr(update_wait, "get_hermes_home", lambda: root)
+    monkeypatch.setattr(update_wait, "get_default_hermes_root", lambda home=None: root)
+    monkeypatch.setattr(
+        "gateway.control_socket.query_gateway_control",
+        lambda home, verb, **_kw: {
+            "pid": 200,
+            "active_work": [
+                {"kind": "managed", "session": "local-managed-1", "profile": "dev", "pid": 201},
+                {
+                    "kind": "session",
+                    "session": "local-exec-1",
+                    "route": "agent:dev:local:dm:local-exec-1",
+                    "pid": 200,
+                },
+                {
+                    "kind": "delegation",
+                    "delegation_id": "del-a",
+                    "parent_session_id": "local-parent",
+                    "session": "local-parent",
+                    "route": "agent:dev:local:dm:local-parent",
+                    "profile_home": str(dev_home),
+                    "goal": "First subagent",
+                    "pid": 200,
+                },
+                {
+                    "kind": "delegation",
+                    "delegation_id": "del-b",
+                    "parent_session_id": "local-parent",
+                    "session": "local-parent",
+                    "route": "agent:dev:local:dm:local-parent",
+                    "profile_home": str(dev_home),
+                    "goal": "Second subagent",
+                    "pid": 200,
+                },
+            ],
+        },
+    )
+
+    work = update_wait.collect_update_active_work()
+    assert len(work) == 4
+    managed = next(u for u in work if u["kind"] == "managed")
+    assert managed["profile"] == "dev"
+    assert managed["session_id"] == "local-managed-1"
+    assert managed["title"] == "Managed worker chat"
+
+    session_unit = next(u for u in work if u["kind"] == "session")
+    assert session_unit["profile"] == "dev"
+    assert session_unit["session_id"] == "local-exec-1"
+    assert session_unit["title"] == "Executing session chat"
+
+    delegations = [u for u in work if u["kind"] == "delegation"]
+    assert len(delegations) == 2
+    assert {d["work_id"] for d in delegations} == {"del-a", "del-b"}
+    assert all(d["profile"] == "dev" and d["session_id"] == "local-parent" for d in delegations)

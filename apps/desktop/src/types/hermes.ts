@@ -1596,6 +1596,7 @@ export interface UpdateActiveWorkUnit {
   waiting_for_user?: boolean
   pid?: number | null
   job_id?: string | null
+  work_id?: string | null
 }
 
 export interface UpdateActiveWorkResponse {

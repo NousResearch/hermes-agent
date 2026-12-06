@@ -142,8 +142,12 @@ def _reopen_orphaned_parent(session_db: Any, session_id: str, store: Any = None)
     if store is None and not callable(orphan_reopener):
         return
     try:
-        if (store.lineage.reopen_orphaned_compression(session_id) if store is not None
-                else orphan_reopener(session_db, session_id)):
+        if store is not None:
+            reopened = store.lineage.reopen_orphaned_compression(session_id)
+        else:
+            assert callable(orphan_reopener)
+            reopened = orphan_reopener(session_db, session_id)
+        if reopened:
             logger.warning("compression recovery: reopened orphaned session=%s with no continuation", session_id)
     except Exception as exc:
         logger.warning("orphaned compression session reopen failed for %s: %s", session_id, exc)
@@ -161,6 +165,7 @@ def _parent_deliberately_ended(session_db: Any, session_id: str, store: Any = No
             record = store.sessions.get(session_id)
             ended_at, end_reason = (None, None) if record is None else (record.ended_at, record.end_reason)
         else:
+            assert callable(reader)
             row = reader(session_id) or {}
             ended_at, end_reason = row.get("ended_at"), row.get("end_reason")
         return ended_at is not None and not is_automatic_end_reason(end_reason)

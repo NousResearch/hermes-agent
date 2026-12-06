@@ -23,6 +23,7 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { activeGatewayConnectionId } from '@/store/gateway'
+import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { notify } from '@/store/notifications'
 import {
   $portalProjectOrderByAgent,
@@ -33,16 +34,27 @@ import {
 } from '@/store/portal-agent-order'
 import {
   $pendingPortalProjectForNewChat,
+  $portalAgentProjects,
+  $portalProjectBackendSupport,
   $portalProjectExpanded,
+  $portalProjectImportDismissed,
+  activePortalProjects,
+  agentPortalProjectsFor,
   armPortalProjectNewChat,
+  dismissPortalProjectImport,
+  legacyPortalProjectImportCandidates,
+  ownerSupportsProjectMembership,
   PORTAL_PROJECT_NAME_MAX,
   type PortalProject,
   setPortalProjectExpanded
 } from '@/store/portal-projects'
+import { $portalProjectImporting, importLegacyPortalProjectMemberships } from '@/store/portal-projects-import'
+import { fetchLocalPortalProjectSessions } from '@/store/portal-projects-local'
 import {
   addPortalProjectFolderSynced,
   deletePortalProjectSynced,
   fetchPortalProjectSessions,
+  loadMorePortalProjectSessions,
   renamePortalProjectSynced,
   setPortalProjectAppearanceSynced
 } from '@/store/portal-projects-sync'
@@ -94,8 +106,11 @@ interface ProjectRowProps {
   /** Reorder state/handlers; absent for a lone project and while the row renames. */
   dragging?: boolean
   dropHover?: boolean
+  hasMore?: boolean
+  loadingMore?: boolean
   moveDownDisabled?: boolean
   moveUpDisabled?: boolean
+  onLoadOlder?: () => void
   onDragEnd?: (event: DragEvent<HTMLDivElement>) => void
   onDragLeave?: (event: DragEvent<HTMLDivElement>) => void
   onDragOver?: (event: DragEvent<HTMLDivElement>) => void
@@ -326,9 +341,13 @@ function ProjectRowHeader({
 
 interface ProjectChatsProps {
   hasDraftHere: boolean
+  hasMore?: boolean
   loading: boolean
   loadingLabel: string
+  loadingMore?: boolean
+  loadOlderLabel: string
   newChatLabel: string
+  onLoadOlder?: () => void
   onStartChat: () => void
   open: boolean
   renderChats: (sessions: SessionInfo[]) => ReactNode
@@ -338,9 +357,13 @@ interface ProjectChatsProps {
 /** The expanded project's chats, or its loading/empty states. */
 function ProjectChats({
   hasDraftHere,
+  hasMore = false,
   loading,
   loadingLabel,
+  loadingMore = false,
+  loadOlderLabel,
   newChatLabel,
+  onLoadOlder,
   onStartChat,
   open,
   renderChats,
@@ -370,11 +393,34 @@ function ProjectChats({
         </div>
       )}
       {sessions.length > 0 ? (
-        renderChats(sessions)
+        <>
+          {renderChats(sessions)}
+          {hasMore && onLoadOlder && (
+            <button
+              className="portal-session-more w-full justify-start"
+              data-slot="portal-project-load-older"
+              disabled={loadingMore}
+              onClick={onLoadOlder}
+              type="button"
+            >
+              {loadingMore ? loadingLabel : loadOlderLabel}
+            </button>
+          )}
+        </>
       ) : loading && !hasDraftHere ? (
         <div className="portal-project-loading" data-slot="portal-project-loading">
           {loadingLabel}
         </div>
+      ) : hasMore && onLoadOlder ? (
+        <button
+          className="portal-session-more w-full justify-start"
+          data-slot="portal-project-load-older"
+          disabled={loadingMore}
+          onClick={onLoadOlder}
+          type="button"
+        >
+          {loadingMore ? loadingLabel : loadOlderLabel}
+        </button>
       ) : !hasDraftHere ? (
         <button className="portal-project-empty-new" onClick={onStartChat} type="button">
           <Plus aria-hidden className="size-3.5" />
@@ -391,8 +437,10 @@ function PortalProjectRow({
   count,
   failed,
   gatewayOpen,
+  hasMore = false,
   hydrated,
   loading,
+  loadingMore = false,
   open,
   owner,
   project,
@@ -408,6 +456,7 @@ function PortalProjectRow({
   onDragOver,
   onDragStart,
   onDrop,
+  onLoadOlder,
   onMove
 }: ProjectRowProps) {
   const { t } = useI18n()
@@ -434,8 +483,21 @@ function PortalProjectRow({
     void fetchPortalProjectSessions(owner, project.id)
   }, [failed, gatewayOpen, hydrated, loading, open, owner, project.backend, project.id, searching])
 
+  // A remote owner still refreshing after its connect would answer lookups unreliably; wait for it.
+  const ownerConnecting = useStoreSelector($hydratingSecondaryConnections, ids =>
+    Boolean(owner.connectionId && ids.has(owner.connectionId))
+  )
+
+  useEffect(() => {
+    if (open && !project.backend && !searching && gatewayOpen && !ownerConnecting) {
+      void fetchLocalPortalProjectSessions(owner, project.id)
+    }
+  }, [gatewayOpen, open, owner, ownerConnecting, project.backend, project.id, searching])
+
   const startChatInProject = () => {
-    armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get())
+    armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {
+      backend: Boolean(project.backend)
+    })
 
     if (project.path) {
       requestStartWorkSession(project.path, undefined, {
@@ -446,7 +508,7 @@ function PortalProjectRow({
         }
       })
     } else {
-      startSimplifiedAgentSession(agent)
+      startSimplifiedAgentSession(agent, { preservePendingProject: true })
     }
 
     requestComposerFocus()
@@ -572,9 +634,13 @@ function PortalProjectRow({
 
       <ProjectChats
         hasDraftHere={hasDraftHere}
+        hasMore={hasMore}
         loading={loading}
         loadingLabel={t.common.loading}
+        loadingMore={loadingMore}
+        loadOlderLabel={t.sidebar.loadOlder}
         newChatLabel={copy.newChat}
+        onLoadOlder={onLoadOlder}
         onStartChat={startChatInProject}
         open={open}
         renderChats={renderChats}
@@ -588,12 +654,15 @@ export interface PortalAgentProjectsProps {
   agent: SimplifiedAgent
   allAgentSessionIds: readonly string[]
   gatewayOpen: boolean
+  onLoadOlderProject?: (projectId: string) => void
   owner: AgentSidebarOwner
   projects: readonly PortalProject[]
   projectCounts?: ReadonlyMap<string, number>
   projectFailed?: ReadonlyMap<string, boolean>
+  projectHasMore?: ReadonlyMap<string, boolean>
   projectHydrated?: ReadonlyMap<string, boolean>
   projectLoading?: ReadonlyMap<string, boolean>
+  projectLoadingMore?: ReadonlyMap<string, boolean>
   sessionsByProject: ReadonlyMap<string, SessionInfo[]>
   searching: boolean
   renderChats: (sessions: SessionInfo[]) => ReactNode
@@ -604,11 +673,14 @@ export function PortalAgentProjects({
   agent,
   allAgentSessionIds,
   gatewayOpen,
+  onLoadOlderProject,
   owner,
   projectCounts,
   projectFailed,
+  projectHasMore,
   projectHydrated,
   projectLoading,
+  projectLoadingMore,
   projects,
   renderChats,
   searching,
@@ -616,14 +688,24 @@ export function PortalAgentProjects({
 }: PortalAgentProjectsProps) {
   const expanded = useStore($portalProjectExpanded)
   const projectOrder = useStore($portalProjectOrderByAgent)
+  const allProjects = useStore($portalAgentProjects)
+  const backendSupport = useStore($portalProjectBackendSupport)
+  const importDismissed = useStore($portalProjectImportDismissed)
+  const importing = useStore($portalProjectImporting)
+  const copy = usePortalProjectsCopy()
   const [dragProject, setDragProject] = useState<null | string>(null)
   const [dropTarget, setDropTarget] = useState<null | string>(null)
   const ownerKey = agentSidebarKey(owner)
-  const ordered = sortPortalProjects(projects, projectOrder[ownerKey])
+  const ordered = sortPortalProjects(activePortalProjects(projects), projectOrder[ownerKey])
   const keys = ordered.map(project => project.id)
   const reorderable = keys.length > 1
+  const entry = agentPortalProjectsFor(allProjects, owner)
+  const backendSupported = ownerSupportsProjectMembership(owner, undefined, backendSupport)
+  const legacyCandidates = legacyPortalProjectImportCandidates(entry, backendSupported)
+  const showImportBanner = !searching && legacyCandidates.length > 0 && !importDismissed[ownerKey]
+  const isImporting = Boolean(importing[ownerKey])
 
-  if (projects.length === 0) {
+  if (ordered.length === 0 && !showImportBanner) {
     return null
   }
 
@@ -705,11 +787,35 @@ export function PortalAgentProjects({
 
   return (
     <div className="portal-agent-projects" data-slot="portal-agent-projects">
+      {showImportBanner && (
+        <div className="portal-project-import-banner" data-slot="portal-project-import-banner" role="region">
+          <span className="portal-project-import-text">{copy.importPrompt(legacyCandidates.length)}</span>
+          <div className="portal-project-import-actions">
+            <Button
+              disabled={isImporting}
+              onClick={() => void importLegacyPortalProjectMemberships(owner)}
+              size="xs"
+              variant="secondary"
+            >
+              {isImporting ? copy.importSyncing : copy.importSync}
+            </Button>
+            <Button
+              disabled={isImporting}
+              onClick={() => dismissPortalProjectImport(owner)}
+              size="xs"
+              variant="ghost"
+            >
+              {copy.importDismiss}
+            </Button>
+          </div>
+        </div>
+      )}
       {ordered.map((project, index) => {
         const chats = sessionsByProject.get(project.id) ?? []
         const count = projectCounts?.get(project.id) ?? chats.length
+        const hasMore = projectHasMore?.get(project.id) ?? false
 
-        if (searching && chats.length === 0) {
+        if (searching && chats.length === 0 && !hasMore) {
           return null
         }
 
@@ -725,9 +831,11 @@ export function PortalAgentProjects({
             dropHover={order.dropHover}
             failed={projectFailed?.get(project.id) ?? false}
             gatewayOpen={gatewayOpen}
+            hasMore={hasMore}
             hydrated={projectHydrated?.get(project.id) ?? !project.backend}
             key={project.id}
             loading={projectLoading?.get(project.id) ?? false}
+            loadingMore={projectLoadingMore?.get(project.id) ?? false}
             moveDownDisabled={order.moveDownDisabled}
             moveUpDisabled={order.moveUpDisabled}
             onDragEnd={reorderable ? order.onDragEnd : undefined}
@@ -735,6 +843,13 @@ export function PortalAgentProjects({
             onDragOver={reorderable ? order.onDragOver : undefined}
             onDragStart={reorderable ? order.onDragStart : undefined}
             onDrop={reorderable ? order.onDrop : undefined}
+            onLoadOlder={() => {
+              if (onLoadOlderProject) {
+                onLoadOlderProject(project.id)
+              } else {
+                void loadMorePortalProjectSessions(owner, project.id)
+              }
+            }}
             onMove={order.onMove}
             open={open}
             owner={owner}

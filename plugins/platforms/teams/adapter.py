@@ -48,10 +48,23 @@ def _probe_teams_sdk_available() -> bool:
 
 TEAMS_SDK_AVAILABLE = _probe_teams_sdk_available()
 # SDK symbols stay None until check_teams_requirements() binds them (via _SDK_IMPORTS below).
-ClientOptions = App = ActivityContext = MessageActivity = ConversationReference = None  # type: ignore[assignment,misc]
-TypingActivityInput = AdaptiveCardInvokeActivity = AdaptiveCardActionCardResponse = None  # type: ignore[assignment,misc]
-AdaptiveCardActionMessageResponse = AdaptiveCardInvokeResponse = InvokeResponse = None  # type: ignore[assignment,misc]
-HttpRequest = HttpResponse = HttpRouteHandler = AdaptiveCard = ExecuteAction = TextBlock = None  # type: ignore[assignment,misc]
+ClientOptions: Any = None
+App: Any = None
+ActivityContext: Any = None
+MessageActivity: Any = None
+ConversationReference: Any = None
+TypingActivityInput: Any = None
+AdaptiveCardInvokeActivity: Any = None
+AdaptiveCardActionCardResponse: Any = None
+AdaptiveCardActionMessageResponse: Any = None
+AdaptiveCardInvokeResponse: Any = None
+InvokeResponse: Any = None
+HttpRequest: Any = None
+HttpResponse: Any = None
+HttpRouteHandler: Any = None
+AdaptiveCard: Any = None
+ExecuteAction: Any = None
+TextBlock: Any = None
 HttpMethod = str  # type: ignore[assignment,misc]
 
 from gateway.config import Platform, PlatformConfig
@@ -282,11 +295,12 @@ def _suppress_third_party_dotenv() -> Iterator[None]:
     if original is None:
         yield
         return
-    _dotenv.load_dotenv = lambda *args, **kwargs: False  # type: ignore[assignment]
+    dotenv_mod: Any = _dotenv
+    dotenv_mod.load_dotenv = lambda *args, **kwargs: False
     try:
         yield
     finally:
-        _dotenv.load_dotenv = original  # type: ignore[assignment]
+        dotenv_mod.load_dotenv = original
 
 
 def check_teams_requirements() -> bool:
@@ -622,6 +636,8 @@ class TeamsAdapter(BasePlatformAdapter):
 
     async def _send_via_conv_ref(self, chat_id: str, activity: Any, fallback: Any) -> Any:
         """Send ``activity`` through the cached ConversationReference, else ``App.send(fallback)``."""
+        if self._app is None:
+            raise RuntimeError("Teams app not initialized")
         conv_ref = self._conv_refs.get(chat_id)
         if conv_ref:
             result = await self._app.activity_sender.send(activity, conv_ref)

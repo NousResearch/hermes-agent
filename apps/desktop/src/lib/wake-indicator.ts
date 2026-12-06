@@ -1,3 +1,5 @@
+import { atom } from 'nanostores'
+
 export type WakeIndicatorState = 'capturing' | 'detected' | 'hidden'
 
 export type WakeIndicatorVoiceStatus = 'idle' | 'listening' | 'speaking' | 'thinking' | 'transcribing'
@@ -15,9 +17,14 @@ function pushState(state: WakeIndicatorState): void {
   window.hermesDesktop?.wakeIndicator?.setState(state)
 }
 
+/** How many wake detections this window has seen. A counter, not a mirror of any listener state:
+ *  surfaces that only want to report the event (the Portal composer's metrics) subscribe to edges. */
+export const $wakeDetectedCount = atom(0)
+
 export function activateWakeIndicator(): void {
   wakeStartedConversation = true
   voiceConversationStarted = false
+  $wakeDetectedCount.set($wakeDetectedCount.get() + 1)
   pushState('detected')
 }
 

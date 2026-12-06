@@ -1321,6 +1321,24 @@
       }
     },
     {
+      "name": "groups.members.update",
+      "summary": "Replace the local roster of an idle hosted room while preserving the room and its history.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsMembersUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsRenameResult"
+        }
+      }
+    },
+    {
       "name": "groups.peer.invite",
       "summary": "Mint one target-issued room/profile grant for a prospective room home.",
       "params": [
@@ -1844,7 +1862,7 @@
     },
     {
       "name": "mcp.catalog",
-      "summary": "Curated MCP presets with per-profile installed/enabled state and the env keys each needs.",
+      "summary": "Deprecated: always ``{servers: []}`` (the bundled MCP catalog is gone); removed next release.",
       "params": [
         {
           "name": "params",
@@ -1862,7 +1880,7 @@
     },
     {
       "name": "mcp.servers.add",
-      "summary": "Add a server to the profile's config from a catalog preset and/or an explicit config.",
+      "summary": "Add a server to the profile's config from a CLI preset and/or an explicit config.",
       "params": [
         {
           "name": "params",
@@ -2024,12 +2042,12 @@
     },
     {
       "name": "mcp.servers.test",
-      "summary": "Connect, list tools, disconnect \u2014 an OAuth server with no token on disk is reported as not ok.",
+      "summary": "Return live server tools when connected (unless refresh=true), else probe; OAuth without token is not ok.",
       "params": [
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/McpServerNameParams"
+            "$ref": "#/components/schemas/McpServersTestParams"
           }
         }
       ],
@@ -8805,37 +8823,6 @@
         "title": "CanonicalConfigSetParams",
         "type": "object"
       },
-      "CanonicalControlParams": {
-        "additionalProperties": false,
-        "properties": {
-          "profile": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Profile"
-          },
-          "session_id": {
-            "title": "Session Id",
-            "type": "string"
-          },
-          "execution_generation": {
-            "title": "Execution Generation",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "session_id",
-          "execution_generation"
-        ],
-        "title": "CanonicalControlParams",
-        "type": "object"
-      },
       "CanonicalCorrectionAck": {
         "additionalProperties": false,
         "properties": {
@@ -8994,6 +8981,18 @@
             ],
             "default": null,
             "title": "Row Cwd"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
           },
           "model": {
             "anyOf": [
@@ -9494,6 +9493,49 @@
           "grant"
         ],
         "title": "CanonicalGroupsPeerRevokeParams",
+        "type": "object"
+      },
+      "CanonicalInterruptParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "hold_queue": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hold Queue"
+          }
+        },
+        "required": [
+          "session_id",
+          "execution_generation"
+        ],
+        "title": "CanonicalInterruptParams",
         "type": "object"
       },
       "CanonicalListParams": {
@@ -11225,6 +11267,32 @@
         "title": "CanonicalSessionListRow",
         "type": "object"
       },
+      "CanonicalSessionParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "CanonicalSessionParams",
+        "type": "object"
+      },
       "CanonicalSessionRef": {
         "additionalProperties": false,
         "properties": {
@@ -11358,6 +11426,18 @@
             },
             "title": "Pending",
             "type": "array"
+          },
+          "queue_held": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Queue Held"
           },
           "prompts": {
             "items": {
@@ -12043,6 +12123,11 @@
             "title": "Unattended",
             "type": "boolean"
           },
+          "hermes_launched": {
+            "default": false,
+            "title": "Hermes Launched",
+            "type": "boolean"
+          },
           "surface": {
             "anyOf": [
               {
@@ -12380,7 +12465,7 @@
       },
       "ChangeSignalPayload": {
         "additionalProperties": true,
-        "description": "``change_watcher._CHANGE_WATCHES`` payload fn \u2014 ``{}`` for every watch except pet.changed.",
+        "description": "``change_watcher._CHANGE_WATCHES`` payload fn \u2014 ``{}`` for every watch except pet/groups/sessions/projects.",
         "properties": {},
         "title": "ChangeSignalPayload",
         "type": "object"
@@ -12802,6 +12887,11 @@
           "client_activity": {
             "default": false,
             "title": "Client Activity",
+            "type": "boolean"
+          },
+          "project_sessions_paging": {
+            "default": false,
+            "title": "Project Sessions Paging",
             "type": "boolean"
           }
         },
@@ -19008,11 +19098,34 @@
       },
       "ErrorPayload": {
         "additionalProperties": false,
-        "description": "Every ``_emit(\"error\", \u2026)`` site sets exactly ``message``.",
+        "description": "Session-level error event (``tui_gateway/session_registry.py`` and pre-turn refusals).",
         "properties": {
           "message": {
             "title": "Message",
             "type": "string"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Code"
+          },
+          "error_surface": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorSurface"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -20835,6 +20948,50 @@
           "authority"
         ],
         "title": "GroupsLogResult",
+        "type": "object"
+      },
+      "GroupsMembersUpdateParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/RoomMemberInput"
+            },
+            "title": "Members",
+            "type": "array"
+          }
+        },
+        "required": [
+          "room_id",
+          "event_id",
+          "expected_revision",
+          "members"
+        ],
+        "title": "GroupsMembersUpdateParams",
         "type": "object"
       },
       "GroupsPeerInviteParams": {
@@ -24389,6 +24546,29 @@
           "description": {
             "title": "Description",
             "type": "string"
+          },
+          "schema_chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Schema Chars"
+          },
+          "annotations": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpToolAnnotations"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -24462,7 +24642,7 @@
       },
       "McpServerRuntimeRow": {
         "additionalProperties": false,
-        "description": "Safe projection of ``tools.mcp.discovery.get_mcp_status`` rows.",
+        "description": "Safe projection of ``tools.mcp.manager.get_mcp_status`` rows.",
         "properties": {
           "name": {
             "title": "Name",
@@ -24678,6 +24858,18 @@
             ],
             "default": null,
             "title": "Plugin"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
           }
         },
         "required": [
@@ -24693,7 +24885,7 @@
       },
       "McpServersAddParams": {
         "additionalProperties": false,
-        "description": "``preset`` (catalog id) and/or ``config`` (url/command/args/env/headers/auth/tools); a\n``bearer_token`` is written to the profile's .env, only the header template persists.",
+        "description": "``preset`` (a CLI preset name) and/or ``config`` (url/command/args/env/headers/auth/tools); a\n``bearer_token`` is written to the profile's .env, only the header template persists.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -24907,6 +25099,37 @@
         "title": "McpServersStatusResult",
         "type": "object"
       },
+      "McpServersTestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "refresh": {
+            "default": false,
+            "title": "Refresh",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "McpServersTestParams",
+        "type": "object"
+      },
       "McpServersTestResult": {
         "additionalProperties": false,
         "description": "``ok: false`` carries ``error``; ``prompts`` / ``resources`` are only counted on success.",
@@ -24981,6 +25204,61 @@
           "oauth_needed"
         ],
         "title": "McpServersTestResult",
+        "type": "object"
+      },
+      "McpToolAnnotations": {
+        "additionalProperties": false,
+        "properties": {
+          "readOnlyHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Readonlyhint"
+          },
+          "destructiveHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Destructivehint"
+          },
+          "idempotentHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Idempotenthint"
+          },
+          "openWorldHint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Openworldhint"
+          }
+        },
+        "title": "McpToolAnnotations",
         "type": "object"
       },
       "MessageCompletePayload": {
@@ -25699,6 +25977,18 @@
             "default": false,
             "title": "Daybreak",
             "type": "boolean"
+          },
+          "context_window": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Context Window"
           },
           "reasoning": {
             "title": "Reasoning",
@@ -31991,6 +32281,66 @@
         "title": "ProfileSessionPreview",
         "type": "object"
       },
+      "ProfileSessionsChangePayload": {
+        "additionalProperties": false,
+        "description": "Per-profile delta inside a ``sessions.changed`` broadcast.",
+        "properties": {
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "session_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Ids"
+          },
+          "deleted_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deleted Ids"
+          },
+          "full_refresh": {
+            "default": false,
+            "title": "Full Refresh",
+            "type": "boolean"
+          },
+          "tree_changed": {
+            "default": false,
+            "title": "Tree Changed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "profile",
+          "seq"
+        ],
+        "title": "ProfileSessionsChangePayload",
+        "type": "object"
+      },
       "ProfileWorkerSession": {
         "additionalProperties": false,
         "description": "Newest kanban/tool worker row, so rosters can show a profile as working.",
@@ -33351,6 +33701,18 @@
             },
             "title": "Sessions",
             "type": "array"
+          },
+          "sessionCount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sessioncount"
           }
         },
         "required": [
@@ -33458,6 +33820,45 @@
             },
             "title": "Sessionids",
             "type": "array"
+          },
+          "hasMore": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hasmore"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Nextcursor"
+          },
+          "shelfSessions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProjectTreeSession"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shelfsessions"
           }
         },
         "required": [
@@ -33662,6 +34063,18 @@
             ],
             "default": null,
             "title": "Git Repo Root"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
           },
           "parent_session_id": {
             "anyOf": [
@@ -33894,6 +34307,68 @@
           "id"
         ],
         "title": "ProjectsArchiveParams",
+        "type": "object"
+      },
+      "ProjectsChangedPayload": {
+        "additionalProperties": true,
+        "description": "``change_watcher._projects_changed_payload``: names affected profile(s) and monotonic\nper-profile ``seq`` when ``projects.db`` moves. Empty ``{}`` remains valid for older gateways.",
+        "properties": {
+          "profiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profiles"
+          },
+          "profile_seqs": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile Seqs"
+          },
+          "full_refresh": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Full Refresh"
+          },
+          "broadcast_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Broadcast Id"
+          }
+        },
+        "title": "ProjectsChangedPayload",
         "type": "object"
       },
       "ProjectsCreateParams": {
@@ -34190,6 +34665,45 @@
             ],
             "default": null,
             "title": "Session Limit"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cursor"
+          },
+          "pinned_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pinned Ids"
           }
         },
         "required": [
@@ -34372,6 +34886,33 @@
             ],
             "default": null,
             "title": "Session Limit"
+          },
+          "per_project_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Per Project Limit"
+          },
+          "pinned_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pinned Ids"
           }
         },
         "title": "ProjectsTreeParams",
@@ -40997,7 +41538,7 @@
       },
       "SessionPruneParams": {
         "additionalProperties": false,
-        "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them) or ``never_active_days`` (``--never-active``).",
+        "description": "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the\ndashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's\ndelete-empty sweep).",
         "properties": {
           "filters": {
             "anyOf": [
@@ -41023,6 +41564,33 @@
             ],
             "default": null,
             "title": "Never Active Days"
+          },
+          "ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ids"
+          },
+          "empty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Empty"
           }
         },
         "title": "SessionPruneParams",
@@ -41058,6 +41626,21 @@
             ],
             "default": null,
             "title": "Skipped"
+          },
+          "skipped_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Skipped Ids"
           }
         },
         "required": [
@@ -42643,6 +43226,138 @@
           "cwd"
         ],
         "title": "SessionWorkspaceMoveResult",
+        "type": "object"
+      },
+      "SessionWorktree": {
+        "additionalProperties": false,
+        "description": "One checkout a lane of the conversation worked in (``agent/session_worktrees.py``).",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Branch"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "subagent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Subagent Id"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal"
+          }
+        },
+        "required": [
+          "path",
+          "repo"
+        ],
+        "title": "SessionWorktree",
+        "type": "object"
+      },
+      "SessionWorktreesResult": {
+        "additionalProperties": false,
+        "properties": {
+          "worktrees": {
+            "items": {
+              "$ref": "#/components/schemas/SessionWorktree"
+            },
+            "title": "Worktrees",
+            "type": "array"
+          }
+        },
+        "title": "SessionWorktreesResult",
+        "type": "object"
+      },
+      "SessionsChangedPayload": {
+        "additionalProperties": true,
+        "description": "``change_watcher._sessions_changed_payload``: names affected profile(s), monotonic\nper-profile ``seq``, and changed/deleted ``session_id``s (or ``full_refresh: true`` when\nrows cannot be attributed individually). All fields are optional so legacy empty ``{}``\npayloads remain valid in both directions.",
+        "properties": {
+          "profiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profiles"
+          },
+          "changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ProfileSessionsChangePayload"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Changes"
+          },
+          "full_refresh": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Full Refresh"
+          },
+          "broadcast_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Broadcast Id"
+          }
+        },
+        "title": "SessionsChangedPayload",
         "type": "object"
       },
       "SetupBeat": {
@@ -45973,6 +46688,13 @@
             "default": 0,
             "title": "Background",
             "type": "integer"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/SubagentRosterTask"
+            },
+            "title": "Tasks",
+            "type": "array"
           }
         },
         "required": [
@@ -45993,6 +46715,35 @@
           }
         },
         "title": "SubagentRosterResult",
+        "type": "object"
+      },
+      "SubagentRosterTask": {
+        "additionalProperties": false,
+        "description": "One live top-level child on ``subagent.roster`` (sidebar hover/focus popover).",
+        "properties": {
+          "subagent_id": {
+            "title": "Subagent Id",
+            "type": "string"
+          },
+          "goal": {
+            "title": "Goal",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SubagentStatus"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "subagent_id",
+          "goal",
+          "status",
+          "started_at"
+        ],
+        "title": "SubagentRosterTask",
         "type": "object"
       },
       "SubagentSnapshot": {
@@ -51922,6 +52673,24 @@
       }
     },
     {
+      "name": "prompt.resume_queue",
+      "summary": "Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalSessionHandle"
+        }
+      }
+    },
+    {
       "name": "prompt.steer_queued",
       "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
       "params": [
@@ -52126,7 +52895,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/CanonicalControlParams"
+            "$ref": "#/components/schemas/CanonicalInterruptParams"
           }
         }
       ],
@@ -52175,7 +52944,7 @@
     },
     {
       "name": "session.prune",
-      "summary": "Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners.",
+      "summary": "Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones.",
       "params": [
         {
           "name": "params",
@@ -52278,6 +53047,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/StoredTranscriptResult"
+        }
+      }
+    },
+    {
+      "name": "session.worktrees",
+      "summary": "The git checkouts this conversation and its subagents ran commands or edited files in, one row per (folder, lane); folders that no longer exist are omitted.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionWorktreesResult"
         }
       }
     },
@@ -53183,12 +53970,12 @@
     },
     {
       "name": "projects.changed",
-      "summary": "projects.db moved; refetch the project list + tree.",
+      "summary": "projects.db moved; names affected profile(s) (empty {} = legacy full refresh).",
       "params": [
         {
           "name": "payload",
           "schema": {
-            "$ref": "#/components/schemas/ChangeSignalPayload"
+            "$ref": "#/components/schemas/ProjectsChangedPayload"
           }
         }
       ]
@@ -53327,12 +54114,12 @@
     },
     {
       "name": "sessions.changed",
-      "summary": "state.db moved; refetch the session list.",
+      "summary": "state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh).",
       "params": [
         {
           "name": "payload",
           "schema": {
-            "$ref": "#/components/schemas/ChangeSignalPayload"
+            "$ref": "#/components/schemas/SessionsChangedPayload"
           }
         }
       ]

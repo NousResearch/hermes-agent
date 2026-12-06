@@ -130,7 +130,7 @@ def _spawn(authority, ref, task_id, event_type, body, extra=None, holder=None):
     the restart wait, the shutdown drain, the SessionDB close gate and idle exit
     (``session_runtime_workers.uncounted_runtime_work``), and profile retirement interrupts
     ``holder[0]`` (the side agent, once built) and joins the thread."""
-    from gateway.session_runtime_workers import persist_work_count
+    from gateway.session_runtime_workers import persist_work_count, publish_work_count
     extra = extra or {}
     ledger = getattr(authority, '_side_agents', None)
     if ledger is None:
@@ -170,7 +170,7 @@ def _spawn(authority, ref, task_id, event_type, body, extra=None, holder=None):
     except BaseException:
         ledger.pop(thread, None)
         raise
-    persist_work_count(authority)
+    publish_work_count(authority)
     return {'task_id': task_id}
 
 

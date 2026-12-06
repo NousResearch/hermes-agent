@@ -1,4 +1,6 @@
-"""The install/update E2E leg wrapper retries a failed leg once, from a clean workroot.
+"""The install/update E2E leg wrapper retries a leg a network fault failed once, from a clean workroot.
+
+Any other failure is not retried: a retry of a deterministic red only doubles the time to it.
 
 Drives tests/install/e2e-assets/leg_retry.py as the workflows do, with a fake phase
 driver standing in for windows-e2e.ps1 / macos-desktop-e2e.sh / installer-script-e2e.sh.
@@ -21,10 +23,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 LEG_RETRY = ROOT / "tests" / "install" / "e2e-assets" / "leg_retry.py"
 
-# One phase of a fake leg. It counts its runs, logs into the evidence dir, and fails, passes,
-# or classifies a known failure as FAKE_PLAN says for this run of this phase. A first failure
-# leaves a process behind, as a crashed install leaves its gateway; its command line names
-# nothing of the leg, so only the phase's own process tree identifies it.
+# One phase of a fake leg. It counts its runs, logs into the evidence dir, and passes, fails on
+# a network fault ("flake", printing the release CDN's expired-redirect error the canaries hit),
+# fails on an assertion ("fail"), or classifies a known failure, as FAKE_PLAN says for this run
+# of this phase. A first failure leaves a process behind, as a crashed install leaves its
+# gateway; its command line names nothing of the leg, so only the phase's own process tree
+# identifies it.
 DRIVER = r'''
 import json, os, subprocess, sys
 from pathlib import Path
@@ -41,11 +45,23 @@ with open(os.environ["GITHUB_OUTPUT"], "a") as out:
     out.write(f"{phase}_run={seen[phase]}\n")
     if outcome == "known":
         out.write("known_failure=fixture-known\n")
-if outcome == "fail" and seen[phase] == 1:
+if outcome in ("fail", "flake") and seen[phase] == 1:
     gateway = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     (work / "gateway.pid").write_text(str(gateway.pid))
-sys.exit(1 if outcome == "fail" else 0)
+if outcome == "flake":
+    print("HTTPError: Response code 618 (jwt:expired) for https://release-assets.githubusercontent.com/kit.zip")
+elif outcome == "fail":
+    print("E2E ASSERTION FAILED: the fixture's own check")
+elif outcome == "fail-after-survived-faults":
+    # A download that hit a fault and was retried, then a fault far above the last lines.
+    print("curl: (22) The requested URL returned error: 503")
+    for n in range(700):
+        print(f"build output {n}")
+    print("::warning::download of https://x failed (Error 618 jwt:expired); retrying in 10s")
+    print("E2E ASSERTION FAILED: the fixture's own check")
+print("phase", phase, "ends", outcome, flush=True)
+sys.exit(1 if outcome in ("fail", "flake", "fail-after-survived-faults") else 0)
 '''
 
 
@@ -84,8 +100,11 @@ def _flaky_leg_stops_only_its_own_processes(tmp_path: Path):
     outsider = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", str(tmp_path / "work")],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        result, paths = _leg(tmp_path, {"upgrade": ["fail", "pass"]})
+        result, paths = _leg(tmp_path, {"upgrade": ["flake", "pass"]})
         assert result.returncode == 0, result.stdout + result.stderr
+        # The phases' console output still reaches the job log, and the retry names its cause.
+        assert "phase upgrade ends flake" in result.stdout and "phase upgrade ends pass" in result.stdout
+        assert "on a network fault: HTTPError: Response code 618 (jwt:expired)" in result.stdout
         assert not _alive(int((paths["work"] / "gateway.pid").read_text(encoding="utf-8-sig"))), \
             "the failed pass's leftover process survived into the retry"
         assert _alive(outsider.pid), "the cleanup killed a process the leg never started"
@@ -119,7 +138,7 @@ def test_a_leg_that_fails_once_reruns_every_phase_from_a_clean_workroot_and_is_f
 @pytest.mark.platforms("posix")
 def test_a_leg_that_fails_twice_fails_and_a_known_failure_is_never_retried(tmp_path):
     (tmp_path / "red").mkdir()
-    red, paths = _leg(tmp_path / "red", {"install": ["fail", "fail"]})
+    red, paths = _leg(tmp_path / "red", {"install": ["flake", "flake"]})
     assert red.returncode == 1
     assert json.loads(paths["counts"].read_text(encoding="utf-8-sig")) == {"stage": 2, "install": 2}
     assert "FLAKY" not in paths["summary"].read_text(encoding="utf-8-sig") and "failed on both attempts" in red.stdout
@@ -131,6 +150,34 @@ def test_a_leg_that_fails_twice_fails_and_a_known_failure_is_never_retried(tmp_p
     assert json.loads(paths["counts"].read_text(encoding="utf-8-sig")) == {"stage": 1, "install": 1, "upgrade": 1}
     assert "known_failure=fixture-known" in paths["output"].read_text(encoding="utf-8-sig").splitlines()
     assert not (paths["logs"] / "attempt-1").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_a_leg_that_fails_on_anything_but_a_network_fault_fails_at_once_without_a_retry(tmp_path):
+    result, paths = _leg(tmp_path, {"install": ["fail", "pass"]})
+    assert result.returncode == 1, result.stdout + result.stderr
+    # The pass that would have gone green never ran: the failure was not a network fault.
+    assert json.loads(paths["counts"].read_text(encoding="utf-8-sig")) == {"stage": 1, "install": 1}
+    assert "not retried" in result.stdout and "E2E ASSERTION FAILED: the fixture's own check" in result.stdout
+    assert "not retried" in paths["summary"].read_text(encoding="utf-8-sig")
+    assert not (paths["logs"] / "attempt-1").exists() and "FLAKY" not in result.stdout
+    assert not _alive(int((paths["work"] / "gateway.pid").read_text(encoding="utf-8-sig"))), \
+        "the failed phase's leftover process outlived the leg"
+
+
+@pytest.mark.platforms("posix")
+def test_only_a_fault_in_the_last_lines_that_was_not_retried_away_earns_a_retry(tmp_path):
+    result, paths = _leg(tmp_path, {"install": ["fail-after-survived-faults", "pass"]})
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert json.loads(paths["counts"].read_text(encoding="utf-8-sig")) == {"stage": 1, "install": 1}
+    assert "not retried" in result.stdout
+
+
+def test_a_progress_meter_redrawn_with_bare_carriage_returns_stays_one_judged_line(tmp_path):
+    console = tmp_path / "console"
+    console.write_bytes(b"curl: (22) The requested URL returned error: 503\n"
+                        + b"".join(b"\r %3d%%" % (n % 100) for n in range(1000)) + b"\nE2E step failed\n")
+    assert _leg_retry_module().transient_signature(console) == "curl: (22) The requested URL returned error: 503"
 
 
 ASSETS = ROOT / "tests" / "install" / "e2e-assets"
@@ -159,7 +206,7 @@ def test_a_retried_leg_keeps_the_running_recorders_state_so_the_recording_still_
                        env=leg_env, check=True, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     try:
-        result, paths = _leg(tmp_path, {"install": ["fail", "pass"]}, env=env, prepare=start_recorder)
+        result, paths = _leg(tmp_path, {"install": ["flake", "pass"]}, env=env, prepare=start_recorder)
         assert result.returncode == 0, result.stdout + result.stderr
         # The action's stop step after the passing retry.
         stop = subprocess.run(["bash", str(ASSETS / "record-stop.sh"), str(paths["logs"] / "recording.mkv")],
@@ -217,6 +264,7 @@ if phase == "install" and seen[phase] == 1:
         sys.exit(f"the fake gateway exited {gateway.returncode} before it listened")
     start = get_process_start_time(gateway.pid) + int(os.environ.get("FAKE_START_SKEW", "0"))
     (home / "gateway.pid").write_text(json.dumps({"pid": gateway.pid, "start_time": start}))
+    print("curl: (22) The requested URL returned error: 503")
     sys.exit(1)
 '''
 
@@ -314,7 +362,7 @@ def test_a_windows_phase_that_cannot_join_its_job_is_killed_and_every_handle_clo
     owners._ctypes, owners._kernel32, owners._ntdll = Ctypes(), Kernel32(), Ntdll()
 
     with pytest.raises(OSError):
-        owners.start(["phase"], {})
+        owners.start(["phase"], {}, None)
     names = [call[0] for call in calls]
     # The suspended child never made it into the job, so nothing else would ever stop it.
     assert "kill" in names and names.index("kill") < names.index("wait"), names

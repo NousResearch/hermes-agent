@@ -13,7 +13,7 @@ import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
 import { $voiceLiveStatus, selectedVoiceChatMode, setVoiceChatMode } from '@/store/voice-live'
 
-const VOICE_SETTINGS_ROUTE = '/settings?tab=config:voice'
+const VOICE_SETTINGS_ROUTE = '/settings?tab=config:voice&full=1'
 /**
  * Which engine the next voice conversation mounts: the chained
  * speech-to-text → Hermes → speech loop, or GPT-Live delegating to Hermes.

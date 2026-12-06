@@ -5,7 +5,6 @@ import { useStore } from '@nanostores/react'
 import {
   type ComponentProps,
   type Dispatch,
-  type KeyboardEvent,
   type ReactNode,
   type SetStateAction,
   useEffect,
@@ -56,6 +55,7 @@ import type { ChatSidebar } from '../index'
 import { ProjectDialog } from '../project-dialog'
 import { WorktreeDialog } from '../projects/worktree-dialog'
 import { $sessionListPinDragging } from '../reorderable-list'
+import { moveRowFocus } from '../row-focus'
 import { SidebarLoadErrorState, SidebarSessionSkeletons, SidebarStorageCorruptNotice } from '../section-states'
 import { SimplifiedAgentList } from '../simplified-agent-list'
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
@@ -95,34 +95,6 @@ function ownerBucketKey(connectionId: string | null | undefined, profile: string
 
 /** Shared empty list: a machine with no chats keeps one reference across renders. */
 const NO_SESSION_IDS: readonly string[] = []
-
-const ROW_STEP: Record<string, (index: number, count: number) => number> = {
-  ArrowDown: (index, count) => Math.min(index + 1, count - 1),
-  ArrowUp: index => Math.max(index - 1, 0),
-  Home: () => 0,
-  End: (_, count) => count - 1
-}
-
-/** Arrow keys walk the visible rows (sections, machines, agents, chats); Tab still reaches row actions. */
-export function moveRowFocus(event: KeyboardEvent<HTMLElement>) {
-  const step = ROW_STEP[event.key]
-  const target = event.target as HTMLElement
-
-  if (!step || target.dataset.slot !== 'row-button') {
-    return
-  }
-
-  const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-slot="row-button"]')].filter(
-    row => !row.closest('[hidden], [inert]')
-  )
-
-  const next = rows[step(rows.indexOf(target), rows.length)]
-
-  if (next && next !== target) {
-    event.preventDefault()
-    next.focus()
-  }
-}
 
 interface PortalSidebarListStatesProps {
   empty: boolean

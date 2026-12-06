@@ -57,6 +57,7 @@ import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings 
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
+import { WINDOW_ROWS_AT, WindowedRows } from './windowed-rows'
 
 /** An agent card's cap: its most recent chats, stepped "Show more" (+10) and paired "Show less". */
 export interface SessionListCap {
@@ -762,17 +763,26 @@ export function SimplifiedSessionList({
     // Which way this list carries a chat out of it — onto Pinned, or out of it: one or the other.
     const outside = unpinnable ? unpinDrop : pinnable ? pinDrop : undefined
 
-    const list = rows.map((row, index) => (
+    const renderRow = (index: number) => (
       <Row
         {...props}
         key={keys[index]}
         now={now}
         onMove={sortable ? step => move(keys, index, step, document.activeElement as HTMLElement) : undefined}
-        row={row}
-        selected={isSelected(row)}
+        row={rows[index]}
+        selected={isSelected(rows[index])}
         surface={surface}
       />
-    ))
+    )
+
+    // An open project or a search can hold thousands of chats: past WINDOW_ROWS_AT only the rows
+    // near the sidebar's viewport mount (the drag context still holds every key).
+    const list =
+      rows.length > WINDOW_ROWS_AT ? (
+        <WindowedRows keys={keys} renderRow={renderRow} />
+      ) : (
+        rows.map((_, index) => renderRow(index))
+      )
 
     // Each partition owns its drag context, so a drag cannot cross into the other.
     return (

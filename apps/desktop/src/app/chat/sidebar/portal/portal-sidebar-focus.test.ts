@@ -2,7 +2,7 @@
 import type { KeyboardEvent } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { moveRowFocus } from './portal-sidebar'
+import { moveRowFocus } from '../row-focus'
 
 function keyEvent(target: HTMLElement, root: HTMLElement, key = 'ArrowDown') {
   return {

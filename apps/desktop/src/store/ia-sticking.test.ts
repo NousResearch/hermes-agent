@@ -73,6 +73,14 @@ describe('the first skill Hermes saved', () => {
         }
       )
     ).toEqual(['b'])
+    // The gateway may hand the result over as its JSON text.
+    expect(
+      createdSkillNames(
+        { operations: [] },
+        JSON.stringify({ results: [{ action: 'create', name: 'd', success: true }], success: true })
+      )
+    ).toEqual(['d'])
+    expect(createdSkillNames({ action: 'create', name: 'a' }, 'not json')).toEqual([])
   })
 
   it('counts once when the agent’s skills are now just the one it created', async () => {

@@ -57,6 +57,26 @@ const registryWith = (rows: DesktopRegistryConnection[]): DesktopConnectionsRegi
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' }, status })
 
+interface RecordedRequest {
+  background: boolean
+  body?: unknown
+  method: string
+  path: string
+  search: string
+}
+
+/** Record one request; whether it carries the Webapp's background marker. */
+function recorded(requests: RecordedRequest[], url: URL, init?: RequestInit): boolean {
+  const background = new Headers(init?.headers).get('X-Hermes-Background') === '1'
+  const body = init?.body ? JSON.parse(String(init.body)) : undefined
+  requests.push({ background, body, method: init?.method || 'GET', path: url.pathname, search: url.search })
+
+  return background
+}
+
+const relayedBackground = (path: string, background: boolean) =>
+  background && path.startsWith('/hermes/api/relay/mini/')
+
 /**
  * The serving gateway at /hermes, whose machine saved Mini; answers by path and records every
  * request. A stalled Mini takes the request and never answers it. `miniServes` is the served set
@@ -68,20 +88,27 @@ function servingGateway({
   mini = { own: 'default', row: MINI },
   miniProfiles = ['default', 'research'],
   miniServes,
-  miniStalled = false
+  miniStalled = false,
+  miniAsleep = false
 }: {
   mini?: { own: string; row: DesktopRegistryConnection }
   miniProfiles?: string[]
   miniServes?: string[]
   miniStalled?: boolean
+  /** Mini is a sleeping Hermes Cloud machine: the relay refuses background reads of it. */
+  miniAsleep?: boolean
 } = {}) {
-  const requests: { body?: unknown; method: string; path: string; search: string }[] = []
+  const requests: RecordedRequest[] = []
   const saved = { rows: [mini.row] }
 
   const fetchMock = vi.fn(async (url: URL, init?: RequestInit) => {
     const path = url.pathname
     const method = init?.method || 'GET'
-    requests.push({ body: init?.body ? JSON.parse(String(init.body)) : undefined, method, path, search: url.search })
+    const background = recorded(requests, url, init)
+
+    if (miniAsleep && relayedBackground(path, background)) {
+      return json({ connection_id: 'mini', detail: '"Mini" is asleep', error: 'machine_asleep' }, 409)
+    }
     saved.rows = saved.rows.map(row => (row.id === 'mini' ? mini.row : row))
 
     if (path === '/hermes/api/gateway-connections' && method === 'GET') {
@@ -543,9 +570,9 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     vi.stubGlobal('fetch', vi.fn())
     expect(installBrowserDesktopBridge()).toBe(true)
 
-    await expect(
-      win.hermesDesktop!.getConnectionFor!({ connectionId: 'mini', profile: 'research' })
-    ).rejects.toThrow(WEBAPP_LAUNCH_REQUIRED)
+    await expect(win.hermesDesktop!.getConnectionFor!({ connectionId: 'mini', profile: 'research' })).rejects.toThrow(
+      WEBAPP_LAUNCH_REQUIRED
+    )
 
     Reflect.deleteProperty(win, 'hermesDesktop')
     document.documentElement.removeAttribute('data-hermes-desktop-host')
@@ -553,9 +580,11 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     window.addEventListener('hermes:browser-reauth-required', event => event.preventDefault(), { once: true })
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
-        json({ detail: 'Sign in required', error: 'session_expired', login_url: '/hermes/login?next=%2F' }, 401)
-      )
+      vi
+        .fn()
+        .mockResolvedValue(
+          json({ detail: 'Sign in required', error: 'session_expired', login_url: '/hermes/login?next=%2F' }, 401)
+        )
     )
     expect(installBrowserDesktopBridge()).toBe(true)
 
@@ -576,6 +605,48 @@ describe('a Webapp on a machine with saved gateway connections', () => {
       ['local', true],
       ['mini', true]
     ])
+  })
+
+  it('lists a sleeping Cloud machine as available without waking it; a user request still reaches it', async () => {
+    const requests = servingGateway({ miniAsleep: true })
+    const desktop = install()
+    const roster = await desktop.getAgentRoster!()
+
+    // The roster's read is marked background, so the relay did not wake Mini for it.
+    const reads = requests.filter(entry => entry.path === '/hermes/api/relay/mini/api/profiles')
+    expect(reads.map(entry => entry.background)).toEqual([true])
+    expect(roster.sources.find(source => source.connectionId === 'mini')).toMatchObject({
+      error: 'connect-on-demand',
+      reachable: true
+    })
+    expect(roster.agents.filter(agent => agent.connectionId === 'mini').map(agent => agent.profile)).toEqual([
+      'default'
+    ])
+    // Opening it is the user's: unmarked, so it goes through (and wakes the machine).
+    await expect(desktop.getGatewayWsUrlFor!({ connectionId: 'mini', profile: 'default' })).resolves.toMatchObject({
+      ok: true
+    })
+    // Only the roster's own read was marked: nothing the user does carries the marker.
+    expect(requests.filter(entry => entry.background).map(entry => entry.path)).toEqual([
+      '/hermes/api/relay/mini/api/profiles'
+    ])
+  })
+
+  it('keeps the agents a Cloud machine last answered with listed once it falls asleep', async () => {
+    servingGateway()
+    const desktop = install()
+    await desktop.getAgentRoster!()
+    servingGateway({ miniAsleep: true })
+    const roster = await desktop.getAgentRoster!()
+
+    expect(roster.agents.filter(agent => agent.connectionId === 'mini').map(agent => agent.profile)).toEqual([
+      'default',
+      'research'
+    ])
+    expect(roster.sources.find(source => source.connectionId === 'mini')).toMatchObject({
+      error: 'connect-on-demand',
+      reachable: true
+    })
   })
 
   it("lists a saved gateway's installed but unserved profile as unreachable and refuses its dial", async () => {

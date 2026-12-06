@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 362
+   "undecided": 366
   },
   "rpc": {
    "authority": 120,
@@ -57,7 +57,8 @@
   {"current_path": "hermes_cli.dashboard_auth.routes:api_auth_me", "decision": "undecided", "handler": "GET /api/auth/me", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.dashboard_auth.routes:api_auth_providers", "decision": "undecided", "handler": "GET /api/auth/providers", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.chat_workspaces:get_chat_workspaces", "decision": "undecided", "handler": "GET /api/chat/workspaces", "kind": "http", "ref": ""},
-  {"current_path": "hermes_cli.web_routers.status:list_cloud_agents", "decision": "undecided", "handler": "GET /api/cloud/agents", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cloud:list_cloud_agents", "decision": "undecided", "handler": "GET /api/cloud/agents", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cloud:cloud_machines", "decision": "undecided", "handler": "GET /api/cloud/machines", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:get_config", "decision": "undecided", "handler": "GET /api/config", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:get_defaults", "decision": "undecided", "handler": "GET /api/config/defaults", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.analytics:get_config_raw", "decision": "undecided", "handler": "GET /api/config/raw", "kind": "http", "ref": ""},
@@ -223,6 +224,9 @@
   {"current_path": "hermes_cli.dashboard_auth.routes:api_auth_ws_ticket", "decision": "undecided", "handler": "POST /api/auth/ws-ticket", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.uploads:upload_chat_file; surface: browser_files", "decision": "undecided", "handler": "POST /api/chat/file-upload", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:upload_chat_image", "decision": "undecided", "handler": "POST /api/chat/image-upload", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cloud:start_cloud_agent", "decision": "undecided", "handler": "POST /api/cloud/agents/{agent_id}/start", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cloud:mint_cloud_agent_token", "decision": "undecided", "handler": "POST /api/cloud/agents/{agent_id}/token", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cloud:refresh_cloud_machines", "decision": "undecided", "handler": "POST /api/cloud/machines/refresh", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:add_credential_pool_entry", "decision": "undecided", "handler": "POST /api/credentials/pool", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:instantiate_blueprint", "decision": "undecided", "handler": "POST /api/cron/blueprints/instantiate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:cron_fire_webhook", "decision": "undecided", "handler": "POST /api/cron/fire", "kind": "http", "ref": ""},

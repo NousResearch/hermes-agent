@@ -14,6 +14,7 @@ from datetime import datetime, timezone, UTC
 from typing import Any, Dict, Optional
 
 from agent.deadline import poll_until
+from hermes_cli.cloud_agents import machines as cloud_machines
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -421,12 +422,20 @@ def _nous_sign_in_poller(session_id: str, sess: dict[str, Any]) -> None:
     gen = sess.get("_sign_in")
     if gen is None:
         return
+    completed = False
     try:
         for state in gen:
             _record_sign_in_state(sess, state)
+            completed = completed or getattr(state, "kind", "") == "completed"
     finally:
         with contextlib.suppress(Exception):
             gen.close()     # unwinds the suspended HTTP client if we leave early
+    if completed:
+        # The install's Nous login changed: list its Hermes Cloud machines now, so they are saved
+        # (and appear in every app) without anyone opening the Machines page first. Off this
+        # thread: the sign-in's verdict never waits on, or fails with, the portal listing.
+        threading.Thread(target=contextvars.copy_context().run, args=(cloud_machines.list_in_background,),
+                         name="cloud-list-after-sign-in", daemon=True).start()
 
 
 @_oauth_poller("minimax")

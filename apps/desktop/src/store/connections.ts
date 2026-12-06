@@ -661,6 +661,19 @@ async function settleLivePair(
   await rememberConnection(connectionId)
 }
 
+// A kept socket can outlive cookie/native OAuth REST auth. Prove the cheapest
+// protected read before the draft is replaced; the exact failure reaches the
+// caller (network failures are not sign-in errors).
+async function proveRestSignIn(
+  target: { authMode?: string; id: string; kind: string },
+  profile: string,
+  timeoutMessage: string
+): Promise<void> {
+  if (target.authMode === 'oauth' && (target.kind === 'remote' || target.kind === 'cloud')) {
+    await withTimeout(getProfiles({ connectionId: target.id, profile }), SOURCE_SWITCH_DIAL_TIMEOUT_MS, timeoutMessage)
+  }
+}
+
 export async function selectConnection(connectionId: string, options: SelectConnectionOptions = {}): Promise<void> {
   const registry = $connectionsRegistry.get()
   const targetConnection = registry?.connections.find(connection => connection.id === connectionId)
@@ -808,22 +821,10 @@ export async function selectConnection(connectionId: string, options: SelectConn
       return
     }
 
-    // A kept socket can outlive cookie/native OAuth REST auth. Prove the
-    // cheapest protected read before the draft is replaced; the exact failure
-    // reaches the caller (network failures are not sign-in errors).
-    if (
-      targetConnection.authMode === 'oauth' &&
-      (targetConnection.kind === 'remote' || targetConnection.kind === 'cloud')
-    ) {
-      await withTimeout(
-        getProfiles({ connectionId, profile: targetProfile }),
-        SOURCE_SWITCH_DIAL_TIMEOUT_MS,
-        timeoutMessage
-      )
+    await proveRestSignIn(targetConnection, targetProfile, timeoutMessage)
 
-      if (revision !== switchRevision) {
-        return
-      }
+    if (revision !== switchRevision) {
+      return
     }
 
     try {

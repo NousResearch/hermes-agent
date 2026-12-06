@@ -935,14 +935,26 @@ def test_project_tree_rows_name_every_lineage_segment():
     }
 
 
-@pytest.mark.parametrize("params", [{}, {"per_project_limit": 25}], ids=["overview", "paged"])
-def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp_path, params):
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("projects.tree", {}),
+        ("projects.tree", {"per_project_limit": 25}),
+        ("projects.project_sessions", {}),
+        ("projects.project_sessions", {"limit": 25}),
+    ],
+    ids=["tree-overview", "tree-paged", "drill-in", "drill-in-paged"],
+)
+def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp_path, method, params):
     launch_home = _profile_dir(tmp_path, "launch")
     repo = tmp_path / "repo"
     repo.mkdir()
     _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
-    _create_project(launch_home, "Launch", repo, use=True)
+    project = _create_project(launch_home, "Launch", repo, use=True)
     _create_session(launch_home, "tree-session", repo)
+    call_params = dict(params)
+    if method == "projects.project_sessions":
+        call_params["project_id"] = project["id"]
 
     with _serving_launch_profile(launch_home):
         holder = server._db.sessions._store.holder()
@@ -961,9 +973,13 @@ def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp
         writer.start()
         try:
             assert held.wait(3)
-            tree = _call("projects.tree", params)
+            result = _call(method, call_params)
         finally:
             read_done.set()
             writer.join(3)
-        assert not timed_out.is_set(), "projects.tree waited for the gateway writer mutex"
-        assert tree["scoped_session_ids"] == ["tree-session"]
+        assert not timed_out.is_set(), f"{method} waited for the gateway writer mutex"
+        if method == "projects.tree":
+            assert result["scoped_session_ids"] == ["tree-session"]
+        else:
+            lane = result["project"]["repos"][0]["groups"][0]
+            assert [s["id"] for s in lane["sessions"]] == ["tree-session"]

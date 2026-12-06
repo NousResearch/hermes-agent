@@ -1200,7 +1200,8 @@ def _commit_tool_result(
         # reconstruct the result even if the UI bridge dies mid-projection.
         _safe_callback(
             agent.tool_progress_callback, "Tool progress",
-            "tool.completed", function_name, None, None, duration=tool_duration, is_error=is_error, result=function_result,
+            "tool.completed", function_name, None, None, duration=tool_duration, is_error=is_error,
+            result=function_result, tool_call_id=tool_call_id,
         )
     if isinstance(function_result, str) and len(function_result) >= _LARGE_TOOL_RESULT_TRIM_CHARS:
         agent._trim_after_tool_batch = True

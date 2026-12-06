@@ -252,6 +252,24 @@ def restore_arguments(fn: Optional[Callable[..., Any]], args: list, kwargs: dict
     return restored, {k: restore(v, hints.get(k)) if k in by_name else v for k, v in kwargs.items()}
 
 
+def restore_callback_arguments(fn: Callable[..., Any], args: list, kwargs: dict) -> tuple[list, dict]:
+    """``args``/``kwargs`` for a call to the already-bound callback ``fn``, each rebuilt as its
+    declared parameter type (an ``AgentNotice`` crosses as a ``Record`` and comes back as the real
+    dataclass). Unlike :func:`restore_arguments` there is no ``self`` to drop."""
+    try:
+        hints = typing.get_type_hints(fn)
+        params = list(inspect.signature(fn).parameters.values())
+    except (NameError, TypeError, ValueError, AttributeError):
+        return args, kwargs
+    by_position = [p.name for p in params
+                   if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
+    restored = [restore(value, hints.get(name)) for value, name in zip(args, by_position)]
+    restored += list(args[len(restored):])
+    by_name = {p.name for p in params
+               if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
+    return restored, {k: restore(v, hints.get(k)) if k in by_name else v for k, v in kwargs.items()}
+
+
 def is_async_callable(fn: Any) -> bool:
     target = getattr(fn, "__func__", fn)
     return inspect.iscoroutinefunction(target) or inspect.iscoroutinefunction(getattr(fn, "__call__", None))  # noqa: B004 -- __call__ feeds iscoroutinefunction (async instances), not a callability test

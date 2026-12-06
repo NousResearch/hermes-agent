@@ -30,8 +30,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from hermes_cli.plugin_host_wire import (
-    Channel, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request, declared_member, decode,
-    describe_signature, encode, is_async_callable, restore_arguments, serving_request,
+    Channel, Opaque, PROTOCOL_VERSION, PluginHostError, PluginHostUnsupported, bind_serving_request,
+    declared_member, decode, describe_signature, encode, is_async_callable, restore_arguments, serving_request,
 )
 
 logger = logging.getLogger("hermes_cli.plugin_host_child")
@@ -287,9 +287,11 @@ class HostRuntime:
                 return decode(self.channel.call("host_invoke", {"ref": ref_id,
                                                                 "args": encode(list(args)),
                                                                 "kwargs": encode(dict(kwargs))}), None)
-            except LookupError:
-                logger.debug("plugin host callable %s was released; dropping the call", ref.get("name"))
-                return None
+            except PluginHostError as exc:
+                if getattr(exc, "type_name", "") == "HostCallableReleased":
+                    logger.debug("plugin host callable %s was released; dropping the call", ref.get("name"))
+                    return None
+                raise
 
         if not async_ref:
             return invoke

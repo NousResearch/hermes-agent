@@ -34,11 +34,11 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, get_type_hints
+from typing import Any, Callable, Dict, Optional
 
 from hermes_cli.plugin_host_wire import (
-    Channel, Opaque, PluginHostUnavailable, PluginHostUnsupported, declared_return, decode, describe_signature,
-    encode, is_async_callable, restore, restore_arguments, signature_from,
+    Channel, Opaque, PluginHostUnavailable, PluginHostUnsupported, declared_return, decode, encode,
+    is_async_callable, restore, restore_callback_arguments, signature_from,
 )
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.plugins_loader import PluginHomeMoved
@@ -90,10 +90,11 @@ class PluginHost:
         self._handles: dict[int, Any] = {}
         self._handle_ids = itertools.count(1)
         # Host-side callables a hosted provider may call back (``notice_callback`` crossed inside an
-        # ``obj_invoke``), keyed per object slot so the next call's batch releases the previous one.
-        self._host_callables: dict[int, Callable[..., Any]] = {}
+        # ``obj_invoke``), held weakly: a bound callback pins its receiver (a gateway builds a fresh
+        # agent per turn), so the reference dies with the receiver instead of pinning the process,
+        # and a stored stale callback resolves to the released no-op on the child side.
+        self._host_callables: dict[int, Any] = {}
         self._host_callable_ids = itertools.count(1)
-        self._slot_callables: dict[Any, list[int]] = {}
         self._base_context = self._build_base_context()
         from hermes_cli.plugin_isolation import home_moved_refusal
         # Built through the name, so kept only if it still leads here after the build (as a start's last check).
@@ -448,36 +449,40 @@ class PluginHost:
 
     def obj_invoke(self, slot: _ObjectSlot, method: str, args: tuple, kwargs: dict, returns: Any = None) -> Any:
         ref, generation = slot.live()
-        refs = self._callable_refs(slot)  # one batch per call: args and kwargs share its release group
         return self._call("obj_invoke", {"ref": ref, "method": method,
-                                         "args": encode(list(args), refs),
-                                         "kwargs": encode(kwargs, refs)},
+                                         "args": encode(list(args), self._callable_refs()),
+                                         "kwargs": encode(kwargs, self._callable_refs())},
                           generation=generation, returns=returns)
 
-    def _callable_refs(self, slot: _ObjectSlot) -> Callable[[Any], Optional[dict]]:
+    def _callable_refs(self) -> Callable[[Any], Optional[dict]]:
         """Refs for one ``obj_invoke``: a host-side callable in the call's arguments (``notice_callback``)
-        registers so the hosted provider can call it back through ``host_invoke``. A bound callback pins
-        its receiver (a gateway builds a fresh agent per turn), so the next call's batch for the slot
-        releases the previous one; a provider still holding the older callable gets the released-ref
-        no-op on the child side, the same as a notice sink that is gone."""
-        batch: list[int] = []
-
+        registers so the hosted provider can call it back through ``host_invoke``. Held weakly — a bound
+        callback dies with its receiver (a gateway's per-turn agent), so nothing is pinned, no later
+        call has to release an earlier one, and a stored stale callback resolves to the released no-op
+        on the child side."""
         def refs(obj: Any) -> Optional[dict]:
             if not callable(obj) or isinstance(obj, type):
                 return None
+            try:
+                entry: Any = weakref.WeakMethod(obj)
+            except TypeError:
+                try:
+                    entry = weakref.ref(obj)
+                except TypeError:
+                    entry = _StrongRef(obj)  # an unweakrefable callable is held strongly
+            if len(self._host_callables) > 256:
+                self._purge_dead_host_callables()
             ref_id = next(self._host_callable_ids)
-            if not batch:
-                for old in self._slot_callables.pop(slot, ()):
-                    self._host_callables.pop(old, None)
-                self._slot_callables[slot] = batch
-            self._host_callables[ref_id] = obj
-            batch.append(ref_id)
+            self._host_callables[ref_id] = entry
             return {"__callable__": ref_id, "async": is_async_callable(obj),
-                    "sig": describe_signature(obj), "name": getattr(obj, "__name__", "callback"),
-                    "qualname": getattr(obj, "__qualname__", None),
-                    "module": getattr(obj, "__module__", None)}
+                    "name": getattr(obj, "__name__", "callback")}
 
         return refs
+
+    def _purge_dead_host_callables(self) -> None:
+        for ref_id, entry in list(self._host_callables.items()):
+            if entry() is None:
+                self._host_callables.pop(ref_id, None)
 
     def obj_getattr(self, slot: _ObjectSlot, name: str, returns: Any = None) -> Any:
         ref, generation = slot.live()
@@ -516,12 +521,13 @@ class PluginHost:
         """A hosted provider calling a host-side callable that crossed inside a call's arguments
         (``notice_callback``). Arguments are rebuilt as the callback's declared parameter types, so
         the ``AgentNotice`` a provider sent arrives as the real dataclass, not a ``Record``."""
-        fn = self._host_callables.get(int(params["ref"]))
+        entry = self._host_callables.get(int(params["ref"]))
+        fn = entry() if entry is not None else None
         if fn is None:
-            raise LookupError("plugin host callable was released")
+            raise HostCallableReleased("plugin host callable was released")
         args = decode(params.get("args") or [], self._resolve_ref)
         kwargs = decode(params.get("kwargs") or {}, self._resolve_ref)
-        args, kwargs = _restore_callback_arguments(fn, args, kwargs)
+        args, kwargs = restore_callback_arguments(fn, args, kwargs)
         result = fn(*args, **kwargs)
         if asyncio.iscoroutine(result):
             result = _run_on_gateway_loop(result)
@@ -708,22 +714,22 @@ class _ObjectSlot:
         return self.ref, self.generation
 
 
-def _restore_callback_arguments(fn: Callable[..., Any], args: list, kwargs: dict) -> tuple[list, dict]:
-    """``args``/``kwargs`` for a call to the callback ``fn`` as the callback declared its parameters
-    (an ``AgentNotice`` crossed as a ``Record`` and is rebuilt as the real dataclass). Unlike
-    :func:`restore_arguments` there is no ``self`` to drop: the callback is already bound."""
-    try:
-        hints = get_type_hints(fn)
-        params = list(inspect.signature(fn).parameters.values())
-    except (NameError, TypeError, ValueError, AttributeError):
-        return args, kwargs
-    positional = [p.name for p in params
-                  if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)]
-    restored = [restore(value, hints.get(name)) for value, name in zip(args, positional)]
-    restored += list(args[len(restored):])
-    by_name = {p.name for p in params
-               if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
-    return restored, {k: restore(v, hints.get(k)) if k in by_name else v for k, v in kwargs.items()}
+class HostCallableReleased(LookupError):
+    """A hosted provider called a host-side callable whose receiver is gone (the per-turn agent was
+    collected, or the ref id is unknown): the child side no-ops this and nothing else."""
+
+
+class _StrongRef:
+    """A strong reference with :class:`weakref.ref`'s call shape, for callables that cannot be
+    referenced weakly (a ``functools.partial``); it never reads as released."""
+
+    __slots__ = ("_obj",)
+
+    def __init__(self, obj: Any):
+        self._obj = obj
+
+    def __call__(self) -> Any:
+        return self._obj
 
 
 def _holds_live_handle(value: Any) -> bool:

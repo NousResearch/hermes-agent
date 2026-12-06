@@ -483,3 +483,25 @@ async def test_voice_playback_failure_does_not_also_send_an_attachment(monkeypat
 
     adapter.play_in_voice_channel.assert_awaited_once()
     adapter.send_voice.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# 4. Voice-input turn restored by native admission (no raw_message)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_restored_voice_input_event_plays_in_bound_voice_session(monkeypatch):
+    """restore_native() rebuilds a voice turn without raw_message; the reply still speaks."""
+    _fake_tts(monkeypatch)
+    adapter = _make_adapter()
+    runner = _make_runner(adapter)
+    event = MessageEvent(
+        text="status?", message_type=MessageType.VOICE, source=_source(), message_id="m-restored",
+    )
+    assert event.raw_message is None
+
+    await runner._send_voice_reply(event, REPLY)
+
+    adapter.play_in_voice_channel.assert_awaited_once()
+    assert adapter.play_in_voice_channel.await_args.args[0] == GUILD_ID
+    adapter.send_voice.assert_not_awaited()

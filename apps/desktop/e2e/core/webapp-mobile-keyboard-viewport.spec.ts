@@ -1,13 +1,15 @@
 /**
- * HADESK-368: Browser virtual keyboard and short-viewport detection works
- * across `resizes-content` tall phones (above 30rem / 480px), landscape phones,
- * and non-touch browser tablets, collapses the composer without losing focus or
- * draft text, and avoids false triggers on unfocused desktop window resizes.
+ * HADESK-368 / HADESK-453: Browser virtual keyboard and short-viewport detection
+ * works across `resizes-content` tall phones (above 30rem / 480px), landscape
+ * phones, and touch tablets on Portal's single-row composer, keeps compact
+ * (`< 640px`) dialogs inside the viewport without off-screen centering translate
+ * while preserving desktop (`>= 640px`) dialog centering, and avoids false
+ * triggers on non-touch desktop window resizes.
  */
 
-import { expect, test } from '@playwright/test'
+import { expect, type Locator, type Page, test } from '@playwright/test'
 
-import { CLASSIC_SHELL, seedUiPreferences } from '../ui-preferences-seed'
+import { seedUiPreferences } from '../ui-preferences-seed'
 
 import { composer, webappLaunchLink, withWebapp } from './harness'
 
@@ -18,12 +20,86 @@ const GUIDANCE_SEEN = {
   usageStatsOffer: 'cleared'
 } as const
 
-test('tall resizes-content phone keyboard collapses composer while keeping draft and desktop resize stays unaffected', async () => {
+async function expectCompactDialogContained(page: Page, dialog: Locator, label: string) {
+  const viewport = page.viewportSize()!
+
+  await expect
+    .poll(
+      () =>
+        dialog.evaluate(
+          (el, vp) => {
+            const rect = el.getBoundingClientRect()
+            const style = getComputedStyle(el)
+
+            return {
+              contained:
+                rect.left >= -1 &&
+                rect.top >= -1 &&
+                rect.right <= vp.width + 1 &&
+                rect.bottom <= vp.height + 1,
+              height: Math.round(rect.height),
+              left: Math.round(rect.left),
+              top: Math.round(rect.top),
+              transform: style.transform,
+              translate: style.translate,
+              width: Math.round(rect.width)
+            }
+          },
+          viewport
+        ),
+      { message: `${label} stays full-screen inside ${viewport.width}x${viewport.height}`, timeout: 10_000 }
+    )
+    .toEqual({
+      contained: true,
+      height: viewport.height,
+      left: 0,
+      top: 0,
+      transform: 'none',
+      translate: 'none',
+      width: viewport.width
+    })
+}
+
+async function expectDesktopDialogCentered(page: Page, dialog: Locator) {
+  const viewport = page.viewportSize()!
+
+  await expect
+    .poll(
+      () =>
+        dialog.evaluate(
+          (el, vp) => {
+            const rect = el.getBoundingClientRect()
+            const style = getComputedStyle(el)
+
+            return {
+              centered:
+                Math.abs(rect.left + rect.width / 2 - vp.width / 2) <= 4 &&
+                Math.abs(rect.top + rect.height / 2 - vp.height / 2) <= 4,
+              inside:
+                rect.left > 16 &&
+                rect.top > 16 &&
+                rect.right < vp.width - 16 &&
+                rect.bottom < vp.height - 16,
+              translate: style.translate
+            }
+          },
+          viewport
+        ),
+      { message: `desktop dialog stays centered inside ${viewport.width}x${viewport.height}`, timeout: 10_000 }
+    )
+    .toEqual({
+      centered: true,
+      inside: true,
+      translate: expect.not.stringMatching(/^none$/)
+    })
+}
+
+test('tall resizes-content phone keyboard keeps Portal draft and compact dialog in view while desktop resize stays unaffected', async () => {
   test.setTimeout(180_000)
 
   await withWebapp('webapp-mobile-keyboard-viewport', async (sandbox, _provider, browser) => {
     seedUiPreferences(sandbox.hermesHome, {
-      ...CLASSIC_SHELL,
+      'hermes.desktop.agentShell.v1': 'true',
       'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE_SEEN),
       'hermes.desktop.interfaceMode.v1': 'advanced'
     })
@@ -47,14 +123,13 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
     await expect(input).toBeVisible({ timeout: 120_000 })
 
     const html = page.locator('html')
-    const modelRow = page.locator('[data-slot="composer-model-row"]').first()
     const surface = page.locator('[data-slot="composer-surface"]').first()
 
-    await expect(modelRow).toBeVisible()
+    await expect(page.locator('[data-portal-composer]')).toHaveCount(1)
+    await expect(page.locator('[data-slot="composer-model-row"]')).toHaveCount(0)
+    await expect(page.getByTestId('composer-compact-controls-trigger')).toHaveCount(0)
     await expect(html).not.toHaveAttribute('data-virtual-keyboard', /.+/)
     await expect(html).not.toHaveAttribute('data-viewport-short', /.*/)
-
-    const restHeight = (await surface.boundingBox())?.height ?? 0
 
     // Focus composer and type a draft, then shrink viewport to 540px (> 480px / 30rem)
     // to model a tall Android phone under `interactive-widget=resizes-content`.
@@ -64,64 +139,67 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
 
     await expect(html).toHaveAttribute('data-virtual-keyboard', 'open')
     await expect(html).not.toHaveAttribute('data-viewport-short', /.*/)
-    await expect(modelRow).toBeHidden()
     await expect(input).toContainText('keep this draft across keyboard resize')
     await expect(input).toBeFocused()
 
     const typingHeight = (await surface.boundingBox())?.height ?? 0
 
-    expect(typingHeight, 'keyboard-open composer shrinks noticeably below resting height').toBeLessThan(restHeight - 24)
+    expect(typingHeight, 'keyboard-open composer stays compact').toBeLessThanOrEqual(240)
 
     // Restoring viewport height while still focused (Android keyboard-hide button) clears the signal.
     await page.setViewportSize({ height: 860, width: 412 })
     await expect(html).not.toHaveAttribute('data-virtual-keyboard', /.+/)
-    await expect(modelRow).toBeVisible()
     await expect(input).toContainText('keep this draft across keyboard resize')
     await expect(input).toBeFocused()
 
-    // At phone width the model menu lives in the compact controls sheet (HADESK-369). Its search
-    // field takes focus and can raise the keyboard itself; the sheet that anchors the menu stays on
-    // screen, with the search field in view, while the menu is open.
-    await page.getByTestId('composer-compact-controls-trigger').click()
-    const sheet = page.locator('[data-slot="composer-controls-sheet"]')
+    // On narrow Portal viewports, Change model lives in the `…` menu and opens the compact full-screen
+    // ModelPickerDialog. Its search input must stay inside the viewport across keyboard resizes.
+    const moreOptions = page.getByRole('button', { name: 'More options', exact: true })
 
-    await expect(sheet).toBeVisible()
-    await sheet.getByTestId('model-pill').click()
-    const modelSearch = page.locator('[data-slot="dropdown-menu-search"] input')
+    await expect(moreOptions).toBeVisible()
+    await moreOptions.click()
+    await page.getByRole('menuitem', { name: 'Change model', exact: true }).click()
 
+    const modelDialog = page.locator('[data-slot="dialog-content"]')
+    const modelSearch = modelDialog.locator('[data-slot="command-input"]')
+
+    await expect(modelDialog).toBeVisible()
     await expect(modelSearch).toBeFocused()
+    await expectCompactDialogContained(page, modelDialog, 'compact model dialog at 412x860')
+    await expect(modelSearch).toBeInViewport()
+
     await page.setViewportSize({ height: 540, width: 412 })
     await expect(html).toHaveAttribute('data-virtual-keyboard', 'open')
-    await expect(sheet).toBeVisible()
+    await expect(modelDialog).toBeVisible()
+    await expectCompactDialogContained(page, modelDialog, 'compact model dialog at 412x540')
     await expect(modelSearch).toBeInViewport()
-    // A smaller phone's keyboard takes it under 30rem, where the media rule hides the model row.
+
+    // A smaller phone's keyboard takes it under 30rem (`data-viewport-short`).
     await page.setViewportSize({ height: 400, width: 412 })
     await expect(html).toHaveAttribute('data-viewport-short', '')
-    await expect(sheet).toBeVisible()
+    await expect(modelDialog).toBeVisible()
+    await expectCompactDialogContained(page, modelDialog, 'compact model dialog at 412x400')
     await expect(modelSearch).toBeInViewport()
+
     await page.keyboard.press('Escape')
+    await expect(modelDialog).toBeHidden()
     await expect(modelSearch).toBeHidden()
-    // Closing the menu leaves focus in the sheet, not in the composer behind it.
-    await expect(sheet.getByTestId('model-pill')).toBeFocused()
-    // Escape steps out one layer at a time: the pill's focus tooltip, then the sheet.
-    await expect(async () => {
-      await page.keyboard.press('Escape')
-      await expect(sheet).toBeHidden({ timeout: 1_000 })
-    }).toPass({ timeout: 10_000 })
+
     await page.setViewportSize({ height: 860, width: 412 })
     await expect(html).not.toHaveAttribute('data-virtual-keyboard', /.+/)
+    await expect(html).not.toHaveAttribute('data-viewport-short', /.*/)
 
     // Rotating to landscape (844x390) marks short viewport without falsely signalling virtual keyboard.
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
     await page.setViewportSize({ height: 390, width: 844 })
     await expect(html).toHaveAttribute('data-viewport-short', '')
     await expect(html).not.toHaveAttribute('data-virtual-keyboard', /.+/)
-    await expect(modelRow).toBeHidden()
+    await expect(input).toContainText('keep this draft across keyboard resize')
 
     await context.close()
 
     // Non-touch desktop browser: resizing vertically (or docking DevTools) even with an auto-focused
-    // composer must not falsely trigger virtual keyboard mode.
+    // composer must not falsely trigger virtual keyboard mode, and >= 640px dialogs stay centered.
     const desktopCtx = await browser.newContext({
       colorScheme: 'dark',
       hasTouch: false,
@@ -145,10 +223,19 @@ test('tall resizes-content phone keyboard collapses composer while keeping draft
       () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
     )
     await expect(desktopPage.locator('html')).not.toHaveAttribute('data-virtual-keyboard', /.+/)
+
+    await desktopPage.getByRole('button', { name: 'Add files or links', exact: true }).click()
+    await desktopPage.getByRole('menuitem', { name: 'Link', exact: true }).click()
+    const desktopDialog = desktopPage.locator('[data-slot="dialog-content"]')
+
+    await expect(desktopDialog).toBeVisible()
+    await expectDesktopDialogCentered(desktopPage, desktopDialog)
+    await desktopPage.keyboard.press('Escape')
+    await expect(desktopDialog).toBeHidden()
     await desktopCtx.close()
 
     // Touch-capable tablet at desktop width (even with non-mobile UA / external mouse):
-    // raising an on-screen keyboard still collapses the composer cleanly.
+    // raising an on-screen keyboard hides the Portal status bar cleanly.
     const tabletCtx = await browser.newContext({
       colorScheme: 'dark',
       hasTouch: true,

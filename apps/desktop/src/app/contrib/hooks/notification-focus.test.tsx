@@ -6,7 +6,14 @@ import { sessionRoute, syncWorkspaceRoute } from '@/app/routes'
 import { group } from '@/components/pane-shell/tree/model'
 import * as tree from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
-import { $selectedStoredSessionId } from '@/store/session'
+import {
+  $activeSessionId,
+  $connection,
+  $selectedStoredSessionId,
+  $sessionResumeRequest,
+  _resetSessionOwnerHintsForTests,
+  setSessionOwnerHint
+} from '@/store/session'
 import {
   $sessionTiles,
   closeSessionTile,
@@ -14,6 +21,7 @@ import {
   openSessionTile,
   patchSessionTile
 } from '@/store/session-states'
+import { $portalPreferred, setPortalPreferred } from '@/store/shell-variant'
 
 import { useDesktopIntegrations } from './use-desktop-integrations'
 
@@ -109,7 +117,75 @@ it('a native click reveals the existing remote Bot tab without changing its owne
   expect(navigate).toHaveBeenCalledWith(sessionRoute('main-chat'), { replace: true })
 })
 
-it('does not focus a local Hub tile when a Mini notification arrives for the same stored id', () => {
+it('opens a validated Mini pop-out without touching or clobbering a colliding Hub tile in Portal or Classic mode', async () => {
+  let fire!: (id: string, owner?: { connectionId?: null | string; profile?: null | string }) => void
+  const openSessionWindow = vi.fn().mockResolvedValue({ ok: true })
+  const bridge: Partial<Window['hermesDesktop']> = {
+    onFocusSession: callback => {
+      fire = callback
+
+      return () => undefined
+    },
+    openSessionWindow
+  }
+  window.hermesDesktop = bridge as Window['hermesDesktop']
+  const navigate = vi.fn()
+  const prevPortal = $portalPreferred.get()
+  setPortalPreferred(false)
+
+  try {
+    renderHook(() =>
+      useDesktopIntegrations({
+        activeProfile: 'default',
+        chatOpen: true,
+        hasPreview: false,
+        locationPathname: '/main-chat',
+        navigate,
+        profileReady: true,
+        refreshSessions: vi.fn(),
+        resumeLastSession: false,
+        resumeExhaustedSessionId: null,
+        routedSessionId: 'main-chat',
+        runtimeIdByStoredSessionId: { current: new Map() },
+        sessions: []
+      })
+    )
+
+    openSessionTile('shared-chat', 'center', 'workspace', undefined, {
+      ownerRoute: { connectionId: 'local', mode: 'local', profile: 'default' },
+      workspaceMode: 'sessions'
+    })
+    tree.revealTreePane('workspace')
+    expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(false)
+
+    await act(async () => {
+      fire('shared-chat', { connectionId: 'mini', profile: 'default' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // Hub tile stays untouched (hidden and still owned by Hub), and Mini opens via pop-out.
+    expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(false)
+    expect($sessionTiles.get().find(tile => tile.storedSessionId === 'shared-chat')?.ownerRoute).toEqual({
+      connectionId: 'local',
+      mode: 'local',
+      profile: 'default'
+    })
+    expect(openSessionWindow).toHaveBeenCalledWith('shared-chat', {
+      connectionId: 'mini',
+      profile: 'default',
+      watch: undefined
+    })
+
+    // A matching Hub notification still focuses the Hub tile directly.
+    act(() => fire('shared-chat', { connectionId: 'local', profile: 'default' }))
+    expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(true)
+  } finally {
+    setPortalPreferred(prevPortal)
+  }
+})
+
+it('queues requestSessionResume with the captured notification owner when opening into a blank main draft', () => {
   let fire!: (id: string, owner?: { connectionId?: null | string; profile?: null | string }) => void
   window.hermesDesktop = {
     onFocusSession: callback => {
@@ -119,35 +195,40 @@ it('does not focus a local Hub tile when a Mini notification arrives for the sam
     }
   } as Window['hermesDesktop']
   const navigate = vi.fn()
-  renderHook(() =>
-    useDesktopIntegrations({
-      activeProfile: 'default',
-      chatOpen: true,
-      hasPreview: false,
-      locationPathname: '/main-chat',
-      navigate,
-      profileReady: true,
-      refreshSessions: vi.fn(),
-      resumeLastSession: false,
-      resumeExhaustedSessionId: null,
-      routedSessionId: 'main-chat',
-      runtimeIdByStoredSessionId: { current: new Map() },
-      sessions: []
+  $selectedStoredSessionId.set(null)
+  $activeSessionId.set(null)
+  $sessionResumeRequest.set(null)
+  $connection.set({ connectionId: 'local', mode: 'remote', profile: 'default' } as never)
+  setSessionOwnerHint('shared-chat', { connectionId: 'local', mode: 'local', profile: 'default' })
+
+  try {
+    renderHook(() =>
+      useDesktopIntegrations({
+        activeProfile: 'default',
+        chatOpen: true,
+        hasPreview: false,
+        locationPathname: '/',
+        navigate,
+        profileReady: true,
+        refreshSessions: vi.fn(),
+        resumeLastSession: false,
+        resumeExhaustedSessionId: null,
+        routedSessionId: null,
+        runtimeIdByStoredSessionId: { current: new Map() },
+        sessions: []
+      })
+    )
+
+    act(() => fire('shared-chat', { connectionId: 'mini', profile: 'research' }))
+
+    expect(navigate).toHaveBeenCalledWith(sessionRoute('shared-chat'))
+    expect($sessionResumeRequest.get()).toMatchObject({
+      ownerRoute: { connectionId: 'mini', profile: 'research' },
+      sessionId: 'shared-chat'
     })
-  )
-
-  openSessionTile('shared-chat', 'center', 'workspace', undefined, {
-    ownerRoute: { connectionId: 'local', mode: 'local', profile: 'default' },
-    workspaceMode: 'sessions'
-  })
-  tree.revealTreePane('workspace')
-  expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(false)
-
-  act(() => fire('shared-chat', { connectionId: 'mini', profile: 'default' }))
-
-  expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(false)
-
-  act(() => fire('shared-chat', { connectionId: 'local', profile: 'default' }))
-
-  expect(tree.isPaneVisible('session-tile:shared-chat')).toBe(true)
+  } finally {
+    _resetSessionOwnerHintsForTests({ storage: true })
+    $sessionResumeRequest.set(null)
+    $connection.set(null)
+  }
 })

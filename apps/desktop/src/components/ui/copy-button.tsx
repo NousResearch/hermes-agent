@@ -3,6 +3,7 @@ import * as React from 'react'
 import { Button } from '@/components/ui/button'
 import { ContextMenuItem } from '@/components/ui/context-menu'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { type MenuShortcut, menuShortcutAttributes, MenuShortcutChip } from '@/components/ui/menu-shortcut'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
@@ -37,6 +38,8 @@ export interface CopyButtonProps {
   onCopyError?: (error: unknown) => void
   preventDefault?: boolean
   showLabel?: boolean
+  /** Single-key mnemonic for the menu-item appearances (see `menu-shortcut.tsx`). */
+  shortcut?: MenuShortcut
   side?: React.ComponentProps<typeof Tip>['side']
   stopPropagation?: boolean
   text: CopyPayload
@@ -58,6 +61,7 @@ export function CopyButton({
   onCopyError,
   preventDefault = false,
   showLabel,
+  shortcut,
   side,
   stopPropagation = false,
   text,
@@ -163,8 +167,10 @@ export function CopyButton({
           event.preventDefault()
           void copy(event)
         }}
+        {...menuShortcutAttributes(shortcut)}
       >
         {content}
+        {shortcut ? <MenuShortcutChip shortcut={shortcut} /> : null}
       </MenuItem>
     )
   }

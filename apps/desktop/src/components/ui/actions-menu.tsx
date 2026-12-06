@@ -24,6 +24,12 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import {
+  type MenuShortcut,
+  menuShortcutAttributes,
+  MenuShortcutChip,
+  menuShortcutKeydown
+} from '@/components/ui/menu-shortcut'
 
 // One place to define a set of actions and get BOTH a kebab dropdown and a
 // matching right-click context menu — so a row's ⋯ menu and its right-click menu
@@ -80,13 +86,16 @@ export interface ActionItemSpec {
   key?: string
   label: React.ReactNode
   onSelect: (event: Event) => void
+  /** Single-key mnemonic: chips the key on the row and fires it while the menu
+   *  is open (press `A` for Archive). See `menu-shortcut.tsx`. */
+  shortcut?: MenuShortcut
   variant?: 'default' | 'destructive'
 }
 
 /** Render one `ActionItemSpec` with the given kit's Item component. */
 export function renderActionItem(
   kit: MenuKit,
-  { ariaLabel, className, disabled, hint, icon, iconNode, key, label, onSelect, variant }: ActionItemSpec
+  { ariaLabel, className, disabled, hint, icon, iconNode, key, label, onSelect, shortcut, variant }: ActionItemSpec
 ) {
   return (
     <kit.Item
@@ -96,9 +105,11 @@ export function renderActionItem(
       key={key ?? (typeof label === 'string' ? label : undefined)}
       onSelect={onSelect}
       variant={variant}
+      {...menuShortcutAttributes(shortcut)}
     >
       {iconNode ?? (icon ? <Codicon name={icon} size="0.875rem" /> : null)}
       {typeof label === 'string' ? <span className={hint ? 'whitespace-nowrap' : undefined}>{label}</span> : label}
+      {shortcut ? <MenuShortcutChip shortcut={shortcut} /> : null}
       {hint ? (
         <span className="ms-auto shrink-0 ps-4 whitespace-nowrap text-(--ui-text-tertiary)">{hint}</span>
       ) : null}
@@ -151,6 +162,7 @@ export function ActionsMenu({
         aria-label={ariaLabel}
         className={contentClassName}
         onCloseAutoFocus={onCloseAutoFocus}
+        onKeyDown={menuShortcutKeydown}
         side={side}
         sideOffset={sideOffset}
       >
@@ -197,7 +209,12 @@ export function ActionsContextMenu({
   return (
     <ContextMenu onOpenChange={next => setOpen(next && (allowOpen?.() ?? true))} open={open}>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
-      <ContextMenuContent aria-label={ariaLabel} className={contentClassName} onCloseAutoFocus={onCloseAutoFocus}>
+      <ContextMenuContent
+        aria-label={ariaLabel}
+        className={contentClassName}
+        onCloseAutoFocus={onCloseAutoFocus}
+        onKeyDown={menuShortcutKeydown}
+      >
         <ActionItems items={items} kit={CONTEXT_KIT} />
       </ContextMenuContent>
     </ContextMenu>

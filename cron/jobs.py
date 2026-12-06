@@ -2867,16 +2867,15 @@ def _sweep_completed_oneshots(
 # --- Due scan ---
 
 def get_due_jobs() -> list[dict[str, Any]]:
-    """Return all jobs due now. A recurring job more than one period stale (gateway down, or a run
-    overran the interval) has its backlog collapsed — next_run_at fast-forwards so nothing
-    burst-fires — but still fires ONCE now (via mark_job_run, consuming one ``repeat.times`` run),
-    avoiding the perpetual-defer loop for runs longer than interval + grace.
+    """Collect due jobs, collapsing a recurring backlog into at most one catch-up (#33315).
 
-    This prevents the perpetual-defer loop (#33315) where a job whose runtime exceeds ``interval + grace``
-    would be skipped forever.
+    Check the update fence outside the store lock and before the scan can fast-forward a
+    recurring slot or claim a one-shot. Script-only jobs need no gateway.
     """
+    from cron.scheduler_gateway_gate import update_holds_agent_jobs
+    hold_agents = update_holds_agent_jobs()
     with _jobs_lock():
-        return _get_due_jobs_locked()
+        return _get_due_jobs_locked(hold_agents=hold_agents)
 
 
 @dataclass
@@ -3267,7 +3266,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     return True
 
 
-def _get_due_jobs_locked() -> list[dict[str, Any]]:
+def _get_due_jobs_locked(*, hold_agents: bool) -> list[dict[str, Any]]:
     """Inner implementation of get_due_jobs(); must be called with _jobs_lock held."""
     raw_jobs = load_jobs()
     scan = _DueScan(raw_jobs, _hermes_now())
@@ -3289,7 +3288,7 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
         try:
             if is_terminal_job(job) and not _is_recoverable_error_job(job):
                 continue
-            if not job.get("enabled", True):
+            if not job.get("enabled", True) or (hold_agents and not job.get("no_agent")):
                 continue
             if _has_pause_marker(job):
                 _self_disable_half_paused(job, scan)

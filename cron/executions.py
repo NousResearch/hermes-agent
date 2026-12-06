@@ -40,7 +40,7 @@ _TERMINAL_STATES = ("completed", "failed", "unknown", "cancelled", "missed")
 _STATUS_CHECK = "('claimed','running','completed','failed','unknown','cancelled','missed')"
 # Outcomes the attempt's own firer booked: receipt recovery, the external-worker waiter and the
 # dead-owner sweep must treat these as final, never replay or re-book them.
-FIRER_FINISHED_STATES = frozenset({"completed", "failed", "cancelled"})
+FIRER_FINISHED_STATES = frozenset({"completed", "failed", "cancelled", "missed"})
 # Every write on this file waits out another writer this long before raising ``database is
 # locked``. The gateway and each restart-safe worker share the file, and a burst of synchronous
 # commits can hold the lock past ``open_db``'s 5 s default: the dispatch receipt then failed (the
@@ -385,6 +385,31 @@ def finish_execution(
     _emit_execution_state(record, delivery_outcome=delivery_outcome)
     record_cron_finish(record, delivery_outcome)
     return record
+
+
+def finish_missed_execution(execution_id: str, job_id: str, *, recovered: bool) -> bool:
+    """The worker started, but a draining gateway proved the scheduled job never did."""
+    with _transaction() as conn:
+        row = _recoverable_row(conn, execution_id, job_id)
+        if row is None:
+            return False
+        if recovered:
+            if _row_owner_live(row):
+                return False
+        elif row["status"] != "running" or row["process_id"] != _PROCESS_ID or row["pid"] != os.getpid():
+            return False
+        changed = conn.execute(
+            """UPDATE executions SET status='missed', started_at=NULL, finished_at=?, error=?
+               WHERE id=? AND job_id=? AND status=? AND process_id=? AND pid=?""",
+            (_hermes_now().isoformat(), "Gateway draining before admission", execution_id, job_id,
+             row["status"], row["process_id"], row["pid"]))
+        if changed.rowcount != 1:
+            return False
+        _prune_unlocked(conn)
+        record = _fetch(conn, execution_id)
+    _emit_execution_state(record)
+    record_cron_finish(record)
+    return True
 
 
 def record_missed_occurrences(

@@ -172,6 +172,23 @@ class TestConfigPassthrough:
         assert is_env_passthrough("AUDIT_OTHER_TOKEN")
 
 
+    def test_clear_rereads_config_on_next_check(self, tmp_path, monkeypatch):
+        """A session reset re-reads the config allowlist, so a ``${VAR}`` entry follows
+        its current value even though neither config file changed."""
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["${PT_TOOL_VAR}"]}}),
+            encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("PT_TOOL_VAR", "OLD_TOOL_TOKEN")
+        assert is_env_passthrough("OLD_TOOL_TOKEN")
+
+        monkeypatch.setenv("PT_TOOL_VAR", "NEW_TOOL_TOKEN")
+        clear_env_passthrough()
+
+        assert not is_env_passthrough("OLD_TOOL_TOKEN")
+        assert is_env_passthrough("NEW_TOOL_TOKEN")
+
+
 class TestProfileScopedResolution:
     def test_active_scope_overrides_process_fallback(self):
         ss.set_multiplex_active(True)

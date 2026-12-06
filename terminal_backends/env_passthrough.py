@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import logging
 from typing import Iterable
-from hermes_cli.config import cfg_get, get_config_path
+from hermes_cli.config import cfg_get
+from hermes_cli.config_effective import effective_config_version, load_user_config_effective
+from hermes_constants import hermes_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +41,9 @@ def _get_allowed() -> set[str]:
 
 # Config-based allowlist, keyed by Hermes home: under gateway.multiplex_profiles one process serves
 # many profiles, and a single slot would let the first profile's operator allowlist decide which env
-# vars tunnel into every other profile's sandbox children.
-_config_passthrough: dict[str, tuple[tuple[int, int] | None, frozenset[str]]] = {}
+# vars tunnel into every other profile's sandbox children. Each entry carries the
+# effective_config_version it was read under, so an edit to either config file re-reads it.
+_config_passthrough: dict[str, tuple[tuple | None, frozenset[str]]] = {}
 
 
 def _is_hermes_provider_credential(name: str) -> bool:
@@ -95,30 +98,22 @@ def _accepted(names, refusal_msg: str):
         yield name
 
 
-def _config_sig() -> tuple[int, int] | None:
-    """``(st_mtime_ns, st_size)`` of the active config.yaml, ``None`` when absent —
-    the same signature ``_read_raw_config_impl`` caches on."""
-    try:
-        st = get_config_path().stat()
-    except (RuntimeError, OSError):
-        return None
-    return (st.st_mtime_ns, st.st_size)
-
-
 def _load_config_passthrough() -> frozenset[str]:
     """Load ``terminal_backends.env_passthrough`` from config.yaml (cached). Same credential
     filter as register_env_passthrough: operator config must not tunnel provider
     credentials into sandbox children either (GHSA-rhgp-j443-p4rf)."""
-    from hermes_constants import hermes_home_key
-
     try:
         home_key = hermes_home_key()
     except (RuntimeError, OSError):
         # No resolvable home (stripped environ in a sandbox child): nothing to scope by.
         home_key = ""
-    # Memoized on the config file signature so editing config.yaml (e.g. revoking a
-    # passthrough var) takes effect without a process restart.
-    sig = _config_sig()
+    # A revocation must reach the next spawn without a restart. The allowlist comes from the
+    # user config.yaml AND the managed overlay, so the key covers both files; a bare
+    # (mtime, size) of config.yaml missed managed edits and mtime-preserving replacements.
+    try:
+        sig = effective_config_version()
+    except (RuntimeError, OSError):
+        sig = None
     cached = _config_passthrough.get(home_key)
     if cached is not None and cached[0] == sig:
         return cached[1]
@@ -126,8 +121,6 @@ def _load_config_passthrough() -> frozenset[str]:
     try:
         # Effective user config: operator policy may come from the managed scope
         # (/etc/hermes/config.yaml), which read_raw_config() does not see.
-        from hermes_cli.config_effective import load_user_config_effective
-
         passthrough = cfg_get(load_user_config_effective(), "terminal", "env_passthrough")
         items = passthrough if isinstance(passthrough, list) else ()
         result.update(_accepted((i.strip() for i in items if isinstance(i, str)), (

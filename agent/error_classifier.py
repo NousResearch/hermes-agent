@@ -310,6 +310,8 @@ _MEMORY_CEILING_PATTERNS = (
     "prefill would require", "predicted peak would", "prefill safety cap", "metal_cap",
 )
 
+# ``error.code`` naming an overflow (OpenAI; Consus/Mesh gateways): decides even under a generic message.
+_CONTEXT_OVERFLOW_ERROR_CODES = frozenset({"context_length_exceeded", "context_window_exceeded"})
 # Structured codes identifying the same rejection at the source, before an
 # OpenAI-compatible proxy flattens the body and drops the wording.
 _MEMORY_CEILING_ERROR_CODES = frozenset({
@@ -841,7 +843,7 @@ _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
                     _v(_R.rate_limit, should_rotate_credential=True)),
     **dict.fromkeys(_BILLING_ERROR_CODES, _V_BILLING),
     **dict.fromkeys(("model_not_found", "model_not_available", "invalid_model"), _V_MODEL_NOT_FOUND),
-    **dict.fromkeys(("context_length_exceeded", "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
+    **dict.fromkeys((*_CONTEXT_OVERFLOW_ERROR_CODES, "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
     **dict.fromkeys(_MEMORY_CEILING_ERROR_CODES, _V_OVERLOADED),
     "invalid_encrypted_content": _V_INVALID_ENCRYPTED,
 }
@@ -1608,10 +1610,12 @@ def _classify_400(c: _Ctx) -> Verdict:
             "error=%.200s", c.num_messages, c.approx_tokens, msg,
         )
         return _V_FORMAT_ERROR
-    # Memory ceiling by code: _by_status runs before _by_error_code, so a
+    # Memory ceiling / overflow by code: _by_status runs before _by_error_code, so a
     # 400 whose wording a proxy stripped would fall through to format_error.
     if code in _MEMORY_CEILING_ERROR_CODES:
         return _V_OVERLOADED
+    if code in _CONTEXT_OVERFLOW_ERROR_CODES:
+        return _V_CONTEXT_OVERFLOW
     if _account_gates_model(msg):
         return _V_MODEL_ENTITLEMENT
     verdict = _first_match(msg, _400_TAIL_RULES)

@@ -449,6 +449,8 @@ describe('PersistentTerminal rect tracking', () => {
 
   it('converts slot bounds from screen px to layout px under Webapp CSS zoom and remeasures on zoom changes', () => {
     const raf = installRaf()
+    // The overlay is only measured while the terminal is open.
+    $terminalTakeover.set(true)
     const zoom = installZoomBridge()
 
     let currentRect = rect(150, 375, 1125, 750)
@@ -501,6 +503,8 @@ describe('PersistentTerminal rect tracking', () => {
 
   it('covers the slot at 150% when the layout box only knows whole pixels (WebKit, no currentCSSZoom)', () => {
     installRaf()
+    // The overlay is only measured while the terminal is open.
+    $terminalTakeover.set(true)
     // A narrow right pane at 600,40 sized 333.4 x 500.3 layout px, measured at 150%. offsetWidth and
     // offsetHeight round to 333 x 500, so a factor taken from them (1.5009) is not the real 1.5.
     const slotRect = rect(60, 900, 500.1, 750.45)
@@ -527,6 +531,8 @@ describe('PersistentTerminal rect tracking', () => {
 
   it('keeps the zoom settle pass when the zoom lands behind an already queued measure', () => {
     const raf = installRaf()
+    // The overlay is only measured while the terminal is open.
+    $terminalTakeover.set(true)
     const zoom = installZoomBridge()
 
     let currentRect = rect(150, 375, 1125, 750)

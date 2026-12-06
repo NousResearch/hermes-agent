@@ -22,7 +22,8 @@ const emulator = vi.hoisted(() => ({
   webgl: 0,
   webglLoaded: 0,
   fitsAtWebgl: 0,
-  refreshedWithWebgl: 0
+  refreshedWithWebgl: 0,
+  fontGate: null as Promise<string> | null
 }))
 
 vi.mock('@xterm/xterm', () => ({
@@ -113,7 +114,7 @@ vi.mock('./links', () => ({ terminalLinkHandler: {}, terminalWebLinksAddon: () =
 vi.mock('./buffer', () => ({ makeTerminalReader: () => () => '', registerTerminalReader: () => () => {} }))
 vi.mock('./terminal-context-menu', () => ({ registerTerminalContextMenu: () => () => {} }))
 vi.mock('./terminal-font', () => ({
-  prepareTerminalFontFamily: async () => 'monospace',
+  prepareTerminalFontFamily: async () => (emulator.fontGate ? emulator.fontGate : 'monospace'),
   scaledTerminalFontSize: () => 11
 }))
 vi.mock('./use-terminal-font', () => ({ useTerminalFontController: () => emulator }))
@@ -216,6 +217,7 @@ afterEach(() => {
   emulator.webglLoaded = 0
   emulator.fitsAtWebgl = 0
   emulator.refreshedWithWebgl = 0
+  emulator.fontGate = null
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -754,8 +756,66 @@ it('does not compile WebGL while the host has no box, then attaches once it is s
 
     expect(emulator.webgl).toBe(1)
     expect(emulator.webglLoaded).toBe(1)
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1))
   } finally {
     width.mockRestore()
     height.mockRestore()
   }
+})
+
+it('starts neither the shell nor WebGL before the terminal opens, even when the pane is sized first', async () => {
+  const flush = installManualFrames()
+  vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
+  let releaseFont!: (family: string) => void
+  emulator.fontGate = new Promise(resolve => {
+    releaseFont = resolve
+  })
+  const resized: Array<() => void> = []
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        resized.push(callback)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  )
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  render(<Harness id={createTerminal('/work')} />)
+  await waitFor(() => expect(resized.length).toBeGreaterThan(0))
+
+  // The pane gets its box while the font is still loading.
+  await act(async () => {
+    resized.forEach(callback => callback())
+
+    for (let frame = 0; frame < 6; frame += 1) {
+      flush()
+    }
+  })
+
+  expect(emulator.opens).toBe(0)
+  expect(start).not.toHaveBeenCalled()
+  expect(emulator.webgl).toBe(0)
+
+  await act(async () => {
+    releaseFont('monospace')
+  })
+  await waitFor(() => {
+    act(() => {
+      flush()
+    })
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+  act(() => {
+    for (let frame = 0; frame < 6 && emulator.webgl === 0; frame += 1) {
+      flush()
+    }
+  })
+
+  expect(emulator.opens).toBe(1)
+  expect(emulator.webglLoaded).toBe(1)
 })

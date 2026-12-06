@@ -173,7 +173,7 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
   // A chat tab switch remounts the rail at the same pitch the estimates already used. measure()
   // drops that cache and notifies, which is a layout pass the switch does not need. A real pitch
   // change still rebuilds, or ticks stay on the old step; a pointer resting on the rail may too.
-  // eslint-disable-next-line no-restricted-syntax -- pitch cache for the virtualizer, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- pitch cache for the virtualizer, not an atom mirror
   useEffect(() => {
     const element = root.current
     const over = element ? pointerOverRail(element) : false
@@ -229,7 +229,7 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
   // Keep the active tick in view. Every tick is `pitch` tall, so its place is arithmetic: the
   // virtualizer's own scrollToIndex re-measures the scroller for several frames after each call,
   // and the active tick can move on every frame of a fast scroll.
-  // eslint-disable-next-line no-restricted-syntax -- scroller scroll cache, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- scroller scroll cache, not an atom mirror
   useEffect(() => {
     const scroller = root.current
 

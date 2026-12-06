@@ -180,6 +180,14 @@ function stopIsolatedGateway(home) {
     return
   }
 
+  // A PID can be recycled once the gateway exits: signal only the process the
+  // record describes, by the start-time fingerprint gateway/status.py wrote.
+  const birth = processBirth(pid)
+
+  if (birth === null || !Number.isFinite(record.start_time) || Math.abs(birth - record.start_time) > 200) {
+    return
+  }
+
   if (process.platform !== 'win32') {
     try {
       process.kill(pid, 'SIGTERM')
@@ -190,13 +198,39 @@ function stopIsolatedGateway(home) {
     return
   }
 
-  // Windows recycles PIDs within minutes: kill only the process the record
-  // describes. /T takes its MCP servers and tool children with it.
-  const birth = windowsBirthCentis(pid)
+  // /T takes its MCP servers and tool children with it.
+  spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true })
+}
 
-  if (birth !== null && Math.abs(birth - record.start_time) <= 100) {
-    spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true })
+// gateway/status.py's start-time fingerprint: /proc/<pid>/stat field 22 on
+// Linux, the process start in centiseconds elsewhere. 200 is its own drift
+// tolerance (2 s on either scale). Null when the process is gone.
+function processBirth(pid) {
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+
+      return Number.parseInt(
+        stat
+          .slice(stat.lastIndexOf(')') + 1)
+          .trim()
+          .split(/\s+/)[19],
+        10
+      )
+    } catch {
+      return null
+    }
   }
+
+  if (process.platform === 'win32') {
+    return windowsBirthCentis(pid)
+  }
+
+  // macOS: `ps` reports the start to the second.
+  const { stdout } = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' })
+  const ms = Date.parse(stdout.trim())
+
+  return Number.isFinite(ms) ? Math.round(ms / 10) : null
 }
 
 // gateway/status.py records a Windows start_time as psutil create_time() in

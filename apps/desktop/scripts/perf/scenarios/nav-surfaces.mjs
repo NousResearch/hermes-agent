@@ -115,16 +115,27 @@ export default {
         const pane = window.__PERF_DRIVE__.rightPaneSetup({ cwd: ${JSON.stringify(REPO_ROOT)}, terminals: 2 })
         if (pane.terminalIds && pane.terminalIds[0]) window.__PERF_DRIVE__.rightPaneSelect(pane.terminalIds[0])
         for (let round = 0; round < 6; round++) {
-          samples.push(await measure('terminal-reveal', async () => {
+          // The first reveal boots xterm and the shell; later ones show the kept-alive terminal.
+          samples.push(await measure(round === 0 ? 'terminal-open' : 'terminal-reveal', async () => {
             window.focus()
             const focused = document.hasFocus()
             const fontReady = typeof document.fonts?.check === 'function' ? document.fonts.check("400 11px 'JetBrains Mono'") : null
             window.__TERMINAL_BOOT__ = { reveal: performance.now() }
             tree().reveal('terminal')
             const deadline = performance.now() + 4000
-            while (performance.now() < deadline && !document.querySelector('.xterm')) {
+            // A warm terminal stays mounted with its box while hidden (visibility and
+            // opacity): wait for the overlay to be revealed, not just for a box.
+            const shown = () => {
+              const overlay = document.querySelector('[data-persistent-terminal]')
+              const xterm = overlay?.querySelector('.xterm')
+              if (!overlay || !xterm || xterm.clientWidth <= 0) return false
+              const style = getComputedStyle(overlay)
+              return style.visibility === 'visible' && Number(style.opacity) > 0
+            }
+            while (performance.now() < deadline && !shown()) {
               await new Promise(resolve => requestAnimationFrame(resolve))
             }
+            if (!shown()) return { timeout: true }
             const boot = window.__TERMINAL_BOOT__ || {}
             const at = boot.reveal || 0
             const span = name => (boot[name] ? Math.round((boot[name] - at) * 10) / 10 : null)
@@ -160,6 +171,7 @@ export default {
         return { samples, summary: {
           newSession: summarizeLike(pick('new-session-tab')),
           tabSwitch: summarizeLike(pick('tab-switch')),
+          terminalOpen: summarizeLike(pick('terminal-open')),
           terminal: summarizeLike(pick('terminal-reveal')),
           chatReturn: summarizeLike(pick('chat-return'))
         } }
@@ -177,10 +189,24 @@ export default {
       throw new Error(`nav-surfaces failed: ${result?.error || 'no result'}`)
     }
 
-    const tab = summarize(result.samples.filter(sample => sample.label === 'tab-switch').map(sample => sample.ms))
-    const created = summarize(result.samples.filter(sample => sample.label === 'new-session-tab').map(sample => sample.ms))
-    const terminal = summarize(result.samples.filter(sample => sample.label === 'terminal-reveal').map(sample => sample.ms))
-    const back = summarize(result.samples.filter(sample => sample.label === 'chat-return').map(sample => sample.ms))
+    // A missing button or a timeout is no latency sample. Fail the run rather
+    // than report a partial (or empty, so 0 ms) metric.
+    const invalid = result.samples.filter(
+      sample => sample.extra && (sample.extra.timeout || sample.extra.missingButton)
+    )
+
+    if (invalid.length) {
+      throw new Error(
+        `nav-surfaces: ${invalid.length} invalid sample(s): ${JSON.stringify(invalid.map(({ label, extra }) => ({ label, extra })))}`
+      )
+    }
+
+    const pick = label => result.samples.filter(sample => sample.label === label).map(sample => sample.ms)
+    const tab = summarize(pick('tab-switch'))
+    const created = summarize(pick('new-session-tab'))
+    const firstOpen = summarize(pick('terminal-open'))
+    const terminal = summarize(pick('terminal-reveal'))
+    const back = summarize(pick('chat-return'))
     const longtaskMax = Math.max(0, ...result.samples.map(sample => sample.longtaskMax || 0))
 
     return {
@@ -189,6 +215,7 @@ export default {
         tab_switch_p50_ms: tab.p50,
         tab_switch_p95_ms: tab.p95,
         tab_switch_max_ms: tab.max,
+        terminal_open_ms: firstOpen.max,
         terminal_reveal_p95_ms: terminal.p95,
         terminal_reveal_max_ms: terminal.max,
         chat_return_p95_ms: back.p95,

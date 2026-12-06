@@ -32,6 +32,7 @@ _HEARTBEAT_CONT_RE = re.compile(
 )
 _POST_PAUSE_LINE_RES = (
     re.compile(r"^\s*⏸ Paused for the update:"),
+    re.compile(r"^\s*⚠ Could not pause every gateway \("),
     re.compile(r"^\s*⚠ .*\bthe update continues without the pause$"),
     re.compile(r"^\s*→ Resolving Python dependencies\b"),
     re.compile(r"^\s*→ Installing Python dependencies\b"),

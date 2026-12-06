@@ -1628,3 +1628,15 @@ def test_untrusted_delegation_goal_text_cannot_suppress_wait_or_cancel(
     assert res_multi["can_cancel"] is True
     assert res_multi["wait_remaining_s"] == 780
 
+    # 3. Multiline systemctl/launchctl stderr inside the updater's own pause-failure warning still closes wait/cancel.
+    multiline_warn = [
+        f"=== hermes-update started 2026-12-06 06:30:00 {aid} ===",
+        "  ⏳ Waiting up to 900s for in-flight turns on default to finish before the update...",
+        "  ⚠ Could not pause every gateway (systemctl stop failed:",
+        "Failed to connect to bus: Permission denied); restarting them, the update continues without the pause",
+    ]
+    res_warn = update_wait.detect_update_wait_state(multiline_warn, running=True, action_id=aid)
+    assert res_warn["waiting_for_idle"] is False
+    assert res_warn["can_cancel"] is False
+    assert res_warn["wait_remaining_s"] is None
+

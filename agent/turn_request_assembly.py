@@ -216,9 +216,30 @@ def assemble_api_request(
 
     # Normalize whitespace and tool-call JSON for bit-perfect prefixes across turns
     # (KV-cache reuse on local servers, better cloud cache hits); API copy only.
+    # Agnes 2.5 (apihub.agnes-ai.com) is a strict Rust gateway that 400s with
+    # "messages: Validation error: message content cannot be empty" when an
+    # assistant tool-call turn carries content=null, which is legal per the
+    # OpenAI spec and emitted by every other backend. Empty string is accepted.
+    _strict_null_content = (
+        "agnes" in str(getattr(agent, "provider", "") or "").lower()
+        or "agnes-ai.com" in str(getattr(agent, "base_url", "") or "").lower()
+    )
     for am in api_messages:
         if isinstance(am.get("content"), str):
             am["content"] = am["content"].strip()
+        elif _strict_null_content and am.get("content") is None:
+            am["content"] = ""
+    # Agnes also 400s ("message content cannot be empty") on an empty FINAL
+    # message; repair_empty_non_final_messages deliberately skips the last one.
+    if _strict_null_content and api_messages:
+        _last_msg = api_messages[-1]
+        if (
+            _last_msg.get("role") in ("user", "assistant")
+            and isinstance(_last_msg.get("content"), str)
+            and not _last_msg["content"].strip()
+            and not _last_msg.get("tool_calls")
+        ):
+            _last_msg["content"] = "[response interrupted]"
     _canonicalize_api_tool_calls(api_messages)
 
     # Strip lone surrogates (U+D800-U+DFFF) that some Ollama-served models emit;

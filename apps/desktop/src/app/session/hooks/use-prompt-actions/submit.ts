@@ -13,6 +13,7 @@ import {
   stopVoicePlayback,
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
+import { fileWidgetTurnMarker } from '@/lib/widget-turn-marker'
 import {
   $composerAttachments,
   type ComposerAttachment,
@@ -1256,6 +1257,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         try {
           // A bot's chat is a tile scoped to the `bots` workspace; the primary chat is Sessions mode.
           noteMessageSent($sessionTiles.get().find(tile => tile.runtimeId === sessionId)?.workspaceMode ?? 'sessions')
+
+          // Tell the widget plugin which reader is asking before the turn lands: this app draws no
+          // widget directives, so the reply comes back as each widget's fallback_text.
+          await fileWidgetTurnMarker(requestGateway, sessionId, prepared.text)
 
           const { result, sessionId: receiptSessionId } = await withSessionNotFoundResume<SubmitReceipt>(
             sessionId,

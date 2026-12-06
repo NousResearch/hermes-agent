@@ -343,6 +343,8 @@ async def update_hermes(request: Request):
     subcommand = ["update", "--force"] if force else ["update"]
     with http_failure("Failed to spawn hermes update", 500, "Failed to start update"):
         proc = _spawn_hermes_action(subcommand, "hermes-update", env_overrides={"HERMES_ACTION_ID": action_id})
+    from hermes_cli.update_cancel_gate import mark_prior_cancelling_finished
+    await asyncio.to_thread(mark_prior_cancelling_finished, except_action_id=action_id)
     payload: dict[str, Any] = {"ok": True, "pid": proc.pid, "name": "hermes-update", "action_id": action_id}
     if force:
         payload["forced"] = True
@@ -352,7 +354,7 @@ async def update_hermes(request: Request):
 @router.post("/api/hermes/update/cancel")
 async def cancel_hermes_update(request: Request):
     """Cancel an in-flight ``hermes update`` through the atomic pre-commit cancel gate."""
-    from hermes_cli.update_cancel_gate import CancelGateError, clear_gate
+    from hermes_cli.update_cancel_gate import CancelGateError, clear_gate, record_cancelled_action
     from hermes_cli.web_routers.update_wait import append_cancel_log, claim_action_cancel
 
     body = await _read_json_dict(request)
@@ -393,6 +395,7 @@ async def cancel_hermes_update(request: Request):
         # Cancel durably won the gate and the updater is still winding down / rolling back:
         # report accepted-pending so Desktop suppresses follow-up legs and keeps polling until exit.
         return {"ok": True, "cancelled": True, "pending_exit": True}
+    await asyncio.to_thread(record_cancelled_action, action_id, finished=True)
     await asyncio.to_thread(append_cancel_log, log_dir / _ACTION_LOG_FILES["hermes-update"], action_id)
     if _ACTION_PROCS.get("hermes-update") is proc:
         _finish_action("hermes-update", exit_code, pid)
@@ -548,7 +551,7 @@ def _import_report(log_path: Path, pid: Optional[int]) -> dict[str, Any]:
 
 
 @status_router.get("/api/actions/{name}/status")
-async def get_action_status(name: str, lines: int = 200):
+async def get_action_status(name: str, lines: int = 200, action_id: Optional[str] = None):
     """Tail an action log and report whether the process is still running."""
     log_file_name = _ACTION_LOG_FILES.get(name)
     if log_file_name is None:
@@ -610,42 +613,28 @@ async def get_action_status(name: str, lines: int = 200):
     if name == "import":
         response.update(_import_report(log_dir / log_file_name, pid))
     if name == "hermes-update":
+        from hermes_cli.update_cancel_gate import (
+            clear_gate,
+            read_cancelled_action_state,
+            read_gate_state,
+            record_cancelled_action,
+        )
         from hermes_cli.web_routers.update_wait import (
             append_cancel_log,
             collect_update_active_work,
             dedupe_drain_heartbeat_lines,
-            detect_update_cancelled,
             detect_update_wait_state,
             has_cancel_marker_for_action,
+            resolve_update_cancel_status,
         )
 
+        queried_action_id = action_id.strip() if isinstance(action_id, str) and action_id.strip() else None
         response["lines"] = dedupe_drain_heartbeat_lines(tail)
         active_action_id = durable_update_action_id or (_ACTION_IDS.get(name) if running else None) or (
             spawned_action_id if running else None
         )
-        check_action_id = active_action_id or observed_exit_action_id or spawned_action_id
         if active_action_id:
             response["action_id"] = active_action_id
-        active_work = await asyncio.to_thread(collect_update_active_work) if running else []
-        wait_state = detect_update_wait_state(
-            action_log_tail,
-            running=running,
-            action_id=active_action_id,
-        )
-        cancelled = detect_update_cancelled(
-            action_log_tail,
-            running=running,
-            action_id=check_action_id,
-        )
-        response["waiting_for_idle"] = wait_state["waiting_for_idle"]
-        response["can_cancel"] = wait_state["can_cancel"]
-        response["cancelling"] = wait_state["cancelling"]
-        response["cancelled"] = cancelled
-        response["wait_remaining_s"] = wait_state["wait_remaining_s"]
-        if cancelled and check_action_id and "action_id" not in response:
-            response["action_id"] = check_action_id
-        if wait_state["waiting_for_idle"] or active_work:
-            response["active_work"] = active_work
         # Clean up gate/targets ONLY on verified terminal exit of that exact action (never on
         # mere absence from _ACTION_PROCS or an in-progress receipt with outcome="running" after
         # a dashboard restart while a detached updater may still be alive).
@@ -657,10 +646,43 @@ async def get_action_status(name: str, lines: int = 200):
             else None
         )
         verified_done_id = observed_exit_action_id or durable_update_action_id or terminal_receipt_id
+        target_action_id = queried_action_id or active_action_id or observed_exit_action_id or spawned_action_id
+
+        active_work = await asyncio.to_thread(collect_update_active_work) if running else []
+        wait_state = detect_update_wait_state(
+            action_log_tail,
+            running=running,
+            action_id=active_action_id,
+        )
+        cancelling, cancelled = await asyncio.to_thread(
+            resolve_update_cancel_status,
+            action_log_tail,
+            running=running,
+            target_action_id=target_action_id,
+            active_action_id=active_action_id,
+            spawned_action_id=spawned_action_id,
+            verified_done_id=verified_done_id,
+            receipt_summary=action_receipt_summary,
+        )
+        response["waiting_for_idle"] = wait_state["waiting_for_idle"] and not cancelling
+        response["can_cancel"] = wait_state["can_cancel"] and not cancelling
+        response["cancelling"] = cancelling or wait_state["cancelling"]
+        response["cancelled"] = cancelled
+        response["wait_remaining_s"] = wait_state["wait_remaining_s"] if response["waiting_for_idle"] else None
+        if cancelled and target_action_id and "action_id" not in response and not (
+            spawned_action_id and spawned_action_id != target_action_id
+        ):
+            response["action_id"] = target_action_id
+        if response["waiting_for_idle"] or active_work:
+            response["active_work"] = active_work
         if not running and verified_done_id:
-            if cancelled and not has_cancel_marker_for_action(action_log_tail, verified_done_id):
-                await asyncio.to_thread(append_cancel_log, log_dir / log_file_name, verified_done_id)
-            from hermes_cli.update_cancel_gate import clear_gate
+            if (
+                read_gate_state(verified_done_id) == "cancel"
+                or read_cancelled_action_state(verified_done_id) in ("cancelling", "cancelled")
+            ):
+                await asyncio.to_thread(record_cancelled_action, verified_done_id, finished=True)
+                if not has_cancel_marker_for_action(action_log_tail, verified_done_id):
+                    await asyncio.to_thread(append_cancel_log, log_dir / log_file_name, verified_done_id)
             await asyncio.to_thread(clear_gate, verified_done_id)
     elif durable_update_action_id:
         response["action_id"] = durable_update_action_id

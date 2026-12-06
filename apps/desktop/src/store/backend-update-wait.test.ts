@@ -387,10 +387,16 @@ describe('backend update wait store (HADESK-425)', () => {
     $apiRequestScope.set({ connectionId: 'conn-B', profile: 'beta' })
 
     await vi.advanceTimersByTimeAsync(1500)
-    expect(getActionStatusMock).toHaveBeenLastCalledWith('hermes-update', 2000, undefined, {
-      connectionId: 'conn-A',
-      profile: 'alpha'
-    })
+    expect(getActionStatusMock).toHaveBeenLastCalledWith(
+      'hermes-update',
+      2000,
+      undefined,
+      {
+        connectionId: 'conn-A',
+        profile: 'alpha'
+      },
+      'act-owner'
+    )
 
     // Confirming force or cancel while viewing B must still target A and carry actionId.
     void forceBackendUpdate()
@@ -1401,6 +1407,143 @@ describe('backend update wait store (HADESK-425)', () => {
       await vi.advanceTimersByTimeAsync(1500)
       await run
 
+      expect(updateAll).not.toHaveBeenCalled()
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
+
+  it('aborts Update Everything when a replacement run already failed omitting action_id and polls pass followed actionId', async () => {
+    const { applyEverythingUpdate } = await import('@/store/updates')
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            { id: 'remote-1', label: 'Primary' },
+            { id: 'peer-2', label: 'Peer 2' }
+          ]
+        }),
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      updateHermesMock.mockResolvedValueOnce({
+        action_id: 'act-cancelled-first',
+        name: 'hermes-update',
+        ok: true,
+        pid: 820
+      })
+      // A2: replacement already failed omitting action_id AND with cancelled: false,
+      // while the old run's cancel marker is present in lines.
+      getActionStatusMock.mockResolvedValueOnce({
+        can_cancel: false,
+        cancelled: false,
+        cancelling: false,
+        exit_code: 1,
+        lines: [
+          '=== hermes-update started 2026-12-06 03:30:00 act-cancelled-first ===',
+          '=== hermes-update cancelled 2026-12-06 03:30:01 act-cancelled-first ===',
+          '=== hermes-update started 2026-12-06 03:30:02 act-replacement-failed ===',
+          'fatal: network error'
+        ],
+        name: 'hermes-update',
+        pid: 821,
+        running: false,
+        waiting_for_idle: false
+      })
+
+      const run = applyEverythingUpdate()
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await run
+
+      // Poll passed the followed actionId so backend can also look it up by ID!
+      expect(getActionStatusMock).toHaveBeenCalledTimes(1)
+      expect(getActionStatusMock.mock.calls[0]?.[0]).toBe('hermes-update')
+      expect(getActionStatusMock.mock.calls[0]?.[1]).toBe(2000)
+      expect(getActionStatusMock.mock.calls[0]?.[4]).toBe('act-cancelled-first')
+      expect(updateAll).not.toHaveBeenCalled()
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
+
+  it('keeps polling across dashboard restart while cancelling=true and cancelled=false until terminal exit', async () => {
+    const { applyEverythingUpdate } = await import('@/store/updates')
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            { id: 'remote-1', label: 'Primary' },
+            { id: 'peer-2', label: 'Peer 2' }
+          ]
+        }),
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      updateHermesMock.mockResolvedValueOnce({
+        action_id: 'act-restart-cancel',
+        name: 'hermes-update',
+        ok: true,
+        pid: 830
+      })
+      let polls = 0
+      getActionStatusMock.mockImplementation(async (): Promise<ActionStatusResponse> => {
+        polls += 1
+
+        if (polls === 1) {
+          // Dashboard restarted mid-rollback: running=false, cancelling=true, cancelled=false.
+          return {
+            action_id: 'act-restart-cancel',
+            can_cancel: false,
+            cancelled: false,
+            cancelling: true,
+            exit_code: null,
+            lines: [],
+            name: 'hermes-update',
+            pid: null,
+            running: false,
+            waiting_for_idle: false
+          }
+        }
+
+        return {
+          action_id: 'act-restart-cancel',
+          can_cancel: false,
+          cancelled: true,
+          cancelling: false,
+          exit_code: 1,
+          lines: ['=== hermes-update cancelled 2026-12-06 03:32:00 act-restart-cancel ==='],
+          name: 'hermes-update',
+          pid: null,
+          running: false,
+          waiting_for_idle: false
+        }
+      })
+
+      const run = applyEverythingUpdate()
+
+      await vi.advanceTimersByTimeAsync(1500)
+      // Must still be polling on poll 1 (did not terminate early while cancelling=true)!
+      expect($backendUpdateApply.get().applying).toBe(true)
+      expect($backendUpdateWait.get().cancelling).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(1500)
+      await run
+
+      expect(polls).toBe(2)
+      expect($backendUpdateApply.get().applying).toBe(false)
       expect(updateAll).not.toHaveBeenCalled()
     } finally {
       window.hermesDesktop = prevDesktop

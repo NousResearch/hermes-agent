@@ -1319,8 +1319,12 @@ const setBackendApplyStage = (stage: 'pull' | 'restart', key: 'updates.applyStat
 async function fetchBackendPoll(ctx: BackendFollowContext): Promise<BackendPollStatus | null> {
   const pinned = explicitOwner(ctx.owner)
   try {
-    return pinned
-      ? await getActionStatus(ctx.name, 2000, undefined, pinned)
+    if (pinned) {
+      return await getActionStatus(ctx.name, 2000, undefined, pinned, ctx.actionId)
+    }
+
+    return ctx.actionId
+      ? await getActionStatus(ctx.name, 2000, undefined, undefined, ctx.actionId)
       : await getActionStatus(ctx.name, 2000)
   } catch {
     return null
@@ -1330,8 +1334,12 @@ async function fetchBackendPoll(ctx: BackendFollowContext): Promise<BackendPollS
 const isReplacedAction = (ctx: BackendFollowContext, polled: BackendPollStatus): boolean =>
   Boolean(ctx.actionId && polled.action_id && polled.action_id !== ctx.actionId)
 
-const hasObservedCancel = (observed: boolean, actionId?: string | null, cancelled?: boolean): boolean =>
-  Boolean(cancelled) || observed || isBackendCancelPendingExit(actionId)
+const hasObservedCancel = (
+  observed: boolean,
+  actionId?: string | null,
+  cancelled?: boolean,
+  lines?: readonly string[]
+): boolean => Boolean(cancelled) || observed || isBackendCancelPendingExit(actionId) || hasCancelledActionMarker(lines, actionId)
 
 async function followBackendUpdate(
   ctx: BackendFollowContext,
@@ -1360,7 +1368,7 @@ async function followBackendUpdate(
     }
 
     if (isReplacedAction(ctx, polled)) {
-      observedCancel = hasObservedCancel(observedCancel, ctx.actionId, hasCancelledActionMarker(polled.lines, ctx.actionId))
+      observedCancel = hasObservedCancel(observedCancel, ctx.actionId, polled.cancelled, polled.lines)
       ingestBackendWaitStatus(polled)
       break
     }
@@ -1370,7 +1378,7 @@ async function followBackendUpdate(
     ingestBackendActionStatus(last)
     ingestBackendWaitStatus(last)
 
-    if (last.running) {
+    if (last.running || last.cancelling) {
       if (last.waiting_for_idle) { deadline = actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS }
       if (reconnecting) {
         reconnecting = false
@@ -1380,7 +1388,9 @@ async function followBackendUpdate(
       continue
     }
 
-    if (hasObservedCancel(observedCancel, last.action_id ?? ctx.actionId, last.cancelled)) { return finishObservedBackendCancel() }
+    if (hasObservedCancel(observedCancel, last.action_id ?? ctx.actionId, last.cancelled, last.lines)) {
+      return finishObservedBackendCancel()
+    }
 
     const outcome = await resolveFinishedBackendPoll(last, ctx, cancelGen)
     if (outcome === 'continue') { continue }

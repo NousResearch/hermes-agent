@@ -222,9 +222,11 @@ export function getActionStatus(
   name: string,
   lines = 200,
   profile?: ProfileScope,
-  owner?: ResolvedOwner
+  owner?: ResolvedOwner,
+  actionId?: string
 ): Promise<ActionStatusResponse> {
-  const path = `/api/actions/${encodeURIComponent(name)}/status?lines=${Math.max(1, lines)}`
+  const actionQuery = actionId ? `&action_id=${encodeURIComponent(actionId)}` : ''
+  const path = `/api/actions/${encodeURIComponent(name)}/status?lines=${Math.max(1, lines)}${actionQuery}`
 
   if (owner) {
     return hermesApiAs<ActionStatusResponse>(owner, { path })

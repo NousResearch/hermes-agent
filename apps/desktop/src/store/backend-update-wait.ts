@@ -164,7 +164,7 @@ export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
     return
   }
 
-  const cancelling = Boolean(status.running && status.cancelling)
+  const cancelling = Boolean(status.cancelling)
   const waitingForIdle = !cancelling && Boolean(status.running && status.waiting_for_idle)
   const canCancel = !cancelling && Boolean(status.running && status.can_cancel)
   const waitRemainingS = parseWaitRemainingSeconds(waitingForIdle, status.wait_remaining_s)

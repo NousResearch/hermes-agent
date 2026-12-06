@@ -817,12 +817,16 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
     assert update_cancel_gate.is_cancel_requested(stuck_id) is True
 
     # Live detached updater has written begin_update_receipt() -> outcome="running", finished_at=None.
+    # A4: status must NOT clear the gate AND must NOT report terminal cancelled=True while still running;
+    # it reports cancelling=True, cancelled=False so Desktop keeps polling while rollback finishes.
     monkeypatch.setattr(
         actions,
         "_latest_update_receipt_summary",
         lambda _aid=None: {"action_id": stuck_id, "outcome": "running", "finished_at": None},
     )
-    await actions.get_action_status("hermes-update", lines=200)
+    mid_rollback = await actions.get_action_status("hermes-update", lines=200, action_id=stuck_id)
+    assert mid_rollback["cancelling"] is True
+    assert mid_rollback["cancelled"] is False
     assert update_cancel_gate.is_cancel_requested(stuck_id) is True
 
     # Terminal receipt (finished_at set + non-running outcome) certifies exit, persists cancel marker,
@@ -832,27 +836,48 @@ async def test_live_escalate_and_cancel_reject_stale_actions_and_never_clobber_r
         "_latest_update_receipt_summary",
         lambda _aid=None: {"action_id": stuck_id, "outcome": "failed", "finished_at": "2026-12-06T03:00:00+00:00"},
     )
-    first_post = await actions.get_action_status("hermes-update", lines=200)
+    first_post = await actions.get_action_status("hermes-update", lines=200, action_id=stuck_id)
     assert first_post["cancelled"] is True
+    assert first_post["cancelling"] is False
     assert first_post["action_id"] == stuck_id
     gp = update_cancel_gate.gate_path(stuck_id)
     tp = update_cancel_gate.targets_path(stuck_id)
     assert gp is not None and not gp.exists()
     assert tp is not None and not tp.exists()
-    second_post = await actions.get_action_status("hermes-update", lines=200)
+    second_post = await actions.get_action_status("hermes-update", lines=200, action_id=stuck_id)
     assert second_post["cancelled"] is True
     assert second_post["action_id"] == stuck_id
 
-    # A subsequent run that fails normally must NOT inherit the earlier run's cancelled marker.
+    # A1/A3: even if a newer replacement run starts, floods >2500 log lines pushing the old marker
+    # out of the tail, and fails without an action_id, querying ?action_id=<stuck_id> still returns
+    # cancelled=True while querying without action_id (or for newer_id) returns cancelled=False.
     newer_id = "9" * 32
+    flood = "\n".join(f"noise line {i}" for i in range(2500))
     action_log.write_text(
         action_log.read_text(encoding="utf-8")
-        + f"\n=== hermes-update started 2026-12-06 03:35:00 {newer_id} ===\nfatal: network error\n",
+        + f"\n=== hermes-update started 2026-12-06 03:35:00 {newer_id} ===\n{flood}\nfatal: network error\n",
         encoding="utf-8",
     )
+    (log_dir / "hermes-update.action_id").write_text(newer_id, encoding="utf-8")
     monkeypatch.setattr(actions, "_latest_update_receipt_summary", lambda _aid=None: None)
     newer_status = await actions.get_action_status("hermes-update", lines=200)
     assert newer_status["cancelled"] is False
+    old_after_flood = await actions.get_action_status("hermes-update", lines=200, action_id=stuck_id)
+    assert old_after_flood["cancelled"] is True
+    assert old_after_flood["cancelling"] is False
+
+    # A1 specifically: pending_exit cancel (record="cancelling", no log marker written yet) followed
+    # immediately by a replacement run before the next GET still reports cancelled=True for old_pending_id!
+    old_pending_id = "7" * 32
+    update_cancel_gate.record_cancelled_action(old_pending_id, finished=False)
+    pending_after_replace = await actions.get_action_status("hermes-update", lines=200, action_id=old_pending_id)
+    assert pending_after_replace["cancelled"] is True
+    assert pending_after_replace["cancelling"] is False
+    # And spawning a brand-new update promotes any lingering prior "cancelling" entry to "cancelled".
+    old_pending_2 = "8" * 32
+    update_cancel_gate.record_cancelled_action(old_pending_2, finished=False)
+    update_cancel_gate.mark_prior_cancelling_finished(except_action_id=newer_id)
+    assert update_cancel_gate.read_cancelled_action_state(old_pending_2) == "cancelled"
 
     # A5b: if a replacement proc registered while waiting for old proc to exit, do NOT finalize the replacement.
     old_id = "4" * 32

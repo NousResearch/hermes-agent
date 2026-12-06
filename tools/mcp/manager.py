@@ -876,7 +876,7 @@ def _unwrap_tool_error_message(raw: str) -> str:
     return raw
 
 
-def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[str, _conn.MCPServerTask]]:
+def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[Any, str, _conn.MCPServerTask]]:
     if not isinstance(tool_name, str) or not tool_name.startswith(MCP_TOOL_NAME_PREFIX):
         return None
     current_scope = _models._mcp_registry_scope()
@@ -886,14 +886,14 @@ def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[str, _conn.MCPServ
                 continue
             parked_names = getattr(srv, "_parked_tool_names", None)
             if isinstance(parked_names, (set, frozenset)) and tool_name in parked_names:
-                return _key_name(key), srv
+                return key, _key_name(key), srv
     return None
 
 
 def lookup_parked_mcp_tool(tool_name: str) -> Optional[str]:
     """Read-only lookup returning the owning MCP server name for a parked tool in scope, or None."""
     match = _find_parked_mcp_server(tool_name)
-    return match[0] if match is not None else None
+    return match[1] if match is not None else None
 
 
 def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[str]:
@@ -903,10 +903,13 @@ def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[
     OR if revival succeeded and re-registered *tool_name*; otherwise returns a truthful error
     message describing why the tool is unavailable.
     """
+    current_scope = _models._mcp_registry_scope()
     match = _find_parked_mcp_server(tool_name)
     if match is None:
         return None
-    server_name, server = match
+    key, server_name, server = match
+    with _store.lock:
+        owner_scope = _store.scope_keys.get(key)
     refusal = _parked_tool_refusal(server_name, server)
     if refusal is not None:
         return refusal
@@ -931,6 +934,13 @@ def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[
         )
     _models._reset_server_error(server_name)
     from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+    if registry.get_entry(tool_name) is None and current_scope is not None and owner_scope != current_scope:
+        with _owner_secret_scope():
+            adopter_cfg = _config._load_mcp_config().get(server_name)
+        if adopter_cfg is not None:
+            _registration.register_connected_into_current_scope({server_name: adopter_cfg})
+        else:
+            _registration._remove_server_scope(key, current_scope)
     if registry.get_entry(tool_name) is None:
         return (
             f"MCP server '{server_name}' reconnected, but tool '{tool_name}' is not registered in this session."

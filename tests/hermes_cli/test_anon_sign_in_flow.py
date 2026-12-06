@@ -442,6 +442,7 @@ def test_the_inference_url_override_is_read_inside_the_profile_scope(portal, fre
     multiplexed = set_multiplex_context(True)
     try:
         assert _drain(scope=_scope)[-1].kind == "completed"
+        with _scope():  # the load re-checks stored URLs against the profile's own override
+            assert _load_auth_store()["providers"]["nous"]["inference_base_url"] == staging
     finally:
         reset_multiplex_context(multiplexed)
-    assert _load_auth_store()["providers"]["nous"]["inference_base_url"] == staging

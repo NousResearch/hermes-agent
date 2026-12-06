@@ -1113,6 +1113,59 @@ def _sync_nous_pool_from_auth_store() -> None:
         logger.debug("Failed to sync Nous credential pool from auth store: %s", exc)
 
 
+def _nous_stored_inference_url(state: dict[str, Any]) -> str:
+    """The persisted inference URL of *state*, re-validated as network provenance.
+
+    A guest never falls back to the paid host: the gateway cross-refuses an anonymous JWT there
+    (400 naming the welcome host), so an absent or disallowed URL heals to the welcome literal.
+    """
+    from hermes_cli.auth import _optional_base_url
+    from hermes_cli.anon_auth import is_guest_state
+    return (
+        _validate_nous_inference_url_from_network(
+            _optional_base_url(state.get("inference_base_url")))
+        or (DEFAULT_NOUS_WELCOME_URL if is_guest_state(state) else DEFAULT_NOUS_INFERENCE_URL))
+
+
+def _heal_persisted_nous_inference_urls(store: dict[str, Any]) -> None:
+    """Heal every durable Nous inference URL in a freshly loaded auth *store*, in place.
+
+    ``providers.nous`` and each ``credential_pool.nous`` row carry an ``inference_base_url`` that
+    came from a Portal response and becomes the bearer's destination (``runtime_base_url``). One
+    persisted before login admission validated it would otherwise survive an upgrade as send
+    authority. A present value the network allowlist refuses heals to the canonical default via
+    ``_nous_stored_inference_url``, the same primitive refresh routing uses; an allowlisted URL, or
+    the host of the operator's ``NOUS_INFERENCE_BASE_URL``, is left as it is. A stale
+    ``providers.nous.portal_base_url`` is migrated first (``_migrate_stale_nous_portal_url``).
+    """
+    from hermes_cli.auth import _optional_base_url
+    providers = store.get("providers")
+    if isinstance(providers, dict):
+        _migrate_stale_nous_portal_url(providers)
+    from agent.secret_scope import UnscopedSecretError, get_secret
+    try:
+        get_secret("NOUS_INFERENCE_BASE_URL")
+    except UnscopedSecretError:  # a multiplexed load without its profile scope cannot tell the
+        return  # operator's inference host from a foreign one: judge it on the next scoped load
+    pool = store.get("credential_pool")
+    records = [providers.get("nous")] if isinstance(providers, dict) else []
+    if isinstance(pool, dict) and isinstance(pool.get("nous"), list):
+        records.extend(pool["nous"])
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        stored = _optional_base_url(record.get("inference_base_url"))
+        if not stored or _validate_nous_inference_url_from_network(stored):
+            continue
+        healed = _nous_stored_inference_url({**record, "inference_base_url": None})
+        # Log the raw rejected value, never a re-parse of it: the validator rejects strings
+        # ``urlparse`` raises on (``https://[``), and a raise here would leave them unhealed.
+        logger.warning(
+            "auth: healing persisted nous inference_base_url %.120r (not allowed) -> %s",
+            stored, healed)
+        record["inference_base_url"] = healed
+
+
 def _nous_effective_routing(state: dict[str, Any]) -> tuple[str, str, str, str]:
     """``(portal_url, stored_inference_url, effective_inference_url, client_id)`` from *state*.
 
@@ -1138,13 +1191,7 @@ def _nous_effective_routing(state: dict[str, Any]) -> tuple[str, str, str, str]:
                 "(host %r or scheme not allowed), using default",
                 portal_url, portal_host)
             portal_url = DEFAULT_NOUS_PORTAL_URL
-    # A guest never falls back to the paid host: the gateway cross-refuses an anonymous JWT there
-    # (400 naming the welcome host), so an absent or disallowed URL heals to the welcome literal.
-    from hermes_cli.anon_auth import is_guest_state
-    stored_inference_url = (
-        _validate_nous_inference_url_from_network(
-            _optional_base_url(state.get("inference_base_url")))
-        or (DEFAULT_NOUS_WELCOME_URL if is_guest_state(state) else DEFAULT_NOUS_INFERENCE_URL))
+    stored_inference_url = _nous_stored_inference_url(state)
     return (
         portal_url, stored_inference_url, _nous_inference_env_override() or stored_inference_url,
         str(state.get("client_id") or DEFAULT_NOUS_CLIENT_ID))

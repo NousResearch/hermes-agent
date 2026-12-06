@@ -154,6 +154,79 @@ describe('submission intent destinations', () => {
     } finally { window.hermesDesktop = original }
   })
 
+  it('aborts an unnamed remote primary upload without posting if the primary switches during readFileDataUrl', async () => {
+    const { uploadComposerAttachment } = await import('.')
+    const original = window.hermesDesktop
+    let resolveRead!: (value: string) => void
+    const deferredRead = new Promise<string>(resolve => {
+      resolveRead = resolve
+    })
+    const api = vi.fn(async () => ({ path: '/other-remote/cache/images/exact.png', mime_type: 'image/png' }))
+    window.hermesDesktop = { ...original, readFileDataUrl: () => deferredRead, api } as never
+    $connection.set({ baseUrl: 'http://127.0.0.1:9999', mode: 'remote', wsUrl: 'ws://127.0.0.1:9999/api/ws' } as never)
+    recordConnectionWire({ mode: 'remote' }, 'canonical')
+    $activeGatewayProfile.set('default')
+    const request = vi.fn() as GatewayRequest
+
+    try {
+      const uploadPromise = uploadComposerAttachment(
+        { id: 'img', kind: 'image', label: 'exact.png', path: '/client/exact.png' },
+        { remote: true, sessionId: 'runtime-remote', requestGateway: request }
+      )
+      await Promise.resolve()
+
+      // Primary switches to a different remote host while bytes are still being read locally.
+      $connection.set({ baseUrl: 'http://127.0.0.1:8888', mode: 'remote', wsUrl: 'ws://127.0.0.1:8888/api/ws' } as never)
+      resolveRead('data:image/png;base64,aGVsbG8=')
+
+      await expect(uploadPromise).rejects.toThrow('Submission destination changed')
+      expect(api).not.toHaveBeenCalled()
+      expect(request).not.toHaveBeenCalled()
+    } finally { window.hermesDesktop = original }
+  })
+
+  it('aborts a second unnamed remote primary image upload when the primary switches while the first POST is pending', async () => {
+    const { uploadComposerAttachment } = await import('.')
+    const original = window.hermesDesktop
+    let resolveFirstPost!: (value: { path: string; mime_type: string }) => void
+    const firstPost = new Promise<{ path: string; mime_type: string }>(resolve => {
+      resolveFirstPost = resolve
+    })
+    const api = vi.fn(() => firstPost)
+    const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,aGVsbG8=')
+    window.hermesDesktop = { ...original, readFileDataUrl, api } as never
+    $connection.set({ baseUrl: 'http://127.0.0.1:9999', mode: 'remote', wsUrl: 'ws://127.0.0.1:9999/api/ws' } as never)
+    recordConnectionWire({ mode: 'remote' }, 'canonical')
+    $activeGatewayProfile.set('default')
+    const request = vi.fn() as GatewayRequest
+    // Same single captureSubmissionDestination call that submitPrompt uses before its sequential upload loop.
+    const destination = captureSubmissionDestination('runtime-remote', request)
+
+    try {
+      const firstUpload = uploadComposerAttachment(
+        { id: 'img-1', kind: 'image', label: 'first.png', path: '/client/first.png' },
+        { remote: true, sessionId: 'runtime-remote', requestGateway: destination.requestGateway }
+      )
+      await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(1))
+
+      // Primary switches from host A to host B while the first POST is in flight.
+      $connection.set({ baseUrl: 'http://127.0.0.1:8888', mode: 'remote', wsUrl: 'ws://127.0.0.1:8888/api/ws' } as never)
+      resolveFirstPost({ path: '/remote-a/cache/images/first.png', mime_type: 'image/png' })
+      await firstUpload
+
+      await expect(
+        uploadComposerAttachment(
+          { id: 'img-2', kind: 'image', label: 'second.png', path: '/client/second.png' },
+          { remote: true, sessionId: 'runtime-remote', requestGateway: destination.requestGateway }
+        )
+      ).rejects.toThrow('Submission destination changed')
+
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(readFileDataUrl).toHaveBeenCalledTimes(1)
+      expect(request).not.toHaveBeenCalled()
+    } finally { window.hermesDesktop = original }
+  })
+
   it('retains exact canonical image parameters and identity through ambiguous submit and remount', async () => {
     const { deps, requestGateway } = setup()
     $connection.set({ connectionId: 'local', wsUrl: 'ws://localhost/ws?native_dial=1' } as never)

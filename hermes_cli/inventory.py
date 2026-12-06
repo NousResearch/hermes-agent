@@ -13,7 +13,7 @@ from datetime import UTC
 from agent.local_engine_registry import BUILTIN as _BUILTIN_ENGINE
 from agent.local_engine_registry import engines as _local_engines
 from agent.local_engine_registry import get_engine as _get_local_engine
-from agent.local_engine_registry import local_model_ids, qualify, split_model_id
+from agent.local_engine_registry import plugin_model_ids, qualify, split_model_id
 
 _pricing_prewarm_lock = Lock()
 _pricing_prewarm_threads: dict[tuple[str, tuple[tuple[str, str], ...]], Thread] = {}
@@ -1014,7 +1014,7 @@ def inject_local_runtime_row(rows: list[dict], ctx: ConfigContext) -> tuple[list
     """Add the managed local runtime's ``llamacpp`` row to authenticated-provider ``rows`` — every
     picker (desktop/CLI payload and the chat-platform ``/model`` picker) goes through here.
     ``list_authenticated_providers`` can't know about staged GGUFs (no credential — reachability is
-    the credential). Returns ``(rows, local_row)``; ``local_row`` is ``None`` when nothing is staged."""
+    the credential). Returns ``(rows, local_row)``; ``local_row`` is ``None`` when there are no local models."""
     if _local_runtime_excluded(ctx):
         return rows, None  # ``model_catalog.excluded_providers`` hides it like any provider row
     local_row = _local_runtime_row(ctx)
@@ -1116,8 +1116,7 @@ def _local_runtime_row(ctx: ConfigContext) -> dict | None:
 
         # llama.cpp's models come from the staged files, not its engine listing: the engine reads as
         # unavailable until the runtime binary is installed, but a staged GGUF must stay selectable.
-        staged = [*staged_model_ids(),
-                  *(m for m in local_model_ids() if split_model_id(m)[0] != _BUILTIN_ENGINE)]
+        staged = [*staged_model_ids(), *plugin_model_ids()]
         if not staged:
             return None
         current = (ctx.current_provider or "").strip().lower() in LLAMACPP_ALIASES

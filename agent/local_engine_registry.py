@@ -77,14 +77,29 @@ def qualify(engine_name: str, model_id: str) -> str:
     return model_id if key == BUILTIN else f"{key}:{model_id}"
 
 
+def _engine_model_ids(engine: LocalEngine) -> list[str]:
+    """``engine``'s qualified model ids; ``[]`` when it is unavailable or its listing raises."""
+    if not is_available_safe(engine, logger, "local engine %s.is_available() raised %s"):
+        return []
+    try:
+        return [qualify(engine.name, m.id) for m in engine.list_models()]
+    except Exception:  # health: allow BLE001 -- one broken engine must not hide the others' models
+        logger.warning("local engine %s list_models failed", engine.name, exc_info=True)
+        return []
+
+
 def local_model_ids() -> list[str]:
     """Every available engine's models, qualified (llama.cpp's stay bare)."""
-    ids: list[str] = []
-    for engine in engines():
-        if not is_available_safe(engine, logger, "local engine %s.is_available() raised %s"):
-            continue
-        try:
-            ids += [qualify(engine.name, m.id) for m in engine.list_models()]
-        except Exception:  # health: allow BLE001 -- one broken engine must not hide the others' models
-            logger.warning("local engine %s list_models failed", engine.name, exc_info=True)
-    return ids
+    return [m for engine in engines() for m in _engine_model_ids(engine)]
+
+
+def plugin_model_ids() -> list[str]:
+    """Available non-builtin engines' models, qualified. Never touches llama.cpp, so a picker paint
+    that lists staged GGUFs itself doesn't also poll the built-in engine's router."""
+    return [m for engine in engines() if engine.name != BUILTIN for m in _engine_model_ids(engine)]
+
+
+def engine_model_ids(engine_name: str) -> list[str]:
+    """One engine's qualified model ids (``[]`` for an unknown or unavailable engine)."""
+    engine = get_engine(engine_name)
+    return _engine_model_ids(engine) if engine is not None else []

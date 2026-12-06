@@ -16,7 +16,7 @@ from difflib import get_close_matches
 from typing import Any, Callable, Optional
 
 from agent.local_engine_registry import BUILTIN as _BUILTIN_ENGINE
-from agent.local_engine_registry import local_model_ids, split_model_id
+from agent.local_engine_registry import engine_model_ids, split_model_id
 from utils import base_url_host_matches
 from hermes_constants import openrouter_variant_base
 
@@ -584,8 +584,9 @@ def _validate_managed_local(req: _Request) -> Optional[dict[str, Any]]:
     from hermes_cli.local_runtime.bootstrap import staged_model_ids
 
     lookup = req.lookup.strip()
-    if split_model_id(lookup)[0] != _BUILTIN_ENGINE:
-        if lookup in local_model_ids():
+    engine_name = split_model_id(lookup)[0]
+    if engine_name != _BUILTIN_ENGINE:
+        if lookup in engine_model_ids(engine_name):
             return _accept_with_note(
                 f"Note: `{req.requested}` is served by a local engine, not the managed llama.cpp "
                 "listing — accepted."

@@ -11,6 +11,7 @@ from hermes_cli.inventory import (
     _local_runtime_row, inject_local_runtime_row, load_picker_context,
 )
 from hermes_cli.local_runtime.capabilities import managed_model_supports_vision
+from hermes_cli.local_runtime.engine import LlamaCppEngine
 from hermes_cli.models_validate import _Request, _validate_managed_local
 from tests._fixtures.local_engine import FakeEngine
 
@@ -69,6 +70,62 @@ def test_engine_custom_row_is_dropped_but_foreign_endpoint_kept(hermes_home, str
     rows, local = inject_local_runtime_row([ours, elsewhere, wider], ctx)
     assert local is not None
     assert [r for r in rows if r["slug"] == "custom"] == [elsewhere, wider]
+
+
+def test_custom_row_with_unqualified_ids_is_matched_through_the_engine(hermes_home, strata, monkeypatch):
+    monkeypatch.setattr(strata, "current_endpoint", lambda: EngineEndpoint("http://127.0.0.1:9", "k"))
+    ctx = load_picker_context().with_overrides(
+        current_provider="custom", current_model="strata:q", current_base_url="http://127.0.0.1:9")
+    probed = {"slug": "custom", "api_url": "http://127.0.0.1:9", "models": ["q"]}
+    wider = {"slug": "custom", "api_url": "http://127.0.0.1:9", "models": ["q", "other"]}
+    rows, _ = inject_local_runtime_row([probed], ctx)
+    assert [r for r in rows if r["slug"] == "custom"] == []
+    rows, _ = inject_local_runtime_row([wider], ctx)
+    assert [r for r in rows if r["slug"] == "custom"] == [wider]
+
+
+def test_picker_paint_does_not_poll_the_builtin_engine(hermes_home, strata, monkeypatch):
+    def llama_must_not_be_read(self):
+        raise AssertionError("the picker lists staged GGUFs itself")
+
+    monkeypatch.setattr(LlamaCppEngine, "list_models", llama_must_not_be_read)
+    monkeypatch.setattr(LlamaCppEngine, "is_available", lambda self: True)
+    _stage(hermes_home, "a")
+    assert _local_runtime_row(load_picker_context())["models"] == ["a", "strata:q"]
+
+
+def test_engine_raising_from_list_models_keeps_the_other_engines(hermes_home, strata, register_local_engine):
+    class Broken(FakeEngine):
+        def list_models(self):
+            raise RuntimeError("boom")
+
+    register_local_engine(Broken("broken"))
+    _stage(hermes_home, "a")
+    assert _local_runtime_row(load_picker_context())["models"] == ["a", "strata:q"]
+
+
+def test_engine_raising_from_current_endpoint_does_not_break_the_row(hermes_home, strata, register_local_engine,
+                                                                     monkeypatch):
+    broken = register_local_engine(FakeEngine("broken"))
+
+    def boom():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(broken, "current_endpoint", boom)
+    monkeypatch.setattr(strata, "current_endpoint", lambda: EngineEndpoint("http://127.0.0.1:9", "k"))
+    ctx = load_picker_context().with_overrides(
+        current_provider="custom", current_model="strata:q", current_base_url="http://127.0.0.1:9")
+    row = _local_runtime_row(ctx)
+    assert row["is_current"] is True and "strata:q" in row["models"]
+    assert inject_local_runtime_row([], ctx)[1] is not None
+
+
+def test_engine_raising_from_capabilities_reads_as_unknown(hermes_home, strata, monkeypatch):
+    def boom(model_id):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(strata, "capabilities", boom)
+    assert managed_model_supports_vision("strata:q") is None
 
 
 def test_excluded_llamacpp_hides_the_row(hermes_home, strata):

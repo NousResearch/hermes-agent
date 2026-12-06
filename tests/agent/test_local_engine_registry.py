@@ -87,3 +87,46 @@ def test_invalid_and_reserved_names_rejected():
     with pytest.raises(ValueError):
         reg.validate_plugin_engine(FakeEngine("llamacpp"))
     reg.validate_plugin_engine(FakeEngine("strata"))
+
+
+class _Down(FakeEngine):
+    def availability(self):
+        return EngineAvailability(installed=False)
+
+
+class _Broken(FakeEngine):
+    def list_models(self):
+        raise RuntimeError("boom")
+
+
+class _RaisingAvailability(FakeEngine):
+    def availability(self):
+        raise RuntimeError("boom")
+
+
+def test_plugin_model_ids_excludes_llamacpp_and_skips_unavailable(monkeypatch):
+    from hermes_cli.local_runtime.engine import LlamaCppEngine
+
+    def llama_must_not_be_read(self):
+        raise AssertionError("plugin_model_ids must not poll the built-in engine")
+
+    monkeypatch.setattr(LlamaCppEngine, "list_models", llama_must_not_be_read)
+    monkeypatch.setattr(LlamaCppEngine, "is_available", lambda self: True)
+    reg.register_provider(FakeEngine("strata", "Strata", models=("q", "r")))
+    reg.register_provider(_Down("down", "Down", models=("y",)))
+    reg.register_provider(_RaisingAvailability("shaky", "Shaky", models=("w",)))
+    assert reg.plugin_model_ids() == ["strata:q", "strata:r"]
+
+
+def test_plugin_model_ids_survives_a_raising_engine():
+    reg.register_provider(_Broken("broken", "Broken", models=("x",)))
+    reg.register_provider(FakeEngine("fine", "Fine", models=("z",)))
+    assert reg.plugin_model_ids() == ["fine:z"]
+
+
+def test_engine_model_ids_reads_only_the_named_engine():
+    reg.register_provider(_Broken("broken", "Broken", models=("x",)))
+    reg.register_provider(FakeEngine("fine", "Fine", models=("z",)))
+    assert reg.engine_model_ids("fine") == ["fine:z"]
+    assert reg.engine_model_ids("broken") == []
+    assert reg.engine_model_ids("nope") == []

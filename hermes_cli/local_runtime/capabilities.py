@@ -82,12 +82,12 @@ def managed_model_supports_vision(model_id: str) -> bool | None:
     if not model_id:
         return None
 
-    engine_name, _ = split_model_id(model_id)
+    engine_name, raw_id = split_model_id(model_id)
     if engine_name != BUILTIN:
         # Another local engine's model: that engine is the authority; the llama.cpp probes don't apply.
         engine = get_engine(engine_name)
         try:
-            return bool(engine.capabilities(model_id.partition(":")[2]).get("vision"))
+            return bool(engine.capabilities(raw_id).get("vision"))
         except Exception:  # health: allow BLE001 -- a plugin engine's capability probe failing reads as "unknown", never breaks image routing
             logger.warning("local engine %s capabilities failed", engine_name, exc_info=True)
             return None

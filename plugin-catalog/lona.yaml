@@ -1,0 +1,29 @@
+name: lona
+repo: https://github.com/lonatrader/lona-agent-skills
+sha: c1a2a8e198af0c8f55680508fbe14a208fc0f49c
+subdir: .
+description: 'Create, backtest, optimize and walk-forward test trading strategies with LONA™. Describe your logic in plain language, or bring your own Python code. Read, edit and version your strategies. Features: US and China stocks, crypto, forex and mutual funds with daily and intraday data. Interactive candlestick charts, equity and drawdown curves, per-symbol statistics. Parameter grid optimization and walk-forward analysis to detect overfitting. Comprehensive metrics: Sharpe ratio, Calmar ratio, Profit factor and more. Historical simulations only—no live trading.'
+maintainer: MindSight Ventures
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+version: "2.2.1"
+image: https://raw.githubusercontent.com/lonatrader/lona-agent-skills/c1a2a8e198af0c8f55680508fbe14a208fc0f49c/assets/lona-icon.svg
+docs_url: https://github.com/lonatrader/lona-agent-skills
+repository_url: https://lona.agency
+platforms: []
+capabilities:
+  provides_skills:
+    - trading-strategy
+    - market-data
+    - backtest-analysis
+  provides_commands:
+    - lona-strategies
+    - lona-data
+    - lona-backtest
+  provides_agents:
+    - trading-assistant
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -18,10 +18,9 @@ from typing import Any, Optional
 
 from hermes_cli.config_observer.errors import ObserverConfigUnavailable, require
 from hermes_cli.config_observer.model import Code, Diagnostic, Layer, Reason, Severity, SnapshotOutcome, SnapshotToken
-from persistence.core.reader_options import ReaderDatabaseOptions
+from persistence.core.reader_options import READER_OPTION_RANGES, ReaderDatabaseOptions
 
 _PROVIDERS = ("sqlite",)
-_RANGES = {"cache_size": (-16384, 256), "mmap_size": (0, 16 * 1024 * 1024), "temp_store": (0, 2)}
 _IGNORED = Diagnostic(Code.READER_OPTION_IGNORED, Layer.USER, Severity.NOTE)
 
 
@@ -60,7 +59,7 @@ def _options(document: Mapping) -> tuple[ReaderDatabaseOptions, bool]:
         return ReaderDatabaseOptions(None, None, None), False
     values: dict[str, Optional[int]] = {}
     ignored = False
-    for name, (low, high) in _RANGES.items():
+    for name, (low, high) in READER_OPTION_RANGES.items():
         raw = section.get(name)
         values[name] = None if raw is None else _option(raw, low, high)
         ignored = ignored or (raw is not None and values[name] is None)

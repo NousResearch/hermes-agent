@@ -9,6 +9,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+# The only reader tuning names, with their admitted inclusive ranges (D02): cache_size -16384..256 (KiB when
+# negative, pages when positive; at most 16 MiB either way), mmap_size 0..16 MiB, temp_store 0..2.
+READER_OPTION_RANGES: dict[str, tuple[int, int]] = {
+    "cache_size": (-16384, 256),
+    "mmap_size": (0, 16 * 1024 * 1024),
+    "temp_store": (0, 2),
+}
+
 
 @dataclass(frozen=True)
 class ReaderDatabaseOptions:

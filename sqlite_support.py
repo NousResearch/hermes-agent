@@ -793,6 +793,26 @@ def apply_database_pragmas(conn: sqlite3.Connection, *, db_label: str = "state.d
         _apply_synchronous_pragma(conn, raw_synchronous, db_label=db_label)
 
 
+def apply_reader_database_pragmas(conn: sqlite3.Connection, options: Any) -> None:
+    """Apply a standalone reader's tuning (``persistence.core.reader_options.ReaderDatabaseOptions``): only
+    ``cache_size``, ``mmap_size`` and ``temp_store``, each an int inside its admitted range, or skipped when None.
+    No config read, logger or env: the values were bound from one config snapshot by the caller. A value outside the
+    allowlist is a caller bug (``ValueError``, before any SQL). SQLite refusing a PRAGMA stays best-effort."""
+    from persistence.core.reader_options import READER_OPTION_RANGES
+
+    values = []
+    for name, (low, high) in READER_OPTION_RANGES.items():
+        value = getattr(options, name)
+        if value is None:
+            continue
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"reader option {name} is not an admitted integer")
+        values.append((name, value))
+    for name, value in values:
+        with contextlib.suppress(sqlite3.OperationalError):
+            conn.execute(f"PRAGMA {name}={value}")
+
+
 def _version_tuple(parts: Iterable[object]) -> tuple[int, int, int]:
     values = [int(part) for part in parts]
     values.extend([0] * (3 - len(values)))

@@ -62,7 +62,7 @@ from persistence.sqlite._state.dbfile import (
 from persistence.sqlite._state.repair import _claim_repair_attempt, preflight_db_writability, repair_state_db_schema
 from persistence.conversation.messages import ReadCheck
 from persistence.core.errors import CompressionInProgress, DeclarativeDrift
-from sqlite_support import _on_disk_journal_mode, apply_database_pragmas, apply_wal_with_fallback
+from sqlite_support import _on_disk_journal_mode, apply_database_pragmas, apply_reader_database_pragmas, apply_wal_with_fallback
 from storage_errors import is_malformed_db_error, is_sqlite_lock_error
 from storage_user_copy import set_last_init_error
 
@@ -310,8 +310,14 @@ class StoreHolder:
             logger.warning("%s close failed for %s: %s", label, self.db_path, exc)
 
     def __init__(self, db_path: Path, read_only: bool = False, *, creation_site: Optional[str] = None,
-                 read_patience_s: Optional[float] = None, check_drift: bool = False):
+                 read_patience_s: Optional[float] = None, check_drift: bool = False,
+                 reader_options: Optional[Any] = None):
+        if reader_options is not None and not read_only:
+            raise ValueError("reader options apply to a read-only holder only")
         self.db_path = db_path
+        # A standalone reader's tuning bound from one config snapshot (ReaderDatabaseOptions); None = the legacy
+        # connection settings read from the process config by apply_database_pragmas.
+        self._reader_options = reader_options
         _ensure_test_isolation(self.db_path)  # before any connection/pragma/mkdir
         self.read_only = read_only
         # The lock wait a read-only holder opens its one connection with; the reads it serves inherit it.
@@ -482,7 +488,10 @@ class StoreHolder:
             try:
                 self._conn = conn = self._connect_read_only(timeout=self._read_busy_timeout_s)
                 try:
-                    apply_database_pragmas(conn, db_label="state.db")
+                    if self._reader_options is None:
+                        apply_database_pragmas(conn, db_label="state.db")
+                    else:
+                        apply_reader_database_pragmas(conn, self._reader_options)
                     if self._check_drift and (drift := declared_schema_drift(conn, self.db_path.parent)):
                         raise DeclarativeDrift(drift)
                     cursor = conn.cursor()

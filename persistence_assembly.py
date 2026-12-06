@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 from persistence import ProfileScope, StorageHealth
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
 from persistence.core.backend import PersistenceStore
+from persistence.core.reader_options import ReaderDatabaseOptions
 
 __all__ = [
     "Persistence",
@@ -188,12 +189,15 @@ def _provider_for_home(home: Path) -> str:
 
 
 def _assemble(provider: str, stores: Mapping[str, Path], *, read_only: bool = False,
-              read_patience_s: Optional[float] = None, check_drift: bool = False) -> Any:
-    """The one provider branch."""
+              read_patience_s: Optional[float] = None, check_drift: bool = False,
+              reader_options: Optional[ReaderDatabaseOptions] = None) -> Any:
+    """The one provider branch. ``reader_options`` None is the legacy reader; a value (even all-None fields) is an
+    observed reader's tuning bound from one config snapshot."""
     if provider == "sqlite":
         from persistence.sqlite import SQLiteBackend
 
-        return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift)
+        return SQLiteBackend(stores, read_only=read_only, read_patience_s=read_patience_s, check_drift=check_drift,
+                             reader_options=reader_options)
     raise ValueError(f"unknown persistence provider {provider!r}")
 
 

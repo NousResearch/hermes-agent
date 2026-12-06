@@ -138,20 +138,23 @@ def ask_on_error_path(profile: Any, hook: str, fallback: Any, **kwargs: Any) -> 
 _ERROR_PATH_WARNED: set[tuple] = set()
 
 
-def model_api_mode(profile: Any, model: str, *, api_key: str | None = None) -> str | None:
+def model_api_mode(profile: Any, model: str, *, api_key: str | None = None,
+                   declared_on_error: bool = True) -> str | None:
     """*profile*'s ``api_mode_for_model`` answer for *model* (None = no per-model wire). The ONE guard for
     resolution, ``/model``, resume and the agent: a raising hook (a live catalog fetch, a lost plugin host)
-    answers the profile's declared ``api_mode``, logged with its traceback once per provider per process,
-    so a model pick never fails where runtime resolution succeeded."""
+    answers the hook's keyless answer when the failed lookup used *api_key*, else the profile's declared
+    ``api_mode`` (None when not *declared_on_error*, so the caller can fall back further), logged with its
+    traceback once per provider per process, so a model pick never fails where runtime resolution
+    succeeded and both pick the same wire."""
     try:
         return profile.api_mode_for_model(model, api_key=api_key)
     except Exception:  # health: allow BLE001 -- plugin hook boundary; logged with traceback once below
         name = getattr(profile, "name", "?")
         if name not in _API_MODE_WARNED:
             _API_MODE_WARNED.add(name)
-            logger.warning("provider %s: api_mode_for_model failed; using its declared api_mode", name,
-                           exc_info=True)
-        return profile.api_mode or "chat_completions"
+            logger.warning("provider %s: api_mode_for_model failed; falling back", name, exc_info=True)
+    keyless = model_api_mode(profile, model, declared_on_error=False) if api_key else None
+    return keyless or ((profile.api_mode or "chat_completions") if declared_on_error else None)
 
 
 _API_MODE_WARNED: set[str] = set()

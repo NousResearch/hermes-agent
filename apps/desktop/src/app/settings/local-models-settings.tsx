@@ -103,7 +103,8 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   // its progress has a home even after a remount.
   const qJob = runningQuickstart ?? null
 
-  // A plugin engine that already serves models means setup is done, whatever llama.cpp's state.
+  // A plugin engine that already serves models means setup is done, whatever llama.cpp's state. The hero
+  // waits for the engines read (a failed read counts as no plugin models); a running quickstart does not.
   const pluginHasModels: boolean = (engines ?? []).some(
     engine => engine.name !== LLAMACPP_ENGINE && visibleEngineModels(engine).length > 0
   )
@@ -124,7 +125,12 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
     (job: LocalRuntimeJob): boolean => job.kind === 'runtime-install' && job.status === 'error'
   )
 
-  if ((qJob || (needsSetup && !configure && heroModel)) && !otherActiveJob && !installStarting && !failedInstall) {
+  if (
+    (qJob || (needsSetup && !configure && heroModel && !enginesPending)) &&
+    !otherActiveJob &&
+    !installStarting &&
+    !failedInstall
+  ) {
     return (
       <LocalModelsQuickstart
         header={header}

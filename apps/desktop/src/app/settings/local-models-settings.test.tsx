@@ -916,6 +916,56 @@ describe('engines loading', (): void => {
   })
 })
 
+describe('quickstart hero and the engines read', (): void => {
+  it('holds the hero back while the engines read is pending, then follows its answer', async (): Promise<void> => {
+    let resolveEngines: (value: { engines: LocalEngineView[] }) => void = (): void => {}
+
+    mocked.listLocalEngines.mockReturnValue(
+      new Promise<{ engines: LocalEngineView[] }>((resolve): void => {
+        resolveEngines = resolve
+      })
+    )
+    renderPane()
+
+    // The rest of the page renders; the hero does not.
+    expect(await screen.findByText('Local runtime')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /set up for me/i })).toBeNull()
+
+    await act(async (): Promise<void> => {
+      resolveEngines({ engines: [] })
+    })
+
+    // llama.cpp not installed and no plugin models: now the hero appears.
+    expect(await screen.findByRole('button', { name: /set up for me/i })).toBeTruthy()
+  })
+
+  it('never shows the hero when the pending read resolves with a plugin model', async (): Promise<void> => {
+    let resolveEngines: (value: { engines: LocalEngineView[] }) => void = (): void => {}
+
+    mocked.listLocalEngines.mockReturnValue(
+      new Promise<{ engines: LocalEngineView[] }>((resolve): void => {
+        resolveEngines = resolve
+      })
+    )
+    renderPane()
+    await screen.findByText('Local runtime')
+
+    await act(async (): Promise<void> => {
+      resolveEngines({ engines: [LLAMACPP_ENGINE_VIEW, strataEngine()] })
+    })
+
+    expect(await screen.findByText('Qwen 7B')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /set up for me/i })).toBeNull()
+  })
+
+  it('treats a failed engines read as no plugin models', async (): Promise<void> => {
+    mocked.listLocalEngines.mockRejectedValue(new Error('404'))
+    renderPane()
+
+    expect(await screen.findByRole('button', { name: /set up for me/i })).toBeTruthy()
+  })
+})
+
 describe('engine models', (): void => {
   it('renders a plugin engine model with its engine pill and ejects it', async (): Promise<void> => {
     mocked.listLocalEngines.mockResolvedValue({ engines: [LLAMACPP_ENGINE_VIEW, strataEngine()] })

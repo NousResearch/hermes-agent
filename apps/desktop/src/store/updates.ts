@@ -24,6 +24,7 @@ import { translateNow } from '@/i18n'
 import { persistString, storedString } from '@/lib/storage'
 import {
   $backendUpdateWait,
+  awaitPendingBackendCancel,
   type BackendUpdateOwnerMode,
   backendWaitCancelGeneration,
   clearBackendUpdatePreflight,
@@ -514,6 +515,12 @@ async function startBackendUpdateWithPreflight(
   void applyBackendUpdate({ owner, ownerMode })
 }
 
+function backendKnownCurrent(): boolean {
+  const status = $backendUpdateStatus.get()
+
+  return status !== null && !status.updateAvailable && (status.behind ?? 0) === 0
+}
+
 async function startEverythingWithPreflight(
   owner: ResolvedOwner,
   ownerMode: BackendUpdateOwnerMode
@@ -525,11 +532,10 @@ async function startEverythingWithPreflight(
   }
 
   if (items.length > 0) {
-    pendingEverythingAfterBackend = true
-
     return
   }
 
+  pendingEverythingAfterBackend = false
   void applyEverythingUpdate({ owner, ownerMode })
 }
 
@@ -539,7 +545,16 @@ export function startActiveUpdate(target?: UpdateTarget): void {
   }
 
   if (!target && hasMultipleUpdateTargets()) {
+    if (backendLegApplies() && backendKnownCurrent()) {
+      $updateOverlayTarget.set('client')
+      $updateOverlayOpen.set(true)
+      void applyEverythingUpdate({ skipCurrentBackend: true })
+
+      return
+    }
+
     if (backendLegApplies() && !$backendUpdateApply.get().applying && !backendUpdateInFlight) {
+      pendingEverythingAfterBackend = true
       $updateOverlayTarget.set('backend')
       $updateOverlayOpen.set(true)
       void startEverythingWithPreflight(resolveOwnerNow(), $connection.get()?.mode ?? null)
@@ -1275,6 +1290,11 @@ async function followBackendUpdate(
         return CANCELLED_RESULT
       }
 
+      if (ctx.actionId && polled.action_id && polled.action_id !== ctx.actionId) {
+        ingestBackendWaitStatus(polled)
+        break
+      }
+
       last = polled
       ingestBackendActionStatus(last)
       ingestBackendWaitStatus(last)
@@ -1635,6 +1655,7 @@ interface ApplyEverythingOptions {
   owner?: ResolvedOwner
   ownerMode?: BackendUpdateOwnerMode
   afterBackendLeg?: Promise<DesktopUpdateApplyResult>
+  skipCurrentBackend?: boolean
 }
 
 export function applyEverythingUpdate(options?: ApplyEverythingOptions): Promise<void> {
@@ -1655,25 +1676,37 @@ function backendLegApplies(): boolean {
 }
 
 async function runEverythingBackendLeg(options?: ApplyEverythingOptions): Promise<boolean> {
-  if (options?.afterBackendLeg) {
-    const result = await options.afterBackendLeg.catch(() => null)
-
-    return result?.error !== 'cancelled'
-  }
-
-  if (!backendLegApplies()) {
+  if (options?.skipCurrentBackend) {
     return true
   }
 
-  $updateOverlayTarget.set('backend')
+  const cancelGenAtStart = backendWaitCancelGeneration()
+  let result: DesktopUpdateApplyResult | null = null
 
-  const result = await applyBackendUpdate({
-    owner: options?.owner,
-    ownerMode: options?.ownerMode,
-    fromEverythingFlow: true
-  }).catch(() => null)
+  if (options?.afterBackendLeg) {
+    result = await options.afterBackendLeg.catch(() => null)
+  } else if (backendLegApplies()) {
+    $updateOverlayTarget.set('backend')
+    result = await applyBackendUpdate({
+      owner: options?.owner,
+      ownerMode: options?.ownerMode,
+      fromEverythingFlow: true
+    }).catch(() => null)
+  } else {
+    return true
+  }
 
-  return result?.error !== 'cancelled'
+  if (result?.error === 'cancelled') {
+    return false
+  }
+
+  // If Cancel was clicked and the updater exited before the Cancel HTTP response
+  // returned, wait for Cancel to settle so we never fan out after a user cancel.
+  if (await awaitPendingBackendCancel()) {
+    return false
+  }
+
+  return backendWaitCancelGeneration() === cancelGenAtStart
 }
 
 async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<void> {

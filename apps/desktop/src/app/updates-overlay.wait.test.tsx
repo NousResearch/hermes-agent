@@ -225,4 +225,87 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
     expect($updateOverlayOpen.get()).toBe(false)
     expect($backendUpdateApply.get().applying).toBe(true)
   })
+
+  it.each([false, true] as const)(
+    'disables primary install button while backend pre-flight active work is loading (portal=%s)',
+    portal => {
+      $shellChoice.set(portal)
+      getUpdateActiveWorkMock.mockReturnValue(new Promise(() => {}))
+      $backendUpdateWait.set({
+        actionId: null,
+        activeWork: [],
+        cancelError: null,
+        cancelling: false,
+        canCancel: false,
+        forcing: false,
+        owner: null,
+        ownerMode: null,
+        preflightLoading: true,
+        preflightOwner: null,
+        preflightOwnerMode: null,
+        preflightWork: [],
+        waitingForIdle: false,
+        waitRemainingS: null
+      })
+
+      renderOverlay()
+
+      const installBtn = screen.getByRole('button', { name: 'Update now' }) as HTMLButtonElement
+      expect(installBtn.disabled).toBe(true)
+    }
+  )
+
+  it('skips busy current backend when remote Command Palette updates a client-only update', async () => {
+    const applyClientMock = vi.fn().mockResolvedValue({ ok: true, handedOff: true })
+    const checkClientMock = vi.fn().mockResolvedValue({
+      behind: 2,
+      branch: 'main',
+      commits: [{ at: 1, author: 'alice', sha: 'cccc111', summary: 'fix: client' }],
+      fetchedAt: Date.now(),
+      supported: true,
+      updateAvailable: true
+    })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      updates: {
+        ...prevDesktop?.updates,
+        apply: applyClientMock,
+        check: checkClientMock
+      }
+    } as typeof window.hermesDesktop
+
+    const { $updateStatus, requestActiveUpdate } = await import('@/store/updates')
+    $connection.set({ connectionId: 'remote-1', mode: 'remote' } as never)
+    $backendUpdateStatus.set({
+      behind: 0,
+      branch: 'main',
+      commits: [],
+      fetchedAt: Date.now(),
+      supported: true,
+      updateAvailable: false
+    })
+    $updateStatus.set({
+      behind: 2,
+      branch: 'main',
+      commits: [{ at: 1, author: 'alice', sha: 'cccc111', summary: 'fix: client' }],
+      fetchedAt: Date.now(),
+      supported: true,
+      updateAvailable: true
+    })
+    getUpdateActiveWorkMock.mockResolvedValue({
+      active_work: [{ kind: 'chat', profile: 'default', session_id: 's-busy', title: 'Active task' }],
+      count: 1
+    })
+
+    try {
+      renderOverlay()
+      requestActiveUpdate()
+
+      await vi.waitFor(() => expect(applyClientMock).toHaveBeenCalledTimes(1))
+      expect(updateHermesMock).not.toHaveBeenCalled()
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
 })

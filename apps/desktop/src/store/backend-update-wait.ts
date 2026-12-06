@@ -119,6 +119,23 @@ export function clearBackendUpdatePreflight(): void {
 
 export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
   const current = $backendUpdateWait.get()
+
+  // Pin the followed action ID: if another tab replaced this action with a newer
+  // one between polls, retire our controls rather than transferring confirmation.
+  if (current.actionId && status.action_id && status.action_id !== current.actionId) {
+    $backendUpdateWait.set({
+      ...current,
+      waitingForIdle: false,
+      canCancel: false,
+      waitRemainingS: null,
+      activeWork: [],
+      forcing: false,
+      cancelError: null
+    })
+
+    return
+  }
+
   const waitingForIdle = Boolean(status.running && status.waiting_for_idle)
   const canCancel = Boolean(status.running && status.can_cancel)
   const waitRemainingS =
@@ -133,7 +150,7 @@ export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
     canCancel,
     waitRemainingS,
     activeWork,
-    actionId: status.action_id ?? current.actionId,
+    actionId: current.actionId ?? status.action_id ?? null,
     forcing: waitingForIdle ? current.forcing : false,
     cancelError: waitingForIdle || canCancel ? current.cancelError : null
   })
@@ -185,46 +202,68 @@ export async function refreshBackendUpdatePreflight(
   }
 }
 
-export async function requestCancelBackendUpdate(
+let pendingCancelPromise: Promise<{ ok: boolean; error?: string }> | null = null
+
+export async function awaitPendingBackendCancel(): Promise<boolean> {
+  if (!pendingCancelPromise) {
+    return false
+  }
+
+  const outcome = await pendingCancelPromise.catch(() => ({ ok: false }))
+
+  return Boolean(outcome?.ok)
+}
+
+export function requestCancelBackendUpdate(
   owner?: ResolvedOwner,
   actionId?: string
 ): Promise<{ ok: boolean; error?: string }> {
   const current = $backendUpdateWait.get()
 
   if (current.cancelling) {
-    return { ok: false }
+    return pendingCancelPromise ?? Promise.resolve({ ok: false })
   }
 
   const targetOwner = owner ?? current.owner ?? undefined
   const targetActionId = actionId ?? current.actionId ?? undefined
   $backendUpdateWait.set({ ...current, cancelling: true, cancelError: null })
 
-  try {
-    const response = await cancelHermesUpdate(
-      targetOwner || targetActionId ? { owner: targetOwner, actionId: targetActionId } : undefined
-    )
+  const run = (async () => {
+    try {
+      const response = await cancelHermesUpdate(
+        targetOwner || targetActionId ? { owner: targetOwner, actionId: targetActionId } : undefined
+      )
 
-    if (response?.cancelled) {
-      bumpBackendWaitCancelGeneration()
-      resetBackendUpdateWait()
+      if (response?.cancelled) {
+        bumpBackendWaitCancelGeneration()
+        resetBackendUpdateWait()
 
-      return { ok: true }
+        return { ok: true }
+      }
+
+      $backendUpdateWait.set({ ...$backendUpdateWait.get(), cancelling: false })
+
+      return { ok: false }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      $backendUpdateWait.set({
+        ...$backendUpdateWait.get(),
+        cancelling: false,
+        canCancel: false,
+        cancelError: message
+      })
+
+      return { ok: false, error: message }
     }
+  })().finally(() => {
+    if (pendingCancelPromise === run) {
+      pendingCancelPromise = null
+    }
+  })
 
-    $backendUpdateWait.set({ ...$backendUpdateWait.get(), cancelling: false })
+  pendingCancelPromise = run
 
-    return { ok: false }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    $backendUpdateWait.set({
-      ...$backendUpdateWait.get(),
-      cancelling: false,
-      canCancel: false,
-      cancelError: message
-    })
-
-    return { ok: false, error: message }
-  }
+  return run
 }
 
 export function setBackendUpdateForcing(forcing: boolean): void {

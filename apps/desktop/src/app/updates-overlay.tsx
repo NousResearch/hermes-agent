@@ -230,12 +230,15 @@ function buildPreflightPitch(
   backendWait: ReturnType<typeof $backendUpdateWait.get>,
   onForceInstall: (() => void) | undefined,
   updateWhenIdleLabel: string
-): { installLabelOverride?: string; notice: React.ReactNode } {
+): { installDisabled: boolean; installLabelOverride?: string; notice: React.ReactNode } {
+  const installDisabled = target === 'backend' && backendWait.preflightLoading
+
   if (target !== 'backend' || backendWait.preflightWork.length === 0 || !onForceInstall) {
-    return { notice: null }
+    return { installDisabled, notice: null }
   }
 
   return {
+    installDisabled,
     installLabelOverride: updateWhenIdleLabel,
     notice: (
       <BackendUpdatePreflightNotice
@@ -386,7 +389,7 @@ export function UpdatesOverlay() {
   const portal = usePortalShell()
 
   useEffect(() => {
-    if (open && isBackend && phase === 'idle') {
+    if (open && isBackend && phase === 'idle' && !$backendUpdateWait.get().preflightLoading) {
       void refreshBackendUpdatePreflight()
     }
   }, [isBackend, open, phase])
@@ -640,6 +643,7 @@ function IdleView({
       <PortalUpdatePitch
         body={body}
         changelog={groups.flatMap(group => group.items)}
+        installDisabled={preflight.installDisabled}
         installLabelOverride={preflight.installLabelOverride}
         notes={notes}
         onInstall={onInstall}
@@ -671,7 +675,7 @@ function IdleView({
       {preflight.notice}
 
       <div className="grid gap-2">
-        <Button className="font-semibold" onClick={onInstall} size="lg">
+        <Button className="font-semibold" disabled={preflight.installDisabled} onClick={onInstall} size="lg">
           {idleInstallLabel(
             rollbackTag,
             readyToRestart,

@@ -12,6 +12,7 @@ import {
 import { $connection } from '@/store/session'
 import {
   $backendUpdateApply,
+  $backendUpdateStatus,
   $updateOverlayOpen,
   applyBackendUpdate,
   cancelBackendUpdate,
@@ -71,6 +72,15 @@ describe('backend update wait store (HADESK-425)', () => {
       current_version: '0.24.0',
       install_method: 'git',
       update_available: false
+    })
+    getUpdateActiveWorkMock.mockReset()
+    $backendUpdateStatus.set({
+      behind: 2,
+      branch: 'main',
+      commits: [{ at: 1, author: 'alice', sha: 'abcd123', summary: 'fix: sample' }],
+      fetchedAt: Date.now(),
+      supported: true,
+      updateAvailable: true
     })
   })
 
@@ -625,6 +635,156 @@ describe('backend update wait store (HADESK-425)', () => {
       expect(res.ok).toBe(true)
       expect(updateHermesMock).toHaveBeenCalledTimes(1)
       await vi.waitFor(() => expect(updateAll).toHaveBeenCalledWith({ excludeIds: ['local', 'remote-1'] }))
+    } finally {
+      window.hermesDesktop = prevDesktop
+    }
+  })
+
+  it('retires wait controls instead of transferring confirmation when another tab replaces action_id', async () => {
+    updateHermesMock.mockResolvedValueOnce({
+      action_id: 'act-A',
+      name: 'hermes-update',
+      ok: true,
+      pid: 901
+    })
+
+    let polls = 0
+
+    getActionStatusMock.mockImplementation(async (): Promise<ActionStatusResponse> => {
+      polls += 1
+
+      if (polls === 1) {
+        return {
+          action_id: 'act-A',
+          active_work: [{ kind: 'chat', profile: 'default', session_id: 's-a', title: 'Task A' }],
+          can_cancel: true,
+          exit_code: null,
+          lines: ['  ⏳ still waiting for idle — 900s left'],
+          name: 'hermes-update',
+          pid: 901,
+          running: true,
+          wait_remaining_s: 900,
+          waiting_for_idle: true
+        }
+      }
+
+      // Another tab started act-B.
+      return {
+        action_id: 'act-B',
+        active_work: [{ kind: 'chat', profile: 'default', session_id: 's-b', title: 'Task B' }],
+        can_cancel: true,
+        exit_code: null,
+        lines: ['  ⏳ still waiting for idle — 900s left'],
+        name: 'hermes-update',
+        pid: 902,
+        running: true,
+        wait_remaining_s: 900,
+        waiting_for_idle: true
+      }
+    })
+
+    const run = applyBackendUpdate()
+
+    await vi.advanceTimersByTimeAsync(1500)
+    expect($backendUpdateWait.get().actionId).toBe('act-A')
+    expect($backendUpdateWait.get().waitingForIdle).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(1500)
+    await run
+
+    // Controls for A retired — never adopted B's actionId.
+    expect($backendUpdateWait.get().actionId).not.toBe('act-B')
+    expect($backendUpdateWait.get().waitingForIdle).toBe(false)
+    expect($backendUpdateWait.get().canCancel).toBe(false)
+  })
+
+  it('awaits pending Cancel before fanning out Update Everything when updater exits before Cancel HTTP reply', async () => {
+    getUpdateActiveWorkMock.mockResolvedValueOnce({
+      active_work: [{ kind: 'chat', profile: 'default', session_id: 's-cancel-race', title: 'Busy' }],
+      count: 1
+    })
+
+    const updateAll = vi.fn().mockResolvedValue({ results: [] })
+    const prevDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      ...prevDesktop,
+      connections: {
+        ...prevDesktop?.connections,
+        list: vi.fn().mockResolvedValue({
+          connections: [
+            { id: 'local', label: 'Local' },
+            { id: 'peer-2', label: 'Peer 2' }
+          ]
+        }),
+        updateAll
+      }
+    } as typeof window.hermesDesktop
+
+    try {
+      startActiveUpdate()
+      await vi.waitFor(() => expect(getUpdateActiveWorkMock).toHaveBeenCalledTimes(1))
+      await Promise.resolve()
+
+      let resolveCancel!: (v: { ok: boolean; cancelled: boolean; gateway_cancelled: boolean }) => void
+      cancelHermesUpdateMock.mockReturnValueOnce(
+        new Promise(resolve => {
+          resolveCancel = resolve
+        })
+      )
+      updateHermesMock.mockResolvedValueOnce({
+        action_id: 'act-cancel-race',
+        name: 'hermes-update',
+        ok: true,
+        pid: 905
+      })
+
+      let polls = 0
+      getActionStatusMock.mockImplementation(async (): Promise<ActionStatusResponse> => {
+        polls += 1
+
+        if (polls === 1) {
+          return {
+            action_id: 'act-cancel-race',
+            active_work: [{ kind: 'chat', profile: 'default', session_id: 's-cancel-race', title: 'Busy' }],
+            can_cancel: true,
+            exit_code: null,
+            lines: ['  ⏳ still waiting for idle — 900s left'],
+            name: 'hermes-update',
+            pid: 905,
+            running: true,
+            wait_remaining_s: 900,
+            waiting_for_idle: true
+          }
+        }
+
+        // Updater exited cleanly BEFORE the cancel HTTP response arrived.
+        return {
+          action_id: 'act-cancel-race',
+          can_cancel: false,
+          exit_code: 0,
+          lines: ['=== hermes-update cancelled ==='],
+          name: 'hermes-update',
+          pid: 905,
+          running: false,
+          waiting_for_idle: false
+        }
+      })
+
+      const backendRun = applyBackendUpdate()
+
+      await vi.advanceTimersByTimeAsync(1500)
+      const cancelPromise = cancelBackendUpdate()
+
+      // Advance poll so the updater's exit is observed BEFORE cancel HTTP resolves.
+      await vi.advanceTimersByTimeAsync(1500)
+      await backendRun
+
+      resolveCancel({ cancelled: true, gateway_cancelled: true, ok: true })
+      await cancelPromise
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(updateAll).not.toHaveBeenCalled()
     } finally {
       window.hermesDesktop = prevDesktop
     }

@@ -43,6 +43,8 @@ interface PortalUpdatePitchProps {
   preflight?: ReactNode
   /** Optional override for the primary install button label. */
   installLabelOverride?: string
+  /** Disable the primary install button while pre-flight active-work is still loading. */
+  installDisabled?: boolean
   onInstall: () => void
   onLater: () => void
 }
@@ -63,7 +65,7 @@ function pitchItems({ changelog, notes, rollbackTag }: PortalUpdatePitchProps): 
  * notes link. The rows are the real notes (or changelog), never a fixed list.
  */
 export function PortalUpdatePitch(props: PortalUpdatePitchProps) {
-  const { body, installLabelOverride, notes, onInstall, onLater, preflight, readyToRestart, rollbackTag, title } = props
+  const { body, installDisabled, installLabelOverride, notes, onInstall, onLater, preflight, readyToRestart, rollbackTag, title } = props
   const { t } = useI18n()
   const items = pitchItems(props)
   const notesUrl = rollbackTag ? null : notes.url
@@ -103,7 +105,7 @@ export function PortalUpdatePitch(props: PortalUpdatePitchProps) {
       {more > 0 && <p className="discovery-welcome-footnote">{t.updates.moreChanges(more)}</p>}
       {preflight}
       <div className="discovery-welcome-actions">
-        <Button className="discovery-welcome-action" onClick={onInstall}>
+        <Button className="discovery-welcome-action" disabled={installDisabled} onClick={onInstall}>
           {installLabel}
         </Button>
         <Button className="discovery-welcome-action" onClick={onLater} variant="secondary">

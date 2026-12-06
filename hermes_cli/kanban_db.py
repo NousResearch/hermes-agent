@@ -32,7 +32,6 @@ from typing import Any, Iterable, Optional
 from hermes_cli.kanban_workflow import DEFAULT_STATUSES as VALID_STATUSES
 from hermes_cli.kanban_db_project_link import project_from_source_task
 from tools.toolsets import get_toolset_names
-from utils import unlink_files_older_than
 
 _log = logging.getLogger(__name__)
 
@@ -1962,6 +1961,40 @@ def _has_sticky_block(conn: sqlite3.Connection, task_id: str) -> bool:
     return bool(trip) and bool(_json_dict(trip["payload"]).get("sticky"))
 
 
+# Kinds that mark a human/intentional decision about the card's status. The
+# newest of these decides whether a ``block_loop_detected`` park is still in
+# force: anything newer (dashboard ``status`` drag, explicit ``unblocked``,
+# forced ``specified``/``decomposed``, ``promoted_manual``) releases it.
+_LOOP_PARK_DECISION_KINDS = (
+    "block_loop_detected", "unblocked", "status", "specified", "decomposed",
+    "promoted_manual",
+)
+
+
+def is_loop_parked(conn: sqlite3.Connection, task_id: str) -> bool:
+    """True when the card sits in a block-loop park awaiting a human.
+
+    ``_route_block`` sends a task to ``triage`` with a ``block_loop_detected``
+    event when the same block cause recurs ``BLOCK_RECURRENCE_LIMIT`` times
+    (incident: a reviewer HOLD re-filed in a loop). Triage doubles as the
+    auto-decomposer/specifier input queue, so without a gate the automatic
+    sweeps promote the parked card straight back and the loop restarts. This
+    predicate is the single source of truth for "the newest lifecycle decision
+    on this card is still the park": automatic re-promotion paths
+    (:func:`specify_triage_task`, :func:`recompute_ready`, the decompose
+    fan-out, and the ``list_triage_ids`` sweep filters) consult it, while an
+    explicit human release — a ``status`` event, ``unblock_task``, or a
+    ``promoted_manual`` event — clears it.
+    """
+    placeholders = ",".join("?" for _ in _LOOP_PARK_DECISION_KINDS)
+    row = conn.execute(
+        f"SELECT kind FROM task_events WHERE task_id = ? AND kind IN ({placeholders}) "
+        "ORDER BY id DESC LIMIT 1",
+        (task_id, *_LOOP_PARK_DECISION_KINDS),
+    ).fetchone()
+    return bool(row) and _row_get(row, "kind") == "block_loop_detected"
+
+
 def _latest_event(
     conn: sqlite3.Connection, task_id: str, kind: str, run_id: Optional[int] = None,
 ) -> Optional[sqlite3.Row]:
@@ -2015,6 +2048,14 @@ def recompute_ready(conn: sqlite3.Connection, failure_limit: int | None = None) 
         for row in todo_rows:
             task_id = row["id"]
             cur_status = row["status"]
+            if is_loop_parked(conn, task_id):
+                # Block-loop park: the breaker routed this card to ``triage``
+                # after repeated same-cause blocks. A stray ``todo``/``blocked``
+                # landing (e.g. a pre-fix automatic promoter) must not respawn
+                # it; only a human release (``status``/``unblocked``/
+                # ``promoted_manual`` event) or a forced specify/decompose
+                # clears the park.
+                continue
             if cur_status == "blocked" and _has_sticky_block(conn, task_id):
                 # Explicit human-intervention block; only ``unblock_task`` may exit it.
                 continue
@@ -3691,10 +3732,16 @@ def invalidate_descendants_for_parent_reopen(
 def specify_triage_task(
     conn: sqlite3.Connection, task_id: str, *, title: Optional[str] = None,
     body: Optional[str] = None, assignee: Optional[str] = None, author: Optional[str] = None,
+    allow_loop_parked: bool = False,
 ) -> bool:
     """Update title/body/assignee (when given) and move ``triage -> todo`` in one
     txn; False when not in triage. Lands in ``todo`` (not ``ready``) so parent
     gating still applies; the audit comment is written only when a field changed.
+
+    A loop-parked card (newest lifecycle decision is ``block_loop_detected``,
+    see :func:`is_loop_parked`) is refused unless *allow_loop_parked* is set —
+    automatic specifier sweeps must never re-promote a card a human parked via
+    the block-loop breaker.
     """
     if title is not None and not title.strip():
         raise ValueError("title cannot be blank")
@@ -3705,6 +3752,8 @@ def specify_triage_task(
             (task_id,),
         ).fetchone()
         if existing is None:
+            return False
+        if not allow_loop_parked and is_loop_parked(conn, task_id):
             return False
         sets: list[str] = ["status = 'todo'"]
         params: list[Any] = []
@@ -3951,84 +4000,6 @@ def task_age(task: Task) -> dict:
     }
 
 
-# --- Retention + garbage collection ---
-
-def _retention_seconds(older_than_seconds: int) -> int:
-    """Normalise a gc retention window, rejecting negatives.
-
-    Shared by both gc sweeps: a negative window puts the cutoff in the future,
-    so "older than cutoff" would match every row / file instead of none —
-    refuse before any sweep runs.
-    """
-    older_than_seconds = int(older_than_seconds)
-    if older_than_seconds < 0:
-        raise ValueError(
-            f"older_than_seconds must be >= 0, got {older_than_seconds!r}: "
-            "a negative retention selects everything."
-        )
-    return older_than_seconds
-
-
-def gc_events(conn: sqlite3.Connection, *, older_than_seconds: int = 30 * 24 * 3600) -> int:
-    """Prune old done/archived events, retaining decomposition identity until task deletion.
-
-    ``older_than_seconds=0`` means everything older than now; the CLI maps
-    ``--event-retention-days 0`` to "disabled" before calling this.
-    """
-    cutoff = int(time.time()) - _retention_seconds(older_than_seconds)
-    with write_txn(conn):
-        cur = conn.execute(
-            "DELETE FROM task_events WHERE created_at < ? AND kind != 'decomposed' AND task_id IN "
-            "(SELECT id FROM tasks WHERE status IN ('done', 'archived'))", (cutoff,),
-        )
-    return int(cur.rowcount or 0)
-
-
-def gc_worker_logs(*, older_than_seconds: int = 30 * 24 * 3600, board: Optional[str] = None) -> int:
-    """Delete worker log files older than the cutoff on one board; returns the count.
-
-    ``older_than_seconds=0`` means everything older than now; the CLI maps
-    ``--log-retention-days 0`` to "disabled" before calling this.
-    """
-    older_than_seconds = _retention_seconds(older_than_seconds)
-    log_dir = worker_logs_dir(board=board)
-    if not log_dir.exists():
-        return 0
-    return unlink_files_older_than(log_dir, "*", older_than_seconds)
-
-
-# --- Worker log accessor ---
-
-def worker_log_path(task_id: str, *, board: Optional[str] = None) -> Path:
-    """Worker log path (may not exist). The dispatcher always passes ``board``
-    explicitly to avoid resolution ambiguity."""
-    return worker_logs_dir(board=board) / f"{task_id}.log"
-
-
-def read_worker_log(
-    task_id: str, *, tail_bytes: Optional[int] = None, board: Optional[str] = None,
-) -> Optional[str]:
-    """Worker log text (last ``tail_bytes`` when set); None when the file is missing."""
-    path = worker_log_path(task_id, board=board)
-    if not path.exists():
-        return None
-    try:
-        if tail_bytes is None:
-            return path.read_text(encoding="utf-8-sig", errors="replace")
-        size = path.stat().st_size
-        with open(path, "rb") as f:
-            if size > tail_bytes:
-                f.seek(size - tail_bytes)
-                # Skip the partial first line unless the window has no newline
-                # at all (readline() would eat everything).
-                probe = f.tell()
-                if not f.readline().endswith(b"\n") and f.tell() >= size:
-                    f.seek(probe)
-            return f.read().decode("utf-8", errors="replace")
-    except OSError:
-        return None
-
-
 # --- Assignee enumeration (known profiles + per-profile board stats) ---
 
 def list_profiles_on_disk() -> list[str]:
@@ -4187,4 +4158,11 @@ from hermes_cli.kanban_db_dispatch import (
     _worker_alive,
     _worker_survived_termination,
     _worker_terminal_timeout_env,
+)
+from hermes_cli.kanban_db_lifecycle import (
+    _retention_seconds,
+    gc_events,
+    gc_worker_logs,
+    read_worker_log,
+    worker_log_path,
 )

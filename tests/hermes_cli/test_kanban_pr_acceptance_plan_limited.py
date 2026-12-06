@@ -178,6 +178,37 @@ def test_plan_limited_rules_refuse_a_red_head_without_blaming_credentials(github
     assert not done
     assert receipt["classification"] == "failure"
     assert receipt["required_source"] == "actions_runs"
+    message = receipt["detail"] + " " + receipt["recovery"]
+    assert "rotate" not in message.lower() and "re-authenticate" not in message.lower()
+    assert "No GitHub credential change can help" in receipt["recovery"]
+
+
+@pytest.mark.platforms("posix")
+def test_red_head_refusal_names_both_endpoints_and_the_failing_workflow(github):
+    """The worker-facing refusal for a fallback red head carries the verified facts:
+    the rules endpoint answered 403, the evidence came from the Actions runs at this
+    head, and the failing workflow is named — in the event payload and in the
+    ``last_failure_error`` the next worker reads."""
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+        _run(438623055, "a11y", "pull_request", "failure", 2, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        tid = kb.create_task(conn, title="Publish", completion_contract=REPO)
+        assert not kb.complete_task(conn, tid, result="done",
+                                    metadata={"published_pr": PR_URL})
+        receipt = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'",
+            (tid,)).fetchone()[0])
+        task = kb.get_task(conn, tid)
+        surfaced = (task.last_failure_error if task else "") or ""
+    assert receipt["ok"] is False and receipt["classification"] == "failure"
+    assert f"HTTP 403 on repos/{REPO}/rules/branches/main" in receipt["detail"]
+    assert f"repos/{REPO}/actions/runs?head_sha={SHA}" in receipt["detail"]
+    assert "a11y failed" in receipt["detail"] and SHA[:12] in receipt["detail"]
+    assert f"HTTP 403 on repos/{REPO}/rules/branches/main" in surfaced
+    assert f"repos/{REPO}/actions/runs?head_sha={SHA}" in surfaced
+    assert "rotate" not in surfaced.lower() and "re-authenticate" not in surfaced.lower()
 
 
 @pytest.mark.platforms("posix")
@@ -189,6 +220,8 @@ def test_bad_credentials_are_still_auth(github):
     assert not done
     assert receipt["classification"] == "auth"
     assert "HTTP 401" in receipt["detail"]
+    assert "expired or revoked" in receipt["detail"]
+    assert "Re-authenticate that login" in receipt["recovery"]
     assert "required_source" not in receipt
 
 
@@ -205,7 +238,31 @@ def test_plan_limited_rules_with_no_pull_request_run_fail_closed(github):
     assert receipt["classification"] == "missing"
     assert receipt["required_source"] == "actions_runs"
     assert f"HTTP 403 on repos/{REPO}/rules/branches/main" in receipt["detail"]
+    assert f"repos/{REPO}/actions/runs?head_sha={SHA}" in receipt["detail"]
+    assert f"head {SHA[:12]}" in receipt["detail"]
+    assert "No GitHub credential change can help" in receipt["recovery"]
     assert "credential" not in receipt["detail"].lower()
+
+
+@pytest.mark.platforms("posix")
+def test_non_plan_403_on_rules_is_auth_for_access_not_for_the_token(github):
+    """A 403 without the plan-upgrade notice is still an identity refusal, but for
+    access, not for a bad token: the message says the credentials are valid and never
+    sends the worker to rotate them."""
+    github["rules_status"] = 403
+    github["rules_body"] = {"message": "Resource not accessible by personal access token",
+                            "status": "403"}
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["classification"] == "auth"
+    assert receipt["ok"] is False
+    assert "HTTP 403 on repos/acme/repo/rules/branches/main" in receipt["detail"]
+    assert "valid" in receipt["detail"]
+    message = (receipt["detail"] + " " + receipt["recovery"]).lower()
+    assert "rotate" not in message and "re-authenticate" not in message
+    assert "Grant that login read access" in receipt["recovery"]
+    assert "required_source" not in receipt
 
 
 @pytest.mark.platforms("posix")
@@ -260,6 +317,8 @@ def test_branch_protection_contexts_survive_the_fallback(github):
     assert {"context": "required", "app_id": None} in receipt["required"]
     assert any(check["name"] == "required" and check["classification"] == "missing"
                for check in receipt["checks"])
+    assert "required is missing" in receipt["detail"]
+    assert f"HTTP 403 on repos/{REPO}/rules/branches/main" in receipt["detail"]
 
 
 @pytest.mark.platforms("posix")

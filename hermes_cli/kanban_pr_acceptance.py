@@ -53,16 +53,21 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
         # or missing grant), not a transient API failure. Persist only the status
         # code + endpoint, never gh's stderr (credentials/host details).
         stderr = exc.stderr or ""
+        target = endpoint.split("?")[0]
         denied = re.search(r"HTTP (40[134])", stderr)
         if denied and _PLAN_LIMITED.search(stderr):
             # The endpoint is not served on this repository's plan (private repo, Free
             # tier): an availability limit, not an identity problem — rotating the
             # profile's token cannot fix it, so classify it apart from ``auth``.
-            raise _GatePlanLimitedError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
+            raise _GatePlanLimitedError(f"HTTP {denied[1]} on {target}") from None
         if denied:
-            raise _GateAuthError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
+            # A 401 is the token itself; a 403/404 is a valid login that cannot read
+            # the repository. Separate wording, because only the first is fixed by
+            # re-authenticating.
+            raise _GateAuthError(f"HTTP {denied[1]} on {target}",
+                                 kind="credentials" if denied[1] == "401" else "access") from None
         if exc.returncode == 4:  # gh's authentication-required exit: this profile has no login
-            raise _GateAuthError(f"gh has no login for {endpoint.split('?')[0]}") from None
+            raise _GateAuthError(f"no login for {target}", kind="credentials") from None
         raise
     value = json.loads(result.stdout)
     if isinstance(value, dict) and value.get("errors"):
@@ -73,7 +78,17 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
 class _GateAuthError(RuntimeError):
     """gh was refused at HTTP 401/403/404 (or GraphQL returned no repository):
     this profile's login cannot see the repo — an identity problem to fix, not
-    an infrastructure blip to retry."""
+    an infrastructure blip to retry.
+
+    ``kind`` says which identity problem, because the fix differs: ``credentials``
+    (401 / gh's "no login" exit) needs re-authentication, ``access`` (403/404) is a
+    valid login missing a grant, and ``profile`` means no login could be resolved
+    for the card's assignee at all. A plan-limited 403 never reaches this class.
+    """
+
+    def __init__(self, message: str, *, kind: str = "access") -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 class _GatePlanLimitedError(RuntimeError):
@@ -154,7 +169,38 @@ def _assignee_profile_home(assignee: str | None) -> str | None:
     try:
         return resolve_profile_env(normalize_profile_name(assignee))
     except (FileNotFoundError, ValueError):
-        raise _GateAuthError(f"assignee profile {assignee!r} cannot be resolved") from None
+        raise _GateAuthError(f"assignee profile {assignee!r} cannot be resolved",
+                             kind="profile") from None
+
+
+# Refusal wording per identity problem. ``access`` keeps the word "credentials"
+# because that is what the operator searched for: it must say the credentials are
+# valid, so the next worker fixes the grant instead of rotating a working token.
+_AUTH_DETAIL = {
+    "credentials": (
+        "GitHub rejected the acceptance read ({exc}) as {login}: that token is missing, "
+        "expired or revoked."),
+    "access": (
+        "GitHub refused the acceptance read ({exc}) as {login}: those credentials are valid "
+        "but this login cannot read the repository (missing grant, SAML/SSO authorization or "
+        "the wrong identity)."),
+    "profile": (
+        "The acceptance read could not run as the card's assignee profile ({exc}), so no gh "
+        "login could read the repository."),
+}
+# Identity refusals need their own next step: "rerun infrastructure checks" is not one
+# of them, and a valid login must never be told to rotate its token.
+_AUTH_RECOVERY = {
+    "credentials": (
+        "Re-authenticate that login, then retry completion. Nothing was changed on the card: "
+        "the receipt stays on the task event log."),
+    "access": (
+        "Grant that login read access to the repository, then retry completion. Neither a new "
+        "token nor a retry changes a missing grant."),
+    "profile": (
+        "Assign a profile that exists (or create it), then retry completion; the ambient login "
+        "is never used for an assigned card."),
+}
 
 
 def collect_acceptance(contract: str, published_pr: str | None,
@@ -178,7 +224,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
         repository = _api("graphql", query=query, profile_home=profile_home)["data"]["repository"]
         if repository is None:
             # A private repo the login cannot read resolves to null, not an error.
-            raise _GateAuthError(f"HTTP 404 on graphql {repo}")
+            raise _GateAuthError(f"HTTP 404 on graphql {repo}", kind="access")
         pr = repository["pullRequest"]
         sha, branch = pr["headRefOid"], pr["baseRefName"]
         receipt["head_sha"] = sha
@@ -195,6 +241,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
             # Actions runs at this exact head SHA and record which source was used.
             source = "actions_runs"
             receipt["unavailable_endpoint"] = str(exc)
+            receipt["evidence_endpoint"] = f"repos/{repo}/actions/runs?head_sha={sha}"
         receipt["required_source"] = source
         receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
         if source == "rules":
@@ -212,6 +259,8 @@ def collect_acceptance(contract: str, published_pr: str | None,
                 raise ValueError("PR base commit is unavailable")
             action_outcomes = _actions_run_outcomes(receipt, repo, sha, base_sha, profile_home)
             if action_outcomes is None:
+                # Nothing gated the head; _actions_run_outcomes already wrote the detail.
+                receipt["recovery"] = _FALLBACK_RECOVERY["missing"]
                 return receipt
             outcomes += action_outcomes
         # Re-read after all pages: old-head successes are never transferable.
@@ -221,18 +270,28 @@ def collect_acceptance(contract: str, published_pr: str | None,
             return receipt
         receipt["classification"] = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
         receipt["ok"] = receipt["classification"] == "success"
+        if source == "actions_runs" and not receipt["ok"]:
+            # A refusal taken on the fallback must name the endpoint and status behind
+            # it, and never sends the worker after a token: no credential change can
+            # make a paid endpoint appear on this repository's plan.
+            receipt.setdefault("detail", _fallback_refusal_detail(receipt, sha))
+            receipt["recovery"] = _FALLBACK_RECOVERY.get(receipt["classification"], receipt["recovery"])
         return receipt
     except _GateAuthError as exc:
         login = f"assignee profile {assignee!r}'s gh login" if assignee else "the ambient gh login"
         receipt.update(classification="auth",
-                       detail=f"GitHub refused the acceptance read ({exc}) as {login}; "
-                              "fix that profile's GitHub credentials/access to the repository, then retry completion.")
+                       detail=_AUTH_DETAIL[exc.kind].format(exc=exc, login=login),
+                       recovery=_AUTH_RECOVERY[exc.kind])
         return receipt
     except _GatePlanLimitedError as exc:
-        # Only reachable when a plan-limited endpoint has no fallback evidence source.
-        receipt.update(classification="infra",
-                       detail=f"GitHub does not serve this acceptance endpoint on the repository's plan ({exc}); "
-                              "no fallback evidence source was available.")
+        # A plan-limited endpoint we have no fallback evidence source for (or whose
+        # fallback is itself plan-limited): still availability, never identity.
+        receipt.update(
+            classification="infra",
+            detail=f"GitHub does not serve this acceptance endpoint on the repository's plan ({exc}); "
+                   "no fallback evidence source was available.",
+            recovery="Retry completion later, or use kanban_block if the evidence cannot be obtained. "
+                     + _PLAN_NO_CREDENTIALS)
         return receipt
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError):
         # Never persist gh stderr (credentials/host details); the failed phase is actionable.
@@ -324,12 +383,13 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
         # Auditable: these ran for the head but are not evidence for it.
         receipt["ignored_workflows"] = sorted(untrusted)
     if not grouped:
-        receipt["detail"] = (f"No GitHub Actions run gates head {sha[:12]}, and "
-                             f"{receipt.get('unavailable_endpoint', 'the rules API')} is unavailable on this "
-                             "repository's plan; the required-check set cannot be established."
-                             + (f" Only workflows missing from base commit {base_sha[:12]} ran for this head "
-                                f"({', '.join(sorted(untrusted))}); they cannot certify this pull request."
-                                if untrusted else ""))
+        receipt["detail"] = (
+            f"The rules endpoint returned {receipt['unavailable_endpoint']} "
+            f"and {receipt['evidence_endpoint']} returned no PR-gating run at "
+            f"head {sha[:12]}: the required-check set cannot be established."
+            + (f" Only workflows missing from base commit {base_sha[:12]} ran for this head "
+               f"({', '.join(sorted(untrusted))}); they cannot certify this pull request."
+               if untrusted else ""))
         return None
     outcomes: list[str] = []
     for workflow_id, runs in sorted(grouped.items()):
@@ -345,6 +405,44 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
             "run_number": newest.get("run_number"),
             "run_ids": sorted(r["id"] for r in runs)})
     return outcomes
+
+
+_PLAN_NO_CREDENTIALS = ("No GitHub credential change can help: the rules API is not served on this "
+                        "repository's plan.")
+# Refusal wording for the fallback path, keyed by classification. Every entry says
+# what evidence is missing and that a token cannot supply it — the dead end the gate
+# used to send workers down.
+_FALLBACK_RECOVERY = {
+    "failure": ("Fix or re-run the failing workflow at this head SHA, then retry completion. "
+                + _PLAN_NO_CREDENTIALS),
+    "pending": ("Wait for the PR-gating workflows at this head SHA to finish, then retry completion. "
+                + _PLAN_NO_CREDENTIALS),
+    "missing": ("Produce the missing evidence at this head SHA — a successful PR-gating workflow run, "
+                "or the branch-protected context — then retry completion. " + _PLAN_NO_CREDENTIALS),
+}
+# How each refusing classification reads in the detail sentence.
+_FALLBACK_PROBLEMS = (("failure", "failed"), ("pending", "has not finished"), ("missing", "is missing"))
+_FALLBACK_PROBLEM_CLASSES = frozenset(key for key, _ in _FALLBACK_PROBLEMS)
+
+
+def _fallback_refusal_detail(receipt: dict, sha: str) -> str:
+    """Facts behind a refusal taken on the Actions-runs fallback.
+
+    Names the endpoint and HTTP status that forced the fallback and the endpoint the
+    evidence actually came from, so the worker (and the next session reading
+    ``last_failure_error``) sees a plan limitation rather than an unexplained refusal.
+    """
+    names: dict[str, list[str]] = {}
+    for check in receipt["checks"]:
+        if check["classification"] in _FALLBACK_PROBLEM_CLASSES:
+            names.setdefault(check["classification"], []).append(check["name"])
+    problems = "; ".join(f"{', '.join(names[key])} {word}"
+                         for key, word in _FALLBACK_PROBLEMS if key in names)
+    note = (f"The rules endpoint returned {receipt['unavailable_endpoint']}, so required-check "
+            f"evidence came from {receipt['evidence_endpoint']}.")
+    if not problems:
+        return f"Required evidence at head {sha[:12]} is incomplete. {note}"
+    return f"Required evidence at head {sha[:12]}: {problems}. {note}"
 
 
 def _base_workflow_paths(repo: str, base_sha: str, profile_home: str | None) -> set[str]:

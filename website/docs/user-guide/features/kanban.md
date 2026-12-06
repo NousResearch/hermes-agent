@@ -70,7 +70,8 @@ Repository rules are a paid feature for private repositories: when
 `repos/{owner}/{repo}/rules/branches/{branch}` answers 403 with GitHub's
 plan-upgrade notice, that is an availability limit, not an identity failure. The
 receipt records it as `unavailable_endpoint` and acceptance reads the evidence it
-can — the Actions runs at the exact head SHA (`required_source: actions_runs`),
+can — the Actions runs at the exact head SHA (`required_source: actions_runs`,
+`evidence_endpoint` naming the runs URL it read),
 where the required set is the PR-gating workflows: `pull_request`,
 `pull_request_target` and `merge_group` runs only, one entry per workflow, green
 when a run at that SHA succeeded and none completed in failure (a cancelled
@@ -78,7 +79,13 @@ attempt is superseded evidence, not red). Only workflows that already exist on t
 PR's **base commit** count, so a workflow the pull request itself adds cannot
 certify it (the ignored paths are recorded as `ignored_workflows`); a head that no
 PR-gating run covers fails closed as `missing`. Branch-protection contexts read
-over GraphQL stay required on this path too. A 401 is still `auth`.
+over GraphQL stay required on this path too. A refusal taken on this path names the
+endpoint and HTTP status that forced the fallback, the Actions-runs endpoint the
+evidence came from and the workflow that failed or never ran, and its recovery text
+says that no credential change can help: rotating a token cannot enable a paid
+endpoint. A 401 is still `auth` and names the login's own credentials; a 403/404
+without the upgrade notice stays `auth` too, but as an access problem — the
+credentials are valid and the login needs a grant.
 Acceptance reads run as the **assignee profile's** `gh` login — its `GH_TOKEN` /
 `GH_CONFIG_DIR` from the profile's own `.env`, never the ambient login of the
 process completing the card. On multi-profile hosts (one GitHub identity per

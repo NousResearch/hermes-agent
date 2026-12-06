@@ -1172,6 +1172,37 @@ describe('ClarifyTool batch card', () => {
     expect(request.mock.calls.slice(1)).toEqual([petLock('q1', 'dog'), petLock('q0', 'green')])
   })
 
+  it('keeps a card edit through a failed final composer answer, so the retry sends it again', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: true })
+      .mockRejectedValueOnce(new Error('socket down'))
+      .mockResolvedValue({ ok: true })
+    const restored = vi.fn()
+
+    renderPetsBatch(request)
+    act(() => {
+      answerParkedCard('session-1', 'a ferret')
+    })
+    await waitFor(() => expect(request).toHaveBeenCalledWith(...petLock('q1', 'a ferret')))
+    fireEvent.click(screen.getByRole('button', { name: /dog/ }))
+    fireEvent.click(screen.getAllByRole('button', { name: /Other/ })[0]!)
+
+    // The edit lands, then the closing lock fails: the card comes back for a retry.
+    act(() => {
+      answerParkedCard('session-1', 'green', restored)
+    })
+    await waitFor(() => expect(restored).toHaveBeenCalled())
+    await waitFor(() => expect(screen.getByRole('button', { name: /dog/ }).getAttribute('aria-pressed')).toBe('true'))
+
+    act(() => {
+      expect(answerParkedCard('session-1', 'green')).toBe(true)
+    })
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(5))
+    expect(request.mock.calls.slice(3)).toEqual([petLock('q1', 'dog'), petLock('q0', 'green')])
+  })
+
   it('keeps the keyboard on the card after a partial composer answer, past the composer refocus retries', async () => {
     renderPetsBatch(vi.fn().mockResolvedValue({ ok: true }))
 

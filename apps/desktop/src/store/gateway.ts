@@ -730,7 +730,6 @@ async function openSecondaryForRequest(entry: Secondary, spawnPriority: SpawnPri
     return
   }
 
-  // A sleeping Hermes Cloud machine is dialed only by a user action: a background dial wakes it.
   assertCloudMachineAwake(entry.connectionId, spawnPriority === 'foreground' || g.activeKey === entry.scope)
 
   if (spawnPriority !== 'foreground' && (backgroundDialCoolingDown(entry.scope) || connectionDialCoolingDown(entry))) {
@@ -1633,6 +1632,7 @@ export async function openGatewayForAgent(
     return
   }
 
+  assertCloudMachineAwake(entry.connectionId, spawnPriority === 'foreground' || g.activeKey === entry.scope)
   try {
     await openSecondary(entry)
   } catch (error) {

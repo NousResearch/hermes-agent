@@ -22,7 +22,8 @@ export function cloudMachineAsleep(connectionId: null | string, { untilListed = 
   return source ? source.error === 'connect-on-demand' : untilListed
 }
 
-/** Refuse a background dial to a sleeping machine; a user action (or the window's own route) may wake it. */
+/** Refuse a background dial (a redial, a hover prewarm, a request poll) to a sleeping machine; a user
+ *  action (or the window's own route) may wake it. Every secondary open in gateway.ts asks this. */
 export function assertCloudMachineAwake(connectionId: null | string, userAction: boolean): void {
   if (!userAction && cloudMachineAsleep(connectionId)) {
     throw new Error(`The Hermes Cloud machine "${connectionId}" is asleep; open it to wake it.`)

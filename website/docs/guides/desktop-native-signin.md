@@ -108,8 +108,9 @@ Hermes gateway to a browser on another computer), because the Nous account is
 held by **Hermes itself**, not by the app window:
 
 - In the Desktop app, it is the Nous sign-in of this computer's Hermes (the
-  local gateway). With no local gateway running, the page uses the gateway of the
-  connection the window is on, and says so plainly when neither answers.
+  local gateway), which must already be running: the page never starts one and
+  never asks another connection's Hermes. When it does not answer, the page
+  says so.
 - In the Webapp, it is the Nous sign-in of the Hermes serving the page.
 
 ### Your account

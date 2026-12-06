@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import secrets
+import threading
 import time
 import urllib.parse
 from typing import Any, Callable, Dict, Optional
@@ -59,6 +60,22 @@ def resolve_env_or_cfg(env_name: str, cfg_value: Any) -> str:
     """Env-wins-over-config; an empty env value is treated as unset so a
     provisioned-but-blank secret can't shadow a valid config.yaml entry."""
     return os.environ.get(env_name, "").strip() or str(cfg_value or "").strip()
+
+
+# Process-scoped random fallback signing keys keyed by normalized Hermes home. Held here rather
+# than inside a provider module because ``discover_plugins(force=True)`` evicts and re-executes
+# ``hermes_plugins.<slug>`` on every forced re-discovery, which would wipe module-level globals.
+_PROCESS_FALLBACK_SECRETS: dict[str, bytes] = {}
+_PROCESS_FALLBACK_SECRETS_LOCK = threading.Lock()
+
+
+def process_fallback_secret(home_key: str) -> bytes:
+    """Return this process's random 32-byte fallback signing key for ``home_key``, creating it once."""
+    with _PROCESS_FALLBACK_SECRETS_LOCK:
+        secret = _PROCESS_FALLBACK_SECRETS.get(home_key)
+        if secret is None:
+            secret = _PROCESS_FALLBACK_SECRETS[home_key] = secrets.token_bytes(32)
+        return secret
 
 
 def parse_leeway(raw: Any) -> float:

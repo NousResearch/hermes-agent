@@ -2,6 +2,7 @@
 client; messages are polled over a local HTTP API and responses are posted back through it."""
 
 import asyncio
+import contextvars
 import logging
 import mimetypes
 import os
@@ -604,6 +605,10 @@ _BRIDGE_PASSTHROUGH_ENV = (
     "WHATSAPP_MENTION_PATTERNS", "WHATSAPP_FREE_RESPONSE_CHATS", "WHATSAPP_DEBUG",
     "WHATSAPP_FORWARD_OWNER_MESSAGES", "WHATSAPP_MAX_MESSAGE_LENGTH",
     "WHATSAPP_CHUNK_DELAY_MS", "WHATSAPP_SEND_TIMEOUT_MS",
+    # Baileys local patch (validate-connection.js) reads this at load to declare the SMB_ANDROID
+    # companion platform in the login payload, which makes WhatsApp deliver view-once media with
+    # content instead of an empty stub (oprek view-once SMB identity test, 3 Dec 2026).
+    "WHATSAPP_SMB_ANDROID_IDENTITY",
 )
 # Everything a bridge bakes in at startup and never re-reads: the passthrough env plus the keys
 # _bridge_env() resolves itself (mode mirrors the --mode argv). Adoption must verify all of it,
@@ -637,6 +642,86 @@ def _needs_bridge(method):
         unavailable = await self._bridge_unavailable()
         return SendResult(success=False, error=unavailable) if unavailable else await method(self, *args, **kwargs)
     return _guarded
+
+
+_WA_VIDEO_CAPTION: contextvars.ContextVar = contextvars.ContextVar(
+    "wa_video_caption", default=None)
+
+_WA_VIDEO_MAX_BYTES = 4_000_000
+
+
+def _wa_reply_anchor(event) -> Optional[str]:
+    """Message a WhatsApp reply quotes: the redirect override when set, nothing for a synthetic wake
+    (its message_id is a producer id, not a WhatsApp id), else the triggering message. WhatsApp has
+    no threads, so none of the base helper's thread rules apply."""
+    override = getattr(event, "reply_anchor_override", None)
+    if override is not None:
+        return override
+    if getattr(event, "internal", False):
+        return None
+    return getattr(event, "message_id", None)
+
+
+def _wa_video_duration(path: str) -> float:
+    """Duration in seconds via ffprobe; 0.0 when unknown."""
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", path],
+            capture_output=True, text=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
+        return float(out.stdout.strip() or 0.0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+
+
+def _wa_compress_video(path: str, max_bytes: int = _WA_VIDEO_MAX_BYTES, crf: int = 28) -> str:
+    """Return a WhatsApp-sendable copy of ``path`` capped at ``max_bytes``.
+
+    Files already at or under the cap are returned untouched. Larger files are
+    re-encoded (libx264 CRF, preset medium, AAC) into a sibling ``.wa.mp4``
+    copy; the original is never modified. When CRF alone still overshoots,
+    a bitrate-capped pass guarantees the ceiling. Any ffmpeg failure returns
+    the original path so the send is still attempted.
+    """
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return path
+    if size <= max_bytes:
+        return path
+    stem, _ext = os.path.splitext(path)
+    out = f"{stem}.wa{crf}.mp4"
+    try:
+        if os.path.exists(out) and 0 < os.path.getsize(out) <= max_bytes \
+                and os.path.getmtime(out) >= os.path.getmtime(path):
+            return out
+    except OSError:
+        pass
+
+    def _encode(extra: list[str]) -> bool:
+        cmd = ["ffmpeg", "-y", "-v", "error", "-i", path,
+               "-c:v", "libx264", "-preset", "medium", *extra,
+               "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
+               "-movflags", "+faststart", out]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, check=False, stdin=subprocess.DEVNULL)
+            return r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    if not _encode(["-crf", str(crf)]):
+        return path
+    if os.path.getsize(out) > max_bytes:
+        duration = _wa_video_duration(path)
+        if duration > 0:
+            total_bps = int(max_bytes * 8 / duration * 0.90)
+            video_bps = max(total_bps - 96_000, 100_000)
+            _encode(["-b:v", str(video_bps), "-maxrate", str(video_bps),
+                     "-bufsize", str(video_bps * 2)])
+    if os.path.exists(out) and 0 < os.path.getsize(out) < size:
+        return out
+    return path
+
 
 
 class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
@@ -1203,6 +1288,25 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         except Exception as e:
             return SendResult(success=False, error=str(e))
 
+    async def _extract_response_content(self, response, event, session_key, *, is_ephemeral_response):
+        extracted = await super()._extract_response_content(
+            response, event, session_key, is_ephemeral_response=is_ephemeral_response)
+        try:
+            _video_exts = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
+            has_video = any(Path(p).suffix.lower() in _video_exts for p, _v in extracted.media_files)
+            text = (extracted.text_content or "").strip()
+            if has_video and text:
+                caption, remainder = (text[:1024], text[1024:].strip()) if len(text) > 1024 else (text, "")
+                _WA_VIDEO_CAPTION.set({
+                    "caption": caption,
+                    "remainder": remainder,
+                    "reply_to": _wa_reply_anchor(event),
+                })
+                extracted.text_content = ""
+        except Exception:
+            logger.debug("video caption folding skipped", exc_info=True)
+        return extracted
+
     @_needs_bridge
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Format markdown for WhatsApp, chunk preserving code blocks, send sequentially."""
@@ -1239,12 +1343,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return SendResult(success=False, error=str(e))
 
     @_needs_bridge
-    async def _send_media_to_bridge(self, chat_id: str, file_path: str, media_type: str, caption: Optional[str] = None, file_name: Optional[str] = None) -> SendResult:
+    async def _send_media_to_bridge(self, chat_id: str, file_path: str, media_type: str, caption: Optional[str] = None, file_name: Optional[str] = None, reply_to: Optional[str] = None) -> SendResult:
         if not os.path.exists(file_path):
             return SendResult(success=False, error=f"File not found: {file_path}")
         jid = to_whatsapp_jid(chat_id)
         payload: dict[str, Any] = {"chatId": jid, "filePath": file_path, "mediaType": media_type}
-        payload.update({k: v for k, v in (("caption", caption), ("fileName", file_name)) if v})
+        payload.update({k: v for k, v in (("caption", caption), ("fileName", file_name), ("replyTo", reply_to)) if v})
         result = await self._post_bridge_message("send-media", payload, timeout=120)
         if result.success and result.message_id:
             # A later quote of this attachment carries only a thumbnail stub; the bridge's cache
@@ -1291,10 +1395,43 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata)
 
     async def send_image_file(self, chat_id: str, image_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None, **kwargs) -> SendResult:
-        return await self._send_media_to_bridge(chat_id, image_path, "image", caption)
+        return await self._send_media_to_bridge(chat_id, image_path, "image", caption, reply_to=reply_to)
 
     async def send_video(self, chat_id: str, video_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None, **kwargs) -> SendResult:
-        return await self._send_media_to_bridge(chat_id, video_path, "video", caption)
+        # Folded caption (see _extract_response_content): the reply text rides
+        # this video as its caption and quotes the triggering message, so a
+        # video result is ONE message instead of text + bare video.
+        folded = _WA_VIDEO_CAPTION.get()
+        remainder = ""
+        if folded and not caption:
+            caption = folded.get("caption") or None
+            reply_to = reply_to or folded.get("reply_to")
+            remainder = folded.get("remainder") or ""
+            _WA_VIDEO_CAPTION.set(None)
+        # WhatsApp media uploads from this egress fail for multi-MB videos
+        # ("Media upload failed on all hosts"); compress >4 MB first, retry
+        # once smaller (CRF 32) on failure, original file untouched.
+        send_path = await asyncio.to_thread(_wa_compress_video, video_path)
+        result = await self._send_media_to_bridge(chat_id, send_path, "video", caption, reply_to=reply_to)
+        if not result.success:
+            smaller = await asyncio.to_thread(_wa_compress_video, video_path, 2_500_000, 32)
+            if smaller != send_path:
+                logger.warning("[%s] Video send failed (%s); retrying with smaller copy %s",
+                               self.name, result.error, smaller)
+                result = await self._send_media_to_bridge(chat_id, smaller, "video", caption, reply_to=reply_to)
+        if result.success:
+            if folded and remainder:
+                await self.send(chat_id, remainder, reply_to=reply_to)
+            return result
+        # Final failure: say so honestly instead of a bare "here is the video"
+        # caption with no video attached.
+        notice = "⚠️ Videonya gagal terkirim barusan (upload media WhatsApp gagal). Minta lagi ya, nanti aku coba kirim ulang."
+        text = f"{caption}\n\n{notice}" if caption else notice
+        sent = await self.send(chat_id, text, reply_to=reply_to)
+        if sent.success:
+            raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+            result.raw_response = {**raw, "failure_notice_sent": True}
+        return result
 
     async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
                          is_voice: Optional[bool] = None, **kwargs) -> SendResult:
@@ -1302,11 +1439,11 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # audio MEDIA file (is_voice=False: music, a sound effect) goes as a named document instead.
         if is_voice is False:
             return await self.send_document(chat_id, audio_path, caption=caption, reply_to=reply_to)
-        return await self._send_media_to_bridge(chat_id, audio_path, "audio", caption)
+        return await self._send_media_to_bridge(chat_id, audio_path, "audio", caption, reply_to=reply_to)
 
     async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None, file_name: Optional[str] = None,
                             reply_to: Optional[str] = None, **kwargs) -> SendResult:
-        return await self._send_media_to_bridge(chat_id, file_path, "document", caption, file_name or os.path.basename(file_path))
+        return await self._send_media_to_bridge(chat_id, file_path, "document", caption, file_name or os.path.basename(file_path), reply_to=reply_to)
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         if await self._bridge_unavailable():
@@ -1578,7 +1715,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             # metadata AND a text prefix so the marker survives downstream failures before silent_ingest.
             if data.get("fromOwner"):
                 metadata["whatsapp_from_owner"] = True
-                if not body.startswith(_OWNER_REPLY_PREFIX):
+                if not body.startswith(_OWNER_REPLY_PREFIX) and not body.lstrip().startswith("/"):
                     body = f"{_OWNER_REPLY_PREFIX}{body}"
             return MessageEvent(
                 text=body, message_type=msg_type, source=source, raw_message=data, message_id=data.get("messageId"),
@@ -1700,10 +1837,20 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
                             logger.warning("WhatsApp caption-fallback send failed for missing media")
                     return send_error(f"WhatsApp media file not found: {media_path}")
                 media_type = _bridge_media_type(media_path, is_voice, force_document)
-                payload: dict[str, Any] = {"chatId": normalized_chat_id, "filePath": media_path, "mediaType": media_type}
+                send_path = media_path
+                if media_type == "video":
+                    # Same egress upload ceiling as the gateway path: compress
+                    # >4 MB videos before posting, original untouched.
+                    send_path = await asyncio.to_thread(_wa_compress_video, media_path)
+                payload: dict[str, Any] = {"chatId": normalized_chat_id, "filePath": send_path, "mediaType": media_type}
                 payload.update({k: v for k, v in (("fileName", os.path.basename(media_path) if media_type == "document" else None), ("caption", media_caption)) if v})
                 payload = _mention_first_payload(payload)
                 mid, err = await _post("send-media", payload, 120, "media")
+                if err and media_type == "video":
+                    smaller = await asyncio.to_thread(_wa_compress_video, media_path, 2_500_000, 32)
+                    if smaller != send_path:
+                        payload["filePath"] = smaller
+                        mid, err = await _post("send-media", payload, 120, "media")
                 if err:
                     return err
                 last_message_id = mid or last_message_id
@@ -1746,6 +1893,10 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
     ("group_policy", "WHATSAPP_GROUP_POLICY", "lower"), ("mention_patterns", "WHATSAPP_MENTION_PATTERNS", "json"),
     ("free_response_chats", "WHATSAPP_FREE_RESPONSE_CHATS", "csv"), ("allow_from", "WHATSAPP_ALLOWED_USERS", "csv"),
     ("group_allow_from", "WHATSAPP_GROUP_ALLOWED_USERS", "csv"),
+    ("interactive_enabled", "WHATSAPP_INTERACTIVE_ENABLED", "lower"),
+    ("interactive_max_buttons", "WHATSAPP_INTERACTIVE_MAX_BUTTONS", "str"),
+    ("format_markdown", "WHATSAPP_FORMAT_MARKDOWN", "lower"),
+    ("format_tables_as_code", "WHATSAPP_FORMAT_TABLES_AS_CODE", "lower"),
 )
 
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { classifyOwnerMessageGate } from './owner_message_gate.js';
+import { classifyOwnerMessageGate, classifyOwnerSelfChatSummon } from './owner_message_gate.js';
 
 function makeRecentlySent(ids = []) {
   const set = new Set(ids);
@@ -123,4 +123,43 @@ test('disabled flag fires before allowlist check', () => {
     chatId: '111600547700784@lid',
   });
   assert.deepEqual(decision, { action: 'drop_disabled' });
+});
+
+test('self-chat summon: direct bot command is forwarded', () => {
+  const decision = classifyOwnerSelfChatSummon({
+    isCommand: true,
+    replyToBot: false,
+    isButtonTap: false,
+  });
+  assert.deepEqual(decision, { action: 'forward_owner' });
+});
+
+test('self-chat summon: reply to a bot message is forwarded', () => {
+  const decision = classifyOwnerSelfChatSummon({
+    isCommand: false,
+    replyToBot: true,
+    isButtonTap: false,
+  });
+  assert.deepEqual(decision, { action: 'forward_owner' });
+});
+
+test('self-chat summon: interactive button tap is forwarded', () => {
+  const decision = classifyOwnerSelfChatSummon({
+    isCommand: false,
+    replyToBot: false,
+    isButtonTap: true,
+  });
+  assert.deepEqual(decision, { action: 'forward_owner' });
+});
+
+test('self-chat summon: plain text is dropped (Iris-bound regression)', () => {
+  // Regression for 2026-10-23: plain self-chat-surface text meant for
+  // another AI ("halo ris", "bikin video dong ...") was forwarded and
+  // answered by the bot. With no summon marker it must be dropped.
+  const decision = classifyOwnerSelfChatSummon({
+    isCommand: false,
+    replyToBot: false,
+    isButtonTap: false,
+  });
+  assert.deepEqual(decision, { action: 'drop_no_summon' });
 });

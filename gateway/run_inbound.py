@@ -1378,6 +1378,10 @@ class GatewayInboundMixin(
         _paused_notice = self._hm_estop_gate(event, source, is_internal)
         if _paused_notice is not None:
             return _paused_notice
+        from gateway.gateway_modes import check_mode_gate as _check_mode_gate
+        _mode_reply = _check_mode_gate(self, event, source, is_internal)
+        if _mode_reply is not None:
+            return _mode_reply
 
         _quick_key = self._session_key_for_source(source)
         _answered, _reply = await self._hm_pre_turn_intercepts(event, source, _quick_key, is_internal)

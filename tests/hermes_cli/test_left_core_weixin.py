@@ -439,6 +439,7 @@ def test_update_skips_a_profile_whose_default_weixin_was_removed_and_still_migra
             return {"ok": True}
         return install
     monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
+    monkeypatch.setattr("pm.install.lazy_installs_allowed", lambda: True)
     said: list[str] = []
     assert lcm.migrate_all_homes(say=said.append) == ["weixin"]
     assert installed == [second]

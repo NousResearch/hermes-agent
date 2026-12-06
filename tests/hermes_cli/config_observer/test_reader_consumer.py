@@ -59,7 +59,8 @@ def test_binding_from_a_published_remote_layer(tmp_path):
     publisher = LayerPublisher(kind="remote", ttl_seconds=60.0, budget=TEST_BUDGET, registry=registry)
     ctx = context(tmp_path, deployment=deploy)
     publisher.publish(ctx.scope.home_key, profile="default", origin=deploy.origin, instance=deploy.instance,
-                      document={"database": {"temp_store": 2}}, generation=(3, 4, "e", 5))
+                      document={"database": {"temp_store": 2}}, generation=(3, 4, "e", 5), expected_epoch=0,
+                      confirmed_at=publisher.now())
     outcome = peek_published(ctx, registry=registry)
     binding = bind_reader(outcome)
     assert (binding.provider, binding.options.temp_store) == ("sqlite", 2)

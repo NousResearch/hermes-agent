@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Mapping, Optional
 
+from hermes_cli.config_backend import ObserverCapability
 from hermes_cli.config_observer.inputs import ObserverContext, capture_env, capture_policy
 from hermes_cli.config_observer.model import Budget, DeploymentDescriptor, ScopeIdentity
 
@@ -18,7 +19,8 @@ FILE_DEPLOYMENT = DeploymentDescriptor(kind="file", origin="", instance="")
 def context(home: Path, *, profile: str = "default", deployment: DeploymentDescriptor = FILE_DEPLOYMENT,
             user_env: Optional[Mapping[str, str]] = None, managed_env: Optional[Mapping[str, str]] = None,
             managed_dir: Optional[Path] = None, ignore_user_config: bool = False,
-            worker_document=None, budget: Budget = TEST_BUDGET) -> ObserverContext:
+            worker_document=None, budget: Budget = TEST_BUDGET, admission_epoch: int = 0) -> ObserverContext:
+    """A test context; its capability follows the descriptor's kind (a host derives both from one capture)."""
     user_view = dict(user_env or {})
     return ObserverContext(
         scope=ScopeIdentity(home_key=str(Path(home).resolve()), profile=profile),
@@ -28,4 +30,6 @@ def context(home: Path, *, profile: str = "default", deployment: DeploymentDescr
                               budget=budget),
         managed_dir=managed_dir,
         budget=budget,
+        capability=ObserverCapability(kind=deployment.kind, reads_files=deployment.kind == "file", known=True),
+        admission_epoch=admission_epoch,
     )

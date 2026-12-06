@@ -31,6 +31,7 @@ __all__ = [
     "close_all_stores",
     "close_stores_under",
     "live_stores",
+    "open_observed_persistence_reader",
     "open_persistence",
     "open_persistence_reader",
     "open_profile_repair",
@@ -259,17 +260,55 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
     repository such as ``reader.sessions`` opens nothing), also runs ``StoreAdmin.schema_drift_reason``'s probe and
     raises ``DeclarativeDrift`` with that reason, so a browse needs no second connection for it. Such a handle also
     reports every open failure to its caller only and leaves the process's last session-store init error alone."""
+    scope, store = _reader_target(target)
+    backends: list[Any] = []
+
+    def bind() -> Any:
+        backend = _assemble(_provider_for_home(scope.profile_dir), {scope.hermes_home_key: store}, read_only=True,
+                            read_patience_s=patience_s, check_drift=check_drift)
+        backends.append(backend)
+        return backend.open(scope)
+
+    def release() -> None:
+        for backend in backends:
+            backend.close()
+
+    with Persistence(scope, read_only=True, bind=bind, release=release) as handle:
+        yield handle
+
+
+def _reader_target(target: str | Path) -> tuple[ProfileScope, Path]:
+    """The scope and store file a reader's ``target`` names (see ``open_persistence_reader``)."""
     path = target if isinstance(target, Path) and (target.name == "state.db" or target.is_file()) else None
     if isinstance(target, Path):
         scope = profile_scope(home=path.parent if path is not None else target)
     else:
         scope = profile_scope(target)
     store = path.expanduser().resolve(strict=False) if path is not None else _state_db(scope)
+    return scope, store
+
+
+@contextmanager
+def open_observed_persistence_reader(target: str | Path, *, patience_s: Optional[float] = None,
+                                     check_drift: bool = False) -> Iterator[Persistence]:
+    """``open_persistence_reader`` bound to ONE observed config snapshot instead of the process config (opt-in).
+
+    Opening touches no config and no file. The handle's first use asks the observer host for the profile's
+    snapshot (``hermes_cli.config_observer.host.observe_profile``) and binds provider and SQLite reader options
+    from it (``bind_reader``) before any backend or connection exists; then the store opens with exactly those
+    options, without binding the home or reading ``database.*`` again. No snapshot raises
+    ``ObserverConfigUnavailable`` (never a default provider); closing an unused handle observes nothing. A
+    binding admitted before a revoke may finish its request; the next handle needs a valid registration."""
+    scope, store = _reader_target(target)
     backends: list[Any] = []
 
     def bind() -> Any:
-        backend = _assemble(_provider_for_home(scope.profile_dir), {scope.hermes_home_key: store}, read_only=True,
-                            read_patience_s=patience_s, check_drift=check_drift)
+        from hermes_cli.config_observer.host import observe_profile
+        from hermes_cli.config_observer.reader import bind_reader
+
+        binding = bind_reader(observe_profile(scope))
+        backend = _assemble(binding.provider, {scope.hermes_home_key: store}, read_only=True,
+                            read_patience_s=patience_s, check_drift=check_drift, reader_options=binding.options)
         backends.append(backend)
         return backend.open(scope)
 

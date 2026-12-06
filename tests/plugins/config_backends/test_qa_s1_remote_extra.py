@@ -1,5 +1,7 @@
-"""Independent QA regressions from the S1 review of 328af728 (F02, remote publication), test bodies kept
-verbatim; only the fixture imports were adapted to the repo's lint gates (ruff RUF100, code-health F811).
+"""Independent QA regressions from the S1 review of 328af728 (F02, remote publication). The fixture imports
+follow the repo's lint gates (ruff RUF100, code-health F811). S2 (#88701) adapted three bodies to its contract,
+keeping each invariant: the S1 harness runs without a host (``unhosted``); after a revoke the republished slot
+admits only a context of the confirming request's epoch; completions run eagerly in the poller.
 
 Reuses the candidate's own fixtures; adds: migration path barrier + revoke, non-_FetchFailed poll
 error, a stale postprocess after a newer install, and a concurrent poll/read/peek invariant check
@@ -18,8 +20,10 @@ from plugins.config_backends.remote import client
 from . import test_remote_observer_publication as publication
 from .test_remote_observer_publication import Observed
 
-# The shared fixtures, re-bound here (an import would be an F811 redefinition at each use).
+# The shared fixtures, re-bound here (an import would be an F811 redefinition at each use). S2: the S1
+# harness attaches its own publisher, so no host prepares the backend (``unhosted``).
 plane = publication.plane
+unhosted = publication.unhosted
 observed = publication.observed
 
 
@@ -27,7 +31,8 @@ def _latest():
     return backend_mod._latest_config_version()
 
 
-def test_qa_migration_publishes_only_the_migrated_doc_and_respects_a_revoke(plane, monkeypatch):
+def test_qa_migration_publishes_only_the_migrated_doc_and_respects_a_revoke(unhosted, monkeypatch):
+    plane = unhosted
     from hermes_cli import config as config_mod
     from hermes_cli import config_migrations
     latest = _latest()
@@ -56,7 +61,8 @@ def test_qa_migration_publishes_only_the_migrated_doc_and_respects_a_revoke(plan
     assert obs.peek() == Unavailable(Reason.PUBLISHED_REVOKED)  # but a late publish after the revoke is refused
     plane.fail_status = None
     assert obs.backend.poll_one(obs.state()) is False  # 304 confirms the generation -> republish
-    ready = obs.peek()
+    assert obs.peek() == Unavailable(Reason.PUBLISHED_REVOKED)  # S2: the revoked epoch's context stays out
+    ready = obs.at_current_epoch()  # re-admitted at the confirming request's epoch
     assert isinstance(ready, Ready)
     assert ready.snapshot.document["_config_version"] == latest  # the migrated doc, never the installed one
     assert dict(ready.snapshot.document["display"]) == load_user_config_effective()["display"]
@@ -75,10 +81,9 @@ def test_qa_poll_raising_an_unexpected_exception_revokes(observed, monkeypatch):
 
 
 def test_qa_stale_postprocess_after_a_newer_install_never_publishes_the_older_doc(observed, monkeypatch):
+    """S2: the passes are the pollers' eager completions (no writer read drives them any more)."""
     from hermes_cli import config as hermes_config
     load_user_config_effective()
-    observed.plane.upper = {"display": {"personality": "pirate"}}
-    assert observed.backend.poll_one(observed.state()) is True
     calls = {"n": 0}
     first_in, first_go, second_in, second_go = (threading.Event() for _ in range(4))
     original = hermes_config._known_top_level_keys
@@ -94,20 +99,26 @@ def test_qa_stale_postprocess_after_a_newer_install_never_publishes_the_older_do
         return original()
 
     monkeypatch.setattr(hermes_config, "_known_top_level_keys", gated)
-    reader = threading.Thread(target=load_user_config_effective)
-    reader.start()
+    observed.plane.upper = {"display": {"personality": "pirate"}}
+    first = threading.Thread(target=lambda: observed.backend.poll_one(observed.state()))
+    first.start()
     assert first_in.wait(30)  # pass over "pirate" is in flight (seen = that generation)
     observed.plane.upper = {"display": {"personality": "ninja"}}
-    assert observed.backend.poll_one(observed.state()) is True  # a newer install lands meanwhile
+    second = threading.Thread(target=lambda: observed.backend.poll_one(observed.state()))
+    second.start()  # a newer install lands meanwhile; its own pass blocks
+    assert second_in.wait(30)
+    assert observed.peek() == Unavailable(Reason.PUBLISHED_INVALIDATED)
     first_go.set()
-    assert second_in.wait(30)  # the stale pass finished; the reader is now completing "ninja"
-    assert observed.peek() == Unavailable(Reason.PUBLISHED_INVALIDATED)  # never "pirate" under any token
+    first.join(30)  # the stale pass publishes nothing; its next round completes "ninja"
+    out = observed.peek()
+    assert not (isinstance(out, Ready) and out.snapshot.document["display"]["personality"] == "pirate")
     second_go.set()
-    reader.join(30)
+    second.join(30)
     assert observed.peek().snapshot.document["display"]["personality"] == "ninja"
 
 
-def test_qa_concurrent_poll_read_peek_never_pairs_doc_and_generation_wrongly(plane, monkeypatch):
+def test_qa_concurrent_poll_read_peek_never_pairs_doc_and_generation_wrongly(unhosted, monkeypatch):
+    plane = unhosted
     latest = _latest()
     plane.profile("default").update(values={}, version=1, writer=latest - 1)  # every install needs a migration
     obs = Observed(plane).attach()

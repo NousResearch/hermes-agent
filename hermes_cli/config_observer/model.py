@@ -44,7 +44,7 @@ class Code(str, Enum):
     YAML_VALUE = "yaml_value"                    # a scalar or key the loader cannot build
     ROOT_NOT_MAPPING = "root_not_mapping"
     BYTES_EXCEEDED = "bytes_exceeded"
-    EXPANDED_BYTES_EXCEEDED = "expanded_bytes_exceeded"  # scalar text reached / ${VAR} bytes inserted
+    EXPANDED_BYTES_EXCEEDED = "expanded_bytes_exceeded"  # scalar text reached / ${VAR} characters inserted
     NODES_EXCEEDED = "nodes_exceeded"
     DEPTH_EXCEEDED = "depth_exceeded"
     ALIASES_EXCEEDED = "aliases_exceeded"
@@ -77,6 +77,9 @@ class Reason(str, Enum):
     PUBLISH_FAILED = "publish_failed"
     FOREIGN_PROCESS = "foreign_process"
     PROVIDER_UNSUPPORTED = "provider_unsupported"
+    OBSERVER_BUSY = "observer_busy"            # the host's bounded admission is saturated
+    HOST_UNREGISTERED = "host_unregistered"    # no live host registration for this profile in this process
+    RESTART_REQUIRED = "restart_required"      # the process deployment changed after registration
 
 
 @dataclass(frozen=True)
@@ -92,10 +95,12 @@ class Diagnostic:
 class Budget:
     """Upper bounds for one layer: raw bytes, nodes of the expanded tree (keys and scalars count;
     an aliased container counts each time it is reached), nesting depth (the root is depth 1) and
-    repeated container references (aliases). ``max_bytes`` also bounds the scalar text the layer
-    reaches (str characters and bytes, counted at every reach, so a scalar alias counts each time;
-    an alias-free document never reaches more than its raw bytes) and, separately, the bytes its
-    ``${VAR}`` substitutions insert. No defaults: the values are the owner's decision."""
+    repeated container references (aliases). ``max_bytes`` bounds the layer file's raw bytes; it
+    also bounds the scalar text the layer reaches, counted in characters (codepoints, ``len(str)``;
+    ``len(bytes)`` for a bytes scalar) at every reach, so a scalar alias counts each time (an
+    alias-free document never reaches more characters than its raw bytes), and, separately, the
+    characters (codepoints, ``len(str)``) its ``${VAR}`` substitutions insert. No defaults: the
+    values are the owner's decision."""
     max_bytes: int
     max_nodes: int
     max_depth: int

@@ -16,6 +16,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
+from hermes_cli.config_backend import ObserverCapability
 from hermes_cli.config_observer.evaluate import measure
 from hermes_cli.config_observer.model import Budget, DeploymentDescriptor, Layer, ScopeIdentity, freeze
 
@@ -77,10 +78,29 @@ def capture_policy(*, ignore_user_config: bool, worker_document: Any, budget: Bu
 
 @dataclass(frozen=True)
 class ObserverContext:
-    """Everything one acquisition may use. ``managed_dir`` None means no managed scope."""
+    """Everything one acquisition may use. ``managed_dir`` None means no managed scope.
+    ``capability`` is what the writer-owned deployment can serve (computed with the descriptor from one
+    captured deployment env by ``host.capture_observer_context``); ``admission_epoch`` is the epoch the
+    context was admitted at (a published slot of another epoch is refused). The pairing is checked here,
+    so a context can never pair a file capability with a remote descriptor or the reverse."""
     scope: ScopeIdentity
     deployment: DeploymentDescriptor
     env: EnvInputs
     policy: ObserverPolicy
     managed_dir: Optional[Path]
     budget: Budget
+    capability: ObserverCapability
+    admission_epoch: int
+
+    def __post_init__(self) -> None:
+        cap, desc = self.capability, self.deployment
+        if not isinstance(cap, ObserverCapability) or not cap.known or cap.kind != desc.kind:
+            raise ValueError("the observer capability must be a known selector matching the descriptor kind")
+        if cap.reads_files != (cap.kind == "file"):
+            raise ValueError("only the file deployment reads layer files")
+        if cap.reads_files and (desc.origin or desc.instance):
+            raise ValueError("a file deployment has no origin or instance")
+        if not cap.reads_files and not (desc.origin and desc.instance):
+            raise ValueError("a published deployment needs its validated origin and instance")
+        if type(self.admission_epoch) is not int or self.admission_epoch < 0:
+            raise ValueError("admission_epoch must be a non-negative int")

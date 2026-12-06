@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_cli.config_backend import (
-    Changes, ConfigBackendUnavailable, ConfigLockedError, ConfigValueError, ConfigWriteError, UserLayer,
+    Changes, ConfigBackendUnavailable, ConfigLockedError, ConfigValueError, ConfigWriteError, ObserverTiming, UserLayer,
     pinned_keys, refused_locked_omission_prefixes)
 
 from . import client
@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 300.0               # contract §11.3; a plane-served interval is a later change
 MIN_POLL_SECONDS = 30.0            # contract §11.3: lower values are clamped
+POLL_JITTER = (0.9, 1.1)           # every next poll is scheduled at poll_interval() * uniform(*POLL_JITTER)
 BOOT_RETRY_DELAYS = (10.0, 20.0)   # contract §11.4: attempts at t = 0, ~10 s, ~30 s
 MAX_RETRY_WAIT = 20.0
 
@@ -70,6 +71,24 @@ class _FetchFailed(Exception):
         self.status = status
 
 
+@dataclass(frozen=True)
+class _ObserverConfirmation:
+    """The plane's last authenticated confirmation of a generation (§5.2): this process, the admission epoch
+    of the request that received it, the generation it confirmed and the monotonic instant it arrived."""
+    pid: int
+    admission_epoch: int
+    installed: int
+    confirmed_at: float
+
+
+@dataclass(frozen=True)
+class _ObserverLease:
+    """A request's credential and the admission epoch it was stably resolved in (§7.1). Private: the bearer
+    never reaches a repr, a log, the observer or its lifecycle."""
+    token: str = field(repr=False)
+    admission_epoch: int
+
+
 @dataclass
 class _ProfileState:
     home: Path
@@ -92,6 +111,7 @@ class _ProfileState:
     last_error: Optional[str] = None
     next_poll: float = 0.0
     observer_revoked: bool = False  # a poll failed since the plane last confirmed this generation
+    observer_confirmation: Optional[_ObserverConfirmation] = None  # set only while a publisher is attached
     lock: threading.RLock = field(default_factory=threading.RLock)
 
 
@@ -180,6 +200,7 @@ class RemoteBackend:
         self._managed_warned = False
         self._unknown_warned: set = set()
         self._observer: Any = None  # the host's observer publisher (attach_observer_publisher)
+        self._observer_tokens: dict[str, str] = {}  # home key -> last bearer a lease used (private equality)
 
     # --- homes and state --------------------------------------------------------------------
 
@@ -252,12 +273,15 @@ class RemoteBackend:
         while True:
             notes: list[str] = []
             try:
-                token = self._bearer(home)
+                if self._observer is None:
+                    token, lease = self._bearer(home), None
+                else:  # resolved holding no backend lock, like the baseline bearer
+                    token, lease = self._observer_request_lease(home)
                 with fetch_lock:
                     st = self._states.get(key)
                     if st is None:
                         st = _ProfileState(home=home, profile=profile)
-                        self._fetch_into(st, conditional=False, token=token, notes=notes)
+                        self._fetch_into(st, conditional=False, token=token, notes=notes, lease=lease)
                         with self._lock:  # the poller snapshots the roster under the same lock
                             self._states[key] = st
                 _log_notes(notes)
@@ -283,18 +307,19 @@ class RemoteBackend:
             raise _FetchFailed(str(exc), retryable=exc.retryable) from exc
 
     def _fetch_into(self, st: _ProfileState, *, conditional: bool, token: Optional[str] = None,
-                    notes: Optional[list[str]] = None) -> bool:
+                    notes: Optional[list[str]] = None, lease: Optional[_ObserverLease] = None) -> bool:
         """GET ``/self`` into ``st``; True when the document changed. Raises :class:`_FetchFailed`.
 
         The GET runs outside ``st.lock`` (a slow plane must not stall writers), so a write can
         install a newer document while it is in flight. Its response is then stale, even when its
         ``profileVersion`` matches (an upper level may have changed in between): it is dropped, and
         the next poll fetches again. Messages go to ``notes`` (logged by the caller once it holds no
-        backend lock), or are logged here when there is no list."""
+        backend lock), or are logged here when there is no list. With a publisher, an eligible *lease* (the
+        bearer this request carries) makes a 200/304 a remote confirmation, stamped when the response arrives."""
         if notes is None:
             notes = []
             try:
-                return self._fetch_into(st, conditional=conditional, token=token, notes=notes)
+                return self._fetch_into(st, conditional=conditional, token=token, notes=notes, lease=lease)
             finally:
                 _log_notes(notes)
         started = st.installed
@@ -304,6 +329,7 @@ class RemoteBackend:
             raise _FetchFailed(str(exc), retryable=exc.retryable) from exc
         except client.TransportError as exc:
             raise _FetchFailed(str(exc), retryable=True) from exc
+        confirmed_at = self._observer_received(lease)
         if resp.status == 304 and conditional:
             if self._observer is None:  # no publisher: the base writer, which takes no st.lock here
                 st.fetched_at, st.last_error = time.time(), None
@@ -311,7 +337,10 @@ class RemoteBackend:
             else:
                 with st.lock:
                     st.fetched_at, st.last_error = time.time(), None
-                    self._observer_confirmed_locked(st)
+                    if confirmed_at is not None and st.installed == started:
+                        st.observer_confirmation = _ObserverConfirmation(
+                            os.getpid(), lease.admission_epoch, st.installed, confirmed_at)
+                        self._observer_confirmed_locked(st)
             return False
         if resp.status == 200 and _effective_ok(resp.body):
             with st.lock:
@@ -319,6 +348,7 @@ class RemoteBackend:
                     notes.append(f"debug:Remote Config: dropped a fetch for profile {st.profile!r} that a write overtook")
                     return False
                 notes.extend(self._install(st, resp.body, resp.etag))
+                self._observer_stamp_locked(st, lease, confirmed_at)
             return True
         if resp.status == 200:
             raise _FetchFailed("the plane returned a malformed response", retryable=True)
@@ -362,7 +392,7 @@ class RemoteBackend:
         st.base = None
         st.postprocessed = False
         st.fetched_at, st.last_error = time.time(), None
-        st.next_poll = time.monotonic() + poll_interval() * random.uniform(0.9, 1.1)
+        st.next_poll = time.monotonic() + poll_interval() * random.uniform(*POLL_JITTER)
         return notes
 
     _MAX_POSTPROCESS = 8  # passes when polls keep installing newer docs mid-migration
@@ -571,17 +601,28 @@ class RemoteBackend:
         re-read doc, with the re-read locks; it never replays the caller's whole document, which
         would turn every key another writer changed meanwhile into an edit of ours."""
         st = self._state(home)
-        try:  # before st.lock: resolving the credential may read files and the network
-            token = client.bearer(st.home)
-        except PlaneCredentialError as exc:
-            raise ConfigWriteError(f"Remote Config write failed: {exc}", code="config_plane_unreachable") from exc
+        if self._observer is None:
+            try:  # before st.lock: resolving the credential may read files and the network
+                token = client.bearer(st.home)
+            except PlaneCredentialError as exc:
+                raise ConfigWriteError(f"Remote Config write failed: {exc}", code="config_plane_unreachable") from exc
+            lease = None
+        else:
+            try:  # no backend lock held here (§7.2)
+                token, lease = self._observer_request_lease(st.home)
+            except _FetchFailed as exc:  # _bearer: _FetchFailed(str(PlaneCredentialError))
+                self._observer_revoke(st)  # st.lock -> [registry] -> PublishedLayers._lock, BEFORE the error
+                raise ConfigWriteError(f"Remote Config write failed: {exc}", code="config_plane_unreachable") from exc
         notes: list[str] = []
         try:
-            self._send_changes(st, changes, token, notes)
+            self._send_changes(st, changes, token, notes, lease)
         finally:
             _log_notes(notes)  # never under st.lock
+        if self._observer is not None:
+            self._observer_complete(st)  # the CAS 200 (or 409 reread) installed a confirmed generation
 
-    def _send_changes(self, st: _ProfileState, changes: Changes, token: str, notes: list[str]) -> None:
+    def _send_changes(self, st: _ProfileState, changes: Changes, token: str, notes: list[str],
+                      lease: Optional[_ObserverLease] = None) -> None:
         intent: Optional[tuple[dict[KeyPath, Any], list[KeyPath], frozenset]] = None
         for attempt in (1, 2):
             for _ in range(self._MAX_PREPARE):
@@ -609,18 +650,22 @@ class RemoteBackend:
                         resp = client.request("PATCH", st.home, st.profile, body=body, token=token)
                     except (PlaneCredentialError, client.TransportError) as exc:
                         raise ConfigWriteError(f"Remote Config write failed: {exc}", code="config_plane_unreachable") from exc
+                    confirmed_at = self._observer_received(lease)
                     if resp.status == 200 and _effective_ok(resp.body):
                         notes.extend(self._install(st, resp.body, resp.etag))
+                        self._observer_stamp_locked(st, lease, confirmed_at)
                         _remember_read(st)  # the caller now holds what it wrote
                         notes.extend(self._inherited_notes(st, unsets))
                         return
                     if resp.status == 409 and attempt == 1:
-                        try:  # contract §15.3: re-read, re-diff, retry once
-                            self._fetch_into(st, conditional=False, token=token, notes=notes)
+                        try:  # contract §15.3: re-read, re-diff, retry once (with the bearer the PATCH sent)
+                            self._fetch_into(st, conditional=False, token=token, notes=notes, lease=lease)
                         except _FetchFailed as exc:
                             raise ConfigWriteError(f"Remote Config write conflict and re-read failed: {exc}",
                                                    code="config_version_conflict") from exc
                         break
+                    if resp.status in (401, 403) and self._observer is not None:
+                        self._observer_revoke(st)  # the plane refused this credential: no observer confirmation
                     raise self._write_error(resp)
             else:
                 raise ConfigWriteError("Remote Config write not sent: the profile's config kept changing "
@@ -839,13 +884,111 @@ class RemoteBackend:
     def attach_observer_publisher(self, publisher: Any) -> None:
         """Report this process's completed generations to *publisher* (``LayerPublisher``), which
         the host owns: an install invalidates the home's slot first, a completed postprocess of the
-        still-installed generation publishes it, a poll 304 renews it, a failed poll revokes it.
-        Nothing is fetched, booted or started here; profiles already completed publish now.
-        Without a publisher the writer takes exactly the locks it took before this capability."""
+        still-installed, plane-confirmed generation publishes it, a confirmation renews it, a failed
+        poll or credential revokes it. Nothing is fetched, booted or started here; a generation
+        completed before the attach publishes only if it already carries a confirmation of this
+        process (its deadline is inherited, never restarted). Without a publisher the writer takes
+        exactly the locks it took before this capability."""
         self._observer = publisher
         for st in self._roster():
             with st.lock:
                 self._observer_publish_locked(st)
+
+    def observer_timing(self) -> ObserverTiming:
+        from . import credentials
+        return ObserverTiming(poll_seconds=poll_interval(), jitter_upper=POLL_JITTER[1],
+                              credential_timeout_seconds=credentials._HTTP_TIMEOUT_S,
+                              request_timeout_seconds=client._HTTP_TIMEOUT_S)
+
+    def observer_deployment(self) -> Any:
+        """The validated plane origin (path prefix kept, user info dropped) and instance id; no auth, no network."""
+        from hermes_cli.config_observer.model import DeploymentDescriptor
+        return DeploymentDescriptor(kind=self.name, origin=client.shown_url(), instance=client.instance_id())
+
+    def observer_booted_homes(self) -> frozenset[str]:
+        """Home keys present in this process's roster while a poller of THIS PID is alive; a value,
+        never a boot. After fork + re-arm by the child's own writer, inherited states are listed too:
+        listing boots nothing, and Ready still needs a confirmation stamped with the child's pid."""
+        with self._lock:  # the same short lock as _roster/_ensure_poller; no other lock, no callback
+            poller = self._poller
+            if poller is None or self._poller_pid != os.getpid() or not poller.is_alive():
+                return frozenset()
+            return frozenset(self._states)
+
+    def complete_observer_profiles(self) -> None:
+        """End of startup: complete (and so publish) every generation the writer already booted here."""
+        if self._observer is None:
+            return
+        for st in self._roster():
+            self._observer_complete(st)
+
+    def _observer_complete(self, st: _ProfileState) -> None:
+        """Eager completion after a confirmation (poll 200/304, CAS): the writer's own postprocess, outside
+        st.lock, with this context's read base restored (also when it was None). A failure only revokes."""
+        held = _READ_BASE.set(_READ_BASE.get())
+        try:
+            self._completed(st)
+        except Exception:  # health: allow BLE001 -- an observer completion never fails the writer's poll/write
+            self._observer_revoke(st)
+        finally:
+            _READ_BASE.reset(held)
+
+    def _observer_request_lease(self, home: Path) -> tuple[str, Optional[_ObserverLease]]:
+        """Called holding NO backend lock: resolve the bearer and stabilize the admission epoch around it.
+        A pending (unbound) publisher, or any failure reading it, is exactly the baseline resolution with no
+        lease. A credential that differs from the one this home's last lease carried revokes the epoch first."""
+        key = self._key(home)
+        e0 = self._observer_epoch(key, bound=True)
+        if e0 is None:
+            return self._bearer(home), None
+        token = self._bearer(home)
+        e1 = self._observer_epoch(key)
+        if e1 is not None and e1 != e0:
+            token = self._bearer(home)  # one repeat: a refresh that saved auth while resolving
+            e2 = self._observer_epoch(key)
+            e1 = e2 if e2 == e1 else None
+        if e1 is None:
+            return token, None
+        previous = self._observer_tokens.get(key)
+        self._observer_tokens[key] = token
+        if previous is not None and previous != token:  # a new credential: the old one's confirmations end
+            self._observer_call_key(key, lambda observer: observer.revoke(key))
+            e1 = self._observer_epoch(key)
+        return token, (_ObserverLease(token, e1) if e1 is not None else None)
+
+    def _observer_epoch(self, key: str, *, bound: bool = False) -> Optional[int]:
+        """The publisher's admission epoch for *key* (None: pending identity when *bound*, or any failure)."""
+        observer = self._observer
+        try:
+            if bound and not observer.identity_bound():
+                return None
+            return int(observer.active_epoch(key))
+        except Exception:  # health: allow BLE001 -- a publisher read never reaches the writer (S2-R3-P3-02)
+            return None
+
+    def _observer_call_key(self, key: str, call: Callable[[Any], Any]) -> None:
+        try:
+            call(self._observer)
+        except Exception:  # health: allow BLE001 S110 -- a publisher failure never reaches the writer
+            pass
+
+    def _observer_received(self, lease: Optional[_ObserverLease]) -> Optional[float]:
+        """The publisher clock at the arrival of a response that a lease makes a confirmation, else None."""
+        if self._observer is None or lease is None:
+            return None
+        try:
+            return float(self._observer.now())
+        except Exception:  # health: allow BLE001 -- a failing clock is no confirmation, never the writer's error
+            return None
+
+    def _observer_stamp_locked(self, st: _ProfileState, lease: Optional[_ObserverLease],
+                               confirmed_at: Optional[float]) -> None:
+        """Right after an install (st.lock held): the confirmation that generation descends from, or None."""
+        if self._observer is None:
+            return
+        st.observer_confirmation = (
+            _ObserverConfirmation(os.getpid(), lease.admission_epoch, st.installed, confirmed_at)
+            if lease is not None and confirmed_at is not None else None)
 
     @staticmethod
     def _observer_generation(st: _ProfileState) -> tuple:
@@ -865,19 +1008,36 @@ class RemoteBackend:
             return None
 
     def _observer_publish_locked(self, st: _ProfileState) -> None:
-        """Publish st's generation if it is completed and not revoked (caller holds st.lock: a revoke
-        and a publish of the same generation are ordered by it)."""
-        if self._observer is None or not st.postprocessed or st.observer_revoked:
+        """Publish st's generation if it is completed, not revoked and confirmed by the plane for this
+        process at exactly this install; the slot inherits that confirmation's epoch and deadline
+        (caller holds st.lock: a revoke and a publish of the same generation are ordered by it)."""
+        conf = st.observer_confirmation
+        if (self._observer is None or not st.postprocessed or st.observer_revoked or conf is None
+                or conf.pid != os.getpid() or conf.installed != st.installed):
             return
-        self._observer_call(st, lambda observer, key: observer.publish(
-            key, profile=st.profile, origin=client.shown_url(), instance=client.instance_id(), document=st.doc,
-            generation=self._observer_generation(st)))
+
+        def publish(observer: Any, key: str) -> None:
+            observer.confirm(key, conf.admission_epoch)
+            observer.publish(key, profile=st.profile, origin=client.shown_url(), instance=client.instance_id(),
+                             document=st.doc, generation=self._observer_generation(st),
+                             expected_epoch=conf.admission_epoch, confirmed_at=conf.confirmed_at)
+
+        self._observer_call(st, publish)
 
     def _observer_confirmed_locked(self, st: _ProfileState) -> None:
-        """The plane confirmed the installed generation (poll 304): renew, or republish after a revoke."""
+        """The plane confirmed the installed generation (an eligible 304): reopen admission at the request's
+        epoch, renew from the receipt instant, or republish after a revoke."""
         st.observer_revoked = False
-        if self._observer is not None and not self._observer_call(
-                st, lambda observer, key: observer.renew(key, self._observer_generation(st))):
+        conf = st.observer_confirmation
+        if self._observer is None or conf is None:
+            return
+
+        def renew(observer: Any, key: str) -> bool:
+            observer.confirm(key, conf.admission_epoch)
+            return observer.renew(key, self._observer_generation(st), expected_epoch=conf.admission_epoch,
+                                  confirmed_at=conf.confirmed_at)
+
+        if not self._observer_call(st, renew):
             self._observer_publish_locked(st)
 
     def _observer_revoke(self, st: _ProfileState) -> None:
@@ -975,7 +1135,12 @@ class RemoteBackend:
         """One conditional GET (contract §11.3). Never raises and never exits: an error keeps the
         in-memory document and is retried next tick."""
         try:
-            changed = self._fetch_into(st, conditional=True)
+            if self._observer is None:
+                changed = self._fetch_into(st, conditional=True)
+            else:  # the lease is resolved before the GET, holding no backend lock
+                token, lease = self._observer_request_lease(st.home)
+                changed = self._fetch_into(st, conditional=True, token=token, lease=lease)
+                self._observer_complete(st)
         except _FetchFailed as exc:
             st.last_error = str(exc)
             self._observer_revoke(st)  # the writer keeps its doc; an observer gets no unconfirmed one
@@ -989,7 +1154,7 @@ class RemoteBackend:
             self._observer_revoke(st)
             logger.warning("Remote Config: poll for profile %r failed", st.profile, exc_info=True)
             changed = False
-        st.next_poll = time.monotonic() + poll_interval() * random.uniform(0.9, 1.1)
+        st.next_poll = time.monotonic() + poll_interval() * random.uniform(*POLL_JITTER)
         if changed:
             logger.info("Remote Config: profile %r changed (profile level v%d)", st.profile, st.profile_version)
         return changed

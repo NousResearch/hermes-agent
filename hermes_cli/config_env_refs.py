@@ -18,7 +18,8 @@ import re
 import sys
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any, Callable, Literal, Optional, TypeVar, cast
+from types import MappingProxyType
+from typing import Any, Callable, Literal, Mapping, Optional, TypeVar, cast
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -102,6 +103,26 @@ def _env_ref_lookup(name: str) -> Optional[str]:
             return ss.override_home_secret(name)
         return os.environ.get(name)
     return ss.get_secret(name)
+
+
+def env_ref_view(process_env: Mapping[str, str], scoped_env: Optional[Mapping[str, str]], *, routed: bool,
+                 global_name: Callable[[str], bool]) -> Mapping[str, str]:
+    """A private read-only view of what ``_env_ref_lookup`` resolves, built from values the owner already
+    copied: a global name reads the process env; a name the bound scope holds reads the scope; a scoped miss
+    of a routed profile stays a miss; otherwise (launch / single-profile / unscoped) the process env. The
+    names are the union of both copies' keys; a name without a value is absent."""
+    scoped = scoped_env if scoped_env is not None else {}
+    view: dict[str, str] = {}
+    for name in set(process_env) | set(scoped):
+        if global_name(name):
+            value = process_env.get(name)
+        elif name in scoped:
+            value = scoped[name]
+        else:
+            value = None if routed else process_env.get(name)
+        if value is not None:
+            view[name] = value
+    return MappingProxyType(view)
 
 
 def one_override_scope_per_read(read: _F) -> _F:

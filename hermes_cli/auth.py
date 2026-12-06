@@ -18,6 +18,7 @@ import logging
 import os
 import shutil
 import shlex
+import sys
 import threading
 import time
 import webbrowser
@@ -779,6 +780,11 @@ def _save_auth_store(auth_store: dict[str, Any], target_path: Optional[Path] = N
     auth_file = target_path if target_path is not None else _auth_file_path()
     auth_store["version"] = AUTH_STORE_VERSION
     auth_store["updated_at"] = datetime.now(UTC).isoformat()
+    # A config observer whose remote plane credential comes from this store stops admitting the profiles
+    # that depend on it before the write lands (lifecycle loaded only where a host registered profiles).
+    observer_lifecycle = sys.modules.get("hermes_cli.config_observer.lifecycle")
+    if observer_lifecycle is not None:
+        observer_lifecycle.revoke_auth_path(auth_file)
     _save_private_json(auth_file, auth_store, fsync_dir=True)
     if target_path is not None:
         # A write-through to the global root must not be masked by the mtime memo: on coarse-mtime

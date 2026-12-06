@@ -26,6 +26,7 @@ import importlib
 import os
 import re
 import stat
+import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -376,6 +377,15 @@ def _bootstrap(home: Optional[Path], project_env: Optional[Path], *, once: bool,
             # the flag earlier would select (and read) the file backend of a remote deployment.
             _BOOTSTRAP_OWNER = None
             _BOOTSTRAPPED = True
+            _finish_observer_bootstrap()
+
+
+def _finish_observer_bootstrap() -> None:
+    """A publisher attached during the bootstrap's own re-entry gets its identity now (and its provisional
+    epochs end); only when an observer host module is already loaded: the writer imports nothing for it."""
+    host = sys.modules.get("hermes_cli.config_observer.host")
+    if host is not None:
+        host.finish_backend_observers()
 
 
 def get_config_backend() -> ConfigBackend:
@@ -385,7 +395,19 @@ def get_config_backend() -> ConfigBackend:
     select it (D11). Raises :class:`ConfigBackendUnavailable` for a backend this build lacks.
     """
     _ensure_bootstrap_env()
-    return _backend_for(os.environ.get(BACKEND_ENV, "").strip().lower() or "file")
+    backend = _backend_for(os.environ.get(BACKEND_ENV, "").strip().lower() or "file")
+    if getattr(backend, "attach_observer_publisher", None) is not None:
+        _prepare_observer(backend)
+    return backend
+
+
+def _prepare_observer(backend: ConfigBackend) -> None:
+    """Attach the observer publisher before this backend's first state, boot or poller (writer side):
+    the deployment env is copied under the bootstrap's publication lock, after the bootstrap."""
+    with _BOOTSTRAP_LOCK:
+        deployment = {name: os.environ.get(name, "") for name in sorted(backend.deployment_env_names())}
+        from hermes_cli.config_observer.host import prepare_backend_observer
+        prepare_backend_observer(backend, deployment_env=deployment)
 
 
 # A kind is one package name under plugins/config_backends/: never a dotted or relative path.
@@ -716,12 +738,36 @@ def read_layer_bytes(path: PathLike, *, max_bytes: int) -> LayerBytes:
                       truncated=truncated)
 
 
+@dataclass(frozen=True)
+class ObserverTiming:
+    """A publishing backend's freshness inputs (writer-owned values, never request input): its poll
+    interval, the poll jitter's upper factor and its credential and request timeouts, in seconds."""
+    poll_seconds: float
+    jitter_upper: float
+    credential_timeout_seconds: float
+    request_timeout_seconds: float
+
+
 @runtime_checkable
 class PublishesObserverLayers(Protocol):
     """A writer-owned backend that reports its completed generations to an observer publisher
     (``hermes_cli.config_observer.published.LayerPublisher``) its host attaches."""
 
     def attach_observer_publisher(self, publisher: Any) -> None: ...
+
+    def observer_timing(self) -> ObserverTiming: ...
+
+    def observer_deployment(self) -> Any:
+        """The validated ``DeploymentDescriptor`` of this process's deployment (no auth, no network)."""
+        ...
+
+    def observer_booted_homes(self) -> frozenset:
+        """Home keys this process's writer booted with a live poller of this pid (a value, never a boot)."""
+        ...
+
+    def complete_observer_profiles(self) -> None:
+        """Complete and publish the generations the writer already booted (end of startup)."""
+        ...
 
 
 def require_file_tooling(what: str) -> None:

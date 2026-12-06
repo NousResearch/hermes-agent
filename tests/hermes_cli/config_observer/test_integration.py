@@ -222,3 +222,110 @@ def test_observed_holder_never_creates_heals_or_migrates(tmp_path, state):
     finally:
         backend.close()
     assert database_files() == before
+
+
+# --- the observed entrypoint over a host registration (T4) ------------------------------------
+
+@pytest.fixture
+def registered(written_home, monkeypatch):
+    from hermes_cli.config_observer import host
+    monkeypatch.delenv("HERMES_CONFIG_BACKEND", raising=False)
+    monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
+    host.stop_observer_host()
+    (written_home / "config.yaml").write_text("database:\n  cache_size: -1234\n", encoding="utf-8")
+    host.refresh_observer_profile(written_home)
+    yield written_home
+    host.stop_observer_host()
+
+
+def test_actual_assembly_pins_provider_and_reader_pragmas_from_one_snapshot(registered, monkeypatch):
+    """A04: one bind_reader call gives the backend its provider and the holder its PRAGMAs; a config edit
+    after that bind does not reach the handle, and the next handle sees it."""
+    from hermes_cli.config_observer import reader as reader_mod
+    from persistence_assembly import open_observed_persistence_reader
+    bindings = []
+    real_bind = reader_mod.bind_reader
+
+    def spy_bind(outcome):
+        binding = real_bind(outcome)
+        bindings.append(binding)
+        return binding
+
+    monkeypatch.setattr(reader_mod, "bind_reader", spy_bind)
+    seen = _trace_reader_pragmas(monkeypatch)
+    with open_observed_persistence_reader(registered / "state.db") as reader:
+        assert reader.sessions.get("session-root") is not None
+        (registered / "config.yaml").write_text("database:\n  cache_size: -2345\n", encoding="utf-8")
+        assert reader.messages.read_activity("session-root")[0].content == "public question"
+        assert reader._bound_store().holder()._conn.execute("PRAGMA cache_size").fetchone()[0] == -1234
+    with open_observed_persistence_reader(registered / "state.db") as other:
+        assert other._bound_store().holder()._conn.execute("PRAGMA cache_size").fetchone()[0] == -2345
+    assert [b.options.cache_size for b in bindings] == [-1234, -2345]
+    assert [options for options, _ in seen] == [b.options for b in bindings]
+    assert bindings[0].token != bindings[1].token
+
+
+def test_observed_entrypoint_never_calls_home_bound_or_legacy_loader(registered, monkeypatch):
+    """A05 (entrypoint level)."""
+    from persistence_assembly import open_observed_persistence_reader
+    calls: list[str] = []
+
+    def trap(name):
+        def forbidden(*args, **kwargs):
+            calls.append(name)
+            raise AssertionError(name)
+        return forbidden
+
+    import hermes_cli.config
+    import hermes_cli.config_effective
+    monkeypatch.setattr(sqlite_backend, "_home_bound", trap("_home_bound"))
+    monkeypatch.setattr(sqlite_holder, "apply_database_pragmas", trap("apply_database_pragmas"))
+    monkeypatch.setattr(persistence_assembly, "_provider_for_home", trap("_provider_for_home"))
+    monkeypatch.setattr(hermes_cli.config, "load_config_readonly", trap("load_config_readonly"))
+    monkeypatch.setattr(hermes_cli.config_effective, "load_user_config_effective", trap("load_user_config_effective"))
+    with open_observed_persistence_reader(registered / "state.db") as reader:
+        assert reader.messages.read_activity("session-root")[0].content == "public question"
+    assert calls == []
+
+
+def test_observed_handle_is_lazy_and_close_without_use_binds_nothing(registered, monkeypatch):
+    from persistence_assembly import open_observed_persistence_reader
+    observed = []
+    from hermes_cli.config_observer import host
+    real = host.observe_profile
+    monkeypatch.setattr(host, "observe_profile", lambda scope: observed.append(scope) or real(scope))
+    with open_observed_persistence_reader(registered / "state.db"):
+        pass
+    assert observed == []
+
+
+def test_unavailable_config_raises_the_canonical_error_before_any_store_open(registered, monkeypatch):
+    from hermes_cli.config_observer.errors import ObserverConfigUnavailable
+    from hermes_cli.config_observer.model import Reason
+    from persistence_assembly import open_observed_persistence_reader
+    (registered / "config.yaml").write_text("database: [broken\n", encoding="utf-8")
+    opened = []
+    monkeypatch.setattr(sqlite_holder.StoreHolder, "_open_read_only", lambda self: opened.append(1))
+    with pytest.raises(ObserverConfigUnavailable) as caught:
+        with open_observed_persistence_reader(registered / "state.db") as reader:
+            reader.sessions.get("session-root")
+    assert caught.value.reason is Reason.USER_INVALID and opened == []
+
+
+def test_legacy_reader_callers_remain_on_legacy_entrypoint(written_home, monkeypatch):
+    """A21: the legacy reader never consults the observer; only the opt-in entrypoint does."""
+    from hermes_cli.config_observer import host
+    from hermes_cli.config_observer.errors import ObserverConfigUnavailable
+    from hermes_cli.config_observer.model import Reason
+    from persistence_assembly import open_observed_persistence_reader, open_persistence_reader
+    host.stop_observer_host()
+    observed = []
+    real = host.observe_profile
+    monkeypatch.setattr(host, "observe_profile", lambda scope: observed.append(scope) or real(scope))
+    with open_persistence_reader(written_home / "state.db") as reader:
+        assert reader.sessions.get("session-root") is not None
+    assert observed == []
+    with pytest.raises(ObserverConfigUnavailable) as caught:
+        with open_observed_persistence_reader(written_home / "state.db") as reader:
+            reader.sessions.get("session-root")
+    assert caught.value.reason is Reason.HOST_UNREGISTERED and len(observed) == 1

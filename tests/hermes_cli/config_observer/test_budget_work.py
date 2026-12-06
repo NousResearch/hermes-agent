@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import time
 import tracemalloc
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -145,13 +144,13 @@ def test_a_published_document_is_bounded_by_the_same_rules():
     budget = Budget(max_bytes=1_000, max_nodes=10_000, max_depth=8, max_aliases=4)
     publisher = LayerPublisher(kind="remote", ttl_seconds=60.0, budget=budget, clock=lambda: 0.0, registry=registry)
     s = "x" * 100
-    ctx = replace(context(Path("/nonexistent-home-r2"), user_env={"BIG": "v" * 2_000}), budget=budget,
+    ctx = context(Path("/nonexistent-home-r2"), user_env={"BIG": "v" * 2_000}, budget=budget,
                   deployment=DeploymentDescriptor(kind="remote", origin="o", instance="i"))
     publisher.publish(ctx.scope.home_key, profile="default", origin="o", instance="i",
-                      document={"l": [s] * 20}, generation=(1,))
+                      document={"l": [s] * 20}, generation=(1,), expected_epoch=0, confirmed_at=0.0)
     assert peek_published(ctx, registry=registry, clock=lambda: 0.0) == Unavailable(Reason.BUDGET_EXCEEDED)
     publisher.publish(ctx.scope.home_key, profile="default", origin="o", instance="i",
-                      document={"a": "${BIG}"}, generation=(2,))
+                      document={"a": "${BIG}"}, generation=(2,), expected_epoch=0, confirmed_at=0.0)
     refused = peek_published(ctx, registry=registry, clock=lambda: 0.0)
     assert _budget_refusal(refused) is Code.EXPANDED_BYTES_EXCEEDED
 

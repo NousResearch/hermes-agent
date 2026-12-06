@@ -64,7 +64,7 @@ def _managed_layer(ctx: ObserverContext) -> _Layer:
 
 def acquire_file(ctx: ObserverContext) -> SnapshotOutcome:
     """One snapshot of a file deployment's effective user config for ``ctx.scope``."""
-    if ctx.deployment.kind != "file":
+    if not ctx.capability.reads_files or ctx.deployment.kind != "file":
         return Unavailable(Reason.DEPLOYMENT_NOT_FILE, refusal(Code.DEPLOYMENT_NOT_FILE, Layer.DEPLOYMENT).diagnostics)
     user = _user_layer(ctx)
     if isinstance(user, Unavailable):

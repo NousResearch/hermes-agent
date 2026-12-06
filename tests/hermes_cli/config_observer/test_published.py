@@ -38,9 +38,10 @@ def world(tmp_path):
     ctx = context(tmp_path, deployment=DEPLOY, user_env={"OBS_NAME": "captured"})
     home_key = ctx.scope.home_key
 
-    def publish(doc, generation=(1, 1, "etag-1", 10)):
+    def publish(doc, generation=(1, 1, "etag-1", 10)):  # a confirmation received now, at the current epoch
         publisher.publish(home_key, profile="default", origin=DEPLOY.origin, instance=DEPLOY.instance,
-                          document=doc, generation=generation)
+                          document=doc, generation=generation, expected_epoch=publisher.active_epoch(home_key),
+                          confirmed_at=clock.now)
 
     def peek(c=ctx):
         return peek_published(c, registry=registry, clock=clock)
@@ -59,6 +60,7 @@ def test_ready_slot_serves_the_published_generation_with_captured_env(world):
     assert isinstance(outcome, Ready)
     assert thaw(outcome.snapshot.document) == {"display": {"name": "captured"}, "_config_version": 7}
     assert outcome.snapshot.token.layers[0] == (1, 1, "etag-1", 10)
+    assert outcome.snapshot.token.layers[2] == 0  # the admission epoch it was published at
     assert outcome.snapshot.deadline == world.clock.now + 600.0
 
 
@@ -82,9 +84,11 @@ def test_invalidate_and_revoke_are_distinct_typed_states(world):
     world.publish({"a": 1})
     world.publisher.invalidate(world.home_key)
     assert world.peek() == Unavailable(Reason.PUBLISHED_INVALIDATED)
-    world.publish({"a": 1})
     world.publisher.revoke(world.home_key)
     assert world.peek() == Unavailable(Reason.PUBLISHED_REVOKED)
+    world.publish({"a": 1})  # published at the new epoch: a context of the old epoch is still refused
+    assert world.peek() == Unavailable(Reason.PUBLISHED_REVOKED)
+    assert isinstance(world.peek(context(world.ctx.scope.home_key, deployment=DEPLOY, admission_epoch=1)), Ready)
 
 
 def test_expiry_and_renewal_of_the_same_generation(world):
@@ -93,16 +97,23 @@ def test_expiry_and_renewal_of_the_same_generation(world):
     assert isinstance(world.peek(), Ready)  # the deadline itself is still valid
     world.clock.now += 0.001
     assert world.peek() == Unavailable(Reason.PUBLISHED_EXPIRED)
-    assert world.publisher.renew(world.home_key, (9, 9, "other", 0)) is False  # another generation: no renewal
+    renew = world.publisher.renew
+    assert renew(world.home_key, (9, 9, "other", 0), expected_epoch=0, confirmed_at=world.clock.now) is False
     assert world.peek() == Unavailable(Reason.PUBLISHED_EXPIRED)
-    assert world.publisher.renew(world.home_key, (1, 1, "etag-1", 10)) is True
+    assert renew(world.home_key, (1, 1, "etag-1", 10), expected_epoch=1, confirmed_at=world.clock.now) is False
+    assert renew(world.home_key, (1, 1, "etag-1", 10), expected_epoch=0, confirmed_at=world.clock.now - 700) is False
+    assert renew(world.home_key, (1, 1, "etag-1", 10), expected_epoch=0, confirmed_at=world.clock.now) is True
     assert isinstance(world.peek(), Ready)
+    deadline = world.peek().snapshot.deadline
+    assert renew(world.home_key, (1, 1, "etag-1", 10), expected_epoch=0, confirmed_at=world.clock.now - 1) is True
+    assert world.peek().snapshot.deadline == deadline  # an older confirmation never moves it back
 
 
 def test_renew_never_revives_a_down_slot(world):
     world.publish({"a": 1})
     world.publisher.revoke(world.home_key)
-    assert world.publisher.renew(world.home_key, (1, 1, "etag-1", 10)) is False
+    assert world.publisher.renew(world.home_key, (1, 1, "etag-1", 10), expected_epoch=1,
+                                 confirmed_at=world.clock.now) is False
     assert world.peek() == Unavailable(Reason.PUBLISHED_REVOKED)
 
 
@@ -135,6 +146,27 @@ def test_publisher_parameters_are_explicit():
             LayerPublisher(kind="remote", ttl_seconds=bad, budget=TEST_BUDGET)
 
 
+def test_a_publication_admitted_before_a_revoke_is_refused(world):
+    epoch = world.publisher.active_epoch(world.home_key)
+    world.publisher.revoke(world.home_key)
+    world.publisher.publish(world.home_key, profile="default", origin=DEPLOY.origin, instance=DEPLOY.instance,
+                            document={"a": 1}, generation=(1,), expected_epoch=epoch, confirmed_at=world.clock.now)
+    assert world.peek() == Unavailable(Reason.PUBLISHED_REVOKED)
+    assert world.registry.epoch(("remote", world.home_key)) == epoch + 1
+
+
+def test_a_confirmation_older_than_the_ttl_publishes_an_expired_slot(world):
+    world.publisher.publish(world.home_key, profile="default", origin=DEPLOY.origin, instance=DEPLOY.instance,
+                            document={"a": 1}, generation=(1,), expected_epoch=0,
+                            confirmed_at=world.clock.now - 600.0 - 0.001)
+    assert world.peek() == Unavailable(Reason.PUBLISHED_EXPIRED)
+
+
+def test_a_file_context_is_never_served_from_a_slot(world, tmp_path):
+    world.publish({"a": 1})
+    assert world.peek(context(tmp_path)) == Unavailable(Reason.DEPLOYMENT_MISMATCH)
+
+
 def test_peek_has_no_effects_and_takes_no_lock(world):
     world.publish({"a": "${OBS_NAME}"})
     elsewhere = context(world.ctx.scope.home_key + "-x", deployment=DEPLOY)
@@ -158,7 +190,8 @@ def test_a_publish_that_cannot_be_frozen_is_a_down_slot_never_an_exception(world
     publisher = LayerPublisher(kind="remote", ttl_seconds=600.0, budget=generous, clock=world.clock,
                                registry=world.registry)
     publisher.publish(world.home_key, profile="default", origin=DEPLOY.origin, instance=DEPLOY.instance,
-                      document=_deep(5_000), generation=(1,))  # deeper than the interpreter can freeze
+                      document=_deep(5_000), generation=(1,), expected_epoch=0,
+                      confirmed_at=world.clock.now)  # deeper than the interpreter can freeze
     assert world.peek() == Unavailable(Reason.BUDGET_EXCEEDED)
 
 
@@ -171,9 +204,10 @@ def test_publisher_failures_are_contained_as_down_slots(world):
 
     publisher = LayerPublisher(kind="remote", ttl_seconds=600.0, budget=TEST_BUDGET, clock=broken_clock,
                                registry=world.registry)
-    assert publisher.renew(world.home_key, (1, 1, "etag-1", 10)) is False  # no exception
+    assert publisher.renew(world.home_key, (1, 1, "etag-1", 10), expected_epoch=0,
+                           confirmed_at=world.clock.now) is False  # no exception
     publisher.publish(world.home_key, profile="default", origin=DEPLOY.origin, instance=DEPLOY.instance,
-                      document={"a": 2}, generation=(2,))
+                      document={"a": 2}, generation=(2,), expected_epoch=0, confirmed_at=world.clock.now)
     outcome = world.peek()
     assert outcome == Unavailable(Reason.PUBLISH_FAILED) and "sk-should" not in repr(outcome)
 

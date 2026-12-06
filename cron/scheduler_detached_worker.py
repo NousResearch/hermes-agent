@@ -14,6 +14,8 @@ import subprocess
 import threading
 from typing import Optional
 
+from agent.memory_provider import ctx_bound
+
 
 def _close_late_session_db_result(future: concurrent.futures.Future) -> None:
     """Done-callback: close a store handle whose open finished after run_job's init timeout
@@ -47,8 +49,10 @@ def defer_teardown_to_running_worker(
         finally:
             _teardown_cron_agent(agent, job_id)
 
-    # Runs inline if the worker finished between done() and here — still exactly once.
-    future.add_done_callback(_finish)
+    # Runs inline if the worker finished between done() and here — still exactly once. Otherwise it
+    # runs on the pool thread outside the job's ``ctx.run``, so it keeps this caller's profile scope:
+    # the session finalize resolves the Relay host and plugins from the active profile.
+    future.add_done_callback(ctx_bound(_finish))
     return True
 
 

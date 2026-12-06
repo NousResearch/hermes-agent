@@ -186,14 +186,15 @@ describe('runExportProfileFlow', () => {
   })
 
   it.each([
-    ['405 Method Not Allowed', 405, JSON.stringify({ detail: 'Method Not Allowed' })],
-    ['404 Not Found', 404, JSON.stringify({ detail: 'Not Found' })]
-  ])('falls back to profiles.exportNeedsHost on older gateways (%s)', async (_label, status, body) => {
+    ['405 Method Not Allowed', 405, 'application/json', JSON.stringify({ detail: 'Method Not Allowed' })],
+    ['404 Not Found', 404, 'application/json', JSON.stringify({ detail: 'Not Found' })],
+    ['200 HTML SPA fallback', 200, 'text/html; charset=utf-8', '<!doctype html><html><body>SPA</body></html>']
+  ])('falls back to profiles.exportNeedsHost on older gateways (%s)', async (_label, status, contentType, body) => {
     const { runExportProfileFlow } = await import('./profile-share')
     const { $notifications } = await import('./notifications')
 
     await withBrowserWebapp(
-      async () => new Response(body, { headers: { 'content-type': 'application/json' }, status }),
+      async () => new Response(body, { headers: { 'content-type': contentType }, status }),
       async ({ clickSpy }) => {
         await expect(runExportProfileFlow('glam')).resolves.toBeNull()
 

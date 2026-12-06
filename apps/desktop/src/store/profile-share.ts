@@ -17,6 +17,7 @@ import { isLayoutNode, normalize } from '@/components/pane-shell/tree/model'
 import { $layoutTree, markActivePreset, persistTree } from '@/components/pane-shell/tree/store'
 import { exportProfileArchive, importProfileArchive } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { UnsupportedProfileExportRouteError } from '@/lib/browser-profile'
 import { dropBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { BrowserApiError } from '@/lib/browser-transport'
 import { modePref, skinPref, type ThemeMode } from '@/themes/context'
@@ -160,9 +161,13 @@ export function activeProfileKey(): string {
 const ARCHIVE_FILTERS = [{ extensions: ['tar.gz', 'tgz'], name: 'Hermes profile' }]
 
 // Older gateways without `/api/profiles/{name}/export/download` answer 405
-// (from the SPA GET catch-all) or a bare 404 Not Found. A 404 carrying a
-// profile- or connection-specific detail is a real error, not a missing route.
+// (from the SPA GET catch-all), a bare 404 Not Found, or an HTML SPA fallback.
+// A 404 carrying a profile- or connection-specific detail is a real error.
 function isUnsupportedDownloadRouteError(error: unknown): boolean {
+  if (error instanceof UnsupportedProfileExportRouteError) {
+    return true
+  }
+
   if (!(error instanceof BrowserApiError)) {
     return false
   }

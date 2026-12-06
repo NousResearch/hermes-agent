@@ -5,6 +5,15 @@ import { browserStartupProfileKey, readBrowserStartupProfile, requireProfileRout
 import { type BrowserBootstrap, browserFetchBlobResponse } from './browser-transport'
 import { downloadBlob } from './download'
 
+/** Raised when `/api/profiles/{name}/export/download` returns an HTML SPA fallback
+ *  (e.g. an older gateway/proxy that does not implement the download endpoint). */
+export class UnsupportedProfileExportRouteError extends Error {
+  constructor(path: string) {
+    super(`Hermes API returned HTML for ${path}`)
+    this.name = 'UnsupportedProfileExportRouteError'
+  }
+}
+
 interface BrowserProfileOptions {
   basePath: string
   bootstrap?: BrowserBootstrap
@@ -104,7 +113,7 @@ export function createBrowserProfileBridge({
       {
         validateResponse: res => {
           if (/^text\/html\b/i.test(res.headers.get('content-type') || '')) {
-            throw new Error(`Hermes API returned HTML for ${path}`)
+            throw new UnsupportedProfileExportRouteError(path)
           }
         }
       }

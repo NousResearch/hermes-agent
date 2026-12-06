@@ -510,6 +510,26 @@ describe('createBrowserClientLogs', () => {
     expect(afterErrors).not.toContain('side-effect')
     expect(afterErrors).not.toContain('v8-stack-triggered-message-getter')
 
+    // DOMException exposes name and message via built-in prototype accessors; preserve both
+    // without invoking custom instance overrides.
+    const domErr = new DOMException('Clipboard write blocked', 'NotAllowedError')
+    const domErrWithOverride = new DOMException('Storage denied', 'SecurityError')
+    Object.defineProperty(domErrWithOverride, 'message', {
+      configurable: true,
+      get() {
+        errorGetterCalls += 1
+
+        return 'dom-override-side-effect'
+      }
+    })
+
+    fakeConsole.console.error('dom-errs', domErr, domErrWithOverride)
+    expect(errorGetterCalls).toBe(0)
+    const afterDom = logs.getLines().join('\n')
+    expect(afterDom).toContain('NotAllowedError: Clipboard write blocked')
+    expect(afterDom).toContain('SecurityError: Storage denied')
+    expect(afterDom).not.toContain('dom-override-side-effect')
+
     logs.dispose()
   })
 
@@ -554,13 +574,17 @@ describe('createBrowserClientLogs', () => {
     expect(joined).toContain('broken: [unreadable]')
     expect(joined).toContain('safe: yes')
 
-    // Large objects stop inspecting descriptors at MAX_OBJECT_KEYS, and typed arrays short-circuit
-    // instead of enumerating every byte index.
+    // Large objects stop inspecting descriptors at MAX_OBJECT_KEYS (even when followed by many
+    // non-enumerable properties), and buffers/typed arrays use fixed labels without invoking getters.
     let descriptorReads = 0
     const wideTarget: Record<string, number> = {}
 
-    for (let i = 0; i < 60; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       wideTarget[`k${i}`] = i
+    }
+
+    for (let i = 0; i < 40; i += 1) {
+      Object.defineProperty(wideTarget, `hidden${i}`, { enumerable: false, value: i })
     }
 
     const countedProxy = new Proxy(wideTarget, {
@@ -570,17 +594,48 @@ describe('createBrowserClientLogs', () => {
         return Reflect.getOwnPropertyDescriptor(target, prop)
       }
     })
+
+    let binaryGetterCalls = 0
     const bigTypedArray = new Uint8Array(200_000)
+    Object.defineProperties(bigTypedArray, {
+      byteLength: {
+        configurable: true,
+        get() {
+          binaryGetterCalls += 1
+
+          return 999
+        }
+      },
+      [Symbol.toStringTag]: {
+        configurable: true,
+        get() {
+          binaryGetterCalls += 1
+
+          return 'SideEffectTag'
+        }
+      }
+    })
+    const buf = new ArrayBuffer(16)
+    Object.defineProperty(buf, 'byteLength', {
+      configurable: true,
+      get() {
+        binaryGetterCalls += 1
+
+        return 999
+      }
+    })
 
     const started = performance.now()
-    fakeConsole.console.warn('wide', countedProxy, bigTypedArray)
+    fakeConsole.console.warn('wide', countedProxy, bigTypedArray, buf)
     const elapsedMs = performance.now() - started
 
-    expect(descriptorReads).toBeLessThanOrEqual(21)
+    expect(descriptorReads).toBe(20)
+    expect(binaryGetterCalls).toBe(0)
     expect(elapsedMs).toBeLessThan(200)
     const wideLine = logs.getLines()[logs.getLines().length - 1]
     expect(wideLine).toContain('…}')
-    expect(wideLine).toContain('[Uint8Array(200000)]')
+    expect(wideLine).toContain('[ArrayBufferView]')
+    expect(wideLine).toContain('[ArrayBuffer]')
 
     logs.dispose()
   })

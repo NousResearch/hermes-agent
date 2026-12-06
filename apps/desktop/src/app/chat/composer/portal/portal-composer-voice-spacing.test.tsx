@@ -12,9 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { $shellChoice } from '@/store/shell-variant'
 
-import type { ChatBarState } from '../types'
-
 import { ChatBar } from '../index'
+import type { ChatBarState } from '../types'
 
 /** The redesign's composer stylesheet: the toggle's own rule is the fix's contract. */
 const CSS = readFileSync(

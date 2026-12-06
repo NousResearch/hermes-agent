@@ -162,8 +162,8 @@ def http_fetch(auth_header: str) -> Fetch:
 
 
 def local_git(argv: list[str]) -> str:
-    return subprocess.run(["git", *argv], check=True, capture_output=True, text=True,
-                          timeout=GIT_TIMEOUT).stdout
+    return subprocess.run(["git", *argv], check=True, capture_output=True, timeout=GIT_TIMEOUT,
+                          text=True, encoding="utf-8", errors="replace").stdout
 
 
 def _git_failure(e: subprocess.CalledProcessError | subprocess.TimeoutExpired) -> str:

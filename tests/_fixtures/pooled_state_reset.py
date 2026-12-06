@@ -376,6 +376,18 @@ def _reset_retirement_and_receipts() -> None:
             os.chdir(_INITIAL_CWD)
 
 
+def _reset_update_attempt() -> None:
+    """End the ``hermes update`` attempt a test left armed past its commit point.
+
+    ``cmd_update`` keeps its commit-point state for the process; the next attempt clears it at
+    its start. In a shared worker, a test that only drives the fleet restart would otherwise
+    read the earlier test's attempt as past the commit point and skip the stale-unit check.
+    """
+    commit = sys.modules.get("hermes_cli.update_cmd_commit")
+    if commit is not None:
+        commit.begin_update_attempt()
+
+
 def _reset_contextvars() -> None:
     specs: tuple[tuple[str, tuple[tuple[str, object], ...]], ...] = (
         ("hermes_scope", (("_STATE", None),)),
@@ -413,6 +425,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
     _reset_auth_store(clear_holders=crossing_file)
     _reset_version_info(is_e2e)
     _reset_i18n()
+    _reset_update_attempt()
     if crossing_file:
         for env_key in _LEAKED_ENV_VARS_TO_CLEAR:
             os.environ.pop(env_key, None)

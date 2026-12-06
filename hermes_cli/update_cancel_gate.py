@@ -121,8 +121,8 @@ def read_gate_state(action_id: Optional[str] = None, *, log_dir: Optional[Path] 
     return state if state in _VALID_STATES else None
 
 
-def _publish_via_lock_dir(tmp: Path, path: Path) -> bool:
-    """Universal atomic no-replace publish across POSIX, Windows, exFAT, and network volumes."""
+def _publish_via_lock_dir(tmp: Path, path: Path, *, promote_from: Optional[str] = None) -> bool:
+    """Universal atomic no-replace publish (with optional ``forced -> committed`` promotion)."""
     lock_dir = path.parent / f"{path.name}.lock"
     deadline = time.monotonic() + 5.0
     acquired = False
@@ -131,7 +131,7 @@ def _publish_via_lock_dir(tmp: Path, path: Path) -> bool:
             os.mkdir(str(lock_dir), 0o700)
             acquired = True
         except FileExistsError:
-            if path.exists():
+            if path.exists() and promote_from is None:
                 return False
             if time.monotonic() >= deadline:
                 raise CancelGateError(f"Timed out waiting for update cancel gate lock ({lock_dir})") from None
@@ -140,7 +140,14 @@ def _publish_via_lock_dir(tmp: Path, path: Path) -> bool:
             raise CancelGateError(f"Could not acquire update cancel gate lock ({lock_dir}): {exc}") from exc
     try:
         if path.exists():
-            return False
+            if promote_from is None:
+                return False
+            try:
+                current = path.read_text(encoding="utf-8-sig").strip()
+            except OSError:
+                return False
+            if current != promote_from:
+                return False
         os.replace(str(tmp), str(path))
         return True
     except OSError as exc:
@@ -155,6 +162,7 @@ def _atomic_claim(
     state: str,
     *,
     accept_existing: frozenset[str],
+    promote_from: Optional[str] = None,
     log_dir: Optional[Path] = None,
 ) -> bool:
     """Publish *state* at the per-action gate path without ever exposing an empty file or replacing a winner."""
@@ -177,7 +185,7 @@ def _atomic_claim(
         raise CancelGateError(f"Could not prepare update cancel gate ({path}): {exc}") from exc
 
     try:
-        published = _publish_via_lock_dir(tmp, path)
+        published = _publish_via_lock_dir(tmp, path, promote_from=promote_from)
     finally:
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -205,11 +213,12 @@ def claim_force(action_id: str, *, log_dir: Optional[Path] = None) -> bool:
 
 
 def claim_commit(action_id: Optional[str] = None, *, log_dir: Optional[Path] = None) -> bool:
-    """Atomically claim the commit boundary; succeeds unless :func:`request_cancel` already won."""
+    """Atomically claim the commit boundary (promoting ``forced -> committed``); fails only if cancelled."""
     return _atomic_claim(
         action_id,
         _COMMITTED,
-        accept_existing=frozenset({_COMMITTED, _FORCED}),
+        accept_existing=frozenset({_COMMITTED}),
+        promote_from=_FORCED,
         log_dir=log_dir,
     )
 

@@ -32,6 +32,7 @@ _HEARTBEAT_CONT_RE = re.compile(
 )
 _POST_PAUSE_MARKERS = (
     "⏸ Paused for the update:",
+    "the update continues without the pause",
     "→ Resolving Python dependencies",
     "→ Installing Python dependencies",
     "→ Preparing Node dependencies",

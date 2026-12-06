@@ -916,7 +916,35 @@ def test_candidate_gateway_homes_includes_named_profiles_and_authority_profile_r
         "cancelling": False,
         "wait_remaining_s": 870,
     }
+    # A20: "the update continues without the pause" ends waiting_for_idle even on a forced run,
+    # AND claim_commit promotes "forced" -> "committed" so status immediately leaves wait state.
+    continued = update_wait.detect_update_wait_state(
+        [
+            "  ⏳ still waiting for idle — 30s left",
+            "  ⚠ hermes-gateway still running after 1885s — the update continues without the pause",
+        ],
+        running=True,
+        action_id=act,
+    )
+    assert continued == {
+        "waiting_for_idle": False,
+        "can_cancel": False,
+        "cancelling": False,
+        "wait_remaining_s": None,
+    }
     assert update_cancel_gate.claim_commit(act) is True
+    assert update_cancel_gate.read_gate_state(act) == "committed"
+    committed_wait = update_wait.detect_update_wait_state(
+        ["  ⏳ still waiting for idle — 870s left"],
+        running=True,
+        action_id=act,
+    )
+    assert committed_wait == {
+        "waiting_for_idle": False,
+        "can_cancel": False,
+        "cancelling": False,
+        "wait_remaining_s": None,
+    }
 
     # A16: when there are NO verified owned targets (e.g. adopted-restart-only wait), Force returns
     # False WITHOUT claiming the gate so Cancel remains available.

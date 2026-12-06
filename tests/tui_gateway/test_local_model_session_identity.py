@@ -219,3 +219,29 @@ def test_resume_never_sends_the_default_provider_to_an_endpoint_no_entry_serves(
     assert "provider_override" not in overrides
     assert overrides["model_override"]["base_url"] is None
     assert overrides["model_override"]["api_mode"] is None
+
+
+def test_resume_of_a_bare_custom_chat_ignores_a_settings_only_providers_block(monkeypatch):
+    """#164827: ``providers.custom`` holding only per-model settings (no endpoint) made a resumed
+    bare-``custom`` chat heal to ``custom:custom``, which resolves nowhere: every prompt failed with
+    "Unknown provider 'custom:custom'". The chat resumes on ``model.base_url`` instead."""
+    model, bare_url = "bare-model", "https://bare.invalid/v1"
+    cfg = {"model": {"provider": "custom", "base_url": bare_url, "default": model, "api_key": "bare-key"},
+           "providers": {"custom": {"models": {model: {"stale_timeout_seconds": 1800}}}},
+           "local_runtime": {"enabled": False}}
+    monkeypatch.setattr(rp, "load_config", lambda: cfg)
+    monkeypatch.setattr(rp, "_get_model_config", lambda: cfg["model"])
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
+    monkeypatch.setattr(server, "_load_cfg", lambda: cfg)
+    monkeypatch.setattr(endpoint, "_state_endpoint", lambda: None)
+    monkeypatch.setattr(endpoint, "resolve_llamacpp_endpoint", lambda **kw: None)
+    row = {"model": model, "model_config": {"gateway_runtime": {
+        "model": model, "provider": "custom", "base_url": bare_url, "api_mode": "chat_completions"}}}
+
+    overrides = server._stored_session_runtime_overrides(row)
+    restored_model, restored = server._resolve_agent_model_runtime(
+        overrides["model_override"], overrides.get("provider_override"))
+
+    assert restored_model == model
+    assert restored["provider"] == "custom"
+    assert restored["base_url"] == bare_url

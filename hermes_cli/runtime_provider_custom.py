@@ -453,8 +453,11 @@ def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
     """First enabled entry in ``providers:`` then legacy ``custom_providers:`` where ``matches(entry)``
     holds (*prefer* when it is one of them), as its canonical ``custom:<name>`` slug. A legacy entry
     whose slug a ``providers:`` entry with an endpoint owns never matches: runtime resolution runs that one.
+    A ``providers:`` entry without an endpoint address (settings only, e.g. per-model timeouts) never
+    matches either: its slug resolves nowhere, so naming it would fail the turn with "Unknown provider".
     *config* defaults to the active profile's."""
     from hermes_cli.config import is_provider_enabled
+    from hermes_cli.config_providers import ENDPOINT_ADDRESS_FIELDS
     rp = _rp()
     try:
         config = rp.load_config() if config is None else config
@@ -464,7 +467,10 @@ def _find_custom_identity(matches: Callable[[dict[str, Any]], bool],
     providers = config.get("providers")
     if isinstance(providers, dict):
         for ep_name, entry in providers.items():
-            if not (isinstance(entry, dict) and is_provider_enabled(entry)):
+            # Any address alias (``baseUrl`` included) keeps an entry in this pass, so its place in the
+            # match order is unchanged; ``owned`` still follows ``_entry_url``, as runtime resolution does.
+            if not (isinstance(entry, dict) and is_provider_enabled(entry)
+                    and any(entry.get(field) for field in ENDPOINT_ADDRESS_FIELDS)):
                 continue
             slug = custom_provider_slug(str(ep_name), str(ep_name))
             if _entry_url(entry):

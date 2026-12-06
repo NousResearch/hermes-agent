@@ -5,6 +5,8 @@ import { translateNow } from '@/i18n'
 import { bootReadyCopy, bootStepCopy } from '@/lib/boot-copy'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 
+import { decodeSshGatewayAttachIpcMessage } from '../../../shared/src/ssh-gateway-attach-errors'
+
 export interface DesktopBootState extends DesktopBootProgress {
   visible: boolean
 }
@@ -155,12 +157,20 @@ export function completeDesktopBoot(message = bootReadyCopy()) {
   })
 }
 
-export function failDesktopBoot(message: string) {
+/**
+ * Latch the boot failure. An SSH gateway attach failure keeps its kind (passed in, tagged on an
+ * IPC rejection's message, or already set by main for this same error) so the startup screen
+ * shows the gateway's own reason; any other error clears a kind left from an earlier failure.
+ */
+export function failDesktopBoot(rawMessage: string, errorKind?: null | string) {
   const current = $desktopBoot.get()
+  const tagged = decodeSshGatewayAttachIpcMessage(rawMessage)
+  const message = tagged?.message ?? rawMessage
+  const kind = errorKind ?? tagged?.kind ?? (message === current.error ? current.errorKind : null) ?? null
   $desktopBoot.set({
     ...current,
     error: message,
-    errorKind: null,
+    errorKind: kind,
     message: translateNow('boot.desktopBootFailedWithMessage', message),
     phase: 'renderer.error',
     progress: clampProgress(current.progress),

@@ -39,7 +39,8 @@ import {
   SSH_GATEWAY_CONNECT_DEADLINE_MS,
   SSH_GATEWAY_CONNECT_HEADROOM_MS,
   sshGatewayConnectionDescriptor,
-  ticketsServeCommand
+  ticketsServeCommand,
+  withSshGatewayAttachKind
 } from './ssh-gateway-attach'
 import { createChildLineStream } from './ssh-line-channel'
 
@@ -705,5 +706,29 @@ describe('discarding a dead transport', () => {
     await discardDeadSshState(states, 'box', scope => order.push(`keepalive ${scope}`))
     expect(order).toEqual(['close', 'keepalive box'])
     expect(states.size).toBe(0)
+  })
+})
+
+describe('the connection IPC handlers', () => {
+  // ipcRenderer.invoke rejects with a fresh Error built from the message alone.
+  const throughInvoke = (error: unknown) => new Error(`Error invoking remote method 'hermes:connection': ${String(error)}`)
+
+  test('an attach failure reaches the renderer with its kind and its whole message', async () => {
+    const message = `gateway inaccessible: authorization\n${SSH_GATEWAY_ATTACH_OPT_OUT}`
+    const handler = withSshGatewayAttachKind(async () => {
+      throw Object.assign(new Error(message), { kind: 'gateway-attach-refused' })
+    })
+    const rejection = await handler().catch(throughInvoke)
+
+    expect(rejection.message).toBe(
+      `Error invoking remote method 'hermes:connection': Error: [ssh-gateway-attach:gateway-attach-refused] ${message}`
+    )
+  })
+
+  test('other failures and results pass through unchanged', async () => {
+    const transport = Object.assign(new Error('ssh timed out after 15000ms'), { kind: 'timeout' })
+
+    await expect(withSshGatewayAttachKind(async () => Promise.reject(transport))()).rejects.toBe(transport)
+    await expect(withSshGatewayAttachKind(async (value: number) => value + 1)(1)).resolves.toBe(2)
   })
 })

@@ -1,7 +1,7 @@
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
 import type { SshGatewayAttachErrorKind } from '../../shared/src/ssh-gateway-attach-errors'
 
-export { sshGatewayAttachErrorKind } from '../../shared/src/ssh-gateway-attach-errors'
+export { sshGatewayAttachErrorKind, withSshGatewayAttachKind } from '../../shared/src/ssh-gateway-attach-errors'
 
 import { GATEWAY_TICKET_PURPOSES, type GatewayEndpoint, type GatewayTicketPurpose } from './local-gateway'
 /**

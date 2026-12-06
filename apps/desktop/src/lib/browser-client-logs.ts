@@ -122,8 +122,11 @@ const SENSITIVE_OBJECT_KEY_NAMES = new Set([
 ])
 
 const URL_USERINFO_RE = /((?:https?|wss?|ftp):\/\/[^/\s:@"'<>]+:)([^/\s@"'<>]+)(@)/gi
-const SSH_PASSWORD_TARGET_RE = /(\S+@[^\s:]+):(?!\d+\b|\[REDACTED\])[^\s:]+/g
-const API_QUERY_STRING_RE = /(\/api(?:\/[^\s?#"'<>]*)?\?)(?!\[REDACTED\](?:[\s#"'<>]|$))[^\s#"'<>]*/gi
+// Anchored to token start so long non-matching tokens scan once instead of quadratically.
+const SSH_PASSWORD_TARGET_RE = /(?<!\S)([^\s@]+@[^\s:@]+):(?!\d+\b|\[REDACTED\])[^\s:]+/g
+// Single-pass token-anchored scan for `?` tokens; callback checks `/api` path segment in O(1) without backtracking.
+const API_QUERY_TOKEN_RE = /(?<=^|[\s"'<>(=[])[^\s?#"'<>]+\?[^\s#"'<>]*/g
+const API_PATH_SEGMENT_RE = /(?:^|\/)api(?:\/|$)/i
 const RAW_URL_PARAM_RE = /([?#&;])([A-Za-z0-9_.~+%-]+)=([^?#&;\s"'<>]*)/g
 const ENCODED_URL_PARAM_RE =
   /(%(?:25)?(?:3f|23|26|3b))((?:(?!%(?:25)?3d|%(?:25)?(?:3f|23|26|3b))[^\s"'<>]){1,160}?)(%(?:25)?3d|=)(.*?)(?=%(?:25)?(?:3f|23|26|3b)|[\s"'<>]|$)/gi
@@ -178,7 +181,29 @@ function canonicalParamName(rawKey: string): string {
   return decoded.toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
+function redactApiQueryStrings(input: string): string {
+  if (!input.includes('?')) {
+    return input
+  }
+
+  return input.replace(API_QUERY_TOKEN_RE, token => {
+    const queryIdx = token.indexOf('?')
+    const pathPart = token.slice(0, queryIdx)
+    const queryPart = token.slice(queryIdx + 1)
+
+    if (!API_PATH_SEGMENT_RE.test(pathPart) || queryPart === REDACTED) {
+      return token
+    }
+
+    return `${pathPart}?${REDACTED}`
+  })
+}
+
 function redactUrlParams(input: string): string {
+  if (!input.includes('=') && !input.includes('%')) {
+    return input
+  }
+
   let text = input
 
   // Up to 4 passes handle nested redirect URLs without recursive parsing.
@@ -191,18 +216,20 @@ function redactUrlParams(input: string): string {
       return value === REDACTED ? match : `${sep}${key}=${REDACTED}`
     })
 
-    const encodedScrubbed = rawScrubbed.replace(
-      ENCODED_URL_PARAM_RE,
-      (match, sep: string, key: string, eq: string, value: string) => {
-        if (!SENSITIVE_URL_PARAM_NAMES.has(canonicalParamName(key))) {
-          return match
-        }
+    const encodedScrubbed = rawScrubbed.includes('%')
+      ? rawScrubbed.replace(
+          ENCODED_URL_PARAM_RE,
+          (match, sep: string, key: string, eq: string, value: string) => {
+            if (!SENSITIVE_URL_PARAM_NAMES.has(canonicalParamName(key))) {
+              return match
+            }
 
-        const mask = eq === '=' ? '***' : `${eq.slice(0, -2)}2A`.repeat(3)
+            const mask = eq === '=' ? '***' : `${eq.slice(0, -2)}2A`.repeat(3)
 
-        return value === mask ? match : `${sep}${key}${eq}${mask}`
-      }
-    )
+            return value === mask ? match : `${sep}${key}${eq}${mask}`
+          }
+        )
+      : rawScrubbed
 
     if (encodedScrubbed === text) {
       break
@@ -232,9 +259,16 @@ export function redactBrowserLogText(input: string): string {
 
   try {
     let text = input
-    text = text.replace(URL_USERINFO_RE, `$1${REDACTED}$3`)
-    text = text.replace(SSH_PASSWORD_TARGET_RE, `$1:${REDACTED}`)
-    text = text.replace(API_QUERY_STRING_RE, `$1${REDACTED}`)
+
+    if (text.includes('://')) {
+      text = text.replace(URL_USERINFO_RE, `$1${REDACTED}$3`)
+    }
+
+    if (text.includes('@')) {
+      text = text.replace(SSH_PASSWORD_TARGET_RE, `$1:${REDACTED}`)
+    }
+
+    text = redactApiQueryStrings(text)
     text = redactUrlParams(text)
     text = text.replace(QUOTED_HEADER_RE, replaceQuotedSecret)
     text = text.replace(COOKIE_HEADER_PAIRS_RE, `$1${REDACTED}`)
@@ -243,7 +277,10 @@ export function redactBrowserLogText(input: string): string {
     text = text.replace(QUOTED_ASSIGNMENT_RE, replaceQuotedSecret)
     text = text.replace(BARE_ASSIGNMENT_RE, `$1${REDACTED}`)
     text = text.replace(VENDOR_TOKEN_RE, REDACTED)
-    text = text.replace(EMAIL_ADDRESS_RE, REDACTED_EMAIL)
+
+    if (text.includes('@')) {
+      text = text.replace(EMAIL_ADDRESS_RE, REDACTED_EMAIL)
+    }
 
     return text
   } catch {

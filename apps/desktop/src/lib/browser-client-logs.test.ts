@@ -181,6 +181,25 @@ describe('redactBrowserLogText', () => {
       expect(redactBrowserLogText(redacted)).toBe(redacted)
     }
   })
+
+  it('stays linear-time on 120,000-character non-matching inputs without freezing the main thread', () => {
+    const inputs = [
+      'a'.repeat(120_000),
+      `${'a'.repeat(60_000)}@${'b'.repeat(60_000)}`,
+      `${'/api'.repeat(30_000)} ?x=1`,
+      `password: ${'a '.repeat(30_000)}`
+    ]
+
+    const started = performance.now()
+    const outputs = inputs.map(input => redactBrowserLogText(input))
+    const elapsedMs = performance.now() - started
+
+    expect(outputs[0]).toBe(inputs[0])
+    expect(outputs[1]).toBe(inputs[1])
+    expect(outputs[2]).toBe(inputs[2])
+    expect(outputs[3]).toBe('password: [REDACTED] ')
+    expect(elapsedMs).toBeLessThan(500)
+  })
 })
 
 describe('createBrowserClientLogs', () => {

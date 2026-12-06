@@ -236,6 +236,97 @@ def test_cas_write_invalidates_then_the_next_completed_read_republishes(observed
     assert observed.peek().snapshot.document["display"]["personality"] == "terse"
 
 
+def test_apply_in_memory_before_the_postprocess_invalidates_and_never_publishes(observed):
+    load_user_config_effective()
+    observed.plane.upper = {"display": {"name": "${OBS_REMOTE}", "personality": "fresh"}}
+    assert observed.backend.poll_one(observed.state()) is True  # installed, not yet postprocessed
+    assert observed.state().postprocessed is False
+    observed.backend.apply_in_memory(observed.plane.home, {"display": {"personality": "unpostprocessed"}})
+    assert observed.peek() == Unavailable(Reason.PUBLISHED_INVALIDATED)
+    writer = load_user_config_effective()  # the next completed read publishes what the writer serves
+    assert thaw(observed.peek().snapshot.document) == writer
+
+
+# --- a writer without an observer keeps the base locking; a faulty publisher never reaches it -
+
+def _completes_while_st_lock_is_held(st, action) -> bool:
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        with st.lock:  # e.g. a write holding st.lock across its PATCH
+            held.set()
+            release.wait(30)
+
+    hold = threading.Thread(target=holder)
+    hold.start()
+    assert held.wait(30)
+    worker = threading.Thread(target=action)
+    worker.start()
+    worker.join(2)
+    done = not worker.is_alive()
+    release.set()
+    worker.join(30)
+    hold.join(30)
+    return done
+
+
+def test_without_an_observer_poll_304_and_poll_errors_never_wait_for_st_lock(plane):
+    quiet = Observed(plane)  # never attached
+    load_user_config_effective()
+    st = quiet.state()
+    assert _completes_while_st_lock_is_held(st, lambda: quiet.backend.poll_one(st))  # 304
+    plane.fail_status = 503
+    assert _completes_while_st_lock_is_held(st, lambda: quiet.backend.poll_one(st))  # poll error
+    assert st.last_error is not None and quiet.peek() == Unavailable(Reason.PUBLISHED_COLD)
+
+
+def test_with_an_observer_the_poll_orders_its_publication_under_st_lock(observed):
+    load_user_config_effective()
+    st = observed.state()
+    assert not _completes_while_st_lock_is_held(st, lambda: observed.backend.poll_one(st))
+    assert isinstance(observed.peek(), Ready)
+
+
+class _Exploding:
+    """A publisher whose every method fails, quoting a secret in its error."""
+
+    def __init__(self, inner=None, *, fail=("invalidate", "publish", "renew", "revoke")) -> None:
+        self.inner, self.fail = inner, set(fail)
+
+    def __getattr__(self, name):
+        if name in self.fail:
+            def boom(*_a, **_k):
+                raise RuntimeError("publisher failed for sk-publisher-secret")
+            return boom
+        return getattr(self.inner, name)
+
+
+def test_a_failing_publisher_never_reaches_the_writer(plane, caplog):
+    backend = remote_pkg.get_remote_backend()
+    with caplog.at_level(logging.DEBUG):
+        backend.attach_observer_publisher(_Exploding())
+        assert load_user_config_effective()["display"]["personality"] == "concise"
+        plane.upper = {"display": {"name": "${OBS_REMOTE}", "personality": "pirate"}}
+        st = backend._states[backend._key(plane.home)]
+        assert backend.poll_one(st) is True  # 200: install + invalidate
+        assert load_user_config_effective()["display"]["personality"] == "pirate"  # postprocess + publish
+        assert backend.poll_one(st) is False  # 304: renew -> republish
+        backend.apply_in_memory(plane.home, {"display": {"personality": "kept"}})
+        plane.fail_status = 503
+        assert backend.poll_one(st) is False  # error: revoke
+    assert "sk-publisher-secret" not in caplog.text
+
+
+def test_a_publish_failure_leaves_the_slot_revoked_not_stale(observed):
+    load_user_config_effective()
+    assert isinstance(observed.peek(), Ready)
+    observed.backend.attach_observer_publisher(_Exploding(observed.publisher, fail=("publish", "renew")))
+    observed.plane.upper = {"display": {"name": "${OBS_REMOTE}", "personality": "pirate"}}
+    assert observed.backend.poll_one(observed.state()) is True
+    load_user_config_effective()  # the completed generation's publish fails
+    assert observed.peek() == Unavailable(Reason.PUBLISHED_REVOKED)
+
+
 def test_apply_in_memory_republishes_the_replaced_document(observed):
     load_user_config_effective()
     before = observed.peek()

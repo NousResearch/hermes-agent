@@ -70,6 +70,7 @@ class Reason(str, Enum):
     PUBLISHED_INVALIDATED = "published_invalidated"
     PUBLISHED_REVOKED = "published_revoked"
     PUBLISHED_EXPIRED = "published_expired"
+    PUBLISH_FAILED = "publish_failed"
     FOREIGN_PROCESS = "foreign_process"
 
 

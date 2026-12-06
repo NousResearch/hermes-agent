@@ -19,7 +19,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_cli.config_backend import (
     Changes, ConfigBackendUnavailable, ConfigLockedError, ConfigValueError, ConfigWriteError, UserLayer,
@@ -305,9 +305,13 @@ class RemoteBackend:
         except client.TransportError as exc:
             raise _FetchFailed(str(exc), retryable=True) from exc
         if resp.status == 304 and conditional:
-            with st.lock:
+            if self._observer is None:  # no publisher: the base writer, which takes no st.lock here
                 st.fetched_at, st.last_error = time.time(), None
-                self._observer_confirmed_locked(st)
+                st.observer_revoked = False
+            else:
+                with st.lock:
+                    st.fetched_at, st.last_error = time.time(), None
+                    self._observer_confirmed_locked(st)
             return False
         if resp.status == 200 and _effective_ok(resp.body):
             with st.lock:
@@ -325,7 +329,7 @@ class RemoteBackend:
     def _install(self, st: _ProfileState, body: dict[str, Any], etag: Optional[str]) -> list[str]:
         """Install a fetched document (the caller holds st.lock); returns warnings to log later."""
         if self._observer is not None:  # before the incomplete generation exists
-            self._observer.invalidate(self._key(st.home))
+            self._observer_call(st, lambda observer, key: observer.invalidate(key))
         st.observer_revoked = False
         notes: list[str] = []
         config = body["config"]
@@ -828,7 +832,7 @@ class RemoteBackend:
             if st.postprocessed:
                 self._observer_publish_locked(st)
             elif self._observer is not None:
-                self._observer.invalidate(self._key(st.home))
+                self._observer_call(st, lambda observer, key: observer.invalidate(key))
 
     # --- observer publication (hermes_cli.config_observer.published) ---------------------------
 
@@ -836,7 +840,8 @@ class RemoteBackend:
         """Report this process's completed generations to *publisher* (``LayerPublisher``), which
         the host owns: an install invalidates the home's slot first, a completed postprocess of the
         still-installed generation publishes it, a poll 304 renews it, a failed poll revokes it.
-        Nothing is fetched, booted or started here; profiles already completed publish now."""
+        Nothing is fetched, booted or started here; profiles already completed publish now.
+        Without a publisher the writer takes exactly the locks it took before this capability."""
         self._observer = publisher
         for st in self._roster():
             with st.lock:
@@ -846,26 +851,42 @@ class RemoteBackend:
     def _observer_generation(st: _ProfileState) -> tuple:
         return (st.installed, st.gen, st.etag, st.changed_ns)
 
+    def _observer_call(self, st: _ProfileState, call: Callable[[Any, str], Any]) -> Any:
+        """``call(publisher, home key)``. A failure there never reaches the writer: the home's slot
+        is revoked (best effort) and nothing is logged, since the error text may quote the document."""
+        observer, key = self._observer, self._key(st.home)
+        try:
+            return call(observer, key)
+        except Exception:  # health: allow BLE001 -- a publisher failure must not fail the writer's read/poll/write
+            try:
+                observer.revoke(key)
+            except Exception:  # health: allow BLE001 S110 -- the slot then expires on its own deadline
+                pass
+            return None
+
     def _observer_publish_locked(self, st: _ProfileState) -> None:
         """Publish st's generation if it is completed and not revoked (caller holds st.lock: a revoke
         and a publish of the same generation are ordered by it)."""
         if self._observer is None or not st.postprocessed or st.observer_revoked:
             return
-        self._observer.publish(self._key(st.home), profile=st.profile, origin=client.shown_url(),
-                               instance=client.instance_id(), document=st.doc,
-                               generation=self._observer_generation(st))
+        self._observer_call(st, lambda observer, key: observer.publish(
+            key, profile=st.profile, origin=client.shown_url(), instance=client.instance_id(), document=st.doc,
+            generation=self._observer_generation(st)))
 
     def _observer_confirmed_locked(self, st: _ProfileState) -> None:
         """The plane confirmed the installed generation (poll 304): renew, or republish after a revoke."""
         st.observer_revoked = False
-        if self._observer is not None and not self._observer.renew(self._key(st.home), self._observer_generation(st)):
+        if self._observer is not None and not self._observer_call(
+                st, lambda observer, key: observer.renew(key, self._observer_generation(st))):
             self._observer_publish_locked(st)
 
     def _observer_revoke(self, st: _ProfileState) -> None:
+        if self._observer is None:  # no publisher: the base writer, which takes no st.lock here
+            st.observer_revoked = True
+            return
         with st.lock:
             st.observer_revoked = True
-            if self._observer is not None:
-                self._observer.revoke(self._key(st.home))
+            self._observer_call(st, lambda observer, key: observer.revoke(key))
 
     # --- ConfigBackend: capabilities and boot -----------------------------------------------
 

@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import os
 import select
+import signal
 from types import SimpleNamespace
 
 import pytest
 
-from hermes_cli.config_observer.model import DeploymentDescriptor, Reason, Ready, Unavailable, thaw
+from hermes_cli.config_observer.model import Budget, Code, DeploymentDescriptor, Reason, Ready, Unavailable, thaw
 from hermes_cli.config_observer.published import LayerPublisher, PublishedLayers, peek_published
 from tests.hermes_cli.config_observer.effects import EffectTrap
 from tests.hermes_cli.config_observer.support import TEST_BUDGET, context
@@ -142,6 +143,74 @@ def test_peek_has_no_effects_and_takes_no_lock(world):
             ready, cold = world.peek(), world.peek(elsewhere)
     assert trap.events == []
     assert isinstance(ready, Ready) and cold == Unavailable(Reason.PUBLISHED_COLD)
+
+
+def _deep(depth: int) -> dict:
+    doc = leaf = {}
+    for _ in range(depth):
+        leaf["a"] = {}
+        leaf = leaf["a"]
+    return doc
+
+
+def test_a_publish_that_cannot_be_frozen_is_a_down_slot_never_an_exception(world):
+    generous = Budget(max_bytes=10**6, max_nodes=10**6, max_depth=10**6, max_aliases=1)
+    publisher = LayerPublisher(kind="remote", ttl_seconds=600.0, budget=generous, clock=world.clock,
+                               registry=world.registry)
+    publisher.publish(world.home_key, profile="default", origin=DEPLOY.origin, instance=DEPLOY.instance,
+                      document=_deep(5_000), generation=(1,))  # deeper than the interpreter can freeze
+    assert world.peek() == Unavailable(Reason.BUDGET_EXCEEDED)
+
+
+def test_publisher_failures_are_contained_as_down_slots(world):
+    world.publish({"a": 1})
+    assert isinstance(world.peek(), Ready)
+
+    def broken_clock():
+        raise RuntimeError("clock failed: sk-should-not-leak")
+
+    publisher = LayerPublisher(kind="remote", ttl_seconds=600.0, budget=TEST_BUDGET, clock=broken_clock,
+                               registry=world.registry)
+    assert publisher.renew(world.home_key, (1, 1, "etag-1", 10)) is False  # no exception
+    publisher.publish(world.home_key, profile="default", origin=DEPLOY.origin, instance=DEPLOY.instance,
+                      document={"a": 2}, generation=(2,))
+    outcome = world.peek()
+    assert outcome == Unavailable(Reason.PUBLISH_FAILED) and "sk-should" not in repr(outcome)
+
+
+def test_a_peek_whose_slot_cannot_be_thawed_is_typed(world, monkeypatch):
+    from hermes_cli.config_observer import published as published_mod
+    world.publish({"a": 1})
+
+    def too_deep(_doc):
+        raise RecursionError
+
+    monkeypatch.setattr(published_mod, "thaw", too_deep)
+    outcome = world.peek()
+    assert isinstance(outcome, Unavailable) and outcome.reason is Reason.BUDGET_EXCEEDED
+    assert [d.code for d in outcome.diagnostics] == [Code.DEPTH_EXCEEDED]
+
+
+def test_a_registry_lock_held_across_fork_does_not_block_the_childs_publisher(world):
+    world.publish({"a": 1})
+    read_end, write_end = os.pipe()
+    with world.registry._lock:  # a parent thread mid-publish when the process forks
+        pid = os.fork()
+        if pid == 0:  # child: publish through its own publisher, report, leave without parent cleanup
+            try:
+                signal.alarm(10)  # a deadlocked child dies instead of hanging the suite
+                world.publisher.invalidate(world.home_key)
+                world.publish({"a": 2})
+                world.publisher.revoke(world.home_key)
+                os.write(write_end, world.peek().reason.value.encode())
+            finally:
+                os._exit(0)
+    os.close(write_end)
+    ready, _, _ = select.select([read_end], [], [], 30)
+    answer = os.read(read_end, 64).decode() if ready else ""
+    os.close(read_end)
+    _, status = os.waitpid(pid, 0)
+    assert answer == Reason.PUBLISHED_REVOKED.value, (answer, status)
 
 
 def test_a_slot_inherited_through_fork_is_foreign(world):

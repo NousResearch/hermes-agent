@@ -12,8 +12,11 @@ import type { BusyInputMode } from '@/store/busy-input-mode'
 import { hasClarifyOther, hasClarifyRequest, skipClarifyRequest } from '@/store/clarify'
 import {
   type ComposerAttachment,
+  draftKey,
   freezeComposerTransportPayload,
   isFreshDraftScope,
+  savedDraftAt,
+  type SessionDraft,
   takeSessionDraft
 } from '@/store/composer'
 import { type ComposerDraftRetry, draftRetry } from '@/store/composer-draft-retry'
@@ -47,12 +50,8 @@ const sameOccurrence = (a: ComposerAttachment, b: ComposerAttachment) =>
 const refusesExternalSubmit = (inputDisabled: boolean, backendTransition: BackendTransitionKind | null) =>
   inputDisabled || changesBackend(backendTransition)
 
-// Whether `scope`'s stashed draft is still the message just sent. By the time
-// the send is accepted the user may have typed the next one and the debounce
-// saved it there; that draft is not the sent one and stays.
-function stashStillHoldsSent(scope: string | null, text: string, attachments: ComposerAttachment[]): boolean {
-  const stashed = takeSessionDraft(scope)
-
+// Saved text may still contain rich references that were expanded for transport.
+function stashStillHoldsSent(stashed: SessionDraft, text: string, attachments: ComposerAttachment[]): boolean {
   return (
     (stashed.text === text || pathifyRefs(stashed.text) === text) &&
     stashed.attachments.every(attachment => attachments.some(sent => sameOccurrence(sent, attachment)))
@@ -155,14 +154,13 @@ export function useComposerSubmit({
     target?: Parameters<ChatBarProps['onSubmit']>[1],
     onRejected?: (scope: string | null, submissionId: string) => void
   ) => {
-    // A fresh chat's composer is keyed by its per-lifecycle fresh-draft key
-    // (`__new__:<uuid>`), but the submit contract spells "no session yet" as
-    // null: the create handoff below and the composer drift prong both key off
-    // it, and draftKey(null) resolves to that same fresh bucket.
-    const submittedScope =
-      target?.storedSessionId ?? (isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current)
+    // A new chat rotates the active draft key. Keep the sending chat's key for
+    // late results while the submit contract still uses null before session creation.
+    const submittedDraftKey = draftKey(target?.storedSessionId ?? draftScopeRef.current)
+    const submittedScope = isFreshDraftScope(submittedDraftKey) ? null : submittedDraftKey
 
-    let restoreScope = submittedScope
+    const submittedAt = Date.now()
+    let restoreScope = submittedDraftKey
     const submittedAttachments = attachments ?? []
 
     let outgoing: OutgoingSend | undefined
@@ -189,14 +187,48 @@ export function useComposerSubmit({
     // chain must not take the words with it (see composer-outbox).
     outgoing = displayKind
       ? undefined
-      : journalOutgoingSend(submittedScope, draftRetry(submissionId, text, submittedAttachments))
+      : journalOutgoingSend(submittedDraftKey, draftRetry(submissionId, text, submittedAttachments))
+
+    // The journal now owns this send. Clear its saved draft while we still know
+    // which edit it was: by the time it is accepted, the same words may be a new draft.
+    if (
+      !onRejected &&
+      !displayKind &&
+      !target?.fromQueue &&
+      stashStillHoldsSent(takeSessionDraft(submittedDraftKey), text, submittedAttachments)
+    ) {
+      stashAt(submittedDraftKey, '', [])
+    }
 
     const restore = () => {
+      const loaded = draftKey(draftScopeRef.current) === restoreScope
+
+      const current = loaded
+        ? {
+            text: editorRef.current ? composerPlainText(editorRef.current) : draftRef.current,
+            attachments: scope.attachments.$attachments.get()
+          }
+        : takeSessionDraft(restoreScope)
+
+      const occupied = current.text.trim() || current.attachments.length
+
+      const newerDraft =
+        loaded || (savedDraftAt(restoreScope) ?? 0) > submittedAt || !stashStillHoldsSent(current, text, submittedAttachments)
+
+      if (occupied && newerDraft) {
+        // The user already started their next draft. Release the old send to the normal
+        // draft recovery path, which offers it under its original id when the scope opens empty.
+        outgoing?.defer(submittedAttachments)
+        outgoing = undefined
+
+        return
+      }
+
       stashAt(restoreScope, text, submittedAttachments)
       // Restored with its identity: Enter on this exact draft retries the same send.
       rememberDraftRetry?.(restoreScope, draftRetry(submissionId, text, submittedAttachments))
 
-      if ((isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current) === restoreScope) {
+      if (loaded) {
         loadIntoComposer(text, submittedAttachments)
       }
     }
@@ -226,10 +258,6 @@ export function useComposerSubmit({
       .then(accepted => {
         if (accepted === false) {
           rejected()
-        } else if (stashStillHoldsSent(submittedScope, text, submittedAttachments)) {
-          // Through the composer's own save, so a next message the user types
-          // into this emptied draft counts as unsaved and is saved again.
-          stashAt(submittedScope, '', [])
         }
       })
       .catch(rejected)

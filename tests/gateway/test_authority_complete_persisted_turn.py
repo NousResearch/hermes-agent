@@ -89,6 +89,139 @@ def test_steered_turn_receipt_names_every_user_row_in_order(tmp_path):
     assert 'user_row_ids' not in _persisted_turn(agent, [], {'final_response': 'steered reply', 'messages': messages}, 0)
 
 
+def test_receipt_still_names_the_final_row_when_the_stored_body_was_scrubbed(tmp_path):
+    """A masked value in the stored row must not cost the turn its final-row id.
+
+    The storage-boundary scrub may mask a value in the stored copy of the reply while the
+    delivered copy keeps the original text. A strict byte comparison then dropped the
+    final-row id, and the client could not fold its streamed bubble into the stored row —
+    the reply was painted twice. The receipt must still name the row.
+    """
+    from gateway.run_turn_runner import _persisted_turn
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    agent = _flushing_agent(db, 's')
+    delivered = 'the key is ' + 'sk-' + 'abcdef123456' + ', that is all'
+    stored = 'the key is ***, that is all'
+    messages = [{'role': 'user', 'content': 'b'},
+                {'role': 'assistant', 'content': stored}]
+    agent._persist_user_message_idx = 0
+    agent._flush_messages_to_session_db(messages, [])
+    row_ids = [row['_row_id'] for row in conversation(db, 's', ConversationRequest(include_row_ids=True))]
+
+    receipt = _persisted_turn(agent, [], {'final_response': delivered, 'messages': messages}, 0)
+
+    assert receipt['final_assistant_row_id'] == row_ids[-1]
+    assert receipt['complete'] is True
+
+
+def test_receipt_still_names_the_final_row_when_the_chat_path_dropped_reasoning_and_whitespace(
+        tmp_path, monkeypatch):
+    """The comparison must accept the visible-text form the chat path stores.
+
+    The two storage boundaries normalise differently: ``build_assistant_message`` stores
+    ``redact_assistant_reply(_strip_think_blocks(content).strip())`` while the codex
+    boundary stores ``redact_assistant_reply(content)`` as written. Comparing raw bytes
+    only matched the codex form, so a reply carrying reasoning — or merely a trailing
+    newline, which is the common case — lost its final-row id and the client repainted it.
+    """
+    import hermes_cli.config as config_module
+    from agent.redact_phone_policy import redact_assistant_reply
+    from agent.persisted_turn_receipt import _visible_text
+    from gateway.run_turn_runner import _persisted_turn
+
+    monkeypatch.setattr(config_module, 'load_config_readonly',
+                        lambda: {'security': {'redact_phone_numbers': True}})
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    agent = _flushing_agent(db, 's')
+    think = '<' + 'think' + '>inner</' + 'think' + '>'
+    delivered = think + '\n  ' + 'the key is ' + 'sk-' + 'abcdef123456' + ' done  '
+    stored = redact_assistant_reply(_visible_text(delivered))
+    assert stored != delivered, 'the chat path must differ from the delivered copy here'
+    messages = [{'role': 'user', 'content': 'b'},
+                {'role': 'assistant', 'content': stored}]
+    agent._persist_user_message_idx = 0
+    agent._flush_messages_to_session_db(messages, [])
+    row_ids = [row['_row_id'] for row in conversation(db, 's', ConversationRequest(include_row_ids=True))]
+
+    receipt = _persisted_turn(agent, [], {'final_response': delivered, 'messages': messages}, 0)
+
+    assert receipt['final_assistant_row_id'] == row_ids[-1]
+    assert receipt['complete'] is True
+
+
+def test_receipt_rejects_a_different_body_that_only_normalises_the_same(tmp_path):
+    """The visible-text form must not admit a different reply.
+
+    Only the two forms the pipeline actually produces are accepted; a body that merely
+    normalises to the same shape is a different reply and must not be named as the final
+    row.
+    """
+    from agent.persisted_turn_receipt import _same_stored_body
+    from agent.redact_phone_policy import redact_assistant_reply
+
+    raw = 'the reply as written\n'
+    assert _same_stored_body(redact_assistant_reply(raw), raw) is True
+    assert _same_stored_body(redact_assistant_reply(raw.strip()), raw) is True
+    for other in ('a different reply', 'the reply as written 2', '', 'the reply'):
+        assert _same_stored_body(redact_assistant_reply(other.strip()), raw) is False, other
+
+
+def test_receipt_still_names_the_final_row_with_the_phone_number_opt_in(tmp_path, monkeypatch):
+    """The comparison must scrub through the SAME helper the storage boundary uses.
+
+    The stored copy went through ``redact_assistant_reply``, which honours the
+    phone-number opt-in (``security.redact_phone_numbers: false``): with the opt-in on, the
+    E.164 phone number stays in the stored copy. A comparison that scrubbed with the
+    default flags masked that number too, so the two sides produced different bytes for the
+    same reply, the receipt dropped its final-row id, and the client re-rendered the reply.
+
+    The reply carries BOTH a masked secret and a phone number, so the two sides can only
+    agree if they scrub with the same flags.
+    """
+    import hermes_cli.config as config_module
+    from agent.redact_phone_policy import redact_assistant_reply
+    from gateway.run_turn_runner import _persisted_turn
+
+    monkeypatch.setattr(config_module, 'load_config_readonly',
+                        lambda: {'security': {'redact_phone_numbers': False}})
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    agent = _flushing_agent(db, 's')
+    delivered = 'the key is ' + 'sk-' + 'abcdef123456' + ', call +14155552671 back'
+    stored = redact_assistant_reply(delivered)
+    assert stored != delivered, 'the secret must be masked in the stored copy'
+    assert '+14155552671' in stored, 'the phone number must survive under the opt-in'
+    messages = [{'role': 'user', 'content': 'b'},
+                {'role': 'assistant', 'content': stored}]
+    agent._persist_user_message_idx = 0
+    agent._flush_messages_to_session_db(messages, [])
+    row_ids = [row['_row_id'] for row in conversation(db, 's', ConversationRequest(include_row_ids=True))]
+
+    receipt = _persisted_turn(agent, [], {'final_response': delivered, 'messages': messages}, 0)
+
+    assert receipt['final_assistant_row_id'] == row_ids[-1]
+    assert receipt['complete'] is True
+
+
+def test_receipt_rejects_a_genuinely_different_final_body(tmp_path):
+    """A different answer is not the stored row, masked or not: no final-row id."""
+    from gateway.run_turn_runner import _persisted_turn
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    agent = _flushing_agent(db, 's')
+    messages = [{'role': 'user', 'content': 'b'},
+                {'role': 'assistant', 'content': 'a completely different answer'}]
+    agent._persist_user_message_idx = 0
+    agent._flush_messages_to_session_db(messages, [])
+
+    receipt = _persisted_turn(agent, [], {'final_response': 'another answer entirely', 'messages': messages}, 0)
+
+    assert 'final_assistant_row_id' not in receipt
+    assert receipt['complete'] is False
+
+
 @pytest.mark.asyncio
 async def test_authority_completion_publishes_the_turn_receipt(tmp_path, monkeypatch):
     from gateway import session_finite

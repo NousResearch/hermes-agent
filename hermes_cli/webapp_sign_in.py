@@ -27,7 +27,10 @@ listener keeps a digest of each such token until it expires, in ``RECORD_PATH`` 
 login's tokens therefore work only as that login's cookies and end with it. The deployment session
 token (``HERMES_DASHBOARD_SESSION_TOKEN``) also works as a bearer or ``?token=`` while the
 session-token provider is registered (:func:`access_token_works_alone`): no browser login holds it,
-and it has no refresh.
+and it has no refresh. So does an access token a registered provider says its IdP issued straight to a
+native app, never through a browser login (``DashboardAuthProvider.issued_to_native_app``; the Nous
+Portal's token exchange for Hermes Desktop and the mobile apps): no browser login on this listener
+holds it either, and the refresh route still refuses it.
 """
 from __future__ import annotations
 
@@ -126,10 +129,19 @@ def token_works_alone(request: Request, token: str) -> bool:
 
 def access_token_works_alone(request: Request, token: str) -> bool:
     """Whether *token* may be used on its own as an access token (a bearer header, a socket's
-    ``?token=``): as :func:`token_works_alone` (looked up at call time, so a patch of it applies), or
-    when it is the deployment session token the registered session-token provider holds. The refresh
-    route keeps :func:`token_works_alone`: the deployment session token has no refresh."""
-    return token_works_alone(request, token) or _is_deployment_token(token)
+    ``?token=``): as :func:`token_works_alone` (looked up at call time, so a patch of it applies),
+    when it is the deployment session token the registered session-token provider holds, or when a
+    registered provider says its IdP issued it straight to a native app. The refresh route keeps
+    :func:`token_works_alone`: neither of those has a refresh token."""
+    return token_works_alone(request, token) or _is_deployment_token(token) or _issued_to_native_app(token)
+
+
+def _issued_to_native_app(token: str) -> bool:
+    """Whether a registered session provider says its IdP issued *token* to a native app, outside
+    any browser login (``DashboardAuthProvider.issued_to_native_app``)."""
+    from hermes_cli.dashboard_auth import list_session_providers
+
+    return bool(token) and any(p.issued_to_native_app(token=token) for p in list_session_providers())
 
 
 def _is_deployment_token(token: str) -> bool:

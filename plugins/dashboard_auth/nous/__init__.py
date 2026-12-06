@@ -40,6 +40,10 @@ _DEFAULT_PORTAL_URL = "https://portal.nousresearch.com"
 _SCOPE = "agent_dashboard:access"  # contract C3
 _EXPECTED_CONTRACT_VERSION = 1  # contract C11
 
+#: ``sid`` prefixes of the sessions the Portal's token exchange (RFC 8693) opens for its native apps:
+#: Hermes Desktop and the Hermes mobile apps. A browser login's auth-code grant carries ``acg_``.
+_NATIVE_APP_SID_PREFIXES = ("hdk_", "hmb_")
+
 LAST_SKIP_REASON: str = ""  # cleared on every register() so restarts don't leak stale reasons
 
 
@@ -107,6 +111,19 @@ class NousDashboardAuthProvider(JwtOAuthProvider):
         if _SCOPE not in _scopes(claims):
             raise InvalidCodeError(f"token does not grant {_SCOPE}")
         return claims
+
+    def issued_to_native_app(self, *, token: str) -> bool:
+        """A Portal machine pass: minted by the token exchange for a native app (``sid`` of a Desktop
+        or mobile session) or derived from a Hermes install's login (the RFC 8693 ``act`` claim).
+        Read from the UNVERIFIED claims: this only admits the token, ``verify_session`` verifies it."""
+        import jwt  # lazy, as verify_jwt
+
+        try:
+            claims = jwt.decode(token, options={"verify_signature": False})
+        except jwt.InvalidTokenError:
+            return False
+        sid = claims.get("sid")
+        return (isinstance(sid, str) and sid.startswith(_NATIVE_APP_SID_PREFIXES)) or isinstance(claims.get("act"), dict)
 
     def verify_peer_pass(self, *, token: str) -> Optional[TokenPrincipal]:
         try:

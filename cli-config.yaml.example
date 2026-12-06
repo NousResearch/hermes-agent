@@ -941,6 +941,9 @@ compression:
 #   # --resume) when the model takes images natively; 0 = off. Older images drop
 #   # in whole batches of this size, so the cached prefix changes once per batch.
 #   replay_recent_images: 3
+#   # Long-edge pixel cap for images you attach (e.g. 1568): larger ones are sent
+#   # as a JPEG within embed_target_bytes; the file on disk is untouched. 0 = off.
+#   attach_max_dimension: 0
 #
 # auxiliary:
 #   # Image analysis: vision_analyze tool + browser screenshots

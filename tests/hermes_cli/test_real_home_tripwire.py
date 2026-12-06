@@ -216,6 +216,21 @@ def test_checkout_inside_a_guarded_root_is_not_hermes_state():
         guard.check(PROJECT_ROOT.parent / "config.yaml")
 
 
+def test_payload_manifest_beside_a_guarded_checkout_is_readable():
+    """A default install checks the repo out INSIDE the home, so PM's payload
+    lookup (``pm.environments._payload_manifest``) probes ``<checkout>/../manifest.json``
+    -- the home's own manifest. That READ is the payload lookup, not a read of Hermes
+    state, so it must not trip the guard; a WRITE to it must still be refused."""
+    from tests.home_io_guard import HomeIOGuard
+
+    guard = HomeIOGuard(lambda: [PROJECT_ROOT.parent])
+    manifest = PROJECT_ROOT.parent / "manifest.json"
+    guard.check(manifest)
+    guard.check(manifest, metadata=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(manifest, destructive=True)
+
+
 @pytest.mark.parametrize("kind", ["environments", "test-environment"])
 def test_pm_generation_dir_around_the_running_venv_is_the_interpreter(tmp_path, kind):
     """scripts/run_tests.sh runs ``<home>/installs/<key>/<kind>/<gen>/venv`` with HOME pointed at the

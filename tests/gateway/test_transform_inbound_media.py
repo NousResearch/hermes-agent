@@ -574,9 +574,10 @@ async def test_the_first_valid_result_wins(tmp_path, seams, monkeypatch, caplog)
 
 @pytest.mark.asyncio
 async def test_each_execution_of_an_admitted_message_transforms_its_original_bytes(tmp_path, seams, monkeypatch):
-    """Admission stores the original attachments; every execution restored from that row (the first
-    run and a replay after a restart) fires the hook on them again and completes the turn. A
-    restored attachment lives in the native-inputs store, and naming it passes it through."""
+    """Admission stores the original attachments, and turn preparation from that stored row fires the
+    hook on them each time it runs (here twice, by calling preparation directly; no restart, claim or
+    turn runs). A restored attachment lives in the native-inputs store, and naming it passes it
+    through. The restart path is ``test_a_queued_admission_replayed_after_a_restart_transforms_again``."""
     from gateway.session_envelope import restore_native
     from tests.gateway.test_busy_voice_note_transcribed_once import _busy_rig, _rows
 
@@ -618,3 +619,50 @@ async def test_each_execution_of_an_admitted_message_transforms_its_original_byt
     assert all("native-inputs" in path for path in seen[0])
     assert all(text and "look" in text for text in texts)
     assert len(seams.stt) == 2 and [len(paths) for paths in seams.vision] == [2, 2]
+
+
+@pytest.mark.asyncio
+async def test_a_queued_admission_replayed_after_a_restart_transforms_again(tmp_path, seams, monkeypatch):
+    """A message admitted but not yet claimed when the gateway stops is replayed by startup recovery:
+    the new owner claims it, the hook fires on the original bytes in the native-inputs store and the
+    turn completes. (A turn already in preparation when the gateway stops is ``unknown`` after the
+    restart and is never replayed; that is the gateway's policy for started turns.)"""
+    import hashlib
+
+    from gateway.session_authority import admission_row, initialize_session_authority
+    from gateway.session_ingress_context import native_callback
+    from tests.gateway.test_native_redelivery_after_restart import _gateway, _restart, _settled
+
+    runner, adapter, sent, calls = await _gateway(tmp_path, monkeypatch)
+    _route_vision_to(runner, seams, monkeypatch)
+    original = b"\x00\x00\x00\x18ftypmp42 the video the user sent"
+    (clip := tmp_path / "clip.mp4").write_bytes(original)
+    seen = []
+
+    def transform(attachments, **_):
+        seen.append([(a["path"], hashlib.sha256(Path(a["path"]).read_bytes()).hexdigest()) for a in attachments])
+        return {"attachments": [{"path": cache_audio_from_bytes(b"OggS derived track", ".ogg"),
+                                 "mime_type": "audio/ogg"}]}
+
+    _register(transform)
+    source = adapter.build_source(chat_id="42", chat_type="dm", user_id="42", message_id="v1")
+    event = MessageEvent(text="what happens here?", message_type=MessageType.VIDEO, source=source,
+                         message_id="v1", media_urls=[str(clip)], media_types=["video/mp4"])
+    before = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id="before-restart")
+    before._schedule = lambda ref: None  # the gateway stops before its drain claims the message
+    with native_callback(runner, event, tmp_path):
+        receipt = await before.admit_native(event)
+    try:
+        assert seen == []  # admission never runs the transform
+        after = await _restart(runner)
+        await _settled(adapter, sent, calls, want=lambda: bool(calls))
+        rows = [admission_row(row) for row in after.persistence.admissions.list(
+            session_id=receipt.ref.session_id, pending_only=False)]
+    finally:
+        runner.session_store.close_all_db_handles()
+
+    assert len(seen) == 1, "the replayed execution must fire the hook once"
+    [[(path, digest)]] = seen
+    assert "native-inputs" in path and digest == hashlib.sha256(original).hexdigest()
+    assert len(seams.stt) == 1 and len(calls) == 1 and "words from" in calls[0]
+    assert [(row["status"], row["outcome"]) for row in rows] == [("terminal", "completed")]

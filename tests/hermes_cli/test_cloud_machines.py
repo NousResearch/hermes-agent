@@ -816,3 +816,23 @@ def test_a_background_read_never_reaches_a_cloud_row_whose_account_is_not_resolv
     url, headers = reach.resolve_target(saved["id"])
     assert url == "https://two.example.test"
     assert headers[reach.SESSION_TOKEN_HEADER] == "hand-saved-session-token"
+
+
+def test_a_machine_that_moves_onto_a_hand_saved_address_is_adopted_there(gateway, portal):
+    """The machine's new address already has a hand-saved row: that row is adopted (its own fields
+    kept) and dialled with the pass; the auto row at the old address goes, never dialled again."""
+    from hermes_cli import gateway_connections as store
+    from hermes_cli import gateway_connections_reach as reach
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    mine = store.save_connection({"kind": "remote", "label": "Mine", "url": "https://two.example.test",
+                                  "authMode": "oauth"})[0]
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://two.example.test")]})
+    _refresh(http)
+    rows = _rows(home)
+    assert list(rows) == [mine["id"]]
+    assert rows[mine["id"]]["label"] == "Mine" and rows[mine["id"]]["cloudMachineId"] == "m1"
+    url, headers = reach.resolve_target(mine["id"])
+    assert url == "https://two.example.test" and headers["Authorization"].startswith("Bearer pass-agent:m1-")

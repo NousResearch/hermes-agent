@@ -16,6 +16,8 @@ from urllib.parse import unquote_plus
 # Shared with agent/file_safety's read-block list so the two defenses can't
 # drift: a blocked file_tools read that falls back to ``cat`` is still caught.
 from agent.file_safety import _BLOCKED_PROJECT_ENV_BASENAMES as _ENV_FILE_BASENAMES
+from agent.redact_approval_display import PURE_REFERENCE_RE, SHELL_COMMAND_DISPLAY, SHELL_SYNTAX_CHARS
+from agent.redact_approval_display import redact_shell_tail, split_shell_value
 from agent.redact_approval_display import sanitize_command_for_display  # re-exported: callers import it from agent.redact
 from agent.redact_command_segments import _command_segments
 from agent.redact_connstr import _CONNSTR_GATE, _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
@@ -924,12 +926,17 @@ def mask_secret(value: str, *, head: int = 4, tail: int = 4, floor: int = 12,
 
 def redact_approval_display(text: str | None, *, force: bool = False, prose: bool = False) -> str:
     """Secret redaction plus :func:`sanitize_command_for_display`, for every approval surface."""
-    return sanitize_command_for_display(redact_sensitive_text(str(text or ""), force=force), prose=prose)
+    token = SHELL_COMMAND_DISPLAY.set(not prose)
+    try:
+        redacted = redact_sensitive_text(str(text or ""), force=force)
+    finally:
+        SHELL_COMMAND_DISPLAY.reset(token)
+    return sanitize_command_for_display(redacted, prose=prose)
 
 
 def _mask_token(token: str) -> str:
     """Mask a log token — 18-char floor, preserves 6 prefix / 4 suffix; empty → ``***``."""
-    if not token:
+    if not token or SHELL_COMMAND_DISPLAY.get() and not SHELL_SYNTAX_CHARS.isdisjoint(token):
         return "***"
     return mask_secret(token, head=6, tail=4, floor=18)
 
@@ -951,26 +958,35 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
 
     ``mask`` is the caller's mask function: ``file_read`` passes the non-reusable sentinel,
     so a file read never hands back a head/tail value shaped like a usable key (#35519)."""
-    value = match.group("value")
+    value, tail = match.group("value"), ""
+    if match.re is _CLI_SECRET_FLAG_RE or match.re is _CLI_LOGIN_P_RE:
+        value, tail = split_shell_value(value)
+        if tail:  # the tail is the next command: its own assignments still need masking
+            tail = redact_shell_tail(tail, _redact_assignments)
+    start = match.start("value") - match.start(0)
+    end = match.end("value") - match.start(0)
+    keep = match.group(0)[:start] + value + tail + match.group(0)[end:]
     stripped = value.strip("'\"")
     if not stripped or _is_redaction_marker(match, stripped.strip()):
-        return match.group(0)
+        return keep
     # ``--password=$DB_PASS`` / ``--token=${TOKEN}`` name a variable; the reference is
-    # not the credential and masking it would make the command unreplayable.
-    if stripped[0] in "$<{%":
-        return match.group(0)
+    # not the credential and masking it would make the command unreplayable. An
+    # expansion carrying a literal (``${UNSET:-abc}``) is not a reference: the literal
+    # is the value whenever the variable is unset, so it masks like one.
+    if stripped[0] in "<{%":
+        return keep
+    if stripped[0] == "$" and PURE_REFERENCE_RE.fullmatch(stripped):
+        return keep
     if stripped.isdigit():
-        return match.group(0)  # ``--token 60`` is a timeout, not a credential
+        return keep  # ``--token 60`` is a timeout, not a credential
     if match.re is _CLI_SECRET_FLAG_RE or match.re is _CLI_SECRET_ARGV_RE:
         word = stripped if match.re is _CLI_SECRET_ARGV_RE else value
         if "=" not in match.group("sep") and _is_flag_placeholder(word):
-            return match.group(0)
+            return keep
         if _is_flag_path_reference(match.group("flag"), stripped):
-            return match.group(0)
+            return keep
     masked = (mask or _mask_token)(stripped)
-    start = match.start("value") - match.start(0)
-    end = match.end("value") - match.start(0)
-    return match.group(0)[:start] + masked + match.group(0)[end:]
+    return match.group(0)[:start] + masked + tail + match.group(0)[end:]
 
 
 # A space-separated flag is followed by whatever comes next, which in ``--help`` output and
@@ -1272,10 +1288,17 @@ def _redact_unterminated_json_string_value(m: re.Match, *, mask=_mask_token) -> 
 def _assignment_sub(render, *, check_keyword: bool):
     """re.sub callback: keep the match unless the key/value pair (groups[0], groups[-1]) needs redaction."""
     def _sub(m):
-        groups = m.groups()
+        groups, tail, raw_tail = m.groups(), "", ""
+        if m.end(len(groups)) == m.end():  # the value ends the match: a shell separator may trail it
+            head, raw_tail = split_shell_value(groups[-1])
+            groups = groups[:-1] + (head,)
+            if raw_tail:  # the tail is the next command: its own assignments still need masking
+                tail = redact_shell_tail(raw_tail, _redact_assignments)
         if not _should_redact_assignment(groups[0], groups[-1], check_keyword=check_keyword):
+            if raw_tail:  # the head stays as written; the tail is a new command, not part of the value
+                return m.group(0)[: -len(raw_tail)] + tail
             return m.group(0)
-        return render(groups)
+        return render(groups) + tail
     return _sub
 
 

@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 357
+   "undecided": 358
   },
   "rpc": {
    "authority": 117,
@@ -243,6 +243,7 @@
   {"current_path": "hermes_cli.web_routers.files:issue_file_ticket; surface: browser_files", "decision": "undecided", "handler": "POST /api/files/ticket", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:upload_managed_file", "decision": "undecided", "handler": "POST /api/files/upload", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:upload_managed_file_stream", "decision": "undecided", "handler": "POST /api/files/upload-stream", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.files:fs_rename", "decision": "undecided", "handler": "POST /api/fs/rename", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_write_text", "decision": "undecided", "handler": "POST /api/fs/write-text", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.gateway_connections:save_connection; surface: gateway_connections", "decision": "undecided", "handler": "POST /api/gateway-connections", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.gateway_connections:set_last_used; surface: gateway_connections", "decision": "undecided", "handler": "POST /api/gateway-connections/last-used", "kind": "http", "ref": ""},

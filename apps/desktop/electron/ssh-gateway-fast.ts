@@ -5,10 +5,16 @@
  * `attach --start`, `tickets --serve`, `--version`. On a slow host each start costs seconds, and
  * all of them only relay to two things that are already running: the gateway's HTTP port and its
  * private control socket (`<home>/gateway.sock`, same-user only: hermes_cli/gateway_client.py
- * `private_control_query`). This path forwards both through SSH (a TCP forward and an OpenSSH
- * streamlocal forward, opened together) and speaks the control socket's own line protocol:
- * `identify` once, then one `session-ticket` per ticket, exactly as Desktop's local connection does
+ * `private_control_query`). This path forwards the HTTP port and, beside it, runs a few lines of
+ * stdlib Python on the host (CONTROL_RELAY_PY, ~40 ms to start where the CLI takes seconds) that
+ * speaks the control socket's own line protocol over the SSH command's stdio: `identify` once, in
+ * its hello, then one `session-ticket` per ticket, exactly as Desktop's local connection does
  * (local-gateway.ts `mintLocalGatewayTicket`).
+ *
+ * The control socket is never forwarded to a local port: a loopback listener is open to every
+ * local user and process, which would hand them the socket's same-user boundary. The relay's stdio
+ * belongs to this SSH session alone (the same boundary `tickets --serve` has), and it relays
+ * `session-ticket` and nothing else.
  *
  * It only runs from what an earlier full attach to the same connection learned (FastAttachCache):
  * the home, the API origin and the hermes path/version. Anything it does not recognise (no answer,
@@ -18,16 +24,16 @@
  */
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import net from 'node:net'
 import path from 'node:path'
 
 import { GATEWAY_TICKET_PURPOSES, type GatewayEndpoint, type GatewayTicketPurpose } from './local-gateway'
 import { type PosixSshGatewayResult, type SshGatewayConnection, type SshGatewayTickets, validateRemoteEndpoint } from './ssh-gateway-attach'
+import { createSshLineChannel, type RemoteLineStream } from './ssh-line-channel'
 
 export const FAST_ATTACH_CACHE_VERSION = 1
-/** One control-socket exchange (identify or a ticket). */
-export const CONTROL_QUERY_TIMEOUT_MS = 5_000
-const MAX_CONTROL_REPLY_BYTES = 512 * 1024
+/** The relay's hello: the SSH login, a Python start and one `identify`. Past it, the full attach. */
+export const CONTROL_RELAY_HELLO_TIMEOUT_MS = 10_000
+export const CONTROL_RELAY_PROTOCOL = 1
 const PROFILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const REMOTE_PATH_RE = /^\/[A-Za-z0-9._/-]+$/
 
@@ -125,58 +131,75 @@ export function createFastAttachStore(file: string, fsImpl: Pick<typeof fs, 'rea
   }
 }
 
-/** One request line to the forwarded control socket; its first reply line, parsed. */
-export function queryControlSocket(
-  connect: () => net.Socket,
-  request: Record<string, unknown>,
-  timeoutMs = CONTROL_QUERY_TIMEOUT_MS
-): Promise<any> {
-  return new Promise((resolve, reject) => {
-    const socket = connect()
-    let buffer = ''
-    let settled = false
+/**
+ * The control relay run on the host (stdlib only, `python3 -S`). Its argument is the socket path.
+ * First line out: `{"type":"hello","protocol":1,"identify":<the socket's identify reply>}` (or
+ * `{"type":"error",...}`). Then per stdin line `{"id":N,"request":{...}}` it opens the socket, sends
+ * the request, and answers `{"id":N,"reply":{...}}` or `{"id":N,"error":"..."}`. Only
+ * `session-ticket` requests are relayed.
+ */
+export const CONTROL_RELAY_PY = `import json, socket, sys
 
-    const finish = (error: Error | null, value?: any) => {
-      if (settled) {
-        return
-      }
+SOCK = sys.argv[1]
+LIMIT = 512 * 1024
 
-      settled = true
-      clearTimeout(timer)
-      socket.destroy()
 
-      if (error) {
-        reject(error)
-      } else {
-        resolve(value)
-      }
-    }
+def ask(request):
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(10)
+    try:
+        s.connect(SOCK)
+        s.sendall((json.dumps(request) + "\\n").encode())
+        data = b""
+        while b"\\n" not in data:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > LIMIT:
+                raise ValueError("control socket answer is too large")
+        return json.loads(data.split(b"\\n")[0])
+    finally:
+        s.close()
 
-    const timer = setTimeout(() => finish(new Error('control socket did not answer in time')), timeoutMs)
-    timer.unref?.()
-    socket.on('connect', () => socket.write(`${JSON.stringify(request)}\n`))
-    socket.on('error', error => finish(new Error(`control socket: ${error.message}`)))
-    socket.on('close', () => finish(new Error('control socket closed without an answer')))
-    socket.on('data', chunk => {
-      buffer += chunk.toString('utf8')
 
-      if (buffer.length > MAX_CONTROL_REPLY_BYTES) {
-        return finish(new Error('control socket answer is too large'))
-      }
+def say(message):
+    sys.stdout.write(json.dumps(message) + "\\n")
+    sys.stdout.flush()
 
-      const newline = buffer.indexOf('\n')
 
-      if (newline < 0) {
-        return
-      }
+try:
+    say({"type": "hello", "protocol": ${CONTROL_RELAY_PROTOCOL}, "identify": ask({"protocol": 1, "verb": "identify", "id": 1})})
+except Exception as error:
+    say({"type": "error", "error": str(error)[:200]})
+    sys.exit(0)
 
-      try {
-        finish(null, JSON.parse(buffer.slice(0, newline)))
-      } catch {
-        finish(new Error('control socket answered without JSON'))
-      }
-    })
-  })
+for line in sys.stdin:
+    try:
+        message = json.loads(line)
+        rid, request = message["id"], message["request"]
+    except Exception:
+        continue
+    if not isinstance(request, dict) or request.get("verb") != "session-ticket":
+        say({"id": rid, "error": "only session-ticket is relayed"})
+        continue
+    try:
+        say({"id": rid, "reply": ask(request)})
+    except Exception as error:
+        say({"id": rid, "error": str(error)[:200]})
+`
+
+const SAFE_SOCKET_PATH_RE = /^\/[A-Za-z0-9._/-]+$/
+
+/** The remote shell command that runs CONTROL_RELAY_PY against `socketPath` (base64: no quoting). */
+export function controlRelayCommand(socketPath: string): string {
+  if (!SAFE_SOCKET_PATH_RE.test(socketPath)) {
+    throw new Error('control socket path is not a plain absolute path')
+  }
+
+  const program = Buffer.from(CONTROL_RELAY_PY, 'utf8').toString('base64')
+
+  return `exec python3 -S -c 'import base64; exec(base64.b64decode("${program}"))' '${socketPath}'`
 }
 
 /** A ready (or restart-wait) gateway's `identify` result, as the endpoint a full attach returns. */
@@ -217,13 +240,38 @@ function servedHomes(identifyResult: any): string[] {
 }
 
 /**
- * Tickets minted on the forwarded control socket, with tickets --serve's rules: `interactive` is
+ * The gateway's reply to one request through the control relay. A relay that failed, answered
+ * `{error}` or nothing reads as `Gateway ticket channel: …` (a stale owner to the redial); a relay
+ * reopened onto another gateway keeps its `gateway-changed` kind.
+ */
+async function relayedReply(relay: (request: Record<string, unknown>) => Promise<any>, request: Record<string, unknown>): Promise<any> {
+  try {
+    const answer = await relay(request)
+
+    if (typeof answer?.error === 'string' || !answer?.reply) {
+      throw new Error(String(answer?.error || 'the control relay answered without a reply').slice(0, 200))
+    }
+
+    return answer.reply
+  } catch (cause: any) {
+    const message = String(cause?.message || cause)
+
+    throw Object.assign(new Error(message.startsWith('Gateway ticket') ? message : `Gateway ticket channel: ${message}`), {
+      kind: cause?.kind === 'gateway-changed' ? 'gateway-changed' : 'line-channel-closed',
+      cause
+    })
+  }
+}
+
+/**
+ * Tickets minted through the control relay, with tickets --serve's rules: `interactive` is
  * host-scoped and takes no profile; any other purpose is for the named profile's home (default:
  * the connected one). A profile the gateway does not serve is refused by name, before any I/O.
  * Transport failures read as `Gateway ticket channel: …`, which the redial treats as a stale owner.
+ * `relay` sends one control request and resolves with the relay's `{reply}` or `{error}` line.
  */
 export function createControlSocketTickets(
-  connect: () => net.Socket,
+  relay: (request: Record<string, unknown>) => Promise<any>,
   endpoint: GatewayEndpoint,
   { hermesHome, served }: { hermesHome: string; served: string[] }
 ): SshGatewayTickets {
@@ -260,14 +308,7 @@ export function createControlSocketTickets(
       }
 
       const params = { profile_id: home, instance_id: endpoint.instance_id, purpose, ...(purpose === 'interactive' ? { scope: 'host' } : {}) }
-      let reply: any
-
-      try {
-        reply = await queryControlSocket(connect, { protocol: 1, id: 1, verb: 'session-ticket', params })
-      } catch (cause: any) {
-        throw Object.assign(new Error(`Gateway ticket channel: ${cause?.message || cause}`), { kind: 'line-channel-closed', cause })
-      }
-
+      const reply = await relayedReply(relay, { protocol: 1, id: 1, verb: 'session-ticket', params })
       const grant = reply?.ok === true && reply.protocol === 1 && reply.id === 1 ? reply.result : null
 
       if (grant?.instance_id !== endpoint.instance_id || grant?.profile_id !== home || typeof grant?.ticket !== 'string' || !grant.ticket) {
@@ -288,94 +329,103 @@ export interface FastAttachDeps {
   cache: FastAttachCache
   /** Opens a local TCP forward to the gateway's API port; resolves the local port. */
   openForward: (remotePort: number, remoteHost: string) => Promise<number>
-  /** Opens a local TCP forward to a remote unix socket; resolves the local port. */
-  openSocketForward: (remotePath: string) => Promise<number>
   cancelForward: (localPort: number, remotePort: number, remoteHost: string) => Promise<void>
-  cancelSocketForward: (localPort: number, remotePath: string) => Promise<void>
-  connectLocal?: (port: number) => net.Socket
+  /** Runs a remote command over SSH with its stdio as lines (SshConnection.openLines). */
+  openLines: (remoteCommand: string) => RemoteLineStream
   rememberLog?: (message: string) => void
   assertCurrent?: () => void
   now?: () => number
 }
 
+const TRANSPORT_FAILURES = ['auth-failed', 'interactive-auth', 'host-key-changed', 'unreachable']
+
 /**
- * Forward the API port and the control socket together, identify the gateway on the socket, and
- * hand back the same shape a full attach does. Null: not recognised, take the full path (nothing
- * of this attempt is left open). A superseded boot rethrows after cleaning up.
+ * Forward the API port and start the control relay together, identify the gateway from the
+ * relay's hello, and hand back the same shape a full attach does. Null: not recognised, take the
+ * full path (nothing of this attempt is left open). A superseded boot rethrows after cleaning up.
  */
 export async function connectSshGatewayFast(deps: FastAttachDeps): Promise<null | PosixSshGatewayResult> {
   const log = (message: string) => deps.rememberLog?.(`[ssh-gateway-fast] ${message}`)
   const now = deps.now ?? Date.now
   const began = now()
   const { cache } = deps
-  const connectLocal = deps.connectLocal ?? ((port: number) => net.createConnection(port, '127.0.0.1'))
   const origin = new URL(cache.apiOrigin)
   const remotePort = Number(origin.port)
   const remoteHost = origin.hostname
-  const socketPath = `${cache.controlHome}/gateway.sock`
+  let endpoint: GatewayEndpoint | null = null
 
-  const [api, control] = await Promise.allSettled([deps.openForward(remotePort, remoteHost), deps.openSocketForward(socketPath)])
+  const channel = createSshLineChannel({
+    open: () => deps.openLines(controlRelayCommand(`${cache.controlHome}/gateway.sock`)),
+    helloTimeoutMs: CONTROL_RELAY_HELLO_TIMEOUT_MS,
+    onHello: hello => {
+      if (hello?.type === 'error') {
+        throw Object.assign(new Error(`control relay: ${String(hello.error || 'unknown').slice(0, 200)}`), { kind: 'line-channel-protocol' })
+      }
+
+      if (hello?.type !== 'hello' || hello.protocol !== CONTROL_RELAY_PROTOCOL) {
+        throw Object.assign(new Error('control relay answered with an unknown hello'), { kind: 'line-channel-protocol' })
+      }
+
+      // A relay reopened later (after a sleep or a dropped connection) must reach the same gateway.
+      if (endpoint && hello.identify?.result?.instance_id !== endpoint.instance_id) {
+        throw Object.assign(new Error('Gateway ticket channel reached another gateway than attach did.'), { kind: 'gateway-changed' })
+      }
+    }
+  })
+
+  const [api, relay] = await Promise.allSettled([deps.openForward(remotePort, remoteHost), channel.hello()])
 
   const cleanup = async () => {
+    await channel.close().catch(() => undefined)
+
     if (api.status === 'fulfilled') {
       await deps.cancelForward(api.value, remotePort, remoteHost).catch(() => undefined)
     }
-
-    if (control.status === 'fulfilled') {
-      await deps.cancelSocketForward(control.value, socketPath).catch(() => undefined)
-    }
   }
 
-  if (api.status === 'rejected' || control.status === 'rejected') {
-    const reason = api.status === 'rejected' ? api.reason : (control as PromiseRejectedResult).reason
+  const giveUp = async (what: string, reason: any): Promise<null> => {
     await cleanup()
 
-    if (reason?.kind === 'superseded') {
+    // Superseded: the boot is gone. A transport that cannot authenticate or reach the host fails
+    // the same way on the full path: surface it as itself instead of paying for a second attempt.
+    if (reason?.kind === 'superseded' || TRANSPORT_FAILURES.includes(reason?.kind)) {
       throw reason
     }
 
-    // A transport that cannot authenticate or reach the host fails the same way on the full path:
-    // surface it as itself instead of paying for a second attempt.
-    if (['auth-failed', 'interactive-auth', 'host-key-changed', 'unreachable'].includes(reason?.kind)) {
-      throw reason
-    }
-
-    log(`forwards failed (${String(reason?.message || reason).slice(0, 200)}); taking the full attach`)
+    log(`${what} (${String(reason?.message || reason).slice(0, 200)}); taking the full attach`)
 
     return null
   }
 
-  const controlPort = control.value
-  let identify: any
+  if (api.status === 'rejected') {
+    return giveUp('API forward failed', api.reason)
+  }
+
+  if (relay.status === 'rejected') {
+    return giveUp('control relay failed', relay.reason)
+  }
 
   try {
     deps.assertCurrent?.()
-    identify = await queryControlSocket(() => connectLocal(controlPort), { protocol: 1, verb: 'identify', id: 1 })
-    deps.assertCurrent?.()
-  } catch (error: any) {
-    await cleanup()
-
-    if (error?.kind === 'superseded') {
-      throw error
-    }
-
-    log(`identify failed (${String(error?.message || error).slice(0, 200)}); taking the full attach`)
-
-    return null
+  } catch (error) {
+    return giveUp('superseded', error)
   }
 
-  const endpoint = endpointFromIdentify(identify, cache)
+  const identify = relay.value.identify
+  endpoint = endpointFromIdentify(identify, cache)
 
   if (!endpoint) {
-    await cleanup()
     const r = identify?.result
-    log(`gateway not recognised (state ${r?.state ?? '?'}, api ${r?.api_origin ?? '?'}); taking the full attach`)
 
-    return null
+    return giveUp('gateway not recognised', `state ${r?.state ?? '?'}, api ${r?.api_origin ?? '?'}`)
   }
 
   const localPort = api.value
-  const tickets = createControlSocketTickets(() => connectLocal(controlPort), endpoint, { hermesHome: cache.hermesHome, served: servedHomes(identify.result) })
+
+  const tickets = createControlSocketTickets(request => channel.request({ request }), endpoint, {
+    hermesHome: cache.hermesHome,
+    served: servedHomes(identify.result)
+  })
 
   const detach = async () => {
     await tickets.close().catch(() => undefined)
@@ -413,8 +463,9 @@ export const NO_SSH_FAST_ATTACH: SshFastAttachPlan = { key: '', cache: null, ope
 export interface SshFastAttachTransport {
   readonly multiplexed: boolean
   open(options: { signal?: AbortSignal }): Promise<unknown>
-  forward(localPort: number, remotePort: number | null, remoteHost?: string): Promise<unknown>
-  cancelForward(localPort: number, remotePort: number | null, remoteHost?: string): Promise<unknown>
+  forward(localPort: number, remotePort: number, remoteHost?: string): Promise<unknown>
+  cancelForward(localPort: number, remotePort: number, remoteHost?: string): Promise<unknown>
+  openLines(remoteCommand: string): RemoteLineStream
   adoptOpenedByForward(): void
 }
 
@@ -431,7 +482,7 @@ export function createSshFastAttach(file: () => string, rememberLog: (message: s
       return { key, cache: key ? cacheStore().read(key) : null, openDeferred: false }
     },
     /** Open a transport this connect created. On a no-mux transport with a cache the fast attach's
-     *  forwards prove what `open()` would (auth, reach), so `open()` runs only on a fall-through. */
+     *  API forward proves what `open()` would (auth, reach), so `open()` runs only on a fall-through. */
     async open(ssh: SshFastAttachTransport, plan: SshFastAttachPlan, signal?: AbortSignal): Promise<SshFastAttachPlan> {
       if (plan.cache && !ssh.multiplexed) {
         return { ...plan, openDeferred: true }
@@ -474,15 +525,12 @@ export async function trySshFastAttach(
     return null
   }
 
-  const viaForward = (forward: (localPort: number) => Promise<unknown>, remotePort: number) =>
-    deps.openForward({ forward, pickLocalPort: deps.pickLocalPort }, remotePort)
-
   const quick = await connectSshGatewayFast({
     cache: plan.cache,
-    openForward: (remotePort, remoteHost) => viaForward(localPort => ssh.forward(localPort, remotePort, remoteHost), remotePort),
-    openSocketForward: remotePath => viaForward(localPort => ssh.forward(localPort, null, remotePath), 0),
+    openForward: (remotePort, remoteHost) =>
+      deps.openForward({ forward: localPort => ssh.forward(localPort, remotePort, remoteHost), pickLocalPort: deps.pickLocalPort }, remotePort),
     cancelForward: async (localPort, remotePort, remoteHost) => void (await ssh.cancelForward(localPort, remotePort, remoteHost)),
-    cancelSocketForward: async (localPort, remotePath) => void (await ssh.cancelForward(localPort, null, remotePath)),
+    openLines: remoteCommand => ssh.openLines(remoteCommand),
     rememberLog: deps.rememberLog,
     assertCurrent: deps.assertCurrent
   })

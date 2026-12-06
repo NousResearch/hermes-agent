@@ -1,3 +1,4 @@
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -7,6 +8,8 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import {
   connectSshGatewayFast,
+  CONTROL_RELAY_PY,
+  controlRelayCommand,
   createFastAttachStore,
   createSshFastAttach,
   endpointFromIdentify,
@@ -15,6 +18,7 @@ import {
   fastAttachKey,
   trySshFastAttach
 } from './ssh-gateway-fast'
+import { createChildLineStream, type RemoteLineStream } from './ssh-line-channel'
 
 const CACHE: FastAttachCache = {
   v: 1,
@@ -47,42 +51,10 @@ const IDENTIFY = {
   capabilities: ['session-authority-v1', 'durable-admission-v1', 'event-replay-v1']
 }
 
-const servers: net.Server[] = []
+/** The gateway's control socket: a reply per request; null = nothing listening on the socket. */
+type Answer = (request: any) => any
 
-afterEach(async () => {
-  await Promise.all(servers.splice(0).map(server => new Promise(resolve => server.close(resolve))))
-})
-
-/** A stand-in for the gateway's control socket: one JSON line in, one out, per connection. */
-async function controlSocket(answer: (request: any) => any, requests: any[] = []): Promise<number> {
-  const server = net.createServer(socket => {
-    let buffer = ''
-    socket.on('data', chunk => {
-      buffer += chunk.toString()
-
-      if (!buffer.includes('\n')) {
-        return
-      }
-
-      const request = JSON.parse(buffer.split('\n')[0])
-      requests.push(request)
-      const reply = answer(request)
-
-      if (reply === null) {
-        socket.destroy()
-      } else {
-        socket.end(`${JSON.stringify(reply)}\n`)
-      }
-    })
-  })
-
-  servers.push(server)
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-
-  return (server.address() as net.AddressInfo).port
-}
-
-function gatewayAnswer(identify: any = IDENTIFY) {
+function gatewayAnswer(identify: any = IDENTIFY): Answer {
   return (request: any) => {
     if (request.verb === 'identify') {
       return { ok: true, protocol: 1, id: 1, result: identify }
@@ -94,11 +66,47 @@ function gatewayAnswer(identify: any = IDENTIFY) {
   }
 }
 
-function forwards(controlPort: number, { apiFails, socketFails }: { apiFails?: any; socketFails?: any } = {}) {
+/** CONTROL_RELAY_PY's line protocol, in-process: hello with identify, then `{id, reply|error}`. */
+function relayStream(answer: Answer, requests: any[]): RemoteLineStream {
+  const lines: Array<(line: string) => void> = []
+  const closes: Array<(info: { code: null | number; stderr: string }) => void> = []
+  let closed = false
+  const say = (message: any) => setImmediate(() => !closed && lines.forEach(listener => listener(JSON.stringify(message))))
+  const identify = answer({ protocol: 1, verb: 'identify', id: 1 })
+  say(identify === null ? { type: 'error', error: '[Errno 111] Connection refused' } : { type: 'hello', protocol: 1, identify })
+
+  return {
+    write(line) {
+      const { id, request } = JSON.parse(line)
+      requests.push(request)
+
+      if (request?.verb !== 'session-ticket') {
+        return say({ id, error: 'only session-ticket is relayed' })
+      }
+
+      const reply = answer(request)
+      say(reply === null ? { id, error: '[Errno 111] Connection refused' } : { id, reply })
+    },
+    onLine: listener => void lines.push(listener),
+    onClose: listener => void closes.push(listener),
+    async close() {
+      if (!closed) {
+        closed = true
+        closes.forEach(listener => listener({ code: 0, stderr: '' }))
+      }
+    }
+  }
+}
+
+function relayDeps(answer: Answer, { apiFails }: { apiFails?: any } = {}) {
   const cancelled: any[] = []
+  const requests: any[] = []
+  const commands: string[] = []
 
   return {
     cancelled,
+    requests,
+    commands,
     deps: {
       openForward: vi.fn(async () => {
         if (apiFails) {
@@ -107,18 +115,11 @@ function forwards(controlPort: number, { apiFails, socketFails }: { apiFails?: a
 
         return 51000
       }),
-      openSocketForward: vi.fn(async (_remotePath: string) => {
-        if (socketFails) {
-          throw socketFails
-        }
+      cancelForward: vi.fn(async (localPort: number) => void cancelled.push(['api', localPort])),
+      openLines: vi.fn((command: string) => {
+        commands.push(command)
 
-        return controlPort
-      }),
-      cancelForward: vi.fn(async (localPort: number) => {
-        cancelled.push(['api', localPort])
-      }),
-      cancelSocketForward: vi.fn(async (localPort: number, remotePath: string) => {
-        cancelled.push(['socket', localPort, remotePath])
+        return relayStream(answer, requests)
       })
     }
   }
@@ -198,15 +199,73 @@ describe('endpointFromIdentify', () => {
   })
 })
 
+describe('the control relay', () => {
+  test('its command runs the relay program on the socket path, and refuses a path it cannot quote', () => {
+    const command = controlRelayCommand('/home/me/.hermes/gateway.sock')
+    const program = /b64decode\("([A-Za-z0-9+/=]+)"\)/.exec(command)?.[1]
+
+    expect(command).toMatch(/^exec python3 -S -c '[^']+' '\/home\/me\/\.hermes\/gateway\.sock'$/)
+    expect(Buffer.from(program!, 'base64').toString('utf8')).toBe(CONTROL_RELAY_PY)
+    expect(() => controlRelayCommand("/home/me/it's/gateway.sock")).toThrow(/plain absolute path/)
+    expect(() => controlRelayCommand('relative/gateway.sock')).toThrow(/plain absolute path/)
+  })
+
+  const python = process.platform === 'win32' ? null : spawnSync('python3', ['-c', 'pass']).status === 0 ? 'python3' : null
+  const servers: net.Server[] = []
+
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map(server => new Promise(resolve => server.close(resolve))))
+  })
+
+  // The real program against a real unix socket (POSIX with python3): what the host runs.
+  test.skipIf(!python)('the program identifies in its hello and relays session-ticket only', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-'))
+    const socketPath = path.join(dir, 'gateway.sock')
+    const seen: string[] = []
+    const answer = gatewayAnswer()
+
+    const server = net.createServer(socket => {
+      let buffer = ''
+      socket.on('data', chunk => {
+        buffer += chunk.toString()
+
+        if (buffer.includes('\n')) {
+          const request = JSON.parse(buffer.split('\n')[0])
+          seen.push(request.verb)
+          socket.end(`${JSON.stringify(answer(request))}\n`)
+        }
+      })
+    })
+
+    servers.push(server)
+    await new Promise<void>(resolve => server.listen(socketPath, resolve))
+
+    const result = (await connectSshGatewayFast({
+      cache: CACHE,
+      openForward: async () => 51000,
+      cancelForward: async () => undefined,
+      openLines: () => {
+        const child = spawn(python!, ['-S', '-c', CONTROL_RELAY_PY, socketPath], { stdio: ['pipe', 'pipe', 'pipe'] })
+
+        return createChildLineStream(child)
+      }
+    }))!
+
+    expect(result.gateway.endpoint.instance_id).toBe('gw-1')
+    expect(await result.gateway.tickets.mint('native-http', 'worker')).toBe('tk-native-http-worker')
+    expect(seen).toEqual(['identify', 'session-ticket'])
+    await result.gateway.detach()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+})
+
 describe('connectSshGatewayFast', () => {
-  test('forwards both, identifies, and mints on the control socket with tickets --serve\'s rules', async () => {
-    const requests: any[] = []
-    const port = await controlSocket(gatewayAnswer(), requests)
-    const { deps, cancelled } = forwards(port)
+  test('forwards the API, identifies through the relay, and mints with tickets --serve\'s rules', async () => {
+    const { deps, cancelled, requests, commands } = relayDeps(gatewayAnswer())
     const result = (await connectSshGatewayFast({ cache: CACHE, ...deps }))!
 
     expect(deps.openForward).toHaveBeenCalledWith(9120, '127.0.0.1')
-    expect(deps.openSocketForward).toHaveBeenCalledWith('/home/me/.hermes/gateway.sock')
+    expect(commands).toEqual([controlRelayCommand('/home/me/.hermes/gateway.sock')])
     expect(result.gateway.baseUrl).toBe('http://127.0.0.1:51000')
     expect(result.gateway.endpoint.instance_id).toBe('gw-1')
     expect(result.gateway.started).toBe(false)
@@ -216,85 +275,99 @@ describe('connectSshGatewayFast', () => {
     expect(await result.gateway.tickets.mint('native-http')).toBe('tk-native-http-.hermes')
     expect(await result.gateway.tickets.mint('native-http', 'worker')).toBe('tk-native-http-worker')
     expect(await result.gateway.tickets.mint('native-http', 'default')).toBe('tk-native-http-.hermes')
-    expect(requests.slice(1).map(r => [r.verb, r.params.purpose, r.params.profile_id, r.params.scope])).toEqual([
+    expect(requests.map(r => [r.verb, r.params.purpose, r.params.profile_id, r.params.scope])).toEqual([
       ['session-ticket', 'interactive', '/home/me/.hermes', 'host'],
       ['session-ticket', 'native-http', '/home/me/.hermes', undefined],
       ['session-ticket', 'native-http', '/home/me/.hermes/profiles/worker', undefined],
       ['session-ticket', 'native-http', '/home/me/.hermes', undefined]
     ])
 
-    // A profile the gateway does not serve is refused by name, without asking the socket.
+    // A profile the gateway does not serve is refused by name, without asking the relay.
     const before = requests.length
     await expect(result.gateway.tickets.mint('native-http', 'ghost')).rejects.toMatchObject({ kind: 'gateway-profile-refused', code: 'profile_not_served' })
     await expect(result.gateway.tickets.mint('native-http', '../etc')).rejects.toMatchObject({ kind: 'gateway-profile-refused' })
     expect(requests).toHaveLength(before)
 
     await result.gateway.detach()
-    expect(cancelled).toEqual([['api', 51000], ['socket', port, '/home/me/.hermes/gateway.sock']])
+    expect(cancelled).toEqual([['api', 51000]])
     await expect(result.gateway.tickets.mint('native-http')).rejects.toThrow(/^Gateway ticket channel/)
   })
 
   test('a grant for another instance or profile is refused, never returned', async () => {
-    const port = await controlSocket(request =>
+    const answer: Answer = request =>
       request.verb === 'identify'
         ? { ok: true, protocol: 1, id: 1, result: IDENTIFY }
         : { ok: true, protocol: 1, id: 1, result: { profile_id: request.params.profile_id, instance_id: 'gw-other', ticket: 'tk' } }
-    )
 
-    const result = (await connectSshGatewayFast({ cache: CACHE, ...forwards(port).deps }))!
+    const result = (await connectSshGatewayFast({ cache: CACHE, ...relayDeps(answer).deps }))!
     await expect(result.gateway.tickets.mint('native-http')).rejects.toMatchObject({ kind: 'gateway-ticket-refused' })
     await result.gateway.detach()
   })
 
-  test('a lost control socket mid-session reads as a stale owner (the redial attaches again)', async () => {
+  test('a gateway gone mid-session reads as a stale owner (the redial attaches again)', async () => {
     let up = true
-    const port = await controlSocket(request => (request.verb === 'identify' || up ? gatewayAnswer()(request) : null))
-    const result = (await connectSshGatewayFast({ cache: CACHE, ...forwards(port).deps }))!
+    const result = (await connectSshGatewayFast({ cache: CACHE, ...relayDeps(request => (request.verb === 'identify' || up ? gatewayAnswer()(request) : null)).deps }))!
     up = false
     await expect(result.gateway.tickets.mint('native-http')).rejects.toMatchObject({ kind: 'line-channel-closed', message: expect.stringMatching(/^Gateway ticket channel/) })
     await result.gateway.detach()
   })
 
-  test('no gateway behind the socket: null, and both forwards are closed', async () => {
-    const port = await controlSocket(() => null)
-    const { deps, cancelled } = forwards(port)
+  test('a relay reopened onto another gateway is refused as a changed gateway', async () => {
+    let identify: any = IDENTIFY
+    const { deps } = relayDeps(request => gatewayAnswer(identify)(request))
+    const result = (await connectSshGatewayFast({ cache: CACHE, ...deps }))!
+    const first = deps.openLines.mock.results[0].value as RemoteLineStream
+    await first.close()
+    identify = { ...IDENTIFY, instance_id: 'gw-2' }
+    await expect(result.gateway.tickets.mint('native-http')).rejects.toMatchObject({ kind: 'gateway-changed' })
+    await result.gateway.detach()
+  })
+
+  test('no gateway behind the socket: null, and the API forward is closed', async () => {
+    const { deps, cancelled } = relayDeps(() => null)
     expect(await connectSshGatewayFast({ cache: CACHE, ...deps })).toBeNull()
-    expect(cancelled).toEqual([['api', 51000], ['socket', port, '/home/me/.hermes/gateway.sock']])
+    expect(cancelled).toEqual([['api', 51000]])
   })
 
   test('a gateway that moved its API port: null (the full attach forwards the new one)', async () => {
-    const port = await controlSocket(gatewayAnswer({ ...IDENTIFY, api_origin: 'http://127.0.0.1:9121' }))
-    const { deps, cancelled } = forwards(port)
+    const { deps, cancelled } = relayDeps(gatewayAnswer({ ...IDENTIFY, api_origin: 'http://127.0.0.1:9121' }))
     expect(await connectSshGatewayFast({ cache: CACHE, ...deps })).toBeNull()
-    expect(cancelled).toHaveLength(2)
+    expect(cancelled).toHaveLength(1)
   })
 
-  test('a forward that fails for a local reason: null, the other forward closed', async () => {
-    const { deps, cancelled } = forwards(1, { socketFails: Object.assign(new Error('bind'), { kind: 'unknown' }) })
+  test('a relay that cannot start (no python3): null, the API forward closed', async () => {
+    const { deps, cancelled } = relayDeps(gatewayAnswer())
+
+    deps.openLines.mockImplementation(() => {
+      const stream = relayStream(() => null, [])
+      setImmediate(() => void stream.close())
+
+      return { ...stream, onLine: () => undefined }
+    })
+
     expect(await connectSshGatewayFast({ cache: CACHE, ...deps })).toBeNull()
     expect(cancelled).toEqual([['api', 51000]])
   })
 
   test('a transport that cannot authenticate or reach the host fails as itself (no second attempt)', async () => {
-    const { deps } = forwards(1, { apiFails: Object.assign(new Error('Permission denied'), { kind: 'auth-failed' }) })
+    const { deps } = relayDeps(gatewayAnswer(), { apiFails: Object.assign(new Error('Permission denied'), { kind: 'auth-failed' }) })
     await expect(connectSshGatewayFast({ cache: CACHE, ...deps })).rejects.toMatchObject({ kind: 'auth-failed' })
   })
 
   test('a superseded boot rethrows after closing what it opened', async () => {
-    const port = await controlSocket(gatewayAnswer())
-    const { deps, cancelled } = forwards(port)
+    const { deps, cancelled } = relayDeps(gatewayAnswer())
 
     const assertCurrent = () => {
       throw Object.assign(new Error('superseded'), { kind: 'superseded' })
     }
 
     await expect(connectSshGatewayFast({ cache: CACHE, ...deps, assertCurrent })).rejects.toMatchObject({ kind: 'superseded' })
-    expect(cancelled).toHaveLength(2)
+    expect(cancelled).toHaveLength(1)
   })
 })
 
 describe('main wiring (createSshFastAttach + trySshFastAttach)', () => {
-  function transport({ multiplexed = false } = {}) {
+  function transport(answer: Answer, { multiplexed = false } = {}) {
     const calls: string[] = []
 
     return {
@@ -302,23 +375,27 @@ describe('main wiring (createSshFastAttach + trySshFastAttach)', () => {
       ssh: {
         multiplexed,
         open: vi.fn(async () => void calls.push('open')),
-        forward: vi.fn(async (_local: number, remotePort: number | null, remoteHost?: string) => void calls.push(`forward ${remotePort ?? remoteHost}`)),
-        cancelForward: vi.fn(async (_local: number, remotePort: number | null, remoteHost?: string) => void calls.push(`cancel ${remotePort ?? remoteHost}`)),
+        forward: vi.fn(async (_local: number, remotePort: number) => void calls.push(`forward ${remotePort}`)),
+        cancelForward: vi.fn(async (_local: number, remotePort: number) => void calls.push(`cancel ${remotePort}`)),
+        openLines: vi.fn((_command: string) => {
+          calls.push('relay')
+
+          return relayStream(answer, [])
+        }),
         adoptOpenedByForward: vi.fn(() => void calls.push('adopt'))
       }
     }
   }
 
-  // remote-lifecycle's openForward, with the socket forward landing on the test's control socket.
-  const viaPorts = (controlPort: number) => ({
-    openForward: async (spec: { forward: (localPort: number) => Promise<unknown> }, remotePort: number) => {
-      const localPort = remotePort === 0 ? controlPort : 51000
-      await spec.forward(localPort)
+  // remote-lifecycle's openForward.
+  const ports = {
+    openForward: async (spec: { forward: (localPort: number) => Promise<unknown> }) => {
+      await spec.forward(51000)
 
-      return localPort
+      return 51000
     },
-    pickLocalPort: async () => 0
-  })
+    pickLocalPort: async () => 51000
+  }
 
   function wiring() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fast-wiring-'))
@@ -344,33 +421,32 @@ describe('main wiring (createSshFastAttach + trySshFastAttach)', () => {
   test('a cache on a no-mux transport defers open(); no cache or a mux transport opens as usual', async () => {
     const { fast } = wiring()
     const plan = { key: 'k', cache: CACHE, openDeferred: false }
-    const noMux = transport()
+    const noMux = transport(gatewayAnswer())
     expect(await fast.open(noMux.ssh, plan)).toMatchObject({ openDeferred: true })
     expect(noMux.calls).toEqual([])
 
-    const mux = transport({ multiplexed: true })
+    const mux = transport(gatewayAnswer(), { multiplexed: true })
     expect(await fast.open(mux.ssh, plan)).toMatchObject({ openDeferred: false })
-    const cold = transport()
+    const cold = transport(gatewayAnswer())
     expect(await fast.open(cold.ssh, { ...plan, cache: null })).toMatchObject({ openDeferred: false })
     expect([mux.calls, cold.calls]).toEqual([['open'], ['open']])
   })
 
-  test('a recognised gateway: both forwards on the one transport, adopted as opened, no open()', async () => {
-    const port = await controlSocket(gatewayAnswer())
-    const { ssh, calls } = transport()
-    const result = await trySshFastAttach(ssh, { key: 'k', cache: CACHE, openDeferred: true }, viaPorts(port))
+  test('a recognised gateway: the API forward and the relay on the one transport, adopted as opened, no open()', async () => {
+    const { ssh, calls } = transport(gatewayAnswer())
+    const result = await trySshFastAttach(ssh, { key: 'k', cache: CACHE, openDeferred: true }, ports)
 
     expect(result?.gateway.endpoint.instance_id).toBe('gw-1')
-    expect(calls.sort()).toEqual(['adopt', 'forward /home/me/.hermes/gateway.sock', 'forward 9120'])
+    expect(calls.sort()).toEqual(['adopt', 'forward 9120', 'relay'])
+    await result?.gateway.detach()
   })
 
-  test('not recognised: both forwards closed, then the deferred open() runs for the full path', async () => {
-    const port = await controlSocket(gatewayAnswer({ ...IDENTIFY, state: 'stopped' }))
-    const { ssh, calls } = transport()
+  test('not recognised: the API forward closed, then the deferred open() runs for the full path', async () => {
+    const { ssh, calls } = transport(gatewayAnswer({ ...IDENTIFY, state: 'stopped' }))
 
-    expect(await trySshFastAttach(ssh, { key: 'k', cache: CACHE, openDeferred: true }, viaPorts(port))).toBeNull()
+    expect(await trySshFastAttach(ssh, { key: 'k', cache: CACHE, openDeferred: true }, ports)).toBeNull()
     expect(calls.at(-1)).toBe('open')
-    expect(calls).toEqual(expect.arrayContaining(['cancel 9120', 'cancel /home/me/.hermes/gateway.sock']))
-    expect(await trySshFastAttach(ssh, { key: '', cache: null, openDeferred: false }, viaPorts(port))).toBeNull()
+    expect(calls).toContain('cancel 9120')
+    expect(await trySshFastAttach(ssh, { key: '', cache: null, openDeferred: false }, ports)).toBeNull()
   })
 })

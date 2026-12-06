@@ -433,11 +433,6 @@ function withRemoteTimeout(remoteCommand, timeoutSecs = REMOTE_PROBE_TIMEOUT_SEC
 // Bind the local end to 127.0.0.1 ONLY — never 0.0.0.0 — so the tunnel does not
 // re-expose the remote dashboard to the client's LAN.
 function forwardSpec(localPort, remotePort, remoteHost = '127.0.0.1') {
-  // A remote unix socket (OpenSSH streamlocal forward) has a path and no port.
-  if (remotePort == null && /^\/[A-Za-z0-9._/-]+$/.test(String(remoteHost))) {
-    return `127.0.0.1:${localPort}:${remoteHost}`
-  }
-
   return `127.0.0.1:${localPort}:${remoteHost}:${remotePort}`
 }
 
@@ -1281,7 +1276,7 @@ class SshConnection {
   // a deliberate cancel/close) marks the connection unhealthy for isAlive().
   async forward(localPort, remotePort, remoteHost = '127.0.0.1') {
     const spec = forwardSpec(localPort, remotePort, remoteHost)
-    this._logLine(`forwarding 127.0.0.1:${localPort} -> ${remotePort == null ? remoteHost : `${remoteHost}:${remotePort}`}`)
+    this._logLine(`forwarding 127.0.0.1:${localPort} -> ${remoteHost}:${remotePort}`)
 
     if (!this._mux) {
       const args = [

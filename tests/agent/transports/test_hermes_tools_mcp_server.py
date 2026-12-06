@@ -196,3 +196,37 @@ class TestMain:
         monkeypatch.setattr(m, "_build_server", lambda: CrashingServer())
         rc = m.main([])
         assert rc == 1
+
+
+class TestBuildServerDiscovery:
+    def test_tool_with_failing_check_fn_is_not_exposed(self, monkeypatch):
+        """A tool the registry refuses must not be advertised to an MCP client.
+
+        Regression guard: registering every EXPOSED_TOOLS entry unconditionally put this
+        server outside the toolset boundary, so a session that never enabled kanban could
+        still dispatch kanban_create through it.
+        """
+        import asyncio
+        import agent.transports.hermes_tools_mcp_server as m
+
+        monkeypatch.delenv("HERMES_DELEGATED_MCP_SOCKET", raising=False)
+        monkeypatch.delenv("HERMES_DELEGATED_MCP_BOOTSTRAP", raising=False)
+        exposed = m.exposed_tools_available()
+        assert "kanban_create" not in exposed, "kanban must not be exposed where it is not enabled"
+        assert len(exposed) < len(m.EXPOSED_TOOLS), "the gate must actually drop unavailable tools"
+        names = [tool.name for tool in asyncio.run(m._build_server().list_tools())]
+        assert names == exposed
+
+    def test_build_server_populates_available_exposed_schemas(self, monkeypatch):
+        import asyncio
+        import agent.transports.hermes_tools_mcp_server as m
+
+        monkeypatch.delenv("HERMES_DELEGATED_MCP_SOCKET", raising=False)
+        monkeypatch.delenv("HERMES_DELEGATED_MCP_BOOTSTRAP", raising=False)
+        server = m._build_server()
+        tools = asyncio.run(server.list_tools())
+        assert [tool.name for tool in tools] == m.exposed_tools_available()
+        for tool in tools:
+            props = (tool.input_schema or {}).get("properties") or {}
+            assert props, f"{tool.name} has empty properties"
+            assert tool.description and tool.description != f"Hermes {tool.name} tool"

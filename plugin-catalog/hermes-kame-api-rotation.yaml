@@ -1,20 +1,20 @@
 name: hermes-kame-api-rotation
 repo: https://github.com/Kame696/kame-api-rotation-for-hermes
-sha: d51fcad699cd7b5fffcd6c7b002aa5894165c111
+sha: c269926089d819a29fdec57eef9129a5dcf424a6
 subdir: hermes-kame-api-rotation
 description: "Rotates many API keys per provider so rate limits and quota errors never stop your agent: the healthiest key for every call, the next model when one is busy, and a live line in the chat showing what it did."
 title: "KAME API Rotation"
 maintainer: Kame696
 tier: community
 category: models
-requires_hermes: ">=0.21.6"
-version: "1.9.0.6"
-docs_url: "https://github.com/Kame696/kame-api-rotation-for-hermes/blob/d51fcad699cd7b5fffcd6c7b002aa5894165c111/hermes-kame-api-rotation/README.md"
-image: https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/d51fcad699cd7b5fffcd6c7b002aa5894165c111/assets/kame-banner.png
+requires_hermes: ">=0.21.6,<0.27.0"
+version: "1.9.0.7"
+docs_url: "https://github.com/Kame696/kame-api-rotation-for-hermes/blob/c269926089d819a29fdec57eef9129a5dcf424a6/hermes-kame-api-rotation/README.md"
+image: https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/c269926089d819a29fdec57eef9129a5dcf424a6/assets/kame-banner.png
 screenshots:
-  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/d51fcad699cd7b5fffcd6c7b002aa5894165c111/assets/panel-overview.png
-  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/d51fcad699cd7b5fffcd6c7b002aa5894165c111/assets/panel-events.png
-  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/d51fcad699cd7b5fffcd6c7b002aa5894165c111/assets/panel-settings.png
+  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/c269926089d819a29fdec57eef9129a5dcf424a6/assets/panel-overview.png
+  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/c269926089d819a29fdec57eef9129a5dcf424a6/assets/panel-events.png
+  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/c269926089d819a29fdec57eef9129a5dcf424a6/assets/panel-settings.png
 readme: true
 capabilities:
   provides_tools: []
@@ -23,5 +23,6 @@ capabilities:
     - post_api_request
     - on_session_reset
     - pre_llm_call
+    - pre_transcription
   provides_middleware: []
   requires_env: []

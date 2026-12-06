@@ -8,13 +8,16 @@ import os
 import secrets
 import threading
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
 from tools.mcp.auth.coordinator import interactive_login
+from tools.mcp.auth.flows import exception_message, login_connect_timeout
+from tools.mcp.auth.storage import HermesTokenStorage
+from tools.mcp.auth.transaction import OAuthAuthorization
 
 logger = logging.getLogger(__name__)
 
@@ -35,51 +38,29 @@ def probe_with_rollback(
     ``on_commit`` runs right after the configuration is saved: a card install persists its setup
     values there, so they land with the authorization and never before it."""
     from hermes_cli.mcp_config import _oauth_tokens_present, _probe_single_server
-    from tools.mcp.auth.flows import exception_message
-    from tools.mcp.auth import HermesTokenStorage, login_connect_timeout
-    from tools.mcp.auth.coordinator import get_manager
-    manager = get_manager()
-    storage = HermesTokenStorage(server_name)
-    # An attempt that replaced a still-running one starts from that one's half-written files, so
-    # it carries the older attempt's snapshot: the state from before either of them.
-    backup = getattr(flow, "inherited_backup", None) or storage.snapshot()
-    if flow is not None:
-        flow.backup = backup
-    previous_entry = None
+
+    storage = HermesTokenStorage(server_name, hermes_home=hermes_home, requested=cfg, canonical=True)
+    storage.prepare_authorization()
     details: dict[str, Any] = {}
     tools: list = []
     discovery_error = ""
-
-    def undo() -> None:
-        # ``manager.remove`` cleared the pre-attempt tokens, so anything on disk now is this
-        # attempt's grant, and it is not being kept: put the snapshot back. A newer attempt for
-        # the same server owns the token files; an older one must not write over it.
-        if flow is not None and _ACTIVE.get((hermes_home, server_name)) not in (None, flow):
-            return
-        storage.restore(backup)
-        manager.restore_entry(server_name, previous_entry, hermes_home=hermes_home)
-
-    try:
-        previous_entry = manager.remove(server_name, hermes_home=hermes_home)
-        tools = _probe_single_server(
-            server_name, cfg, connect_timeout=login_connect_timeout(cfg), details=details)
-        if not _oauth_tokens_present(server_name):
-            details["initialized"] = False
-            raise _OAuthFlowError(
-                "The server responded, but no OAuth token was obtained — "
-                "this provider may require a manually-registered OAuth client.",
-                failure_class="auth_required",
-            )
-    except Exception as exc:
-        if not details.get("initialized"):
-            undo()
-            raise
-        tools, discovery_error = [], exception_message(exc)
-    try:
-        _commit(server_name, cfg, on_commit, flow)
-    except AttemptCanceled:
-        undo()
-        raise
+    with OAuthAuthorization(storage, hermes_home, server_name, cfg) as authorization:
+        try:
+            tools = _probe_single_server(
+                server_name, cfg, connect_timeout=login_connect_timeout(cfg), details=details)
+            if not _oauth_tokens_present(server_name, cfg=cfg):
+                details["initialized"] = False
+                raise _OAuthFlowError(
+                    "The server responded, but no OAuth token was obtained — "
+                    "this provider may require a manually-registered OAuth client.",
+                    failure_class="auth_required",
+                )
+        except Exception as exc:
+            if not details.get("initialized"):
+                raise
+            tools, discovery_error = [], exception_message(exc)
+        _commit(server_name, cfg, on_commit, flow, authorized_pool=storage.pool_path,
+                authorization=authorization)
     if flow is not None:
         flow.tools = [{"name": t, "description": d} for t, d in tools]
         flow.discovery_error = discovery_error
@@ -115,14 +96,17 @@ def cancel_attempt(flow) -> bool:
     return False
 
 
-def _commit(server_name: str, cfg: dict, on_commit: Optional[Callable[[], None]], flow=None) -> None:
+def _commit(server_name: str, cfg: dict, on_commit: Optional[Callable[[], None]], flow=None, *,
+            authorized_pool: str = "", authorization=None) -> None:
     from hermes_cli.mcp_config import _save_mcp_server
 
     with _COMMIT_GUARD:
         if flow is not None and getattr(flow, "cancelled", False):
             raise AttemptCanceled("canceled")
-        if getattr(flow, "persist_config", True):
-            if not _save_mcp_server(server_name, cfg):
+        with authorization.publish() if authorization is not None else nullcontext():
+            if getattr(flow, "persist_config", True) and not _save_mcp_server(
+                server_name, cfg, authorized_pool=authorized_pool
+            ):
                 raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
         if on_commit is not None:
             on_commit()
@@ -140,12 +124,14 @@ def _reuse_saved_authorization(
     from hermes_cli.mcp_config import _oauth_tokens_present, _probe_single_server
     from tools.mcp.auth import suppress_interactive_oauth
 
-    if not _oauth_tokens_present(server_name):
+
+    if not _oauth_tokens_present(server_name, cfg=cfg):
         return False
     try:
         with suppress_interactive_oauth():
             tools = _probe_single_server(server_name, cfg, connect_timeout=30)
-        _commit(server_name, cfg, on_commit, flow)
+        _commit(server_name, cfg, on_commit, flow,
+                authorized_pool=HermesTokenStorage(server_name, requested=cfg).pool_path)
     except Exception as exc:
         logger.debug("saved authorization for %s was not usable: %s", server_name, exc)
         return False
@@ -340,7 +326,6 @@ def start(
         older = _ACTIVE.get((hermes_home, server_name))
         _ACTIVE[(hermes_home, server_name)] = flow
     if older is not None and not older.worker_done:
-        flow.inherited_backup = getattr(older, "backup", None)
         cancel_attempt(older)
     httpd = choose_callback_receiver(flow, cfg, client_redirect_uri)
     mcp_oauth_sessions.register_flow(flow, httpd=httpd)

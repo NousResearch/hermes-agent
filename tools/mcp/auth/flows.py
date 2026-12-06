@@ -26,9 +26,12 @@ from socketserver import ThreadingMixIn
 from typing import TYPE_CHECKING, Any, Generator
 from urllib.parse import parse_qs, urlparse
 
+from hermes_constants import get_hermes_home
 from tools.mcp.auth.storage import (
     _OAUTH_AVAILABLE,
     HermesTokenStorage,
+    OAuthStorageDetachedError,
+    PoolAuthority,
     _cached_client_info,
     _cached_redirect,
     _get_token_dir,
@@ -1137,10 +1140,12 @@ async def _authorize(client, provider, cfg):
         raise RuntimeError(f"Device authorization failed: {safe_error}")
 
 
-async def login_device(name, server_url, oauth_config):
+async def login_device(name, server_url, oauth_config, *, requested=None):
     from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    cfg, storage = prepare_oauth_config(name, server_url, oauth_config)
+
+    cfg, storage = prepare_oauth_config(name, server_url, oauth_config, requested=requested)
+    authority = PoolAuthority.capture(storage.pool_path, get_hermes_home(), name, requested)
     cfg["_resolved_port"] = cfg.get("redirect_port", 8420)
     provider = HermesMCPOAuthProvider(
         server_url=server_url,
@@ -1159,16 +1164,23 @@ async def login_device(name, server_url, oauth_config):
         raise RuntimeError("Device OAuth response has invalid fields") from None
     except httpx.HTTPError:
         raise RuntimeError("Device OAuth network request failed") from None
-    previous = storage.snapshot()
+    fence = await acquire_refresh_fence(storage._tokens_path())
     try:
-        if provider.context.client_info is not None:
-            await storage.set_client_info(provider.context.client_info)
-        if provider.context.oauth_metadata is not None:
-            storage.save_oauth_metadata(provider.context.oauth_metadata)
-        await storage.set_tokens(tokens)
-    except OSError:
-        storage.restore(previous)
-        raise
+        verdict = authority.revocation()
+        if verdict is not None:
+            raise OAuthStorageDetachedError(f"MCP OAuth '{name}': {verdict[0]}; nothing was saved")
+        previous = storage.snapshot(fence_held=True)
+        try:
+            if provider.context.client_info is not None:
+                await storage.set_client_info(provider.context.client_info)
+            if provider.context.oauth_metadata is not None:
+                storage.save_oauth_metadata(provider.context.oauth_metadata)
+            await storage.set_tokens(tokens)
+        except OSError:
+            storage.restore(previous, fence_held=True)
+            raise
+    finally:
+        release_refresh_fence(fence)
     get_manager().evict(name)
 
 

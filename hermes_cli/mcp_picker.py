@@ -319,7 +319,8 @@ def _act_authenticate(server_name: str, on_reload: Callable[[], None] | None) ->
 def _act_deauthenticate(server_name: str, on_reload: Callable[[], None] | None) -> str:
     from tools.mcp.auth.coordinator import get_manager
 
-    get_manager().remove(server_name)
+    if not get_manager().logout_profile_grant(server_name):
+        raise RuntimeError("This grant is managed by the root profile. Log out there or remove this profile's server.")
     if on_reload is not None:
         on_reload()
     return f"Cleared OAuth tokens for '{server_name}'"

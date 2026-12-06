@@ -285,14 +285,20 @@ export async function openSessionInNewWindow(
 
   // Lazy imports: `./profile` subscribes to the API client on load, so a
   // static import here would drag it into every page that opens windows.
-  const [{ $activeGatewayProfile, normalizeProfileKey }, { $connection }, { isSessionOwnerRoute }] =
-    await Promise.all([import('./profile'), import('./session'), import('./session-request-router')])
+  const [{ $activeGatewayProfile, normalizeProfileKey }, { $connection }, { isSessionOwnerRoute }] = await Promise.all([
+    import('./profile'),
+    import('./session'),
+    import('./session-request-router')
+  ])
 
   await runWindowOpen(async () => {
     // The resolver imports session-states, whose initialization reads this
     // window store. Keep that cycle lazy; an explicit owner needs no resolver.
-    const owner = opts?.ownerRoute ??
-      await (await import('@/app/session/hooks/use-session-actions/utils')).resolveSessionOwner(opts?.parentSessionId || sessionId)
+    const owner =
+      opts?.ownerRoute ??
+      (await (
+        await import('@/app/session/hooks/use-session-actions/utils')
+      ).resolveSessionOwner(opts?.parentSessionId || sessionId))
 
     const profile = normalizeProfileKey(
       isSessionOwnerRoute(owner) ? owner.profile : (owner ?? $activeGatewayProfile.get())

@@ -236,9 +236,7 @@ export function wasFilePathRenamedSince(sinceSeq: number, scopeKey: string, file
 
   return recentFileRenames.some(
     entry =>
-      entry.seq > sinceSeq &&
-      entry.scopeKey === scopeKey &&
-      sameOrDescendantMutationPath(candidate, entry.oldPath)
+      entry.seq > sinceSeq && entry.scopeKey === scopeKey && sameOrDescendantMutationPath(candidate, entry.oldPath)
   )
 }
 

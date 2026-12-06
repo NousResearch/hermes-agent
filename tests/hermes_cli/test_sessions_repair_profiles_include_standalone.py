@@ -145,7 +145,6 @@ def migrated(tmp_path, monkeypatch):
 def test_routing_only_rekey_rewrites_route_keeps_session(migrated):
     """The migrated-store case: rekey --include-standalone renames the routing row in place; the
     session row (already correct) is untouched; a re-run finds nothing."""
-    before = _dump(migrated["wa"] / "state.db")
     report = _report_with(legacy_main="rekey", include_standalone=True)
     rows = [f for f in report["findings"] if f["kind"] == "routing_legacy_main"]
     assert rows and rows[0]["action"] == "rekey route to agent:wa:"
@@ -153,7 +152,6 @@ def test_routing_only_rekey_rewrites_route_keeps_session(migrated):
     db = _store(migrated["wa"])
     try:
         assert session_row(db, "wa-live")["session_key"] == "agent:wa:local:dm:99"
-        routed = [r for r in db.list_gateway_routing_rows()] if hasattr(db, "list_gateway_routing_rows") else []
     finally:
         db.close()
     # The legacy route is gone from the index, renamed in place:
@@ -167,7 +165,32 @@ def test_routing_only_rekey_rewrites_route_keeps_session(migrated):
     assert "agent:wa:local:dm:99" in keys
     follow = _report_with(legacy_main="rekey", include_standalone=True)
     assert not [f for f in follow["findings"] if f["store"] == "wa"], follow["findings"]
-    del before, routed
+
+
+def test_rekey_legacy_main_routing_rows_is_idempotent(tmp_path, monkeypatch):
+    """Calling the routing-rekey verb twice is a no-op the second time: it filters to agent:main:
+    keys, so already-renamed routes drop out of `wanted`."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / ".hermes"
+    root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    from hermes_cli.profiles import create_profile
+    create_profile("wa", no_alias=True, no_skills=True)
+    wa_home = root / "profiles" / "wa"
+    from persistence_assembly import open_profile_repair
+    repair = open_profile_repair(profile_scope(home=wa_home), read_only=False)
+    import time as _time
+    repair.insert_gateway_routing_rows_if_absent(
+        [("", "agent:main:local:dm:55", json.dumps({"session_id": "s1"}), _time.time())])
+    assert repair.rekey_legacy_main_routing_rows(["agent:main:local:dm:55"], "wa") == 1
+    assert repair.rekey_legacy_main_routing_rows(["agent:main:local:dm:55"], "wa") == 0
+    import sqlite3
+    conn = sqlite3.connect(wa_home / "state.db")
+    try:
+        keys = [r[0] for r in conn.execute("SELECT session_key FROM gateway_routing").fetchall()]
+    finally:
+        conn.close()
+    assert keys == ["agent:wa:local:dm:55"]
 
 
 def test_routing_only_report_alone_changes_nothing(migrated):
@@ -185,10 +208,19 @@ def test_routing_only_report_alone_changes_nothing(migrated):
 
 
 def test_routing_only_ask_offers_the_row(migrated, monkeypatch):
-    """ask covers the routing-only rows too: prompted, answered r, route rekeyed."""
-    monkeypatch.setattr("builtins.input", lambda _q: "r")
-    with _captured():
+    """ask covers the routing-only rows too: prompted, answered r, route rekeyed; the prompt
+    shows the pointed session's first user message (the brief follows the entry_json target)."""
+    asked: list[str] = []
+
+    def fake_input(question: str = "") -> str:
+        asked.append(question)
+        return "r"
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    out = _captured()
+    with out:
         assert _run(apply=True, yes=True, legacy_main="ask") == 0
+    assert asked and "first message of wa-live" in asked[0], asked
     import sqlite3
     conn = sqlite3.connect(migrated["wa"] / "state.db")
     try:
@@ -254,6 +286,83 @@ def test_routing_evidence_via_entry_json_session_id(tmp_path, monkeypatch):
     finally:
         conn.close()
     assert "agent:wa:local:dm:55" in keys and "agent:main:local:dm:55" not in keys
+
+
+def test_session_rekey_carries_entry_json_routes_in_one_apply(tmp_path, monkeypatch):
+    """The route key differs from the session's own key but its entry points at it: one --apply
+    rekeys the session AND the route to the profile namespace; the follow-up report is clean."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / ".hermes"
+    root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr("hermes_cli.sessions_cmd_repair_profiles.default_snapshot", lambda store: "snap")
+    from hermes_cli.profiles import create_profile
+    create_profile("wa", no_alias=True, no_skills=True)
+    wa_home = root / "profiles" / "wa"
+    (wa_home / "config.yaml").write_text("gateway:\n  standalone: true\n", encoding="utf-8")
+    db = _store(wa_home)
+    try:
+        seed_session(db, "wa-main", "local", session_key="agent:main:local:dm:88",
+                     chat_id="88", chat_type="dm", profile_name="default", system_prompt="sys",
+                     origin_json=_local_origin("88"))
+        seed_messages(db, "wa-main", {"role": "user", "content": "first message of wa-main"})
+        # A SECOND route whose key differs from the session key but whose entry names the session.
+        db.routing.upsert_routing_entry("agent:main:local:dm:55", json.dumps({
+            "session_id": "wa-main", "session_key": "agent:main:local:dm:55",
+            "origin": json.loads(_local_origin("55")),
+        }), routing_scope="")
+    finally:
+        db.close()
+    report = _report_with(legacy_main="rekey", include_standalone=True)
+    rows = [f for f in report["findings"] if f["kind"] == "legacy_main" and f["store"] == "wa"]
+    assert rows and rows[0].get("action"), report["findings"]
+    assert _run(apply=True, yes=True, legacy_main="rekey", include_standalone=True) == 0
+    import sqlite3
+    conn = sqlite3.connect(wa_home / "state.db")
+    try:
+        skeys = [r[0] for r in conn.execute("SELECT session_key FROM sessions").fetchall()]
+        rkeys = [r[0] for r in conn.execute("SELECT session_key FROM gateway_routing").fetchall()]
+    finally:
+        conn.close()
+    assert "agent:wa:local:dm:88" in skeys and "agent:main:local:dm:88" not in skeys
+    assert "agent:wa:local:dm:55" in rkeys and "agent:main:local:dm:55" not in rkeys
+    follow = _report_with(legacy_main="rekey", include_standalone=True)
+    assert not [f for f in follow["findings"] if f["store"] == "wa"], follow["findings"]
+
+
+def test_routing_row_pointing_at_missing_session_is_report_only(tmp_path, monkeypatch):
+    """A legacy route whose entry names a session this store does not hold: reported, never
+    offered to ask, never rekeyed by --include-standalone, store byte-identical."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    root = tmp_path / ".hermes"
+    root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr("hermes_cli.sessions_cmd_repair_profiles.default_snapshot", lambda store: "snap")
+    from hermes_cli.profiles import create_profile
+    create_profile("wa", no_alias=True, no_skills=True)
+    wa_home = root / "profiles" / "wa"
+    (wa_home / "config.yaml").write_text("gateway:\n  standalone: true\n", encoding="utf-8")
+    db = _store(wa_home)
+    try:
+        # ONLY the routing row: its entry names a session the store never held.
+        db.routing.upsert_routing_entry("agent:main:local:dm:55", json.dumps({
+            "session_id": "ghost", "session_key": "agent:main:local:dm:55",
+            "origin": json.loads(_local_origin("55")),
+        }), routing_scope="")
+    finally:
+        db.close()
+    before = _dump(wa_home / "state.db")
+    for kw in ({"legacy_main": "rekey", "include_standalone": True}, {"legacy_main": "ask"}):
+        report = _report_with(**kw)
+        rows = [f for f in report["findings"] if f["kind"] == "routing_legacy_main"]
+        assert rows and not rows[0].get("action"), report["findings"]
+        assert "absent from this store" in rows[0]["reason"]
+    monkeypatch.setattr("builtins.input",
+                        lambda _q: (_ for _ in ()).throw(AssertionError("prompted!")))
+    with _captured():
+        assert _run(apply=True, yes=True, legacy_main="ask") == 0
+        assert _run(apply=True, yes=True, legacy_main="rekey", include_standalone=True) == 0
+    assert _dump(wa_home / "state.db") == before
 
 
 def test_flag_with_ask_warns_and_still_prompts(island, monkeypatch):

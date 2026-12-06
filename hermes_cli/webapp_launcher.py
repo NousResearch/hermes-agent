@@ -421,14 +421,20 @@ def _config_changes(target: Path, host: str | None, port: int | None) -> tuple[d
 
 
 def _save_config(target: Path, changes: dict) -> str | None:
-    """Write *changes* to *target*'s ``config.yaml`` through the config writer that keeps its comments,
-    order and quoting, and say what changed; why it could not, else None."""
-    from hermes_cli.config_backend import write_config_keys
+    """Write *changes* to *target*'s ``config.yaml`` in ONE write through the config writer that keeps
+    its comments, order and quoting, and say what changed; why it could not, else None. One write, so
+    ``enabled``, ``host`` and ``port`` land together or not at all (a key-by-key write could stop
+    halfway)."""
+    from hermes_cli.config import atomic_config_write, read_user_config_raw
     from hermes_yaml import YAMLError
 
     path = target / "config.yaml"
     try:
-        write_config_keys(path, changes)
+        document = read_user_config_raw(path)
+        block = document.get("webapp")
+        document["webapp"] = {**(block if isinstance(block, dict) else {}),
+                              **{key.split(".", 1)[1]: value for key, value in changes.items()}}
+        atomic_config_write(path, document)
     except (OSError, RuntimeError, ValueError, YAMLError) as exc:  # refused or failed: the file is as it was
         return f"Could not save the Webapp settings in {path}: {exc}"
     if changes.get("webapp.enabled"):
@@ -496,20 +502,51 @@ def _restart_once(target: Path) -> str | None:
     return None
 
 
-def _launch(target: Path, home: Path, *, moved: bool) -> dict | None:
+def _bound_elsewhere(target: Path) -> bool:
+    """Whether *target*'s running gateway does not serve the Webapp where its config now puts it: it
+    serves another port, or another host (``bind_host``, or for a gateway too old to report it the
+    specific ``address``), or the Webapp is unavailable for a reason a restart can fix. Asked when
+    ``--host``/``--port`` already match the config, so a run after a failed restart still restarts."""
+    from gateway.webapp_listener import bind_origin, webapp_settings
+    settings = webapp_settings(target)
+    status = _settled_status(target)
+    if not settings.enabled:
+        return False
+    if status.get("state") == "unavailable":
+        return _restart_applies(status.get("reason"))
+    if status.get("state") != "serving" or not status.get("url"):
+        return False
+    try:
+        port = urlsplit(status["url"]).port
+    except ValueError:
+        return True
+    live = status.get("bind_host")
+    if live is None:
+        return port != settings.port or bind_origin(settings.host, settings.port) != status.get("address")
+    return port != settings.port or _configured_host(live) != settings.host
+
+
+def _configured_host(host: str) -> str | None:
+    """*host* spelled the way the config reader spells ``webapp.host``."""
+    from gateway.webapp_listener import _configured_address
+    return _configured_address({"host": host})[0]
+
+
+def _launch(target: Path, home: Path, *, moved: bool, asked: bool = False) -> dict | None:
     """Start *target*'s gateway and ask it for a launch link; None once a failure is printed. *moved*:
     this run saved another ``webapp.host`` or ``webapp.port``, so a gateway already running restarts
-    first, whatever it serves now: the status it reports names no loopback or wildcard bind, so it
-    cannot tell ``127.0.0.1`` from ``0.0.0.0``, and an unavailable Webapp (a port in use, a bind
-    refused for want of sign-in) is fixed only by that restart. A gateway that started before the
-    Webapp was turned on restarts once and is asked again; when that restart fails, the command says
-    to run it. Never more than one restart."""
+    first, whatever it serves now: an unavailable Webapp (a port in use, a bind refused for want of
+    sign-in) is fixed only by that restart. *asked*: ``--host``/``--port`` were given but the config
+    already had them (an earlier run saved them and its restart failed), so the gateway restarts when
+    it does not serve them (:func:`_bound_elsewhere`). A gateway that started before the Webapp was
+    turned on restarts once and is asked again; when that restart fails, the command says to run it.
+    Never more than one restart."""
     from gateway.webapp_listener import webapp_settings
     try:
         running = moved and _gateway_state(target) != "absent"  # read before _ensure starts one
         _ensure(target)
         restarted = False
-        if running:
+        if running or (asked and not moved and _bound_elsewhere(target)):
             print("The gateway reads webapp.host and webapp.port when it starts. Restarting it to apply them...")
             if (why := _restart_once(target)) is not None:
                 print(f"The restart failed ({why}). Run {RESTART_COMMAND} to serve the Webapp at the new address.")
@@ -540,7 +577,7 @@ def _gated_note(host: str) -> str | None:
             "password, or keep 127.0.0.1 and use an SSH tunnel.")
 
 
-def _save_and_launch(target: Path, home: Path, changes: dict) -> dict | None:
+def _save_and_launch(target: Path, home: Path, changes: dict, *, asked: bool) -> dict | None:
     """Save *changes* (:func:`_config_changes`), then :func:`_launch`; None once a failure is printed.
     Called once the bundle is ready, so a failed build leaves the config as it was."""
     if changes and (failure := _save_config(target, changes)) is not None:
@@ -548,7 +585,7 @@ def _save_and_launch(target: Path, home: Path, changes: dict) -> dict | None:
         return None
     if "webapp.host" in changes and (note := _gated_note(changes["webapp.host"])):
         print(note)
-    return _launch(target, home, moved="webapp.host" in changes or "webapp.port" in changes)
+    return _launch(target, home, moved="webapp.host" in changes or "webapp.port" in changes, asked=asked)
 
 
 def cmd_webapp(args) -> int:
@@ -586,7 +623,7 @@ def cmd_webapp(args) -> int:
     if args.build_only:
         print("Webapp bundle ready.")
         return 0
-    if (response := _save_and_launch(target, home, changes)) is None:
+    if (response := _save_and_launch(target, home, changes, asked=host is not None or port is not None)) is None:
         return 1
     if not response.get("ok"):
         return _explain_refused_launch(target, response)

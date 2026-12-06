@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 357
+   "undecided": 358
   },
   "rpc": {
    "authority": 117,
@@ -92,6 +92,7 @@
   {"current_path": "hermes_cli.web_routers.files:fs_list", "decision": "undecided", "handler": "GET /api/fs/list", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_read_data_url", "decision": "undecided", "handler": "GET /api/fs/read-data-url", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_read_text", "decision": "undecided", "handler": "GET /api/fs/read-text", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.files:fs_stat", "decision": "undecided", "handler": "GET /api/fs/stat", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.gateway_connections:list_connections; surface: gateway_connections", "decision": "undecided", "handler": "GET /api/gateway-connections", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.gateway_connections_reach:oauth_status; surface: gateway_connections", "decision": "undecided", "handler": "GET /api/gateway-connections/{connection_id}/oauth", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.gateway_connections_reach:ssh_status; surface: gateway_connections", "decision": "undecided", "handler": "GET /api/gateway-connections/{connection_id}/ssh", "kind": "http", "ref": ""},

@@ -954,12 +954,27 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
     }
   })
 
-  it('passes the secondary pop-out URL owner on manual Retry even when a conflicting hub hint exists', () => {
+  it('passes the secondary pop-out URL owner on manual Retry on the browser host only', () => {
     const resumeSession = vi.fn(async () => undefined)
     window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=research#/m1')
     setSessionOwnerHint('m1', { connectionId: 'local', mode: 'local', profile: 'default' })
 
     try {
+      // Native Electron keeps the prior resumeSession(sessionId, true) call.
+      delete window.document.documentElement.dataset.hermesDesktopHost
+      const { unmount } = render(
+        <ResumeExhaustedOverlay
+          onRetryResume={sessionId => retryManualRouteResume(resumeSession, sessionId)}
+          sessionId="m1"
+        />
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(resumeSession).toHaveBeenLastCalledWith('m1', true)
+      unmount()
+
+      // Browser Webapp pins manual Retry to the relayed secondary pop-out URL owner.
+      window.document.documentElement.dataset.hermesDesktopHost = 'browser'
       render(
         <ResumeExhaustedOverlay
           onRetryResume={sessionId => retryManualRouteResume(resumeSession, sessionId)}
@@ -969,8 +984,9 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
 
-      expect(resumeSession).toHaveBeenCalledWith('m1', true, { connectionId: 'mini', profile: 'research' })
+      expect(resumeSession).toHaveBeenLastCalledWith('m1', true, { connectionId: 'mini', profile: 'research' })
     } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
       _resetSessionOwnerHintsForTests({ storage: true })
       window.history.replaceState(null, '', '/#/')
     }

@@ -42,6 +42,16 @@ def _preview_name(name: str) -> str:
     return name[:80] + "..." if len(name) > 80 else name
 
 
+def _reset_thinking_ladder(agent: Any) -> None:
+    """Tool-error feedback is new input: give a later reasoning-only reply fresh reminders and
+    its one plain retry, as a landed tool call does (turn_tool_round). Once per stall: a model
+    cycling between reasoning-only replies and broken tool calls must still reach the end."""
+    if getattr(agent, "_thinking_prefill_retries", 0) and not getattr(agent, "_tool_error_ladder_reset", False):
+        agent._tool_error_ladder_reset = True
+        agent._thinking_prefill_retries = 0
+        agent._empty_content_retries = 0
+
+
 def _append_tool_error_results(messages, tool_calls, content_for) -> None:
     """One tool-role result per call so every tool_call keeps a matching result."""
     for tc in tool_calls:
@@ -174,6 +184,7 @@ def validate_tool_calls(
             ))
 
         append_message(messages, agent._build_assistant_message(assistant_message, finish_reason))
+        _reset_thinking_ladder(agent)
         # See _invalid_tool_name_error_content for the blank-name anti-priming rationale (#47967).
         _append_tool_error_results(
             messages, tool_calls,
@@ -247,6 +258,7 @@ def validate_tool_calls(
         # Using tool results (not user messages) preserves role alternation.
         agent._buffer_vprint("⚠️  Injecting recovery tool results for invalid JSON...")
         agent._invalid_json_retries = 0  # Reset for next attempt
+        _reset_thinking_ladder(agent)
         # Append the assistant message with its (broken) tool_calls, then one
         # error result per call.
         append_message(messages, agent._build_assistant_message(assistant_message, finish_reason))

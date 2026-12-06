@@ -662,6 +662,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             filtering={filtering}
             hasMore={agentHasMore}
             headerAction={noGroupChats ? <PortalNewGroupChatAction variant="chat-plus" /> : undefined}
+            onNewSessionSplit={props.onNewSessionSplit}
             onResumeSession={shared.onResumeSession}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
             pinnedKeys={shared.pinnedIds}
@@ -763,6 +764,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                       agent={agent}
                       allAgentSessionIds={allAgentSessionIds}
                       gatewayOpen={gatewayState === 'open'}
+                      onNewSessionSplit={props.onNewSessionSplit}
                       owner={owner}
                       projectCounts={projectCounts}
                       projectFailed={projectFailed}

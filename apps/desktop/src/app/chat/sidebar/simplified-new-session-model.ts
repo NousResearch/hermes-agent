@@ -1,9 +1,21 @@
+import { mainChatOccupied } from '@/app/open-session'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
 import { agentKey, sessionAgentKey, type SimplifiedAgent } from './use-simplified-agents'
+
+/** Whether a New-chat entry point stacks its fresh draft as a tab instead of taking the main
+ *  chat: a ⌘/⌃-modified click always stacks, and a plain click stacks once main already holds a
+ *  chat — classic's workspace "+" rule (HADESK-437). */
+export function newChatOpensNewTab(event?: null | { ctrlKey?: boolean; metaKey?: boolean }): boolean {
+  return (
+    Boolean(event?.metaKey || event?.ctrlKey) ||
+    mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get())
+  )
+}
 
 export function startSimplifiedAgentSession(
   agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>,

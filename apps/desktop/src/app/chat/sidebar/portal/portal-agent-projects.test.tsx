@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { NewSessionSplitHandler } from '@/app/chat/new-session-drag'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
@@ -23,6 +24,8 @@ import {
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import { $startWorkSessionRequest } from '@/store/projects'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type { SimplifiedAgent } from '../use-simplified-agents'
@@ -54,6 +57,7 @@ function renderProjectList(opts: {
   onResume?: (id: string, row: SessionInfo) => void
   gatewayOpen?: boolean
   sessionsByProject?: ReadonlyMap<string, SessionInfo[]>
+  onNewSessionSplit?: NewSessionSplitHandler
   wrapper?: (props: { children: React.ReactNode }) => React.ReactElement
 }) {
   const owner = opts.owner ?? remoteOwner
@@ -95,6 +99,7 @@ function renderProjectList(opts: {
         agent={opts.agent ?? remoteAgent}
         allAgentSessionIds={[]}
         gatewayOpen={opts.gatewayOpen ?? true}
+        onNewSessionSplit={opts.onNewSessionSplit}
         owner={owner}
         projectCounts={projectCounts}
         projectFailed={projectFailed}
@@ -126,10 +131,16 @@ beforeEach(() => {
   $portalProjectSessions.set({})
   $portalProjectOrderByAgent.set({})
   requestGatewayForAgent.mockReset()
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  $startWorkSessionRequest.set(null)
 })
 
 afterEach(() => {
   cleanup()
+  $activeSessionId.set(null)
+  $selectedStoredSessionId.set(null)
+  $startWorkSessionRequest.set(null)
 })
 
 describe('PortalAgentProjects (HADESK-230)', () => {
@@ -350,6 +361,76 @@ describe('PortalAgentProjects (HADESK-230)', () => {
         15_000
       )
     })
+  })
+})
+
+describe('PortalAgentProjects New chat (HADESK-437)', () => {
+  const projectWithPath = () =>
+    mergeBackendPortalProjects(remoteOwner, [
+      {
+        created_at: 100,
+        folders: [{ is_primary: true, path: '/srv/alpha' }],
+        id: 'p_alpha',
+        name: 'Alpha',
+        primary_path: '/srv/alpha'
+      }
+    ])
+
+  it('takes the main chat when the project New chat is clicked and main is empty', () => {
+    projectWithPath()
+    renderProjectList({})
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+  })
+
+  it('opens the project New chat as a tab once main already holds a chat', () => {
+    projectWithPath()
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      cwd: '/srv/alpha',
+      profile: 'default',
+      route: { connectionId: 'ham', profile: 'default' }
+    })
+    expect($startWorkSessionRequest.get()).toBeNull()
+  })
+
+  it('opens a pathless project’s New chat as a tab with its agent and armed project', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    createPortalProject(localOwner, 'Local scratch')
+    $selectedStoredSessionId.set('open-chat')
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ agent: { ...remoteAgent, connectionId: null }, onNewSessionSplit, owner: localOwner })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Local scratch' }))
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      profile: 'default'
+    })
+  })
+
+  it('always opens a new tab on a ⌘/⌃-click, even with an empty main', () => {
+    projectWithPath()
+    const onNewSessionSplit = vi.fn()
+    renderProjectList({ onNewSessionSplit })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }), { ctrlKey: true })
+
+    expect(onNewSessionSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      claimPendingProject: true,
+      cwd: '/srv/alpha',
+      profile: 'default',
+      route: { connectionId: 'ham', profile: 'default' }
+    })
+    expect($startWorkSessionRequest.get()).toBeNull()
   })
 })
 

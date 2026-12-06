@@ -95,16 +95,43 @@ export function GatewayAutostartCheckbox({
   checked,
   className,
   disabled,
-  onChange
+  onChange,
+  variant = 'card'
 }: {
   checked: boolean
   className?: string
   disabled?: boolean
   onChange: (checked: boolean) => void
+  /** `card` fits structured modal forms (SetupGuide); `inline` blends quietly into bare splash screens. */
+  variant?: 'card' | 'inline'
 }) {
   const { t } = useI18n()
   const copy = t.gatewayAutostart
   const id = useId()
+
+  if (variant === 'inline') {
+    return (
+      <div className={cn('grid justify-items-center gap-1', disabled && 'pointer-events-none opacity-60', className)}>
+        <label className="inline-flex cursor-pointer select-none items-center gap-2.5" htmlFor={id}>
+          <Switch
+            aria-describedby={`${id}-description`}
+            aria-labelledby={`${id}-title`}
+            checked={checked}
+            disabled={disabled}
+            id={id}
+            onCheckedChange={next => onChange(next === true)}
+            size="xs"
+          />
+          <span className="text-xs font-medium text-foreground/85" id={`${id}-title`}>
+            {copy.title}
+          </span>
+        </label>
+        <p className="text-[11px] leading-snug text-muted-foreground/80" id={`${id}-description`}>
+          {copy.description}
+        </p>
+      </div>
+    )
+  }
 
   return (
     <label

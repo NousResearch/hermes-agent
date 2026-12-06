@@ -496,15 +496,6 @@ export function FreeTierReadyPanel({
         <p className="font-mono text-xs text-muted-foreground">{copy.readyCaption}</p>
       </div>
 
-      {autostart.offered && (
-        <GatewayAutostartCheckbox
-          checked={autostart.keepRunning}
-          className="max-w-[25rem]"
-          disabled={leaving}
-          onChange={autostart.setKeepRunning}
-        />
-      )}
-
       <div
         className={cn(
           'grid justify-items-center gap-2 transition duration-[360ms] ease-out',
@@ -514,27 +505,38 @@ export function FreeTierReadyPanel({
         <Button onClick={() => void onDismiss(() => void autostart.apply())} type="button">
           {copy.begin}
         </Button>
-        <Button
-          onClick={() =>
-            void onDismiss(() => {
-              void autostart.apply()
-              openFreeTierSignIn()
-            })
-          }
-          size="xs"
-          type="button"
-          variant="text"
-        >
-          {copy.signInInstead}
-        </Button>
-        <Button
-          onClick={() => void onDismiss(() => startManualOnboarding(null))}
-          size="xs"
-          type="button"
-          variant="text"
-        >
-          {copy.otherProviders}
-        </Button>
+        {autostart.offered && (
+          <GatewayAutostartCheckbox
+            checked={autostart.keepRunning}
+            className="mt-4"
+            disabled={leaving}
+            onChange={autostart.setKeepRunning}
+            variant="inline"
+          />
+        )}
+        <div className="mt-2 grid justify-items-center gap-1">
+          <Button
+            onClick={() =>
+              void onDismiss(() => {
+                void autostart.apply()
+                openFreeTierSignIn()
+              })
+            }
+            size="xs"
+            type="button"
+            variant="text"
+          >
+            {copy.signInInstead}
+          </Button>
+          <Button
+            onClick={() => void onDismiss(() => startManualOnboarding(null))}
+            size="xs"
+            type="button"
+            variant="text"
+          >
+            {copy.otherProviders}
+          </Button>
+        </div>
       </div>
     </div>
   )

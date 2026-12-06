@@ -32,10 +32,14 @@ export default function Welcome() {
         </p>
       </div>
 
-      <HackeryButton className="mt-7" label="Install" onClick={() => void startInstall()} />
+      <HackeryButton
+        className="mt-7 border-primary/45 bg-primary/[0.06] hover:border-primary/80 hover:bg-primary/[0.12]"
+        label="Install"
+        onClick={() => void startInstall()}
+      />
 
       <label
-        className="mt-10 flex w-full max-w-[26rem] cursor-pointer select-none items-center justify-between gap-4 rounded-xl border border-foreground/15 bg-foreground/[0.04] px-4 py-3 text-left transition-colors hover:border-foreground/25 hover:bg-foreground/[0.07]"
+        className="mt-10 flex w-full max-w-[26rem] cursor-pointer select-none items-center justify-between gap-4 rounded-xl border border-foreground/12 bg-foreground/[0.03] px-4 py-3 text-left transition-colors hover:border-foreground/22 hover:bg-foreground/[0.06]"
         htmlFor={autostartId}
       >
         <span className="flex min-w-0 flex-col gap-0.5">

@@ -122,7 +122,14 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
   const [busy, setBusy] = useState(false)
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [sawPreferences, setSawPreferences] = useState(step === 'preferences')
   const autostart = useGatewayAutostartOffer(scope.connectionId)
+
+  useEffect(() => {
+    if (step === 'preferences') {
+      setSawPreferences(true)
+    }
+  }, [step])
 
   const check = useCallback(async () => {
     setChecking(true)
@@ -281,6 +288,16 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
                 ))}
               </div>
             </div>
+            {autostart.offered && (
+              <div className="grid gap-2">
+                <h2 className="font-medium">{t.gatewayAutostart.sectionTitle}</h2>
+                <GatewayAutostartCheckbox
+                  checked={autostart.keepRunning}
+                  disabled={busy}
+                  onChange={autostart.setKeepRunning}
+                />
+              </div>
+            )}
             <p className="text-sm text-muted-foreground">{copy.privacy}</p>
             {consent?.decided === false && (
               <div className="grid gap-3">
@@ -324,7 +341,7 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
                 {copy.check}
               </Button>
             </div>
-            {autostart.offered && (
+            {autostart.offered && !sawPreferences && (
               <GatewayAutostartCheckbox
                 checked={autostart.keepRunning}
                 className="mt-1"

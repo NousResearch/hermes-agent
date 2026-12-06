@@ -26,6 +26,8 @@ import { useStatusSnapshot } from '../../shell/hooks/use-status-snapshot'
 import { GatewayAutostartSetting, useGatewayAutostartShown } from '../gateway-autostart-setting'
 import { SettingsContent } from '../primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview, SettingsPageDescription } from '../settings-card'
+import { SETTING_IDS, settingElementId } from '../settings-manifest'
+import { useSettingDeepLink } from '../use-setting-deep-link'
 
 import { SystemStatusItemsContext } from './status-items-context'
 
@@ -142,7 +144,6 @@ function SystemStatusSection() {
   const statusItems = useContext(SystemStatusItemsContext)
   const { inferenceStatus, statusSnapshot } = useSystemStatus()
   const [restarting, setRestarting] = useState(false)
-  const autostartShown = useGatewayAutostartShown()
 
   const machineName = agents.find(agent => agent.connectionId === owner)?.gateway ?? cc.thisDevice
   const gatewayOpen = gatewayState === 'open'
@@ -227,11 +228,6 @@ function SystemStatusSection() {
           {statusItems && <div className="border-t border-(--portal-stroke-hairline) pt-3">{statusItems}</div>}
         </div>
       </SettingsCard>
-      {autostartShown && (
-        <SettingsCard>
-          <GatewayAutostartSetting />
-        </SettingsCard>
-      )}
     </SettingsGroup>
   )
 }
@@ -329,8 +325,11 @@ const LOGS_ANCHOR = 'logs'
 export function SystemSettings() {
   const { t } = useI18n()
   const cc = t.commandCenter
+  const autostartShown = useGatewayAutostartShown()
   const { hash, key } = useLocation()
   const [logsOpen, setLogsOpen] = useState(hash === `#${LOGS_ANCHOR}`)
+
+  useSettingDeepLink('system')
 
   useEffect(() => {
     if (hash !== `#${LOGS_ANCHOR}`) {
@@ -348,6 +347,15 @@ export function SystemSettings() {
       <SettingsPageDescription>{cc.sectionEntries.system.detail}</SettingsPageDescription>
       <SettingsOverview>
         <SystemStatusSection />
+        {autostartShown && (
+          <SettingsGroup title={t.gatewayAutostart.sectionTitle}>
+            <SettingsCard>
+              <div id={settingElementId(SETTING_IDS.system.gatewayAutostart)}>
+                <GatewayAutostartSetting />
+              </div>
+            </SettingsCard>
+          </SettingsGroup>
+        )}
         <SettingsGroup title={cc.troubleshooting}>
           <SettingsCard>
             <div className="global-settings-card-body py-4">

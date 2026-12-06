@@ -452,6 +452,19 @@ export const SETTINGS_MANIFEST = {
       subpage: 'connection',
       keywords: ['diagnostics', 'logs', 'debug', 'report', 'troubleshoot'],
       copy: t => ({ label: t.settings.gateway.diagnostics, description: t.settings.gateway.diagnosticsDesc })
+    },
+    gatewayAutostart: {
+      available: portal => !portal && Boolean(window.hermesDesktop?.gatewayService),
+      subpage: 'connection',
+      keywords: ['login', 'startup', 'boot', 'autostart', 'background', 'service', 'gateway', 'mobile', 'routines'],
+      copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.description })
+    }
+  },
+  system: {
+    gatewayAutostart: {
+      available: portal => portal && Boolean(window.hermesDesktop?.gatewayService),
+      keywords: ['login', 'startup', 'boot', 'autostart', 'background', 'service', 'gateway', 'mobile', 'routines'],
+      copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.description })
     }
   },
   about: {

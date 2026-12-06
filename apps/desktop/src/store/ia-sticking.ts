@@ -16,10 +16,23 @@ import { $recordsIaMetrics } from './shell-policy'
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
 
+/** A tool result arrives parsed or as its JSON text, depending on the emitter. */
+function outcomeOf(result: unknown): Record<string, unknown> {
+  if (typeof result !== 'string') {
+    return record(result)
+  }
+
+  try {
+    return record(JSON.parse(result))
+  } catch {
+    return {}
+  }
+}
+
 /** The skills a finished `skill_manage` call created: its single `create`, or a batch's created rows.
  *  A failed, refused or staged (awaiting approval) call created none. */
 export function createdSkillNames(args: unknown, result: unknown): string[] {
-  const outcome = record(result)
+  const outcome = outcomeOf(result)
 
   if (outcome.success !== true || outcome.staged === true) {
     return []

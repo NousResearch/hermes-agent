@@ -183,6 +183,49 @@ async def test_the_editors_own_pick_projected_before_the_mutation_answers_is_har
 
 
 @pytest.mark.asyncio
+async def test_the_owners_echo_after_the_mutation_answers_still_reaches_the_editor():
+    """The owner publishes ``session.info`` on its event stream, so the echo can land AFTER
+    ``session.mutate`` answers. Recording the target in ``_modes`` inside the pick made that echo look
+    like "no change", so the ``current_mode_update`` was never sent: the editor kept drawing the old
+    mode while the owner had already applied the new one (``SetSessionModeResponse`` carries no
+    state, so that frame is the only read-back an ACP client has)."""
+    async def rpc(method, **params):
+        if method == 'session.resume':
+            return {'revision': 3, 'execution_generation': 7}
+        return {'session_id': 's', 'operation': 'edit_policy', 'revision': 4,
+                'edit_approval_policy': params['payload']['policy']}
+
+    agent = _agent(rpc)
+    agent._modes['s'] = 'default'
+    await agent.set_session_mode('dont_ask', 's')
+    shown = [call.kwargs['update'] for call in agent._conn.session_update.await_args_list]
+    assert shown == [], 'the pick itself has nothing to report: the owner has not echoed yet'
+    await agent._project({'session_id': 's', 'type': 'session.info',
+                          'payload': {'edit_approval_policy': 'session'}})
+    shown = [call.kwargs['update'] for call in agent._conn.session_update.await_args_list]
+    assert [(u.session_update, u.current_mode_id) for u in shown] == [('current_mode_update', 'dont_ask')], shown
+    assert agent._modes['s'] == 'dont_ask'
+
+
+@pytest.mark.asyncio
+async def test_the_config_option_reply_carries_the_committed_policy():
+    """The config-option reply is the picker's read-back, so it carries the policy the owner committed
+    rather than the mode the pick asked for — the echo can still be in flight when it is built."""
+    async def rpc(method, **params):
+        if method == 'session.info':
+            return {'session_id': 's', 'edit_approval_policy': 'session'}
+        if method == 'session.resume':
+            return {'revision': 3, 'execution_generation': 7}
+        return {'session_id': 's', 'operation': 'edit_policy', 'revision': 4}
+
+    agent = _agent(rpc)
+    agent._modes['s'] = 'default'
+    reply = await agent.set_config_option('edit_approval_policy', 's', 'session')
+    edits = next(option for option in reply.config_options if option.id == 'edit_approval_policy')
+    assert edits.current_value == 'session'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('pick', [lambda a: a.set_session_mode('dont_ask', 's'),
                                   lambda a: a.set_config_option('edit_approval_policy', 's', 'session')])
 async def test_a_mode_pick_during_a_turn_is_refused_with_the_reason(pick):

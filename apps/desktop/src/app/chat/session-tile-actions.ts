@@ -63,8 +63,10 @@ import {
 } from '../session/hooks/use-prompt-actions/rewind'
 import {
   beginStop,
+  claimStopRetry,
   clearStoppedTurnPanels,
   finishStop,
+  offerStopRetry,
   revertStoppedTurn,
   stopInterruptParams
 } from '../session/hooks/use-prompt-actions/stop-turn'
@@ -387,16 +389,25 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
       }
     } catch (err) {
       const { before, stopped } = attempt
+      let retry = false
 
-      // The agent is still working: the tile reads running again, with a Retry. Not when the turn
-      // settled (or another Stop began) meanwhile: that state is newer than this Stop's.
+      // The agent is still working: the tile reads running again, with a Retry for that same turn
+      // only. Not when the turn settled (or another Stop began) meanwhile: that state is newer.
       if (finishStop(attempt, readState()) && before && stopped) {
-        update(current => revertStoppedTurn(current, before, stopped))
+        const reverted = update(current => revertStoppedTurn(current, before, stopped))
+        retry = offerStopRetry(attempt, reverted)
       }
 
-      notifyError(err, copy.stopFailed, {
-        action: { label: copy.stopRetry, onClick: () => void cancelRunRef.current() }
-      })
+      const onRetry = () => {
+        // A tile rebound to another runtime since the refusal shows another chat's turn.
+        const current = runtimeIdRef.current === sessionId ? update(state => state) : undefined
+
+        if (claimStopRetry(attempt, current)) {
+          void cancelRunRef.current()
+        }
+      }
+
+      notifyError(err, copy.stopFailed, retry ? { action: { label: copy.stopRetry, onClick: onRetry } } : {})
     }
   }, [bindRecoveredRuntime, copy.stopFailed, copy.stopRetry, readState, requestSessionGateway, update])
 

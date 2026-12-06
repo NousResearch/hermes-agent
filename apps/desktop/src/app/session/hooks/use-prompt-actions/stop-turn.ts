@@ -46,6 +46,11 @@ export interface StopAttempt {
 // settlement retires it, so a Stop refused after the turn finished cannot read it running again.
 const pendingStops = new Map<string, StopAttempt>()
 
+// The refused Stop whose Retry is still on offer, by runtime id: the turn it rolled back. The Retry
+// names that turn, never the chat: the turn settling or a newer Stop withdraws it, so a later click
+// cannot reach the next turn (the gateway's interrupt targets whichever generation runs then).
+const retryableStops = new Map<string, StopAttempt>()
+
 /** Write the stopped state through `update` and own it until the gateway answers or the turn settles. */
 export function beginStop(
   sessionId: string,
@@ -60,13 +65,42 @@ export function beginStop(
     return attempt.stopped
   })
   pendingStops.set(sessionId, attempt)
+  retryableStops.delete(sessionId)
 
   return attempt
 }
 
-/** The session's turn settled (`message.complete`): no Stop still in flight may roll it back. */
+/** The session's turn settled (`message.complete`): no Stop still in flight may roll it back, and no
+ *  refused Stop's Retry may stop the turn that follows. */
 export function retireStop(sessionId: string): void {
   pendingStops.delete(sessionId)
+  retryableStops.delete(sessionId)
+}
+
+/** A refusal rolled `attempt`'s turn back to `current`: whether its Retry is on offer. Only for a
+ *  turn that still runs; the Retry then stays bound to that turn ({@link claimStopRetry}). */
+export function offerStopRetry(attempt: StopAttempt, current: ClientSessionState | undefined): boolean {
+  if (!current?.busy) {
+    return false
+  }
+
+  retryableStops.set(attempt.sessionId, attempt)
+
+  return true
+}
+
+/** The Retry of `attempt` was clicked: true, once, while the turn it was offered for still runs (not
+ *  settled, not superseded by another Stop, and `current` is still that turn). A no-op otherwise. */
+export function claimStopRetry(attempt: StopAttempt, current: ClientSessionState | undefined): boolean {
+  if (retryableStops.get(attempt.sessionId) !== attempt) {
+    return false
+  }
+
+  retryableStops.delete(attempt.sessionId)
+
+  // A turn that ended by a path with no `message.complete` (a settling `session.info`) cleared its
+  // start; the next turn stamps its own.
+  return Boolean(current?.busy) && current?.turnStartedAt === attempt.before?.turnStartedAt
 }
 
 /** The gateway answered `attempt`. True when it still owns the session's stopped state: no settle,

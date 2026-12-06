@@ -12,6 +12,8 @@ import { $notifications, clearNotifications } from '@/store/notifications'
 import { $sessionTiles, setSessionTileDelegate } from '@/store/session-states'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
 
+import { retireStop } from '../session/hooks/use-prompt-actions/stop-turn'
+
 import { MAIN_COMPOSER_SCOPE } from './composer/scope'
 import { useSessionTileActions } from './session-tile-actions'
 
@@ -115,4 +117,38 @@ describe('session tile Stop', () => {
     expect(requestGateway).toHaveBeenCalledTimes(2)
     expect(state).toMatchObject({ busy: false, interrupted: true })
   })
+
+  // The tile's Retry, like the main chat's, names the turn it was offered for: once that turn settled
+  // (by its completion or a settling snapshot) and the owner started the next one, it stops nothing.
+  it.each(['message.complete', 'settling snapshot'])(
+    'a Retry offered for a turn that settled (%s) leaves the next turn running',
+    async edge => {
+      state = { ...state, turnStartedAt: 7 }
+      requestGateway.mockRejectedValueOnce(new Error('gateway unreachable'))
+      const { result } = renderTile()
+
+      await act(async () => {
+        await result.current.cancelRun()
+      })
+
+      const toast = $notifications.get().at(-1)
+
+      expect(toast?.action?.label).toBe('Retry')
+
+      if (edge === 'message.complete') {
+        retireStop(RUNTIME)
+      }
+
+      // Turn 7 settled (its start cleared) and the owner's drain started turn 8.
+      state = { ...state, busy: true, streamId: 'a2', turnStartedAt: 8 }
+      requestGateway.mockResolvedValue({})
+      await act(async () => {
+        toast?.action?.onClick()
+        await Promise.resolve()
+      })
+
+      expect(requestGateway).toHaveBeenCalledTimes(1)
+      expect(state).toMatchObject({ busy: true, streamId: 'a2' })
+    }
+  )
 })

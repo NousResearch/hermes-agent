@@ -110,7 +110,10 @@ describe('main chat Stop', () => {
 
     await handle.cancelRun()
 
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, hold_queue: true })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', {
+      session_id: RUNTIME_SESSION_ID,
+      hold_queue: true
+    })
   })
 
   it('leaves a turn that settled while its Stop was pending settled when that Stop is refused', async () => {
@@ -195,4 +198,61 @@ describe('main chat Stop', () => {
     expect($busy.get()).toBe(true)
     expect(handle.state()).toMatchObject({ busy: true })
   })
+  // Every order of the refusal against the stopped turn settling and the next turn starting: the
+  // Retry stops the turn it was offered for while that turn runs, and is a no-op once it is over.
+  it.each([
+    [['refuse']],
+    [['refuse', 'settle']],
+    [['refuse', 'settle', 'next']],
+    [['settle', 'refuse']],
+    [['settle', 'refuse', 'next']],
+    [['settle', 'next', 'refuse']]
+  ] satisfies [('next' | 'refuse' | 'settle')[]][])(
+    "a refused Stop's Retry stops only the turn it was offered for: %j",
+    async steps => {
+      let refuse: (error: Error) => void = () => undefined
+      let pending = true
+
+      const requestGateway = vi.fn((method: string) => {
+        if (method === 'session.interrupt' && pending) {
+          pending = false
+
+          return new Promise<never>((_resolve, reject) => (refuse = reject))
+        }
+
+        return Promise.resolve({} as never)
+      })
+
+      const handle = await mountRunning(requestGateway)
+      const stopping = handle.cancelRun()
+
+      for (const step of steps) {
+        if (step === 'refuse') {
+          refuse(new Error('gateway unreachable'))
+          await stopping
+        } else if (step === 'settle') {
+          handle.handleEvent({
+            type: 'message.complete',
+            session_id: RUNTIME_SESSION_ID,
+            payload: { text: 'done' }
+          } as never)
+        } else {
+          // The owner's drain starts the next queued message.
+          handle.handleEvent({ type: 'message.start', session_id: RUNTIME_SESSION_ID, payload: {} })
+          handle.handleEvent({ type: 'message.delta', session_id: RUNTIME_SESSION_ID, payload: { text: 'next' } })
+        }
+      }
+
+      $notifications
+        .get()
+        .find(note => note.action?.label === 'Retry')
+        ?.action?.onClick()
+      await new Promise(resolve => setTimeout(resolve, 0))
+
+      const interrupts = requestGateway.mock.calls.filter(([method]) => method === 'session.interrupt')
+      const stoppedTurnStillRuns = !steps.includes('settle')
+
+      expect(interrupts).toHaveLength(stoppedTurnStillRuns ? 2 : 1)
+    }
+  )
 })

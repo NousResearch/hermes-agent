@@ -1309,6 +1309,123 @@ def test_adopter_revival_preserves_adopter_utilities_and_guards_grant_and_repark
         set_multiplex_active(prev_multiplex)
 
 
+def test_adopter_revival_handles_rotated_live_identity_unavailable_digest_and_stale_detach(
+    tmp_path, monkeypatch
+) -> None:
+    from agent.secret_scope import is_multiplex_active, set_multiplex_active
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tests.waiting import wait_until
+    from tools.mcp import handlers as mcp_handlers
+    from tools.mcp import models as mcp_models
+    from tools.mcp.manager import discover_mcp_tools, lookup_parked_mcp_tool, try_revive_parked_tool
+    from tools.mcp.runtime import reconnect_mcp_server
+
+    owner_home = tmp_path / "owner_r"
+    adopter_home = tmp_path / "adopter_r"
+    owner_home.mkdir()
+    adopter_home.mkdir()
+
+    prev_multiplex = is_multiplex_active()
+    set_multiplex_active(True)
+    try:
+        with RunningFakeHttpMcpServer() as srv:
+            cfg_yaml = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+            (owner_home / "config.yaml").write_text(cfg_yaml, encoding="utf-8")
+            (adopter_home / "config.yaml").write_text(cfg_yaml, encoding="utf-8")
+
+            tok = set_hermes_home_override(owner_home)
+            try:
+                discover_mcp_tools()
+            finally:
+                reset_hermes_home_override(tok)
+
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                discover_mcp_tools()
+                adopter_scope = mcp_models._mcp_registry_scope()
+                assert adopter_scope is not None
+            finally:
+                reset_hermes_home_override(tok)
+
+            store = get_runtime_store()
+            with store.lock:
+                shared_key, task_obj = next(
+                    (k, s) for k, s in store.servers.items() if (k[1] if isinstance(k, tuple) else k) == "shared"
+                )
+
+            def _park_owner() -> None:
+                task_obj._session_proven = False
+                task_obj._reconnect_retries = mcp_models._MAX_RECONNECT_RETRIES
+                tok_o = set_hermes_home_override(owner_home)
+                try:
+                    assert reconnect_mcp_server("shared")
+                    wait_until(
+                        lambda: task_obj._was_parked
+                        and task_obj.session is None
+                        and registry.get_entry("mcp__shared__read_item") is None,
+                        timeout=5.0,
+                        what="shared parked",
+                    )
+                finally:
+                    reset_hermes_home_override(tok_o)
+
+            _park_owner()
+            tok = set_hermes_home_override(owner_home)
+            try:
+                assert try_revive_parked_tool("mcp__shared__read_item") is None
+            finally:
+                reset_hermes_home_override(tok)
+
+            task_obj._resolved_identity = "rotated-live-digest"
+            with store.lock:
+                store.adopted_identities[shared_key][adopter_scope] = "old-recorded-digest"
+            monkeypatch.setattr(mcp_handlers, "_adopter_identity_digest", lambda _n, _c: "rotated-live-digest")
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                assert registry.get_entry("mcp__shared__read_item") is None
+                assert try_revive_parked_tool("mcp__shared__read_item") is None
+                assert registry.get_entry("mcp__shared__read_item") is not None
+                with store.lock:
+                    assert store.adopted_identities[shared_key][adopter_scope] == "rotated-live-digest"
+            finally:
+                reset_hermes_home_override(tok)
+
+            _park_owner()
+            monkeypatch.setattr(mcp_handlers, "_adopter_identity_digest", lambda _n, _c: None)
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                err_a12 = try_revive_parked_tool("mcp__shared__read_item")
+                assert err_a12 is not None
+                assert task_obj.session is None
+                assert not task_obj._reconnect_event.is_set()
+                with store.lock:
+                    assert adopter_scope in store.tool_scopes.get(shared_key, ())
+                assert lookup_parked_mcp_tool("mcp__shared__read_item") == "shared"
+            finally:
+                reset_hermes_home_override(tok)
+
+            with store.lock:
+                store.adopted_identities[shared_key][adopter_scope] = "admitted-v1"
+
+            def _digest_while_readmitted(_n, _c):
+                with store.lock:
+                    store.adopted_identities[shared_key][adopter_scope] = "admitted-v2"
+                return "stale-mismatch"
+
+            monkeypatch.setattr(mcp_handlers, "_adopter_identity_digest", _digest_while_readmitted)
+            tok = set_hermes_home_override(adopter_home)
+            try:
+                err_a13 = try_revive_parked_tool("mcp__shared__read_item")
+                assert err_a13 is not None
+                with store.lock:
+                    assert adopter_scope in store.tool_scopes.get(shared_key, ())
+                    assert store.adopted_identities[shared_key][adopter_scope] == "admitted-v2"
+            finally:
+                reset_hermes_home_override(tok)
+    finally:
+        set_multiplex_active(prev_multiplex)
+
+
 def test_parked_tool_scope_matches_custom_toolset_enable_and_disable_rules(monkeypatch) -> None:
     from tests.waiting import wait_until
     from tools import toolsets as ts_mod

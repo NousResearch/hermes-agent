@@ -1940,6 +1940,30 @@ def _extract_error_body(error: Exception) -> dict:
     return _from_cause_chain(error, _body_of, {})
 
 
+def reports_upstream_daily_limit(error: Exception) -> bool:
+    """Recognize a proxy's 503 wrapping an OpenRouter daily-limit 429, for display only."""
+    if _extract_status_code(error) != 503:
+        return False
+    messages = _body_message_candidates(_extract_error_body(error))
+    # Limit the amount of provider text decoded just to select a diagnostic label.
+    message = next((m for m in messages if isinstance(m, str) and m), "")[:8192].strip()
+    wrapper = re.match(r"(?:\[[^\]\r\n]+\]\s*)?\[429\]:\s*", message)
+    if not wrapper:
+        return False
+    # Relays can forward just the upstream message or the JSON error followed by a cooldown.
+    detail = message[wrapper.end():]
+    if detail.startswith("{"):
+        try:
+            payload, _ = json.JSONDecoder().raw_decode(detail)
+        except (ValueError, RecursionError):
+            return False
+        if _status_code_from_body(payload) != 429:
+            return False
+        detail = _error_obj(payload).get("message")
+    bucket = r"Rate limit exceeded:\s*free-models-per-day(?:-high-balance)?(?=[.\s]|$)"
+    return isinstance(detail, str) and re.match(bucket, detail, re.IGNORECASE) is not None
+
+
 def _code_from_payload(payload: Any, top_keys: Sequence[str], peek_message: bool) -> str:
     """Code/type from ``payload.error`` or a top-level key; ``"400"`` is not a code.
     ``peek_message`` also parses a JSON ``error.message`` for a nested code

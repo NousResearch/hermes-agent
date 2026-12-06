@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
-from agent.error_classifier import TRANSIENT_REASONS
+from agent.error_classifier import TRANSIENT_REASONS, reports_upstream_daily_limit
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -90,6 +90,8 @@ def auto_recover_after_exhaustion(
     _retry.auto_recovery_cycles_used = cycle
     wait_s = ladder_wait_seconds(cycle, api_error)
     notice = ladder_notice(agent, wait_s=wait_s, cycle=cycle, total=total)
+    if reports_upstream_daily_limit(api_error):
+        notice += " — upstream daily rate limit (HTTP 429)"
     # Durable line on every surface (CLI print, TUI status.update, gateway bubble, api_server SSE)
     # plus the live wait line (spinner / thinking.delta / activity heartbeat).
     agent._emit_diagnostic_status(notice)

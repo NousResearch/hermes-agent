@@ -114,12 +114,15 @@ def get_active_config_parse_failure() -> Optional[str]:
     """Return the recorded parse error while the ACTIVE config.yaml is still byte-identical
     (``file_cache_version`` with its content digest) to the file that failed to parse; else None."""
     from hermes_cli.config import get_config_path
-    try:
-        record = _CONFIG_PARSE_FAILURES[str(path := get_config_path())]
-        sig = _failure_version(path)
-        return record[len(sig)] if sig == record[:len(sig)] else None
-    except Exception:
+    path = get_config_path()
+    record = _CONFIG_PARSE_FAILURES.get(str(path))
+    if record is None:
         return None
+    try:
+        sig = _failure_version(path)
+    except FileNotFoundError:
+        return None
+    return record[len(sig)] if sig == record[:len(sig)] else None
 
 
 class FailedConfigRead(dict):

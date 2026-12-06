@@ -162,3 +162,42 @@ class TestResolveProviderCorruptConfig:
         from hermes_cli.auth import resolve_provider
 
         assert resolve_provider("openrouter") == "openrouter"
+
+    def test_probe_exception_fails_closed_on_auto_openrouter_adoption(self, tmp_path, monkeypatch):
+        """Regression for #163375: a failing config-parse probe must refuse adoption, not fall open."""
+        _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-FAKE1234567890")
+        _load_config_fresh()
+
+        import hermes_cli.config_read_errors as cre
+
+        def _boom():
+            raise RuntimeError("probe unavailable")
+
+        monkeypatch.setattr(cre, "get_active_config_parse_failure", _boom)
+
+        from hermes_cli.auth import AuthError, resolve_provider
+
+        with pytest.raises(AuthError) as excinfo:
+            resolve_provider("auto")
+        assert excinfo.value.code == "corrupt_config"
+
+    def test_failure_version_error_while_corrupt_fails_closed(self, tmp_path, monkeypatch):
+        """Regression for #163375: an unexpected error verifying a recorded parse failure fails closed."""
+        _setup_home(tmp_path, monkeypatch, CORRUPT_YAML)
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-FAKE1234567890")
+        _load_config_fresh()
+
+        import hermes_cli.config_read_errors as cre
+
+        def _boom(_path):
+            raise RuntimeError("digest check failed")
+
+        monkeypatch.setattr(cre, "_failure_version", _boom)
+
+        from hermes_cli.auth import AuthError, resolve_provider
+
+        with pytest.raises(AuthError) as excinfo:
+            resolve_provider("auto")
+        assert excinfo.value.code == "corrupt_config"
+

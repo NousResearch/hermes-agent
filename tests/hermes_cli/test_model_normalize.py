@@ -31,6 +31,24 @@ class TestIssue5211OpenCodeGoDotPreservation:
 # ── Anthropic dot-to-hyphen conversion (regression) ────────────────────
 
 
+class TestAnthropicDotToHyphenClaudeOnly:
+    """Only Claude ids hyphenate for the anthropic provider. Third-party dotted
+    ids reaching an anthropic-wire endpoint (z.ai's Anthropic-compatible API
+    serves ``glm-5.4``) must pass through as typed — hyphenating them minted
+    nonexistent models (glm-5-4). Mirrors the #17171 fix in
+    anthropic_message_convert on the picker/agent_init path."""
+
+    @pytest.mark.parametrize("model,expected", [
+        ("claude-sonnet-4.6", "claude-sonnet-4-6"),
+        ("anthropic/claude-opus-4.6", "claude-opus-4-6"),
+        ("glm-5.4", "glm-5.4"),
+        ("glm-5.3", "glm-5.3"),
+        ("Fable-5.2", "Fable-5.2"),
+    ])
+    def test_hyphenation_is_claude_only(self, model, expected):
+        assert normalize_model_for_provider(model, "anthropic") == expected
+
+
 # ── OpenCode Zen regression ────────────────────────────────────────────
 
 

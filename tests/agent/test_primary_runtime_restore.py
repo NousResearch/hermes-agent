@@ -504,6 +504,35 @@ def _make_transport_error(error_type="ReadTimeout"):
     return cls("connection timed out")
 
 
+def _make_wrapped_transport_error(inner_cls, *, timeout=False):
+    """Real-SDK-shaped transport error: an OpenAI wrapper whose ``__cause__`` is a real
+    httpx error — the chain a dead loopback port actually produces (measured: ECONNREFUSED
+    -> ``APIConnectionError`` -> ``httpx.ConnectError`` [Errno 61]; read stall ->
+    ``APITimeoutError`` -> ``httpx.ReadTimeout``; closed-no-response ->
+    ``APIConnectionError`` -> ``httpx.ReadError``)."""
+    import httpx
+    from openai import APIConnectionError, APITimeoutError
+
+    request = httpx.Request("POST", "http://127.0.0.1:9/v1/chat/completions")
+    inner = inner_cls("transport failed", request=request)
+    err = APITimeoutError(request=request) if timeout else APIConnectionError(
+        message="Connection error.", request=request)
+    err.__cause__ = inner
+    return err
+
+
+def _make_agent_with_pending_fallback():
+    agent = _make_agent(
+        provider="custom",
+        fallback_model={
+            "provider": "custom", "model": "fallback-ok",
+            "base_url": "http://127.0.0.1:9/v1", "api_key": "fallback-key-1234",
+        },
+    )
+    assert agent._has_pending_fallback(), "precondition: fallback chain must be pending"
+    return agent
+
+
 class TestTryRecoverPrimaryTransport:
 
 
@@ -589,6 +618,133 @@ class TestTryRecoverPrimaryTransport:
             )
 
         assert result is False
+
+
+    def test_connect_class_with_pending_fallback_skips_rebuild(self):
+        """Connect-class failure (socket never opened) with a fallback pending: rebuilding
+        the primary buys a guaranteed-failed extra attempt plus a sleep — decline so the
+        chain is tried first. Measured chain: APIConnectionError -> httpx.ConnectError."""
+        import httpx
+
+        agent = _make_agent_with_pending_fallback()
+        original_client = agent.client
+        error = _make_wrapped_transport_error(httpx.ConnectError)
+
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()) as mock_openai, \
+             patch("time.sleep") as mock_sleep:
+            result = agent._try_recover_primary_transport(
+                error, retry_count=3, max_retries=3,
+            )
+
+        assert result is False
+        mock_sleep.assert_not_called()
+        mock_openai.assert_not_called()
+        assert agent.client is original_client
+
+
+    def test_connect_timeout_with_pending_fallback_skips_rebuild(self):
+        """APITimeoutError -> httpx.ConnectTimeout is connect-class too (measured chain);
+        httpx.ConnectTimeout is not a ConnectError subclass, so both names must match."""
+        import httpx
+
+        agent = _make_agent_with_pending_fallback()
+        error = _make_wrapped_transport_error(httpx.ConnectTimeout, timeout=True)
+
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()), \
+             patch("time.sleep") as mock_sleep:
+            result = agent._try_recover_primary_transport(
+                error, retry_count=3, max_retries=3,
+            )
+
+        assert result is False
+        mock_sleep.assert_not_called()
+
+
+    def test_read_timeout_with_pending_fallback_still_rebuilds(self):
+        """Anti-over-fix guard: a read stall (stale pool) keeps the rebuild + sleep even
+        with a fallback pending. Must fail if the transient set is emptied wholesale."""
+        import httpx
+
+        agent = _make_agent_with_pending_fallback()
+        error = _make_wrapped_transport_error(httpx.ReadTimeout, timeout=True)
+
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()), \
+             patch("time.sleep") as mock_sleep:
+            result = agent._try_recover_primary_transport(
+                error, retry_count=3, max_retries=3,
+            )
+
+        assert result is True
+        mock_sleep.assert_called_once_with(6)  # min(3 + retry_count, 8)
+
+
+    def test_read_error_midstream_with_pending_fallback_still_rebuilds(self):
+        """Connection died mid-stream (server closed without responding): the wrapper is
+        APIConnectionError just like connect-class, but the cause is httpx.ReadError —
+        the rebuild must still happen. Guards against declining on the wrapper name."""
+        import httpx
+
+        agent = _make_agent_with_pending_fallback()
+        error = _make_wrapped_transport_error(httpx.ReadError)
+
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()), \
+             patch("time.sleep") as mock_sleep:
+            result = agent._try_recover_primary_transport(
+                error, retry_count=3, max_retries=3,
+            )
+
+        assert result is True
+        mock_sleep.assert_called_once_with(6)
+
+
+    def test_connect_class_without_pending_fallback_still_rebuilds(self):
+        """With nowhere to fall back to, the rebuild is the only recovery — keep it."""
+        import httpx
+
+        agent = _make_agent(provider="custom")
+        assert not agent._has_pending_fallback(), "precondition: no fallback pending"
+        error = _make_wrapped_transport_error(httpx.ConnectError)
+
+        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()), \
+             patch("time.sleep") as mock_sleep:
+            result = agent._try_recover_primary_transport(
+                error, retry_count=3, max_retries=3,
+            )
+
+        assert result is True
+        mock_sleep.assert_called_once_with(6)
+
+
+    def test_skipped_for_openrouter(self):
+        """Aggregator skip preserved: OpenRouter manages retries server-side."""
+        agent = _make_agent(
+            provider="openrouter", base_url="https://openrouter.ai/api/v1",
+        )
+        error = _make_transport_error("ReadTimeout")
+
+        with patch("time.sleep") as mock_sleep:
+            result = agent._try_recover_primary_transport(
+                error, retry_count=3, max_retries=3,
+            )
+        assert result is False
+        mock_sleep.assert_not_called()
+
+
+    def test_skipped_for_nous_portal_openai_wire(self):
+        """Portal OpenAI-wire skip preserved (native anthropic_messages is the exception,
+        covered by test_allowed_for_nous_anthropic_messages)."""
+        agent = _make_agent(
+            provider="nous", base_url="https://inference-api.nousresearch.com/v1",
+        )
+        agent.api_mode = "chat_completions"
+        error = _make_transport_error("ReadTimeout")
+
+        with patch("time.sleep") as mock_sleep:
+            result = agent._try_recover_primary_transport(
+                error, retry_count=3, max_retries=3,
+            )
+        assert result is False
+        mock_sleep.assert_not_called()
 
 
 # =============================================================================

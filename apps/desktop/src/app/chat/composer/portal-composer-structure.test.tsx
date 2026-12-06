@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { AssistantRuntimeProvider, useExternalStoreRuntime } from '@assistant-ui/react'
 import type { ThreadMessageLike } from '@assistant-ui/react'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { useLayoutEffect } from 'react'
 import { MemoryRouter } from 'react-router'
@@ -71,6 +71,7 @@ afterEach(() => {
   $shellChoice.set(null)
   setInterfaceMode('simple')
   $approvalModes.set({})
+  $gatewayState.set('idle')
 })
 
 describe('portal composer card structure (HADESK-378)', () => {
@@ -104,20 +105,26 @@ describe('portal composer card structure (HADESK-378)', () => {
     expect(card!.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
   })
 
-  it('renders nothing under the card in Simple mode, even with approvals off', () => {
+  it('renders the amber `Approvals off` chip outside the card in Simple mode', async () => {
     setInterfaceMode('simple')
     $approvalModes.set({ default: 'off' })
 
     const { container } = renderPortal()
     const card = container.querySelector<HTMLElement>("[data-slot='composer-surface']")
+    const chip = container.querySelector<HTMLElement>('.portal-approvals-off')
 
     expect(card).toBeTruthy()
-    // The card is the whole composer in both interface modes: no approvals chip,
-    // no meta strip, no engineer row.
+    // The card itself stays a single 52–54px bar; the warning sits under it, outside the card.
     expect(container.querySelector("[data-slot='portal-composer-engineer-row']")).toBeNull()
-    expect(container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
     expect(container.querySelector('.portal-composer-meta')).toBeNull()
-    expect(container.querySelector('.portal-approvals-off')).toBeNull()
+    expect(chip).toBeTruthy()
+    expect(card!.contains(chip)).toBe(false)
+    expect(chip!.textContent).toContain('Approvals off')
+    expect(chip!.getAttribute('data-testid')).toBe('composer-approval-pill')
+
+    $gatewayState.set('open')
+    fireEvent.pointerDown(chip!, { button: 0, ctrlKey: false })
+    expect(await screen.findByRole('menuitemradio', { name: /Manual/i })).toBeTruthy()
   })
 
   it('renders nothing under the card in Simple mode while approvals are on', () => {
@@ -129,6 +136,7 @@ describe('portal composer card structure (HADESK-378)', () => {
     expect(container.querySelector("[data-slot='portal-composer-engineer-row']")).toBeNull()
     expect(container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
     expect(container.querySelector('.portal-composer-meta')).toBeNull()
+    expect(container.querySelector('.portal-approvals-off')).toBeNull()
   })
 })
 

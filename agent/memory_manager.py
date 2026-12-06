@@ -29,6 +29,7 @@ from agent.memory_manager_tools import (inject_memory_provider_tools, memory_pro
 from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, spawn_context_thread
 from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
+from hermes_cli.config_defaults import DEFAULT_CONFIG
 from agent.hook_output_spill import get_spill_config, spill_if_oversized
 from tools.registry import tool_error
 
@@ -40,11 +41,8 @@ _LEGACY_PRE_COMPRESS_API_VERSION = 1
 # shutdown_all() drain bound; workers are daemon threads so a wedged provider never
 # blocks interpreter exit.
 _SYNC_DRAIN_TIMEOUT_S = 5.0
-_EXTERNAL_PREFETCH_TIMEOUT_S = 8.0
-# A background provider call (sync_turn / queue_prefetch) running longer than this is treated as
-# stuck. Well above the shutdown drain bound and the prefetch timeout so a slow-but-healthy backend
-# is never counted.
-_BACKGROUND_CALL_STALL_S = 30.0
+_EXTERNAL_PREFETCH_TIMEOUT_S = DEFAULT_CONFIG["memory"]["external_prefetch_timeout"]
+_BACKGROUND_CALL_STALL_FLOOR_S = 30.0
 # Admission for external provider calls per (home, provider); see _StuckCallGate. Python cannot stop a
 # thread, so every stuck call pins one until it returns. New calls stop once this many calls that started
 # after the provider's last successful return are overdue; older orphans belong to an outage it has
@@ -241,11 +239,13 @@ class MemoryManager:
         self._tool_to_provider: dict[str, MemoryProvider] = {}
         self._external_prefetch_spill_config: Optional[dict[str, Any]] = None
         self._has_external: bool = False
-        timeout = external_prefetch_timeout
-        timeout = _EXTERNAL_PREFETCH_TIMEOUT_S if timeout is None else float(timeout)
-        if timeout <= 0:
-            raise ValueError("external_prefetch_timeout must be positive")
+        timeout = _EXTERNAL_PREFETCH_TIMEOUT_S if external_prefetch_timeout is None else float(external_prefetch_timeout)
+        if not 0 < timeout <= threading.TIMEOUT_MAX:
+            raise ValueError("external_prefetch_timeout must be positive seconds within the platform thread wait limit")
         self._external_prefetch_timeout = timeout
+        # Keep the old 30 s floor (well above shutdown drain) and a cushion beyond longer recall
+        # budgets so the background gate doesn't count a slow-but-healthy provider as stuck.
+        self._background_call_stall_s = max(_BACKGROUND_CALL_STALL_FLOOR_S, timeout + 10.0)
         # Captured at build time, inside the profile scope the agent is built for.
         self._home_key = hermes_home_key()
         # Single-worker background executor for end-of-turn sync/prefetch, created lazily so
@@ -566,14 +566,14 @@ class MemoryManager:
             return
         key = self._registry_key(provider)
         token = object()
-        skipped = self._BACKGROUND_GATE.enter(key, token, _BACKGROUND_CALL_STALL_S)
+        skipped = self._BACKGROUND_GATE.enter(key, token, self._background_call_stall_s)
         if skipped:
             stuck, in_flight, skips = skipped
             if skips == 1 or skips % 100 == 0:
                 logger.warning(
                     "Memory provider '%s' has %d background calls stuck for over %.0fs (%d in flight); "
                     "skipping its sync/prefetch until it recovers (%d skipped)", provider.name, stuck,
-                    _BACKGROUND_CALL_STALL_S, in_flight, skips,
+                    self._background_call_stall_s, in_flight, skips,
                 )
             return
         ok = False

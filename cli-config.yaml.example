@@ -1044,6 +1044,9 @@ memory:
   # User profile: preferences, communication style, expectations
   user_profile_enabled: true
 
+  # Seconds to wait for external memory recall before continuing the turn without it.
+  external_prefetch_timeout: 8.0
+
   # External prefetch only: opt in to head/tail previews using hooks.output_spill.
   # Defaults to keeping the full provider-ranked recall. Restart to apply changes.
   prefetch_spill_enabled: false

@@ -9,6 +9,8 @@ import { PaneGroupContext } from '@/components/pane-shell/pane-visibility'
 import { registry } from '@/contrib'
 import { CHAT_HEADER_IDENTITY_AREA, type ChatHeaderIdentityContribution } from '@/lib/chat-header-identity'
 import { assistantTextPart, type ChatMessage } from '@/lib/chat-messages'
+import { simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $profiles } from '@/store/profile'
 import {
   $activeSessionId,
@@ -233,6 +235,22 @@ describe('floating chat identity chip', () => {
     renderInApp(<ChatView {...chatProps()} />)
 
     expect(screen.getByText('research')).toBeTruthy()
+  })
+
+  it('portals the chip into the Simple-mode band host', () => {
+    const host = window.document.createElement('div')
+    host.id = simpleChatChipHostId('test-group')
+    window.document.body.append(host)
+    previewInterfaceMode('simple')
+
+    try {
+      renderInApp(<ChatView {...chatProps()} />)
+
+      expect(within(host).getByTestId('chat-agent-chip')).toBeTruthy()
+    } finally {
+      previewInterfaceMode(null)
+      host.remove()
+    }
   })
 
   it('never renders the chip in Classic', () => {

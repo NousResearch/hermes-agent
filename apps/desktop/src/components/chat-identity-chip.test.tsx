@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,8 +7,10 @@ import {
   CHAT_HEADER_IDENTITY_AREA,
   type ChatHeaderIdentityContribution
 } from '@/lib/chat-header-identity'
+import { simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $profiles } from '@/store/profile'
 import { $sessions } from '@/store/session'
 import { $botChatScopes } from '@/store/session-states'
@@ -76,6 +78,7 @@ describe('ChatIdentityChip', () => {
     expect(screen.getByText('research')).toBeTruthy()
     expect(container.querySelector('[data-slot="agent-orb"]')).toBeTruthy()
     expect(chip.hasAttribute('title')).toBe(false)
+    expect(chip.hasAttribute('data-hermes-context-menu-trigger')).toBe(true)
     expect(chip.closest('header')).toBeNull()
   })
 
@@ -118,6 +121,7 @@ describe('ChatIdentityChip', () => {
     const first = renderChip()
 
     fireEvent.contextMenu(screen.getByTestId('chat-agent-chip'))
+    expect(screen.getByRole('menu')).toBeTruthy()
     expect(screen.getByRole('menuitem').textContent).toBe('Hide agent name')
     fireEvent.click(screen.getByRole('menuitem'))
 
@@ -151,6 +155,42 @@ describe('ChatIdentityChip', () => {
       },
       { timeout: 2000 }
     )
+  })
+
+  it('keeps the collapsed tooltip from opening over the open menu', async () => {
+    $chatAgentChipCompact.set(true)
+    renderChip()
+
+    const chip = screen.getByTestId('chat-agent-chip')
+    fireEvent.contextMenu(chip)
+    expect(await screen.findByRole('menu')).toBeTruthy()
+
+    fireEvent.pointerEnter(chip)
+    fireEvent.pointerMove(chip, { pointerType: 'mouse' })
+    await new Promise(resolve => setTimeout(resolve, 300))
+
+    // eslint-disable-next-line no-restricted-globals -- the tip portals on the live document
+    expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull()
+  })
+
+  it('mounts into the Simple-mode band host on the left of the panel toggle', () => {
+    const host = window.document.createElement('div')
+    host.id = simpleChatChipHostId('window')
+    host.dataset.slot = 'portal-simple-chip-host'
+    window.document.body.append(host)
+    previewInterfaceMode('simple')
+
+    try {
+      renderChip()
+
+      expect(within(host).getByTestId('chat-agent-chip')).toBeTruthy()
+      expect(screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')?.getAttribute('data-placement')).toBe(
+        'band'
+      )
+    } finally {
+      previewInterfaceMode(null)
+      host.remove()
+    }
   })
 
   it('returns to the expanded state from the collapsed menu', () => {

@@ -23,17 +23,47 @@ export function chatAgentCount(
   return Math.max(profiles.length, roster?.agents.length ?? 0)
 }
 
-function profileTitle(profile: string, profiles: readonly ProfileInfo[], roster: DesktopAgentRoster | null | undefined) {
+function rosterTitle(agent: DesktopAgentRoster['agents'][number] | undefined) {
+  const meta = agent?.profileMetadata
+
+  return (meta?.title || '').trim() || (meta?.display_name || '').trim()
+}
+
+/**
+ * The name a person reads for the profile. A remote row's agent must be
+ * matched by BOTH connection and profile: every machine has a `default`
+ * profile, and the active gateway's `$profiles` cannot answer for another
+ * machine that shares the name.
+ */
+function profileTitle(
+  profile: string,
+  connectionId: null | string,
+  profiles: readonly ProfileInfo[],
+  roster: DesktopAgentRoster | null | undefined,
+  activeConnectionId: null | string
+) {
+  // A row from another gateway: only that machine's agent names it. Every
+  // machine has a `default` profile, so a bare profile-name match would hand
+  // back an identically-named agent from the active gateway instead.
+  if (connectionId && connectionId !== activeConnectionId) {
+    const remote = roster?.agents.find(agent => agent.connectionId === connectionId && agent.profile === profile)
+
+    return rosterTitle(remote) || defaultAgentDisplayName(profile)
+  }
+
+  // This machine's own row: its profile list is the name source of truth.
   const local = profiles.find(candidate => candidate.name === profile)
 
   if (local) {
     return (local.bot_title || '').trim() || profileLabel(local)
   }
 
-  const remote = roster?.agents.find(agent => agent.profile === profile)
-  const meta = remote?.profileMetadata
+  const rosterConnectionId = connectionId ?? activeConnectionId
+  const fallback = roster?.agents.find(
+    agent => agent.profile === profile && (!rosterConnectionId || agent.connectionId === rosterConnectionId)
+  )
 
-  return (meta?.title || '').trim() || (meta?.display_name || '').trim() || defaultAgentDisplayName(profile)
+  return rosterTitle(fallback || roster?.agents.find(agent => agent.profile === profile)) || defaultAgentDisplayName(profile)
 }
 
 /**
@@ -42,12 +72,13 @@ function profileTitle(profile: string, profiles: readonly ProfileInfo[], roster:
  * matches — the plugin's `chat.header.identity` contribution owns those.
  */
 export function resolveChatAgent(input: {
+  activeConnectionId?: null | string
   sessionId: string
   sessions: readonly SessionInfo[]
   profiles: readonly ProfileInfo[]
   roster: DesktopAgentRoster | null | undefined
 }): ChatAgentIdentity | null {
-  const { profiles, roster, sessionId, sessions } = input
+  const { activeConnectionId = null, profiles, roster, sessionId, sessions } = input
 
   if (!sessionId) {
     return null
@@ -60,10 +91,11 @@ export function resolveChatAgent(input: {
   }
 
   const profile = (row.profile || 'default').trim() || 'default'
+  const connectionId = row.connection_id || null
 
   return {
     profile,
-    connectionId: row.connection_id || null,
-    title: profileTitle(profile, profiles, roster)
+    connectionId,
+    title: profileTitle(profile, connectionId, profiles, roster, activeConnectionId)
   }
 }

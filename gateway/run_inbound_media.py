@@ -87,13 +87,16 @@ def _media_cache_roots() -> tuple[list[Path], Path]:
     """``(roots, retained)``: the media cache dirs in use, selected as the getters select them
     (``get_hermes_dir``: a populated legacy dir wins), and the native-inputs store of admitted
     originals inside the document one (``native_inputs_store``). Resolved, never created: the
-    layout not in use is not a root, so a retained store left under it is outside every root."""
+    layout not in use is not a root, so a retained store left under it is outside every root.
+    Each layout is read once: the store comes from the document root already selected, so a
+    legacy dir populated mid-call cannot give the allowlist and the deny different layouts."""
     from hermes_constants import get_hermes_dir
-    roots = [get_hermes_dir(new, old).resolve() for new, old in _MEDIA_CACHE_DIRS]
-    return roots, (get_hermes_dir(*_DOCUMENT_CACHE_DIR) / "native-inputs").resolve()
+    selected = {pair: get_hermes_dir(*pair) for pair in _MEDIA_CACHE_DIRS}
+    return ([root.resolve() for root in selected.values()],
+            (selected[_DOCUMENT_CACHE_DIR] / "native-inputs").resolve())
 
 
-def _accept_new_media_file(raw: str) -> Optional[str]:
+def _accept_new_media_file(raw: str, roots: list[Path], retained: Path) -> Optional[str]:
     """Resolved path of a file a plugin made, when the gateway may hand it on: a regular file with one
     link, no larger than the inbound media cap, inside a media cache in use and outside the native-inputs
     store (admitted originals); else ``None``. Not following a symlink also refuses one pointing inside."""
@@ -103,7 +106,6 @@ def _accept_new_media_file(raw: str) -> Optional[str]:
     if not path.is_absolute() or stat.S_ISLNK(path.lstat().st_mode):
         return None
     real = path.resolve(strict=True)
-    roots, retained = _media_cache_roots()
     if not any(real.is_relative_to(root) for root in roots) or deny_path_under(real, retained):
         return None
     info = os.stat(real, follow_symlinks=False)
@@ -116,14 +118,15 @@ def _accept_new_media_file(raw: str) -> Optional[str]:
 def _validated_attachments(result: Any, inputs: list[dict[str, Any]]) -> Optional[tuple]:
     """``(attachments, note)`` from one callback's return, or ``None`` when any part is invalid (the
     whole return is refused). An attachment naming an input's path passes through with that input's
-    path, name and inlined flag; any other path must pass :func:`_accept_new_media_file`."""
+    path, name and inlined flag; any other path must pass :func:`_accept_new_media_file`, all against
+    one selection of the cache roots."""
     if not isinstance(result, dict) or not isinstance(result.get("attachments"), list):
         return None
     note = result.get("note")
     if note is not None and not isinstance(note, str):
         return None
     by_real = {os.path.realpath(item["path"]): item for item in inputs}
-    accepted = []
+    accepted, layout = [], None
     for item in result["attachments"]:
         if not isinstance(item, dict):
             return None
@@ -136,7 +139,8 @@ def _validated_attachments(result: Any, inputs: list[dict[str, Any]]) -> Optiona
             accepted.append({**source, "mime_type": mime.strip(), "new": False})
             continue
         try:
-            real = _accept_new_media_file(path)
+            layout = layout or _media_cache_roots()
+            real = _accept_new_media_file(path, *layout)
         except (OSError, ValueError, RuntimeError):
             real = None
         if real is None:

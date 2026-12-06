@@ -425,6 +425,59 @@ async def test_a_retained_input_under_either_document_layout_is_refused(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_one_document_root_selection_backs_both_the_allowlist_and_the_retained_input_deny(
+        tmp_path, seams, monkeypatch):
+    """A legacy ``document_cache/`` that becomes populated while validation runs (a concurrent writer)
+    must not split the two: the retained-input store is derived from the document root the allowlist
+    selected. The write is scheduled right after the first document-root selection returns."""
+    import sys
+    import threading
+
+    import hermes_constants
+    home = Path(get_hermes_home())
+    legacy = home / "document_cache"
+    legacy.mkdir()
+    (folder := home / "cache" / "documents" / "native-inputs" / ("c" * 64)).mkdir(parents=True)
+    (target := folder / "retained-other.ogg").write_bytes(b"OggS retained original of another message")
+    event = _video_event(tmp_path)
+    before = _snapshot(event)
+    _register(lambda **_: {"attachments": [{"path": str(target), "mime_type": "audio/ogg"}]})
+    runner = _runner(seams, monkeypatch)
+    selected, populated, fired = threading.Event(), threading.Event(), []
+
+    def populate_legacy():
+        if selected.wait(10):
+            (legacy / "restored-media.dat").write_bytes(b"old media restored by a concurrent writer")
+        populated.set()
+
+    selector = hermes_constants.get_hermes_dir.__code__
+
+    def after_first_document_selection(frame, event_name, arg):
+        if (event_name != "return" or frame.f_code is not selector or fired
+                or frame.f_locals.get("new_subpath") != "cache/documents"
+                or frame.f_back is None or frame.f_back.f_code.co_name != "_media_cache_roots"):
+            return
+        fired.append(arg)
+        selected.set()
+        populated.wait(10)
+
+    writer = threading.Thread(target=populate_legacy, daemon=True)
+    writer.start()
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(after_first_document_selection)
+        text = await _prepare(runner, event)
+    finally:
+        sys.setprofile(previous)
+        selected.set()
+        writer.join(timeout=10)
+
+    assert fired == [home / "cache" / "documents"] and populated.is_set()
+    assert text is not None and _snapshot(event) == before
+    assert seams.stt == []
+
+
+@pytest.mark.asyncio
 async def test_validation_creates_no_cache_directory(tmp_path, seams, monkeypatch):
     home = Path(get_hermes_home())
     audio = cache_audio_from_bytes(b"OggS derived", ".ogg")

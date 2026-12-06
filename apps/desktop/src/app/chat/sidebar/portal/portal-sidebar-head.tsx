@@ -159,7 +159,9 @@ export function PortalSidebarSearchField({ search, query, pending, onChange }: P
         }}
         placeholder={t.sidebar.searchPlaceholder}
         trailingAction={
-          shortcut && <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="session-search-shortcut" />
+          shortcut && (
+            <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="session-search-shortcut" />
+          )
         }
         value={query}
       />

@@ -37,7 +37,10 @@ const ROUTE = '/api/gateway-connections'
 
 /** The sockets a relayed connection opens; each is admitted here by this gateway's relay ticket. */
 export type RelayedSocketPath =
-  '/api/audio/speak-stream' | '/api/audio/transcribe-stream' | '/api/host-terminal' | '/api/ws'
+  | '/api/audio/speak-stream'
+  | '/api/audio/transcribe-stream'
+  | '/api/host-terminal'
+  | '/api/ws'
 
 export function relayBasePath(bootstrap: BrowserBootstrap, connectionId: string): string {
   return `${bootstrap.basePath}/api/relay/${encodeURIComponent(connectionId)}`

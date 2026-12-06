@@ -48,12 +48,7 @@ export function ReasoningMenuPanel(props: ModelMenuHostProps) {
       defaultEffort={defaultEffort}
       effort={controller.current.effort}
       effortWire={controller.current.effortWire}
-      fastControl={resolveFastControl(
-        liveModel,
-        providerModels,
-        caps?.fast ?? false,
-        controller.current.fast
-      )}
+      fastControl={resolveFastControl(liveModel, providerModels, caps?.fast ?? false, controller.current.fast)}
       isActive
       model={model}
       onSelectModel={nextModel => controller.select(nextModel, provider)}

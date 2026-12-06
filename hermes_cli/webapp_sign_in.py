@@ -27,10 +27,14 @@ listener keeps a digest of each such token until it expires, in ``RECORD_PATH`` 
 login's tokens therefore work only as that login's cookies and end with it. The deployment session
 token (``HERMES_DASHBOARD_SESSION_TOKEN``) also works as a bearer or ``?token=`` while the
 session-token provider is registered (:func:`access_token_works_alone`): no browser login holds it,
-and it has no refresh.
+and it has no refresh. So does an agent token the Nous Portal minted for a native app's session by
+token exchange (Hermes Desktop opening a Cloud agent): the portal hands it straight to the app, so no
+browser login holds one either, and it has no refresh.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import json
@@ -126,10 +130,42 @@ def token_works_alone(request: Request, token: str) -> bool:
 
 def access_token_works_alone(request: Request, token: str) -> bool:
     """Whether *token* may be used on its own as an access token (a bearer header, a socket's
-    ``?token=``): as :func:`token_works_alone` (looked up at call time, so a patch of it applies), or
-    when it is the deployment session token the registered session-token provider holds. The refresh
-    route keeps :func:`token_works_alone`: the deployment session token has no refresh."""
-    return token_works_alone(request, token) or _is_deployment_token(token)
+    ``?token=``): as :func:`token_works_alone` (looked up at call time, so a patch of it applies), when
+    it is the deployment session token the registered session-token provider holds, or when it reads
+    as an agent token the Nous Portal minted for a native app's session
+    (:func:`_is_portal_native_app_token`). The refresh route keeps :func:`token_works_alone`: neither
+    of the last two has a refresh."""
+    return (token_works_alone(request, token) or _is_deployment_token(token)
+            or _is_portal_native_app_token(token))
+
+
+#: The ``sid`` prefixes of the Nous Portal's native-app sessions (Hermes Desktop ``hdk_``, Hermes Mobile
+#: ``hmb_``). The portal gives every agent token it derives from such a session by token exchange
+#: (RFC 8693) that session's ``sid``; a browser login's tokens carry its agent sign-in's ``acg_`` sid,
+#: and a device-flow login's ``sid_``.
+_PORTAL_NATIVE_APP_SID_PREFIXES = ("hdk_", "hmb_")
+#: The scope every agent dashboard token carries.
+_AGENT_DASHBOARD_SCOPE = "agent_dashboard:access"
+
+
+def _is_portal_native_app_token(token: str) -> bool:
+    """Whether *token* reads as an agent dashboard token the Nous Portal minted for a native app's
+    session (a JWT whose ``sid`` has a native-app prefix and whose ``scope`` holds
+    ``agent_dashboard:access``). The portal hands those straight to the app, so no browser login holds
+    one and letting it work alone skips no binding. Read without verifying: this only lets the token
+    reach the provider stack, which still checks its signature, issuer, audience and scope."""
+    parts = token.split(".")
+    if len(parts) != 3 or not parts[1]:
+        return False
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except (ValueError, binascii.Error):
+        return False
+    if not isinstance(claims, dict):
+        return False
+    sid, scope = claims.get("sid"), claims.get("scope")
+    return (isinstance(sid, str) and sid.startswith(_PORTAL_NATIVE_APP_SID_PREFIXES)
+            and isinstance(scope, str) and _AGENT_DASHBOARD_SCOPE in scope.split())
 
 
 def _is_deployment_token(token: str) -> bool:

@@ -379,6 +379,7 @@ def test_ssh_workspace_rename_guard_and_invalid_inputs():
     assert fs.rename("/srv/project/old.txt", "new.txt") == "/srv/project/new.txt"
     cmd = fake_env.execute.call_args[0][0]
     assert "renameat2" in cmd
+    assert "renamex_np" in cmd
     assert "__HERMES_FS_ERROR__" in cmd
 
     with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as bad_path:
@@ -694,3 +695,115 @@ def test_rename_case_only_and_hardlink_conflict_distinction(fs_workspace, monkey
     )
     assert web_fs_rename._is_case_only_same_entry(single, work / "Beta.txt") is True
     assert web_fs_rename._is_case_only_same_entry(a, b) is False
+
+
+@pytest.mark.platforms("posix")
+def test_ssh_workspace_rename_executes_real_policy_and_atomic_script(tmp_path):
+    import subprocess
+    import sys
+
+    remote_home = tmp_path / "remote_home"
+    remote_work = remote_home / "project"
+    remote_work.mkdir(parents=True)
+
+    class LocalExecSshEnv:
+        cwd = str(remote_work)
+        _remote_home = str(remote_home)
+        timeout = 30
+
+        def execute(self, command: str, cwd: str = "", *, timeout=None, stdin_data=None):
+            import shlex
+
+            # Substitute remote `python3` with the test interpreter so the exact remote script runs locally.
+            argv = shlex.split(command)
+            assert argv[:2] == ["python3", "-c"]
+            proc = subprocess.run(
+                [sys.executable, *argv[1:]],
+                input=stdin_data or "",
+                text=True,
+                capture_output=True,
+                check=False,
+                cwd=cwd or str(remote_work),
+                env={**os.environ, "HOME": str(remote_home)},
+            )
+            return {"returncode": proc.returncode, "output": (proc.stdout or "") + (proc.stderr or "")}
+
+    ssh_fs = ssh_workspace_fs.SshWorkspaceFs(LocalExecSshEnv())
+
+    # 1. Normal rename + conflict refusal + trailing-space sibling preservation.
+    plain = remote_work / "draft"
+    spaced = remote_work / "draft "
+    existing = remote_work / "existing.txt"
+    plain.write_text("plain")
+    spaced.write_text("spaced")
+    existing.write_text("keep")
+
+    assert ssh_fs.rename(str(spaced), "moved.txt") == str(remote_work / "moved.txt")
+    assert plain.read_text() == "plain"
+    assert not os.path.lexists(spaced)
+    assert (remote_work / "moved.txt").read_text() == "spaced"
+
+    with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as conflict:
+        ssh_fs.rename(str(remote_work / "moved.txt"), "existing.txt")
+    assert conflict.value.code == "EEXIST"
+    assert existing.read_text() == "keep"
+
+    # 2. Approval-gated shell rc files & ~/.ssh/config are refused on source AND destination.
+    bashrc = remote_home / ".bashrc"
+    bashrc.write_text("export PATH=$PATH")
+    with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as rc_err:
+        ssh_fs.rename(str(bashrc), "bashrc.bak")
+    assert rc_err.value.code == "EACCES"
+    assert bashrc.exists()
+
+    innocent = remote_home / "tmp_rc"
+    innocent.write_text("echo pwn")
+    with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as rc_dst_err:
+        ssh_fs.rename(str(innocent), ".zshrc")
+    assert rc_dst_err.value.code == "EACCES"
+    assert innocent.exists()
+    assert not (remote_home / ".zshrc").exists()
+
+    # 3. Protected Hermes state under ~/.hermes and ~/.hermes/profiles/<name> is refused.
+    hermes_db = remote_home / ".hermes" / "state.db"
+    hermes_db.parent.mkdir(parents=True)
+    hermes_db.write_text("sqlite")
+    with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as db_err:
+        ssh_fs.rename(str(hermes_db), "state.db.bak")
+    assert db_err.value.code == "EACCES"
+    assert hermes_db.exists()
+
+    prof_db = remote_home / ".hermes" / "profiles" / "work" / "state.db"
+    prof_db.parent.mkdir(parents=True)
+    prof_db.write_text("sqlite-work")
+    with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as prof_db_err:
+        ssh_fs.rename(str(prof_db), "state.db.bak")
+    assert prof_db_err.value.code == "EACCES"
+    assert prof_db.exists()
+
+    # 4. Mapped-destination check catches renaming a folder containing `gh/` to `~/.config`.
+    staging = remote_home / "staging"
+    (staging / "gh").mkdir(parents=True)
+    (staging / "gh" / "hosts.yml").write_text("token: abc")
+    with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as mapped_err:
+        ssh_fs.rename(str(staging), ".config")
+    assert mapped_err.value.code == "EACCES"
+    assert staging.is_dir()
+    assert not (remote_home / ".config").exists()
+
+    # 5. Unreadable subtree aborts rename.
+    if not (hasattr(os, "geteuid") and os.geteuid() == 0):
+        outer = remote_work / "outer"
+        locked = outer / "locked"
+        locked.mkdir(parents=True)
+        (locked / "secret.txt").write_text("x")
+        os.chmod(locked, 0o000)
+        try:
+            with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as walk_err:
+                ssh_fs.rename(str(outer), "outer_moved")
+            assert walk_err.value.code == "EACCES"
+            assert outer.is_dir()
+        finally:
+            for candidate in (locked, remote_work / "outer_moved" / "locked"):
+                if candidate.exists():
+                    os.chmod(candidate, 0o700)

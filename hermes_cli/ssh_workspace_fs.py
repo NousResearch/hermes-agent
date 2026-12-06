@@ -319,87 +319,8 @@ exit 1
         if source in {"/", remote_home} or destination in {"/", remote_home}:
             raise SshWorkspaceFsError("EINVAL", "Refusing to rename a protected directory")
 
-        from hermes_cli.web_routers.files import (
-            _SENSITIVE_MANAGED_DIR_PARTS,
-            _SENSITIVE_MANAGED_DIR_SEQUENCES,
-            _SENSITIVE_MANAGED_FILE_BASENAMES,
-        )
-
-        dir_seqs = [list(seq) for seq in (*_SENSITIVE_MANAGED_DIR_PARTS, *_SENSITIVE_MANAGED_DIR_SEQUENCES)]
-        payload = json.dumps(
-            {
-                "source": source,
-                "destination": destination,
-                "remote_home": remote_home,
-                "sensitive_files": sorted(_SENSITIVE_MANAGED_FILE_BASENAMES),
-                "sensitive_dir_seqs": dir_seqs,
-            }
-        )
-        script = (
-            "import ctypes, errno, json, os, sys\n"
-            "cfg = json.loads(sys.stdin.read())\n"
-            "src = cfg['source']\n"
-            "dst = cfg['destination']\n"
-            "home = os.path.realpath(cfg['remote_home'] or os.path.expanduser('~'))\n"
-            "sfiles = set(cfg['sensitive_files'])\n"
-            "sseqs = [tuple(s) for s in cfg['sensitive_dir_seqs']]\n"
-            "def fail(code):\n"
-            "    print('__HERMES_FS_ERROR__:' + code)\n"
-            "    sys.exit(42)\n"
-            "def is_sensitive(p):\n"
-            "    base = os.path.basename(p).lower()\n"
-            "    if base == '.env' or base.startswith('.env.') or base == '.envrc' or base in sfiles:\n"
-            "        return True\n"
-            "    parts = tuple(part.lower() for part in p.split('/') if part)\n"
-            "    return any(parts[i:i+len(seq)] == seq for seq in sseqs for i in range(len(parts)-len(seq)+1))\n"
-            "parent = os.path.dirname(src) or '/'\n"
-            "probe = parent\n"
-            "while probe and probe != '/':\n"
-            "    if os.path.islink(probe):\n"
-            "        fail('EINVAL')\n"
-            "    probe = os.path.dirname(probe)\n"
-            "if not os.path.isdir(parent):\n"
-            "    fail('ENOENT')\n"
-            "if not os.path.lexists(src):\n"
-            "    fail('ENOENT')\n"
-            "for p in (src, dst):\n"
-            "    real = os.path.realpath(p)\n"
-            "    if p in ('/', home) or real in ('/', home) or home.startswith(real + '/'):\n"
-            "        fail('EINVAL')\n"
-            "    if is_sensitive(p) or is_sensitive(real):\n"
-            "        fail('EACCES')\n"
-            "def _walk_err(e):\n"
-            "    fail('ENOENT' if getattr(e, 'errno', None) == errno.ENOENT else 'EACCES')\n"
-            "if os.path.isdir(src) and not os.path.islink(src):\n"
-            "    for root, dirs, files in os.walk(src, followlinks=False, onerror=_walk_err):\n"
-            "        for item in (*dirs, *files):\n"
-            "            full = os.path.join(root, item)\n"
-            "            if is_sensitive(full) or is_sensitive(os.path.realpath(full)):\n"
-            "                fail('EACCES')\n"
-            "if dst == src:\n"
-            "    sys.exit(0)\n"
-            "if os.path.lexists(dst):\n"
-            "    fail('EEXIST')\n"
-            "libc = ctypes.CDLL(None, use_errno=True)\n"
-            "fn = getattr(libc, 'renameat2', None)\n"
-            "if fn is None:\n"
-            "    fail('EUNSUPPORTED')\n"
-            "fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]\n"
-            "fn.restype = ctypes.c_int\n"
-            "rc = fn(-100, os.fsencode(src), -100, os.fsencode(dst), 1)\n"
-            "if rc != 0:\n"
-            "    err = ctypes.get_errno()\n"
-            "    if err in (errno.EEXIST, errno.ENOTEMPTY):\n"
-            "        fail('EEXIST')\n"
-            "    if err == errno.ENOENT:\n"
-            "        fail('ENOENT')\n"
-            "    if err in (errno.EACCES, errno.EPERM):\n"
-            "        fail('EACCES')\n"
-            "    if err in (errno.ENOSYS, errno.EINVAL):\n"
-            "        fail('EUNSUPPORTED')\n"
-            "    fail('EIO')\n"
-        )
-        command = f"python3 -c {shlex.quote(script)}"
+        payload = _ssh_rename_payload(source, destination, remote_home)
+        command = f"python3 -c {shlex.quote(_SSH_RENAME_SCRIPT)}"
         result = self._execute(command, stdin_data=payload)
         if result.get("returncode") != 0 or result.get("stdin_error"):
             code = self._error_code(result.get("output", ""))
@@ -407,6 +328,256 @@ exit 1
                 code = "EUNSUPPORTED"
             raise SshWorkspaceFsError(code)
         return destination
+
+
+_SSH_RENAME_SCRIPT = r"""
+import ctypes, errno, json, os, platform, sys
+
+cfg = json.loads(sys.stdin.read())
+src = cfg["source"]
+dst = cfg["destination"]
+home = os.path.realpath(cfg["remote_home"] or os.path.expanduser("~"))
+hermes_root = os.path.join(home, ".hermes")
+casefold_fs = sys.platform == "darwin"
+sfiles = set(cfg["sensitive_files"])
+sseqs = [tuple(s) for s in cfg["sensitive_dir_seqs"]]
+home_denied_files = [os.path.join(home, *p.split("/")) for p in cfg["home_denied_files"]]
+home_denied_dirs = [os.path.join(home, *p.split("/")) for p in cfg["home_denied_dirs"]]
+sys_denied_files = list(cfg["system_denied_files"])
+sys_denied_dirs = list(cfg["system_denied_dirs"])
+hermes_subpaths = [tuple(p.split("/")) for p in cfg["hermes_protected_subpaths"]]
+max_entries = int(cfg["max_entries"])
+linux_sys_nr = {
+    "x86_64": 316, "amd64": 316, "aarch64": 276, "arm64": 276,
+    "riscv64": 276, "i386": 353, "i686": 353, "armv7l": 382,
+    "ppc64": 357, "ppc64le": 357, "s390x": 347,
+}
+
+def fail(code):
+    print("__HERMES_FS_ERROR__:" + code)
+    sys.exit(42)
+
+def k(p):
+    return p.casefold() if casefold_fs else p
+
+def under(p, base):
+    kp, kb = k(p), k(base).rstrip("/")
+    return kp == kb or kp.startswith(kb + "/")
+
+def under_hermes_protected(p):
+    kp, kh = k(p), k(hermes_root).rstrip("/")
+    if not (kp == kh or kp.startswith(kh + "/")):
+        return False
+    rel = kp[len(kh):].lstrip("/")
+    if not rel:
+        return True
+    parts = tuple(part for part in rel.split("/") if part)
+    candidates = [parts]
+    if len(parts) >= 3 and parts[0] == "profiles":
+        candidates.append(parts[2:])
+    for cand in candidates:
+        for sub in hermes_subpaths:
+            sub_k = tuple(k(seg) for seg in sub)
+            if cand[:len(sub_k)] == sub_k:
+                return True
+    return False
+
+def is_sensitive(p):
+    base = os.path.basename(p).casefold()
+    if base == ".env" or base.startswith(".env.") or base == ".envrc" or base in sfiles:
+        return True
+    parts = tuple(part.casefold() for part in p.split("/") if part)
+    if any(parts[i:i + len(seq)] == seq for seq in sseqs for i in range(len(parts) - len(seq) + 1)):
+        return True
+    kp = k(p)
+    if any(kp == k(f) for f in (*home_denied_files, *sys_denied_files)):
+        return True
+    if any(under(p, d) for d in (*home_denied_dirs, *sys_denied_dirs)):
+        return True
+    return under_hermes_protected(p)
+
+def is_protected_root(p):
+    return p == "/" or under(home, p) or under(hermes_root, p)
+
+def check_pair(raw_p, resolved_p):
+    if is_protected_root(raw_p) or is_protected_root(resolved_p):
+        fail("EINVAL")
+    if is_sensitive(raw_p) or is_sensitive(resolved_p):
+        fail("EACCES")
+
+parent = os.path.dirname(src) or "/"
+probe = parent
+while probe and probe != "/":
+    if os.path.islink(probe):
+        fail("EINVAL")
+    probe = os.path.dirname(probe)
+if not os.path.isdir(parent):
+    fail("ENOENT")
+if not os.path.lexists(src):
+    fail("ENOENT")
+
+real_parent = os.path.realpath(parent)
+footprint = [src]
+if os.path.isdir(src) and not os.path.islink(src):
+    def _walk_err(e):
+        fail("ENOENT" if getattr(e, "errno", None) == errno.ENOENT else "EACCES")
+    for root, dirs, files in os.walk(src, topdown=True, followlinks=False, onerror=_walk_err):
+        for item in (*dirs, *files):
+            footprint.append(os.path.join(root, item))
+            if len(footprint) > max_entries:
+                fail("EINVAL")
+
+for entry in footprint:
+    check_pair(entry, os.path.realpath(entry))
+    mapped = dst if entry == src else os.path.join(dst, os.path.relpath(entry, src))
+    mapped_resolved = os.path.join(real_parent, os.path.relpath(mapped, parent))
+    check_pair(mapped, mapped_resolved)
+
+src_name, dst_name = os.path.basename(src), os.path.basename(dst)
+if src_name == dst_name:
+    sys.exit(0)
+
+def map_err(err):
+    if err in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR, errno.EISDIR):
+        fail("EEXIST")
+    if err == errno.ENOENT:
+        fail("ENOENT")
+    if err in (errno.EACCES, errno.EPERM):
+        fail("EACCES")
+    if err in (errno.ENOSYS, errno.EINVAL, getattr(errno, "ENOTSUP", -1), getattr(errno, "EOPNOTSUPP", -1)):
+        fail("EUNSUPPORTED")
+    fail("EIO")
+
+if casefold_fs and src_name.casefold() == dst_name.casefold():
+    entries = os.listdir(parent)
+    if dst_name not in entries and src_name in entries and os.path.lexists(dst):
+        if os.path.samestat(os.lstat(src), os.lstat(dst)):
+            try:
+                os.rename(src, dst)
+                sys.exit(0)
+            except OSError as exc:
+                map_err(exc.errno)
+
+if os.path.lexists(dst):
+    fail("EEXIST")
+
+src_b, dst_b = os.fsencode(src), os.fsencode(dst)
+done = False
+if sys.platform.startswith("linux"):
+    libc = ctypes.CDLL(None, use_errno=True)
+    fn = getattr(libc, "renameat2", None)
+    if fn is not None:
+        fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+        ctypes.set_errno(0)
+        rc = fn(-100, src_b, -100, dst_b, 1)
+        if rc == 0:
+            done = True
+        else:
+            err = ctypes.get_errno()
+            if err not in (errno.ENOSYS, errno.EINVAL):
+                map_err(err)
+    else:
+        sc = getattr(libc, "syscall", None)
+        nr = linux_sys_nr.get(platform.machine().lower())
+        if sc is not None and nr is not None:
+            sc.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            sc.restype = ctypes.c_long
+            ctypes.set_errno(0)
+            rc = sc(nr, -100, src_b, -100, dst_b, 1)
+            if rc == 0:
+                done = True
+            else:
+                err = ctypes.get_errno()
+                if err not in (errno.ENOSYS, errno.EINVAL):
+                    map_err(err)
+elif sys.platform == "darwin":
+    libsystem = ctypes.CDLL(None, use_errno=True)
+    fn = getattr(libsystem, "renamex_np", None)
+    if fn is not None:
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+        ctypes.set_errno(0)
+        rc = fn(src_b, dst_b, 0x00000004)
+        if rc == 0:
+            done = True
+        else:
+            err = ctypes.get_errno()
+            if err not in (errno.ENOSYS, getattr(errno, "ENOTSUP", -1)):
+                map_err(err)
+
+if not done:
+    if os.path.islink(src) or not os.path.isdir(src):
+        try:
+            os.link(src, dst, follow_symlinks=False)
+            try:
+                os.unlink(src)
+            except OSError:
+                try:
+                    os.unlink(dst)
+                except OSError:
+                    pass
+                raise
+        except OSError as exc:
+            map_err(exc.errno)
+    else:
+        fail("EUNSUPPORTED")
+""".strip()
+
+
+def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
+    from agent.file_safety import (
+        GOOGLE_WORKSPACE_CREDENTIAL_FILES,
+        HOME_CREDENTIAL_DIRS,
+        HOME_CREDENTIAL_FILES,
+        SHELL_RC_FILES,
+    )
+    from hermes_cli.home_data_layout import (
+        HERMES_PROTECTED_SUBPATHS,
+        HOME_ENV_FILES,
+        SECRET_CACHE_STORES,
+    )
+    from hermes_cli.web_routers.files import (
+        _SENSITIVE_MANAGED_DIR_PARTS,
+        _SENSITIVE_MANAGED_DIR_SEQUENCES,
+        _SENSITIVE_MANAGED_FILE_BASENAMES,
+    )
+
+    dir_seqs = [list(seq) for seq in (*_SENSITIVE_MANAGED_DIR_PARTS, *_SENSITIVE_MANAGED_DIR_SEQUENCES)]
+    sensitive_files = sorted({*(n.casefold() for n in _SENSITIVE_MANAGED_FILE_BASENAMES), *(n.casefold() for n in HOME_CREDENTIAL_FILES)})
+    home_denied_files = [
+        ".ssh/config",
+        ".ssh/authorized_keys",
+        ".ssh/id_rsa",
+        ".ssh/id_ed25519",
+        *SHELL_RC_FILES,
+        *HOME_CREDENTIAL_FILES,
+    ]
+    hermes_subpaths = [
+        *HERMES_PROTECTED_SUBPATHS,
+        "state.db-wal",
+        "state.db-shm",
+        *HOME_ENV_FILES,
+        ".anthropic_oauth.json",
+        "auth/google_oauth.json",
+        *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
+        *SECRET_CACHE_STORES,
+    ]
+    return json.dumps(
+        {
+            "source": source,
+            "destination": destination,
+            "remote_home": remote_home,
+            "sensitive_files": sensitive_files,
+            "sensitive_dir_seqs": dir_seqs,
+            "home_denied_files": home_denied_files,
+            "home_denied_dirs": list(HOME_CREDENTIAL_DIRS),
+            "system_denied_files": ["/etc/sudoers", "/etc/passwd", "/etc/shadow"],
+            "system_denied_dirs": ["/etc/sudoers.d", "/etc/systemd"],
+            "hermes_protected_subpaths": hermes_subpaths,
+            "max_entries": 10_000,
+        }
+    )
 
 
 def get_ssh_workspace_fs(profile_key: str, terminal_config: dict[str, Any]) -> SshWorkspaceFs | None:

@@ -14,7 +14,7 @@ import { $freeTierSignIn, type FreeTierSignInState } from './free-tier-sign-in'
 import { observeIaFlows } from './ia-flow-metrics'
 import { $newVersionReady } from './new-version'
 import { $shellChoice } from './shell-variant'
-import { $backendUpdateApply, $updateApply, type UpdateApplyState } from './updates'
+import { $backendUpdateApply, $updateApply, applyUpdates, type UpdateApplyState } from './updates'
 
 /** Today's recorded counts of `prefix` actions, by action|via. */
 async function recorded(prefix: string): Promise<Record<string, number>> {
@@ -128,6 +128,32 @@ describe('the update', () => {
       'ia.update.started|state': 2,
       'ia.update.web_offered|state': 1
     })
+  })
+
+  it('counts a refused restart hand-off as failed, never as finished', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+
+    // The checkout updater announces `restart`, then its hand-off check fails.
+    $updateApply.set(apply({ applying: true, stage: 'prepare' }))
+    $updateApply.set(apply({ stage: 'restart' }))
+    $updateApply.set(apply({ error: 'updater-spawn-failed', stage: 'error' }))
+
+    expect(await recorded('ia.update.')).toEqual({ 'ia.update.failed|state': 1, 'ia.update.started|state': 1 })
+  })
+
+  it('counts a restart hand-off as finished once the updater confirms it', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+
+    const handOff = vi.fn(async () => {
+      $updateApply.set(apply({ stage: 'restart' }))
+
+      return { handedOff: true, ok: true }
+    })
+
+    vi.stubGlobal('hermesDesktop', { updates: { apply: handOff } })
+    await applyUpdates()
+
+    expect(await recorded('ia.update.')).toEqual({ 'ia.update.finished|state': 1, 'ia.update.started|state': 1 })
   })
 
   it('records nothing while consent is off', async () => {

@@ -1,8 +1,8 @@
 /**
  * The free tier's sign-in and the update as closed IA counters (`ia.sign_in.*`, `ia.update.*`), read
- * off the stores' own transitions; nothing here changes either flow. The update toast's offer and its
- * "See what's new" count where the toast is raised (store/updates.ts), the Webapp notice's buttons
- * where they are (app/discovery/update-ready-notice.tsx).
+ * off the stores' own transitions; nothing here changes either flow. The update toast's offer, its
+ * "See what's new" and a confirmed restart hand-off count in store/updates.ts, the Webapp notice's
+ * buttons where they are (app/discovery/update-ready-notice.tsx).
  */
 
 import { $freeTierSignIn, type FreeTierSignInFailure, type FreeTierSignInState } from './free-tier-sign-in'
@@ -48,23 +48,35 @@ export function signInIaTransition(prev: FreeTierSignInState, next: FreeTierSign
   }
 }
 
-/** How an apply that stopped running ended: a restart hand-off is finished, as is a clean idle. */
+/** How an apply that stopped running ended. A desktop `restart` is not one yet: it is announced
+ *  before the updater's hand-off is confirmed and may still turn into an `error`. */
 const APPLY_ENDED: Partial<Record<UpdateApplyState['stage'], IaAction>> = {
   done: 'ia.update.finished',
   error: 'ia.update.failed',
   guiSkew: 'ia.update.manual',
   idle: 'ia.update.finished',
-  manual: 'ia.update.manual',
-  restart: 'ia.update.finished'
+  manual: 'ia.update.manual'
+}
+
+/** The desktop updater announced its hand-off and the window is waiting for it to be confirmed. */
+const handingOff = (state: UpdateApplyState) => !state.applying && state.stage === 'restart'
+
+function updateApplyAction(prev: UpdateApplyState, next: UpdateApplyState): IaAction | undefined {
+  if (!prev.applying && next.applying) {
+    return 'ia.update.started'
+  }
+
+  if (prev.applying && !next.applying) {
+    return APPLY_ENDED[next.stage]
+  }
+
+  // Only a refused hand-off leaves `restart`; a confirmed one counts where the apply resolves
+  // (applyUpdates), as the window is about to close.
+  return handingOff(prev) && next.stage === 'error' ? 'ia.update.failed' : undefined
 }
 
 export function updateApplyIaTransition(prev: UpdateApplyState, next: UpdateApplyState): void {
-  const action =
-    !prev.applying && next.applying
-      ? 'ia.update.started'
-      : prev.applying && !next.applying
-        ? APPLY_ENDED[next.stage]
-        : undefined
+  const action = updateApplyAction(prev, next)
 
   if (action) {
     recordIaAction(action, 'state')

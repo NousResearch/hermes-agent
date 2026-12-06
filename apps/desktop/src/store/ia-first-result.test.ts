@@ -122,6 +122,21 @@ describe('a newcomer’s first result', () => {
     // The firsts happened while off: a later instance-ready or second finished task is not one.
     expect(await recorded('ia.first_result.')).toEqual({})
   })
+
+  it('does not count a first that passed while off once consent turns on before any task finished', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'off')
+    $setupGuidePhase.set('done')
+    $gatewayState.set('open')
+    stop = observeInstanceReady()
+    noteSentMessage('sessions')
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    $gatewayState.set('connecting')
+    $gatewayState.set('open')
+    noteSentMessage('sessions')
+
+    expect(await recorded('ia.first_result.')).toEqual({})
+  })
 })
 
 const run = (id: string, over: Partial<InboxItem> = {}): InboxItem => ({

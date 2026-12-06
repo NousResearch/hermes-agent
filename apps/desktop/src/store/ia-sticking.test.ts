@@ -12,7 +12,7 @@ import {
   settleMetrics,
   storedMetricsRecords
 } from './desktop-metrics-test-locks'
-import { createdSkillNames, noteSkillManageComplete } from './ia-sticking'
+import { createdSkillCount, noteSkillManageComplete } from './ia-sticking'
 import { $shellChoice } from './shell-variant'
 
 vi.mock('@/hermes', async importOriginal => ({
@@ -57,12 +57,12 @@ afterEach(() => {
 
 describe('the first skill Hermes saved', () => {
   it('reads what a skill_manage call created: a single create or a batch’s created rows, never a staged one', () => {
-    expect(createdSkillNames({ action: 'create', name: 'a' }, created)).toEqual(['a'])
-    expect(createdSkillNames({ action: 'patch', name: 'a' }, created)).toEqual([])
-    expect(createdSkillNames({ action: 'create', name: 'a' }, { error: 'exists', success: false })).toEqual([])
-    expect(createdSkillNames({ action: 'create', name: 'a' }, { staged: true, success: true })).toEqual([])
+    expect(createdSkillCount({ action: 'create', name: 'a' }, created)).toBe(1)
+    expect(createdSkillCount({ action: 'patch', name: 'a' }, created)).toBe(0)
+    expect(createdSkillCount({ action: 'create', name: 'a' }, { error: 'exists', success: false })).toBe(0)
+    expect(createdSkillCount({ action: 'create', name: 'a' }, { staged: true, success: true })).toBe(0)
     expect(
-      createdSkillNames(
+      createdSkillCount(
         { operations: [] },
         {
           results: [
@@ -72,15 +72,15 @@ describe('the first skill Hermes saved', () => {
           success: true
         }
       )
-    ).toEqual(['b'])
+    ).toBe(1)
     // The gateway may hand the result over as its JSON text.
     expect(
-      createdSkillNames(
+      createdSkillCount(
         { operations: [] },
         JSON.stringify({ results: [{ action: 'create', name: 'd', success: true }], success: true })
       )
-    ).toEqual(['d'])
-    expect(createdSkillNames({ action: 'create', name: 'a' }, 'not json')).toEqual([])
+    ).toBe(1)
+    expect(createdSkillCount({ action: 'create', name: 'a' }, 'not json')).toBe(0)
   })
 
   it('counts once when the agent’s skills are now just the one it created', async () => {
@@ -93,6 +93,14 @@ describe('the first skill Hermes saved', () => {
 
     expect(await recorded('ia.sticking.')).toEqual({ 'ia.sticking.first_skill|state': 1 })
     expect(JSON.stringify(storedMetricsRecords())).not.toMatch(/private/)
+  })
+
+  it('counts a first skill whose declared name differs from the name it was created under', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    vi.mocked(getSkills).mockResolvedValueOnce([skill('bundled', 'bundled'), skill('Weekly Summary', 'agent')])
+    await noteSkillManageComplete({ action: 'create', name: 'weekly-summary' }, created)
+
+    expect(await recorded('ia.sticking.')).toEqual({ 'ia.sticking.first_skill|state': 1 })
   })
 
   it('counts nothing on a backend that names no provenance', async () => {

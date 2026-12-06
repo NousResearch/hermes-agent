@@ -1,7 +1,9 @@
-import { LOCAL_CONNECTION_ID, normalizeBasePath } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, normalizeBasePath, pluginWsPath } from '@hermes/shared'
 
 import type { HermesApiRequest } from '@/global'
 import { BrowserApiError, browserBootstrap, BrowserReauthRequiredError } from '@/lib/browser-transport'
+
+export { pluginWsPath as browserPluginWsPath } from '@hermes/shared'
 
 export const PLUGIN_WS_PROTOCOL = 'hermes-plugin-v1'
 export const PLUGIN_WS_TICKET_PREFIX = 'hermes-plugin-ticket.'
@@ -18,47 +20,6 @@ interface BrowserPluginWsRequest {
   path: string
   pluginId: string
   profile?: null | string
-}
-
-function decodedSegment(segment: string): null | string {
-  try {
-    return decodeURIComponent(segment)
-  } catch {
-    return null
-  }
-}
-
-/** Validate and normalize `/api/plugins/<pluginId><path>` inside the plugin namespace.
- *  Mirrors Electron's `pluginWsPath`: refuses traversal, encoded dot/slash/backslash segments,
- *  and double-encoding before any ticket mint or WebSocket dial happens. */
-export function browserPluginWsPath(pluginId: unknown, path: unknown): string {
-  if (typeof pluginId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(pluginId) || pluginId.includes('..')) {
-    throw new Error('Invalid plugin id')
-  }
-
-  const prefix = `/api/plugins/${pluginId}/`
-
-  const parsed =
-    typeof path === 'string' &&
-    path.startsWith('/') &&
-    path.length <= 2048 &&
-    !/[#\\]/.test(path) &&
-    !path
-      .split('?', 1)[0]
-      .split('/')
-      .some(segment => {
-        const decoded = decodedSegment(segment)
-
-        return decoded === null || decoded === '.' || decoded === '..' || /[/\\%]/.test(decoded)
-      })
-      ? new URL(`${prefix.slice(0, -1)}${path}`, 'ws://plugin.invalid')
-      : null
-
-  if (!parsed?.pathname.startsWith(prefix)) {
-    throw new Error('Invalid plugin socket path')
-  }
-
-  return `${parsed.pathname}${parsed.search}`
 }
 
 function buildCredentialFreePluginWsUrl(basePath: string, targetPath: string, profile?: null | string): string {
@@ -99,7 +60,7 @@ export function createBrowserPluginWsUrl({
   api: <T>(request: HermesApiRequest) => Promise<T>
 }): (payload: BrowserPluginWsRequest) => Promise<BrowserPluginWsReply> {
   return async payload => {
-    const validatedPath = browserPluginWsPath(payload.pluginId, payload.path)
+    const validatedPath = pluginWsPath(payload.pluginId, payload.path)
     const connectionId = payload.connectionId?.trim() || null
     const isRelayed = Boolean(connectionId && connectionId !== LOCAL_CONNECTION_ID)
 

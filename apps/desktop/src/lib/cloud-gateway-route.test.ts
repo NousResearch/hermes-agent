@@ -53,6 +53,26 @@ describe('routeToAnsweringGateway', () => {
     expect(calls).toEqual(['local', 'remote', 'local', 'remote'])
   })
 
+  it('asks the local gateway passively, so reading Cloud accounts never starts a local runtime', async () => {
+    const requests: HermesApiRequest[] = []
+
+    const api = async <T>(request: HermesApiRequest): Promise<T> => {
+      requests.push(request)
+
+      if (request.connectionId === 'local') {
+        throw new Error('no warm backend')
+      }
+
+      return { from: request.connectionId } as T
+    }
+
+    await expect(routeToAnsweringGateway(api, () => 'remote')({ path: '/x' })).resolves.toEqual({ from: 'remote' })
+    expect(requests.map(({ connectionId, passive }) => [connectionId, passive ?? false])).toEqual([
+      ['local', true],
+      ['remote', false]
+    ])
+  })
+
   it("keeps a gateway's own refusal instead of asking another gateway", async () => {
     const { api, calls } = fakeApi({ local: 'refused', remote: 'ok' })
 

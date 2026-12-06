@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
+import type { DesktopRegistryConnection } from '@/global'
 import { NO_GATEWAY_CODE, routeToAnsweringGateway } from '@/lib/cloud-gateway-route'
 import { createCloudMachinesClient } from '@/lib/cloud-machines-client'
 import { hostHas } from '@/lib/host-capabilities'
@@ -167,6 +168,40 @@ export function isSelfMachine(
 export interface CloudConnectionOrigin {
   account: CloudAccountSnapshot['account']
   machine: CloudMachine
+}
+
+export const normalizedUrl = (url: null | string | undefined) => (url ?? '').trim().replace(/\/+$/, '').toLowerCase()
+
+/**
+ * The snapshot with every machine's `connectionId` read from THIS window's registry, the one
+ * `selectConnection` searches: the row saved for that account and machine, else the row at its
+ * dashboard URL, else none. The answering gateway's own ids are never used: on native Desktop it
+ * may be the active remote's gateway, whose ids name rows of its registry, not this one.
+ */
+export function withOwnConnectionIds(
+  snapshot: CloudMachinesSnapshot,
+  connections: DesktopRegistryConnection[]
+): CloudMachinesSnapshot {
+  const own = (accountId: string, machine: CloudMachine): null | string => {
+    const url = normalizedUrl(machine.dashboardUrl)
+
+    const row =
+      connections.find(c => c.cloudAccountId === accountId && c.cloudMachineId === machine.id) ??
+      (url ? connections.find(c => c.kind !== 'local' && normalizedUrl(c.url) === url) : undefined)
+
+    return row?.id ?? null
+  }
+
+  return {
+    ...snapshot,
+    accounts: snapshot.accounts.map(entry => ({
+      ...entry,
+      machines: entry.machines.map(machine => ({
+        ...machine,
+        connectionId: isSelfMachine(machine, snapshot) ? null : own(entry.account.id, machine)
+      }))
+    }))
+  }
 }
 
 export function cloudConnectionOrigins(snapshot: CloudMachinesSnapshot | null): Map<string, CloudConnectionOrigin> {

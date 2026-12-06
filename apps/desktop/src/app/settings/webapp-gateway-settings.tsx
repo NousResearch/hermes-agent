@@ -48,7 +48,6 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
   const activeConnectionId = useStore($activeConnectionId)
   const [mode, setMode] = useState<GatewayMode>(() => servedMode(registry, activeConnectionId))
   const [connectingId, setConnectingId] = useState<null | string>(null)
-  const savedCloud = registry?.connections.filter(connection => connection.kind === 'cloud') ?? []
 
   useEffect(() => {
     let cancelled = false
@@ -141,8 +140,8 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
       <CloudModePanel
         activeConnectionId={activeConnectionId}
         connectingId={connectingId}
+        connections={registry?.connections ?? []}
         onUse={id => void switchToMachine(id)}
-        savedConnections={savedCloud}
       />
     ),
     local: () => (hostRow ? <SettingsCard>{hostRow}</SettingsCard> : null),

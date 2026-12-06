@@ -298,7 +298,6 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
   const contextSeq = useRef(0)
   const registry = useStore($connectionsRegistry)
   const activeConnectionId = useStore($activeConnectionId)
-  const savedCloudConnections = registry?.connections.filter(connection => connection.kind === 'cloud') ?? []
 
   useEffect(() => {
     void refreshConnectionsRegistry().catch(err => notifyError(err, g.failedLoad))
@@ -746,9 +745,9 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
           <CloudModePanel
             activeConnectionId={activeConnectionId}
             connectingId={cloudConnectingId}
+            connections={registry?.connections ?? []}
             onUse={(id, url) => void activateSavedCloud(id, url)}
             pending={cloudBrowserPending ? <CloudSignInPendingRow copy={g} /> : null}
-            savedConnections={savedCloudConnections}
           />
         ) : null}
 

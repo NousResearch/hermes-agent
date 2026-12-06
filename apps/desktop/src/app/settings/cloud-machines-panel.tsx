@@ -431,19 +431,23 @@ interface CloudMachineRowProps {
 
 type MachineAction = 'none' | 'start' | 'thisDevice' | 'use'
 
-/** What a machine row offers, first match wins. */
+/** A machine that must be started (woken) before it answers: stopped or asleep. */
+const ASLEEP: ReadonlySet<string> = new Set(['sleeping', 'stopped'])
+
+/** What a machine row offers, first match wins. A saved machine that is asleep offers Use
+ *  machine, which wakes it first; one not saved yet offers Start. */
 function machineAction(
   machine: CloudMachine,
   account: CloudAccount,
   self: boolean,
   use: CloudUseMachine | undefined
 ): MachineAction {
-  const kind = machineStatusKind(machine)
+  const usable = Boolean(use && machine.connectionId && machine.dashboardUrl)
   const rules: [boolean, MachineAction][] = [
     [self, 'thisDevice'],
     [machine.missing, 'none'],
-    [kind === 'stopped' && account.canCreate, 'start'],
-    [Boolean(use && machine.connectionId && machine.dashboardUrl), 'use']
+    [usable, 'use'],
+    [ASLEEP.has(machineStatusKind(machine)) && account.canCreate, 'start']
   ]
 
   return rules.find(([when]) => when)?.[1] ?? 'none'
@@ -455,17 +459,30 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
   const kind = machineStatusKind(machine)
   const health = machineHealthLabel(machine, copy)
 
-  const start = async () => {
+  // The user's own action is the one thing that wakes a machine: background reads never do.
+  const start = async (): Promise<boolean> => {
     setStarting(true)
 
     try {
       await bridge.startMachine(account.id, machine.id)
       publish(await bridge.refresh(account.id))
+
+      return true
     } catch (err) {
       notifyError(new Error(actionErrorMessage(err, copy, locale)), copy.startFailed)
+
+      return false
     } finally {
       setStarting(false)
     }
+  }
+
+  const wakeFirst = account.canCreate && ASLEEP.has(kind)
+
+  const rowUse: CloudUseMachine | undefined = use && {
+    ...use,
+    connectingId: starting ? machine.connectionId : use.connectingId,
+    onUse: (id, url) => void (async () => (!wakeFirst || (await start())) && use.onUse(id, url))()
   }
 
   const actions: Record<MachineAction, () => ReactNode> = {
@@ -478,8 +495,8 @@ function CloudMachineRow({ account, bridge, copy, machine, publish, self, use }:
     ),
     thisDevice: () => <Pill tone="primary">{copy.page.thisDevice}</Pill>,
     use: () =>
-      use && machine.connectionId ? (
-        <UseMachineAction connectionId={machine.connectionId} url={machine.dashboardUrl ?? undefined} use={use} />
+      rowUse && machine.connectionId ? (
+        <UseMachineAction connectionId={machine.connectionId} url={machine.dashboardUrl ?? undefined} use={rowUse} />
       ) : undefined
   }
 

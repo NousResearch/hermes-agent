@@ -21,6 +21,7 @@ function answered(error: unknown): boolean {
  * Native Desktop's Hermes Cloud transport: the local gateway when it answers (it holds the
  * install's accounts), else the window's active connection's gateway (a Remote-only window), and a
  * `no_gateway` refusal when neither answers. The gateway that answered last is tried first next time.
+ * The local gateway is only ever asked passively: Hermes Cloud never starts or installs a local runtime.
  */
 export function routeToAnsweringGateway(api: Api, active: () => null | string, now = Date.now): Api {
   let preferred: null | string = null
@@ -39,7 +40,11 @@ export function routeToAnsweringGateway(api: Api, active: () => null | string, n
 
     for (const connectionId of candidates) {
       try {
-        const result = await api<T>({ ...request, connectionId })
+        const result = await api<T>({
+          ...request,
+          connectionId,
+          ...(connectionId === 'local' ? { passive: true } : {})
+        })
         preferred = connectionId
         preferredAt = now()
 

@@ -6,17 +6,23 @@ import type { CloudMachinesSnapshot } from '../../../electron/cloud-machines-typ
 
 import { useCloudMachinesCopy } from './cloud-machines-copy'
 import { CloudMachinesSection, type CloudUseMachine, UseMachineAction } from './cloud-machines-panel'
-import { cloudConnectionOrigins, cloudMachinesBridge, isSelfMachine, useCloudMachines } from './cloud-machines-state'
+import {
+  cloudConnectionOrigins,
+  cloudMachinesBridge,
+  isSelfMachine,
+  normalizedUrl,
+  useCloudMachines,
+  withOwnConnectionIds
+} from './cloud-machines-state'
 import { ListRow } from './primitives'
 import { SettingsCard } from './settings-card'
 
 interface CloudModePanelProps extends CloudUseMachine {
   /** A pending browser re-sign-in for a saved row (native Desktop), shown above the list. */
   pending?: ReactNode
-  savedConnections: DesktopRegistryConnection[]
+  /** This window's registry: Use machine selects only rows of it. */
+  connections: DesktopRegistryConnection[]
 }
-
-const normalizedUrl = (url: null | string | undefined) => (url ?? '').trim().replace(/\/+$/, '').toLowerCase()
 
 /** Saved `cloud` rows the account list does not already show: hand-saved ones, never "This device". */
 export function handSavedCloudRows(
@@ -47,18 +53,30 @@ export function handSavedCloudRows(
  * machines (status, Use machine, Start, This device, Create machine), then Add another account,
  * or a single Sign in to Hermes Cloud row with no account yet.
  */
-export function CloudModePanel({
-  activeConnectionId,
-  connectingId,
-  onUse,
-  pending,
-  savedConnections
-}: CloudModePanelProps) {
+export function CloudModePanel({ activeConnectionId, connectingId, connections, onUse, pending }: CloudModePanelProps) {
   const copy = useCloudMachinesCopy()
   const bridge = cloudMachinesBridge()
   const machines = useCloudMachines(bridge)
-  const snapshot = machines.load.state === 'ready' ? machines.load.snapshot : null
-  const handSaved = useMemo(() => handSavedCloudRows(savedConnections, snapshot), [savedConnections, snapshot])
+
+  const load = useMemo(
+    () =>
+      machines.load.state === 'ready'
+        ? { ...machines.load, snapshot: withOwnConnectionIds(machines.load.snapshot, connections) }
+        : machines.load,
+    [machines.load, connections]
+  )
+
+  const snapshot = load.state === 'ready' ? load.snapshot : null
+
+  const handSaved = useMemo(
+    () =>
+      handSavedCloudRows(
+        connections.filter(connection => connection.kind === 'cloud'),
+        snapshot
+      ),
+    [connections, snapshot]
+  )
+
   const use: CloudUseMachine = { activeConnectionId, connectingId, onUse }
 
   return (
@@ -84,13 +102,7 @@ export function CloudModePanel({
         </SettingsCard>
       )}
       {bridge && (
-        <CloudMachinesSection
-          bridge={bridge}
-          load={machines.load}
-          publish={machines.publish}
-          retry={machines.retry}
-          use={use}
-        />
+        <CloudMachinesSection bridge={bridge} load={load} publish={machines.publish} retry={machines.retry} use={use} />
       )}
     </div>
   )

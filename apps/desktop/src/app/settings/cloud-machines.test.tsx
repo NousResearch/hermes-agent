@@ -189,7 +189,7 @@ function renderPanel(saved: DesktopRegistryConnection[] = [alphaRow]) {
   // StrictMode like main.tsx: its simulated remount is what a dev build runs.
   return render(
     <StrictMode>
-      <CloudModePanel activeConnectionId={null} connectingId={null} onUse={onUse} savedConnections={saved} />
+      <CloudModePanel activeConnectionId={null} connectingId={null} connections={saved} onUse={onUse} />
     </StrictMode>
   )
 }
@@ -235,6 +235,12 @@ describe('Hermes Cloud on the Machines page', () => {
     const dialog = await screen.findByRole('dialog')
 
     expect(await within(dialog).findByText('WXYZ-1234')).toBeTruthy()
+    // The three actions sit in one wrapping row, so a narrow dialog wraps them instead of clipping.
+    const actions = [copy.device.cancel, copy.device.copyCode, copy.device.openPage].map(
+      name => within(dialog).getByRole('button', { name }).parentElement
+    )
+    expect(new Set(actions).size).toBe(1)
+    expect(actions[0]?.classList.contains('flex-wrap')).toBe(true)
     fireEvent.click(within(dialog).getByRole('button', { name: copy.device.openPage }))
     expect(openExternal).toHaveBeenCalledWith(signInStart.verificationUriComplete)
 
@@ -307,13 +313,61 @@ describe('Hermes Cloud on the Machines page', () => {
     expect(beta.getByText(copy.status.stopped)).toBeTruthy()
     expect(beta.getByText(copy.status.sleeping)).toBeTruthy()
     expect(beta.getByText(copy.missing)).toBeTruthy()
-    expect(beta.getByRole('button', { name: copy.start })).toBeTruthy()
+    // Stopped and asleep machines not saved yet are started from their row.
+    expect(beta.getAllByRole('button', { name: copy.start })).toHaveLength(2)
     expect(beta.getByText(copy.accountDesktop, { exact: false })).toBeTruthy()
 
     // The auto-saved machine is used from its account row, not listed again as a saved copy.
     fireEvent.click(alpha.getByRole('button', { name: copy.page.useMachine }))
     expect(onUse).toHaveBeenCalledWith('conn-alpha', 'https://alpha.example')
     expect(screen.queryByText(copy.page.savedTitle)).toBeNull()
+  })
+
+  it("uses this window's own saved row for a machine, never the answering gateway's connection id", async () => {
+    install(
+      snap([
+        account('u1:org-a', 'Alpha', 'install', [
+          // A remote gateway answered: its ids name rows of ITS registry.
+          machine({ connectionId: 'remote-7', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' }),
+          machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://elsewhere.example', id: 'm5', name: 'Theirs' })
+        ])
+      ])
+    )
+    const { container } = renderPanel()
+    const row = (id: string) => within(container.querySelector(`[data-machine="${id}"]`) as HTMLElement)
+
+    fireEvent.click(await waitFor(() => row('m1').getByRole('button', { name: copy.page.useMachine })))
+    expect(onUse).toHaveBeenCalledWith('conn-alpha', 'https://alpha.example')
+    // Saved only on the answering gateway: nothing here to select.
+    expect(row('m5').queryByRole('button', { name: copy.page.useMachine })).toBeNull()
+  })
+
+  it('wakes a sleeping saved machine when the user uses it, then switches to it', async () => {
+    const asleep = machine({ dashboardUrl: 'https://alpha.example', id: 'm1', isSleeping: true, name: 'Dozer' })
+    install(snap([account('u1:org-a', 'Alpha', 'install', [asleep])]))
+    const order: string[] = []
+    gateway.start.mockImplementation(async () => {
+      order.push('start')
+
+      return { agent: { ...asleep, isSleeping: false } }
+    })
+    gateway.refresh.mockImplementation(async () => {
+      order.push('refresh')
+
+      return snap([account('u1:org-a', 'Alpha', 'install', [{ ...asleep, isSleeping: false }])])
+    })
+    onUse.mockImplementationOnce(() => order.push('use'))
+    renderPanel()
+
+    await screen.findByText('Dozer')
+    await waitFor(() => expect(gateway.snapshot).toHaveBeenCalledTimes(2))
+    const use = await screen.findByRole('button', { name: copy.page.useMachine })
+    fireEvent.click(use)
+    await waitFor(() => expect(order).toEqual(['start', 'refresh', 'use']))
+    expect(onUse).toHaveBeenCalledWith('conn-alpha', 'https://alpha.example')
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'POST', path: expect.stringContaining('/m1/start') })
+    )
   })
 
   it('shows the machine serving this window as This device, never as a saved copy to use', async () => {

@@ -112,24 +112,50 @@ def test_a_tool_row_that_never_persisted_does_not_acknowledge_the_result(monkeyp
     assert take_delivered(agent) == []  # but nothing is acknowledged on a failed write
     assert take_outcome(agent) == ([], [("deleg_race", _RESULT_TEXT)])  # handed back, at-least-once
 
-    # Positive control: the same attach acknowledges once the flush persisted the row.
+    # Positive control: the same attach acknowledges once the flush persisted AND survived into api_messages.
+    from agent.background_results import confirm_in_api_messages
     offer(agent, "deleg_ok", _RESULT_TEXT)
     persisted = [{"role": "tool", "tool_call_id": "c2", "content": "tool output"}]
     agent._flush_messages_to_session_db = lambda messages: None  # a real flush returns None on success
     assert tool_executor._flush_session_db_after_tool_progress(agent, persisted, stage="probe") is True
+    assert take_delivered(agent) == []  # still awaiting serialization into the next API request
+    confirm_in_api_messages(agent, persisted)
     assert take_delivered(agent) == ["deleg_ok"]
     assert take_outcome(agent) == ([], [])
 
 
 def test_an_unconfirmed_attach_is_never_settled_by_a_watcher_tick():
-    """The other half of the race: staged offers are invisible to the non-final settle path."""
-    from agent.background_results import attach_to_tool_tail, confirm_attached, take_delivered
+    """The other half of the race: staged/flushed offers stay invisible until serialized into api_messages."""
+    from agent.background_results import attach_to_tool_tail, confirm_attached, confirm_in_api_messages, take_delivered
 
     agent = SimpleNamespace()
     offer(agent, "deleg_staged", _RESULT_TEXT)
-    attached = attach_to_tool_tail(agent, [{"role": "tool", "tool_call_id": "c3", "content": "out"}])
+    messages = [{"role": "tool", "tool_call_id": "c3", "content": "out"}]
+    attached = attach_to_tool_tail(agent, messages)
     assert len(attached) == 1
     assert take_delivered(agent) == []  # a watcher tick here would otherwise settle the claim
     confirm_attached(agent, attached, True)
+    assert take_delivered(agent) == []  # still not settled before pre-API compaction / serialization
+    confirm_in_api_messages(agent, messages)
     assert take_delivered(agent) == ["deleg_staged"]
+
+
+def test_carried_result_pruned_by_compaction_before_request_stays_undelivered():
+    """If pre-API compaction removes the carried tool row before the next request is serialized,
+    the delivery must stay pending and be returned by take_outcome instead of being settled."""
+    from agent.background_results import attach_to_tool_tail, confirm_attached, confirm_in_api_messages, take_delivered
+
+    agent = SimpleNamespace()
+    offer(agent, "deleg_compacted", _RESULT_TEXT)
+    messages = [{"role": "tool", "tool_call_id": "c4", "content": "large tool output"}]
+    attached = attach_to_tool_tail(agent, messages)
+    assert len(attached) == 1
+    confirm_attached(agent, attached, True)
+
+    # Pre-API compression pruned the tool row out of the serialized request.
+    compacted_api_messages = [{"role": "user", "content": "[Compacted conversation summary]"}]
+    confirm_in_api_messages(agent, compacted_api_messages)
+
+    assert take_delivered(agent) == []
+    assert take_outcome(agent) == ([], [("deleg_compacted", _RESULT_TEXT)])
 

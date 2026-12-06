@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.background_results import PROCESS_RESULT_MARKER, attach_to_tool_tail, confirm_attached
+from agent.background_results import PROCESS_RESULT_MARKER, attach_to_tool_tail, confirm_attached, confirm_in_api_messages
 from tests.gateway.test_completion_delivery import AdmittingHandler, _completion_event, _runner
 
 
@@ -52,6 +52,7 @@ def test_busy_completion_rides_the_running_turns_tool_result_not_a_new_turn(stee
         attached = attach_to_tool_tail(agent, messages)
         assert len(attached) == 1
         confirm_attached(agent, attached, True)  # the tool-progress flush persisted this row
+        confirm_in_api_messages(agent, messages)  # and the carried text survived into the next request
         await runner._settle_carried_completions()  # the watcher tick
 
     assert asyncio.run(_deliver_while_busy(runner, agent, next_tool_batch)) is True

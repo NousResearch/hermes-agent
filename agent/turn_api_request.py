@@ -223,6 +223,8 @@ def build_api_request(
     # The request about to go out keeps its own prefix warm while its reply generates.
     start_in_flight_prompt_cache_warming(agent, built.api_kwargs)
     api_kwargs, api_messages, _moa_prepared_request = built.api_kwargs, built.api_messages, built._moa_prepared_request
+    from agent.background_results import confirm_in_api_messages
+    confirm_in_api_messages(agent, api_messages)
     # Telemetry observes the built request, as before; the miss ledger observes in ``perform_api_call`` what
     # execution middleware actually sends, reusing these digests when that is this request untouched. Until
     # then no earlier attempt's facts stay in flight (a middleware short-circuit must not consume them).

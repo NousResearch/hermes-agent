@@ -281,9 +281,10 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across I
       expect(matchingClaims.length).toBeGreaterThanOrEqual(2)
       expect(matchingClaims.filter(entry => entry.won)).toHaveLength(1)
 
-      // 1b. A never-interacted (autoplay-suspended) tab watching the same session must not steal
-      // the turn-end sound claim from an interacted playable peer tab.
+      // 1b. A never-interacted (autoplay-suspended) tab watching the same session must bail before
+      // claiming the turn-end sound so an interacted playable peer tab still plays it.
       const suspendedTab = await context.newPage()
+      const wsSuspended = recordWebSockets(suspendedTab)
       const suspendedResumed = trackSessionResumes(suspendedTab)
       await installSuspendedAutoplayAndRecorderOnInit(suspendedTab)
       await suspendedTab.goto(webappLaunchLink(sandbox))
@@ -299,10 +300,6 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across I
           message: 'suspendedTab session.resume subscribed'
         })
         .toBe(true)
-
-      // Direct race where suspendedTab fires first: suspendedTab yields without claiming so tab1 wins.
-      expect(await claimCue(suspendedTab, `sound:suspended-first-${nonce}`)).toBe(false)
-      expect(await claimCue(tab1, `sound:suspended-first-${nonce}`)).toBe(true)
 
       // Wait until Turn 2's 1 s completion-sound dedupe window has elapsed before starting Turn 3.
       await expect
@@ -325,6 +322,7 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across I
       await suspendedTab.evaluate(() => {
         ;(window as DesktopBridgeWindow).__ambientClaims = []
       })
+      const suspendedCompleteBefore = wsSuspended.events.filter(event => event.type === 'message.complete').length
 
       const u3 = `U3-cue${nonce}`
       const a3 = `A3-cue${nonce}`
@@ -335,22 +333,21 @@ test('two Webapp tabs deduplicate turn-end sound and ambient cue claims across I
       await expect
         .poll(
           async () => {
-            const [c1, cSuspended] = await Promise.all([readClaims(tab1), readClaims(suspendedTab)])
+            const c1 = await readClaims(tab1)
 
             return {
-              playableObserved: c1.some(entry => entry.key.startsWith('sound:')),
-              suspendedObserved: cSuspended.some(entry => entry.key.startsWith('sound:'))
+              playableClaimed: c1.some(entry => entry.key.startsWith('sound:')),
+              suspendedReceivedComplete:
+                wsSuspended.events.filter(event => event.type === 'message.complete').length > suspendedCompleteBefore
             }
           },
-          { timeout: 15_000, message: 'both playable tab1 and suspendedTab observed Turn 3 message.complete' }
+          { timeout: 15_000, message: 'both playable tab1 and suspendedTab received Turn 3 message.complete' }
         )
-        .toEqual({ playableObserved: true, suspendedObserved: true })
+        .toEqual({ playableClaimed: true, suspendedReceivedComplete: true })
 
       const [t3Playable, t3Suspended] = await Promise.all([readClaims(tab1), readClaims(suspendedTab)])
       const playableSound = t3Playable.find(entry => entry.key.startsWith('sound:'))
-      const suspendedSound = t3Suspended.find(entry => entry.key.startsWith('sound:'))
-      expect(suspendedSound?.hasBeenActive).toBe(false)
-      expect(suspendedSound?.won).toBe(false)
+      expect(t3Suspended.filter(entry => entry.key.startsWith('sound:'))).toHaveLength(0)
       expect(playableSound?.won).toBe(true)
 
       // Reopen an interacted tab2 for the concurrent race matrix below.

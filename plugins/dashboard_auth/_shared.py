@@ -78,6 +78,45 @@ def process_fallback_secret(home_key: str) -> bytes:
         return secret
 
 
+class _UnsavedRevocationStore:
+    """Thread-safe per-home fallback for session revocations whose disk write failed."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, int] = {}
+
+    def snapshot(self, now: int) -> dict[str, int]:
+        with self._lock:
+            self._entries = {sid: exp for sid, exp in self._entries.items() if exp > now}
+            return dict(self._entries)
+
+    def record(self, entries: dict[str, int], now: int) -> None:
+        with self._lock:
+            self._entries = {sid: exp for sid, exp in self._entries.items() if exp > now}
+            for sid, exp in entries.items():
+                if exp > now and exp > self._entries.get(sid, 0):
+                    self._entries[sid] = exp
+
+    def discard_persisted(self, written: dict[str, int]) -> None:
+        with self._lock:
+            for sid, written_exp in written.items():
+                if self._entries.get(sid, 0) <= written_exp:
+                    self._entries.pop(sid, None)
+
+
+_PROCESS_UNSAVED_REVOCATIONS: dict[str, _UnsavedRevocationStore] = {}
+_PROCESS_UNSAVED_REVOCATIONS_LOCK = threading.Lock()
+
+
+def process_unsaved_revocations(home_key: str) -> _UnsavedRevocationStore:
+    """Return this process's unsaved-revocation store for ``home_key``, creating it once."""
+    with _PROCESS_UNSAVED_REVOCATIONS_LOCK:
+        store = _PROCESS_UNSAVED_REVOCATIONS.get(home_key)
+        if store is None:
+            store = _PROCESS_UNSAVED_REVOCATIONS[home_key] = _UnsavedRevocationStore()
+        return store
+
+
 def parse_leeway(raw: Any) -> float:
     """Seconds of clock-skew tolerance for JWT time claims, fail-closed.
 

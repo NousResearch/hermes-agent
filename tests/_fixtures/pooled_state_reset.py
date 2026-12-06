@@ -118,6 +118,11 @@ def _reset_web_server() -> None:
     da = sys.modules.get("hermes_cli.dashboard_auth")
     if da is not None and callable(getattr(da, "clear_providers", None)):
         da.clear_providers()
+    # /api/status's 10 s topology cache is keyed by collector, not by home: a file's status read
+    # would otherwise answer the next file's, scanned under the previous file's HERMES_HOME.
+    wsg = sys.modules.get("hermes_cli.web_server_gateway")
+    if wsg is not None:
+        wsg._TOPOLOGY_CACHE.update(ts=0.0, data=None, fn=None)
 
 
 def _no_gateway_runner() -> None:

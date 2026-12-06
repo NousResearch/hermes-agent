@@ -324,10 +324,10 @@ it('HADESK-334: keeps all-hidden machines out of the Move up / Move down order',
 
   fireEvent.contextMenu(screen.getByRole('group', { name: 'Studio' }))
 
-  const up = await screen.findByRole('menuitem', { name: en.sidebar.gatewayGroups.moveUp })
-  expect(up.hasAttribute('data-disabled')).toBe(true)
+  const up = await screen.findByRole('button', { name: en.sidebar.gatewayGroups.moveUp })
+  expect(up.hasAttribute('disabled')).toBe(true)
   expect(
-    screen.getByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('data-disabled')
+    screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('disabled')
   ).toBe(false)
 })
 

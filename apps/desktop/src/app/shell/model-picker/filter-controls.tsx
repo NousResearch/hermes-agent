@@ -105,6 +105,7 @@ export function ModelPickerFilterBar({
 
   const closeFilter = (restoreFocus: boolean) => {
     setFilterOpen(false)
+    setHelpOpen(false)
     if (restoreFocus) {
       filterTriggerRef.current?.focus()
     }
@@ -170,8 +171,8 @@ export function ModelPickerFilterBar({
         return
       }
 
-      // Help, whenever open, always takes precedence over the Filter menu.
-      if (helpOpen || document.querySelector('[data-model-picker-layer="help"]')) {
+      // Help always takes precedence while its Filter parent is open.
+      if (filterOpen && (helpOpen || document.querySelector('[data-model-picker-layer="help"]'))) {
         return
       }
 
@@ -248,6 +249,8 @@ export function ModelPickerFilterBar({
 
             if (next) {
               setProviderOpen(false)
+            } else {
+              setHelpOpen(false)
             }
 
             setFilterOpen(next)
@@ -363,6 +366,7 @@ export function ModelPickerFilterBar({
 
               if (next) {
                 setFilterOpen(false)
+                setHelpOpen(false)
               }
 
               setProviderOpen(next)

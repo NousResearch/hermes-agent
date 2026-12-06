@@ -62,6 +62,8 @@ export function BenchmarkHelpPopover({ copy, onOpenChange, pickerOpenId }: Bench
     onOpenChange?.(open)
   }, [onOpenChange, open])
 
+  useEffect(() => () => onOpenChange?.(false), [onOpenChange])
+
   // Radix's DismissableLayer binds `document` keydown in the capture phase,
   // before React. Window capture is earlier still, so an open help panel owns
   // its Escape and stops the picker from closing.

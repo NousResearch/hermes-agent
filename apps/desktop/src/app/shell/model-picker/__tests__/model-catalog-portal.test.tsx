@@ -281,6 +281,30 @@ describe('the portal picker filters the displayed catalog', () => {
     expect(bench?.name === 'model_picker_control_activated' ? bench.help_open_id : null).toBeTruthy()
   })
 
+  it('clears stale help state so Escape closes only the Provider menu after switching', async () => {
+    const { onOpenChange } = renderMenu()
+
+    await screen.findByText('Gemini 3.1 Pro')
+    onOpenChange.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
+    fireEvent.focus(screen.getByRole('button', { name: 'About task rankings' }))
+    expect(screen.getByRole('dialog', { name: 'About task rankings' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'All providers' }))
+
+    expect(screen.queryByRole('dialog', { name: 'Filter models' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'About task rankings' })).toBeNull()
+
+    const providerMenu = screen.getByRole('menu', { name: 'Choose a provider' })
+
+    fireEvent.keyDown(providerMenu, { key: 'Escape' })
+
+    expect(screen.queryByRole('menu', { name: 'Choose a provider' })).toBeNull()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+    expect(screen.getByRole('button', { name: 'Filter' })).toBeTruthy()
+  })
+
   it('orders favorite rows by the active benchmark sort', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [

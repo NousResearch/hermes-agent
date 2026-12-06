@@ -15,7 +15,7 @@
   --mp-type-13: 0.8125rem;
   --mp-line-16: 16px;
   --mp-line-20: 20px;
-  --mp-layer: 60;
+  --mp-layer: 150;
 }
 
 :root[data-shell='portal'] .mp-bar {

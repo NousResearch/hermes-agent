@@ -1,6 +1,8 @@
 import { type HTMLAttributes, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
+
 type PortalVariant = 'help' | 'menu'
 
 type PortalPlacement = 'left-above' | 'left-below' | 'right-above' | 'right-below'
@@ -37,6 +39,7 @@ export function ModelPickerPortal({
   ...props
 }: ModelPickerPortalProps) {
   const internalRef = useRef<HTMLDivElement>(null)
+  const portalTarget = usePopoverPortalContainer() ?? document.body
   const [placement, setPlacement] = useState<PortalPlacement>('right-below')
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
 
@@ -81,7 +84,7 @@ export function ModelPickerPortal({
 
         top = Math.max(VIEWPORT_PADDING, Math.min(top, viewportHeight - height - VIEWPORT_PADDING))
         setPlacement(`${horizontal}-${vertical}`)
-        setPosition({ left, top })
+        setPosition(toContainerCoordinates(left, top, portalTarget))
 
         return
       }
@@ -100,7 +103,7 @@ export function ModelPickerPortal({
         top = Math.max(VIEWPORT_PADDING, anchor.top - height - MENU_GAP)
       }
 
-      setPosition({ left, top })
+      setPosition(toContainerCoordinates(left, top, portalTarget))
     }
 
     measure()
@@ -111,7 +114,7 @@ export function ModelPickerPortal({
       window.removeEventListener('resize', measure)
       window.removeEventListener('scroll', measure, true)
     }
-  }, [anchorRef, open, variant])
+  }, [anchorRef, open, portalTarget, variant])
 
   if (!open || typeof document === 'undefined') {
     return null
@@ -141,6 +144,29 @@ export function ModelPickerPortal({
     >
       {children}
     </div>,
-    document.body
+    portalTarget
   )
+}
+
+/**
+ * A dialog's content can establish the containing block for `position: fixed`
+ * (transform, contain, filter). Measure a zero-size fixed probe inside the
+ * actual portal target so viewport coordinates are translated to that block.
+ */
+function toContainerCoordinates(left: number, top: number, container: HTMLElement) {
+  if (container === document.body) {
+    return { left, top }
+  }
+
+  const probe = document.createElement('span')
+
+  probe.style.cssText =
+    'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;contain:strict'
+  container.appendChild(probe)
+
+  const offset = probe.getBoundingClientRect()
+
+  probe.remove()
+
+  return { left: left - offset.left, top: top - offset.top }
 }

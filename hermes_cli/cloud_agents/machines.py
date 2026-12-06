@@ -190,7 +190,7 @@ def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
     """Start the install account's listing without waiting (a Nous sign-in just completed), under
     the default profile's scope, so its machines are saved with no Machines page open."""
     with accounts.default_scope():
-        for account, session in accounts.sessions():
+        for account, session in accounts.sessions(fresh=True):
             _start_relist(account, session, is_self or own_identity())
 
 

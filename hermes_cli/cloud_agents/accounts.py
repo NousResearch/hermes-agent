@@ -27,11 +27,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Optional
 
+from hermes_cli import auth as _auth
 from hermes_cli import gateway_connections as store
 from hermes_cli import ui_preferences
 from hermes_cli.web_server_profiles import _config_profile_scope
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session, signin_required, token_claims
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, hermes_home_key
 from utils import atomic_json_write
 
 STORE_NAME = "cloud_install_accounts.json"
@@ -113,25 +114,41 @@ def remember_install_org(user_id: str, org: Optional[dict]) -> None:
         _install_orgs[user_id] = org
 
 
+def listed_id(account: Account) -> str:
+    """*account*'s id once a listing has named its team (an install token may carry no org claim)."""
+    org = _install_orgs.get(account.user_id)
+    return account_key(account.user_id, org["id"]) if org and org.get("id") else account.id
+
+
+def _recorded_install_org_id(sub: str) -> Optional[str]:
+    recorded = _installs().get(str(get_hermes_home()))
+    prefix = f"{sub}:"
+    if not recorded or not recorded.startswith(prefix):
+        return None
+    org_id = recorded[len(prefix):]
+    return org_id if org_id and org_id != _UNKNOWN_ORG else None
+
+
 def _install_from_token(token: str, portal: str) -> Optional[Account]:
     claims = token_claims(token)
     sub = claims.get("sub")
     if not isinstance(sub, str) or not sub:
         return None
     org = _install_orgs.get(sub)
-    org_id = _org_id_claim(claims) or (org or {}).get("id") or _UNKNOWN_ORG
+    org_id = _org_id_claim(claims) or (org or {}).get("id") or _recorded_install_org_id(sub) or _UNKNOWN_ORG
     label = next((claims[k] for k in ("email", "name") if isinstance(claims.get(k), str) and claims[k]), None)
     return Account(id=account_key(sub, org_id), user_id=sub, label=label, org=org, source="install", portal=portal,
                    login=f"{sub}|{_org_id_claim(claims) or ''}")
 
 
-def install_session() -> Optional[tuple[Account, Session]]:
+def install_session(*, fresh: bool = False) -> Optional[tuple[Account, Session]]:
     """The install account and its bearer, under the caller's profile scope; None when signed out."""
-    from hermes_cli.auth import AuthError, resolve_nous_access_token
-
+    if fresh:
+        with _auth._RESOLVE_TOKEN_CACHE_LOCK:
+            _auth._RESOLVE_TOKEN_CACHE.pop(hermes_home_key(), None)
     try:
-        token = resolve_nous_access_token()
-    except AuthError:
+        token = _auth.resolve_nous_access_token()
+    except _auth.AuthError:
         token = ""
     portal = _install_portal() if token else ""
     account = _install_from_token(token, portal) if token else None
@@ -169,9 +186,9 @@ def settle_install(install: Optional[Account]) -> Optional[str]:
     return before if before and before != now and before not in installs.values() else None
 
 
-def sessions() -> list[tuple[Account, Session]]:
+def sessions(*, fresh: bool = False) -> list[tuple[Account, Session]]:
     """The install account with its bearer; empty when this profile is signed out of Nous."""
-    install = install_session()
+    install = install_session(fresh=fresh)
     return [install] if install else []
 
 

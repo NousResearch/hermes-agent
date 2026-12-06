@@ -673,3 +673,103 @@ def test_a_gateway_boot_with_a_nous_login_lists_once_and_without_one_calls_no_po
     server.seen.clear()
     _boot_gateway_dashboard()
     assert server.seen == []
+
+
+def test_restart_preserves_install_org_for_saved_rows_tokens_and_sleep_guard(gateway, portal):
+    """After a gateway restart with an install JWT lacking an org claim, persisted rows and
+    targeted token/refresh calls still recognize the install account without re-opening Settings."""
+    from hermes_cli import gateway_connections as store
+    from hermes_cli import gateway_connections_reach as reach
+    from hermes_cli.cloud_agents import accounts, machines, passes
+
+    (http, home), (server, _url) = gateway, portal
+    adopted = store.save_connection({
+        "kind": "remote", "label": "Adopted", "url": "https://two.example.test",
+        "authMode": "token", "token": "hand-saved-session-token",
+    })[0]
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test"),
+        _machine("m2", "https://two.example.test"),
+    ]})
+    _refresh(http)
+    m1_row = next(r for r in _rows(home).values() if r.get("cloudMachineId") == "m1")
+    assert m1_row["cloudAccountId"] == "user-1:o1"
+
+    # Simulate a fresh gateway process after restart; m2 is now asleep.
+    accounts._install_orgs.clear()
+    accounts._install_logins.clear()
+    machines._listings.clear()
+    machines._landed.clear()
+    passes._passes.clear()
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test"),
+        _machine("m2", "https://two.example.test", isSleeping=True),
+    ]})
+
+    url, headers = reach.resolve_target(m1_row["id"])
+    assert url == "https://one.example.test"
+    assert headers["Authorization"].startswith("Bearer pass-agent:m1-")
+    with pytest.raises(passes.MachineAsleep):
+        reach.resolve_target(adopted["id"], background=True)
+    tok = http.post("/api/cloud/agents/m1/token?account=user-1:o1")
+    assert tok.status_code == 200
+    refreshed = http.post("/api/cloud/machines/refresh", json={"accountId": "user-1:o1"})
+    assert refreshed.json()["accounts"][0]["listedAt"] is not None
+
+    # A different user's JWT never inherits the previous user's recorded org.
+    other = _jwt({"sub": "user-2", "email": "other@example.test"})
+    assert accounts._install_from_token(other, _url).id == "user-2:install"
+
+
+def test_persist_nous_credentials_clears_resolve_token_cache_before_background_list(gateway, portal):
+    """Completing a Nous re-sign-in clears the 5 s resolve_nous_access_token memo so the
+    post-sign-in listing uses the fresh token rather than locking cloud_scope_required."""
+    from hermes_cli import auth, auth_nous
+    from hermes_cli.cloud_agents import machines
+
+    (_http, home), (server, portal_url) = gateway, portal
+    fresh = _jwt({"sub": "user-1", "email": "me@example.test", "iat": 9999999999})
+    server.listings[INSTALL] = (403, {"error": "insufficient_scope"})
+    server.listings[fresh] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+
+    assert auth.resolve_nous_access_token() == INSTALL  # populates _RESOLVE_TOKEN_CACHE
+    exp = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    auth_nous.persist_nous_credentials({
+        "access_token": fresh, "refresh_token": "rt-fresh", "expires_at": exp, "portal_base_url": portal_url,
+    })
+    machines.list_in_background()
+    for t in list(machines._relisting.values()):
+        t.join(5.0)
+    assert "user-1:o1" not in machines.no_scope
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
+
+
+def test_a_background_read_is_refused_when_a_stale_listing_cannot_be_re_confirmed(gateway, portal):
+    """A failed re-list of an old listing never lets a poll wake the machine; the user's own
+    request still goes through on the last listing (it wakes the machine, as on main)."""
+    from hermes_cli import gateway_connections_reach as reach
+    from hermes_cli.cloud_agents import machines
+    from hermes_cli.cloud_agents.passes import MachineAsleep
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    row = next(iter(_rows(home).values()))
+    entry = machines.listing("user-1:o1")
+    machines._store("user-1:o1", dataclasses.replace(entry, listed_at=time.time() - machines.STALE_AFTER_S - 1))
+    server.listings[INSTALL] = (502, {"error": "bad_gateway"})
+    with pytest.raises(MachineAsleep, match="confirmed awake"):
+        reach.resolve_target(row["id"], background=True)
+    url, headers = reach.resolve_target(row["id"])
+    assert url == "https://one.example.test" and headers["Authorization"].startswith("Bearer pass-agent:m1-")
+
+
+def test_the_token_route_refuses_a_machine_not_in_the_accounts_listing(gateway, portal):
+    """The audience comes from the listing, never from the caller: no pass for an unlisted machine."""
+    (http, _home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    refused = http.post("/api/cloud/agents/m-other/token?account=user-1:o1")
+    assert refused.status_code == 404 and refused.json()["detail"]["code"] == "invalid_target"
+    assert [s for s in server.seen if s["form"].get("audience")] == []
+    assert http.post("/api/cloud/agents/m1/token?account=user-1:o1").status_code == 200

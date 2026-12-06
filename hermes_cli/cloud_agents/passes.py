@@ -74,7 +74,7 @@ def _listed(account: accounts.Account, session: portal.Session, machine_id: str,
     listed_at = machines.listing(account.id).listed_at
     if found is None or listed_at is None or time.time() - listed_at > machines.STALE_AFTER_S:
         machines.relist_now(account, session, is_self)
-        found = _find(account.id, machine_id)
+        found = _find(accounts.listed_id(account), machine_id)
     return found
 
 
@@ -108,7 +108,11 @@ def _mint(session: portal.Session, account_id: str, machine_id: str, rejected: s
 
 def machine_pass(account: accounts.Account, session: portal.Session, machine_id: str, rejected: str = "") -> dict:
     """The route's ``{access_token, expires_in, scope, token_type}`` from the relay's cache; never
-    the *rejected* pass (the one the machine just answered 401 to)."""
+    the *rejected* pass (the one the machine just answered 401 to). Only for a machine the account's
+    listing names (re-listed once if needed), as the relay requires: 404 ``invalid_target`` else."""
+    if _listed(account, session, machine_id, own_identity()) is None:
+        raise CloudAgentsError(f"{machine_id} is not in {account.label or account.id}'s machines any more.",
+                               404, "invalid_target")
     held = _cached(session, account.id, machine_id, rejected)
     return {"access_token": held.token, "expires_in": max(0, round(held.expires_at - time.time())),
             "scope": held.scope, "token_type": "Bearer"}
@@ -168,6 +172,10 @@ def _checked(entry: dict, background: bool) -> Optional[tuple[accounts.Account, 
         raise PassRefused(f'"{entry.get("label")}" is not in {account.label or account.id}\'s machines any more.')
     if is_self.matches(machine):
         raise PassRefused(f'"{entry.get("label")}" is this gateway itself; it is not relayed.')
+    listed_at = machines.listing(account.id).listed_at
+    if background and (listed_at is None or time.time() - listed_at > machines.STALE_AFTER_S):
+        # The re-list failed: a background read never wakes a machine it cannot confirm is awake.
+        raise MachineAsleep(f'"{entry.get("label")}" could not be confirmed awake; open it to wake it.')
     if background and (machine.get("isSleeping") is True or machine.get("status") != "RUNNING"):
         raise MachineAsleep(f'"{entry.get("label")}" is asleep; it wakes when you open it.')
     url = sync.url_key(machine.get("dashboardUrl"))

@@ -26,8 +26,10 @@ const IDLE = '\u0000idle'
  */
 export function ComboboxInput({
   'aria-label': ariaLabel,
+  browseOnFocus = false,
   className,
   disabled,
+  id,
   onChange,
   optionLabels,
   options,
@@ -36,8 +38,11 @@ export function ComboboxInput({
   value
 }: {
   'aria-label'?: string
+  /** Show every option on focus, then filter once the user starts typing. */
+  browseOnFocus?: boolean
   className?: string
   disabled?: boolean
+  id?: string
   onChange: (value: string) => void
   optionLabels?: Record<string, string>
   options: readonly string[]
@@ -49,6 +54,7 @@ export function ComboboxInput({
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(IDLE)
+  const [filtering, setFiltering] = useState(false)
   const anchorRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const commandRef = useRef<HTMLDivElement>(null)
@@ -57,7 +63,8 @@ export function ComboboxInput({
   const query = value.trim().toLowerCase()
   const isExact = options.some(option => option.toLowerCase() === query)
 
-  const visible = query && !isExact ? options.filter(option => option.toLowerCase().includes(query)) : options
+  const visible = query && !isExact && (!browseOnFocus || filtering)
+    ? options.filter(option => option.toLowerCase().includes(query)) : options
   // An empty menu is just a floating border; stay closed until something matches.
   const expanded = open && !disabled && visible.length > 0
 
@@ -82,11 +89,16 @@ export function ComboboxInput({
             aria-label={ariaLabel}
             className="w-full pr-7"
             disabled={disabled}
+            id={id}
             onChange={e => {
               onChange(e.target.value)
+              setFiltering(true)
               openList(true)
             }}
-            onFocus={() => openList(true)}
+            onFocus={() => {
+              setFiltering(false)
+              openList(true)
+            }}
             onKeyDown={e => {
               if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                 e.preventDefault()
@@ -94,6 +106,7 @@ export function ComboboxInput({
                 if (expanded) {
                   forwardKey(e.key)
                 } else {
+                  setFiltering(false)
                   openList(true)
                 }
 
@@ -108,6 +121,7 @@ export function ComboboxInput({
               }
 
               if (e.key === 'Escape' || e.key === 'Tab' || isSubmitEnter(e)) {
+                if (e.key === 'Escape' && expanded) e.preventDefault()
                 openList(false)
               }
             }}
@@ -119,8 +133,9 @@ export function ComboboxInput({
           <button
             aria-label={t.settings.config.showOptions}
             className="absolute inset-y-0 right-1.5 flex items-center text-(--ui-text-tertiary) disabled:opacity-50"
-            disabled={disabled}
+            disabled={disabled || options.length === 0}
             onClick={() => {
+              setFiltering(false)
               openList(!expanded)
               inputRef.current?.focus()
             }}

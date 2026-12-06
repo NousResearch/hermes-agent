@@ -104,7 +104,7 @@ import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
 import { composerTextEntryProps, touchTapFocusHandlers } from './touch-text-entry'
 import { ComposerTriggerPopover } from './trigger-popover'
 import type { ChatBarProps } from './types'
-import { isRedoShortcut, isUndoShortcut } from './undo-history'
+import { isRedoShortcut, isUndoShortcut } from '@hermes/shared/undo-shortcuts'
 import { UrlDialog } from './url-dialog'
 import {
   chipTypedUrlOnSpace,

@@ -189,6 +189,19 @@ describe('ChatSidebar navigation activity', () => {
     expectOnlySelectedSession(null)
   })
 
+  it('shows workflow chats in their own collapsible section', () => {
+    $sessions.set([...sessionRows, makeSessionInfo({ id: 'workflow-chat', profile: 'default',
+      source: 'desktop', title: 'Workflow · Research' })])
+    renderSidebar('/kanban', 'extension')
+    const header = screen.getByRole('button', { name: 'Workflows' })
+    expect(screen.getAllByText('Workflow · Research')).toHaveLength(1)
+    fireEvent.click(header)
+    expect(screen.queryByText('Workflow · Research')).toBeNull()
+    expect(screen.getByText('Tile one')).toBeTruthy()
+    fireEvent.click(header)
+    expect(screen.getByText('Workflow · Research')).toBeTruthy()
+  })
+
   // Teardown proof: the loader disposes a plugin's contributions on disable,
   // and that disposer alone must bring the row back — no store to clear.
   it('hides a nav row while a sidebarNav.prefs contribution is registered and restores it on dispose', () => {

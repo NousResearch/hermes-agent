@@ -153,7 +153,11 @@ def _profile_start_busy(runner) -> str | None:
 def _store_gates_busy(homes) -> str | None:
     from gateway.run_idle_gates import (
         profile_has_active_heartbeat, profile_has_active_loop, profile_has_pending_handoff)
+    from hermes_cli.workflows.store import Store
+
     for home in homes:
+        if Store(home).has_pending_work():
+            return f"pending workflows in {home}"
         for label, gate in (("heartbeat", profile_has_active_heartbeat), ("loop", profile_has_active_loop),
                             ("handoff", profile_has_pending_handoff)):
             if gate(home):

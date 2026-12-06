@@ -353,8 +353,9 @@ class TestAgentCardV1:
         card = protocol.build_agent_card(
             name="x", url="u", description="d", auth_required=True,
         )
+        assert card["securitySchemes"] == {"bearer": {"httpAuthSecurityScheme": {"scheme": "bearer"}}}
+        assert card["securityRequirements"] == [{"schemes": {"bearer": {}}}]
         assert card["security"] == [{"bearer": []}]
-        assert card["securitySchemes"]["bearer"]["scheme"] == "bearer"
 
     def test_skills_from_toolset_names(self):
         skills = protocol.skills_from_toolsets(["web", "terminal"])
@@ -541,6 +542,12 @@ class TestClientTools:
         out = tools.a2a_discover({"url": "http://localhost:9999"})
         assert "researcher" in out
         assert "search" in out
+
+    def test_discover_reports_auth_from_v1_security_requirements(self, monkeypatch):
+        card = protocol.build_agent_card(name="p", url="u", description="d", auth_required=True)
+        card.pop("security")  # a v1.0-only peer
+        monkeypatch.setattr(tools, "_http_get_json", lambda url, h, t: card)
+        assert "Auth required: yes" in tools.a2a_discover({"url": "http://localhost:9999"})
 
     def test_call_sends_v1_message(self, monkeypatch):
         """Outbound params: contextId inside the message, v1.0 role, no kind."""

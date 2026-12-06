@@ -164,7 +164,7 @@ def a2a_discover(args: dict, **_: Any) -> str:
         return f"Error: refusing the Agent Card at {url} — {reason}. Its endpoints and skills are not shown."
     caps = card.get("capabilities", {}) or {}
     skills = card.get("skills", []) or []
-    auth = "yes" if card.get("security") else "no"
+    auth = "yes" if card.get("securityRequirements") or card.get("security") else "no"
     proto = ", ".join(
         f"{i.get('protocolBinding', '?')} v{i.get('protocolVersion', '?')}"
         for i in (card.get("supportedInterfaces", []) or []) if isinstance(i, dict)

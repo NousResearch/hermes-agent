@@ -75,8 +75,11 @@ def build_agent_card(*, name: str, url: str, description: str, skills: Optional[
         "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"], "skills": skills or [],
     }
     if auth_required:
-        card["securitySchemes"] = {"bearer": {"type": "http", "scheme": "bearer"}}
-        card["security"] = [{"bearer": []}]
+        # v1.0 SecurityScheme is a oneof keyed by member name, not OpenAPI's ``type`` field; strict
+        # v1.0 readers reject the OpenAPI shape and with it the whole card.
+        card["securitySchemes"] = {"bearer": {"httpAuthSecurityScheme": {"scheme": "bearer"}}}
+        card["securityRequirements"] = [{"schemes": {"bearer": {}}}]
+        card["security"] = [{"bearer": []}]  # convenience for pre-1.0 readers; canonical is securityRequirements
     return card
 
 

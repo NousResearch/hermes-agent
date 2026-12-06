@@ -133,7 +133,7 @@ def _is_sensitive_filename(name: str) -> bool:
     return lowered in _SENSITIVE_MANAGED_FILE_BASENAMES
 
 
-def _is_sensitive_path(path: Path) -> bool:
+def _is_sensitive_path(path: PurePath) -> bool:
     """True when the basename is sensitive OR any path component (case-
     insensitive) is a credential directory. Guards reads (list/read/download,
     #57505) and, via :func:`_refuse_sensitive_write`, writes (#85387).
@@ -1430,6 +1430,56 @@ def _fs_etag(target: Path, st: os.stat_result) -> str:
     """A validator that changes whenever the file at *target* does."""
     identity = f"{target}\0{st.st_dev}\0{st.st_ino}\0{st.st_size}\0{st.st_mtime_ns}"
     return '"' + hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32] + '"'
+
+
+def _fs_stat_stamp(target: Path, st: os.stat_result) -> str:
+    """Opaque change validator for ``/api/fs/stat`` (catches edits, resizes, and atomic swaps)."""
+    identity = f"{target}\0{st.st_dev}\0{st.st_ino}\0{st.st_size}\0{st.st_mtime_ns}\0{st.st_ctime_ns}"
+    return hashlib.sha256(identity.encode("utf-8", "surrogateescape")).hexdigest()[:32]
+
+
+def _remote_stat_target(backend, path: str) -> tuple[str, int, str]:
+    """*path* resolved on the SSH workspace to a regular file with its size and change stamp."""
+    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
+
+    try:
+        target, size, raw_meta = backend.stat_file(path)
+    except SshWorkspaceFsError as exc:
+        _raise_fs_backend_error(exc)
+    requested = (PurePosixPath(path), PurePosixPath(backend.normalize(path)))
+    if any(_is_sensitive_path(p) for p in (*requested, PurePosixPath(target))):
+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    stamp = hashlib.sha256(f"{target}\0{size}\0{raw_meta}".encode("utf-8", "surrogateescape")).hexdigest()[:32]
+    return target, size, stamp
+
+
+@router.get("/api/fs/stat")
+async def fs_stat(
+    path: str, request: Request, profile: Optional[str] = None, session_id: Optional[str] = None,
+):
+    """Return lightweight change metadata for a readable file without reading its bytes."""
+    session = await _fs_owned_session(session_id, profile)
+    backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
+    if backend is not None:
+        target, size, stamp = await asyncio.to_thread(_remote_stat_target, backend, path)
+        return JSONResponse(
+            {"path": target, "size": size, "stamp": stamp},
+            headers={"Cache-Control": "no-store"},
+        )
+    profile_home = _fs_profile_home(profile)
+    target = await _fs_download_path(path, profile, session_id, session=session)
+    if not await asyncio.to_thread(_is_host_file, str(target), profile):
+        await asyncio.to_thread(_hosted_fs_read_guard, target, request)
+    target, st = await asyncio.to_thread(_fs_regular_file, target, profile_home)
+    return JSONResponse(
+        {
+            "mtimeMs": st.st_mtime_ns / 1_000_000,
+            "path": str(target),
+            "size": st.st_size,
+            "stamp": _fs_stat_stamp(target, st),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _if_none_match(request: Request) -> set[str]:

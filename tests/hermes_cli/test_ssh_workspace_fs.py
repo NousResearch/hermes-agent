@@ -465,3 +465,36 @@ def test_ssh_workspace_factory_failed_cleanup_does_not_wedge_the_profile(gated_s
     second = ssh_workspace_fs.get_ssh_workspace_fs("remote-dev", _ssh_terminal("new.example"))
     assert second is not first
     assert gated_ssh.created == ["old.example", "new.example"]
+
+
+def test_ssh_workspace_fs_stat_file_parses_metadata_and_maps_errors():
+    encoded_path = base64.b64encode(b"/srv/repos/report.html").decode()
+    env = FakeEnv(
+        [
+            {
+                "returncode": 0,
+                "output": f"__HERMES_FS_TARGET__:{encoded_path}\n__HERMES_FS_META__:128 991 1700000001 1700000001\n",
+            },
+            {"returncode": 44, "output": "__HERMES_FS_ERROR__:ENOENT\n"},
+            {"returncode": 45, "output": "__HERMES_FS_ERROR__:ENOTREG\n"},
+            {"returncode": 0, "output": f"__HERMES_FS_TARGET__:{encoded_path}\n__HERMES_FS_META__:bad-size 1\n"},
+        ]
+    )
+    backend = SshWorkspaceFs(env)
+
+    resolved, size, meta = backend.stat_file("report.html")
+    assert resolved == "/srv/repos/report.html"
+    assert size == 128
+    assert meta == "128 991 1700000001 1700000001"
+
+    with pytest.raises(SshWorkspaceFsError) as missing:
+        backend.stat_file("missing.html")
+    assert missing.value.code == "ENOENT"
+
+    with pytest.raises(SshWorkspaceFsError) as not_reg:
+        backend.stat_file("/srv/repos")
+    assert not_reg.value.code == "ENOTREG"
+
+    with pytest.raises(SshWorkspaceFsError) as invalid:
+        backend.stat_file("report.html")
+    assert invalid.value.code == "EIO"

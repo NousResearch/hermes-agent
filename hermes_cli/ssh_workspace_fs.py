@@ -211,6 +211,35 @@ printf '__HERMES_FS_SIZE__:%s\\n' "$size"
             raise SshWorkspaceFsError("EINVAL", "Invalid path")
         return resolved, size
 
+    def stat_file(self, path: str) -> tuple[str, int, str]:
+        """Return a regular file's resolved remote path, size, and change stamp without reading it."""
+        target = self.normalize(path)
+        command = f"""
+p={shlex.quote(target)}
+target=$(realpath "$p" 2>/dev/null || readlink -f "$p" 2>/dev/null) || {{ printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; }}
+if [ ! -f "$target" ]; then printf '__HERMES_FS_ERROR__:ENOTREG\\n'; exit 45; fi
+meta=$(stat -c '%s %i %y %z' "$target" 2>/dev/null || stat -c '%s %i %Y %Z' "$target" 2>/dev/null || stat -f '%z %i %Fm %Fc' "$target" 2>/dev/null || stat -f '%z %i %m %c' "$target" 2>/dev/null) || {{ printf '__HERMES_FS_ERROR__:EACCES\\n'; exit 46; }}
+printf '__HERMES_FS_TARGET__:%s\\n' "$(printf '%s' "$target" | base64 | tr -d '\\r\\n')"
+printf '__HERMES_FS_META__:%s\\n' "$meta"
+"""
+        result = self._execute(command)
+        output = result.get("output", "")
+        if result.get("returncode") != 0:
+            raise SshWorkspaceFsError(self._error_code(output))
+        target_line = next((line for line in output.splitlines() if line.startswith("__HERMES_FS_TARGET__:")), "")
+        meta_line = next((line for line in output.splitlines() if line.startswith("__HERMES_FS_META__:")), "")
+        if not target_line or not meta_line:
+            raise SshWorkspaceFsError("EIO", "SSH filesystem did not return file metadata")
+        try:
+            resolved = base64.b64decode(target_line.split(":", 1)[1], validate=True).decode("utf-8", errors="strict")
+            raw_meta = meta_line.split(":", 1)[1].strip()
+            size = int(raw_meta.split(None, 1)[0])
+        except (IndexError, ValueError, UnicodeError, binascii.Error) as exc:
+            raise SshWorkspaceFsError("EIO", "SSH filesystem returned invalid file metadata") from exc
+        if self.normalize(resolved) != resolved:
+            raise SshWorkspaceFsError("EINVAL", "Invalid path")
+        return resolved, size, raw_meta
+
     def stream_file(
         self, path: str, chunk_size: int = 64 * 1024, *, offset: int = 0, length: int | None = None,
     ) -> Iterator[bytes]:

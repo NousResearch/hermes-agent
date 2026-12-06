@@ -288,6 +288,41 @@ def test_a_gateway_left_pending_by_the_pause_stays_pending_in_the_completion_pro
 
 
 @pytest.mark.platforms("posix")
+def test_a_replayed_gateway_boots_from_the_install_checkout_not_the_recoverers_cwd(tmp_path, monkeypatch):
+    """The replay re-spawns the recorded argv verbatim — ``python -m hermes_cli.main …``, which
+    resolves the module from the spawning process's working directory, and the replay env carries
+    no PYTHONPATH by policy (the child-env scrub strips it). A recovery launched from anywhere but
+    the checkout (a cron job, $HOME) must still boot the checkout: the spawn pins the install root."""
+    # The Popen guard's canonical matcher reads THIS install's launcher manifest — which on a
+    # default install sits inside the REAL home (the checkout nests there), tripping the home-I/O
+    # guard before the test even spawns. The stable launcher names are all it needs.
+    monkeypatch.setattr("gateway.status.cli_launcher_names", lambda: frozenset({"hermes", "hermes.exe"}))
+    home = tmp_path / "home"
+    home.mkdir()  # _child seeds its checkout-lock shim under HERMES_HOME
+    probe = _child("""
+        import json, os, sys
+        from pathlib import Path
+        from hermes_cli import update_cmd_posix_pause as m, update_pause_record as r
+        home, away, marker = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+        (home / "logs").mkdir(parents=True, exist_ok=True)
+        os.chdir(away)  # the recoverer runs from somewhere else entirely (a cron job, $HOME)
+        m._gateway_on_home = lambda home_, exclude: 4321 if marker.exists() else None
+        entry = {"home": str(home), "pid": 2 ** 22 + 3,
+                 "argv": [sys.executable, "-c",
+                          "import os, sys; open(sys.argv[1], 'w').write(os.getcwd())", str(marker)]}
+        pid = m._relaunch_bare(entry)
+        print(json.dumps({"pid": pid, "booted_from": marker.read_text(),
+                          "checkout": os.path.realpath(str(r.install_root()))}))
+    """, str(tmp_path / "home"), str(tmp_path), str(tmp_path / "booted-from.txt"),
+        env={"HERMES_HOME": str(tmp_path / "home")})
+    out, _ = probe.communicate(timeout=60)
+    got = json.loads(out.strip().splitlines()[-1])
+    assert got["pid"] == 4321
+    assert got["booted_from"] == got["checkout"], \
+        f"the replayed gateway booted outside the checkout: {got}"
+
+
+@pytest.mark.platforms("posix")
 def test_a_pid_recycled_during_the_drain_wait_is_never_a_pending_restart():
     """Liveness is (pid, start time): a PID that now belongs to another process held no restart, so
     the caller's escalation stands instead of leaving it running as "restart pending"."""

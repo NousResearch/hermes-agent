@@ -26,9 +26,10 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_cli.dashboard_auth import DashboardAuthProvider, InvalidCredentialsError, RefreshExpiredError, Session
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, hermes_home_key
 from plugins.dashboard_auth._shared import (
-    NonInteractiveMixin, SkipRegistration, load_config_section, register_provider, resolve_env_or_cfg)
+    NonInteractiveMixin, SkipRegistration, load_config_section, process_fallback_secret, register_provider,
+    resolve_env_or_cfg)
 from utils import atomic_json_write, read_json_or_empty
 
 logger = logging.getLogger(__name__)
@@ -305,7 +306,7 @@ def _resolve_secret(cfg_section: dict) -> bytes:
             "per-process signing key. Sessions will not survive a restart or span "
             "multiple workers. Set dashboard.basic_auth.secret (or "
             "HERMES_DASHBOARD_BASIC_AUTH_SECRET) for stable sessions.")
-        return secrets.token_bytes(32)
+        return process_fallback_secret(hermes_home_key())
     if any(marker in raw for marker in _UNEXPANDED_SHELL_MARKERS):
         logger.error(
             "dashboard-auth-basic: the configured signing secret contains unexpanded shell "
@@ -321,7 +322,7 @@ def _resolve_secret(cfg_section: dict) -> bytes:
                 "dashboard.basic_auth.secret) holds shell text instead of a random value; "
                 "using a per-process key, so sessions end on restart. Replace it with the "
                 "output of: openssl rand -base64 32", file=sys.stderr, flush=True)
-        return secrets.token_bytes(32)
+        return process_fallback_secret(hermes_home_key())
     for decoder in (base64.b64decode, bytes.fromhex):
         try:
             decoded = decoder(raw)

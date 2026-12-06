@@ -61,6 +61,8 @@ def desktop(monkeypatch):
         calls.append(message)
         return ActionResult(ok=True, action=message['type'])
     monkeypatch.setattr(native_desktop, 'send_input', send)
+    from bots.desktop import native_rfb
+    monkeypatch.setattr(native_rfb, 'real_pointer_enabled', lambda: False)  # never post real events in tests
     return RfbDesktop('viewer'), calls
 
 
@@ -145,3 +147,76 @@ def test_mac_pointer_is_drawn_into_rfb_frame():
     for bad in (None, {}, {'x': 2, 'y': 0}, {'x': 'a', 'y': 1}):
         draw_pointer(untouched, bad, (0, 0, 20, 20))
     assert set(untouched.getdata()) == {(255, 0, 0)}
+
+
+class _FakeHidLib:
+    """Records CoreGraphics calls instead of posting real events."""
+    def __init__(self):
+        self.posted = []
+        self.clicks = {}
+
+    def CGEventCreateMouseEvent(self, _src, kind, point, button):
+        return {'kind': kind, 'x': point.x, 'y': point.y, 'button': button}
+
+    def CGEventSetIntegerValueField(self, event, _field, value):
+        event['count'] = value
+
+    def CGEventCreateScrollWheelEvent2(self, _src, _units, _n, dy, dx, _z):
+        return {'kind': 'scroll', 'dy': dy, 'dx': dx}
+
+    def CGEventPost(self, _tap, event):
+        self.posted.append(dict(event))
+
+
+def _fake_hid(monkeypatch):
+    from bots.desktop import native_hid
+    lib = _FakeHidLib()
+    monkeypatch.setattr(native_hid, '_lib', lambda: (lib, SimpleNamespace(CFRelease=lambda _e: None)))
+    monkeypatch.setattr(native_hid, 'available', lambda: True)
+    monkeypatch.setattr(native_hid, 'screen_point', lambda x, y: native_hid._Point(x * 1000, y * 500))
+    return lib
+
+
+def test_real_pointer_moves_presses_drags_and_releases(desktop, monkeypatch):
+    from bots.desktop import native_rfb
+    adapter, calls = desktop
+    lib = _fake_hid(monkeypatch)
+    monkeypatch.setattr(native_rfb, 'real_pointer_enabled', lambda: True)
+    lease.acquire('viewer'); adapter.frame()
+    left, top, width, height = adapter.viewport
+    mid = (left + width // 2, top + height // 2)
+    adapter.pointer(0, *mid)                          # move
+    adapter.pointer(1, *mid)                          # left down
+    adapter.pointer(1, mid[0] + 40, mid[1])           # drag
+    adapter.pointer(0, mid[0] + 40, mid[1])           # left up
+    adapter.pointer(16, *mid)                         # wheel down
+    kinds = [e['kind'] for e in lib.posted]
+    assert kinds == [5, 1, 6, 2, 5, 'scroll'] and lib.posted[1]['count'] == 1
+    assert lib.posted[-1]['dy'] == -3 and calls == []  # nothing went through synthetic delivery
+    adapter.pointer(1, *mid)
+    lease.release('viewer'); adapter.frame()
+    adapter.pointer(0, *mid)                          # control returned mid-press: button released, no input
+    assert lib.posted[-1]['kind'] == 2
+
+
+def test_real_pointer_counts_double_click(monkeypatch):
+    from bots.desktop import native_hid
+    lib = _fake_hid(monkeypatch)
+    pointer = native_hid.Pointer()
+    at = native_hid._Point(10, 10)
+    for mask in (1, 0, 1, 0):
+        pointer.update(mask, at)
+    downs = [e for e in lib.posted if e['kind'] == 1]
+    assert [e['count'] for e in downs] == [1, 2]
+
+
+def test_real_pointer_needs_post_event_permission(desktop, monkeypatch):
+    from bots.desktop import native_hid, native_rfb
+    adapter, calls = desktop
+    monkeypatch.setattr(native_rfb, 'real_pointer_enabled', lambda: True)
+    monkeypatch.setattr(native_hid, 'available', lambda: False)
+    lease.acquire('viewer'); adapter.frame()
+    left, top, width, height = adapter.viewport
+    mid = (left + width // 2, top + height // 2)
+    adapter.pointer(1, *mid); adapter.pointer(0, *mid)
+    assert calls and calls[-1]['type'] == 'click'      # falls back to synthetic clicks

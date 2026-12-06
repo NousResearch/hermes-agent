@@ -17,6 +17,17 @@ _KEYS = {0xff08: 'backspace', 0xff09: 'tab', 0xff0d: 'return', 0xff1b: 'escape',
          **{0xffbe + n: f'f{n+1}' for n in range(12)}}
 
 
+def real_pointer_enabled() -> bool:
+    """bot_desktop.native_pointer: 'real' (default) drives the Mac's own pointer while a person holds
+    control; 'events' keeps per-click synthetic delivery."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        value = (load_config_readonly().get('bot_desktop') or {}).get('native_pointer', 'real')
+    except Exception:
+        value = 'real'
+    return str(value).lower() != 'events'
+
+
 def draw_pointer(canvas, cursor, viewport):
     """Composite the Mac's real pointer (normalised 0..1) into the frame; screenshots omit it."""
     if not cursor or viewport is None:
@@ -47,9 +58,19 @@ class RfbDesktop:
         self.pressed = None
         self.last_click = None
         self.last_activity = 0.0
+        self.hid = None  # the Mac's own pointer while a person holds control (native_hid.Pointer)
 
     def close(self):
+        self._release_hid()
         self.viewer.close()
+
+    def _release_hid(self):
+        if self.hid is not None:
+            try:
+                self.hid.reset()
+            except Exception:
+                pass
+            self.hid = None
 
     def _lease(self):
         from bots.desktop import lease, native
@@ -62,6 +83,7 @@ class RfbDesktop:
         self.modifiers.clear()
         self.pressed = None
         self.last_click = None
+        self._release_hid()
 
     def frame(self):
         from bots.desktop import lease, runtime
@@ -146,15 +168,37 @@ class RfbDesktop:
             raise ValueError('Unsupported RFB key')
         self._dispatch({'type': 'key', 'key': '+'.join([*mods, key])})
 
+    def _hid_pointer(self, mask, point):
+        """Drive the Mac's real pointer: it follows the viewer's mouse and clicks/drags anywhere."""
+        from bots.desktop import native_hid
+        if self.hid is None:
+            if not native_hid.available():
+                return False
+            self.hid = native_hid.Pointer()
+        at = native_hid.screen_point(point['x'], point['y'])
+        wheels = {8: 'up', 16: 'down', 32: 'left', 64: 'right'}
+        self.hid.update(mask & 7, at)
+        for bit, direction in wheels.items():
+            if mask & bit:
+                native_hid.scroll(direction)
+        if mask & 7 or any(mask & bit for bit in wheels):
+            self.viewer._preview_digest = None  # show the result on the next frame
+        return True
+
     def pointer(self, mask, x, y):
         if not self._allowed() or self.viewport is None:
             self.pressed = None
+            self._release_hid()
             return
         left, top, width, height = self.viewport
         if not left <= x < left + width or not top <= y < top + height:
             self.pressed = None
+            if self.hid is not None and self.hid.mask:
+                self.hid.update(0, None)  # left the picture mid-press: release where the pointer is
             return
         point = {'x': (x-left) / max(1, width-1), 'y': (y-top) / max(1, height-1)}
+        if real_pointer_enabled() and self._hid_pointer(mask, point):
+            return
         wheels = {8: 'up', 16: 'down', 32: 'left', 64: 'right'}
         for bit, direction in wheels.items():
             if mask & bit:

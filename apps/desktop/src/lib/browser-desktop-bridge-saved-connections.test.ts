@@ -45,6 +45,17 @@ const MINI: DesktopRegistryConnection = {
   url: 'https://mini.example.ts.net'
 }
 
+const SSH_BOX: DesktopRegistryConnection = {
+  host: 'box.example',
+  id: 'box',
+  kind: 'ssh',
+  label: 'Work Box',
+  port: 2222,
+  tokenPreview: null,
+  tokenSet: false,
+  user: 'operator'
+}
+
 const registryWith = (rows: DesktopRegistryConnection[]): DesktopConnectionsRegistry => ({
   connections: [LOCAL, ...rows],
   lastUsed: 'local',
@@ -543,9 +554,9 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     vi.stubGlobal('fetch', vi.fn())
     expect(installBrowserDesktopBridge()).toBe(true)
 
-    await expect(
-      win.hermesDesktop!.getConnectionFor!({ connectionId: 'mini', profile: 'research' })
-    ).rejects.toThrow(WEBAPP_LAUNCH_REQUIRED)
+    await expect(win.hermesDesktop!.getConnectionFor!({ connectionId: 'mini', profile: 'research' })).rejects.toThrow(
+      WEBAPP_LAUNCH_REQUIRED
+    )
 
     Reflect.deleteProperty(win, 'hermesDesktop')
     document.documentElement.removeAttribute('data-hermes-desktop-host')
@@ -553,9 +564,11 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     window.addEventListener('hermes:browser-reauth-required', event => event.preventDefault(), { once: true })
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
-        json({ detail: 'Sign in required', error: 'session_expired', login_url: '/hermes/login?next=%2F' }, 401)
-      )
+      vi
+        .fn()
+        .mockResolvedValue(
+          json({ detail: 'Sign in required', error: 'session_expired', login_url: '/hermes/login?next=%2F' }, 401)
+        )
     )
     expect(installBrowserDesktopBridge()).toBe(true)
 
@@ -680,5 +693,256 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     expect(desktop.connections).toBeUndefined()
     await expect(desktop.getConnectionFor!({ connectionId: 'mini' })).rejects.toThrow(/mini/)
     expect(requests.some(request => request.path.includes('/relay/'))).toBe(false)
+  })
+})
+
+describe('saved SSH machines in the Webapp', () => {
+  function sshGateway({
+    box = { own: 'default', row: SSH_BOX },
+    boxDelayMs = 0,
+    boxError,
+    boxProfiles = ['default', 'research'],
+    boxServes,
+    boxStalled = false,
+    includeStalledMini = false
+  }: {
+    box?: { own: string; row: DesktopRegistryConnection }
+    boxDelayMs?: number
+    boxError?: { body: unknown; status: number }
+    boxProfiles?: string[]
+    boxServes?: string[]
+    boxStalled?: boolean
+    includeStalledMini?: boolean
+  } = {}) {
+    const signals = new Map<string, AbortSignal | undefined>()
+
+    const fetchMock = vi.fn(async (url: URL, init?: RequestInit) => {
+      const path = url.pathname
+
+      if (path === '/hermes/api/gateway-connections') {
+        const rows = includeStalledMini ? [MINI, box.row] : [box.row]
+
+        return json(registryWith(rows))
+      }
+
+      if (path === '/hermes/api/profiles') {
+        return json({ profiles: [{ name: 'default' }] })
+      }
+
+      if (path === '/hermes/api/relay/mini/api/profiles') {
+        signals.set('mini', init?.signal ?? undefined)
+
+        return new Promise<Response>((_resolve, reject) =>
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+        )
+      }
+
+      if (path === '/hermes/api/relay/box/api/profiles') {
+        signals.set('box', init?.signal ?? undefined)
+
+        if (boxStalled) {
+          return new Promise<Response>((_resolve, reject) =>
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+          )
+        }
+
+        if (boxDelayMs > 0) {
+          await new Promise<void>((resolve, reject) => {
+            const timer = window.setTimeout(resolve, boxDelayMs)
+
+            init?.signal?.addEventListener('abort', () => {
+              window.clearTimeout(timer)
+              reject(new DOMException('aborted', 'AbortError'))
+            })
+          })
+        }
+
+        if (boxError) {
+          return json(boxError.body, boxError.status)
+        }
+
+        return json({ profiles: boxProfiles.map(name => ({ name })) })
+      }
+
+      if (path === '/hermes/api/relay/box/api/status') {
+        return json(boxServes ? { gateway_shared_with: boxServes } : {})
+      }
+
+      if (path === '/hermes/api/relay/box/api/profiles/active') {
+        return json({ active: box.own, current: box.own })
+      }
+
+      if (path.endsWith('/api/webapp/socket-ticket')) {
+        return json({ ticket: `hub-${url.searchParams.get('socket')}`, ttl_seconds: 30 })
+      }
+
+      return json({})
+    })
+
+    vi.stubGlobal('fetch', fetchMock)
+
+    return { fetchMock, signals }
+  }
+
+  it("lists a saved SSH machine's profiles in the roster and opens its descriptor, socket and pop-out through the relay", async () => {
+    sshGateway({ boxServes: ['default', 'research'] })
+    window.history.replaceState(null, '', '/hermes?profile=default#/local-chat')
+    const desktop = install()
+    const { open } = browserOpensWebappWindows()
+
+    const roster = await desktop.getAgentRoster!()
+    expect(
+      roster.agents
+        .filter(agent => agent.connectionId === 'box')
+        .map(agent => [agent.profile, agent.connectionKind, agent.connectionLabel])
+    ).toEqual([
+      ['default', 'ssh', 'Work Box'],
+      ['research', 'ssh', 'Work Box']
+    ])
+    expect(roster.sources).toContainEqual({
+      connectionId: 'box',
+      kind: 'ssh',
+      label: 'Work Box',
+      reachable: true
+    })
+
+    const connection = await desktop.getConnectionFor!({ connectionId: 'box', profile: 'research' })
+    expect(connection).toMatchObject({
+      connectionId: 'box',
+      mode: 'remote',
+      profile: 'research',
+      registryScoped: true,
+      remoteHost: 'operator@box.example:2222',
+      remoteKind: 'ssh'
+    })
+
+    const dial = (await desktop.getGatewayWsUrlFor!({ connectionId: 'box', profile: 'research' })) as {
+      ok: boolean
+      wsUrl: string
+    }
+
+    expect(dial.ok).toBe(true)
+    const dialUrl = new URL(dial.wsUrl)
+    expect(dialUrl.pathname).toBe('/hermes/api/relay/box/api/ws')
+    expect(dialUrl.searchParams.get('profile')).toBe('research')
+    expect(dialUrl.searchParams.get('relay_ticket')).toBe('hub-relay')
+
+    const popped = await desktop.openSessionWindow('s1', { connectionId: 'box', profile: 'research' })
+    expect(popped).toEqual({ ok: true })
+    const poppedUrl = new URL(String(open.mock.calls[0]?.[0]))
+    expect(poppedUrl.searchParams.get('connectionId')).toBe('box')
+    expect(poppedUrl.searchParams.get('profile')).toBe('research')
+    expect(poppedUrl.hash).toBe('#/s1')
+  })
+
+  it('gives a cold SSH machine past its 15 s connect window while keeping 8 s for remote rows', async () => {
+    vi.useFakeTimers()
+    const { signals } = sshGateway({ boxDelayMs: 16_000, includeStalledMini: true })
+    let settled = false
+    const pending = install().getAgentRoster!().finally(() => (settled = true))
+
+    await vi.advanceTimersByTimeAsync(RELAYED_ROSTER_TIMEOUT_MS)
+    expect(signals.get('mini')?.aborted).toBe(true)
+    expect(signals.get('box')?.aborted).toBe(false)
+    expect(settled).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(7_500)
+    expect(signals.get('box')?.aborted).toBe(false)
+    expect(settled).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(500)
+    const roster = await pending
+    expect(settled).toBe(true)
+    expect(roster.agents.filter(agent => agent.connectionId === 'box').map(agent => agent.profile)).toEqual([
+      'default',
+      'research'
+    ])
+    expect(roster.sources.map(source => [source.connectionId, source.reachable])).toEqual([
+      ['local', true],
+      ['mini', false],
+      ['box', true]
+    ])
+  })
+
+  it('bounds a hung SSH machine so it still settles as unreachable without holding the roster forever', async () => {
+    vi.useFakeTimers()
+    sshGateway({ boxStalled: true })
+    let settled = false
+    const pending = install().getAgentRoster!().finally(() => (settled = true))
+
+    await vi.advanceTimersByTimeAsync(15_500)
+    expect(settled).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    const roster = await pending
+    expect(settled).toBe(true)
+    expect(roster.agents.map(agent => [agent.connectionId, agent.profile])).toEqual([['local', 'default']])
+    expect(roster.sources.map(source => [source.connectionId, source.reachable])).toEqual([
+      ['local', true],
+      ['box', false]
+    ])
+  })
+
+  it('surfaces a Windows serving host unsupported-platform refusal as plain text on the roster source', async () => {
+    const refusal = 'Gateway SSH connections need OpenSSH ControlMaster, which Windows does not support.'
+
+    sshGateway({
+      boxError: {
+        body: { connection_id: 'box', detail: refusal, error: 'relay_reconnect' },
+        status: 409
+      }
+    })
+
+    const roster = await install().getAgentRoster!()
+    expect(roster.agents.filter(agent => agent.connectionId === 'box')).toEqual([])
+    expect(roster.sources.find(source => source.connectionId === 'box')).toEqual({
+      connectionId: 'box',
+      error: refusal,
+      kind: 'ssh',
+      label: 'Work Box',
+      reachable: false
+    })
+  })
+
+  it('brackets an IPv6 SSH host before appending a non-default port on the connection descriptor', async () => {
+    sshGateway({ box: { own: 'default', row: { ...SSH_BOX, host: '2001:db8::1', port: 2222 } } })
+    const desktop = install()
+    await desktop.connections!.list()
+
+    const connection = await desktop.getConnectionFor!({ connectionId: 'box', profile: 'default' })
+    expect(connection).toMatchObject({
+      remoteHost: 'operator@[2001:db8::1]:2222',
+      remoteKind: 'ssh'
+    })
+  })
+
+  it.each([
+    ['user', { user: 'bob' }],
+    ['keyPath', { keyPath: '/keys/other' }],
+    ['remoteHermesPath', { remoteHermesPath: '/opt/hermes/bin/hermes' }],
+    ['remoteProfile', { remoteProfile: 'ops' }]
+  ] as const)('reports an edited SSH %s as updated and re-reads its served profiles', async (_field, patch) => {
+    const box = { own: 'default', row: { ...SSH_BOX, user: 'alice' } }
+    const boxServes = ['default']
+    sshGateway({ box, boxServes })
+    const desktop = install()
+    await desktop.getAgentRoster!()
+
+    const events: string[] = []
+    desktop.connections!.onChanged!(event => events.push(`${event.connectionId}:${event.reason}`))
+
+    box.own = 'research'
+    box.row = { ...box.row, ...patch }
+    boxServes.splice(0, boxServes.length)
+    await desktop.connections!.list()
+    expect(events).toEqual(['box:updated'])
+
+    const roster = await desktop.getAgentRoster!()
+    expect(
+      roster.agents.filter(agent => agent.connectionId === 'box').map(agent => [agent.profile, agent.reachable])
+    ).toEqual([
+      ['default', false],
+      ['research', undefined]
+    ])
   })
 })

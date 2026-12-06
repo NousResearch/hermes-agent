@@ -158,10 +158,11 @@ class DashboardAuthProvider(ABC):
     def issued_to_native_app(self, *, token: str) -> bool:
         """Whether access token *token* was issued straight to a native app by this provider's IdP
         rather than through a browser login, so the gateway's Webapp behind the gate lets it work on
-        its own (a bearer, a socket's ``?token=``; ``hermes_cli.webapp_sign_in``). An admission
-        question only: ``verify_session`` still verifies the token right after. Answer False for any
-        token a browser login on this listener can hold (its cookies would otherwise skip the
-        Webapp's sign-out binding) and for anything unrecognised; never raise. The default answers
+        its own (a bearer, a socket's ``?token=``; ``dashboard_auth.middleware.verify_bearer``). An
+        admission question only: this provider's own ``verify_session`` then verifies the token, and
+        no other provider's may accept it. Answer False for any token a browser login on this
+        listener can hold (its cookies would otherwise skip the Webapp's sign-out binding) and for
+        anything unrecognised; read no network. A hook that raises answers False. The default answers
         False."""
         return False
 

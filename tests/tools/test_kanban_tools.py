@@ -1294,6 +1294,101 @@ def test_create_respects_auto_subscribe_on_create_false(monkeypatch, worker_env,
     assert _list_subs_for_task(d["task_id"]) == []
 
 
+# kanban.inherit_parent_subs (#146837, #160908 §1): a card created from a chat
+# thread reports to that thread, not to every thread upstream of it.
+
+def _from_thread(monkeypatch, chat_id):
+    """Act as a plain gateway chat session (not a dispatcher worker) in ``chat_id``."""
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_RUN_ID", raising=False)
+    monkeypatch.delenv("HERMES_SESSION_THREAD_ID", raising=False)
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "discord")
+    monkeypatch.setenv("HERMES_SESSION_CHAT_ID", chat_id)
+
+
+def _create_card(title, *parents):
+    from tools import kanban_tools as kt
+    d = json.loads(kt._handle_create({"title": title, "assignee": "peer", "parents": list(parents)}))
+    assert d["ok"] is True, d
+    return d["task_id"]
+
+
+def _sub_chats(task_id):
+    return sorted(s["chat_id"] for s in _list_subs_for_task(task_id))
+
+
+def test_create_under_parent_from_another_thread_subscribes_only_creating_thread(
+        monkeypatch, worker_env):
+    _from_thread(monkeypatch, "thread-1")
+    a = _create_card("A")
+    _from_thread(monkeypatch, "thread-2")
+    b = _create_card("B", a)
+    assert _sub_chats(b) == ["thread-2"]
+    assert _sub_chats(a) == ["thread-1"]
+
+
+def test_three_card_chain_from_three_threads_keeps_one_thread_per_card(monkeypatch, worker_env):
+    cards = []
+    for n in (1, 2, 3):
+        _from_thread(monkeypatch, f"thread-{n}")
+        cards.append(_create_card(f"card {n}", *cards[-1:]))
+    assert [_sub_chats(c) for c in cards] == [["thread-1"], ["thread-2"], ["thread-3"]]
+
+
+def test_inherit_parent_subs_all_keeps_todays_chain_fan_out(monkeypatch, worker_env):
+    import os
+    from pathlib import Path as _Path
+    (_Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(
+        "kanban:\n  inherit_parent_subs: all\n")
+    cards = []
+    for n in (1, 2, 3):
+        _from_thread(monkeypatch, f"thread-{n}")
+        cards.append(_create_card(f"card {n}", *cards[-1:]))
+    assert _sub_chats(cards[2]) == ["thread-1", "thread-2", "thread-3"]
+
+
+def test_parented_create_without_a_route_keeps_parent_thread(monkeypatch, worker_env):
+    """A session with no delivery channel (CLI chat, cron) writes no route of its own, so the
+    card keeps its parent's route rather than going silent."""
+    _from_thread(monkeypatch, "thread-1")
+    a = _create_card("A")
+    for name in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    b = _create_card("B", a)
+    assert _sub_chats(b) == ["thread-1"]
+
+
+def _route_worker_card(chat_id):
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+    import os
+    with kbc.connect_closing() as conn:
+        kbn.add_notify_sub(conn, task_id=os.environ["HERMES_KANBAN_TASK"], platform="discord",
+                           chat_id=chat_id, delivery_mode="notify+wake")
+
+
+def test_worker_created_card_still_notifies_creator_thread(monkeypatch, worker_env):
+    for name in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    _route_worker_card("thread-1")
+    assert _sub_chats(_create_card("child of the worker's card")) == ["thread-1"]
+
+
+def test_worker_created_card_under_foreign_parent_notifies_creator_thread_only(
+        monkeypatch, worker_env):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_notify as kbn
+    for name in ("HERMES_SESSION_PLATFORM", "HERMES_SESSION_CHAT_ID", "HERMES_SESSION_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    _route_worker_card("thread-1")
+    with kbc.connect_closing() as conn:
+        foreign = kb.create_task(conn, title="owned by thread 9")
+        kbn.add_notify_sub(conn, task_id=foreign, platform="discord", chat_id="thread-9",
+                           delivery_mode="notify+wake")
+    assert _sub_chats(_create_card("child", foreign)) == ["thread-1"]
+
+
 def test_maybe_auto_subscribe_swallows_add_notify_sub_failure(monkeypatch, worker_env):
     """If add_notify_sub itself raises (e.g. DB locked, schema drift),
     _maybe_auto_subscribe must NOT bubble that up and fail the parent

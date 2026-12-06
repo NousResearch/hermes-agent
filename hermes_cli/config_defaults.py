@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- pure-data DEFAULT_CONFIG: kanban.inherit_parent_subs (#146837) is one key plus its user-facing comment
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -1830,6 +1831,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # kanban_create is called from a session with a persistent delivery channel. Disable for
         # profiles that prefer explicit kanban_notify-subscribe calls per task.
         "auto_subscribe_on_create": True,
+        # Which parent notify subscriptions a card copies when created under `parents` or linked:
+        # "owner_only" copies them only into a card with no subscription of its own (CLI/cron/script
+        # cards), so a card reports to the conversation that created it, not to every thread
+        # upstream of it; "all" copies every parent subscription (the previous behaviour). Cards a
+        # worker or decomposition creates still copy their creator card's subscriptions either way.
+        "inherit_parent_subs": "owner_only",
         # Poll and deliver Kanban subscriptions from this gateway. Disable on profiles that do
         # not own notification subscriptions to avoid an idle five-second board probe.
         "notify_in_gateway": True,

@@ -832,6 +832,7 @@ Config knobs (all under `kanban:` in `~/.hermes/config.yaml`):
 | `orchestrator_profile` | `""` | Profile assigned to the root/orchestration task after decomposition. Empty = the root task keeps its own assignee, else the active default profile. |
 | `default_assignee` | `""` | Where a child task lands when the LLM picks an unknown profile. Empty = fall back to the root task's assignee, else the active default. |
 | `auto_subscribe_on_create` | `true` | When `kanban_create` runs inside a persistent gateway/TUI session, terminal events resume that originating agent with a synthetic status turn. Set to `false` for passive completion or to require explicit `kanban_notify-subscribe` calls. Independent of `auto_decompose`. |
+| `inherit_parent_subs` | `owner_only` | Which parent notification subscriptions a card copies when it is created with `parents` or linked under a parent. `owner_only`: only a card with no subscription of its own (made from the CLI, a cron job or a script) takes its parents' subscriptions, so a card created from a chat reports to that chat alone instead of to every chat upstream of it. `all`: every parent subscription is copied (the previous behaviour). Cards created by a worker or by decomposition copy their creator card's subscriptions under either value. |
 | `notify_in_gateway` | `true` | Poll and deliver Kanban subscriptions from this gateway. Set to `false` on profiles that own no notification subscriptions to stop the idle five-second notifier poll. Independent of `dispatch_in_gateway`; non-dispatch gateways may still own profile-specific delivery adapters. |
 | `done_sub_retention_days` | `30` | Notify subscriptions survive `done` (reopen-safe) and are removed on `archived`. The notifier GC purges subscriptions whose task has been `done` or `blocked` with no new events for this many days, bounding sub-table growth on boards that never archive. `0` disables the sweep. |
 
@@ -1131,6 +1132,13 @@ a passive subscription is not upgraded to a wake by auto-subscribe. This copies
 existing subscriptions independently of `auto_subscribe_on_create`, which controls
 adding the current conversation as a new destination. No destination is invented
 for a bare CLI session or a worker whose owning task has no subscriptions.
+
+Dependency parents are a separate edge, governed by `kanban.inherit_parent_subs`.
+With the default `owner_only`, a card created with `parents` (or linked under a
+parent later) copies its parents' subscriptions only when it has none of its own,
+so a card created from a chat reports to that chat and not to every chat that owns
+a card upstream of it; a card from the CLI, a cron job or a script still takes its
+parents' destinations. `all` copies every parent subscription, as before.
 
 For `kanban_create`, session lineage resolves in this order: explicit `session_id`,
 the owning worker task's durable session, request-scoped API origin, then the

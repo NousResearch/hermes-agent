@@ -414,6 +414,7 @@ class GatewaySlashCommandsMixin(
 
         def _sub():
             from hermes_cli.config import load_config
+            from hermes_cli import kanban_db_graph as _kbg
             from hermes_cli import kanban_db_connect as _kbc
             from hermes_cli import kanban_db_notify as _kbn
 
@@ -424,6 +425,9 @@ class GatewaySlashCommandsMixin(
             conn = _kbc.connect(board=requested_board)
             try:
                 thread_id = _field("thread_id")
+                # This chat now owns the card: under kanban.inherit_parent_subs owner_only the
+                # parent routes create_task gave it as the ownerless fallback no longer apply.
+                own_route = dict(platform=platform_str, chat_id=chat_id, thread_id=thread_id)
                 if any(
                     sub["platform"] == platform_str
                     and sub["chat_id"] == chat_id
@@ -433,6 +437,7 @@ class GatewaySlashCommandsMixin(
                     # An idempotent create can run this path again. Keep the
                     # existing row's explicit delivery policy instead of
                     # overwriting it with the automatic notify+wake default.
+                    _kbg.release_parent_fallback_subs(conn, task_id, **own_route)
                     return True
                 _kbn.add_notify_sub(
                     conn, task_id=task_id, platform=platform_str, chat_id=chat_id, chat_type=chat_type,
@@ -444,6 +449,7 @@ class GatewaySlashCommandsMixin(
                     notifier_profile=_field("profile") or getattr(self, "_kanban_notifier_profile", None) or self._active_profile_name(),
                     # Subscribing from chat: deliver the passive message and wake the destination agent.
                     delivery_mode="notify+wake", delivery_metadata=delivery_metadata)
+                _kbg.release_parent_fallback_subs(conn, task_id, **own_route)
                 return True
             finally:
                 conn.close()

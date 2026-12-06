@@ -58,3 +58,18 @@ def test_creation_failure_returns_none_and_caches_nothing(monkeypatch):
         assert get_active_env(task_id) is None
     finally:
         _clear(eff, task_id)
+
+
+def test_an_exact_lookup_never_falls_back_to_the_raw_task_id(monkeypatch):
+    """A raw task id can key another profile's env; a caller that writes to the env it gets asks for the
+    scoped key only."""
+    task_id = "t-exact"
+    monkeypatch.setattr(tt, "_resolve_container_task_id", lambda tid: f"profile:other:{tid}")
+    other = SimpleNamespace(name="other profile's env")
+    _clear(f"profile:other:{task_id}", task_id)
+    tt._active_environments[task_id] = other
+    try:
+        assert get_active_env(task_id) is other
+        assert get_active_env(task_id, exact=True) is None
+    finally:
+        _clear(f"profile:other:{task_id}", task_id)

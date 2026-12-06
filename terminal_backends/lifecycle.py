@@ -225,14 +225,17 @@ def _is_workspace_key(key: str) -> bool:
     return ":ws:" in str(key or "")
 
 
-def get_active_env(task_id: str):
-    """Return the active BaseEnvironment for *task_id*, or None."""
+def get_active_env(task_id: str, *, exact: bool = False):
+    """Return the active BaseEnvironment for *task_id*, or None. *exact* skips the fallback to the raw
+    task id, which can hold another profile's env, for callers that write to the env they get."""
     from terminal_backends.hosted_scope import admit_env, hosted_scope
     from tools.terminal_tool import _active_environments, _env_lock, _resolve_container_task_id
     lookup = _resolve_container_task_id(task_id)
     with _env_lock:
         if hosted_scope() is not None:
             return admit_env(_active_environments.get(lookup))
+        if exact:
+            return _active_environments.get(lookup)
         return _active_environments.get(lookup) or _active_environments.get(task_id)
 
 

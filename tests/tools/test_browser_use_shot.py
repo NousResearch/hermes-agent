@@ -5,10 +5,16 @@ Chrome draws no frame for a hidden tab, and Browser Use cloud never answers a pn
 ``browser_exec`` below runs the real harness CLI it launches in production; only the daemon transport
 is faked.
 """
+import base64
+import errno
 import json
 import os
+import re
+import stat
 import sys
 import textwrap
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -51,6 +57,8 @@ _FAKE_TRANSPORT = textwrap.dedent("""\
         if method == "Target.attachToTarget":
             return {"sessionId": "S2"}
         if method == "Page.captureScreenshot":
+            if os.environ.get("FAKE_SHOT_JUNK") == "1":
+                return {"data": base64.b64encode(b"not an image").decode()}
             if params.get("format") == "png" and state["hidden"]:
                 raise h._IPCResponseTimeout(f"{method} timed out after {_response_timeout:g}s")
             return {"data": image(params["format"])}
@@ -86,6 +94,7 @@ def run_exec(monkeypatch, tmp_path):
     # tests/tools/conftest.py hides the CLI; this is _find_cli()'s production command
     monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-m", "browser_harness.run"])
     log = tmp_path / "cdp.jsonl"
+    monkeypatch.setenv("BH_HOME", str(tmp_path / "bh"))  # the harness's own scratch stays inside the test
 
     def run(activate_works: bool, cloud: bool = False, code: str = "print(capture_screenshot({shot!r}))",
             autospawn_daemon_kind: str = ""):
@@ -102,8 +111,8 @@ def run_exec(monkeypatch, tmp_path):
         monkeypatch.setenv("FAKE_ACTIVATE_WORKS", "1" if activate_works else "0")
         shot = tmp_path / "shot.png"
         result = bu_cli.browser_exec(code.format(shot=str(shot)), task_id="t", timeout_s=60)
-        if not isinstance(result, str):  # a native screenshot result (image attached)
-            result = json.dumps({"success": True, "screenshot_path": str(shot)})
+        if not isinstance(result, str):  # a native screenshot result (image attached): its text part
+            result = result["text_summary"]
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         return json.loads(result), shot, calls
 
@@ -171,3 +180,249 @@ def test_autospawn_route_activates_only_when_the_harness_actually_reached_cloud(
     assert result.get("success") is True, result.get("stderr") or result
     activations = [c["targetId"] for c in calls if c["method"] == "Target.activateTarget"]
     assert activations == (["T1", "T2"] if daemon_kind == "cloud" else []), calls
+
+
+def _images():
+    from hermes_constants import get_hermes_dir
+    return get_hermes_dir("cache/images", "image_cache")
+
+
+def _shot_folder():
+    return _images() / "browser_exec"
+
+
+def _staging():
+    from hermes_constants import get_hermes_dir
+    return get_hermes_dir("cache/.browser_exec_staging", ".browser_exec_staging")
+
+
+def _captures(folder):
+    return sorted(p.name for p in folder.glob("browser_exec_*.png"))
+
+
+def _age(path, seconds_ago=7200):
+    then = time.time() - seconds_ago
+    os.utime(path, (then, then))
+
+
+def test_no_path_captures_each_get_a_file_in_the_image_cache(run_exec):
+    # The harness's temp dir is out of reach of gateway delivery and of vision_analyze on a remote
+    # backend (#163825), and every capture there was the same shot.png.
+    paths = []
+    for _ in range(2):
+        result, _, _ = run_exec(True, code="print(capture_screenshot())")
+        assert result.get("success") is True, result.get("stderr") or result
+        paths.append(result["screenshot_path"])
+
+    assert len(set(paths)) == 2
+    for path in paths:
+        assert os.path.dirname(path) == str(_shot_folder())
+        with Image.open(path) as img:
+            assert img.format == "PNG"
+    assert _captures(_shot_folder()) == sorted(os.path.basename(p) for p in paths)
+
+
+def test_a_capture_with_a_path_stays_there(run_exec):
+    result, shot, _ = run_exec(True)
+
+    assert result["screenshot_path"] == str(shot)
+    assert "agent_visible_screenshot_path" not in result
+    assert _captures(_shot_folder()) == []
+
+
+def test_the_image_cache_keeps_its_newest_twenty_captures(run_exec):
+    folder = _shot_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    old = []
+    for i in range(25):
+        shot = folder / f"browser_exec_{i:032x}.png"
+        shot.write_bytes(b"png")
+        _age(shot, 7200 - i)
+        old.append(shot.name)
+
+    result, _, _ = run_exec(True, code="capture_screenshot()\nprint(capture_screenshot())")
+
+    assert result.get("success") is True, result.get("stderr") or result
+    kept = _captures(folder)
+    new = [name for name in kept if name not in old]
+    assert len(kept) == 20 and len(new) == 2
+    assert sorted(set(kept) - set(new)) == old[-18:]
+
+
+def test_a_burst_over_the_cap_keeps_every_fresh_capture(run_exec):
+    # Another call may still return any of them; they go once no running call can.
+    code = "first = capture_screenshot()\nfor _ in range(21):\n    capture_screenshot()\nprint(first)"
+
+    result, _, _ = run_exec(True, code=code)
+
+    assert os.path.isfile(result["screenshot_path"])
+    assert len(_captures(_shot_folder())) == 22
+
+
+def test_files_saved_by_explicit_path_survive_the_trim(run_exec):
+    images, staging = _images(), _staging()
+    for folder in (_shot_folder(), staging):
+        folder.mkdir(parents=True, exist_ok=True)
+    mine = [images / f"browser_exec_{'ab' * 16}.png", staging / "notes.png"]
+    for path in mine:
+        path.write_bytes(b"png")
+        _age(path)
+
+    run_exec(True, code="for _ in range(21):\n    capture_screenshot()")
+    run_exec(True, code="print('no capture')")
+
+    assert all(path.exists() for path in mine)
+
+
+@pytest.mark.parametrize("dirname", ["home with spaces", "home ü"])
+@pytest.mark.parametrize("show", ["print(capture_screenshot())", "print(repr(capture_screenshot()))",
+                                  "import json\nprint(json.dumps({{'shot': capture_screenshot()}}))",
+                                  "import json\nprint(json.dumps([capture_screenshot()], ensure_ascii=False))"],
+                         ids=["plain", "repr", "json", "json-utf8"])
+def test_a_capture_is_found_however_it_is_printed(run_exec, monkeypatch, tmp_path, dirname, show):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / dirname))
+
+    result, _, _ = run_exec(True, code=show)
+
+    assert os.path.dirname(result["screenshot_path"]) == str(_shot_folder())
+
+
+@pytest.mark.parametrize("suffix", ["", "-annotated.png"], ids=["same-name-elsewhere", "longer-name"])
+def test_a_printed_copy_is_never_taken_for_the_capture(run_exec, monkeypatch, tmp_path, suffix):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home with spaces"))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    target = f"shot + {suffix!r}" if suffix else repr(str(elsewhere))
+    code = f"import shutil\nshot = capture_screenshot()\nprint(shutil.copy(shot, {target}))"
+
+    result, _, _ = run_exec(True, code=code)
+
+    originals = [p for p in _shot_folder().iterdir() if re.fullmatch(r"browser_exec_[0-9a-f]{32}\.png", p.name)]
+    assert len(originals) == 1
+    assert result.get("screenshot_path") != str(originals[0])
+    assert "agent_visible_screenshot_path" not in result
+
+
+def test_a_linked_capture_folder_is_never_written_or_trimmed(run_exec, tmp_path):
+    elsewhere = tmp_path / "someone-elses"
+    elsewhere.mkdir()
+    theirs = []
+    for i in range(24):
+        path = elsewhere / f"browser_exec_{i:032x}.png"
+        path.write_bytes(b"png")
+        _age(path)
+        theirs.append(path)
+    elsewhere.chmod(0o755)
+    mode = stat.S_IMODE(elsewhere.stat().st_mode)
+    _images().mkdir(parents=True, exist_ok=True)
+    _shot_folder().symlink_to(elsewhere, target_is_directory=True)
+
+    result, _, _ = run_exec(True, code="print(capture_screenshot())")
+
+    assert result.get("success") is True, result.get("stderr") or result
+    assert all(path.exists() for path in theirs) and len(list(elsewhere.iterdir())) == 24
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == mode  # the link's target is not chmodded either
+
+
+def test_a_remote_terminal_gets_the_capture_at_its_own_path(run_exec, monkeypatch):
+    synced = []
+    env = SimpleNamespace(_remote_home="/home/remote",
+                          _sync_manager=SimpleNamespace(sync=lambda force=False: synced.append(force)))
+    monkeypatch.setattr(bu_cli, "get_active_env", lambda task_id, **kw: env, raising=False)
+
+    result, _, _ = run_exec(True, code="print(capture_screenshot())")
+
+    name = os.path.basename(result["screenshot_path"])
+    assert result.get("agent_visible_screenshot_path") == f"/home/remote/.hermes/cache/images/browser_exec/{name}"
+    assert synced == [True]
+
+
+def test_an_explicit_path_in_the_image_cache_gets_no_terminal_path(run_exec, monkeypatch):
+    env = SimpleNamespace(_remote_home="/home/remote", _sync_manager=None)
+    monkeypatch.setattr(bu_cli, "get_active_env", lambda task_id, **kw: env, raising=False)
+    target = _shot_folder() / f"browser_exec_{'cd' * 16}.png"  # named like a no-path capture
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    result, _, _ = run_exec(True, code=f"print(capture_screenshot({str(target)!r}))")
+
+    assert result["screenshot_path"] == str(target)
+    assert "agent_visible_screenshot_path" not in result
+
+
+def test_an_unreadable_terminal_policy_drops_only_the_terminal_path(run_exec, monkeypatch):
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable
+
+    def refuse(path, env):
+        raise TerminalPolicyUnavailable("cannot read the routed profile's config")
+    monkeypatch.setattr(bu_cli, "agent_visible_cache_artifact", refuse, raising=False)
+
+    result, _, _ = run_exec(True, code="print(capture_screenshot())")
+
+    assert os.path.isfile(result["screenshot_path"]) and "agent_visible_screenshot_path" not in result
+
+
+def test_each_profile_syncs_only_its_own_terminal(run_exec, monkeypatch, tmp_path):
+    """A -> B -> A on one process: B has no terminal yet, and the raw task id holds a decoy env."""
+    from gateway.run import _profile_runtime_scope
+    import tools.terminal_tool as tt
+
+    a = tmp_path / "a-home"
+    b = a / "profiles" / "b"
+    b.mkdir(parents=True)
+    for home, backend in ((a, "ssh"), (b, "docker")):
+        (home / "config.yaml").write_text(f"terminal:\n  backend: {backend}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(a))
+    synced = {"a": 0, "decoy": 0}
+
+    def env_for(name, home):
+        def sync(force=False):
+            synced[name] += 1
+        return SimpleNamespace(_remote_home=home, _sync_manager=SimpleNamespace(sync=sync))
+    with _profile_runtime_scope(a):
+        a_key = tt._resolve_container_task_id("t")
+    assert a_key != "t"  # the routed key differs, so the raw one can hold the decoy
+    monkeypatch.setitem(tt._active_environments, a_key, env_for("a", "/home/a"))
+    monkeypatch.setitem(tt._active_environments, "t", env_for("decoy", "/home/decoy"))
+
+    hints = []
+    for home in (a, b, a):
+        with _profile_runtime_scope(home):
+            result, _, _ = run_exec(True, code="print(capture_screenshot())")
+        hints.append(result.get("agent_visible_screenshot_path", ""))
+
+    assert hints[0].startswith("/home/a/.hermes/cache/images/browser_exec/")
+    assert hints[1].startswith("/root/.hermes/cache/images/browser_exec/")
+    assert hints[2].startswith("/home/a/.hermes/cache/images/browser_exec/")
+    assert synced == {"a": 2, "decoy": 0}
+
+
+def test_a_failed_capture_leaves_nothing_behind(run_exec, monkeypatch):
+    monkeypatch.setenv("FAKE_SHOT_JUNK", "1")
+
+    result, _, _ = run_exec(True, code="print(capture_screenshot(max_dim=100))")
+
+    assert result.get("success") is False
+    staging = _staging()
+    assert _captures(_shot_folder()) == [] and (not staging.exists() or list(staging.iterdir()) == [])
+
+
+@pytest.mark.parametrize("err", [errno.EXDEV, errno.EACCES], ids=["other-filesystem", "unwritable"])
+def test_a_failed_rename_falls_back_to_the_harness_temp_dir(monkeypatch, tmp_path, err):
+    from tools import browser_use_shot
+
+    shots, staging = tmp_path / "images", tmp_path / "staging"
+    shots.mkdir()
+    staging.mkdir()
+    fallback = tmp_path / "harness" / "shot.png"
+    fallback.parent.mkdir()
+    monkeypatch.setattr(browser_use_shot, "_default_shot_path", lambda: str(fallback))
+
+    def refuse(src, dst):
+        raise OSError(err, os.strerror(err))
+    monkeypatch.setattr(browser_use_shot.os, "replace", refuse)
+    data = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
+    capture = browser_use_shot.make_capture_screenshot(lambda *a, **k: {"data": data}, dict, shot_dir=str(shots),
+                                                       shot_log=str(staging / "list.log"))
+
+    assert capture() == str(fallback) and fallback.is_file()
+    assert list(shots.iterdir()) == [] and list(staging.iterdir()) == []

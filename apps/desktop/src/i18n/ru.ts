@@ -31,6 +31,11 @@ import { ruUpdateChannel } from './ru_update_channel'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
+  transcriptAudio: {
+    play: 'Воспроизвести',
+    pause: 'Приостановить',
+    position: 'Позиция воспроизведения'
+  },
   simplifiedAgents: simplifiedAgentsCopy['ru'],
   gatewayGroupOpen: {
     opening: 'Открываем групповой чат…',

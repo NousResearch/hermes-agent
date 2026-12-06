@@ -97,6 +97,7 @@ interface ModeOptionCopy {
 }
 
 export interface Translations extends NoticeTranslations, BillingTranslations {
+  transcriptAudio: { play: string; pause: string; position: string }
   simplifiedAgents: SimplifiedAgentsCopy
   /** Shared-metrics consent: first-run dialog + Settings › Safety toggles. */
   sharedMetrics: SharedMetricsTranslations

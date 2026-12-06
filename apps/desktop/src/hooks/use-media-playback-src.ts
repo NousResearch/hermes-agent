@@ -204,6 +204,8 @@ export function useMediaPlaybackSrc(path: string) {
   return {
     failed: current ? media.failed : kind === 'file',
     kind,
+    owner,
+    sessionId,
     onError,
     onLoadedMetadata,
     src: current ? media.src : ''

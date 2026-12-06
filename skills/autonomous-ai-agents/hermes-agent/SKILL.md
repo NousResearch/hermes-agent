@@ -73,6 +73,7 @@ hermes proxy                   # OpenAI-compatible local proxy backed by your OA
 ~/.hermes/.env              API keys and secrets ONLY (under $HERMES_HOME if set)
 $HERMES_HOME/skills/        Installed skills
 ~/.hermes/skins/            Custom themes (see references/themes.md)
+~/.hermes/plugins/         Native/agent plugins (tools, hooks, platforms) — see references/plugins.md
 ~/.hermes/desktop-plugins/  Desktop app UI plugins (see references/desktop-plugins.md)
 ~/.hermes/tui-widgets/      TUI widget apps (see references/tui-widgets.md)
 ~/.hermes/pets/             Installed pet mascots (see references/petdex.md)
@@ -103,6 +104,7 @@ Profiles use `~/.hermes/profiles/<name>/` with the same layout. When a profile i
 | Webhook routes and event-driven runs | `references/webhooks.md` |
 | A custom theme/skin ("synthwave theme", "change the gold ●") | `references/themes.md` + `templates/skin.yaml` |
 | A desktop app UI element (pane, widget, ⌘K command, page) | `references/desktop-plugins.md` + `templates/plugin.js` |
+| Agent plugins (tools, hooks, slash/CLI commands) — where they live, which load, plugins.enabled, sub-categories | `references/plugins.md` |
 | A live TUI panel or modal widget (ticker, clock, dashboard) | `references/tui-widgets.md` + `templates/clock.mjs` |
 | Pet mascots — install, select, scale, diagnose | `references/petdex.md` |
 | Windows-specific issues (keybinds, WinError 10106, BOM) | `references/windows-quirks.md` |

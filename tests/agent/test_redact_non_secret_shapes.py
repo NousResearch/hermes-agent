@@ -61,3 +61,37 @@ def test_authorization_credential_still_masked(header):
     out = redact_sensitive_text(f'curl -H "{header}{credential}"', force=True)
     assert credential not in out
     assert out.count('"') == 2
+
+
+@pytest.mark.parametrize("key", ["AUTH_METHOD", "POSTGRES_HOST_AUTH_METHOD"])
+def test_auth_method_mapping_and_assignment_forms_agree(key):
+    mapping = f"{{'{key}': 'trust'}}"
+    assignment = f"{key}=trust"
+    assert redact_sensitive_text(mapping, force=True) == mapping
+    assert redact_sensitive_text(assignment, force=True) == assignment
+
+
+@pytest.mark.parametrize("text", [
+    "AUTH_METHOD=scram-sha-256",
+    "auth_method=md5",
+    "POSTGRES_HOST_AUTH_METHOD=ldap",
+    "AUTH_METHOD=password",
+    'POSTGRES_HOST_AUTH_METHOD="cert"',
+    "export POSTGRES_HOST_AUTH_METHOD=trust",
+    "  AUTH_METHOD=trust",
+    "AUTH_METHOD=trust;",
+])
+def test_auth_method_assignment_is_kept(text):
+    assert redact_sensitive_text(text, force=True) == text
+
+
+@pytest.mark.parametrize("text", [
+    "POSTGRES_PASSWORD=trust",
+    "DB_AUTH_METHOD=cert",  # outside the two named keys
+    "AUTH_METHOD=trust-me-please",
+    "POSTGRES_HOST_AUTH_METHOD=" + "Zq8vN3pL6xR2tY9wB4m",
+])
+def test_other_assignments_still_masked(text):
+    out = redact_sensitive_text(text, force=True)
+    assert out != text
+    assert "***" in out

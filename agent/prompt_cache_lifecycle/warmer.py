@@ -750,11 +750,14 @@ class PromptCacheWarmer:
         step (``_refresh_request_credentials``), then the agent's live client. A 401 that judged the key
         gets the loop's renewal of the credential that sent it, then at most one resend, admitted again
         like the first send. Only the client changes; the replayed request is the same bytes."""
+        from agent.client_lifecycle import credential_refresh_lock
+
         refresh = getattr(self.agent, "_refresh_request_credentials", None)
         if callable(refresh):
             refresh()
-        client = self._follow_credential(run)
-        issued = self._credential_identity()
+        with credential_refresh_lock(self.agent):
+            client = self._follow_credential(run)
+            issued = self._credential_identity()
         try:
             return self._send_with(run, client)
         except Exception as exc:
@@ -762,7 +765,9 @@ class PromptCacheWarmer:
             # to answer: the keep-alive neither renews the credential nor resends.
             if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
                 raise
-        return self._send_with(run, self._follow_credential(run))
+        with credential_refresh_lock(self.agent):
+            client = self._follow_credential(run)
+        return self._send_with(run, client)
 
     def _still_admitted(self, run: _Run) -> bool:
         with self._lock:

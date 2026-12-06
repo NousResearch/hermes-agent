@@ -428,6 +428,23 @@ def resolve_command(name: str) -> CommandDef | None:
     return _COMMAND_LOOKUP.get(normalize_command_name(name))
 
 
+def unique_command_prefix_matches(names: Iterable[str], name: str) -> tuple[str, ...]:
+    """CLI prefix matches after exact and unique-shortest disambiguation."""
+    typed = name.lower().strip()
+    if not typed.startswith("/"):
+        typed = f"/{typed}"
+    matches = [candidate for candidate in names if candidate.startswith(typed)]
+    if len(matches) > 1:
+        if typed in matches:
+            matches = [typed]
+        else:
+            shortest_length = min(map(len, matches))
+            shortest = [candidate for candidate in matches if len(candidate) == shortest_length]
+            if len(shortest) == 1:
+                matches = shortest
+    return tuple(matches)
+
+
 def registered_command_key(names: Iterable[str], name: str) -> str | None:
     """The key *names* (quick or plugin command names) registered for typed *name*: the exact spelling,
     then the case-insensitive one, then the ``_``/``-`` match, where a hyphen-spelled key wins a

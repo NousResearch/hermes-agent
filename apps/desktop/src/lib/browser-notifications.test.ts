@@ -357,4 +357,37 @@ describe('installBrowserNotifications', () => {
     ])
     off()
   })
+
+  it('delivers a worker notification click that arrived before onBrowserFocusSession subscribed, latest wins, once only', () => {
+    const container = stubServiceWorker(new FakeRegistration())
+    notifications.installBrowserNotifications('')
+
+    container.dispatchEvent(
+      new MessageEvent('message', {
+        data: { sessionId: 'earlier-click', type: 'hermes:focus-session' }
+      })
+    )
+    container.dispatchEvent(
+      new MessageEvent('message', {
+        data: {
+          owner: { connectionId: 'mini', profile: 'research' },
+          sessionId: 'startup-click',
+          type: 'hermes:focus-session'
+        }
+      })
+    )
+
+    const first: { id: string; owner?: { connectionId?: null | string; profile?: null | string } }[] = []
+    const offFirst = notifications.onBrowserFocusSession((id, owner) => first.push({ id, owner }))
+
+    expect(first).toEqual([{ id: 'startup-click', owner: { connectionId: 'mini', profile: 'research' } }])
+    offFirst()
+
+    // Re-subscribing after delivery (e.g. a React effect re-run) does not replay the consumed click.
+    const second: { id: string; owner?: { connectionId?: null | string; profile?: null | string } }[] = []
+    const offSecond = notifications.onBrowserFocusSession((id, owner) => second.push({ id, owner }))
+
+    expect(second).toEqual([])
+    offSecond()
+  })
 })

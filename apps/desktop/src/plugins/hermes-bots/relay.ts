@@ -803,6 +803,15 @@ export function startBotRelay() {
   relay.disposed = false
   relay.rosterClearedFor = null
 
+  // Auxiliary windows (session pop-outs, HUD, detached Browser) render a
+  // single surface and must not duplicate the main window's cross-connection
+  // bot relay or dial sibling gateways on mount.
+  const winFlag = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('win') : null
+
+  if (winFlag === 'secondary' || winFlag === 'hud' || winFlag === 'browser') {
+    return
+  }
+
   // Source-shape test harnesses evaluate plugin.js without DOM timers —
   // the relay only runs where a real event loop exists.
   if (typeof setInterval !== 'function' || typeof clearInterval !== 'function') {

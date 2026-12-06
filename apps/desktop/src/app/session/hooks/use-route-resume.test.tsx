@@ -918,4 +918,33 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
 
     expect($resumeExhaustedSessionId.get()).toBeNull()
   })
+
+  it('pins a relayed secondary pop-out resume to the connectionId and profile from its URL', () => {
+    const resumeSession = vi.fn(async () => undefined)
+    window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=research#/m1')
+
+    try {
+      render(
+        <RouteResumeHarness
+          activeSessionId={null}
+          activeSessionIdRef={{ current: null }}
+          creatingSessionRef={{ current: false }}
+          currentView="chat"
+          freshDraftReady={false}
+          gatewayState="open"
+          locationPathname="/m1"
+          resumeSession={resumeSession}
+          routedSessionId="m1"
+          runtimeIdByStoredSessionIdRef={{ current: new Map() }}
+          selectedStoredSessionId={null}
+          selectedStoredSessionIdRef={{ current: null }}
+          startFreshSessionDraft={vi.fn()}
+        />
+      )
+
+      expect(resumeSession).toHaveBeenCalledWith('m1', true, { connectionId: 'mini', profile: 'research' })
+    } finally {
+      window.history.replaceState(null, '', '/#/')
+    }
+  })
 })

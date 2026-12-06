@@ -81,7 +81,7 @@ it('records a live profile pick in the URL without dropping the router entry sta
 it('opens the requested profile on this host without carrying another session or spectator flags', async () => {
   // A gated host opens the window directly; a launch-link tab hands it a session first.
   bootstrap.__HERMES_AUTH_REQUIRED__ = true
-  window.history.replaceState(null, '', '/hermes?profile=active&win=secondary&watch=1#/session-1')
+  window.history.replaceState(null, '', '/hermes?profile=active&win=secondary&watch=1&connectionId=mini#/session-1')
   const { open } = browserOpensWebappWindows()
   expect(installBrowserDesktopBridge()).toBe(true)
 
@@ -89,6 +89,7 @@ it('opens the requested profile on this host without carrying another session or
   await window.hermesDesktop.openWindow()
   const peer = new URL(String(open.mock.calls[0][0]))
   expect(peer.searchParams.get('profile')).toBe('active')
+  expect(peer.searchParams.has('connectionId')).toBe(false)
   expect(peer.searchParams.has('watch')).toBe(false)
   expect(peer.searchParams.has('win')).toBe(false)
   expect(peer.hash).toBe('#/')

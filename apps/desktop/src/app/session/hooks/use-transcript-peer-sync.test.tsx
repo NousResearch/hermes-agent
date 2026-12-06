@@ -174,4 +174,50 @@ describe('useTranscriptPeerSync (#65047)', () => {
 
     expect(getLatestSessionMessages).not.toHaveBeenCalled()
   })
+
+  it('ignores a peer transcript ping for the same sessionId when connectionId or profile differs', async () => {
+    const local = createClientSessionState(STORED, [{ id: 'u1', role: 'user', parts: [textPart('local')] }])
+    publishSessionState(RUNTIME, local)
+
+    const { getLatestSessionMessages } = await import('@/hermes')
+    vi.mocked(getLatestSessionMessages).mockClear()
+    const { setConnection } = await import('@/store/session')
+    setConnection({ connectionId: 'local', mode: 'remote', profile: 'default' } as never)
+
+    const { useTranscriptPeerSync } = await import('./use-transcript-peer-sync')
+
+    function Harness() {
+      const activeSessionIdRef = useRef<string | null>(RUNTIME)
+      const busyRef = useRef(false)
+      const selectedStoredSessionIdRef = useRef<string | null>(STORED)
+
+      useTranscriptPeerSync({
+        activeSessionIdRef,
+        busyRef,
+        selectedStoredSessionIdRef,
+        updateSessionState: (_sessionId, updater) => updater(local)
+      })
+
+      return null
+    }
+
+    await act(async () => {
+      render(<Harness />)
+    })
+
+    const peer = new FakeBroadcastChannel('hermes:transcript')
+
+    await act(async () => {
+      peer.postMessage({ connectionId: 'mini', messageCount: 4, profile: 'research', sessionId: STORED })
+    })
+
+    expect(getLatestSessionMessages).not.toHaveBeenCalled()
+
+    await act(async () => {
+      peer.postMessage({ connectionId: 'local', messageCount: 4, profile: 'default', sessionId: STORED })
+    })
+
+    expect(getLatestSessionMessages).toHaveBeenCalledTimes(1)
+    setConnection(null)
+  })
 })

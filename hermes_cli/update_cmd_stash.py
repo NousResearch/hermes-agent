@@ -4,7 +4,9 @@ Split out of ``update_cmd.py``; names are re-imported there so ``hermes_cli.upda
 Origin helpers are imported lazily per function (no cycle; test patches on the origin stay effective).
 """
 
+import ast
 import logging
+import os
 import re
 from dataclasses import dataclass
 import subprocess
@@ -34,6 +36,11 @@ _STASH_LEFT_IN_PLACE = "  The stash was left in place. You can remove it manuall
 #: the user asked for it, or once a failure verdict already named them. While it is set, no
 #: outcome may claim the update completed (#122557).
 _pending_autostash: Optional[tuple[str, int]] = None
+
+#: Paths the restore left at the update's version — a conflicted path, or a merged path whose
+#: change shares an import/reference group with one. Each entry is ``(path, why)``. Non-empty
+#: switches the completion notice from "did NOT restore them" to what was actually left out.
+_partial_restore_left_out: tuple[tuple[str, str], ...] = ()
 
 
 def _git_quiet(git_cmd: list[str], args: list[str], cwd: Path, **kwargs):
@@ -452,6 +459,15 @@ def _unrestored_autostash_notice() -> Optional[str]:
     if _pending_autostash is None:
         return None
     stash_ref, file_count = _pending_autostash
+    if _partial_restore_left_out:
+        listed = "\n".join(
+            f"  • {path} ({why})" for path, why in _partial_restore_left_out[:10])
+        return (f"⚠ hermes update restored your local changes except "
+                f"{len(_partial_restore_left_out)} path(s) it left at the updated version "
+                f"({file_count} were stashed).\n"
+                f"{listed}\n"
+                f"  Those paths hold the updated version; your edits are only in: {stash_ref}\n"
+                f"  Recover one with: git show {stash_ref}:<path> > <path>.mine")
     return (f"⚠ hermes update stashed {file_count} local modification(s) and did NOT restore them.\n"
             f"  Stash ref: {stash_ref}\n"
             f"  Review with: git stash show --stat {stash_ref}\n"
@@ -717,20 +733,247 @@ def _confirm_restore(stash_ref: str, input_fn) -> bool:
     return False
 
 
-def _apply_stash(git_cmd: list[str], cwd: Path, stash_ref: str, checkout_move=None) -> list[str] | None:
-    """``git stash apply``; the untracked paths the update replaced (empty on a full restore), or
-    None (tree reset, stash kept) on conflicts or any failure other than the already-exists class.
+@dataclass(frozen=True)
+class _RestoreResult:
+    """What a restore actually put back.
+
+    ``replaced`` are untracked paths the update now owns. ``left_out`` is ``(path, why)`` for
+    every path left at the update's version - a conflict, or a merged path whose change shares
+    an import group with one. Non-empty ``left_out`` means the stash must stay.
+    """
+
+    replaced: list[str]
+    left_out: tuple[tuple[str, str], ...] = ()
+
+
+def _conflicted_paths(git_cmd: list[str], cwd: Path) -> list[str]:
+    from hermes_cli.update_cmd_git import _git_run
+    unmerged = _git_run(git_cmd, ["diff", "--name-only", "--diff-filter=U"], cwd)  # conflicts can exist even on rc 0
+    return [line.strip() for line in unmerged.stdout.splitlines() if line.strip()]
+
+
+def _merged_paths(git_cmd: list[str], cwd: Path, conflicts: list[str]) -> list[str]:
+    """Paths the stash actually merged — everything it changed that is not still conflicting."""
+    from hermes_cli.update_cmd_git import _git_run
+    changed = _git_run(git_cmd, ["diff", "--name-only", "HEAD"], cwd).stdout.split()
+    return [path for path in changed if path not in conflicts]
+
+
+#: Source suffixes whose imports can group a stash's changes. Anything else (docs, data,
+#: assets) contributes no reference edges and is kept only when nothing changed it alongside.
+_REFERENCE_SUFFIXES = frozenset(
+    {".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+_TS_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+_TS_SPECIFIER_RE = re.compile(
+    r"""(?:\bfrom\s+|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)['"]([^'"]+)['"]""")
+
+
+def _stashed_text(
+    git_cmd: list[str], cwd: Path, stash_ref: str, path: str,
+) -> Optional[str]:
+    """The user's stashed content of ``path``, never the conflicted worktree copy."""
+    from hermes_cli.update_cmd_git import _git_run
+    shown = _git_run(git_cmd, ["show", f"{stash_ref}:{path}"], cwd)
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def _repo_relative(candidate: Path, cwd: Path) -> Optional[str]:
+    """``candidate`` as a posix path relative to the repository root, or None when outside."""
+    absolute = candidate if candidate.is_absolute() else cwd / candidate
+    try:
+        return Path(os.path.normpath(absolute)).relative_to(cwd).as_posix()
+    except ValueError:
+        return None
+
+
+def _ts_references(
+    text: str, importer: Path, cwd: Path, changed: set[str],
+) -> set[str]:
+    """Relative imports/requires in a TS/JS file that resolve to another changed path."""
+    found: set[str] = set()
+    for specifier in _TS_SPECIFIER_RE.findall(text):
+        if not specifier.startswith("."):
+            continue  # a bare specifier is a package, never a repository file
+        base = importer.parent / specifier
+        candidates = [base, *(base.with_name(base.name + suffix) for suffix in _TS_SUFFIXES)]
+        if base.suffix in {".js", ".jsx", ".mjs", ".cjs"}:
+            # TS source imported through its emitted name (ESM style).
+            candidates.extend(base.with_suffix(suffix) for suffix in _TS_SUFFIXES)
+        candidates.extend(base / f"index{suffix}" for suffix in _TS_SUFFIXES)
+        for candidate in candidates:
+            relative = _repo_relative(candidate, cwd)
+            if relative in changed:
+                found.add(relative)
+    return found
+
+
+def _python_references(
+    text: str, importer: Path, cwd: Path, changed: set[str],
+) -> Optional[set[str]]:
+    """Absolute and relative import targets in a Python file that resolve to a changed path."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return None
+    modules: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            package = importer.parent.parts
+            if node.level > 1:
+                if node.level - 1 > len(package):
+                    return None  # a relative import above the repository root is unresolvable
+                package = package[: len(package) - (node.level - 1)]
+            base = ".".join(package) if node.level else ""
+            if node.module:
+                modules.append(".".join(part for part in (base, node.module) if part))
+                modules.extend(
+                    ".".join(part for part in (base, node.module, alias.name) if part)
+                    for alias in node.names)
+            else:
+                modules.extend(
+                    ".".join(part for part in (base, alias.name) if part)
+                    for alias in node.names)
+    found: set[str] = set()
+    for module in modules:
+        if not module:
+            continue
+        stem = cwd / Path(*module.split("."))
+        for candidate in (
+            stem.with_suffix(".py"), stem / "__init__.py", stem.with_suffix(".pyi")):
+            relative = _repo_relative(candidate, cwd)
+            if relative in changed:
+                found.add(relative)
+    return found
+
+
+def _referenced_paths(
+    git_cmd: list[str], cwd: Path, stash_ref: str, path: str, changed: set[str],
+) -> Optional[set[str]]:
+    """Changed paths ``path`` imports; None when the file cannot be read or parsed."""
+    suffix = Path(path).suffix.lower()
+    if suffix not in _REFERENCE_SUFFIXES:
+        return set()
+    text = _stashed_text(git_cmd, cwd, stash_ref, path)
+    if text is None:
+        return None
+    if suffix in {".py", ".pyi"}:
+        return _python_references(text, Path(path), cwd, changed)
+    return _ts_references(text, Path(path), cwd, changed)
+
+
+def _left_out_paths(
+    git_cmd: list[str], cwd: Path, stash_ref: str, conflicts: list[str], merged: list[str],
+) -> dict[str, str]:
+    """Merged paths that share a change group with a conflicted path, mapped to the reason.
+
+    A stash is one commit, so git carries no patch-group metadata: the group is the connected
+    component of import/reference edges between the changed paths. A file whose edges cannot be
+    read is parked (fail closed); a false park costs convenience, a false keep costs correctness.
+    """
+    changed = set(conflicts) | set(merged)
+    parent = {path: path for path in changed}
+
+    def find(path: str) -> str:
+        while parent[path] != path:
+            parent[path] = parent[parent[path]]
+            path = parent[path]
+        return path
+
+    def union(left: str, right: str) -> None:
+        left_root, right_root = find(left), find(right)
+        if left_root != right_root:
+            parent[right_root] = left_root
+
+    unreadable: set[str] = set()
+    for path in sorted(changed):
+        references = _referenced_paths(git_cmd, cwd, stash_ref, path, changed)
+        if references is None:
+            unreadable.add(path)
+            continue
+        for target in references:
+            union(path, target)
+
+    conflicted_roots = {find(path) for path in conflicts}
+    left_out: dict[str, str] = {}
+    for path in merged:
+        if path in unreadable:
+            left_out[path] = "could not be checked"
+            continue
+        if find(path) in conflicted_roots:
+            same = sorted(other for other in conflicts if find(other) == find(path))
+            left_out[path] = f"depends on {same[0]}" if same else "same change as a conflict"
+    return left_out
+
+
+def _keep_update_version(git_cmd: list[str], cwd: Path, paths: list[str]) -> None:
+    """Reset conflicted paths to the update's version — index entry and worktree — so a
+    conflict marker can never reach a build. Every other path keeps its restore."""
+    from hermes_cli.update_cmd_git import _git_run
+    _git_run(git_cmd, ["reset", "-q", "--", *paths], cwd)
+    _git_run(git_cmd, ["checkout", "--", *paths], cwd)
+
+
+def _apply_stash_step(git_cmd: list[str], cwd: Path, stash_ref: str):
+    """``git stash apply``, then decide which merged paths may stay.
+
+    ``git stash apply`` is a merge, not a patch apply: files whose hunks still fit are merged in
+    before one path conflicts. Resetting the whole tree because of that one path threw away every
+    restore that had already succeeded (measured on a real update: 14 of 15 files, all reverted).
+    A conflicted path is therefore put back to the update's version - no conflict markers reach a
+    build - and so is any merged path whose change shares an import group with one. The rest
+    keeps its restore. The full reset survives for the case where nothing can be kept.
+
+    Returns ``(result, left_out, conflicts)``; ``left_out`` maps each path left at the update's
+    version to why, and is empty when the full reset ran.
+    """
+    from hermes_cli.update_cmd_git import _git_run
+    restore = _git_run(git_cmd, ["stash", "apply", stash_ref], cwd)
+    conflicts = _conflicted_paths(git_cmd, cwd)
+    failed_otherwise = (restore.returncode != 0
+                        and not _stash_apply_failed_only_on_existing_untracked(restore.stderr))
+    if not conflicts and not failed_otherwise:
+        return restore, {}, []
+    merged = _merged_paths(git_cmd, cwd, conflicts)
+    if conflicts and merged:
+        left_out = _left_out_paths(git_cmd, cwd, stash_ref, conflicts, merged)
+        if len(left_out) < len(merged):
+            _keep_update_version(git_cmd, cwd, [*conflicts, *sorted(left_out)])
+            _git_run(git_cmd, ["reset", "-q"], cwd)  # a restore leaves the tree dirty, never staged
+            return restore, left_out, conflicts
+    _reset_hard(git_cmd, cwd)
+    return restore, {}, conflicts
+
+
+def _apply_stash(git_cmd: list[str], cwd: Path, stash_ref: str, checkout_move=None) -> Optional[_RestoreResult]:
+    """Restore the stash. Returns what landed - ``replaced`` untracked paths the update now owns,
+    ``left_out`` paths left at the update's version - or None when nothing could be restored.
     ``checkout_move`` binds the apply (and a conflict's reset) to the paused gateways' tree gate."""
     from hermes_cli.update_cmd_git import _no_move
     print("→ Restoring local changes...")
     with (checkout_move or _no_move)(stash_ref) as step:
-        restore, conflicted_files = _apply_stash_step(git_cmd, cwd, stash_ref)
+        restore, left_out, conflicts = _apply_stash_step(git_cmd, cwd, stash_ref)
         # Tracked changes applied in full (the already-exists class refuses only untracked files):
         # the tree this changed is the restore's result, not a tear.
-        step["whole"] = not conflicted_files and (
+        step["whole"] = not left_out and (
             restore.returncode == 0 or _stash_apply_failed_only_on_existing_untracked(restore.stderr))
+    if left_out:
+        global _partial_restore_left_out
+        _partial_restore_left_out = tuple(sorted(left_out.items()))
+        kept = _merged_paths(git_cmd, cwd, [])
+        print(f"⚠ Local changes partially restored: {len(kept)} file(s) kept.")
+        print("  Left at the updated version (your edits are only in the stash):")
+        for path, why in _partial_restore_left_out:
+            print(f"  • {path} — {why}")
+        print(f"  Stash ref: {stash_ref}")
+        print(f"  Recover a file with: git show {stash_ref}:<path> > <path>.mine")
+        _record_stash_disposition(
+            "parked", stash_ref,
+            f"restored with {len(left_out)} path(s) left at the updated version")
+        return _RestoreResult([], _partial_restore_left_out)
     if step["whole"] and restore.returncode == 0:
-        return []
+        return _RestoreResult([])
     if step["whole"]:
         # Tracked changes applied; git refused to overwrite untracked files that already exist. That is
         # harmless only when the occupant IS the stashed copy (undeletable at stash time, #70127). When
@@ -738,34 +981,20 @@ def _apply_stash(git_cmd: list[str], cwd: Path, stash_ref: str, checkout_move=No
         replaced = _untracked_files_replaced_by_update(git_cmd, cwd, stash_ref, restore.stderr)
         if not replaced:
             print("  ⚠ Some stashed untracked files already exist in the working tree and were kept as-is.")
-        return replaced
+        return _RestoreResult(replaced)
     print("✗ Update pulled new code, but restoring local changes hit conflicts.")
     _print_nonempty(restore.stdout)
     _print_nonempty(restore.stderr)
-    if conflicted_files:
+    if conflicts:
         print("\nConflicted files:")
-        for f in conflicted_files.splitlines():
-            print(f"  • {f}")
+        for path in conflicts:
+            print(f"  • {path}")
     print("\nYour stashed changes are preserved — nothing is lost.")
     print(f"  Stash ref: {stash_ref}")
     print("Working tree reset to clean state.")
-    print(f"Restore your changes later with: git stash apply {stash_ref}")
+    print(f"Restore your changes later with: git stash show -p {stash_ref} | git apply --3way")
     _record_stash_disposition("parked", stash_ref, "restore hit conflicts")
     return None  # code update succeeded; cmd_update continues (deps, skills, gateway)
-
-
-def _apply_stash_step(git_cmd: list[str], cwd: Path, stash_ref: str):
-    """``git stash apply`` and its conflicted paths. Any failure but the already-exists class is
-    reset to the clean tree here, inside the bound step: conflict markers make hermes unrunnable,
-    and the changes stay in the stash."""
-    from hermes_cli.update_cmd_git import _git_run
-    restore = _git_run(git_cmd, ["stash", "apply", stash_ref], cwd)
-    unmerged = _git_run(git_cmd, ["diff", "--name-only", "--diff-filter=U"], cwd)  # conflicts can exist even on rc 0
-    conflicted_files = unmerged.stdout.strip()
-    if conflicted_files or (restore.returncode != 0
-                            and not _stash_apply_failed_only_on_existing_untracked(restore.stderr)):
-        _reset_hard(git_cmd, cwd)
-    return restore, conflicted_files
 
 
 def _drop_restored_stash(git_cmd: list[str], cwd: Path, stash_ref: str) -> None:
@@ -799,10 +1028,13 @@ def _restore_stashed_changes(
         print(f"  Restore manually with: git stash apply {stash_ref}")
         _record_stash_disposition("parked", stash_ref, "untracked baseline unknown")
         return False
+    global _partial_restore_left_out
+    _partial_restore_left_out = ()
     clean_import_failures = _critical_module_import_failures(cwd, report_runtime_errors=True)
-    replaced = _apply_stash(git_cmd, cwd, stash_ref, checkout_move)
-    if replaced is None:
+    result = _apply_stash(git_cmd, cwd, stash_ref, checkout_move)
+    if result is None:
         return False  # disposition already recorded inside _apply_stash
+    replaced, left_out = result.replaced, result.left_out
 
     def reject(failing_target: str, detail) -> None:
         _reject_unsafe_stash_restore(
@@ -833,6 +1065,10 @@ def _restore_stashed_changes(
         print(f"  Stash ref: {stash_ref}")
         print(f"  Recover a file with: git show {stash_ref}^3:<path> > <path>.mine")
         _record_stash_disposition("parked", stash_ref, f"untracked files replaced by the update: {', '.join(replaced[:10])}")
+        return False
+    if left_out:
+        # Partial restore: the tree is healthy, but the paths left out hold the update's version
+        # and the stash is the only copy of the user's edits there - so it stays.
         return False
     _drop_restored_stash(git_cmd, cwd, stash_ref)
     _record_stash_disposition("restored", stash_ref)

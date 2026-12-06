@@ -730,3 +730,124 @@ def test_unrequested_park_is_never_reported_as_update_complete(monkeypatch, tmp_
 
     stash_mod._park_stashed_changes(stash_ref)
     assert stash_mod._unrestored_autostash_notice() is None
+
+
+def test_partial_restore_keeps_independent_files_and_parks_the_group_that_conflicts(tmp_path, capsys):
+    """A conflicted restore keeps only changes that do not share an import group with the
+    conflict: an independent edit survives, a dependent edit (and a chain behind it) stays at the
+    update's version with the stash, and the receipt names what was left out."""
+    def run(*args, check=True):
+        return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=check)
+
+    def write(relative, text):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    run("init", "-q", "-b", "main")
+    run("config", "user.email", "t@example.com")
+    run("config", "user.name", "t")
+    run("config", "core.autocrlf", "false")
+    spacer = "# keep\n" * 5  # keeps the two edits' hunks apart, so the merge is clean
+    write("tools/terminal_tool.py", 'TOP = 0\nHEADER = "x"\nVALUE = 1\nTAIL = "y"\n')
+    write("tools/other_tool.py", "X = 1\n")
+    write("tools/dependent_tool.py",
+          f"from tools.terminal_tool import VALUE\n\nY = 1\n{spacer}LOCAL = 1\n")
+    write("tools/chain_tool.py",
+          f"from tools.dependent_tool import Y\n\nZ = 1\n{spacer}CHAIN = 1\n")
+    write("apps/ui/wiring.ts", "export const wire = 1;\n")
+    write("apps/ui/panel.ts", "import { wire } from './wiring';\n\nexport const panel = 1;\n")
+    write("apps/ui/chain.ts", "import { panel } from './panel';\n\nexport const chain = 1;\n")
+    write("apps/ui/standalone.ts", "export const standalone = 1;\n")
+    run("add", "-A")
+    run("commit", "-qm", "init")
+
+    # One autostash holding two true conflicts, an independent edit per language, and edits that
+    # depend on a conflict directly (panel, dependent_tool) and through another file (chain*).
+    write("tools/terminal_tool.py", 'TOP = 0\nHEADER = "x"\nVALUE = 2\nTAIL = "y"\n')
+    write("tools/other_tool.py", "X = 2\n")
+    write("tools/dependent_tool.py",
+          f"from tools.terminal_tool import VALUE\n\nY = 1\n{spacer}LOCAL = 2\n")
+    write("tools/chain_tool.py",
+          f"from tools.dependent_tool import Y\n\nZ = 1\n{spacer}CHAIN = 2\n")
+    write("apps/ui/wiring.ts", "export const wire = 2;\n")
+    write("apps/ui/panel.ts", "import { wire } from './wiring';\n\nexport const panel = 2;\n")
+    write("apps/ui/chain.ts", "import { panel } from './panel';\nexport const chain = 2;\n")
+    write("apps/ui/standalone.ts", "export const standalone = 2;\n")
+    stash_ref = hermes_main._stash_local_changes_if_needed(["git"], tmp_path)
+    assert stash_ref
+
+    # Upstream moves the two conflicted lines; every other file is untouched.
+    write("tools/terminal_tool.py",
+          'TOP = 0\nI1 = 1\nI2 = 2\nI3 = 3\nI4 = 4\nHEADER = "x"\nVALUE = 10\nTAIL = "y"\n')
+    write("apps/ui/wiring.ts", "export const wire = 10;\n")
+    run("add", "-A")
+    run("commit", "-qm", "pulled change")
+
+    probe = _ReceiptProbe()
+    with _active_receipt(probe):
+        restored = hermes_main._restore_stashed_changes(["git"], tmp_path, stash_ref, prompt_user=False)
+
+    assert restored is False
+    assert (tmp_path / "tools/other_tool.py").read_text(encoding="utf-8") == "X = 2\n", \
+        "the independent Python edit keeps its restore"
+    assert (tmp_path / "apps/ui/standalone.ts").read_text(encoding="utf-8") == \
+        "export const standalone = 2;\n", "the independent TS edit keeps its restore"
+    assert "LOCAL = 2" not in (tmp_path / "tools/dependent_tool.py").read_text(encoding="utf-8"), \
+        "a file importing the conflicted module holds the update's version"
+    assert "CHAIN = 2" not in (tmp_path / "tools/chain_tool.py").read_text(encoding="utf-8"), \
+        "dependency is transitive: a file importing a dependent path is parked too"
+    assert "panel = 2" not in (tmp_path / "apps/ui/panel.ts").read_text(encoding="utf-8"), \
+        "a TS file importing the conflicted module is parked"
+    assert "chain = 2" not in (tmp_path / "apps/ui/chain.ts").read_text(encoding="utf-8")
+    assert "VALUE = 2" not in (tmp_path / "tools/terminal_tool.py").read_text(encoding="utf-8"), \
+        "the conflicted path holds the update's version"
+    assert "wire = 2" not in (tmp_path / "apps/ui/wiring.ts").read_text(encoding="utf-8")
+    assert run("diff", "--name-only", "--diff-filter=U").stdout.strip() == "", "no conflict markers left"
+    assert run("stash", "list").stdout.strip(), "the parked edits live only in the stash"
+    detail = next(s for s in probe.steps if s["name"] == "local_changes_stash")["detail"]
+    assert "left at the updated version" in detail
+    output = capsys.readouterr().out
+    assert "tools/dependent_tool.py" in output and "depends on" in output
+
+
+def test_partial_restore_parks_a_file_it_cannot_check(tmp_path, capsys):
+    """A merged file that cannot be parsed is parked (fail closed) while a checkable independent
+    edit still lands: a false park costs convenience, a false keep costs correctness."""
+    def run(*args, check=True):
+        return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=check)
+
+    def write(relative, text):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    run("init", "-q", "-b", "main")
+    run("config", "user.email", "t@example.com")
+    run("config", "user.name", "t")
+    run("config", "core.autocrlf", "false")
+    write("tools/conflict_tool.py", "VALUE = 1\n")
+    write("tools/broken.py", "VALUE = 1\n")
+    write("tools/independent.py", "X = 1\n")
+    run("add", "-A")
+    run("commit", "-qm", "init")
+
+    write("tools/conflict_tool.py", "VALUE = 2\n")
+    write("tools/broken.py", "def broken(:\n")  # parses as nothing: its edges are unknowable
+    write("tools/independent.py", "X = 2\n")
+    stash_ref = hermes_main._stash_local_changes_if_needed(["git"], tmp_path)
+    assert stash_ref
+
+    write("tools/conflict_tool.py", "VALUE = 10\n")
+    run("add", "-A")
+    run("commit", "-qm", "pulled change")
+
+    with _active_receipt(_ReceiptProbe()):
+        restored = hermes_main._restore_stashed_changes(["git"], tmp_path, stash_ref, prompt_user=False)
+
+    assert restored is False
+    assert (tmp_path / "tools/broken.py").read_text(encoding="utf-8") == "VALUE = 1\n", \
+        "an unparseable file holds the update's version"
+    assert (tmp_path / "tools/independent.py").read_text(encoding="utf-8") == "X = 2\n", \
+        "a checkable independent edit still keeps its restore"
+    assert "could not be checked" in capsys.readouterr().out

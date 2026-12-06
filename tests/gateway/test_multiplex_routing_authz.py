@@ -154,6 +154,89 @@ def test_completion_preflight_runs_in_target_profile_scope(mux):
     assert asyncio.run(_run()) == ("terminal", "deliver")
 
 
+def _served_session_db(mux, profile, sid):
+    """Create api_server session *sid* in served *profile*'s own store; unpin the runner's DB handles."""
+    from gateway import run as run_module
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    store = open_persistence(profile_scope(home=mux.home / "profiles" / profile))
+    seed_session(store, sid, "api_server", profile_name=profile)
+    runner = mux.runner
+    runner._session_db_pinned = run_module._SESSION_DB_UNPINNED
+    runner._session_db_handles, runner._session_db_handles_lock = {}, threading.Lock()
+    runner.session_store, runner._session_sources = None, {}
+    return store
+
+
+def test_completion_preflight_resolves_raw_api_server_session_owner(mux):
+    """A served profile's api_server (WebUI) session carries no profile on its completion event:
+    the pre-flight must classify it against the store that owns the raw session id, not drop it."""
+    store = _served_session_db(mux, "team_b", "webui-b")
+    runner = mux.runner
+    evt = {"type": "async_delegation", "session_key": "webui-b", "parent_session_id": "webui-b"}
+    unknown = {"type": "async_delegation", "session_key": "gone", "parent_session_id": "gone"}
+
+    async def _run():
+        async with runner._completion_event_scope(evt):
+            owned = await runner._classify_completion_target("webui-b")
+        async with runner._completion_event_scope(unknown):
+            missing = await runner._classify_completion_target("gone")
+        return owned, missing
+
+    try:
+        assert asyncio.run(_run()) == ("deliver", "terminal")
+    finally:
+        store.close()
+
+
+def test_served_profile_structured_api_server_completion_ready_and_defers_while_busy(mux, monkeypatch):
+    """Authority-admitted api_server turns on a route-only served profile carry
+    ``agent:<profile>:api_server:dm:<sid>``: ``_completion_delivery_ready`` must resolve the
+    shared API_SERVER adapter, and an active turn lease on the parent session must defer (not
+    burn a delivery attempt via release)."""
+    from typing import cast
+
+    from tests.fixtures.storage_read import transcript_rows
+
+    store = _served_session_db(mux, "ops", "24f923cff3f1")
+    runner = mux.runner
+    runner.session_store = SimpleNamespace(_ensure_loaded=lambda: None, _entries={}, persistence=store)
+    runner._completion_deliveries_inflight, runner._completion_deliveries_delivered = set(), {}
+    runner._completion_delivery_retention, runner._completion_delivery_lock = 100, threading.Lock()
+    runner.adapters[Platform.API_SERVER] = cast(BasePlatformAdapter, SimpleNamespace(
+        supports_async_delivery=False, _ensure_store=lambda: store, _store_beside=lambda db: db))
+    evt = {
+        "type": "async_delegation", "delegation_id": "deleg_7cfc8432",
+        "session_key": "agent:ops:api_server:dm:24f923cff3f1",
+        "parent_session_id": "24f923cff3f1", "origin_session_id": "24f923cff3f1",
+    }
+    settled = []
+    monkeypatch.setattr(runner, "_settle_durable_claim",
+                        lambda op, did, cid: settled.append((op, did)))
+    import agent.subagents.background as ad_mod
+    monkeypatch.setattr(ad_mod, "claim_completion_delivery", lambda did, cid: True)
+
+    async def _run():
+        assert store.coordination.try_acquire_turn_lease(session_id="24f923cff3f1", holder="parent-turn")
+        try:
+            busy = await runner._deliver_completion_notification("[BATCH COMPLETE]", evt)
+        finally:
+            store.coordination.release_turn_lease(session_id="24f923cff3f1", holder="parent-turn")
+        ok = await runner._deliver_completion_notification("[BATCH COMPLETE]", evt)
+        return busy, ok, transcript_rows(store, "24f923cff3f1")
+
+    try:
+        busy, ok, msgs = asyncio.run(_run())
+    finally:
+        if getattr(runner, "_session_db_handle_cache", None) is not None:
+            runner.close_all_session_db_handles()
+        store.close()
+    assert (busy, ok) == (False, True)
+    assert settled == [("defer", "deleg_7cfc8432"), ("complete", "deleg_7cfc8432")]
+    assert len(msgs) == 1 and msgs[0]["display_kind"] == "async_delegation_complete"
+
+
 @pytest.mark.parametrize(("launch_policy", "served_policy"), [(False, True), (True, False)])
 def test_raw_api_server_child_notice_follows_the_served_profile_policy(
     tmp_path, monkeypatch, private_db_probe_cleanup, launch_policy, served_policy,

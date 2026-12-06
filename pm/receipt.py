@@ -354,10 +354,8 @@ def publish_receipt(
     *,
     archive_path: Path,
     pointers: Sequence[str] = (LATEST_FILENAME,),
-    mirror_dirs: Sequence[Path] = (),
     rotate_pattern: Optional[str] = None,
     keep: int = _RECEIPT_KEEP,
-    rotate_by_mtime: bool = False,
 ) -> Path:
     """Write an archive receipt, update its pointers, and rotate under one lock."""
     payload = encode_receipt(data)
@@ -366,11 +364,7 @@ def publish_receipt(
         for name in pointers:
             write_receipt_bytes(directory / name, payload)
         if rotate_pattern:
-            rotate_receipts(directory, rotate_pattern, keep=keep, by_mtime=rotate_by_mtime)
-    primary = directory.resolve()
-    mirrors = [mirror for mirror in mirror_dirs if mirror.resolve() != primary]
-    if mirrors:
-        publish_pointers(mirrors, payload, pointers=pointers)
+            rotate_receipts(directory, rotate_pattern, keep=keep)
     return archive_path
 
 

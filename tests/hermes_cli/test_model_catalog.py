@@ -240,13 +240,11 @@ class TestFetchFailure:
 
 class TestFallbackChain:
     """``_fetch_manifest_with_fallback`` walks ``DEFAULT_CATALOG_FALLBACK_URLS``
-    when the primary URL fails. Regression: the Docusaurus site behind Vercel
-    occasionally returns HTTP 403 + x-vercel-mitigated: challenge for urllib;
-    without a fallback URL the user's disk cache freezes and new model
-    releases (opus 4.8, etc.) never reach the picker.
+    when the primary URL fails: without a fallback URL a primary-host outage
+    freezes the user's disk cache and new model releases never reach the picker.
     """
 
-    PRIMARY = "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json"
+    PRIMARY = "https://nousresearch.github.io/hermes-agent/docs/api/model-catalog.json"
     FALLBACK = (
         "https://raw.githubusercontent.com/NousResearch/hermes-agent"
         "/main/website/static/api/model-catalog.json"
@@ -301,6 +299,20 @@ class TestFallbackChain:
 
         assert result == manifest
         assert self.FALLBACK in calls
+
+
+@pytest.mark.parametrize("configured, fetched", [
+    ("https://hermes-agent.nousresearch.com/docs/api/model-catalog.json",
+     "https://nousresearch.github.io/hermes-agent/docs/api/model-catalog.json"),
+    ("https://example.com/my-catalog.json", "https://example.com/my-catalog.json")])
+def test_configured_catalog_url(isolated_home, configured, fetched):
+    """Configs saved before defaults were stripped on save hold the old docs-host default: it moves to
+    GitHub Pages, while a URL the user chose is kept."""
+    (isolated_home / "config.yaml").write_text(f"model_catalog:\n  url: {configured}\n")
+    from hermes_cli import model_catalog
+    with patch.object(model_catalog, "_fetch_manifest", return_value=_valid_manifest()) as fetch:
+        assert model_catalog.get_catalog(force_refresh=True)
+    assert fetch.call_args_list[0].args[0] == fetched
 
 
 class TestCuratedAccessors:

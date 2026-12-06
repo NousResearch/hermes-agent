@@ -23,10 +23,11 @@ from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CATALOG_URL = (
-    "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json")
-# The Docusaurus site sits behind Vercel, which occasionally 403s non-browser clients (bot
-# challenge); the raw GitHub copy is the same manifest and is not bot-gated.
+# GitHub Pages directly: the docs-host URL is only a 301 to it. Configs saved before defaults were
+# stripped on save still hold that old default, so it is read as the default.
+DEFAULT_CATALOG_URL = "https://nousresearch.github.io/hermes-agent/docs/api/model-catalog.json"
+_OLD_DEFAULT_CATALOG_URL = "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json"
+# The raw GitHub copy is the same manifest on a different CDN, for when Pages is down.
 DEFAULT_CATALOG_FALLBACK_URLS: tuple[str, ...] = (
     "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/website/static/api/model-catalog.json",
 )
@@ -108,10 +109,11 @@ def _load_catalog_config() -> dict[str, Any]:
             pass
     if ttl_minutes <= 0:
         ttl_minutes = DEFAULT_TTL_MINUTES
+    url = raw.get("url")
 
     return {
         "enabled": bool(raw.get("enabled", True)),
-        "url": str(raw.get("url") or DEFAULT_CATALOG_URL),
+        "url": str(url) if url and url != _OLD_DEFAULT_CATALOG_URL else DEFAULT_CATALOG_URL,
         "ttl_hours": ttl_minutes / 60.0,
         "providers": raw.get("providers") if isinstance(raw.get("providers"), dict) else {}}
 

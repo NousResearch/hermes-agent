@@ -527,6 +527,14 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
             with offline_file_access(dst, what="unlink+move restore of"):
                 tmp = dst.parent / f".{dst.name}.snap_restore"
                 shutil.copy2(src, tmp)
+                # Check the bytes copied to disk before touching the live file or its WAL.
+                staged = verify_sqlite_integrity(tmp)
+                if not staged.get("valid"):
+                    tmp.unlink(missing_ok=True)
+                    reason = f"Staged restore copy failed integrity: {staged.get('message', 'unknown error')}"
+                    logger.error("%s; %s left unchanged.", reason, dst)
+                    print(f"  ✗ {reason}; live database left unchanged.")
+                    return False
                 dst.unlink(missing_ok=True)
                 # Drop the destination's sidecars before installing the
                 # snapshot. The snapshot is a checkpointed ``sqlite3.backup()``

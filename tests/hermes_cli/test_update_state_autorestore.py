@@ -444,7 +444,7 @@ def test_live_db_that_could_not_be_stat_is_never_rolled_back(tmp_path, monkeypat
     assert "verification deferred" in out and "Auto-restore" not in out
 
 def test_garbage_staged_copy_leaves_the_live_db_intact(
-    live_db_with_hot_wal, snapshot_db, monkeypatch
+    live_db_with_hot_wal, snapshot_db, monkeypatch, capsys
 ):
     """Regression for #161384 item 3: the unlink+move fallback stages the copy into a
     sibling temp file — it must verify that staged copy BEFORE publishing, so a copy that
@@ -470,14 +470,15 @@ def test_garbage_staged_copy_leaves_the_live_db_intact(
             return real_connect_tracked(path, *args, **kwargs)
         raise sqlite3.OperationalError("forced: primary restore path fails")
 
-    # A plain (non-store) destination + a failing primary path: the only route to the
-    # unlink+move fallback, which is what item 3 hardens.
-    monkeypatch.setattr(backup_restore, "_is_store_file", lambda path: False)
+    # Keep the production state.db -> store-admin route. Only inject the primary
+    # destination-open failure and the damaged copy; neither changes restore routing.
     monkeypatch.setattr(_ssr, "connect_tracked", _primary_fails)
     monkeypatch.setattr(backup_restore.shutil, "copy2", _corrupting_copy)
 
     assert _restore_state_db_from_snapshot(live_db_with_hot_wal, snapshot_db) is False
+    assert "Staged restore copy failed integrity" in capsys.readouterr().out
     assert live_db_with_hot_wal.read_bytes() == original_bytes
+    assert not live_db_with_hot_wal.with_name(".state.db.snap_restore").exists()
     for suffix in ("-wal", "-shm"):  # the fixture's hot sidecars: a refusal must not touch them
         assert _sidecar(live_db_with_hot_wal, suffix).exists(), (
             "the fallback dropped the destination's sidecars even though it refused "

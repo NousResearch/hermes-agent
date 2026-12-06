@@ -320,9 +320,12 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
                 # the bytes that landed in *tmp* — a copy that came up bad used to publish
                 # unverified (#147938 follow-ups).
                 from hermes_cli.backup import verify_sqlite_integrity
-                if not verify_sqlite_integrity(tmp).get("valid"):
+                staged = verify_sqlite_integrity(tmp)
+                if not staged.get("valid"):
                     tmp.unlink(missing_ok=True)
-                    logger.error("Staged restore copy %s failed integrity; %s left untouched.", tmp, dst)
+                    reason = f"Staged restore copy failed integrity: {staged.get('message', 'unknown error')}"
+                    logger.error("%s; %s left unchanged.", reason, dst)
+                    print(f"  ✗ {reason}; live database left unchanged.")
                     return False
                 dst.unlink(missing_ok=True)
                 # Drop the destination's sidecars before installing the

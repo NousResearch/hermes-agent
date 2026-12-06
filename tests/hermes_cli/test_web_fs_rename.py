@@ -437,6 +437,7 @@ def test_status_advertises_fs_rename_capability_for_verified_callers(fs_workspac
     probe_started = threading.Event()
     spawned_threads: list[threading.Thread] = []
     seen_args: list[tuple[str, dict]] = []
+    worker_errors: list[BaseException] = []
     real_spawn = memory_provider.spawn_context_thread
 
     def _track_spawn(*args, **kwargs):
@@ -447,7 +448,10 @@ def test_status_advertises_fs_rename_capability_for_verified_callers(fs_workspac
     def _slow_get_ssh(profile_key: str, terminal: dict):
         seen_args.append((profile_key, dict(terminal)))
         probe_started.set()
-        probe_gate.wait(timeout=5)
+        if not probe_gate.wait(timeout=5):
+            err = AssertionError("probe_gate timed out — /api/status blocked waiting on the SSH dial")
+            worker_errors.append(err)
+            raise err
         cfg = ssh_workspace_fs._parse_ssh_fs_config(terminal)
         env = MagicMock()
         env.execute.return_value = {"returncode": 0, "output": "__HERMES_PY3_OK__"}
@@ -472,6 +476,7 @@ def test_status_advertises_fs_rename_capability_for_verified_callers(fs_workspac
         for thread in spawned_threads:
             thread.join(timeout=5)
             assert not thread.is_alive()
+        assert not worker_errors
         after = client.get("/api/status").json()
         assert after["fs_rename"] is True
         assert after.get("fs_rename_pending") is None

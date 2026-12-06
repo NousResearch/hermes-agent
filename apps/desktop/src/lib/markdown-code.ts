@@ -386,6 +386,12 @@ export function isLikelyProseCodeBlock(language: string | undefined, code: strin
     return false
   }
 
+  // A fence tagged with a real code language is code, even when its lines start
+  // with `- ` (a YAML list, a Python string, text the user asked to format).
+  if (COMMON_CODE_LANGUAGES.has(cleanLanguage) && !NON_CODE_FENCE_LANGUAGES.has(cleanLanguage)) {
+    return false
+  }
+
   // A bullet list with markdown emphasis is prose even when it happens to be
   // structured; the config veto below is only meant to protect config/kv
   // listings, so let the bullet-prose case win first.

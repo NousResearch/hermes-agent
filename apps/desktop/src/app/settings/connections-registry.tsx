@@ -12,7 +12,7 @@ import type {
   DesktopRegistryConnection,
   DesktopRegistryConnectionInput
 } from '@/global'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import {
   CONNECTION_SEARCH_THRESHOLD,
   connectionMatchesQuery,
@@ -197,6 +197,54 @@ function useRegistryChanges(
   )
 }
 
+function duplicateMessage(
+  kind: DesktopConnectionKind,
+  label: string,
+  s: Translations['settings']['connections']
+): string {
+  return kind === 'local' ? s.duplicateLocal : kind === 'ssh' ? s.duplicateSsh(label) : s.duplicateUrl(label)
+}
+
+/** The rows the search shows: only past the threshold does the query filter. */
+function searchedConnections(
+  sorted: DesktopRegistryConnection[],
+  query: string,
+  kindMeta: ConnectionKindMeta
+): { displayedConnections: DesktopRegistryConnection[]; effectiveSearchQuery: string; showSearch: boolean } {
+  const showSearch = sorted.length >= CONNECTION_SEARCH_THRESHOLD
+  const effectiveSearchQuery = showSearch ? query : ''
+
+  return {
+    displayedConnections: sorted.filter(connection =>
+      connectionMatchesQuery(connection, effectiveSearchQuery, [kindMeta[connection.kind].label])
+    ),
+    effectiveSearchQuery,
+    showSearch
+  }
+}
+
+/** A compose form (`compose` set) re-opens empty after every save or cancel. */
+function useComposeEditor(
+  compose: 'remote' | 'ssh' | undefined,
+  editor: EditorState | null,
+  open: (next: EditorState) => void
+): void {
+  useEffect(() => {
+    if (compose && !editor) {
+      open(emptyEditor(compose))
+    }
+  })
+}
+
+function ComposeCard({ dialogs, fields }: { dialogs: ReactNode; fields: ReactNode }) {
+  return fields ? (
+    <>
+      <SettingsCard className="gateway-connection-editor">{fields}</SettingsCard>
+      {dialogs}
+    </>
+  ) : null
+}
+
 /**
  * The connections registry section of Settings → Gateways: manage the named
  * agent sources (local runtime + any number of remote gateways / Hermes Cloud
@@ -312,12 +360,7 @@ export function ConnectionsRegistrySection({
     setEditor(next)
   }
 
-  // A compose form re-opens empty after every save or cancel.
-  useEffect(() => {
-    if (compose && !editor) {
-      openEditor(emptyEditor(compose))
-    }
-  })
+  useComposeEditor(compose, editor, openEditor)
 
   const save = useCallback(
     async (allowPlainTextToken: boolean = false): Promise<void> => {
@@ -331,13 +374,7 @@ export function ConnectionsRegistrySection({
       const dupe = findDuplicateConnection({ ...editor, url: remote.credentials.url }, registry?.connections ?? [])
 
       if (dupe) {
-        setDupeError(
-          editor.kind === 'local'
-            ? s.duplicateLocal
-            : editor.kind === 'ssh'
-              ? s.duplicateSsh(dupe.label)
-              : s.duplicateUrl(dupe.label)
-        )
+        setDupeError(duplicateMessage(editor.kind, dupe.label, s))
 
         return
       }
@@ -560,11 +597,10 @@ export function ConnectionsRegistrySection({
     [registry?.connections]
   )
 
-  const showSearch = sortedConnections.length >= CONNECTION_SEARCH_THRESHOLD
-  const effectiveSearchQuery = showSearch ? searchQuery : ''
-
-  const displayedConnections = sortedConnections.filter(connection =>
-    connectionMatchesQuery(connection, effectiveSearchQuery, [kindMeta[connection.kind].label])
+  const { displayedConnections, effectiveSearchQuery, showSearch } = searchedConnections(
+    sortedConnections,
+    searchQuery,
+    kindMeta
   )
 
   useLayoutEffect(() => {
@@ -694,12 +730,7 @@ export function ConnectionsRegistrySection({
   )
 
   if (compose) {
-    return editor ? (
-      <>
-        <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>
-        {dialogs}
-      </>
-    ) : null
+    return <ComposeCard dialogs={dialogs} fields={editorFields} />
   }
 
   if (!redesign) {

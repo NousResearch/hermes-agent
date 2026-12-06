@@ -1637,7 +1637,7 @@ def _stranded_api_child_denial() -> dict | None:
         return None
     if approval_context._is_single_query_approval_context() or approval_context._is_cron_approval_context():
         return None
-    from tools.approval_notify_lease import current, stranded_denial
+    from approval.notify_lease import current, stranded_denial
     session_key = get_current_session_key()
     lease = current(session_key)
     if lease is None or not lease.had_client:

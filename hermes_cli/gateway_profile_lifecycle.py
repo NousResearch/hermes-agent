@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 from hermes_constants import get_hermes_home, get_default_hermes_root
 from hermes_cli.profiles import parked_marker_path, profile_is_parked, profile_is_standalone, profiles_to_serve
@@ -76,9 +78,32 @@ def mark_planned_stop(pid: int | None = None) -> None:
 
 def host_needs_start(owner) -> bool:
     """``start --all`` must still start the full host gateway: none runs, or the one running is the
-    dashboard's ``--sessions-only`` gateway, which this ends first (planned stop)."""
-    from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner
-    return owner is None or retire_sessions_only_owner(owner.home, owner.pid)
+    dashboard's ``--sessions-only`` gateway AND a full start can take over (an installed service, or
+    Windows' direct spawn). Read-only: the start's own sweep ends that gateway, right before the start.
+    With no replacement it says so and the running gateway is left alone."""
+    if owner is None:
+        return True
+    from gateway.run_sessions_only import running_gateway_is_sessions_only
+    if not running_gateway_is_sessions_only(owner.home, owner.pid):
+        return False
+    if _direct_spawn_host() or _host_service_installed(owner.home):
+        return True
+    print("ℹ The running host gateway serves dashboard sessions only, and no gateway service is installed "
+          "to replace it. Install one (hermes gateway install) or run the full gateway (hermes gateway run).")
+    return False
+
+
+def _direct_spawn_host() -> bool:
+    """Windows' ``gateway start`` spawns the gateway itself when no task is installed."""
+    return sys.platform == "win32"
+
+
+def _host_service_installed(home) -> bool:
+    from hermes_cli.gateway_runtime_service import RuntimeStartError, discover_existing_gateway_service
+    try:
+        return discover_existing_gateway_service(Path(home), deadline=time.monotonic() + 10.0) is not None
+    except (RuntimeStartError, TimeoutError, OSError):
+        return False
 
 
 def host_scope_for_all_verb(owner):

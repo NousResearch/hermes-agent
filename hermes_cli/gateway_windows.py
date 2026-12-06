@@ -941,12 +941,12 @@ def _report_already_running(running_pids: list[int]) -> None:
     print(f"✓ Gateway already running (PID: {', '.join(map(str, running_pids))})")
 
 
-def _start_or_report_running(running_pids: list[int] | None = None) -> None:
-    """Spawn the gateway unless one is already running for this profile."""
+def _start_or_report_running(running_pids: list[int] | None = None, start_now: bool = True) -> None:
+    """Spawn the gateway unless one is already running for this profile (*start_now* False: only report)."""
     if running_pids is None:
         running_pids = _gateway_pids()
     from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner  # the dashboard's: replace it
-    if running_pids and not retire_sessions_only_owner():
+    if running_pids and not (start_now and retire_sessions_only_owner()):
         _report_already_running(running_pids)
     else:
         _spawn_detached()
@@ -970,7 +970,7 @@ def _install_startup_fallback(script_path: Path, start_now: bool, detail: str) -
     # controlled by the pre-UAC start_now answer so every user decision precedes elevation.
     running_pids = _gateway_pids()
     if running_pids or start_now:
-        _start_or_report_running(running_pids)
+        _start_or_report_running(running_pids, start_now=start_now)
     else:
         from hermes_cli.gateway import _profile_arg
 

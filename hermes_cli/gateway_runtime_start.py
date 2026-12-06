@@ -106,6 +106,11 @@ ON_DEMAND_RUN_FLAGS = ("--quiet", "--idle-exit")
 SESSIONS_ONLY_RUN_FLAG = "--sessions-only"
 
 
+def unmanaged_run_flags(*, idle_exit: bool, sessions_only: bool = False, force: bool = False) -> list[str]:
+    """The ``gateway run`` flags of a detached daemon a client starts (host-independent)."""
+    return [*(on_demand_run_flags(sessions_only) if idle_exit else ON_DEMAND_RUN_FLAGS[:1]), *(["--force"] if force else [])]
+
+
 def on_demand_run_flags(sessions_only: bool = False) -> tuple[str, ...]:
     """An on-demand ``gateway run``'s flags; a sessions-only one keeps that mode across restarts too."""
     return (*ON_DEMAND_RUN_FLAGS, *((SESSIONS_ONLY_RUN_FLAG,) if sessions_only else ()))
@@ -136,8 +141,7 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     # profile's daemon. A <root>/profiles/<name> home is already trusted as-is.
     selector = [] if home.parent.name == "profiles" else ["--profile", "default"]
     command = [_daemon_python(root, home), "-m", "hermes_cli.main", *selector, "gateway", "run",
-               *(on_demand_run_flags(sessions_only) if idle_exit else ON_DEMAND_RUN_FLAGS[:1]),
-               *(["--force"] if force else [])]
+               *unmanaged_run_flags(idle_exit=idle_exit, sessions_only=sessions_only, force=force)]
     # The target profile's own secrets, never the launching client's: a `hermes -p work` client's
     # dotenv would otherwise become the default daemon's frozen launch env (host_gateway_child_env).
     from terminal_backends.local import gateway_child_env

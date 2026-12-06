@@ -75,6 +75,9 @@ def running_gateway_is_sessions_only(home: Path | None = None, pid: int | None =
     return isinstance(argv, list) and SESSIONS_ONLY_FLAG in argv
 
 
+SESSIONS_ONLY_FIRE_ERROR = ("this gateway serves sessions only (the dashboard started it) and runs no "
+                            "scheduled jobs; start the full gateway to run them")
+
 SESSIONS_ONLY_RECONCILE_ERROR = (
     "this gateway serves sessions only (the dashboard started it); to run messaging platforms and scheduled "
     "jobs, start the full gateway: `hermes gateway run`, or `hermes gateway install` to run it as a service")

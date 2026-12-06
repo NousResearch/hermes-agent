@@ -927,6 +927,19 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
         except Exception as exc:  # validation still runs; the probe reports what is missing
             print(f"dependency preparation failed: {exc}", file=sys.stderr)
     report = validate_plugin_dir(Path(path), probe, entry)
+    # Detail/warning text quotes plugin-controlled strings (probe stderr, catalog reasons):
+    # redact secret-shaped spans before the report leaves this process on either output path.
+    from agent.redact import redact_sensitive_text
+
+    def _redacted(text: str) -> str:
+        return redact_sensitive_text(text, force=True, redact_url_credentials=True)
+
+    report.checks = [(name, ok, _redacted(detail)) for name, ok, detail in report.checks]
+    report.warnings = [_redacted(warning) for warning in report.warnings]
+    if report.isolation:
+        for _key in ("reasons", "notes"):
+            if _key in report.isolation:
+                report.isolation[_key] = [_redacted(item) for item in report.isolation[_key]]
     if as_json:
         # Local CLI: the user asked for the JSON validation report of their own plugin dir.
         print(json.dumps(report.to_dict(), indent=2))  # codeql[py/clear-text-logging-sensitive-data]

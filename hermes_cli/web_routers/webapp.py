@@ -280,6 +280,13 @@ async def issue_socket_ticket(request: Request, socket: str = "", profile: str |
     if checks_profile:
         if connection_id is not None:
             raise HTTPException(400, "Connection scope is only valid for relayed plugin tickets")
+        if profile:
+            # Name barrier before any path is built from it; _cron_profile_home re-validates.
+            from hermes_constants import PROFILE_ID_RE
+
+            _raw_name = profile.strip().lower()
+            if _raw_name != "default" and not PROFILE_ID_RE.fullmatch(_raw_name):
+                raise HTTPException(400, "Invalid profile")
         if socket == PLUGIN_SOCKET:
             if profile is not None and not _is_current_profile(profile):
                 _name, home = _cron_profile_home(profile)
@@ -296,7 +303,12 @@ async def issue_socket_ticket(request: Request, socket: str = "", profile: str |
         else:
             _name, home = _cron_profile_home(profile)
             if socket == GATEWAY_SOCKET and profile:
-                profile_home = str(home)
+                resolved_home = home.resolve()  # codeql[py/path-injection]
+                from hermes_cli.profiles import _get_default_hermes_home, _get_profiles_root
+
+                if resolved_home != _get_default_hermes_home().resolve() and resolved_home.parent != _get_profiles_root().resolve():
+                    raise HTTPException(400, "Invalid profile")
+                profile_home = str(resolved_home)
     elif socket == RELAY_SOCKET and validated_plugin is not None:
         from hermes_cli.profiles import normalize_profile_name, validate_profile_name
 

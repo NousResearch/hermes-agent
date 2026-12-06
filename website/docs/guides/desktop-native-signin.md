@@ -1,7 +1,7 @@
 ---
 sidebar_position: 18
 title: "Desktop Native Sign-In (RFC 8252)"
-description: "How the Hermes Desktop app signs in to a gated gateway using your system browser and PKCE — no embedded webview, no session cookies"
+description: "How the Hermes Desktop app signs in to a gated gateway using your system browser and PKCE, and how Hermes Cloud accounts and machines are signed in"
 ---
 
 # Desktop Native Sign-In (RFC 8252)
@@ -101,42 +101,50 @@ sign-in click opens at most one window.
 
 ## Hermes Cloud
 
-Signing in to **Hermes Cloud** (Settings → Gateway → Hermes Cloud) uses the
-same native pattern, but talks to the Nous Portal directly instead of going
-through a gateway:
+Hermes Cloud machines live on **Settings → Machines → Hermes Cloud**. That page
+looks and works the same in the Desktop app and in the
+[Webapp](../user-guide/features/web-dashboard.md) (the same app served by a
+Hermes gateway to a browser on another computer), because the Nous accounts are
+held by **Hermes itself**, not by the app window:
 
-- **Sign-in opens your default browser.** You log in to the portal there (or
-  reuse the session you already have), then see a consent screen — _Allow
-  Hermes Desktop to access your Hermes Cloud agents in &lt;organization&gt;?_ —
-  with **Allow** / **Deny**. **Deny** changes nothing: a first sign-in stays
-  signed out, and during **Change org** your existing session stays signed in.
-- **While the browser is open**, Settings shows **Cancel sign-in** (stops
-  waiting and closes the pending sign-in — closing the browser tab alone does
-  not) and **Copy sign-in link**, for when the browser didn't open: paste the
-  copied link into any browser on this machine to continue. The same two
-  controls appear on the startup recovery screen when it re-signs you in.
-- **Team choice happens in the browser.** If your account belongs to several
-  organizations, the portal asks which one before the consent screen. Each
-  sign-in is tied to that one organization and lists its machines.
-- **Several accounts and teams side by side.** **Add another account** on the
-  Machines page (or **Change org** in Settings) runs the browser sign-in again;
-  the new person or team is added next to the ones already signed in, each with
-  its own tokens and machines. Signing in again to the same person and team
-  replaces that account's sign-in. **Sign out** on one account removes only
-  that account: its per-machine tokens and the machines Desktop saved for it
-  automatically (connections you saved by hand stay).
-- **Signed in to Nous on this computer already?** If this install's Hermes is
-  signed in to Nous for models, its machines are listed without any browser
-  step; sign that account out with `hermes auth logout nous`.
-- **Connecting to an agent needs no second sign-in.** The app trades its
-  Hermes Cloud session for a short-lived token scoped to that one agent and
-  renews it in the background, so the agent never shows its own login page.
-- **Sign out** of an added account clears that account's Hermes Cloud session
-  and every per-machine token derived from it.
+- In the Desktop app, the accounts belong to this computer's Hermes (the local
+  gateway). With no local gateway running, the page uses the gateway of the
+  connection the window is on, and says so plainly when neither answers.
+- In the Webapp, the accounts belong to the Hermes serving the page.
 
-If you were signed in to Hermes Cloud with an older desktop build (which used
-an in-app sign-in window), the app shows you as signed out once after the
-update — sign in again and your saved Cloud gateways keep working.
+### Accounts
+
+- **This Hermes's own Nous sign-in.** When Hermes is signed in to Nous in any
+  way (`hermes auth login nous`, the setup wizard, or the Providers page), every
+  machine on that account is listed without any extra step. That account is
+  removed only with `hermes auth logout nous`.
+- **Add another account** signs in an extra person or team with a code on
+  screen: the app shows a short code and an **Open sign-in page** link; approve
+  the code in any browser, on any device. This works the same in the Webapp,
+  where a browser tab has no way to receive a sign-in redirect. Each added
+  sign-in is pinned to one team; signing in again to the same person and team
+  replaces that account's sign-in. Added accounts are kept in
+  `cloud_accounts.json` in the root Hermes home (owner-only) and never change the
+  model provider login.
+- **Sign out** on an added account forgets it and removes the connections Hermes
+  saved for it automatically; connections you saved by hand stay.
+
+### Machines
+
+- **Saved automatically.** Every machine on a signed-in account that has a
+  dashboard is saved as a connection, so its agents appear in the sidebar. A
+  machine that is no longer listed is shown as missing, never deleted for you.
+- **Sleeping machines** are shown as **Sleeping**. Hermes never wakes one in the
+  background: it does not poll a sleeping machine's agents, and shows the last
+  agents it knew. Using the machine wakes it.
+- **Create machine** picks a size (with its price) and a model, then shows setup
+  progress until the machine is running and saved.
+- **This device.** When the Webapp is served by a Hermes Cloud machine, that
+  machine is shown as **This device** and is never saved as a second connection
+  to itself.
+- **Connecting needs no second sign-in.** Hermes trades the account's sign-in
+  for a short-lived pass scoped to that one machine and renews it as needed, so
+  the machine never shows its own login page.
 
 ## For gateway operators
 

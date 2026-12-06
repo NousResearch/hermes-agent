@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, test } from '@playwright/test'
+import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
@@ -54,6 +54,56 @@ interface GridCheckFailure {
   detail: string
 }
 
+const REQUIRED_TARGETS_BY_CASE: Record<string, readonly { minCount: number; selector: string }[]> = {
+  'delegate-live': [
+    { minCount: 1, selector: '[data-delegate-card]' },
+    { minCount: 1, selector: '[data-tool-ticker]' },
+    { minCount: 1, selector: '.tool-ticker__row' }
+  ],
+  'expanded-search-and-table': [
+    { minCount: 1, selector: '[data-tool-summary]' },
+    { minCount: 1, selector: '[data-tool-steps]' },
+    { minCount: 2, selector: '[data-slot="tool-entry-body"]' },
+    { minCount: 1, selector: 'ol > li' },
+    { minCount: 1, selector: 'ol a' },
+    { minCount: 1, selector: 'table' }
+  ],
+  'live-long-summary': [
+    { minCount: 1, selector: '[data-tool-summary]' },
+    { minCount: 1, selector: '[data-tool-ticker]' },
+    { minCount: 1, selector: '.tool-ticker__row' }
+  ],
+  'live-short-summary': [
+    { minCount: 1, selector: '[data-tool-summary]' },
+    { minCount: 1, selector: '[data-tool-ticker]' },
+    { minCount: 1, selector: '.tool-ticker__row' }
+  ],
+  'settled-long-summary': [{ minCount: 1, selector: '[data-tool-summary]' }]
+}
+
+async function assertRequiredTargetsVisible(page: Page, portal: boolean) {
+  const headerSelectors = portal
+    ? ['.tool-summary-count', '.tool-summary-chevron']
+    : ['[data-tool-summary] [data-slot="disclosure-row-toggle"]']
+
+  for (const [caseId, targets] of Object.entries(REQUIRED_TARGETS_BY_CASE)) {
+    const host = page.locator(`[data-case="${caseId}"]`)
+    await expect(host, `case ${caseId} rendered`).toHaveCount(1)
+
+    for (const target of targets) {
+      const locator = host.locator(target.selector)
+      await expect(locator.first(), `${caseId}: ${target.selector} visible`).toBeVisible()
+      expect(await locator.count(), `${caseId}: ${target.selector} count`).toBeGreaterThanOrEqual(target.minCount)
+    }
+
+    if (caseId !== 'delegate-live') {
+      for (const selector of headerSelectors) {
+        await expect(host.locator(selector).first(), `${caseId}: ${selector} visible`).toBeVisible()
+      }
+    }
+  }
+}
+
 async function auditContainment(
   width: number,
   query: string
@@ -62,10 +112,11 @@ async function auditContainment(
   failures: GridCheckFailure[]
 }> {
   const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 1400, width } })
+  const isPortal = query.includes('shell=portal')
 
   try {
     await page.goto(`${baseUrl}?${query}`, { waitUntil: 'networkidle' })
-    await expect(page.locator('[data-case="delegate-live"] [data-tool-ticker]')).toBeVisible()
+    await assertRequiredTargetsVisible(page, isPortal)
 
     return await page.evaluate(() => {
       const failures: GridCheckFailure[] = []

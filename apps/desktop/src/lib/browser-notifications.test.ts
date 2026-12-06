@@ -49,7 +49,7 @@ class FakeWorker extends EventTarget {
   }
 }
 
-class FakeRegistration {
+class FakeRegistration extends EventTarget {
   active: FakeWorker | null = new FakeWorker('activated')
   installing: FakeWorker | null = null
   waiting: FakeWorker | null = null
@@ -440,6 +440,44 @@ describe('installBrowserNotifications', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
 
     expect(posted).toEqual([{ tab: 'tab-reloaded-1', type: 'hermes:client-id' }])
+  })
+
+  it('re-announces its sessionStorage notifier id when a newer worker activates after cachedClientId was set', async () => {
+    window.sessionStorage.setItem('hermes.webapp.notification-tab.v1', 'tab-upgrade-1')
+    FakeNotification.permission = 'granted'
+    const registration = new FakeRegistration()
+    const oldPosted: unknown[] = []
+    const newPosted: unknown[] = []
+
+    Object.assign(registration.active!, {
+      postMessage: (data: unknown, ports: readonly MessagePort[] = []) => {
+        oldPosted.push(data)
+        ports[0]?.postMessage('client-upgrade-1')
+      }
+    })
+
+    const container = stubServiceWorker(registration)
+    notifications.installBrowserNotifications('')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(oldPosted).toEqual([{ tab: 'tab-upgrade-1', type: 'hermes:client-id' }])
+
+    // Simulate a Service Worker update activating a replacement worker while the tab stays open.
+    const replacement = new FakeWorker('installing')
+    Object.assign(replacement, {
+      postMessage: (data: unknown, ports: readonly MessagePort[] = []) => {
+        newPosted.push(data)
+        ports[0]?.postMessage('client-upgrade-1')
+      }
+    })
+    registration.installing = replacement
+    registration.dispatchEvent(new Event('updatefound'))
+    registration.installing = null
+    registration.active = replacement
+    replacement.moveTo('activated')
+    container.dispatchEvent(new Event('controllerchange'))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(newPosted).toEqual([{ tab: 'tab-upgrade-1', type: 'hermes:client-id' }])
   })
 
   it('retains the tab notifier id in sessionStorage across a page reload', async () => {

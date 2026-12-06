@@ -632,23 +632,42 @@ describe('notification worker', () => {
 
   it('prunes closed-tab records before evicting a live suspended tab across a cold worker restart', async () => {
     const idb = createFakeIndexedDB()
-    // Lexicographically earliest key ('tab-000-live') stays live & suspended while 32 later tabs open and close.
+    // Lexicographically earliest key ('tab-000-live') stays live & suspended while 32 later tabs open, register,
+    // and close in two batches over time (never >17 open simultaneously).
     const liveSuspended = new FakeWindowClient(SCOPE, null, 'client-live-reloaded')
-    const sw = await startWorker([liveSuspended], idb)
+    const liveNewcomer = new FakeWindowClient(SCOPE, null, 'client-newcomer-live')
+    const windows: FakeWindowClient[] = [liveSuspended]
+    const sw = await startWorker(windows, idb)
 
     await sw.postFrom({ id: 'client-live-reloaded' }, { tab: 'tab-000-live', type: 'hermes:client-id' }, [
       { postMessage: vi.fn() } as unknown as MessagePort
     ])
 
-    for (let i = 1; i <= 32; i += 1) {
-      const closedTab = `tab-${String(i).padStart(3, '0')}-closed`
-      await sw.postFrom({ id: `client-closed-${i}` }, { tab: closedTab, type: 'hermes:client-id' }, [
-        { postMessage: vi.fn() } as unknown as MessagePort
-      ])
+    for (const start of [1, 17]) {
+      const batch = Array.from(
+        { length: 16 },
+        (_, offset) => new FakeWindowClient(SCOPE, null, `client-closed-${start + offset}`)
+      )
+      windows.push(...batch)
+
+      for (let i = start; i < start + 16; i += 1) {
+        const closedTab = `tab-${String(i).padStart(3, '0')}-closed`
+        await sw.postFrom({ id: `client-closed-${i}` }, { tab: closedTab, type: 'hermes:client-id' }, [
+          { postMessage: vi.fn() } as unknown as MessagePort
+        ])
+      }
+
+      windows.splice(1, batch.length)
     }
 
-    // Cold Service Worker restart with only liveSuspended still open (and suspended: id === null).
-    const swCold = await startWorker([liveSuspended], idb)
+    // Now 32 closed-tab records plus tab-000-live exist; a new live tab pushes past MAX_TRACKED_NOTIFIERS.
+    windows.push(liveNewcomer)
+    await sw.postFrom({ id: 'client-newcomer-live' }, { tab: 'tab-033-newcomer', type: 'hermes:client-id' }, [
+      { postMessage: vi.fn() } as unknown as MessagePort
+    ])
+
+    // Cold Service Worker restart with liveSuspended still open (and suspended: id === null).
+    const swCold = await startWorker([liveSuspended, liveNewcomer], idb)
     await swCold.click({
       clientId: 'client-live-before-reload',
       focusSessionId: 'stored-live-survivor',
@@ -661,6 +680,43 @@ describe('notification worker', () => {
       1,
       0,
       [{ sessionId: 'stored-live-survivor', type: 'hermes:focus-session' }]
+    ])
+  })
+
+  it('does not evict a live tab when a 33rd tab closes before its queued notifier write runs', async () => {
+    const idb = createFakeIndexedDB()
+    const liveTabs = Array.from(
+      { length: 32 },
+      (_, idx) => new FakeWindowClient(SCOPE, null, `client-live-${String(idx + 1).padStart(2, '0')}`)
+    )
+    const sw = await startWorker(liveTabs, idb)
+
+    for (let i = 1; i <= 32; i += 1) {
+      const pad = String(i).padStart(2, '0')
+      await sw.postFrom({ id: `client-live-${pad}` }, { tab: `tab-${pad}-live`, type: 'hermes:client-id' }, [
+        { postMessage: vi.fn() } as unknown as MessagePort
+      ])
+    }
+
+    // A 33rd tab posts hermes:client-id and closes before the queued IDB write runs (absent from liveTabs).
+    await sw.postFrom({ id: 'client-33-already-closed' }, { tab: 'tab-33-closed', type: 'hermes:client-id' }, [
+      { postMessage: vi.fn() } as unknown as MessagePort
+    ])
+
+    // Cold worker restart: lexicographically first live tab ('tab-01-live') must NOT have been evicted.
+    const swCold = await startWorker(liveTabs, idb)
+    await swCold.click({
+      clientId: 'client-live-01-before-reload',
+      focusSessionId: 'stored-live-01',
+      profile: 'default',
+      tab: 'tab-01-live'
+    })
+
+    expect(swCold.clients.openWindow).not.toHaveBeenCalled()
+    expect([liveTabs[0].focused, liveTabs[0].queries, liveTabs[0].messages]).toEqual([
+      1,
+      0,
+      [{ sessionId: 'stored-live-01', type: 'hermes:focus-session' }]
     ])
   })
 })

@@ -29,6 +29,7 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
+from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
@@ -104,6 +105,16 @@ _COMMAND_TAIL = r'(?:\s*(?:&&|\|\||;).*)?$'
 # shell word boundary (_COMMAND_TAIL let `echo x > .env extra` / `echo x > .env # note` slip past).
 # `#` is deliberately NOT a boundary: a glued `#` is part of the filename (`.env#backup`).
 _WRITE_TARGET_BOUNDARY = r'(?=[\s;&|<>"\']|$)'
+# A whole shell word an output option writes (see approval/detection/output_options.py): the files the
+# redirect rule gates, matched to the end of the word so `-o ~/.bashrc.bak` (a sibling) stays out; and the
+# directories an unpack/download-into option fills (`tar -x -C ~/.ssh`, `unzip -d /etc`, `wget -P ~/.hermes`).
+_SENSITIVE_OUTPUT_FILE_RE = re.compile(
+    rf'(?:{_SSH_SENSITIVE_PATH}.*|{_SYSTEM_CONFIG_PATH}.*|/dev/sd.*|{_HERMES_ENV_PATH}|{_HERMES_CONFIG_PATH}'
+    rf'|{_SHELL_RC_FILES}|{_CREDENTIAL_FILES})', re.DOTALL)
+_SENSITIVE_OUTPUT_DIR_RE = re.compile(
+    r'(?:(?:~|\$home|\$\{home\})/\.ssh(?:/.*)?|(?:/private)?/etc(?:/.*)?'
+    r'|(?:(?:~|\$home|\$\{home\})/\.hermes|\$hermes_home|\$\{hermes_home\})(?:/profiles/[^/]+)?/?)', re.DOTALL)
+_OUTPUT_OPTION_WRITE_DESCRIPTION = "overwrite sensitive file via a tool's output or extract-to option"
 
 # ---- Hardline (unconditional) blocklist ---------------------------------------------------
 # Commands that NEVER run via the agent, regardless of --yolo, approvals.mode=off, or cron approve
@@ -1787,6 +1798,26 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
     return False
 
 
+def _output_option_write_findings(command: str):
+    """Yield the output-option rule when a command's own output option (or `uniq`'s OUTPUT operand) names a
+    sensitive target: `curl -o ~/.ssh/authorized_keys URL` is the same write as `curl URL > ~/.ssh/...`."""
+    for segment in _iter_top_level_shell_segments(command):
+        for start, _, word in _iter_shell_command_word_spans(segment):
+            name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
+            tokens = _shell_segment_tokens(segment, start) if name in OUTPUT_OPTION_TOOLS else None
+            args, skip = [], False
+            for token in (tokens or [])[1:]:  # redirections are the redirect rule's; drop operator + its word
+                if skip or _SHELL_REDIRECTION_RE.fullmatch(token):
+                    skip = not skip
+                    continue
+                args.append(token)
+            for path, is_dir in output_operands(name, args):
+                target_re = _SENSITIVE_OUTPUT_DIR_RE if is_dir else _SENSITIVE_OUTPUT_FILE_RE
+                if target_re.fullmatch(path.lower()):
+                    yield _OUTPUT_OPTION_WRITE_DESCRIPTION
+                    return
+
+
 def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):
     """Yield the description (= pattern key) of every dangerous match, in detection order; may repeat.
     *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag and
@@ -1826,6 +1857,8 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                     yield description
             elif pattern_re.search(command_lower):
                 yield description
+        if only is None:
+            yield from _output_option_write_findings(command_variant)
     if capped and only is None:
         yield _PARSER_LIMIT_DESCRIPTION
     if only is not None:

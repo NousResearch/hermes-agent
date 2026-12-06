@@ -149,6 +149,28 @@ class TestConfigPassthrough:
 
         assert is_env_passthrough("SECOND_KEY")
 
+    def test_mtime_preserving_replacement_is_seen(self, tmp_path, monkeypatch):
+        """An atomic same-size replacement that restores the old mtime (cp -p, rsync -t, a
+        script pinning the timestamp) still revokes: (mtime, size) alone would not change."""
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["AUDIT_FIRST_TOKEN"]}}),
+            encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        assert is_env_passthrough("AUDIT_FIRST_TOKEN")
+
+        old = config_path.stat()
+        staged = tmp_path / "config.yaml.new"
+        staged.write_text(
+            yaml.safe_dump({"terminal": {"env_passthrough": ["AUDIT_OTHER_TOKEN"]}}),
+            encoding="utf-8")
+        assert staged.stat().st_size == old.st_size
+        os.utime(staged, ns=(old.st_atime_ns, old.st_mtime_ns))
+        os.replace(staged, config_path)
+
+        assert not is_env_passthrough("AUDIT_FIRST_TOKEN")
+        assert is_env_passthrough("AUDIT_OTHER_TOKEN")
+
 
 class TestProfileScopedResolution:
     def test_active_scope_overrides_process_fallback(self):

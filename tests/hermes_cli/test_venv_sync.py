@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import venv_sync
+from pm.environments import install_key
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -180,3 +181,40 @@ class TestCliContract:
 
         assert proc.returncode == 1
         assert json.loads(proc.stdout)["state"] == "failed"
+
+
+class TestTestEnvironmentLaunch:
+    """A test's child running the checkout's test interpreter is never relaunched onto the app's Python."""
+
+    @staticmethod
+    def _stamp_reads(tmp_path, monkeypatch, prefix: Path) -> list:
+        from hermes_cli import steward
+
+        reads: list = []
+        monkeypatch.setattr(steward, "read_install_stamp", lambda root: reads.append(root) or {"updateMechanism": "external"})
+        monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+        monkeypatch.setattr(sys, "prefix", str(prefix))
+        return reads
+
+    def test_the_test_interpreter_is_left_as_it_is(self, tmp_path, monkeypatch):
+        root = _checkout(tmp_path)
+        # HERMES_HOME differs from the home that built the environment: the shape of sys.prefix decides.
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "child-home"))
+        key = install_key(root)
+        reads = self._stamp_reads(tmp_path, monkeypatch, tmp_path / f"installs/{key}/test-environment/gen-1/venv")
+        assert venv_sync.prepare_launch(root, []) is None
+        assert reads == [], "the install stamp was consulted for a test interpreter"
+
+    @pytest.mark.parametrize("prefix", ["installs/{key}/environments/gen-1/venv", "venv",
+                                        "installs/{key}/test-environment/gen-1/lib",
+                                        "installs/other-checkout/test-environment/gen-1/venv"])
+    def test_any_other_interpreter_keeps_the_launch_path(self, tmp_path, monkeypatch, prefix):
+        root = _checkout(tmp_path)
+        reads = self._stamp_reads(tmp_path, monkeypatch, tmp_path / prefix.format(key=install_key(root)))
+        assert not venv_sync._is_test_environment_interpreter(root)
+        assert venv_sync.prepare_launch(root, []) is None  # this stamp's owner is external
+        assert reads == [root.resolve()], "a non-test interpreter must still reach the launch decision"
+
+    def test_an_unreadable_prefix_is_not_a_test_environment(self, monkeypatch):
+        monkeypatch.setattr(sys, "prefix", "bad\0prefix")
+        assert not venv_sync._is_test_environment_interpreter(Path("/checkout"))

@@ -168,6 +168,30 @@ def _is_read_only_gateway_status(command: list[str]) -> bool:
     return command[:2] == ["gateway", "status"]
 
 
+def _is_test_environment_interpreter(project_root: Path) -> bool:
+    """Whether this process runs *this checkout's* PM test environment
+    (``<installs>/<install_key(project_root)>/test-environment/<gen>/venv``).
+
+    A test spawning a child under a temporary HOME/HERMES_HOME with this interpreter is still a test:
+    relaunching it onto the app's store Python would drop pytest and the test-only dependencies and
+    re-install into the temporary home. The shape of ``sys.prefix`` answers without reading
+    any state, and without depending on HERMES_HOME (a child's differs from the one that built it).
+    The install key must name ``project_root``: a test that launches some other (temporary)
+    checkout with its own test interpreter is exercising that checkout's real launch path.
+    """
+    import sys
+
+    from pm.environments import install_key
+
+    try:
+        venv = Path(sys.prefix).resolve()
+        environment = venv.parent.parent
+        return (venv.name in ("venv", ".venv") and environment.name == "test-environment"
+                and environment.parent.name == install_key(project_root))
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def completion_pending_path(project_root: Path) -> Path:
     """Marker for a source update whose dependency sync committed but whose tail
     (launchers, products, maintenance) has not finished.
@@ -555,7 +579,8 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
             or _is_read_only_gateway_status(command)
             or os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").lower() in ("1", "true", "yes")
             or not (root / ".git").exists()
-            or not (root / "pyproject.toml").is_file()):
+            or not (root / "pyproject.toml").is_file()
+            or _is_test_environment_interpreter(root)):
         return None
     from pm.environments import named_install_state_dir
 

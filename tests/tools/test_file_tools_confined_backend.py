@@ -14,7 +14,7 @@ import json
 import pytest
 
 from tools import terminal_tool
-from tools.environments.local import LocalEnvironment
+from terminal_backends.local import LocalEnvironment
 from tools.file_tools import clear_file_ops_cache
 from tools.registry import registry
 
@@ -78,6 +78,22 @@ def test_confined_backend_runs_every_file_tool_through_execute(mounted):
     assert [m["path"] for m in found.get("matches", [])] == [str(view / "a.txt")], found
 
     assert not view.exists(), "a file tool touched the host path instead of the sandbox"
+
+
+@pytest.mark.parametrize("mounted", [_ConfinedEnv], indirect=True)
+def test_file_tools_follow_an_environment_replaced_under_their_key(mounted, monkeypatch):
+    """An eviction (degraded backend, sandbox image switch) drops the env without the file tools'
+    cache; the env created next under the same key must serve the file tools, not the dead one."""
+    env, view, real, task = mounted
+    key = terminal_tool._resolve_container_task_id(task)
+    previous = LocalEnvironment(cwd=str(real), timeout=30, persistent=False)
+    monkeypatch.setitem(terminal_tool._active_environments, key, previous)
+    assert "alpha" in _dispatch("read_file", task, path=str(real / "a.txt")).get("content", "")
+
+    monkeypatch.setitem(terminal_tool._active_environments, key, env)
+    read = _dispatch("read_file", task, path=str(view / "a.txt"))
+    previous.cleanup()
+    assert "alpha" in read.get("content", ""), read
 
 
 @pytest.mark.parametrize("mounted", [_MountedViewEnv], indirect=True)

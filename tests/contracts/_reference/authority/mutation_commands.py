@@ -11,7 +11,7 @@ import time
 from typing import Any, Mapping
 
 from persistence.authority.bindings import local_session_id
-from persistence.authority.runtime import COMPACTED_TARGET_DETAIL, MutationCommand, PreparedMutation
+from persistence.authority.runtime import COMPACTED_TARGET_DETAIL, MutationCommand, PreparedMutation, parse_project_membership
 from persistence.conversation.sessions import TitleSource, sanitize_title
 from persistence.core.canonical import canonical_json
 from persistence.core.conventions import RowVisibility
@@ -59,6 +59,13 @@ def _metadata(repo: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[s
                     for sid in lineage:
                         affected.update(store.sessions._write_title(store.scope, SessionId(sid), value, TitleSource.USER))
             result[key] = repo._tables()["sessions"][tip]["title"]
+            continue
+        if key == "project_membership":
+            membership = parse_project_membership(value)
+            stored = membership.stored_value()
+            affected.update(store.sessions._set_lineage_flag(store.scope, SessionId(session_id), {"project_id": stored}))
+            result["project_membership"] = membership.to_wire()
+            result["project_id"] = stored
             continue
         column = "last_read_at" if key == "unread" else key
         values: dict[str, Any] = {column: (0.0 if value else time.time()) if key == "unread" else bool(value)}
@@ -172,7 +179,7 @@ def _import(repo: Any, session_id: str, payload: Mapping[str, Any], owner: Any) 
         if sid in sessions:
             skipped.append(sid)
             continue
-        store.maintenance._insert_imported(tables, raw, item["messages"], sid)
+        store.maintenance._insert_imported(tables, raw, item["messages"], sid, project_id=store.maintenance._imported_project_id(raw.get("project_id"), store.scope.profile_dir))
         if raw.get("parent_session_id"):
             parents.append((sid, raw["parent_session_id"]))
         imported.append(sid)

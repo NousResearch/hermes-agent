@@ -1,5 +1,6 @@
 """``session.context_breakdown`` (Desktop context popover) and TUI ``/context`` measure the compression
 tip's model history, and the popover's categories survive a session with no resident agent."""
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -63,10 +64,11 @@ async def test_agentless_breakdown_refreshes_when_the_stored_prompt_or_tools_cha
     assert 'tool_definitions' in {c['id'] for c in tooled['categories']}, tooled
 
 
-async def _agentless_session(owner, request_id, pin):
+async def _agentless_session(owner, request_id, pin, **create):
     from gateway.session_tui_reads import _stored_id
 
-    sid = (await owner.call('session.create', request_id=request_id, source='tui', cwd=str(owner.workdir)))['session_id']
+    sid = (await owner.call('session.create', request_id=request_id, source='tui', cwd=str(owner.workdir),
+                            **create))['session_id']
     stored = _stored_id(owner.authority, SimpleNamespace(session_id=sid))
     owner.authority.persistence.sessions.update_system_prompt(stored, 'You are Hermes. ' * 50)
     owner.authority.persistence.sessions.update_tool_pin(stored, pin)
@@ -87,7 +89,7 @@ async def test_agentless_breakdown_measures_a_legacy_name_only_pin(owner):
 def test_a_legacy_pin_resolves_before_any_agent_ran_tool_discovery():
     """The gateway reads an agentless breakdown before its warm-up imports the tools (or with it off);
     only a fresh interpreter has that cold registry."""
-    code = ("from tools.mcp_tool_agent import pinned_tool_defs; "
+    code = ("from agent.tool_snapshot import pinned_tool_defs; "
             "print(sorted(d['function']['name'] for d in pinned_tool_defs(['terminal'])))")
     out = subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).resolve().parents[2],
                          capture_output=True, text=True, check=True, timeout=120).stdout
@@ -133,3 +135,214 @@ async def test_context_breakdown_measures_only_the_compression_tips_model_histor
     assert actual['categories'] == expected['categories'], actual
     assert actual['estimated_total'] == expected['estimated_total']
     assert '\n'.join(render_context_breakdown_lines(expected, grid=False)) in await reads._exec(owner, sid, 'context')
+
+
+
+class _CountingEndpoint:
+    """A loopback endpoint that counts every request: an idle meter read must reach none."""
+
+    def __enter__(self):
+        import http.server
+        import threading
+        hits = self.hits = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(404)
+                self.end_headers()
+            do_POST = do_GET
+
+            def log_message(self, *args):
+                pass
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f'http://127.0.0.1:{self.server.server_address[1]}/v1'
+        return self
+
+    def __exit__(self, *exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.mark.asyncio
+async def test_an_idle_meter_draws_against_a_locally_known_window_and_asks_no_provider(owner):
+    """Stored usage has no window, so an idle session's status-bar meter showed a bare token total until a
+    turn rebuilt the agent. The window comes from what is known locally (here the configured pin), follows a
+    profile edit on the next read, and an unknown one keeps the token total: no read probes the endpoint."""
+    with _CountingEndpoint() as endpoint:
+        def profile(model, pin=''):
+            (owner.home / 'config.yaml').write_text(
+                f'model: {{default: {model}, provider: custom, base_url: "{endpoint.url}"{pin}}}\n')
+        profile('fake-model', ', context_length: 200000')
+        sid, _ = await _agentless_session(owner, 'idle', {'version': 'v', 'tools': []}, follow_profile_config=True)
+        endpoint.hits.clear()  # creating a session may probe; only the meter reads are under test
+        pinned = await owner.call('session.context_breakdown', session_id=sid)
+        profile('fake-model', ', context_length: 64000')
+        edited = await owner.call('session.context_breakdown', session_id=sid)
+        profile('unlisted-model-x')
+        unknown = await owner.call('session.context_breakdown', session_id=sid)
+
+    assert pinned['context_max'] == 200000, pinned
+    assert pinned['context_used'] == pinned['estimated_total'] > 0, pinned
+    assert pinned['context_estimated'] is True and pinned['context_source'] == 'local_estimate', pinned
+    assert edited['context_max'] == 64000, edited
+    assert unknown['context_max'] == 0 and unknown['estimated_total'] > 0, unknown
+    assert endpoint.hits == [], endpoint.hits
+
+
+@pytest.mark.asyncio
+async def test_an_idle_meter_reads_the_window_of_the_endpoint_the_session_switched_to(owner):
+    """A Desktop model pick persists only the provider name on the row; the window is the picked
+    endpoint's (its configured per-model context_length), not the profile default's."""
+    from gateway.run_turn_prepare import GatewayTurnPrepareMixin
+    from tests.fixtures.storage_read import session_row
+    runner = owner.authority.runner
+    runner._peek_session_state = lambda key: None
+    runner._evict_cached_agent = lambda *args, **kwargs: None
+    runner._resolve_session_agent_runtime = (
+        lambda **kwargs: GatewayTurnPrepareMixin._resolve_session_agent_runtime(runner, **kwargs))
+    with _CountingEndpoint() as default, _CountingEndpoint() as alternate:
+        (owner.home / 'config.yaml').write_text(json.dumps({
+            'model': {'default': 'fake-model', 'provider': 'custom', 'base_url': default.url, 'context_length': 200000},
+            'providers': {'alt': {'base_url': alternate.url, 'models': {'fake-model': {'context_length': 8192}}}}}))
+        sid, _ = await _agentless_session(owner, 'switch', {'version': 'v', 'tools': []})
+        snap = session_row(owner.authority.persistence, sid)
+        await owner.call('session.mutate', session_id=sid, request_id='pick', operation='model',
+                         payload={'model': 'fake-model', 'provider': 'alt'},
+                         expected_revision=snap['runtime_revision'], expected_generation=snap['runtime_generation'])
+        payload = await owner.call('session.context_breakdown', session_id=sid)
+    assert payload['context_max'] == 8192, payload
+
+
+def test_the_idle_window_is_the_resolver_offline_for_every_route(tmp_path, monkeypatch):
+    """Over a corpus of routes and configs, a cold idle read (no turn since the gateway started, e.g. a
+    reopened chat on a non-default model) is the resolver itself with the network off: it attempts no
+    request, and where the network has nothing to add it gives exactly the answer a turn would get, or 0
+    where that answer is the resolver's guess. After a turn resolved the route, it reads that answer."""
+    import itertools
+    import os
+    import httpx
+    import requests
+    from agent.context_pin import is_fallback_context_length
+    from agent.model_metadata import get_model_context_length, save_context_length
+    from gateway.session_mutation_compress import _configured_context_length
+    from gateway.session_tui_reads import _idle_lookup, _idle_route
+    from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+    from hermes_constants import OPENROUTER_BASE_URL
+
+    attempts = []
+
+    def unreachable(*args, **kwargs):
+        attempts.append(args[:2])
+        raise requests.ConnectionError('no network in this corpus')
+    monkeypatch.setattr(requests.Session, 'request', unreachable)
+    monkeypatch.setattr(httpx.Client, 'send', unreachable)
+    loop = 'http://127.0.0.1:9/v1'
+    routes = {'': '', 'openrouter': OPENROUTER_BASE_URL, 'anthropic': 'https://api.anthropic.com',
+              'deepseek': 'https://api.deepseek.com/v1', 'minimax': 'https://api.minimax.io/anthropic',
+              'nous': 'https://inference-api.nousresearch.com/v1', 'novita': 'https://api.novita.ai/openai/v1',
+              'custom': loop, 'loopalt': loop}
+    models = ['claude-opus-4-6', 'deepseek-chat', 'MiniMax-M3', 'cached-model-y', 'or-only-model', 'unlisted-model-x']
+    configs = [
+        {},
+        {'model_overrides': {'deepseek': {'deepseek-chat': {'context_window': 64000}}}},
+        {'custom_providers': [{'name': 'loopalt', 'base_url': loop,
+                               'models': {'unlisted-model-x': {'context_length': 8192}}}]},
+    ]
+    # Every local source holds something, so an answer from the wrong source differs somewhere.
+    catalog = json.dumps({
+        'deepseek': {'id': 'deepseek', 'models': {'deepseek-chat': {'id': 'deepseek-chat', 'limit': {'context': 128000}}}},
+        'minimax': {'id': 'minimax', 'models': {'MiniMax-M3': {'id': 'MiniMax-M3', 'limit': {'context': 512000}}}}})
+    known = 0
+    for index, (extra, model, provider) in enumerate(itertools.product(configs, models, routes)):
+        if provider == 'loopalt' and 'custom_providers' not in extra:
+            continue  # a named endpoint exists only where config declares it
+        home = tmp_path / f'home{index}'
+        (home / 'cache').mkdir(parents=True)
+        monkeypatch.setenv('HERMES_HOME', str(home))
+        (home / 'config.yaml').write_text(json.dumps({'model': {
+            'default': model, 'provider': provider, **({'base_url': loop} if provider == 'custom' else {})}, **extra}))
+        (home / 'models_dev_cache.json').write_text(catalog)
+        or_cache = home / 'cache' / 'openrouter_model_metadata.json'
+        or_cache.write_text(json.dumps({'or-only-model': {'context_length': 444444}, 'deepseek-chat': {'context_length': 99999}}))
+        os.utime(or_cache, (0, 0))  # stale: a turn would refetch it, an idle read must not
+        for url, length in ((OPENROUTER_BASE_URL, 333333), ('https://api.deepseek.com/v1', 222222)):
+            save_context_length('cached-model-y', url, length)
+        config = load_config_readonly()
+        base_url = routes[provider]  # the endpoint the runtime calls: the resolver's input
+        assert _idle_route(config, model, None)[1].rstrip('/') == base_url.rstrip('/'), (provider, model)
+        attempts.clear()
+        cache_before = (home / 'context_length_cache.yaml').read_bytes()
+        cold = _idle_lookup(config, model)
+        assert attempts == [], (model, provider, attempts)
+        assert (home / 'context_length_cache.yaml').read_bytes() == cache_before, (model, provider)
+        custom = get_compatible_custom_providers(config)
+        full = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom,
+                                        config_context_length=_configured_context_length(
+                                            config, model, provider, base_url, custom))
+        expected = 0 if is_fallback_context_length(full, model=model, base_url=base_url) else full
+        case = (model, provider, extra, full, cold)
+        assert cold == expected, case
+        assert _idle_lookup(config, model) == expected, case
+        known += bool(cold)
+    assert known >= 20, known  # most of the corpus is known locally: the meter is a bar there
+
+
+def test_an_idle_read_reaches_no_credential_or_cloud_api_and_keeps_a_measured_reading(tmp_path, monkeypatch):
+    """A MoA preset resolves its aggregator's runtime (an OAuth refresh) and a Bedrock application profile
+    is looked up over AWS's control plane: an idle read must do neither, and it reads the session's own
+    config (a frozen worker's override), not the profile file. And where the session's last
+    provider reading still prices its transcript, the meter draws that reading, never the estimate."""
+    import json as _json
+    from agent import bedrock_adapter
+    from agent.usage_anchor import anchored_reading, capture_usage_anchor
+    from gateway.session_tui_reads import _idle_gauge, _idle_lookup
+    from hermes_cli import runtime_provider
+
+    calls = []
+    monkeypatch.setattr(runtime_provider, 'resolve_runtime_provider', lambda **kw: calls.append(('runtime', kw)) or {})
+    monkeypatch.setattr(bedrock_adapter, '_resolve_inference_profile_model_id', lambda arn, region: calls.append(('aws', arn)) or arn)
+    monkeypatch.setattr(bedrock_adapter, 'probe_bedrock_context_length', lambda *a: calls.append(('probe', a)))
+    arn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123'
+    (tmp_path / 'config.yaml').write_text(_json.dumps({'moa': {'presets': {'team': {'aggregator': {
+        'provider': 'openai-codex', 'model': 'gpt-5.5'}}}}}))
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    routes = [({'model': {'default': 'team', 'provider': 'moa'}}, 'team'),
+              ({'model': {'default': arn, 'provider': 'bedrock',
+                          'base_url': 'https://bedrock-runtime.us-east-1.amazonaws.com'}}, arn)]
+    for config, model in routes:
+        assert _idle_lookup(config, model) == 0, model  # unknown offline: the token total, not a guess
+    assert calls == []
+
+    # A frozen session's own override, not the profile file's, as its turn reads it.
+    frozen = {'model': {'default': 'deepseek-chat', 'provider': 'deepseek'},
+              'model_overrides': {'deepseek': {'deepseek-chat': {'context_window': 8192}}}}
+    (tmp_path / 'config.yaml').write_text(_json.dumps({**frozen, 'model_overrides': {
+        'deepseek': {'deepseek-chat': {'context_window': 64000}}}}))
+    assert _idle_lookup(frozen, 'deepseek-chat') == 8192
+
+    # The endpoint the last call ran on holds over config (env can outrank config at runtime).
+    from types import SimpleNamespace
+    from agent.model_metadata import save_context_length
+    save_context_length('m-x', 'https://old.example/v1', 8192)
+    save_context_length('m-x', 'https://new.example/v1', 32768)
+    ran = SimpleNamespace(model_config={'_context_route': {
+        'model': 'm-x', 'provider': 'custom', 'base_url': 'https://old.example/v1'}})
+    route = {'model': {'default': 'm-x', 'provider': 'custom', 'base_url': 'https://old.example/v1'}}
+    assert _idle_lookup(route, 'm-x', ran) == 8192
+    assert _idle_lookup({'model': {**route['model'], 'base_url': 'https://new.example/v1'}}, 'm-x', ran) == 8192
+    assert _idle_lookup({'model': {**route['model'], 'base_url': 'https://new.example/v1'}}, 'm-x') == 32768
+    # A provider-confirmed Bedrock window persisted on disk still answers offline.
+    from agent.model_metadata import save_provider_context_length
+    save_provider_context_length(arn, 'https://bedrock-runtime.us-east-1.amazonaws.com', 300_000, provider='bedrock')
+    assert _idle_lookup(routes[1][0], arn) == 300_000
+    assert calls == []
+
+    messages = [{'role': 'user', 'content': 'hello'}]
+    anchor = capture_usage_anchor(40_000, 0, messages)
+    used, source = anchored_reading(messages, anchor)
+    payload = {'context_max': 0, 'estimated_total': 3_200, 'context_used': used, 'context_source': source}
+    assert _idle_gauge(payload, 100_000)['context_used'] == 40_000
+    stale = {**payload, 'context_used': 0, 'context_source': 'provider_usage'}  # no anchor prices it
+    assert _idle_gauge({**stale, 'context_source': None}, 100_000)['context_used'] == 3_200

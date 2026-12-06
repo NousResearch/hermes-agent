@@ -24,7 +24,7 @@ def plugin_skill_owners(manager, qualified: str) -> set[str]:
     *qualified*: its key and manifest name. A portable plugin's skill prefix is a slug of its name
     (``foo.bar`` -> ``foo-bar``), so the prefix alone can name a different plugin."""
     entry = manager._plugin_skills.get(qualified) or {}
-    owners = {entry.get("plugin_key"), entry.get("plugin_name")} - {None, ""}
+    owners = {v for v in (entry.get("plugin_key"), entry.get("plugin_name")) if isinstance(v, str) and v}
     return owners or {qualified.partition(":")[0]}
 
 

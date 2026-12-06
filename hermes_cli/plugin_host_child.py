@@ -30,8 +30,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from hermes_cli.plugin_host_wire import (
-    Channel, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request, declared_member, decode,
-    describe_signature, encode, is_async_callable, restore_arguments, serving_request,
+    Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
+    declared_member, decode, describe_signature, encode, is_async_callable, restore_arguments, serving_request,
 )
 
 logger = logging.getLogger("hermes_cli.plugin_host_child")
@@ -109,7 +109,8 @@ class RemotePluginContext:
         if name in HOST_UNSUPPORTED_CTX_METHODS:
             def unsupported(*_args: Any, **_kwargs: Any) -> Any:
                 raise PluginHostUnsupported(
-                    f"ctx.{name}() cannot run in the plugin host: {HOST_UNSUPPORTED_CTX_METHODS[name]}")
+                    f"ctx.{name}() cannot run in the plugin host: {HOST_UNSUPPORTED_CTX_METHODS[name]}; "
+                    "the plugin loads only with plugins.isolation: in_process")
             return unsupported
         if name in HOST_SKIPPED_CTX_METHODS:
             def skipped(*_args: Any, **_kwargs: Any) -> None:
@@ -129,6 +130,10 @@ class RemotePluginContext:
 
     def cron_delivery_platforms(self, job_id: Optional[str] = None) -> Optional[tuple[str, ...]]:
         result = self._runtime.ctx_call(self._plugin_key, "cron_delivery_platforms", job_id)
+        return None if result is None else tuple(result)
+
+    def webhook_delivery_platforms(self) -> Optional[tuple[str, ...]]:
+        result = self._runtime.ctx_call(self._plugin_key, "webhook_delivery_platforms")
         return None if result is None else tuple(result)
 
     def spawn_task(self, coro: Any, *, name: Optional[str] = None) -> Any:
@@ -263,7 +268,36 @@ class HostRuntime:
         return encode(value, refs)
 
     def _decode_args(self, params: dict[str, Any]):
-        return decode(params.get("args") or [], None), decode(params.get("kwargs") or {}, None)
+        return decode(params.get("args") or [], self._resolve_host_ref), \
+            decode(params.get("kwargs") or {}, self._resolve_host_ref)
+
+    def _resolve_host_ref(self, ref: dict) -> Any:
+        if "__callable__" in ref:
+            return self._host_callable_proxy(ref)
+        return self.resolve_from_parent(ref)
+
+    def _host_callable_proxy(self, ref: dict) -> Callable[..., Any]:
+        """A host-side callable that arrived inside a call's arguments (``notice_callback``): calling
+        it sends ``host_invoke`` back to the parent. A ref the parent has since released (the next
+        turn's callback replaced it) no-ops, the same as a notice sink that is gone."""
+        ref_id, async_ref = int(ref["__callable__"]), bool(ref.get("async"))
+
+        def invoke(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return decode(self.channel.call("host_invoke", {"ref": ref_id,
+                                                                "args": encode(list(args)),
+                                                                "kwargs": encode(dict(kwargs))}), None)
+            except HostCallableReleased:
+                logger.debug("plugin host callable %s was released; dropping the call", ref.get("name"))
+                return None
+
+        if not async_ref:
+            return invoke
+
+        async def async_invoke(*args: Any, **kwargs: Any) -> Any:
+            return await asyncio.to_thread(invoke, *args, **kwargs)
+
+        return async_invoke
 
     def op_hello(self, _params: dict[str, Any]) -> dict[str, Any]:
         return {"protocol": PROTOCOL_VERSION, "pid": os.getpid(), "python": sys.version.split()[0]}
@@ -560,12 +594,13 @@ def capture_profiles(path: str, module_name: str) -> list[Any]:
     import providers
     providers.list_providers()  # bundled + known profiles register before the capture window
     captured: list[Any] = []
-    original = providers.register_provider
-    providers.register_provider = captured.append  # type: ignore[assignment]
+    providers_mod: Any = providers
+    original = providers_mod.register_provider
+    providers_mod.register_provider = captured.append
     try:
         _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
     finally:
-        providers.register_provider = original  # type: ignore[assignment]
+        providers_mod.register_provider = original  # type: ignore[assignment]
     return captured
 
 

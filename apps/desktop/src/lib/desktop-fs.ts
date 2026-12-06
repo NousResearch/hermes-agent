@@ -1,4 +1,4 @@
-import { hermesApi, sessionFileOwnerScope } from '@/api/client'
+import { getApiRequestConnection, hermesApi, sessionFileOwnerScope } from '@/api/client'
 import type {
   HermesConnection,
   HermesReadDirResult,
@@ -8,7 +8,15 @@ import type {
 } from '@/global'
 import { translateNow } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
+import {
+  $remoteFsRenameByKey,
+  isRemoteFsRenameSupported,
+  isUnsupportedRenameRouteError,
+  markRemoteFsRenameSupport,
+  watchRemoteFsRenameSupport
+} from '@/lib/remote-fs-rename'
 import { $connection } from '@/store/session'
+import { $workspaceChangeTick } from '@/store/workspace-events'
 
 export interface DesktopFsRemotePicker {
   selectPaths: (options?: HermesSelectPathsOptions) => Promise<string[]>
@@ -57,6 +65,7 @@ export function desktopFsProfile(): string | undefined {
 /** The chat a gateway file belongs to. A Docker agent's `/workspace` is that session's own
  *  sandbox, so a gateway read names it; a local (native) read has no use for it. */
 export interface DesktopFsSessionScope {
+  owner?: { connectionId?: string; profile?: string }
   sessionId?: null | string
 }
 
@@ -70,9 +79,44 @@ interface FsRoute {
  *  no known owner the request names no session and goes to the window's profile. */
 function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
   const sessionId = scope?.sessionId || undefined
-  const owner = sessionId ? sessionFileOwnerScope(sessionId) : null
+  const explicitOwner = scope?.owner?.connectionId || scope?.owner?.profile ? scope.owner : null
+  const owner = explicitOwner ?? (sessionId ? sessionFileOwnerScope(sessionId) : null)
 
   return owner ? { owner, sessionId } : { owner: { profile: desktopFsProfile() } }
+}
+
+/** Canonical key for the exact filesystem backend + profile that a read, write,
+ *  or rename request actually targets. Used to coordinate concurrent spot-editor
+ *  saves and renames on the same host/profile while keeping genuinely distinct
+ *  request routes independent. */
+export function desktopFsRequestRouteKey(options?: {
+  operationScope?: DesktopFsOperationScope
+  sessionScope?: DesktopFsSessionScope
+}): string {
+  const connection = $connection.get()
+  const mode = options?.operationScope?.mode ?? (isDesktopFsRemoteMode() ? 'remote' : 'local')
+
+  if (mode === 'local') {
+    return 'local'
+  }
+
+  const routeOwner = options?.operationScope
+    ? { connectionId: options.operationScope.connectionId, profile: options.operationScope.profile }
+    : fsRoute(options?.sessionScope).owner
+  const effectiveProfile = (routeOwner.profile ?? '').trim() || 'default'
+  const effectiveConnectionId =
+    routeOwner.connectionId?.trim() || getApiRequestConnection()?.trim() || connection?.connectionId?.trim() || ''
+
+  if (effectiveConnectionId) {
+    return `connection:${effectiveConnectionId}:${effectiveProfile}`
+  }
+
+  const target =
+    connection?.remoteKind === 'ssh'
+      ? connection.remoteIdentity || connection.remoteHost || ''
+      : connection?.baseUrl || ''
+
+  return `remote:${connection?.remoteKind || ''}:${effectiveProfile}:${target}`
 }
 
 function fsPath(endpoint: string, filePath: string, sessionId?: string) {
@@ -135,7 +179,9 @@ export async function readDesktopFileText(
   path: string,
   scope?: DesktopFsSessionScope
 ): Promise<HermesReadFileTextResult> {
-  if (!isDesktopFsRemoteMode()) {
+  const remoteOwner = Boolean(scope?.owner?.connectionId && scope.owner.connectionId !== 'local')
+
+  if (!isDesktopFsRemoteMode() && !remoteOwner) {
     const result = await bridge().readFileText(path)
 
     if (isReadFileErrorResult(result)) {
@@ -267,15 +313,104 @@ export async function revealDesktopPath(path: string): Promise<void> {
   }
 }
 
-// Rename a file/folder in place; returns the new absolute path. Local only.
-export async function renameDesktopPath(path: string, newName: string): Promise<string> {
+export interface DesktopFsOperationScope {
+  cacheKey: string
+  connectionId?: string
+  mode: 'local' | 'remote'
+  profile?: string
+}
+
+export function assertSafeEntryName(rawName: string): string {
+  if (rawName.includes('\0')) {
+    throw new Error('Invalid name')
+  }
+
+  const name = rawName.trim()
+
+  if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+    throw new Error('Invalid name')
+  }
+
+  return name
+}
+
+export function captureDesktopFsOperationScope(): DesktopFsOperationScope {
+  const connection = $connection.get()
+
+  return {
+    cacheKey: desktopFsCacheKey(connection),
+    connectionId: connection?.connectionId || undefined,
+    mode: isDesktopFsRemoteMode() ? 'remote' : 'local',
+    profile: connection?.profile || undefined
+  }
+}
+
+export function canRenameDesktopFiles(remoteMap = $remoteFsRenameByKey.get()): boolean {
+  if (!isDesktopFsRemoteMode()) {
+    return true
+  }
+
+  return isRemoteFsRenameSupported(desktopFsCacheKey(), remoteMap)
+}
+
+export function watchCurrentRemoteFsRenameSupport(): () => void {
+  if (!isDesktopFsRemoteMode()) {
+    return () => undefined
+  }
+
+  const connection = $connection.get()
+
+  return watchRemoteFsRenameSupport(
+    {
+      cacheKey: desktopFsCacheKey(connection),
+      connectionId: connection?.connectionId || undefined,
+      profile: connection?.profile || undefined
+    },
+    onRefresh => $workspaceChangeTick.listen(onRefresh)
+  )
+}
+
+// Rename a file/folder in place; returns the new absolute path.
+export async function renameDesktopPath(
+  path: string,
+  newName: string,
+  scope?: DesktopFsOperationScope
+): Promise<string> {
+  const name = assertSafeEntryName(newName)
+  const operation = scope ?? captureDesktopFsOperationScope()
+
+  if (scope && scope.cacheKey !== desktopFsCacheKey()) {
+    throw new Error('Workspace connection changed while renaming')
+  }
+
+  if (operation.mode === 'remote') {
+    try {
+      const result = await hermesApi<{ ok?: boolean; path?: string }>({
+        body: { name, path },
+        connectionId: operation.connectionId,
+        method: 'POST',
+        path: '/api/fs/rename',
+        profile: operation.profile
+      })
+
+      return result?.path || path
+    } catch (error) {
+      if (isUnsupportedRenameRouteError(error)) {
+        markRemoteFsRenameSupport(operation.cacheKey, false)
+        throw new Error('Rename is not supported by this gateway')
+      }
+
+      throw error
+    }
+  }
+
   const desktop = bridge()
 
   if (!desktop.renamePath) {
     throw new Error('Rename is not available')
   }
 
-  const result = await desktop.renamePath(path, newName)
+  const result = await desktop.renamePath(path, name)
 
   return result.path
 }

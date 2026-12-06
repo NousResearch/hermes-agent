@@ -291,6 +291,7 @@ async def test_loop_wakeup_watcher_runs_every_sessiondb_call_off_loop_thread(loo
         thread_id=evt["thread_id"] or None, user_id=evt["user_id"], user_name=evt["user_name"],
     )
     runner._session_key_for_source = lambda source: "agent:main:discord:channel:chat-loop"
+    runner._is_user_authorized_for_source = lambda source: True  # the loop's sender is still allowed
 
     # A slash-command loop that is due now.
     await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m /status"))

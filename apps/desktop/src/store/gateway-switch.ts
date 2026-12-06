@@ -1,16 +1,20 @@
 import { atom } from 'nanostores'
 
+import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import { resetLiveRuntimeTracking } from '@/app/contrib/hooks/use-background-sync'
 import { resetSidebarBatchCapability } from '@/hermes'
+import { resetGithubPrPreviews } from '@/lib/github-pr-links'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { clearArtifactRegistry } from '@/store/artifacts'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
 import { resetSessionsLimit } from '@/store/layout'
 import { resetLiveSync } from '@/store/live-sync'
+import { resetPendingOnboardingDecision } from '@/store/onboarding-run'
 import { invalidateProfileListFetches } from '@/store/profile'
 import { exitProjectScope } from '@/store/project-scope'
 import { clearLiveReactionOverlays } from '@/store/reactions-local'
+import { $seenGroupRooms } from '@/store/seen-group-rooms'
 import {
   $unreadFinishedSessionIds,
   setActiveSessionId,
@@ -36,6 +40,7 @@ import { resetSessionPinMirror } from '@/store/session-pin-sync'
 import { clearAllSessionStates } from '@/store/session-states'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
 import { clearAllSessionTodos } from '@/store/todos'
+import { clearToolOutputExpansions } from '@/store/tool-output-expansion'
 import { clearTranscriptTailPaging } from '@/store/transcript-tail'
 import { clearTranscriptTails } from '@/store/transcript-tail-cache'
 
@@ -239,6 +244,8 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // The star map is a scan of the outgoing backend's skills and memory; an open view reloads it
   // when the switch ends (endGatewaySwitch), not here: the outgoing source is still active.
   resetStarmapGraph()
+  // Group chats remembered from the outgoing backend's agents are not the next one's.
+  $seenGroupRooms.set([])
   setCronJobs([])
   setMessagingSessions([])
   setMessagingListServer(null)
@@ -260,6 +267,7 @@ export function wipeSessionListsForGatewaySwitch(): void {
   clearAllSessionControl()
   resetLiveRuntimeTracking()
   resetLiveSync()
+  resetPendingOnboardingDecision()
   $unreadFinishedSessionIds.set([])
   setSessionsLoading(true)
   setSessionsLoadError(false)
@@ -298,9 +306,13 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // owner, so a survivor from the old backend would sit beside the new one and
   // fail the unique-match lookup that shows "Show earlier".
   clearTranscriptTails()
+  clearLatestSessionMessagesPrefetch()
   clearTranscriptTailPaging()
+  clearToolOutputExpansions()
 
   // Narrowed: account/marketplace/onboarding caches are global, not gateway-
   // scoped, so a mode swap must not refetch them.
   invalidateProfileScopedQueries()
+  // PR link previews hold another gateway's answers (private repositories included): drop them.
+  resetGithubPrPreviews()
 }

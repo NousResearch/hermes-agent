@@ -44,11 +44,9 @@ function viewport(page: Page) {
   return page.locator('[data-slot="aui_thread-viewport"]').filter({ visible: true }).first()
 }
 
-/** Visible sidebar session rows (rows own a [data-row-actions] cluster; chat bubbles do not). */
+/** Visible sidebar session rows (the Portal agent cards own one `data-session-key` per chat). */
 function sidebarRows(page: Page) {
-  const row = '*:has(> [data-row-actions])'
-
-  return page.locator(`${row}:not(${row} *)`).filter({ visible: true })
+  return page.locator('[data-session-key]').filter({ visible: true })
 }
 
 /** Markers of every user bubble, in order, and how often each assistant marker renders. */

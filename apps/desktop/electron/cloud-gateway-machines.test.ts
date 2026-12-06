@@ -8,6 +8,8 @@
 
 import { expect, test } from 'vitest'
 
+import { httpStatusError } from './api-transport'
+import { isCloudAgentAccessLost, isCloudLoginRequired, isCloudRateLimited } from './cloud-auth-errors'
 import {
   type CloudRowIds,
   type CloudTokenRoute,
@@ -28,6 +30,7 @@ interface Machine {
   dashboardUrl: null | string
   status: string
   isSleeping: boolean | null
+  missing?: boolean
 }
 
 const machine = (overrides: Partial<Machine> = {}): Machine => ({
@@ -39,7 +42,13 @@ const machine = (overrides: Partial<Machine> = {}): Machine => ({
 })
 
 function harness(
-  options: { machines?: Machine[]; rows?: Record<string, CloudRowIds>; gateway?: boolean; passCache?: boolean } = {}
+  options: {
+    machines?: Machine[]
+    rows?: Record<string, CloudRowIds>
+    gateway?: boolean
+    passCache?: boolean
+    tokenError?: () => Error | null
+  } = {}
 ) {
   const clock = { ms: 1_000_000 }
   const calls: Array<{ path: string; request: LocalGatewayRequest }> = []
@@ -56,6 +65,12 @@ function harness(
       return {
         accounts: [{ account: { id: ROW_A.accountId }, machines: listing.machines, state: 'ready', listedAt: clock.ms }]
       }
+    }
+
+    const tokenErr = options.tokenError?.()
+
+    if (tokenErr) {
+      throw tokenErr
     }
 
     // The real gateway answers from its pass cache: the held pass, unless the request names it rejected.
@@ -112,6 +127,7 @@ function harness(
     listing,
     machines,
     coordinator,
+    store,
     tokenCalls,
     listings,
     portalExchanges,
@@ -210,4 +226,70 @@ test('without a local gateway the desktop sign-in mints and the roster connects 
     true
   )
   expect(h.listings()).toBe(0)
+})
+
+test('a synthetic missing row echoed from connections.json does not confirm or mint a pass', async () => {
+  const h = harness({
+    machines: [machine({ status: 'UNKNOWN', isSleeping: null, missing: true })]
+  })
+
+  await expect(h.machines.confirmedMachineId(URL_A)).rejects.toSatisfy(isCloudAgentAccessLost)
+  await expect(h.coordinator.ensure(URL_A)).resolves.toBeNull()
+  expect(h.tokenCalls()).toEqual([])
+  await expect(h.machines.shouldDeferRoster({ cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' })).resolves.toBe(
+    true
+  )
+})
+
+test('a non-HTTPS remote dashboardUrl in the listing does not confirm or mint a pass', async () => {
+  const plainUrl = 'http://m1.cloud.example.test'
+  const h = harness({
+    machines: [machine({ dashboardUrl: plainUrl })],
+    rows: { [plainUrl]: ROW_A }
+  })
+
+  await expect(h.machines.confirmedMachineId(plainUrl)).rejects.toSatisfy(isCloudAgentAccessLost)
+  expect(h.tokenCalls()).toEqual([])
+})
+
+test.each([
+  ['portal_signin_required', 409, isCloudLoginRequired],
+  ['exchange_unsupported', 409, isCloudLoginRequired],
+  ['insufficient_scope', 403, isCloudLoginRequired],
+  ['invalid_target', 404, isCloudAgentAccessLost],
+  ['invalid_grant', 403, isCloudAgentAccessLost],
+  ['unknown_account', 404, isCloudAgentAccessLost]
+])(
+  'a local gateway %s (%i) token refusal classifies as auth rejection and clears the stale bearer',
+  async (code, status, predicate) => {
+    let failNext = false
+    const h = harness({
+      tokenError: () =>
+        failNext ? httpStatusError(status, JSON.stringify({ detail: { code, message: `refused: ${code}` } })) : null
+    })
+
+    await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
+    expect(h.store.has(URL_A)).toBe(true)
+
+    failNext = true
+    await expect(h.machines.mint(URL_A, 'm1', 'PASS-1')).rejects.toSatisfy(predicate)
+    await expect(h.coordinator.ensure(URL_A, { forceRefresh: true, rejectedAccessToken: 'PASS-1' })).resolves.toBeNull()
+    expect(h.store.has(URL_A)).toBe(false)
+  }
+)
+
+test('a local gateway slow_down (429) token refusal stays transient with the gateway backoff', async () => {
+  const h = harness({
+    tokenError: () =>
+      httpStatusError(
+        429,
+        JSON.stringify({ detail: { code: 'slow_down', message: 'slow down', retryAfterSeconds: 7 } })
+      )
+  })
+
+  const error = await h.machines.mint(URL_A, 'm1').catch((e: unknown) => e)
+
+  expect(isCloudRateLimited(error)).toBe(true)
+  expect(isCloudLoginRequired(error) || isCloudAgentAccessLost(error)).toBe(false)
+  expect((error as { retryAfterSeconds?: number }).retryAfterSeconds).toBe(7)
 })

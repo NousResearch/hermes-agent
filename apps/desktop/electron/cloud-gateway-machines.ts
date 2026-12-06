@@ -19,9 +19,17 @@
  * coordinator (native-token-coordinator-deps.ts).
  */
 
-import { cloudAgentAccessLostError, cloudDiscoveryUnavailableError } from './cloud-auth-errors'
+import { readJsonErrorBody, readStatusCode } from './api-transport'
+import { cloudDashboardUrlAllowed } from './cloud-agent-auth'
+import {
+  cloudAgentAccessLostError,
+  cloudDiscoveryUnavailableError,
+  cloudExchangeRateLimitedError,
+  cloudLoginRequiredError
+} from './cloud-auth-errors'
 import type { NativeTokenSet } from './native-oauth'
 import { parseAgentTokenResponse } from './portal-oauth'
+import { shellMessages } from './shell-wording'
 
 export interface LocalGatewayRequest {
   method: string
@@ -63,16 +71,51 @@ const CONFIRM_RELIST_MS = 5_000
 const ROSTER_LISTING_WAIT_MS = 1_500
 
 function parseMachine(raw: any): ListedMachine | null {
-  if (typeof raw?.id !== 'string' || !raw.id) {
+  if (typeof raw?.id !== 'string' || !raw.id || raw.missing === true) {
     return null
   }
 
+  const dashboardUrl =
+    typeof raw.dashboardUrl === 'string' && raw.dashboardUrl && cloudDashboardUrlAllowed(raw.dashboardUrl)
+      ? raw.dashboardUrl
+      : null
+
   return {
     id: raw.id,
-    dashboardUrl: typeof raw.dashboardUrl === 'string' && raw.dashboardUrl ? raw.dashboardUrl : null,
+    dashboardUrl,
     status: typeof raw.status === 'string' ? raw.status : '',
     isSleeping: typeof raw.isSleeping === 'boolean' ? raw.isSleeping : null
   }
+}
+
+/** The local gateway's token-route refusal codes (it never answers 401): sign in again, or access lost. */
+const MINT_REFUSALS: Record<string, (cause: unknown) => Error> = {
+  portal_signin_required: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
+  exchange_unsupported: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
+  insufficient_scope: cause => cloudLoginRequiredError(shellMessages.cloudSessionExpired(), cause),
+  invalid_grant: cause => cloudAgentAccessLostError(cause),
+  invalid_target: cause => cloudAgentAccessLostError(cause),
+  unknown_account: cause => cloudAgentAccessLostError(cause)
+}
+
+/** A token-route failure as the coordinator classifies it: auth rejections clear the bearer and
+ *  stop retrying; a 429 stays transient with the gateway's backoff. */
+function classifyGatewayMintError(error: unknown): unknown {
+  const body = readJsonErrorBody(error)
+  const detail =
+    body?.detail && typeof body.detail === 'object' && !Array.isArray(body.detail)
+      ? (body.detail as Record<string, unknown>)
+      : body
+  const code = typeof detail?.code === 'string' ? detail.code : ''
+
+  if (readStatusCode(error) === 429) {
+    return cloudExchangeRateLimitedError(
+      typeof detail?.retryAfterSeconds === 'number' ? detail.retryAfterSeconds : 30,
+      error
+    )
+  }
+
+  return Object.hasOwn(MINT_REFUSALS, code) ? MINT_REFUSALS[code](error) : error
 }
 
 /** The CloudMachinesSnapshot fields this module reads; an account never listed is left out. */
@@ -185,7 +228,13 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
     }
 
     const path = `/api/cloud/agents/${encodeURIComponent(machineId)}/token?account=${encodeURIComponent(ids.accountId)}`
-    const body = await call(path, { method: 'POST', body: rejectedToken ? { rejectedToken } : {}, timeoutMs: 20_000 })
+    let body: any
+
+    try {
+      body = await call(path, { method: 'POST', body: rejectedToken ? { rejectedToken } : {}, timeoutMs: 20_000 })
+    } catch (error) {
+      throw classifyGatewayMintError(error)
+    }
 
     return parseAgentTokenResponse(body, machineId, Math.floor(now() / 1_000))
   }

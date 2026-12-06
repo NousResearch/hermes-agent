@@ -85,6 +85,8 @@ const {
   ensureGatewayForProfile,
   openGatewayForAgent,
   pruneSecondaryGateways,
+  retainGatewayForAgent,
+  retainGatewayForSessionTurn,
   setPrimaryGateway
 } = await import('./gateway')
 
@@ -572,11 +574,63 @@ describe('a sleeping Hermes Cloud machine', () => {
     try {
       await expect(openGatewayForAgent('night-owl', 'default')).rejects.toThrow(/asleep/)
       expect(getConnectionFor).not.toHaveBeenCalled()
+      expect(gatewayMocks.instances).toHaveLength(0)
+
       // The user's open goes through (and wakes it).
       await expect(openGatewayForAgent('night-owl', 'default', { spawnPriority: 'foreground' })).rejects.toThrow(
         'socket closed before open'
       )
       expect(getConnectionFor).toHaveBeenCalled()
+    } finally {
+      $connectionsRegistry.set(null)
+      $fleetRoster.set(null)
+    }
+  })
+
+  it('is never opened by a background retainGatewayForAgent either, only by a foreground retain', async () => {
+    const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+    const { $fleetRoster } = await import('@/store/fleet-roster')
+
+    $connectionsRegistry.set({
+      connections: [
+        { cloudAccountId: 'acct', cloudMachineId: 'm-sleep', id: 'night-owl', kind: 'cloud', label: 'Night owl' }
+      ],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2
+    } as never)
+    $fleetRoster.set({
+      agents: [],
+      sources: [
+        { connectionId: 'night-owl', error: 'connect-on-demand', kind: 'cloud', label: 'Night owl', reachable: true }
+      ]
+    })
+
+    const getConnectionFor = vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
+      authMode: 'oauth',
+      connectionId,
+      profile,
+      wsUrl: `wss://${connectionId}.invalid/api/ws?ticket=t`
+    }))
+
+    installDesktop({ getConnectionFor, getGatewayWsUrlFor: vi.fn(async () => 'wss://night-owl.invalid/api/ws') })
+    gatewayMocks.connect.mockRejectedValue(new Error('socket closed before open'))
+
+    try {
+      await expect(retainGatewayForAgent('night-owl', 'default')).rejects.toThrow(/asleep/)
+      expect(getConnectionFor).not.toHaveBeenCalled()
+      expect(gatewayMocks.instances).toHaveLength(0)
+
+      // The user's own prompt turn dials (and wakes) it whatever its spawn priority.
+      await expect(retainGatewayForSessionTurn('night-owl', 'default', 'session-1')).rejects.toThrow(
+        'socket closed before open'
+      )
+      expect(getConnectionFor).toHaveBeenCalledTimes(1)
+
+      await expect(retainGatewayForAgent('night-owl', 'default', { spawnPriority: 'foreground' })).rejects.toThrow(
+        'socket closed before open'
+      )
+      expect(getConnectionFor).toHaveBeenCalledTimes(2)
     } finally {
       $connectionsRegistry.set(null)
       $fleetRoster.set(null)

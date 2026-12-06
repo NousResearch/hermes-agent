@@ -10,11 +10,16 @@ org's private repos (#122689).
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
 import subprocess
 from pathlib import Path
 from urllib.parse import quote
+
+from ruamel.yaml.error import YAMLError
+
+from hermes_yaml import safe_load as load_yaml
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PR = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
@@ -353,20 +358,42 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
                           profile_home: str | None) -> list[str] | None:
     """Required-check evidence from the Actions runs at the exact head SHA.
 
-    Without the rules API nothing names the required contexts, so the workflows that
-    ran for this head are the required set — one entry per workflow, not per job. Two
-    filters keep that set honest:
+    Without the rules API nothing names the required contexts, so the requirement comes
+    from the **base commit**: every workflow file there that declares a PR-triggering
+    event (``pull_request``, ``pull_request_target``, ``merge_group``) is required. Three
+    rules keep that set honest:
 
-    * only runs whose workflow file exists on the PR's **base commit** count, so a
-      workflow the pull request itself adds can never certify it;
-    * only PR-triggering events count — a head SHA also carries runs that never gate a
-      merge (a ``workflow_dispatch`` nightly, a preview teardown), and a workflow is
-      green when a run at this SHA succeeded and none completed in failure: a cancelled
-      attempt is superseded evidence, not red.
+    * the set is read from the base tree, never from whatever ran at the head, so a
+      workflow the pull request adds cannot certify it and a workflow it deletes or
+      renames cannot remove a requirement — that fails closed as ``missing``;
+    * a PR-triggering workflow whose content the pull request changed is recorded in
+      ``modified_workflows``. Its run still counts: for a same-repository branch GitHub
+      runs the head version of the file for the required context anyway, which is the
+      evidence the rules path accepts too; only the *set* must not shrink;
+    * one entry per workflow, not per job, and only PR-triggering events — a head SHA
+      also carries runs that never gate a merge (a ``workflow_dispatch`` nightly, a
+      preview teardown), and a workflow is green when a run at this SHA succeeded and
+      none completed in failure: a cancelled attempt is superseded evidence, not red.
 
     Returns ``None`` (receipt already explains why) when nothing gates this head.
     """
-    trusted = _base_workflow_paths(repo, base_sha, profile_home)
+    base = _workflow_blobs(repo, base_sha, profile_home)
+    required = {path for path, blob in base.items()
+                if _pr_triggering(_blob_text(repo, blob, profile_home))}
+    head = _workflow_blobs(repo, sha, profile_home)
+    deleted = sorted(required - set(head))
+    if deleted:
+        receipt["detail"] = (
+            f"PR-gating workflows on base commit {base_sha[:12]} are missing at head "
+            f"{sha[:12]}: {', '.join(deleted)}. Deleting or renaming a required workflow "
+            f"cannot remove it from the required set. The rules endpoint returned "
+            f"{receipt['unavailable_endpoint']}, so required-check evidence came from "
+            f"{receipt['evidence_endpoint']}.")
+        return None
+    modified = sorted(path for path in required if head[path] != base[path])
+    if modified:
+        # Auditable, not a veto: the head version of the file is what GitHub runs.
+        receipt["modified_workflows"] = modified
     pages = _api(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
                  paginate=True, profile_home=profile_home)
     grouped: dict[int, list[dict]] = {}
@@ -375,7 +402,7 @@ def _actions_run_outcomes(receipt: dict, repo: str, sha: str, base_sha: str,
         for run in page.get("workflow_runs", []):
             if run.get("head_sha") != sha or run.get("event") not in _PR_EVENTS:
                 continue
-            if run.get("path") not in trusted:
+            if run.get("path") not in required:
                 untrusted.add(run.get("path") or "<unknown>")
                 continue
             grouped.setdefault(run["workflow_id"], []).append(run)
@@ -445,18 +472,50 @@ def _fallback_refusal_detail(receipt: dict, sha: str) -> str:
     return f"Required evidence at head {sha[:12]}: {problems}. {note}"
 
 
-def _base_workflow_paths(repo: str, base_sha: str, profile_home: str | None) -> set[str]:
-    """Workflow files that already exist on the PR's base commit.
+_WORKFLOW_FILE = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 
-    The evidence anchor: a run of a workflow the pull request introduced is trivially
-    green, so it is not acceptance evidence for that pull request.
+
+def _workflow_blobs(repo: str, ref: str, profile_home: str | None) -> dict[str, str]:
+    """Workflow file path → blob SHA for the tree at *ref*.
+
+    GitHub only runs workflow files at the top of ``.github/workflows``, so a deeper
+    path is not a requirement and never appears here.
     """
-    tree = _api(f"repos/{repo}/git/trees/{base_sha}?recursive=1", profile_home=profile_home)
+    tree = _api(f"repos/{repo}/git/trees/{ref}?recursive=1", profile_home=profile_home)
     if tree.get("truncated"):
-        raise ValueError("Incomplete base tree: workflow paths cannot be verified")
-    return {entry["path"] for entry in tree.get("tree", [])
-            if entry.get("type") == "blob"
-            and re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", entry["path"])}
+        raise ValueError("Incomplete tree: workflow paths cannot be verified")
+    return {entry["path"]: entry["sha"] for entry in tree.get("tree", [])
+            if entry.get("type") == "blob" and _WORKFLOW_FILE.fullmatch(entry["path"])}
+
+
+def _blob_text(repo: str, blob: str, profile_home: str | None) -> str:
+    value = _api(f"repos/{repo}/git/blobs/{blob}", profile_home=profile_home)
+    if value.get("encoding") != "base64":
+        raise ValueError("Unexpected workflow blob encoding")
+    return base64.b64decode(value["content"]).decode("utf-8", "replace")
+
+
+def _pr_triggering(text: str) -> bool:
+    """Whether a workflow file declares an event that gates a pull request.
+
+    A reusable workflow (``workflow_call`` only) runs *inside* another workflow's run,
+    so it is never its own requirement; an unparseable file cannot have run either.
+    """
+    try:
+        document = load_yaml(text)
+    except YAMLError:
+        return False
+    if not isinstance(document, dict):
+        return False
+    # YAML 1.1 resolves a bare ``on`` key to True; accept either spelling.
+    triggers = document.get("on", document.get(True))
+    if isinstance(triggers, str):
+        triggers = [triggers]
+    elif isinstance(triggers, dict):
+        triggers = list(triggers)
+    elif not isinstance(triggers, list):
+        return False
+    return any(str(trigger) in _PR_EVENTS for trigger in triggers)
 
 
 def _workflow_outcome(runs: list[dict]) -> str:

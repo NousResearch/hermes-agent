@@ -9,8 +9,12 @@ fix a plan limit, so no card with a remote completion contract could ever close.
 
 The gate now reads the required evidence from the Actions runs at the exact head
 SHA when the rules endpoint reports that plan limit, records which source it used
-(``required_source``), and keeps ``auth`` for real identity failures (401).
+(``required_source``), and keeps ``auth`` for real identity failures (401). The
+required set is pinned to the base commit's PR-triggering workflows, so a pull
+request cannot add, delete or rename a workflow to change what it must pass.
 """
+import base64
+import hashlib
 import json
 import os
 import sys
@@ -27,6 +31,8 @@ SHA = "a" * 40
 BASE_SHA = "c" * 40
 PR_URL = f"https://github.com/{REPO}/pull/7"
 PLAN_LIMIT = "Upgrade to GitHub Pro or make this repository public to enable this feature."
+GATING_YAML = "on: [pull_request]\n"
+NIGHTLY_YAML = "on:\n  workflow_dispatch:\n"
 
 
 def _workflow_path(name):
@@ -59,8 +65,29 @@ def github(tmp_path, monkeypatch):
         "requests": [],
         # Workflow files present on the base commit; None derives them from ``runs``.
         "base_workflows": None,
+        # Per-path file text (defaults to a pull_request trigger) and head-side changes.
+        "workflow_yaml": {},
+        "deleted_workflows": [],
+        "modified_workflows": [],
         "protection": None,
     }
+
+    def base_paths():
+        paths = state["base_workflows"]
+        if paths is None:
+            paths = sorted({run["path"] for run in state["runs"] if run.get("path")})
+        return list(paths)
+
+    def head_paths():
+        return [path for path in base_paths() if path not in state["deleted_workflows"]]
+
+    def blob_sha(path, *, head):
+        # A modified workflow keeps its path but the head tree carries a different blob.
+        suffix = "#head" if head and path in state["modified_workflows"] else ""
+        return hashlib.sha256((path + suffix).encode()).hexdigest()[:40]
+
+    def workflow_yaml(path):
+        return state["workflow_yaml"].get(path, GATING_YAML)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -73,12 +100,21 @@ def github(tmp_path, monkeypatch):
                             "headRefOid": SHA, "baseRefOid": BASE_SHA,
                             "baseRefName": "main", "state": "MERGED",
                             "baseRef": base}}}})
-            elif "/git/trees/" in self.path:
-                trusted = state["base_workflows"]
-                if trusted is None:
-                    trusted = sorted({run["path"] for run in state["runs"] if run.get("path")})
+            elif "/git/blobs/" in self.path:
+                sha = self.path.rsplit("/", 1)[-1].split("?")[0]
+                match = [path for path in base_paths() if blob_sha(path, head=False) == sha]
+                if not match:
+                    self.send_error(404)
+                    return
                 status = 200
-                body = {"tree": [{"path": path, "type": "blob"} for path in trusted],
+                body = {"encoding": "base64",
+                        "content": base64.b64encode(workflow_yaml(match[0]).encode()).decode()}
+            elif "/git/trees/" in self.path:
+                paths = base_paths() if BASE_SHA in self.path else head_paths()
+                status = 200
+                body = {"tree": [{"path": path, "type": "blob",
+                                  "sha": blob_sha(path, head=BASE_SHA not in self.path)}
+                                 for path in paths],
                         "truncated": False}
             elif "/rules/branches/" in self.path:
                 status, body = state["rules_status"], state["rules_body"]
@@ -229,6 +265,8 @@ def test_bad_credentials_are_still_auth(github):
 def test_plan_limited_rules_with_no_pull_request_run_fail_closed(github):
     """Nothing gates the head: fail closed as ``missing`` and name the endpoint and
     status that were unavailable, instead of blaming the profile's credentials."""
+    github["base_workflows"] = [".github/workflows/nightly.yml"]
+    github["workflow_yaml"] = {".github/workflows/nightly.yml": NIGHTLY_YAML}
     github["runs"] = [
         _run(438063512, "nightly", "workflow_dispatch", "failure", 5, "2026-12-05T08:17:32Z"),
     ]
@@ -299,6 +337,60 @@ def test_workflow_added_by_the_pull_request_cannot_certify_it(github):
     assert receipt["required_source"] == "actions_runs"
     assert receipt["ignored_workflows"] == [".github/workflows/self-certify.yml"]
     assert "self-certify.yml" in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_deleting_a_pr_gating_workflow_cannot_shrink_the_required_set(github):
+    """A deleted (or renamed) workflow never runs at the head, so a set taken from the
+    runs would silently drop the requirement. The requirement comes from the base
+    commit: a head that no longer carries a PR-gating workflow fails closed."""
+    github["base_workflows"] = [".github/workflows/ci.yml", ".github/workflows/a11y.yml"]
+    github["deleted_workflows"] = [".github/workflows/a11y.yml"]
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert not done
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "missing"
+    assert receipt["required_source"] == "actions_runs"
+    assert ".github/workflows/a11y.yml" in receipt["detail"]
+    assert "cannot remove it from the required set" in receipt["detail"]
+    assert f"HTTP 403 on repos/{REPO}/rules/branches/main" in receipt["detail"]
+    assert f"repos/{REPO}/actions/runs?head_sha={SHA}" in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_modifying_a_pr_gating_workflow_is_recorded_on_the_receipt(github):
+    """A pull request that edits a workflow keeps the same path; GitHub runs the head
+    version for the required context (as it does on the rules path), so the run still
+    counts — but the receipt records the modified path for the operator."""
+    github["base_workflows"] = [".github/workflows/ci.yml"]
+    github["modified_workflows"] = [".github/workflows/ci.yml"]
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert done, receipt
+    assert receipt["required_source"] == "actions_runs"
+    assert receipt["modified_workflows"] == [".github/workflows/ci.yml"]
+
+
+@pytest.mark.platforms("posix")
+def test_base_workflow_that_cannot_gate_a_pull_request_is_not_required(github):
+    """A base workflow with only a ``workflow_dispatch`` trigger gates no pull request,
+    so it is not part of the required set and cannot refuse a green head."""
+    github["base_workflows"] = [".github/workflows/ci.yml", ".github/workflows/nightly.yml"]
+    github["workflow_yaml"] = {".github/workflows/nightly.yml": NIGHTLY_YAML}
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt = _complete(conn)
+    assert done, receipt
+    assert [check["name"] for check in receipt["checks"]] == ["CI"]
 
 
 @pytest.mark.platforms("posix")

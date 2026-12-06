@@ -72,14 +72,20 @@ plan-upgrade notice, that is an availability limit, not an identity failure. The
 receipt records it as `unavailable_endpoint` and acceptance reads the evidence it
 can — the Actions runs at the exact head SHA (`required_source: actions_runs`,
 `evidence_endpoint` naming the runs URL it read),
-where the required set is the PR-gating workflows: `pull_request`,
-`pull_request_target` and `merge_group` runs only, one entry per workflow, green
-when a run at that SHA succeeded and none completed in failure (a cancelled
-attempt is superseded evidence, not red). Only workflows that already exist on the
-PR's **base commit** count, so a workflow the pull request itself adds cannot
-certify it (the ignored paths are recorded as `ignored_workflows`); a head that no
-PR-gating run covers fails closed as `missing`. Branch-protection contexts read
-over GraphQL stay required on this path too. A refusal taken on this path names the
+where the required set is the PR-gating workflows **of the PR's base commit**:
+every workflow file there that declares `pull_request`, `pull_request_target` or
+`merge_group` is required, one entry per workflow, green when a run at that SHA
+succeeded and none completed in failure (a cancelled attempt is superseded
+evidence, not red). Reading the set from the base commit is what keeps the receipt
+honest: a workflow the pull request adds cannot certify it, and one it deletes or
+renames cannot remove a requirement — that fails closed as `missing`, naming the
+path. A PR-gating workflow whose content the pull request changed is recorded in
+`modified_workflows`; its run still counts, because GitHub runs the head version of
+the file for the required context on the rules path too, and the gate never trusts
+its own set of "whatever ran". Only workflows at the top of `.github/workflows`
+count (GitHub runs no others), reusable `workflow_call`-only workflows are never
+their own requirement, and branch-protection contexts read over GraphQL stay
+required on this path. A refusal taken on this path names the
 endpoint and HTTP status that forced the fallback, the Actions-runs endpoint the
 evidence came from and the workflow that failed or never ran, and its recovery text
 says that no credential change can help: rotating a token cannot enable a paid

@@ -102,6 +102,38 @@ def test_cross_file_teardown_undoes_a_mid_run_truststore_injection(monkeypatch):
     assert ssl_verify._CA_CONTEXTS == {}  # no truststore-backed context survives either
 
 
+def test_cross_file_teardown_leaves_a_session_that_started_injected_alone(monkeypatch):
+    """A worker whose process began with truststore injected (pm/launch.py, pm/worker.py,
+    hermes_cli.main) must keep that baseline: the cross-file reset undoes only what a *test*
+    injected, never the session's own class.
+
+    The state pinned here is the one ``_SESSION_SSL_CONTEXT is not api._original_SSLContext``
+    exists to catch: the session began on a class that is not the stdlib one, and the current
+    class is not that baseline either (something already put it back). The sibling test above
+    cannot cover it — it skips with "session started injected" in exactly that process shape.
+    """
+    import ssl
+
+    api = pytest.importorskip("truststore._api")
+    from agent import ssl_verify
+    from tests._fixtures import pooled_state_reset as reset
+
+    monkeypatch.setattr(ssl, "SSLContext", api._original_SSLContext)  # already restored to stdlib
+    monkeypatch.setattr(reset, "_SESSION_SSL_CONTEXT", api.SSLContext)  # ...but the session began here
+    monkeypatch.setattr(ssl_verify, "_installed", True)
+    cached = {("pinned", False): object()}
+    monkeypatch.setattr(ssl_verify, "_CA_CONTEXTS", dict(cached))
+
+    reset.reset_test_state_after_teardown(
+        types.SimpleNamespace(path=Path("tests/agent/test_a.py")),
+        types.SimpleNamespace(path=Path("tests/agent/test_b.py")),
+    )
+
+    assert ssl.SSLContext is api._original_SSLContext, "reset replaced a class the session owns"
+    assert ssl_verify._installed is True, "reset de-injected a session that started injected"
+    assert ssl_verify._CA_CONTEXTS == cached, "reset dropped the session's cached contexts"
+
+
 def test_cross_file_teardown_drops_check_fn_verdicts_incl_the_last_good_grace():
     """A tool probe that said True in one file (real plugin discovery found a provider) must not
     keep that tool live in the next file, whose own probe says False."""

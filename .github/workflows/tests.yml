@@ -107,10 +107,17 @@ jobs:
             test-durations-
 
       - name: Run tests
-        # Per-file isolation via scripts/run_tests.sh: each test file runs
-        # in its own freshly-spawned `python -m pytest <file>` subprocess
-        # with bounded parallelism. No xdist, no shared workers, no
-        # module-level state leakage between files.
+        # Pooled batches, not per-file isolation: scripts/run_tests_pooled.py
+        # groups up to DEFAULT_BATCH_SIZE (30) files into one freshly-spawned
+        # `python -m pytest` subprocess so interpreter startup and conftest
+        # imports amortize across the batch. Only the files needs_isolation()
+        # (scripts/run_tests_pooled.py:125) excludes — ISOLATED_FILES, or a file
+        # that reloads modules — get a subprocess of their own.
+        #
+        # A batch is a shared process: state a file leaks non-importably
+        # (singletons, contextvars, a mid-run truststore injection) reaches up
+        # to 29 other files. That is what tests/_fixtures/pooled_state_reset.py
+        # undoes at the file boundary; isolation does not cover it.
         #
         # No --files: the runner discovers the suite itself. The discovered
         # set is identical to the list the removed matrix job used to pass in.

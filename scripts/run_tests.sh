@@ -3,10 +3,12 @@
 # `pytest` directly to guarantee your local run matches CI behavior.
 #
 # What this script enforces:
-#   * Per-file isolation via scripts/run_tests_parallel.py — each test
-#     file runs in its own freshly-spawned `python -m pytest <file>`
-#     subprocess. No xdist, no shared workers, no module-level leakage
-#     between files.
+#   * Per-file isolation by default: scripts/run_tests_parallel.py gives each
+#     test file its own freshly-spawned `python -m pytest <file>` subprocess.
+#     CI sets HERMES_TEST_POOLED=1, which instead groups up to 30 files per
+#     subprocess (scripts/run_tests_pooled.py) and quarantines the files that
+#     cannot share a process. Pooled mode has no cross-file isolation by
+#     design — see the tests.yml comment before changing that assumption.
 #   * TZ=UTC, LANG=C.UTF-8, PYTHONHASHSEED=0 (deterministic)
 #   * Env vars blanked (conftest.py also does this, but this
 #     is belt-and-suspenders for anyone running pytest outside our
@@ -370,13 +372,14 @@ done
 # No credential var can leak — you'd have to explicitly add it here.
 # Never forward HERMES_RUNTIME_DIR or UV_PYTHON_INSTALL_DIR: under a faked HOME
 # they point at the account's shared stores (see _account_tool_store).
-echo "▶ running per-file parallel test suite via run_tests_parallel.py"
-echo "  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)"
+echo "▶ running the test suite via run_tests_parallel.py"
+echo "  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env; per-file unless HERMES_TEST_POOLED=1)"
 
 cd "$REPO_ROOT"
 
 # ── Pre-compile .pyc bytecode cache ─────────────────────────────────────────
-# Each test file runs in its own subprocess via run_tests_parallel.py.
+# Each subprocess covers one file, or one pooled batch when
+# HERMES_TEST_POOLED=1 (scripts/run_tests_pooled.py).
 # Pre-building the bytecode cache once here (instead of each subprocess
 # compiling on first import) avoids redundant work across ~2000 processes.
 # Uses git to list tracked .py files (skips venv, node_modules, etc); which

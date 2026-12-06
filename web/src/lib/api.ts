@@ -9,7 +9,7 @@ const mutateSessionHttp = createDashboardSessionMutations(fetchJSON);
 
 import type { AuxiliaryModelsResponse, ModelAssignmentResponse } from "./api-aux";
 import type { StatusResponse } from "./api-status";
-import type { ProfileCreateResponse } from "./api-profiles";
+import type { ProfileCreateResponse, ProfilesResponse } from "./api-profiles";
 import type {
   AgentPluginUpdateResponse,
   AgentPluginsUpdateAllResponse,
@@ -2085,16 +2085,6 @@ export interface ProfileInfo {
   distribution_version: string | null;
   distribution_source: string | null;
   has_alias: boolean;
-}
-
-export type ProfilesSource = "canonical" | "filesystem_fallback";
-
-export interface ProfilesResponse {
-  profiles: ProfileInfo[];
-  provenance: {
-    source: ProfilesSource;
-    degraded: boolean;
-  };
 }
 
 export interface ModelsAnalyticsModelEntry {

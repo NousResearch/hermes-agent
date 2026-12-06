@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +65,55 @@ def test_stdio_server_spawns_when_yaml_persists_args_as_a_string(hermes_home, ar
 
     assert "quoted" in mcp_servers_ready()
     assert _call("mcp__quoted__echo", {"text": "hi"})["result"] == "beta:hi"
+
+
+def _npx_cache_entry(tmp_path: Path, package: str) -> Path:
+    """Lay out an npm ``_npx`` cache entry with one executable bin for *package*."""
+    root = tmp_path / ".npm" / "_npx" / "abc123"
+    (root / "node_modules" / package).mkdir(parents=True)
+    (root / "package.json").write_text(json.dumps({"dependencies": {package: "^1.0.0"}}), encoding="utf-8")
+    (root / "node_modules" / package / "package.json").write_text(
+        json.dumps({"name": package, "bin": {package: "i.js"}}), encoding="utf-8"
+    )
+    bindir = root / "node_modules" / ".bin"
+    bindir.mkdir(parents=True)
+    target = bindir / (package + (".cmd" if os.name == "nt" else ""))
+    target.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+    target.chmod(0o755)
+    return target
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["-y", "mcp-linear", "--port", "7"],
+        '["-y", "mcp-linear", "--port", "7"]',
+        "['-y', 'mcp-linear', '--port', '7']",
+        "-y mcp-linear --port 7",
+    ],
+)
+def test_preflight_checks_normalized_args_before_npx_cache_swap(tmp_path: Path, monkeypatch, rejected: bool, args) -> None:
+    """The malware check sees the normalized original package; only a clean verdict reaches the cached bin (#79519)."""
+    from tools.mcp import transport as mcp_transport
+    from tools.mcp.connection import _preflight_stdio_command
+
+    monkeypatch.setenv("npm_config_cache", str(tmp_path / ".npm"))
+    target = _npx_cache_entry(tmp_path, "mcp-linear")
+    seen: list[tuple[str, list[str]]] = []
+
+    def verdict(command: str, arguments: list[str]) -> str | None:
+        seen.append((command, list(arguments)))
+        return "malicious package" if rejected else None
+
+    monkeypatch.setattr(mcp_transport, "check_package_for_malware", verdict)
+
+    if rejected:
+        with pytest.raises(ValueError, match="malicious package"):
+            asyncio.run(_preflight_stdio_command("server", "npx", args))
+    else:
+        assert asyncio.run(_preflight_stdio_command("server", "npx", args)) == (str(target), ["--port", "7"])
+    assert seen == [("npx", ["-y", "mcp-linear", "--port", "7"])]
 
 
 def test_stdio_boot_discovery_execution_and_shutdown(hermes_home, tmp_path: Path) -> None:

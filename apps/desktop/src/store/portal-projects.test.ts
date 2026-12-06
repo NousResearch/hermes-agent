@@ -826,31 +826,62 @@ describe('portal-projects store', () => {
         nextCursor: 'cur-1',
         repos: [
           {
-            groups: [{ sessions: [makeSessionInfo({ id: 's-head', last_active: 500, title: 'Fresh head from fetch' })] }],
+            groups: [
+              {
+                sessions: [
+                  makeSessionInfo({ id: 's-head', last_active: 500, title: 'Fresh head from fetch' }),
+                  // Compressed chat `s-tail-tip` rotated onto page 1 under a new tip id sharing `_lineage_root_id`.
+                  makeSessionInfo({
+                    _lineage_ids: ['s-tail-root', 's-tail-tip', 's-tail-tip-v2'],
+                    _lineage_root_id: 's-tail-root',
+                    id: 's-tail-tip-v2',
+                    last_active: 450,
+                    title: 'Compressed chat new tip'
+                  })
+                ]
+              }
+            ],
             name: 'repo'
           }
         ],
         sessionCount: 5,
-        sessionIds: ['s-head'],
+        sessionIds: ['s-head', 's-tail-tip-v2'],
         shelfSessions: []
       }
     })
     await fetchPortalProjectSessions(owner, 'proj-paged', { force: true })
 
-    // Paged fetchPortalProjectSessions likewise fences `s-head` while preserving carried `s-tail-tip`/`s-tail-root`.
+    // Only the new compressed tip survives in `sessions` (the old `s-tail-tip` copy is dropped by lineage match),
+    // and both the new and old tip/root identities are now fenced while unrelated carried rows stay eligible.
+    const afterFetch = $portalProjectSessions.get()[portalProjectCacheKey(owner, 'proj-paged')]
+    const afterFetchIds = (afterFetch?.sessions ?? []).map(row => row.id)
+    expect(afterFetchIds).toContain('s-tail-tip-v2')
+    expect(afterFetchIds).not.toContain('s-tail-tip')
     expect(
       isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, { projectId: 'proj-paged', sessionId: 's-head' })
     ).toBe(false)
     expect(
       isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
         projectId: 'proj-paged',
+        sessionId: 's-tail-tip-v2'
+      })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
         sessionId: 's-tail-tip'
       })
-    ).toBe(true)
+    ).toBe(false)
     expect(
       isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
         projectId: 'proj-paged',
         sessionId: 's-tail-root'
+      })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-pinned-tail'
       })
     ).toBe(true)
   })

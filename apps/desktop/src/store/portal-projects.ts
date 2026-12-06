@@ -718,6 +718,14 @@ function isCachedPortalRowRemoved(
   )
 }
 
+function collectRowIdentityIds(rows: readonly SessionInfo[]): Set<string> {
+  return new Set(rows.flatMap(row => tombstoneRowIds(row)).filter(Boolean))
+}
+
+function rowSharesIdentity(row: SessionInfo, ids: ReadonlySet<string>): boolean {
+  return tombstoneRowIds(row).some(id => Boolean(id) && ids.has(id))
+}
+
 /** Single pure reducer for first-page paged merges (used by both `projects.tree` and forced
  *  `projects.project_sessions` head refreshes). Drops locally removed rows across tombstone clears,
  *  drops stale tails when backend totals shrink externally, and resets to page 1 + fresh cursor when
@@ -731,7 +739,7 @@ function mergePagedPortalProjectHead(
   const shelfSessions = input.shelfSessions.filter(
     row => !isCachedPortalRowRemoved(row, removedNow, input.removalSnapshot)
   )
-  const freshIds = new Set(freshRows.map(row => row.id))
+  const freshIds = collectRowIdentityIds(freshRows)
   const prevRows = prev?.sessions ?? []
   const prevSnapshot = prev?.tailRemovalSnapshot
   const hadLoadedTail = prevRows.length > freshRows.length
@@ -739,8 +747,8 @@ function mergePagedPortalProjectHead(
     ? prevRows.filter(row => !isCachedPortalRowRemoved(row, removedNow, prevSnapshot))
     : []
   const locallyRemovedCount = hadLoadedTail ? prevRows.length - survivingPrev.length : 0
-  const prevIds = new Set(survivingPrev.map(row => row.id))
-  const overlapsPrev = freshRows.some(row => prevIds.has(row.id))
+  const prevIds = collectRowIdentityIds(survivingPrev)
+  const overlapsPrev = freshRows.some(row => rowSharesIdentity(row, prevIds))
   const contiguous = !input.hasMore || overlapsPrev
   const unexpectedShrink =
     prev !== undefined && input.freshSessionCount < Math.max(0, prev.sessionCount - locallyRemovedCount)
@@ -757,7 +765,7 @@ function mergePagedPortalProjectHead(
   const olderTail =
     hadLoadedTail && contiguous && !unexpectedShrink
       ? survivingPrev
-          .filter(row => !freshIds.has(row.id))
+          .filter(row => !rowSharesIdentity(row, freshIds))
           .map(row => {
             for (const id of tombstoneRowIds(row)) {
               const refreshed = freshShelfByIdentity.get(id)

@@ -543,6 +543,118 @@ describe('executeFileRename and inline rename lifecycle', () => {
       expect($previewTabs.get().find(tab => tab.id === 'file:/srv/shared.txt#unstamped')?.target.path).toBe(
         '/srv/shared.txt'
       )
+
+      // Case 3 (A1): Primary connection with NO explicit `profile` switches preview scopes mid-flight.
+      // Must retarget the original `work` bucket and leave `personal`'s same-path tab untouched.
+      let resolveNoProfileRename!: (value: { ok: boolean; path: string }) => void
+      api.mockImplementationOnce(
+        () =>
+          new Promise<{ ok: boolean; path: string }>(resolve => {
+            resolveNoProfileRename = resolve
+          })
+      )
+      setPreviewScope('work')
+      $previewTabs.set([])
+      $connection.set({ connectionId: 'gw-a', mode: 'remote' } as never)
+      openPreview({
+        kind: 'file',
+        label: 'notes.txt',
+        language: 'text',
+        path: '/srv/notes.txt',
+        previewKind: 'text',
+        source: '/srv/notes.txt',
+        url: 'file:///srv/notes.txt'
+      })
+      const noProfileRename = executeFileRename('/srv/notes.txt', 'notes-v2.txt')
+
+      setPreviewScope('personal')
+      $previewTabs.set([
+        {
+          connectionId: 'gw-a',
+          id: 'file:/srv/notes.txt#personal',
+          target: {
+            kind: 'file',
+            label: 'notes.txt',
+            language: 'text',
+            path: '/srv/notes.txt',
+            previewKind: 'text',
+            source: '/srv/notes.txt',
+            url: 'file:///srv/notes.txt'
+          }
+        }
+      ])
+      resolveNoProfileRename({ ok: true, path: '/srv/notes-v2.txt' })
+      await expect(noProfileRename).resolves.toBe('/srv/notes-v2.txt')
+
+      expect($previewTabs.get()[0]?.target.path).toBe('/srv/notes.txt')
+      setPreviewScope('work')
+      expect($previewTabs.get()[0]?.target.path).toBe('/srv/notes-v2.txt')
+
+      // Case 4 (A2): Legacy connection with NO `connectionId` switches to a stamped connection on the
+      // same profile mid-flight — must retarget only the legacy tab, never the new connection's stamped tab.
+      let resolveLegacyRename!: (value: { ok: boolean; path: string }) => void
+      api.mockImplementationOnce(
+        () =>
+          new Promise<{ ok: boolean; path: string }>(resolve => {
+            resolveLegacyRename = resolve
+          })
+      )
+      setPreviewScope('default')
+      $previewTabs.set([])
+      $connection.set({ baseUrl: 'http://legacy-gw', mode: 'remote', profile: 'default' } as never)
+      openPreview({
+        kind: 'file',
+        label: 'legacy.txt',
+        language: 'text',
+        path: '/srv/legacy.txt',
+        previewKind: 'text',
+        source: '/srv/legacy.txt',
+        url: 'file:///srv/legacy.txt'
+      })
+      const legacyRename = executeFileRename('/srv/legacy.txt', 'legacy-v2.txt')
+
+      $connection.set({ connectionId: 'gw-b', mode: 'remote', profile: 'default' } as never)
+      $previewTabs.set([
+        ...$previewTabs.get(),
+        {
+          connectionId: 'gw-b',
+          id: 'file:/srv/legacy.txt#gw-b',
+          target: {
+            kind: 'file',
+            label: 'legacy.txt',
+            language: 'text',
+            path: '/srv/legacy.txt',
+            previewKind: 'text',
+            source: '/srv/legacy.txt',
+            url: 'file:///srv/legacy.txt'
+          }
+        }
+      ])
+      resolveLegacyRename({ ok: true, path: '/srv/legacy-v2.txt' })
+      await expect(legacyRename).resolves.toBe('/srv/legacy-v2.txt')
+
+      expect($previewTabs.get().find(tab => !tab.connectionId)?.target.path).toBe('/srv/legacy-v2.txt')
+      expect($previewTabs.get().find(tab => tab.id === 'file:/srv/legacy.txt#gw-b')?.target.path).toBe(
+        '/srv/legacy.txt'
+      )
+
+      // Case 5 (A5): Caller omitting `scope` queues behind a save lock and switches connections before
+      // acquiring the lock — rename must reject instead of renaming on the newly active connection.
+      const { withFileSaveLock } = await import('./file-actions')
+      let releaseBlockingSave!: () => void
+      $connection.set({ connectionId: 'gw-a', mode: 'remote', profile: 'default' } as never)
+      const saveHold = withFileSaveLock('connection:gw-a:default', '/srv/queued.txt', () => {
+        return new Promise<void>(resolve => {
+          releaseBlockingSave = resolve
+        })
+      })
+      const queuedRename = executeFileRename('/srv/queued.txt', 'queued-v2.txt')
+      const callsBeforeSwitch = api.mock.calls.length
+      $connection.set({ connectionId: 'gw-b', mode: 'remote', profile: 'default' } as never)
+      releaseBlockingSave()
+      await saveHold
+      await expect(queuedRename).rejects.toThrow('Workspace connection changed while renaming')
+      expect(api.mock.calls.length).toBe(callsBeforeSwitch)
     } finally {
       setPreviewScope('work')
       $previewTabs.set([])

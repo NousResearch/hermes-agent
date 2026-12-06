@@ -50,12 +50,11 @@ import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { cn } from '@/lib/utils'
 import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
 import {
-  getPreviewRenameSeq,
+  isPreviewTargetRetargeted,
   isRenamedPreviewTarget,
   markPreviewTabMissing,
   openPreview,
-  type PreviewTarget,
-  wasPreviewPathRenamedSince
+  type PreviewTarget
 } from '@/store/preview'
 import { setPreviewDirty } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
@@ -758,18 +757,19 @@ class FileRenamedDuringSaveError extends Error {
 
 async function runCoordinatedFileSave(options: {
   baseline: string
-  draft: string
+  draftRef: React.RefObject<string>
   filePath: string
   filePathRef: React.RefObject<string>
   force: boolean
   saveScope: string
   saveScopeChangedMessage: string
+  saveTarget: PreviewTarget
   sessionId?: string
-}): Promise<'conflict' | 'saved'> {
-  const { baseline, draft, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, sessionId } = options
+}): Promise<{ kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
+  const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId } =
+    options
   const saveCacheKey = desktopFsCacheKey()
   const startFileRenameSeq = getFileRenameSeq()
-  const startPreviewRenameSeq = getPreviewRenameSeq()
 
   const requireEditorOwner = () => {
     if (fileEditScopeKey() !== saveScope) {
@@ -780,8 +780,8 @@ async function runCoordinatedFileSave(options: {
   const requirePathUnchanged = () => {
     if (
       filePathRef.current !== filePath ||
-      wasFilePathRenamedSince(startFileRenameSeq, saveCacheKey, filePath) ||
-      wasPreviewPathRenamedSince(startPreviewRenameSeq, filePath)
+      isPreviewTargetRetargeted(saveTarget) ||
+      wasFilePathRenamedSince(startFileRenameSeq, saveCacheKey, filePath)
     ) {
       throw new FileRenamedDuringSaveError()
     }
@@ -803,7 +803,7 @@ async function runCoordinatedFileSave(options: {
         requirePathUnchanged()
 
         if (!current.binary && (current.text ?? '') !== baseline) {
-          return 'conflict'
+          return { kind: 'conflict' }
         }
       } catch (error) {
         if (error instanceof FileRenamedDuringSaveError || (error instanceof Error && error.message === saveScopeChangedMessage)) {
@@ -816,10 +816,14 @@ async function runCoordinatedFileSave(options: {
     // Also guards Overwrite and catches any rename that happened while readTextPreview waited.
     requireEditorOwner()
     requirePathUnchanged()
-    await writeDesktopFileText(filePath, draft, { sessionId })
+
+    // Sample the live draft immediately before writing so keystrokes typed
+    // during a slow conflict read are included in the saved bytes.
+    const writtenDraft = draftRef.current
+    await writeDesktopFileText(filePath, writtenDraft, { sessionId })
     requirePathUnchanged()
 
-    return 'saved'
+    return { kind: 'saved', writtenDraft }
   })
 }
 
@@ -1171,32 +1175,39 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     setSaveError(null)
 
     const savePath = filePath
-    const draft = draftRef.current
 
     try {
       const outcome = await runCoordinatedFileSave({
         baseline: baselineRef.current,
-        draft,
+        draftRef,
         filePath: savePath,
         filePathRef,
         force,
         saveScope: editorScopeRef.current,
         saveScopeChangedMessage: t.preview.saveScopeChanged,
+        saveTarget: target,
         sessionId
       })
 
-      if (outcome === 'conflict') {
+      if (outcome.kind === 'conflict') {
         setConflict(true)
 
         return
       }
 
-      baselineRef.current = draft
-      setDirty(false)
+      baselineRef.current = outcome.writtenDraft
       setConflict(false)
-      setEditing(false)
       notifyWorkspaceChanged()
-      setSelfReload(n => n + 1)
+
+      // Keep the editor open and dirty if the user typed additional edits while
+      // the write request was in flight, so those keystrokes are never dropped.
+      if (draftRef.current !== outcome.writtenDraft) {
+        setDirty(true)
+      } else {
+        setDirty(false)
+        setEditing(false)
+        setSelfReload(n => n + 1)
+      }
     } catch (error) {
       if (error instanceof FileRenamedDuringSaveError && filePathRef.current === savePath) {
         renameAbortErrorRef.current = true

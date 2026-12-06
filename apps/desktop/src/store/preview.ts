@@ -312,6 +312,10 @@ export function setPreviewScope(scope: string) {
   applyPreviewScope(next)
 }
 
+export function getPreviewScope(): string {
+  return viewKey
+}
+
 /** Swap the view onto `next`'s bucket (legacy tabs ride along into it). Split
  *  from `setPreviewScope` so `adoptPersistedBrowserTab` can force a re-home
  *  onto the bucket a persisted tab lives in — the same-key early return above
@@ -957,6 +961,11 @@ export function setPreviewRenderMode(tabId: string, renderMode: PreviewRenderMod
 }
 
 export interface PreviewRenameOwnerScope {
+  /** Exact tab ids captured for the origin scope before the rename request was
+   *  sent. Used when the user switched away mid-flight so background retargeting
+   *  never touches tabs opened on another connection (including legacy
+   *  connections that have no `connectionId`). */
+  allowedTabIds?: ReadonlySet<RightRailTabId>
   connectionId?: string
   /** True only when the renamed connection/profile is still the window's active
    *  foreground scope. When false (the user switched away while the rename was
@@ -981,35 +990,14 @@ let silentPreviewTabUpdate = false
  *  intact across an in-place rename instead of discarding unsaved text. */
 const renamedFromByTarget = new WeakMap<PreviewTarget, string>()
 
-const MAX_RECENT_PREVIEW_RENAMES = 64
-let previewRenameSeq = 0
-const recentPreviewRenames: Array<{ oldNorm: string; seq: number }> = []
+/** Tracks specific old `PreviewTarget` instances replaced by `retargetPreviewTabsForRename`
+ *  so an in-flight `LocalFilePreview` save can detect that its own tab was retargeted
+ *  even before React commits the re-render, without invalidating same-path saves on
+ *  other connections or profiles. */
+const retargetedOldTargets = new WeakSet<PreviewTarget>()
 
-export function getPreviewRenameSeq(): number {
-  return previewRenameSeq
-}
-
-export function wasPreviewPathRenamedSince(sinceSeq: number, filePath: string): boolean {
-  if (previewRenameSeq === sinceSeq) {
-    return false
-  }
-
-  const oldest = recentPreviewRenames[0]
-
-  if (oldest && sinceSeq < oldest.seq - 1) {
-    return true
-  }
-
-  const candidate = stripTrailingRenameSeparator(filePath)
-
-  if (!candidate) {
-    return false
-  }
-
-  return recentPreviewRenames.some(
-    entry =>
-      entry.seq > sinceSeq && (candidate === entry.oldNorm || isRenamedDescendantPath(candidate, entry.oldNorm))
-  )
+export function isPreviewTargetRetargeted(target: PreviewTarget): boolean {
+  return retargetedOldTargets.has(target)
 }
 
 /** True while a background metadata rewrite (such as retargeting an open file
@@ -1059,19 +1047,29 @@ function sessionConnectionId(sessionId: null | string | undefined): string | und
 function tabMatchesRenameConnection(
   tab: PreviewTab,
   targetConnectionId: string | undefined,
-  allowUnownedForeground: boolean
+  allowUnownedForeground: boolean,
+  allowedTabIds?: ReadonlySet<RightRailTabId>
 ): boolean {
-  if (!targetConnectionId) {
-    return true
+  if (!allowUnownedForeground && allowedTabIds && !allowedTabIds.has(tab.id)) {
+    return false
   }
 
   const ownerConnection = sessionConnectionId(tab.sessionId)
+  const stamped = tab.connectionId?.trim()
+
+  if (!targetConnectionId) {
+    if (allowUnownedForeground) {
+      return true
+    }
+
+    // Legacy connection without an id switched away before completion: never
+    // treat missing connectionId as a wildcard over another connection's tabs.
+    return Boolean(allowedTabIds?.has(tab.id)) && !ownerConnection && !stamped
+  }
 
   if (ownerConnection) {
     return ownerConnection === targetConnectionId
   }
-
-  const stamped = tab.connectionId?.trim()
 
   if (stamped) {
     return stamped === targetConnectionId
@@ -1096,6 +1094,47 @@ function tabMatchesRenameConnection(
   }
 
   return true
+}
+
+/** Snapshot the ids of preview tabs currently matching `oldPath` (or its
+ *  descendants) for `ownerScope` before issuing an async rename request. */
+export function findPreviewTabIdsForRename(
+  oldPath: string,
+  ownerScope?: Pick<PreviewRenameOwnerScope, 'connectionId' | 'profile'>
+): ReadonlySet<RightRailTabId> {
+  const oldNorm = stripTrailingRenameSeparator(oldPath)
+
+  if (!oldNorm) {
+    return new Set()
+  }
+
+  const targetProfileKey = ownerScope?.profile ? normalizeProfileKey(ownerScope.profile) || 'default' : viewKey
+  const isViewBucket = targetProfileKey === viewKey
+  const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
+  const tabs = isViewBucket ? $previewTabs.get() : (tabsByProfile[targetProfileKey] ?? [])
+  const ids = new Set<RightRailTabId>()
+
+  for (const tab of tabs) {
+    if (tab.target.kind !== 'file') {
+      continue
+    }
+
+    if (!targetConnectionId && (sessionConnectionId(tab.sessionId) || tab.connectionId?.trim())) {
+      continue
+    }
+
+    if (!tabMatchesRenameConnection(tab, targetConnectionId, isViewBucket)) {
+      continue
+    }
+
+    const key = canonicalFileKey(tab.target)
+
+    if (key === oldNorm || isRenamedDescendantPath(key, oldNorm)) {
+      ids.add(tab.id)
+    }
+  }
+
+  return ids
 }
 
 /** Apply asynchronously prepared metadata (such as a remote HTML `dataUrl` fetched
@@ -1217,6 +1256,7 @@ function retargetSinglePreviewTab(
   }
 
   renamedFromByTarget.set(nextTarget, tab.target.path || key)
+  retargetedOldTargets.add(tab.target)
 
   return {
     nextTab: { ...tab, target: nextTarget },
@@ -1252,7 +1292,10 @@ export function retargetPreviewTabsForRename(
   let changed = false
 
   const next = current.map(tab => {
-    if (tab.target.kind !== 'file' || !tabMatchesRenameConnection(tab, targetConnectionId, allowUnownedForeground)) {
+    if (
+      tab.target.kind !== 'file' ||
+      !tabMatchesRenameConnection(tab, targetConnectionId, allowUnownedForeground, ownerScope?.allowedTabIds)
+    ) {
       return tab
     }
 
@@ -1272,13 +1315,6 @@ export function retargetPreviewTabsForRename(
   })
 
   if (changed) {
-    previewRenameSeq += 1
-    recentPreviewRenames.push({ oldNorm, seq: previewRenameSeq })
-
-    if (recentPreviewRenames.length > MAX_RECENT_PREVIEW_RENAMES) {
-      recentPreviewRenames.shift()
-    }
-
     if (isViewBucket) {
       silentPreviewTabUpdate = true
 

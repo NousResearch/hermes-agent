@@ -16,7 +16,13 @@ import { prepareRemoteHtmlTarget } from '@/lib/local-preview'
 import { downloadGatewayFileWithFeedback } from '@/lib/media'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import { notify, notifyError } from '@/store/notifications'
-import { applyPreparedPreviewTarget, retargetPreviewTabsForRename } from '@/store/preview'
+import {
+  applyPreparedPreviewTarget,
+  findPreviewTabIdsForRename,
+  getPreviewScope,
+  retargetPreviewTabsForRename
+} from '@/store/preview'
+import { normalizeProfileKey } from '@/store/profile'
 import { $connection } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
@@ -293,6 +299,12 @@ export async function executeFileRename(
   scope?: DesktopFsOperationScope
 ): Promise<string> {
   const resolvedScope = scope ?? captureDesktopFsOperationScope()
+  // Capture the preview profile bucket before queuing so a primary connection
+  // without an explicit `profile` still retargets its original bucket if the
+  // user switches profiles while the rename is in flight.
+  const originProfileKey = resolvedScope.profile
+    ? normalizeProfileKey(resolvedScope.profile) || 'default'
+    : getPreviewScope()
   const targetHint = siblingRenameTarget(path, newName)
   const lockPaths = targetHint ? [path, targetHint] : [path]
 
@@ -300,12 +312,19 @@ export async function executeFileRename(
     resolvedScope.cacheKey,
     lockPaths,
     async () => {
-      const nextPath = await renameDesktopPath(path, newName, scope)
+      // Snapshot the origin scope's matching tab ids right before issuing the
+      // request (and pass `resolvedScope` so a queued rename rejects cleanly if
+      // the user already switched connections/profiles while waiting behind a save).
+      const originTabIds = findPreviewTabIdsForRename(path, {
+        connectionId: resolvedScope.connectionId,
+        profile: originProfileKey
+      })
+      const nextPath = await renameDesktopPath(path, newName, resolvedScope)
       recordCommittedFileRename(resolvedScope.cacheKey, path)
 
       const activeConnection = $connection.get()
       const currentActiveKey = desktopFsCacheKey(activeConnection)
-      const activeScope = resolvedScope.cacheKey === currentActiveKey
+      const activeScope = resolvedScope.cacheKey === currentActiveKey && getPreviewScope() === originProfileKey
       const isRemote = resolvedScope.mode === 'remote'
 
       // Always retarget the original owner's stored preview tabs after the server
@@ -314,9 +333,10 @@ export async function executeFileRename(
       // pre-rename paths. Only foreground refresh and HTML preparation depend on
       // the currently active connection/profile.
       const pending = retargetPreviewTabsForRename(path, nextPath, {
-        connectionId: resolvedScope.connectionId ?? (activeScope ? activeConnection?.connectionId : undefined),
+        allowedTabIds: originTabIds,
+        connectionId: resolvedScope.connectionId,
         isActiveScope: activeScope,
-        profile: resolvedScope.profile ?? (activeScope ? activeConnection?.profile : undefined),
+        profile: originProfileKey,
         remote: isRemote
       })
 

@@ -650,6 +650,197 @@ it('coordinates concurrent save and rename so neither recreates the old file nor
       expect(files.has('/workspace/direct.txt')).toBe(false)
       expect(editor.dom.isConnected).toBe(true)
       expect(editor.state.doc.toString()).toBe('direct draft')
+      cleanup()
+    }
+
+    // Scenario 4 (A3): Gateway A's switched-away rename completing while Gateway B saves its own
+    // same-path file must NOT falsely abort Gateway B's save.
+    {
+      const filesB = new Map<string, string>([['/workspace/shared.txt', 'initial-b']])
+      const writesB: Array<{ content: string; path: string }> = []
+      let releaseRenameA!: () => void
+      let readCountB = 0
+      let releaseReadB!: () => void
+
+      vi.stubGlobal('hermesDesktop', {
+        api: async (request: HermesApiRequest) => {
+          if (request.path === '/api/fs/rename') {
+            await new Promise<void>(resolve => {
+              releaseRenameA = resolve
+            })
+
+            return { ok: true, path: '/workspace/shared-renamed.txt' }
+          }
+
+          if (request.path.startsWith('/api/fs/read-text?')) {
+            readCountB += 1
+
+            if (readCountB === 2) {
+              await new Promise<void>(resolve => {
+                releaseReadB = resolve
+              })
+            }
+
+            return { binary: false, path: '/workspace/shared.txt', text: filesB.get('/workspace/shared.txt')!, truncated: false }
+          }
+
+          if (request.path === '/api/fs/write-text') {
+            const body = request.body as { content: string; path: string }
+            writesB.push(body)
+            filesB.set(body.path, body.content)
+
+            return { path: body.path }
+          }
+
+          if (request.path.startsWith('/api/fs/git-root?')) {
+            return { root: null }
+          }
+
+          throw new Error(`Unexpected request: ${request.path}`)
+        }
+      })
+
+      $connection.set({ connectionId: 'gateway-a', mode: 'remote', profile: 'default' } as HermesConnection)
+      setApiRequestConnection('gateway-a')
+      setApiRequestProfile('default')
+      $previewTabs.set([])
+      openPreview(
+        {
+          kind: 'file',
+          label: 'shared.txt',
+          language: 'text',
+          path: '/workspace/shared.txt',
+          previewKind: 'text',
+          source: '/workspace/shared.txt',
+          url: 'file:///workspace/shared.txt'
+        },
+        'sess-a',
+        null,
+        'default',
+        'gateway-a'
+      )
+      const renameA = executeFileRename('/workspace/shared.txt', 'shared-renamed.txt')
+      await vi.waitFor(() => expect(releaseRenameA).toBeTypeOf('function'))
+
+      // Switch to Gateway B and begin saving Gateway B's own `/workspace/shared.txt`.
+      $connection.set({ connectionId: 'gateway-b', mode: 'remote', profile: 'default' } as HermesConnection)
+      setApiRequestConnection('gateway-b')
+      openPreview(
+        {
+          kind: 'file',
+          label: 'shared.txt',
+          language: 'text',
+          path: '/workspace/shared.txt',
+          previewKind: 'text',
+          source: '/workspace/shared.txt',
+          url: 'file:///workspace/shared.txt'
+        },
+        'sess-b',
+        null,
+        'default',
+        'gateway-b'
+      )
+      const tabB = $previewTabs.get().find(tab => tab.connectionId === 'gateway-b')!
+      const renderedB = render(<LocalFilePreview reloadKey={0} target={tabB.target} />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      const editorB = EditorView.findFromDOM(renderedB.container.querySelector('.cm-content')!)!
+      act(() => editorB.dispatch({ changes: { from: 0, to: editorB.state.doc.length, insert: 'updated-b' } }))
+
+      fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+      await vi.waitFor(() => expect(releaseReadB).toBeTypeOf('function'))
+
+      // Gateway A's rename finishes while Gateway B's conflict read is pending.
+      releaseRenameA()
+      await expect(renameA).resolves.toBe('/workspace/shared-renamed.txt')
+      expect($previewTabs.get().find(tab => tab.connectionId === 'gateway-a')?.target.path).toBe(
+        '/workspace/shared-renamed.txt'
+      )
+
+      // Gateway B's save must succeed cleanly.
+      releaseReadB()
+      await screen.findByRole('button', { name: 'Edit' })
+      expect(writesB).toEqual([{ content: 'updated-b', path: '/workspace/shared.txt' }])
+      cleanup()
+    }
+
+    // Scenario 5 (A4): Keystrokes typed during a slow conflict read are included in the write,
+    // and keystrokes typed while the write itself is in flight keep the editor open and dirty.
+    {
+      const files = new Map<string, string>([['/workspace/live.txt', 'initial']])
+      const writes: Array<{ content: string; path: string }> = []
+      let readCount = 0
+      let releaseRead!: () => void
+      let releaseWrite!: () => void
+
+      vi.stubGlobal('hermesDesktop', {
+        api: async (request: HermesApiRequest) => {
+          if (request.path.startsWith('/api/fs/read-text?')) {
+            readCount += 1
+
+            if (readCount === 2) {
+              await new Promise<void>(resolve => {
+                releaseRead = resolve
+              })
+            }
+
+            return { binary: false, path: '/workspace/live.txt', text: files.get('/workspace/live.txt')!, truncated: false }
+          }
+
+          if (request.path === '/api/fs/write-text') {
+            const body = request.body as { content: string; path: string }
+            await new Promise<void>(resolve => {
+              releaseWrite = resolve
+            })
+            writes.push(body)
+            files.set(body.path, body.content)
+
+            return { path: body.path }
+          }
+
+          if (request.path.startsWith('/api/fs/git-root?')) {
+            return { root: null }
+          }
+
+          throw new Error(`Unexpected request: ${request.path}`)
+        }
+      })
+
+      $connection.set(origin)
+      setApiRequestConnection('gateway-a')
+      setApiRequestProfile('default')
+      $previewTabs.set([])
+      openPreview({
+        kind: 'file',
+        label: 'live.txt',
+        language: 'text',
+        path: '/workspace/live.txt',
+        previewKind: 'text',
+        source: '/workspace/live.txt',
+        url: 'file:///workspace/live.txt'
+      })
+
+      const tab = $previewTabs.get()[0]!
+      const rendered = render(<LocalFilePreview reloadKey={0} target={tab.target} />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
+      act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'before-read' } }))
+
+      fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+      await vi.waitFor(() => expect(releaseRead).toBeTypeOf('function'))
+
+      // Type while the conflict read is in flight — must be included in the write.
+      act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'typed-during-read' } }))
+      releaseRead()
+      await vi.waitFor(() => expect(releaseWrite).toBeTypeOf('function'))
+
+      // Type MORE while the write itself is in flight — editor must stay open & dirty instead of closing.
+      act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'typed-during-write' } }))
+      releaseWrite()
+
+      await vi.waitFor(() => expect(writes).toEqual([{ content: 'typed-during-read', path: '/workspace/live.txt' }]))
+      expect(editor.dom.isConnected).toBe(true)
+      expect(editor.state.doc.toString()).toBe('typed-during-write')
+      expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
     }
   } finally {
     cleanup()

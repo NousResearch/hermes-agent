@@ -173,7 +173,8 @@ def _resolve_worktree_base(repo_root: str, fetch_timeout: float = 5,
     """Resolve the freshest base ref to branch a new worktree from -> ``(base_ref, banner_label)``.
 
     Local ``HEAD`` can lag the remote by hundreds of commits, so try in order: (1) the current
-    branch's upstream, refreshed; (2) the remote default branch (``origin/HEAD``), refreshed;
+    branch's upstream, refreshed; (2) the remote default branch (``origin/HEAD``, else asked of the
+    remote, else a cached ``origin/main``/``origin/master``), refreshed;
     (3) local ``HEAD``. The fetch is skipped when ``FETCH_HEAD`` is younger than
     *freshness_window* s, capped at *fetch_timeout*, and never retried: on failure the cached
     remote-tracking ref is used (the pre-push stale-base gate backstops genuine staleness).
@@ -247,6 +248,11 @@ def _resolve_worktree_base(repo_root: str, fetch_timeout: float = 5,
                     if _branch and _branch != "(unknown)":
                         default_ref = "origin/" + _branch
                     break
+        if not default_ref:
+            # Remote unreachable (offline, or auth a non-interactive git cannot answer) and origin/HEAD
+            # never recorded (a repo pushed from `git init` instead of cloned): the conventional default
+            # branch's tracking ref is still a far better base than whatever branch is checked out.
+            default_ref = next((ref for ref in ("origin/main", "origin/master") if _ref_exists(ref)), "")
         if default_ref and "/" in default_ref:
             remote, branch = default_ref.split("/", 1)
             return _refresh(remote, branch, default_ref)

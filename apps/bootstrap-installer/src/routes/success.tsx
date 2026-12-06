@@ -66,12 +66,8 @@ export default function Success() {
       />
 
       {installGatewayService && !error && (
-        <p className="m-0 inline-flex items-center gap-2 font-mono text-xs text-muted-foreground">
-          <span
-            aria-hidden
-            className="size-1.5 shrink-0 rounded-full bg-emerald-500 dark:bg-emerald-400 dark:shadow-[0_0_8px_rgba(52,211,153,0.55)]"
-          />
-          <span>Starts at login &middot; mobile, messaging, and routines stay connected</span>
+        <p className="m-0 font-mono text-xs text-muted-foreground">
+          Starts at login &middot; mobile, messaging, and routines stay connected
         </p>
       )}
 

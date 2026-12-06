@@ -43,19 +43,8 @@ export default function Welcome() {
         htmlFor={autostartId}
       >
         <span className="flex min-w-0 flex-col gap-0.5">
-          <span
-            className="flex items-center gap-2 text-[13px] font-medium leading-snug text-foreground"
-            id={`${autostartId}-title`}
-          >
-            <span
-              aria-hidden
-              className={
-                installGatewayService
-                  ? 'size-1.5 shrink-0 rounded-full bg-emerald-500 transition-colors dark:bg-emerald-400 dark:shadow-[0_0_8px_rgba(52,211,153,0.55)]'
-                  : 'size-1.5 shrink-0 rounded-full bg-foreground/25 transition-colors'
-              }
-            />
-            <span>Start Hermes at login</span>
+          <span className="text-[13px] font-medium leading-snug text-foreground" id={`${autostartId}-title`}>
+            Start Hermes at login
           </span>
           <span className="text-xs leading-snug text-muted-foreground" id={`${autostartId}-desc`}>
             {installGatewayService

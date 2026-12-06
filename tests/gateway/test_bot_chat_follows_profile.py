@@ -107,25 +107,57 @@ async def test_other_titles_and_bypass_launches_stay_frozen(home, extra):
 
 
 @pytest.mark.asyncio
-async def test_delivery_resumes_a_creation_staged_without_the_follow_flag(home):
-    """An older build staged the delivery's Bot Chat and stopped before its title. The next
-    delivery reuses that creation identity and must not be refused for a new flag."""
+@pytest.mark.parametrize('cwd_kind', ['workspace', 'missing', 'relative', 'auto', 'remote'])
+async def test_delivery_uses_only_a_valid_profile_host_workspace(home, tmp_path, cwd_kind):
+    from gateway.session_bot import _target
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    cwd = str(workspace) if cwd_kind in {'workspace', 'remote'} else {
+        'missing': str(tmp_path / 'missing'), 'relative': 'workspace', 'auto': 'auto',
+    }[cwd_kind]
+    _profile(home, 'model', 1, 'key', terminal={
+        'backend': 'ssh' if cwd_kind == 'remote' else 'local', 'cwd': cwd,
+    })
+    store, runner, authority, owner = _owner(home)
+    runner._peek_session_state = lambda key: None
+    try:
+        ref, _live, _entry = await _target(authority, owner.actor)
+        policy = authority.persistence.bindings.receipt(ref.session_id).policy
+        expected = str(workspace) if cwd_kind == 'workspace' else str(Path.home())
+        assert policy['cwd'] == expected
+        assert json.loads(policy['terminal_json'])['TERMINAL_CWD'] == (
+            str(workspace) if cwd_kind == 'remote' else expected
+        )
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('already_follows', [False, True])
+async def test_delivery_resumes_creation_with_its_frozen_workspace(home, tmp_path, already_follows):
+    """A retry must keep its committed request even after an upgrade or config edit."""
     from gateway.session_bot import _bot_chat_creation_id, _target
     from gateway.session_local import commit_local_session, stage_local_session
     from gateway.session_local_recovery import restore_local_session
-    _profile(home, 'old-model', 1, 'old-key')
+    workspace = tmp_path / 'new-workspace'
+    workspace.mkdir()
+    _profile(home, 'old-model', 1, 'old-key', terminal={'cwd': str(workspace)})
     store, runner, authority, owner = _owner(home)
     runner._peek_session_state = lambda key: None
     try:
         request_id = _bot_chat_creation_id(authority, owner.actor)
-        receipt = stage_local_session(authority, owner.actor, {
-            'request_id': request_id, 'source': 'cli', 'cwd': str(Path.home())})
+        params = {'request_id': request_id, 'source': 'cli', 'cwd': str(Path.home())}
+        if already_follows:
+            params['follow_profile_config'] = True
+        receipt = stage_local_session(authority, owner.actor, params)
         commit_local_session(authority.persistence, epoch=authority.epoch, receipt=receipt)
         staged = restore_local_session(authority, receipt['session_id'])
         ref, live, _entry = await _target(authority, owner.actor)
         assert ref.session_id == staged.session_id
         assert authority.persistence.sessions.get_by_title('Bot Chat').session_id == staged.session_id
-        assert not _follows(runner, live)
+        assert _follows(runner, live) is already_follows
+        assert authority.persistence.bindings.receipt(ref.session_id).policy['cwd'] == str(Path.home())
     finally:
         await owner.close()
         store.close_all_db_handles()
